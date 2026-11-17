@@ -648,6 +648,47 @@ def test_the_watcher_relays_a_subagent_s_process_starts_to_its_parent():
     manager.notify_shells_exited.assert_awaited_once_with("codex-child", ["777"])
 
 
+@pytest.mark.django_db(transaction=True)
+def test_the_watcher_ignores_the_parent_history_copied_into_a_forked_subagent():
+    """The parent's processes, copied into a fork, never end in the fork's rollout."""
+    from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
+
+    project = Project.objects.create(id="bg-work-project")
+    Session.objects.create(id="codex-1", project=project, provider=Provider.CODEX, file_path="a.jsonl")
+    child = Session.objects.create(
+        id="codex-child", project=project, provider=Provider.CODEX, parent_session_id="codex-1",
+        file_path="b.jsonl",
+    )
+
+    def line(ordinal: int, payload: dict, type_: str) -> str:
+        return orjson.dumps({
+            "timestamp": "2026-09-25T12:00:00+00:00", "ordinal": ordinal, "type": type_, "payload": payload,
+        }).decode()
+
+    def announcing(ordinal: int, process_id: str) -> str:
+        return line(ordinal, {"type": "function_call_output", "call_id": f"call_{process_id}",
+                              "output": f"Process running with session ID {process_id}\nOutput:\n"}, "response_item")
+
+    meta = line(0, {"id": "codex-child", "forked_from_id": "codex-1", "subagent_history_start_ordinal": 3},
+                "session_meta")
+    copied_end = line(2, {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "exec-1", "process_id": "333", "status": "completed", "exit_code": 0,
+    }}, "event_msg")
+    SessionItem.objects.bulk_create([
+        SessionItem(session=child, line_num=1, content=meta),
+        SessionItem(session=child, line_num=2, content=announcing(1, "111")),
+        SessionItem(session=child, line_num=3, content=copied_end),
+        SessionItem(session=child, line_num=4, content=announcing(3, "555")),
+    ])
+    manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
+
+    asyncio.run(CodexSessionsWatcher()._relay_shell_events(manager, child.id, "codex-1", [2, 3, 4]))
+
+    started_at = datetime.fromisoformat("2026-09-25T12:00:00+00:00").timestamp()
+    manager.notify_shells_started.assert_awaited_once_with("codex-1", "codex-child", {"555": started_at})
+    manager.notify_shells_exited.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # Claude Code: a restart that would kill background shells waits for them
 # ---------------------------------------------------------------------------

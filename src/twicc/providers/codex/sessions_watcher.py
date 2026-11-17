@@ -39,7 +39,7 @@ from watchfiles import Change
 
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import ShellExitEvidence, SourceScope
-from twicc.core.content_storage.readers import effective_current, iter_current_items
+from twicc.core.content_storage.readers import effective_current, iter_current_items, load_current
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.providers.helpers import AgentSettings
@@ -56,6 +56,7 @@ from twicc.providers.sessions_watcher import (
     get_session_by_id,
 )
 
+from .agent_runs import ForkFields, fork_fields, is_copied_history
 from .canonical import completed_item, ended_command_process_id
 from .compute import announced_running_process_id, rollout_line_epoch
 from .compute import get_compute as _get_compute
@@ -83,6 +84,23 @@ def _prepare_plain_rollout(path: Path) -> PreparedRollout:
         fingerprint = SourceFingerprint(path, stat.st_dev, stat.st_ino, stat.st_size,
                                         stat.st_mtime_ns, stat.st_ctime_ns)
     return PreparedRollout(path, path, stat.st_size, stat.st_mtime, fingerprint)
+
+
+def _session_fork_fields(session_id: str) -> ForkFields:
+    """The session's line-1 ``session_meta`` fork fields, read from its ``SessionItem``.
+
+    No line 1 (or an unreadable one) gives no fork fields: nothing is gated.
+    Blocking ORM call.
+    """
+    item = SessionItem.objects.filter(session_id=session_id, line_num=1).defer("content").first()
+    if item is None:
+        return ForkFields(None, None)
+    load_current([item])
+    try:
+        parsed = orjson.loads(effective_current(item))
+    except orjson.JSONDecodeError:
+        return ForkFields(None, None)
+    return fork_fields(parsed) if isinstance(parsed, dict) else ForkFields(None, None)
 
 
 class _GateWakeTarget(NamedTuple):
@@ -844,7 +862,9 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         Starts are read only when ``owner_id`` (the live parent of this
         subagent session) is given. Starts go out before ends: a process
         announced and ended within the same batch nets out, whatever order
-        Codex wrote the two lines in.
+        Codex wrote the two lines in. A forked subagent's copied history
+        (below its ``subagent_history_start_ordinal``) relays nothing: its
+        processes are the parent's, and end in the parent's rollout only.
         Root exits also carry identity-only proofs from these indexed lines.
         """
         @transaction.atomic
@@ -856,6 +876,11 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                 "provider", "storage_incarnation", "history_epoch", "type", "parent_session_id",
             ).first()
             root_source = source is not None and source["type"] == SessionType.SESSION and not source["parent_session_id"]
+            # A forked subagent's rollout starts with a copy of its parent's
+            # history: the parent's processes are announced there, but end
+            # only in the parent's rollout. Read lazily, at the first
+            # candidate line of a subagent.
+            fork: ForkFields | None = None if source is not None and source["parent_session_id"] else ForkFields(None, None)
             rows = SessionItem.objects.filter(
                 session_id=session_id, line_num__in=new_line_nums,
             ).order_by("line_num")
@@ -879,6 +904,10 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                     continue
                 payload = parsed["payload"]
                 if payload.get("thread_id") not in (None, session_id):
+                    continue
+                if fork is None:
+                    fork = _session_fork_fields(session_id)
+                if is_copied_history(fork, parsed):
                     continue
                 if is_end and (process_id := ended_command_process_id(parsed)) is not None:
                     ended.append(process_id)
