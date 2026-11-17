@@ -1362,6 +1362,8 @@ export function initSettings() {
             notifPendingRequestBrowser: store.notifPendingRequestBrowser,
             notifExtraUsageStartSound: store.notifExtraUsageStartSound,
             notifExtraUsageStartBrowser: store.notifExtraUsageStartBrowser,
+            notifPeerSound: store.notifPeerSound,
+            notifPeerBrowser: store.notifPeerBrowser,
             externalNotificationTargets: store.externalNotificationTargets,
             publicBaseUrl: store.publicBaseUrl,
             shareBaseUrl: store.shareBaseUrl,

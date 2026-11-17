@@ -1,0 +1,44 @@
+// settings.js uses extensionless imports, so Node tests scan its source.
+// Guard: every persisted setting must be written to localStorage by
+// collectAllSyncedSettings(). A setting missing there is silently reset on
+// reload (it happened with notifPeerSound / notifPeerBrowser).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const source = readFileSync(new URL('./settings.js', import.meta.url), 'utf8')
+
+function blockBetween(startMarker, endMarker) {
+    const start = source.indexOf(startMarker)
+    assert.notEqual(start, -1, `marker not found: ${startMarker}`)
+    const end = source.indexOf(endMarker, start)
+    assert.notEqual(end, -1, `marker not found: ${endMarker}`)
+    return source.slice(start, end)
+}
+
+const schemaKeys = [...blockBetween('export const SETTINGS_SCHEMA = {', '\n}\n')
+    .matchAll(/^    ([A-Za-z][A-Za-z0-9]*):/gm)].map(m => m[1])
+const collectBlock = blockBetween('const dict = {', '        for (const provider of getRegisteredProviders())')
+const collectedKeys = new Set([...collectBlock.matchAll(/^            ([A-Za-z][A-Za-z0-9]*):/gm)].map(m => m[1]))
+
+test('the scan finds the schema and the collected settings', () => {
+    assert.ok(schemaKeys.length > 50)
+    assert.ok(collectedKeys.has('notifUserTurnBrowser'))
+})
+
+// Backend-owned settings, deliberately absent from localStorage: the backend
+// (bootstrap or settings.json) is their only source of truth.
+const NOT_PERSISTED_LOCALLY = new Set(['disabledProviders', 'notifyOnExtraUsageStart'])
+
+test('every schema setting is persisted by collectAllSyncedSettings()', () => {
+    const missing = schemaKeys.filter(key => !collectedKeys.has(key) && !NOT_PERSISTED_LOCALLY.has(key))
+    assert.deepEqual(missing, [])
+})
+
+test('per-device peer notification settings persist locally without server sync', async () => {
+    const { SYNCED_SETTINGS_KEYS } = await import('../constants.js')
+    for (const key of ['notifPeerSound', 'notifPeerBrowser']) {
+        assert.ok(collectedKeys.has(key), `${key} must be persisted`)
+        assert.equal(SYNCED_SETTINGS_KEYS.has(key), false, `${key} must stay per-device`)
+    }
+})
