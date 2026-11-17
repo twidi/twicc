@@ -435,6 +435,8 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             // Copies: the mutations below never touch the payload received.
             this.configs = Array.isArray(config.configs) ? config.configs.map(entry => ({ ...entry })) : []
             this.activeId = config.active_id ?? null
+            // An active config must be validated. A stored one that is not (edited before this rule) is not active.
+            if (!isConfigValidated(this.configs.find(entry => entry.id === this.activeId))) this.activeId = null
             this.testText = typeof config.test_text === 'string' ? config.test_text : ''
             this.adapt = normalizeAdapt(config.adapt)
             this.keyPresent = Boolean(payload?.key_present)
@@ -471,6 +473,8 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             const index = this.configs.findIndex(config => config.id === id)
             if (index === -1) return false
             this.configs[index] = patchTtsConfig(this.configs[index], patch)
+            // A speech field change drops the validation: the config stops being active until a new confirmed test.
+            if (this.activeId === id && !isConfigValidated(this.configs[index])) this.activeId = null
             this._sendConfig()
             return true
         },
@@ -526,13 +530,17 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             return true
         },
 
-        /** Mark a config validated, only when its speech fields are still the tested ones. */
-        markValidated(id, testedFields) {
+        /**
+         * Mark a config validated, only when its speech fields are still the tested ones.
+         * With `activate`, the config also becomes the active one.
+         */
+        markValidated(id, testedFields, { activate = false } = {}) {
             const index = this.configs.findIndex(config => config.id === id)
             if (index === -1) return false
             const config = this.configs[index]
             if (!sameSpeechFields(config, testedFields)) return false
             this.configs[index] = { ...config, validated: speechFieldsOf(config) }
+            if (activate) this.activeId = id
             this._sendConfig()
             return true
         },

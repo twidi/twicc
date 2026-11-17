@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
+
 ### Fixed
 
 - **Peer notifications** — The sound and notification you pick for “A peer needs you” are now remembered instead of being reset when you reload the page.

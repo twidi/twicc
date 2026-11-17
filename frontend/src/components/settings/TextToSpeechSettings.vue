@@ -12,8 +12,9 @@ const { t, locale } = useI18n()
  *
  * A config is validated by ear: Test reads the test text aloud with the config's current
  * speech fields, then asks "Did you hear it correctly?" (not when those fields are already
- * the validated ones). Yes validates exactly the tested fields; any later speech field
- * change drops the validation (store `updateConfig`). A question or an error opens the card.
+ * the validated ones). Yes validates exactly the tested fields (Yes and activate also
+ * makes the config the active one); any later speech field change drops the validation and
+ * the activation (store `updateConfig`). A question or an error opens the card.
  *
  * Above the configs, the global "Adapt the text for speech" choice (tts.json `adapt`) shows the
  * adaptation that really runs, given the enabled providers and the OpenRouter key, as the Titles
@@ -383,6 +384,11 @@ function answerYes(id) {
     delete prompts.value[id]
 }
 
+function answerYesActivate(id) {
+    store.markValidated(id, prompts.value[id], { activate: true })
+    delete prompts.value[id]
+}
+
 function answerNo(id) {
     delete prompts.value[id]
 }
@@ -437,6 +443,11 @@ function answerNo(id) {
             ></wa-textarea>
         </div>
 
+        <wa-callout v-if="store.configs.length && store.activeId === null" variant="warning" size="small">
+            <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
+            {{ $t('settings.textToSpeech.noActiveWarning') }}
+        </wa-callout>
+
         <div class="tts-configs">
             <wa-details
                 v-for="config in store.configs"
@@ -464,13 +475,6 @@ function answerNo(id) {
                         name="circle-check"
                         :label="$t('settings.textToSpeech.validated')"
                         :title="$t('settings.textToSpeech.validatedHint')"
-                    ></wa-icon>
-                    <wa-icon
-                        v-else-if="store.activeId === config.id"
-                        class="tts-mark tts-mark-warning"
-                        name="triangle-exclamation"
-                        :label="$t('settings.textToSpeech.changed')"
-                        :title="$t('settings.textToSpeech.changed')"
                     ></wa-icon>
                     <!-- A native <summary> toggles on any click inside it, a button's included, and
                          on Enter / Space / arrows: the actions stop all of these here. Escape stays
@@ -723,6 +727,7 @@ function answerNo(id) {
                         <div v-if="prompts[config.id]" class="tts-prompt">
                             <span>{{ $t('settings.textToSpeech.heardQuestion') }}</span>
                             <wa-button size="small" appearance="outlined" @click="answerYes(config.id)">{{ $t('settings.textToSpeech.yes') }}</wa-button>
+                            <wa-button size="small" appearance="outlined" variant="brand" @click="answerYesActivate(config.id)">{{ $t('settings.textToSpeech.yesActivate') }}</wa-button>
                             <wa-button size="small" appearance="outlined" @click="answerNo(config.id)">{{ $t('settings.textToSpeech.no') }}</wa-button>
                         </div>
                         <div class="tts-config-actions">
@@ -740,11 +745,6 @@ function answerNo(id) {
                     </div>
 
                     <div v-if="testErrors[config.id]" class="tts-test-error">{{ resolveUiMessage(testErrors[config.id]) }}</div>
-
-                    <wa-callout v-if="store.activeId === config.id && !isConfigValidated(config)" variant="warning" size="small">
-                        <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
-                        {{ $t('settings.textToSpeech.changedWarning') }}
-                    </wa-callout>
                 </div>
             </wa-details>
         </div>
@@ -832,10 +832,6 @@ function answerNo(id) {
 
 .tts-mark-validated {
     color: var(--wa-color-success-60);
-}
-
-.tts-mark-warning {
-    color: var(--wa-color-warning-60);
 }
 
 /* Fixed icon buttons on the right: they line up from card to card. */

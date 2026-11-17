@@ -1237,10 +1237,12 @@ test('activate refuses an unvalidated config; markValidated checks the tested fi
 
     store.updateConfig(id, { voice: 'changed' })
     assert.equal(store.configs[0].validated, null)
+    // The edit also deactivates the config.
+    assert.equal(store.activeId, null)
     assert.equal(store.available, false)
 
     assert.equal(sent.length, 5)
-    assert.equal(sent.at(-1).active_id, id)
+    assert.equal(sent.at(-1).active_id, null)
     assert.equal(sent.at(-1).configs[0].voice, 'changed')
 })
 
@@ -1387,4 +1389,40 @@ test('script validation conflict does not claim the saved summary changed', asyn
     const result = await store.playSummary({ saved_id: 7, result_hash: 'b'.repeat(64) }, { identity: SUMMARY_IDENTITY })
     assert.equal(result.ok, false)
     assert.equal(result.summaryChanged, undefined)
+})
+
+test('editing a speech field of the active config deactivates it; other edits keep it active', () => {
+    store._sendConfig = () => {}
+    store.applyConfig(payload({ activeId: 'c1', configs: [makeConfig('c1'), makeConfig('c2')] }))
+
+    store.updateConfig('c1', { name: 'Renamed' })
+    assert.equal(store.activeId, 'c1')
+    // Editing another config never touches the active one.
+    store.updateConfig('c2', { voice: 'other' })
+    assert.equal(store.activeId, 'c1')
+    store.updateConfig('c1', { voice: 'other' })
+    assert.equal(store.activeId, null)
+    assert.equal(store.available, false)
+})
+
+test('markValidated activates only on request', () => {
+    store._sendConfig = () => {}
+    store.applyConfig(payload({ activeId: null, configs: [makeConfig('c1', { validated: null })] }))
+
+    assert.equal(store.markValidated('c1', FIELDS), true)
+    assert.equal(store.activeId, null)
+    store.updateConfig('c1', { voice: 'other' })
+    assert.equal(store.markValidated('c1', { ...FIELDS, voice: 'other' }, { activate: true }), true)
+    assert.equal(store.activeId, 'c1')
+    // A refused validation never activates.
+    store.updateConfig('c1', { voice: 'third' })
+    assert.equal(store.markValidated('c1', FIELDS, { activate: true }), false)
+    assert.equal(store.activeId, null)
+})
+
+test('applyConfig drops an active config that is not validated', () => {
+    store.applyConfig(payload({ activeId: 'c1', configs: [makeConfig('c1', { validated: null })] }))
+    assert.equal(store.activeId, null)
+    store.applyConfig(payload({ activeId: 'c1', configs: [makeConfig('c1')] }))
+    assert.equal(store.activeId, 'c1')
 })
