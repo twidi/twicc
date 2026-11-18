@@ -52,6 +52,8 @@ import { useWorkspacesStore } from '../../stores/workspaces'
 import { mapGroupedEntries } from '../../utils/snippetGroups'
 import { getUnavailablePlaceholders, resolveSnippetText } from '../../utils/snippetPlaceholders'
 import { padInsertion } from '../../utils/sessionLink.js'
+import { SHORTCUT, commandActivationShortcutId, isGoPendingChord } from '../../utils/shortcutRegistry.js'
+import { isShortcutEnabled } from '../../utils/shortcutGate.js'
 
 const { t, locale } = useI18n()
 
@@ -187,6 +189,7 @@ async function dismissAsyncQuestion(itemId) {
 
 function onAsyncQuestionKeydown(event) {
     if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (!isShortcutEnabled(SHORTCUT.SEND)) return
     if (!event.composedPath().some(element => ['WA-TEXTAREA', 'WA-INPUT'].includes(element.tagName))) return
     event.preventDefault()
     event.stopPropagation()
@@ -919,7 +922,7 @@ function onInput(event) {
         const cursorPos = inner?.selectionStart
 
         // Detect '@' to trigger file picker (only at start of text or after whitespace)
-        if (!filePickerRef.value?.isOpen && cursorPos > 0 && newText[cursorPos - 1] === '@'
+        if (!filePickerRef.value?.isOpen && cursorPos > 0 && newText[cursorPos - 1] === '@' && isShortcutEnabled(SHORTCUT.INSERT_FILE)
             && (cursorPos === 1 || /\s/.test(newText[cursorPos - 2]))) {
             atCursorPosition.value = cursorPos  // right after the '@'
             fileMirroredLength.value = 0
@@ -930,7 +933,7 @@ function onInput(event) {
         // character of the message) to trigger the command picker. The first
         // matching char wins (providers list them in priority order).
         if (!commandPickerRef.value?.isOpen && cursorPos === 1) {
-            const triggered = commandActivationChars.value.find(c => newText[0] === c)
+            const triggered = commandActivationChars.value.find(c => newText[0] === c && isShortcutEnabled(commandActivationShortcutId(c)))
             if (triggered) {
                 activeCommandChar.value = triggered
                 commandCursorPosition.value = cursorPos  // right after the activation char
@@ -941,7 +944,8 @@ function onInput(event) {
 
         // Detect '!' at position 0 (first character of the message) to trigger message history picker
         // Skip on draft sessions — no message history to show
-        if (!isDraft.value && !historyPickerRef.value?.isOpen && cursorPos === 1 && newText[0] === '!') {
+        if (!isDraft.value && !historyPickerRef.value?.isOpen && cursorPos === 1 && newText[0] === '!'
+            && isShortcutEnabled(SHORTCUT.HISTORY_START)) {
             histTriggerMode.value = 'bang'
             histCursorPosition.value = cursorPos  // right after the '!'
             histMirroredLength.value = 0
@@ -1360,7 +1364,7 @@ function onHistoryPickerClose(payload) {
  * PageUp on first line opens message history picker.
  */
 function onKeydown(event) {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && isShortcutEnabled(SHORTCUT.SEND)) {
         event.preventDefault()
         handleSend()
         return
@@ -1368,7 +1372,9 @@ function onKeydown(event) {
 
     // PageUp on first line, or ArrowUp at position 0 → open message history picker
     // Skip on draft sessions — no message history to show
-    if (!isDraft.value && (event.key === 'PageUp' || event.key === 'ArrowUp') && !historyPickerRef.value?.isOpen) {
+    const isHistoryKey = event.key === 'ArrowUp'
+        || (event.key === 'PageUp' && !isGoPendingChord(event) && isShortcutEnabled(SHORTCUT.HISTORY_FIRST_LINE))
+    if (!isDraft.value && isHistoryKey && !historyPickerRef.value?.isOpen) {
         const inner = textareaRef.value?.shadowRoot?.querySelector('textarea')
         if (inner) {
             const cursorPos = inner.selectionStart
