@@ -219,6 +219,19 @@ def test_split_values_keeps_input_order_of_labels():
     assert split_values(question, ["B", "", "A"]) == AnswerValue(("B", "A"))
 
 
+def test_selections_from_ui_drops_blank_values_like_split_values():
+    selections = selections_from_ui({
+        "1": {"options": ["", " ", "A"], "text": "  "},
+        "2": {"options": [""], "text": "   "},
+        "3": {"options": [], "text": "  keep me  "},
+    })
+    assert selections == {"1": AnswerValue(("A",)), "2": AnswerValue(),
+                          "3": AnswerValue(text="  keep me  ")}
+    question = {"options": [{"label": "A", "value": "A"}]}
+    assert selections["2"] == split_values(question, ["", "   "])
+    assert entry_payload({"id": "2"}, selections["2"])["status"] == "skipped"
+
+
 def test_entry_payload_without_value_is_skipped():
     question = {"id": "0", "header": "", "question": "Why?"}
     for value in (None, AnswerValue()):

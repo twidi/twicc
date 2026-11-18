@@ -23,7 +23,7 @@ from collections.abc import Mapping
 import math
 from typing import NamedTuple
 
-from twicc.providers.pending_question import is_answerable
+from twicc.providers.pending_question import QUESTION_ACTIONS, is_answerable
 
 
 #: ``tool_name`` of a Codex async question batch record. Not a pending request:
@@ -259,6 +259,7 @@ def _counted_outcome(entries: list[dict], *, none: str) -> str:
     """``answered`` when every entry has an answer, ``partial`` for some, else ``none``."""
     count = sum(1 for entry in entries if entry["status"] in ("answered", "secret"))
     if count == 0:
+        # Also the zero-entry case: nothing was answered, so it is never ``answered``.
         return none
     return "answered" if count == len(entries) else "partial"
 
@@ -296,7 +297,7 @@ def answer_record(pending, *, action: str, answers: Mapping[str, AnswerValue],
     the answers, not read from the action: a ``submit`` with no answer is a
     decline (Codex reads an empty answer map as one).
     """
-    if action not in ("submit", "partial", "cancel"):
+    if action not in QUESTION_ACTIONS:
         raise ValueError(f"unknown question action: {action!r}")
     questions = recorded_questions(pending)
     if action == "cancel":
@@ -330,7 +331,12 @@ def selections_from_ui(raw) -> dict[str, AnswerValue] | None:
             return None
         if text is not None and not isinstance(text, str):
             return None
-        selections[question_id] = AnswerValue(tuple(options), text or None)
+        # Blank values are dropped, like :func:`split_values` does for the CLI,
+        # so both paths mark a blank answer ``skipped``. Kept text is not stripped.
+        selections[question_id] = AnswerValue(
+            tuple(option for option in options if option.strip()),
+            text if text is not None and text.strip() else None,
+        )
     return selections
 
 
