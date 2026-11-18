@@ -16,6 +16,7 @@ Design: ``docs/plans/2026-09-18-question-cli-design.md``.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from twicc.core.session_availability import SESSION_UNAVAILABLE, asession_unavailable_reason, unavailable_message
@@ -26,6 +27,13 @@ from twicc.core.services.session_update import (
 )
 from twicc.providers.helpers import get_provider_helpers
 from twicc.providers.pending_question import is_answerable, untargetable_reason
+from twicc.providers.question_answers import (
+    Answerer,
+    answer_record,
+    is_recorded_question,
+    recorded_questions,
+    split_values,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -239,6 +247,27 @@ def _derive_action(entry: dict, answers: dict[str, list[str]], *, partial_suppor
     return "partial", None, None
 
 
+def _cli_answer_record(pending, action: str, answers: dict, caller_session_id) -> dict | None:
+    """The answer record of a validated CLI/MCP answer, or ``None`` for a non-recorded request.
+
+    ``answers`` is the validated ``{question id: [value, …]}``; ``cancel``
+    carries none. ``caller_session_id`` names the answering session, when there
+    is one.
+    """
+    if not is_recorded_question(pending):
+        return None
+    values = {} if action == "cancel" else {
+        question["id"]: split_values(question, answers[question["id"]])
+        for question in recorded_questions(pending)
+        if question["id"] in answers
+    }
+    caller = caller_session_id if isinstance(caller_session_id, str) and caller_session_id else None
+    return answer_record(
+        pending, action=action, answers=values, answerer=Answerer("cli", caller),
+        at=datetime.now(UTC).isoformat(),
+    )
+
+
 async def answer_pending_question_from_payload(payload: dict) -> UpdateSessionResult:
     """Answer (or decline) the one answerable question of a session.
 
@@ -314,9 +343,21 @@ async def answer_pending_question_from_payload(payload: dict) -> UpdateSessionRe
     response = helpers.build_question_response(
         pending, action=translator_action, answers=answers,
     )
+    # The record never blocks the answer: a failure is logged and the request
+    # is still resolved.
+    record = None
+    try:
+        record = _cli_answer_record(
+            pending, translator_action, answers, payload.get("caller_session_id"),
+        )
+    except Exception:
+        logger.exception(
+            "[answer_pending_question] cannot build the answer record of %s for session %s",
+            pending.request_id, session_id,
+        )
     manager = registry.find_manager_for_session(session_id)
     resolved = manager is not None and await manager.resolve_pending_request(
-        session_id, pending.request_id, response,
+        session_id, pending.request_id, response, answer_record=record,
     )
     if not resolved:
         # The Future resolves once: a human clicking in the UI, or another

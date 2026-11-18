@@ -364,13 +364,18 @@ class TestTheToolNameGate:
     the agent — so both directions are pinned here.
     """
 
-    def _dispatch(self, handler, content):
-        """Run the handler with a mocked manager; return it for inspection."""
+    def _dispatch(self, handler, content, pendings=None):
+        """Run the handler with a mocked manager; return it for inspection.
+
+        ``pendings``, when given, are the pending requests the live agent holds.
+        """
         import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch
 
         manager = MagicMock()
         manager.resolve_pending_request = AsyncMock(return_value=True)
+        if pendings is not None:
+            manager.get_agent_info.return_value = MagicMock(pending_requests=list(pendings))
         registry = MagicMock()
         registry.get.return_value = manager
         with patch("twicc.providers.codex.ws.ensure_provider_running"), \
@@ -402,3 +407,143 @@ class TestTheToolNameGate:
 
         manager.resolve_pending_request.assert_awaited_once()
         assert manager.resolve_pending_request.await_args.args[2] is not None
+
+
+class TestAnswerRecords:
+    """The answer record passed next to the response, for the timeline.
+
+    The response itself is locked by the classes above; a record never changes it.
+    """
+
+    QUESTION = {"id": "db", "header": "DB", "question": "Which?",
+                "options": [{"label": "PG", "description": ""}], "isOther": True}
+
+    def _dispatch(self, handler, content, pendings=()):
+        """Run the handler over agent-held ``pendings``; the answer always reaches the agent."""
+        manager = TestTheToolNameGate._dispatch(self, handler, content, pendings)
+        manager.resolve_pending_request.assert_awaited_once()
+        return manager
+
+    @staticmethod
+    def _pending(tool_name="toolRequestUserInput", tool_input=None, request_type="ask_user_question"):
+        from twicc.agent.states import PendingRequest
+
+        return PendingRequest(
+            request_id="r-1", request_type=request_type, tool_name=tool_name,
+            tool_input=tool_input if tool_input is not None else {}, created_at=1_700_000_000.0,
+        )
+
+    def _question_pending(self, *questions):
+        return self._pending(tool_input={"questions": list(questions or [self.QUESTION])})
+
+    @staticmethod
+    def _record(manager):
+        return manager.resolve_pending_request.await_args.kwargs["answer_record"]
+
+    def test_codex_answer_passes_a_record(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"db": {"answers": ["PG"]}},
+        }, pendings=[self._question_pending()])
+
+        assert manager.resolve_pending_request.await_args.args[2] == {"answers": {"db": {"answers": ["PG"]}}}
+        record = self._record(manager)
+        assert record["tool_name"] == "toolRequestUserInput"
+        assert record["outcome"] == "answered"
+        assert record["answerer"] == {"source": "widget", "session_id": None}
+        assert record["questions"][0]["options"] == ["PG"]
+
+    def test_codex_free_text_is_kept_apart_from_the_options(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"db": {"answers": ["MySQL"]}},
+        }, pendings=[self._question_pending()])
+
+        entry = self._record(manager)["questions"][0]
+        assert (entry["options"], entry["text"]) == ([], "MySQL")
+
+    def test_codex_dismiss_passes_a_declined_record(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {},
+        }, pendings=[self._question_pending()])
+
+        assert manager.resolve_pending_request.await_args.args[2] == {"answers": {}}
+        record = self._record(manager)
+        assert record["outcome"] == "declined"
+        assert record["questions"][0]["status"] == "skipped"
+
+    def test_codex_invalid_answers_record_the_safe_default_as_declined(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": ["PG"],
+        }, pendings=[self._question_pending()])
+
+        assert manager.resolve_pending_request.await_args.args[2] == {"answers": {}}
+        assert self._record(manager)["outcome"] == "declined"
+
+    def test_codex_secret_answer_is_not_recorded(self, handler):
+        import orjson
+
+        secret = {"id": "pw", "header": "", "question": "Password?", "options": None,
+                  "isOther": True, "isSecret": True}
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"pw": {"answers": ["hunter2"]}},
+        }, pendings=[self._question_pending(secret)])
+
+        record = self._record(manager)
+        assert record["questions"][0]["status"] == "secret"
+        assert b"hunter2" not in orjson.dumps(record)
+
+    def test_codex_elicitation_passes_its_record(self, handler):
+        pending = self._pending("elicitationForm", {"message": "Name?", "requestedSchema": {
+            "properties": {"name": {"type": "string"}},
+        }})
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "elicitationForm",
+            "action": "accept", "content": {"name": "Ada"},
+        }, pendings=[pending])
+
+        record = self._record(manager)
+        assert record["tool_name"] == "elicitationForm"
+        assert record["outcome"] == "answered"
+        assert record["questions"][0]["text"] == "Ada"
+
+    def test_codex_approval_passes_no_record(self, handler):
+        pending = self._pending("commandExecution", {"command": "ls"}, request_type="tool_approval")
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "commandExecution",
+            "decision": "accept",
+        }, pendings=[pending])
+
+        assert self._record(manager) is None
+
+    def test_a_tool_name_unlike_the_pending_request_passes_no_record(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "elicitationForm",
+            "action": "decline",
+        }, pendings=[self._question_pending()])
+
+        assert self._record(manager) is None
+
+    def test_no_pending_request_passes_no_record(self, handler):
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"db": {"answers": ["PG"]}},
+        })
+
+        assert self._record(manager) is None
+
+    def test_a_failing_record_builder_never_blocks_the_answer(self, handler, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("twicc.providers.codex.ws.answer_record", boom)
+        manager = self._dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"db": {"answers": ["PG"]}},
+        }, pendings=[self._question_pending()])
+
+        assert manager.resolve_pending_request.await_args.args[2] == {"answers": {"db": {"answers": ["PG"]}}}
+        assert self._record(manager) is None

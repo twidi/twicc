@@ -516,3 +516,106 @@ def test_two_questions_sharing_one_id_are_refused():
         pendings=[pending])
     assert codes(result) == ["missing_answers"]
     assert "sharing one id" in result.errors[0].message
+
+
+# ---------------------------------------------------------------------------
+# Answer records (timeline)
+# ---------------------------------------------------------------------------
+
+
+def _record(manager) -> dict | None:
+    return manager.resolve_pending_request.await_args.kwargs["answer_record"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cli_answer_records_the_calling_session():
+    make_session()
+    pending = claude_pending([
+        {"question": "Which caches?", "multiSelect": True,
+         "options": [{"label": "Redis"}, {"label": "Memcached"}]},
+    ])
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "answer", "caller_session_id": "other-session",
+         "answers": {"1": ["Redis", "Memcached"]}}), pendings=[pending])
+    assert result.success
+    record = _record(manager)
+    assert record["answerer"] == {"source": "cli", "session_id": "other-session"}
+    assert record["outcome"] == "answered"
+    assert record["questions"][0]["options"] == ["Redis", "Memcached"]
+    # The response is the one the record-less path always built.
+    response = manager.resolve_pending_request.await_args.args[2]
+    assert response.updated_input["answers"] == {"Which caches?": "Redis, Memcached"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cli_answer_without_caller_has_no_answerer_session():
+    make_session()
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "answer", "answers": {"1": ["PostgreSQL"]}}),
+        pendings=[claude_pending()])
+    assert result.success
+    assert _record(manager)["answerer"] == {"source": "cli", "session_id": None}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cli_partial_answer_records_partial():
+    make_session()
+    pending = claude_pending([
+        {"question": "Which database?", "options": [{"label": "PostgreSQL"}]},
+        {"question": "Which cache?", "options": [{"label": "Redis"}]},
+    ])
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "answer", "answers": {"1": ["PostgreSQL"]}}),
+        pendings=[pending])
+    assert result.success
+    record = _record(manager)
+    assert record["outcome"] == "partial"
+    assert [q["status"] for q in record["questions"]] == ["answered", "skipped"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cli_cancel_records_declined():
+    make_session()
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "cancel", "caller_session_id": "other-session"}),
+        pendings=[claude_pending()])
+    assert result.success
+    record = _record(manager)
+    assert record["outcome"] == "declined"
+    assert record["answerer"] == {"source": "cli", "session_id": "other-session"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cli_codex_answer_records_free_text_apart():
+    Session.objects.filter(id=make_session().id).update(provider=Provider.CODEX.value)
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question",
+        tool_name="toolRequestUserInput",
+        tool_input={"questions": [
+            {"id": "db", "question": "Which database?", "options": [{"label": "PostgreSQL"}],
+             "isOther": True},
+        ]},
+        created_at=time.time(),
+    )
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "answer", "answers": {"db": ["MariaDB"]}}),
+        pendings=[pending])
+    assert result.success
+    entry = _record(manager)["questions"][0]
+    assert (entry["id"], entry["options"], entry["text"]) == ("db", [], "MariaDB")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failing_cli_record_never_blocks_the_answer(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("twicc.core.services.pending_question.answer_record", boom)
+    make_session()
+    result, manager = run(lambda: answer_pending_question_from_payload(
+        {"session_id": SESSION_ID, "action": "answer", "answers": {"1": ["PostgreSQL"]}}),
+        pendings=[claude_pending()])
+    assert result.success
+    assert _record(manager) is None
+    response = manager.resolve_pending_request.await_args.args[2]
+    assert response.updated_input["answers"] == {"Which database?": "PostgreSQL"}

@@ -462,6 +462,27 @@ def test_the_side_table_holds_every_cited_session_by_event_by_actor_ref_and_by_s
     assert sessions["parent"]["title"] is None
 
 
+def test_the_side_table_holds_the_cli_answerer_of_a_question(projects):
+    a = projects[0]
+    make_session(a, "s1", title="Asker")
+    make_session(a, "other", title="The answerer")
+    row = make_event("awaiting_input.ended", project=a, session_id="s1", actor="system", at=1, data={
+        "answers": [{"answerer": {"source": "cli", "session_id": "other"}}],
+    })
+    assert timeline_feed.cited_session_ids([row]) == {"s1", "other"}
+    assert call().json()["sessions"]["other"]["title"] == "The answerer"
+
+    for answers in ("x", [None], [{"answerer": 3}], [{"answerer": {"session_id": 4}}],
+                    [{"answerer": {"source": "widget", "session_id": None}}],
+                    [{"answerer": {"source": "cli", "session_id": ""}}]):
+        malformed = TimelineEvent(kind="awaiting_input.ended", session_id="s1", data={"answers": answers})
+        assert timeline_feed.cited_session_ids([malformed]) == {"s1"}
+    # Only the question rows carry answerers.
+    elsewhere = TimelineEvent(kind="turn.started", session_id="s1",
+                              data={"answers": [{"answerer": {"session_id": "other"}}]})
+    assert timeline_feed.cited_session_ids([elsewhere]) == {"s1"}
+
+
 def test_session_side_table_state_is_current_without_changing_historical_events(projects):
     session = make_session(projects[0], "s1")
     make_event("archived.started", project=projects[0], session_id="s1", actor="user", via="ui")

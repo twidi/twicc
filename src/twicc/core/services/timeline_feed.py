@@ -402,7 +402,23 @@ def cited_session_ids(events: list[TimelineEvent]) -> set[str]:
             spawned_by = event.data.get("spawned_by")
             if isinstance(spawned_by, str) and spawned_by:
                 cited.add(spawned_by)
+        if event.kind == TimelineKind.AWAITING_INPUT_ENDED and isinstance(event.data, dict):
+            cited.update(_answerer_session_ids(event.data.get("answers")))
     return cited
+
+
+def _answerer_session_ids(answers) -> list[str]:
+    """The sessions that answered a question from the CLI, read defensively off a row."""
+    if not isinstance(answers, list):
+        return []
+    return [
+        record["answerer"]["session_id"]
+        for record in answers
+        if isinstance(record, dict)
+        and isinstance(record.get("answerer"), dict)
+        and isinstance(record["answerer"].get("session_id"), str)
+        and record["answerer"]["session_id"]
+    ]
 
 
 def build_sessions_table(session_ids: set[str]) -> dict[str, dict]:

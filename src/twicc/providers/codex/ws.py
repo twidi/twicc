@@ -13,11 +13,20 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 from twicc.agent import SendDeliveryError
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message
 from twicc.core.session_availability import aensure_session_id_available
+from twicc.providers.question_answers import (
+    WIDGET,
+    answer_record,
+    elicitation_record,
+    is_recorded_question,
+    recorded_questions,
+    split_values,
+)
 from twicc.providers.state import ProviderDisabledError, ensure_provider_running
 from twicc.usage_task import broadcast_usage_updated, get_usage_message_for_connection
 
@@ -28,6 +37,37 @@ from .usage import fetch_and_save_usage
 from twicc.agent.registry import get_agent_manager_registry
 
 logger = logging.getLogger(__name__)
+
+
+def _answer_record_for(manager, session_id: str, request_id: str, tool_name: str,
+                       response: dict) -> dict | None:
+    """The answer record of a question or form answer, from its final wire response.
+
+    ``None`` when the live agent holds no recorded question ``request_id`` of
+    this ``tool_name``: an approval, a gone request, or a frame naming another
+    kind than the pending request it answers.
+    """
+    info = manager.get_agent_info(session_id)
+    if info is None:
+        return None
+    pending = next((pr for pr in info.pending_requests if pr.request_id == request_id), None)
+    if pending is None or not is_recorded_question(pending) or pending.tool_name != tool_name:
+        return None
+    at = datetime.now(UTC).isoformat()
+    if tool_name == "elicitationForm":
+        return elicitation_record(pending, response, at=at)
+    if tool_name != "toolRequestUserInput":
+        return None
+    answers = response.get("answers")
+    if not answers:
+        # An empty answer map is how Codex reads a dismissal.
+        return answer_record(pending, action="cancel", answers={}, answerer=WIDGET, at=at)
+    values = {
+        question["id"]: split_values(question, answers[question["id"]]["answers"])
+        for question in recorded_questions(pending)
+        if question["id"] in answers
+    }
+    return answer_record(pending, action="submit", answers=values, answerer=WIDGET, at=at)
 
 
 class CodexWSHandler:
@@ -174,8 +214,18 @@ class CodexWSHandler:
             response = self._safe_default_for(tool_name)
 
         manager = get_agent_manager_registry().get(Provider.CODEX)
+        # The record never blocks the answer: a failure here is logged and the
+        # request is still resolved.
+        record = None
+        try:
+            record = _answer_record_for(manager, session_id, request_id, tool_name, response)
+        except Exception:
+            logger.exception(
+                "codex:pending_request_response: cannot build the answer record of %r "
+                "for session %r", request_id, session_id,
+            )
         resolved = await manager.resolve_pending_request(
-            session_id, request_id, response,
+            session_id, request_id, response, answer_record=record,
         )
         if not resolved:
             logger.warning(

@@ -46,6 +46,16 @@ def pending():
 
 def _answer(pending, content_extra: dict):
     """Run the handler over one widget payload; return the resolved response."""
+    return _resolve(pending, content_extra).await_args.args[2]
+
+
+def _record(pending, content_extra: dict):
+    """Run the handler over one widget payload; return the answer record passed."""
+    return _resolve(pending, content_extra).await_args.kwargs["answer_record"]
+
+
+def _resolve(pending, content_extra: dict):
+    """Run the handler over one widget payload; return the mocked ``resolve_pending_request``."""
     manager = MagicMock()
     manager.get_agent_info.return_value = MagicMock(pending_requests=[pending])
     manager.resolve_pending_request = AsyncMock(return_value=True)
@@ -64,7 +74,7 @@ def _answer(pending, content_extra: dict):
         asyncio.run(handler._handle_pending_request_response(content))
 
     manager.resolve_pending_request.assert_awaited_once()
-    return manager.resolve_pending_request.await_args.args[2]
+    return manager.resolve_pending_request
 
 
 def test_submit_allows_with_the_stored_questions(pending):
@@ -174,3 +184,166 @@ def test_an_elicitation_frame_still_takes_the_elicitation_branch(tool_name):
 
     # The elicitation bridge takes a raw wire dict, not a PermissionResult.
     assert response == {"action": "decline"}
+
+
+# ---------------------------------------------------------------------------
+# Answer records (timeline). The response above must not change with them.
+# ---------------------------------------------------------------------------
+
+ANSWERS = {"Which database?": "PostgreSQL", "Which cache?": "Redis"}
+SELECTIONS = {
+    "1": {"options": ["PostgreSQL"], "text": None},
+    "2": {"options": ["Redis"], "text": None},
+}
+
+
+def test_submit_passes_a_record_with_structured_selections(pending):
+    content = {"action": "submit", "answers": ANSWERS, "selections": SELECTIONS}
+
+    resolve = _resolve(pending, content)
+
+    record = resolve.await_args.kwargs["answer_record"]
+    assert record["request_id"] == "req-1"
+    assert record["tool_name"] == "AskUserQuestion"
+    assert record["outcome"] == "answered"
+    assert record["answerer"] == {"source": "widget", "session_id": None}
+    assert [q["options"] for q in record["questions"]] == [["PostgreSQL"], ["Redis"]]
+    # The record rides next to the response, which stays the one without it.
+    response = resolve.await_args.args[2]
+    assert response == _answer(pending, {"action": "submit", "answers": ANSWERS})
+
+
+def test_a_partial_answer_passes_a_partial_record(pending):
+    record = _record(pending, {
+        "action": "partial", "answers": {"Which database?": "PostgreSQL"},
+        "selections": {"1": {"options": ["PostgreSQL"], "text": None}},
+    })
+
+    assert record["outcome"] == "partial"
+    assert [q["status"] for q in record["questions"]] == ["answered", "skipped"]
+
+
+def test_missing_selections_pass_no_record(pending):
+    """A stale bundle sends no ``selections``: the agent gets its answer, the timeline no guess."""
+    resolve = _resolve(pending, {"action": "submit", "answers": ANSWERS})
+
+    assert resolve.await_args.kwargs["answer_record"] is None
+    response = resolve.await_args.args[2]
+    assert isinstance(response, PermissionResultAllow)
+    assert response.updated_input == {"questions": QUESTIONS, "answers": ANSWERS}
+
+
+def test_malformed_selections_pass_no_record(pending):
+    record = _record(pending, {"action": "submit", "answers": ANSWERS,
+                               "selections": {"1": ["PostgreSQL"]}})
+
+    assert record is None
+
+
+def test_cancel_passes_a_declined_record(pending):
+    record = _record(pending, {"action": "cancel", "answers": {}})
+
+    assert record["outcome"] == "declined"
+    assert [q["status"] for q in record["questions"]] == ["skipped", "skipped"]
+
+
+def test_an_elicitation_answer_passes_its_record():
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationForm",
+        tool_input={"message": "Who are you?", "requestedSchema": {"properties": {
+            "name": {"type": "string", "title": "Your name"},
+        }}},
+        created_at=1_700_000_000.0,
+    )
+
+    resolve = _resolve(pending, {"tool_name": "elicitationForm", "action": "accept",
+                                 "content": {"name": "Ada"}})
+
+    assert resolve.await_args.args[2] == {"action": "accept", "content": {"name": "Ada"}}
+    record = resolve.await_args.kwargs["answer_record"]
+    assert record["tool_name"] == "elicitationForm"
+    assert record["message"] == "Who are you?"
+    assert record["outcome"] == "answered"
+    assert record["questions"][0]["text"] == "Ada"
+
+
+def test_an_invalid_elicitation_answer_records_the_safe_default_as_declined():
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationForm",
+        tool_input={"requestedSchema": {"properties": {"name": {"type": "string"}}}},
+        created_at=1_700_000_000.0,
+    )
+
+    resolve = _resolve(pending, {"tool_name": "elicitationForm", "action": "nope"})
+
+    assert resolve.await_args.kwargs["answer_record"]["outcome"] == "declined"
+
+
+def test_an_elicitation_url_answer_passes_no_record():
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationUrl",
+        tool_input={}, created_at=1_700_000_000.0,
+    )
+
+    record = _record(pending, {"tool_name": "elicitationUrl", "action": "accept"})
+
+    assert record is None
+
+
+def test_an_elicitation_answer_for_another_pending_kind_passes_no_record(pending):
+    """The frame says elicitation, the pending request is an ``AskUserQuestion``: no guess."""
+    record = _record(pending, {"tool_name": "elicitationForm", "action": "decline"})
+
+    assert record is None
+
+
+def test_a_degraded_hybrid_question_still_resolves_without_record():
+    pending = PendingRequest(
+        request_id="req-1", request_type="hybrid_terminal", tool_name="AskUserQuestion",
+        tool_input={"questions": QUESTIONS}, created_at=1_700_000_000.0,
+    )
+
+    resolve = _resolve(pending, {"action": "submit", "answers": ANSWERS, "selections": SELECTIONS})
+
+    resolve.assert_awaited_once()
+    assert resolve.await_args.kwargs["answer_record"] is None
+
+
+def test_a_tool_approval_passes_no_record():
+    pending = PendingRequest(
+        request_id="req-1", request_type="tool_approval", tool_name="Bash",
+        tool_input={"command": "ls"}, created_at=1_700_000_000.0,
+    )
+
+    record = _record(pending, {"request_type": "tool_approval", "decision": "deny"})
+
+    assert record is None
+
+
+def test_a_failing_record_builder_never_blocks_the_answer(pending, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("twicc.providers.claude_code.ws.answer_record", boom)
+
+    resolve = _resolve(pending, {"action": "submit", "answers": ANSWERS, "selections": SELECTIONS})
+
+    resolve.assert_awaited_once()
+    assert resolve.await_args.kwargs["answer_record"] is None
+    assert isinstance(resolve.await_args.args[2], PermissionResultAllow)
+
+
+def test_a_failing_elicitation_record_never_blocks_the_answer(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("twicc.providers.claude_code.ws.elicitation_record", boom)
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationForm",
+        tool_input={}, created_at=1_700_000_000.0,
+    )
+
+    resolve = _resolve(pending, {"tool_name": "elicitationForm", "action": "decline"})
+
+    assert resolve.await_args.args[2] == {"action": "decline"}
+    assert resolve.await_args.kwargs["answer_record"] is None

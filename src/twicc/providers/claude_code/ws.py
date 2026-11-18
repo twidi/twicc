@@ -14,6 +14,7 @@ Both inbound actions (via ``dispatch``) and outbound on-connect messages
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
@@ -33,6 +34,13 @@ from twicc.providers.claude_code.agent.elicitation import (
 from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
 from twicc.providers.claude_code.pending_question import build_question_response_from_ui
 from twicc.providers.pending_question import QUESTION_ACTIONS
+from twicc.providers.question_answers import (
+    WIDGET,
+    answer_record,
+    elicitation_record,
+    is_recorded_question,
+    selections_from_ui,
+)
 from twicc.providers.claude_code.auth import (
     check_and_broadcast as check_auth_and_broadcast,
     get_auth_message_for_connection,
@@ -43,6 +51,47 @@ from twicc.providers.state import ProviderDisabledError, ensure_provider_running
 from twicc.usage_task import broadcast_usage_updated, get_usage_message_for_connection
 
 logger = logging.getLogger(__name__)
+
+
+def _find_pending(manager, session_id: str, request_id: str):
+    """The live agent's pending request ``request_id``, or ``None``."""
+    process_info = manager.get_agent_info(session_id)
+    if process_info is None:
+        return None
+    return next(
+        (pr for pr in process_info.pending_requests if pr.request_id == request_id),
+        None,
+    )
+
+
+def _question_answer_record(pending, action: str, content: dict) -> dict | None:
+    """The answer record of an ``AskUserQuestion`` widget answer, or ``None``.
+
+    The widget's structured ``selections`` are the only source of a submitted
+    answer: the ``answers`` the agent receives join a multi-select into one
+    string, which cannot be split back without guessing. A payload without
+    readable ``selections`` (a stale bundle) therefore gives no record.
+    """
+    if not is_recorded_question(pending):
+        return None
+    at = datetime.now(UTC).isoformat()
+    if action == "cancel":
+        return answer_record(pending, action="cancel", answers={}, answerer=WIDGET, at=at)
+    selections = selections_from_ui(content.get("selections"))
+    if selections is None:
+        return None
+    return answer_record(pending, action=action, answers=selections, answerer=WIDGET, at=at)
+
+
+def _elicitation_answer_record(pending, tool_name: str, response: dict) -> dict | None:
+    """The answer record of an elicitation answer, or ``None``.
+
+    The pending request must be the elicitation the frame names: anything else
+    would record the form answer against the wrong questions.
+    """
+    if pending is None or pending.tool_name != tool_name or not is_recorded_question(pending):
+        return None
+    return elicitation_record(pending, response, at=datetime.now(UTC).isoformat())
 
 
 def _permission_update_from_dict(data: dict) -> PermissionUpdate:
@@ -321,7 +370,21 @@ class ClaudeCodeWSHandler:
                 # default so the elicitation — and the MCP tool call awaiting
                 # it — isn't left hanging.
                 response = default_elicitation_response()
-            resolved = await manager.resolve_pending_request(session_id, request_id, response)
+            # The record never blocks the answer: a failure here is logged and
+            # the elicitation is still resolved.
+            record = None
+            try:
+                record = _elicitation_answer_record(
+                    _find_pending(manager, session_id, request_id), tool_name, response,
+                )
+            except Exception:
+                logger.exception(
+                    "pending_request_response: cannot build the answer record of %s "
+                    "for session %s", request_id, session_id,
+                )
+            resolved = await manager.resolve_pending_request(
+                session_id, request_id, response, answer_record=record,
+            )
             if not resolved:
                 logger.warning(
                     "pending_request_response: failed to resolve elicitation %s for "
@@ -336,6 +399,9 @@ class ClaudeCodeWSHandler:
                 session_id, request_id,
             )
             return
+
+        # The answer record of a question, for the timeline; ``None`` writes none.
+        record = None
 
         if request_type == "tool_approval":
             decision = content.get("decision")
@@ -368,13 +434,7 @@ class ClaudeCodeWSHandler:
         elif request_type == "ask_user_question":
             # The questions are read back from the pending request, never taken
             # from the payload: the agent must receive the set it asked about.
-            process_info = manager.get_agent_info(session_id)
-            matching = None
-            if process_info is not None:
-                matching = next(
-                    (pr for pr in process_info.pending_requests if pr.request_id == request_id),
-                    None,
-                )
+            matching = _find_pending(manager, session_id, request_id)
             if matching is None:
                 logger.warning(
                     "pending_request_response: no pending request %s for session %s",
@@ -397,6 +457,15 @@ class ClaudeCodeWSHandler:
             response = build_question_response_from_ui(
                 matching, action=action, ui_answers=content.get("answers", {}),
             )
+            # The record never blocks the answer: a failure here is logged and
+            # the request is still resolved below.
+            try:
+                record = _question_answer_record(matching, action, content)
+            except Exception:
+                logger.exception(
+                    "pending_request_response: cannot build the answer record of %s "
+                    "for session %s", request_id, session_id,
+                )
 
         else:
             logger.warning(
@@ -421,7 +490,9 @@ class ClaudeCodeWSHandler:
                         )
                         break  # Only one setMode should be applied
 
-        resolved = await manager.resolve_pending_request(session_id, request_id, response)
+        resolved = await manager.resolve_pending_request(
+            session_id, request_id, response, answer_record=record,
+        )
         if not resolved:
             logger.warning(
                 "pending_request_response: failed to resolve request %s for session %s "
