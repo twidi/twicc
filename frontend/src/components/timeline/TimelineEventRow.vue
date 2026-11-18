@@ -159,6 +159,7 @@ function toggleSession() {
                 :indented="!row.instance"
                 :instance="row.instance"
                 :author-run="row.authorRun ?? null"
+                :answers-expanded="hasMessageText ? messageExpanded : null"
             >
                 <template v-if="hasMessageText" #wording>
                     <button
@@ -170,7 +171,7 @@ function toggleSession() {
                         :aria-controls="messageId"
                         @click="messageExpanded = !messageExpanded"
                     >{{ messageLabel }}<wa-icon
-                        v-if="messageHasMore"
+                        v-if="messageHasMore || vm.answers"
                         class="timeline-message-chevron"
                         :name="messageExpanded ? 'chevron-up' : 'chevron-down'"
                         aria-hidden="true"

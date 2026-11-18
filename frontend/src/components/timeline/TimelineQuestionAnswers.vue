@@ -5,7 +5,10 @@
 //   one per question: header (small) / question / description (muted) / the answer
 // It decides nothing: the view model comes from `describeQuestionAnswers` (utils/timeline/questionAnswers.js). Every
 // string from data is rendered as TEXT with interpolation, never as HTML.
+// Questions, options and free texts can be very long: each one shows on a single line, and one that does not fit opens
+// on a click (TimelineClampText), so an open block stays short and the user picks what to read.
 
+import TimelineClampText from './TimelineClampText.vue'
 import TimelineWordingPart from './TimelineWordingPart.vue'
 
 defineProps({
@@ -23,18 +26,18 @@ defineProps({
                 <template v-if="record.answerer"><template v-if="record.outcomeLabel">{{ ' ' }}</template><span class="timeline-question-answers__answerer">
                     <TimelineWordingPart v-for="(part, index) in record.answerer.parts" :key="index" :part="part" />
                 </span></template>
-                <template v-if="record.message"><template v-if="record.outcomeLabel || record.answerer">{{ ' ' }}</template><span class="timeline-question-answers__message">{{ record.message }}</span></template>
+                <template v-if="record.message"><template v-if="record.outcomeLabel || record.answerer">{{ ' ' }}</template><TimelineClampText block class="timeline-question-answers__message">{{ record.message }}</TimelineClampText></template>
             </div>
             <template v-for="item in record.items" :key="item.key">{{ ' ' }}<div class="timeline-question-answers__item">
-                <template v-if="item.header"><span class="timeline-question-answers__header">{{ item.header }}</span>{{ ' ' }}</template>
-                <span class="timeline-question-answers__question">{{ item.question }}</span>
-                <template v-if="item.description">{{ ' ' }}<span class="timeline-question-answers__description">{{ item.description }}</span></template>
+                <template v-if="item.header"><TimelineClampText block class="timeline-question-answers__header">{{ item.header }}</TimelineClampText>{{ ' ' }}</template>
+                <TimelineClampText block class="timeline-question-answers__question">{{ item.question }}</TimelineClampText>
+                <template v-if="item.description">{{ ' ' }}<TimelineClampText block class="timeline-question-answers__description">{{ item.description }}</TimelineClampText></template>
                 {{ ' ' }}<span class="timeline-question-answers__answer">
-                    <template v-for="(option, index) in item.options" :key="index"><template v-if="index">{{ ' ' }}</template><span class="timeline-question-answers__option">{{ option }}</span></template>
+                    <template v-for="(option, index) in item.options" :key="index"><template v-if="index">{{ ' ' }}</template><span class="timeline-question-answers__option"><TimelineClampText>{{ option }}</TimelineClampText></span></template>
                     <template v-if="item.valueText"><template v-if="item.options.length">{{ ' ' }}</template><span class="timeline-question-answers__value">{{ item.valueText }}</span></template>
-                    <template v-if="item.quotedParts"><template v-if="item.options.length || item.valueText">{{ ' ' }}</template><span class="timeline-question-answers__free-text">
+                    <template v-if="item.quotedParts"><template v-if="item.options.length || item.valueText">{{ ' ' }}</template><TimelineClampText class="timeline-question-answers__free-text">
                         <TimelineWordingPart v-for="(part, index) in item.quotedParts" :key="index" :part="part" />
-                    </span>{{ ' ' }}<span class="timeline-question-answers__free-text-label">{{ item.freeTextLabel }}</span></template>
+                    </TimelineClampText>{{ ' ' }}<span class="timeline-question-answers__free-text-label">{{ item.freeTextLabel }}</span></template>
                     <span v-if="item.statusLabel" class="timeline-question-answers__status">{{ item.statusLabel }}</span>
                 </span>
             </div></template>
@@ -69,10 +72,9 @@ defineProps({
     font-weight: var(--wa-font-weight-semibold);
 }
 
-/* The form message is prose of its own: its own line under the outcome. */
+/* The form message is prose of its own: its own line under the outcome (one line until opened, TimelineClampText). */
 .timeline-question-answers__message {
-    display: block;
-    white-space: pre-wrap;
+    margin-block-start: 0.1em;
 }
 
 .timeline-question-answers__item {
@@ -103,9 +105,11 @@ defineProps({
     display: block;
 }
 
-/* Each selected option is its own chip; the real space between two chips is part of the copied text. */
+/* Each selected option is its own chip; the real space between two chips is part of the copied text. A long option
+   stays on one line inside its chip (never wider than the answer line) until it is opened. */
 .timeline-question-answers__option {
     display: inline-block;
+    max-width: 100%;
     padding-inline: var(--wa-space-2xs);
     margin-block: 0.1em;
     border-radius: var(--wa-border-radius-s);
@@ -115,10 +119,6 @@ defineProps({
 
 .timeline-question-answers__value {
     font-weight: var(--wa-font-weight-semibold);
-}
-
-.timeline-question-answers__free-text {
-    white-space: pre-wrap;
 }
 
 .timeline-question-answers__free-text-label,

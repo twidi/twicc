@@ -47,7 +47,8 @@ const Mention = compileComponent(new URL('./TimelineSessionMention.vue', import.
     '../ui/ScrollableText.vue': ScrollableText,
 })
 const WordingPart = compileComponent(new URL('./TimelineWordingPart.vue', import.meta.url), { './TimelineSessionMention.vue': Mention })
-const QuestionAnswers = compileComponent(new URL('./TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart })
+const ClampText = compileComponent(new URL('./TimelineClampText.vue', import.meta.url), {})
+const QuestionAnswers = compileComponent(new URL('./TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart, './TimelineClampText.vue': ClampText })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
 const Line = compileComponent(new URL('./TimelineEventLine.vue', import.meta.url), {
     '../../stores/settings': { useSettingsStore: () => ({ isTouchDevice: false }) },
@@ -1025,8 +1026,20 @@ test('an ended question row renders its answers block', async t => {
     // An agent author through the CLI: the row shows its "by ..." label, so the order of the block can be checked.
     const root = await render(t, [make('awaiting_input.ended', { actor: 'agent', via: 'cli', actor_ref: 's1', data: { request_type: 'ask_user_question', answers: [answerRecord()] } })])
     assert.equal(textOf(byClass(root, 'timeline-wording')[0]), 'Question partly answered')
+    // Closed by default: the wording is the toggle, with its chevron.
+    assert.equal(byClass(root, 'timeline-question-answers').length, 0)
+    const [toggle] = byClass(root, 'timeline-answers-toggle')
+    assert.equal(toggle.type, 'button')
+    assert.equal(toggle.props.type, 'button')
+    assert.equal(toggle.props['aria-expanded'], 'false')
+    assert.equal(byClass(toggle, 'timeline-answers-chevron')[0].props.name, 'chevron-down')
+    toggle.props.onClick()
+    await flush()
+    assert.equal(toggle.props['aria-expanded'], 'true')
+    assert.equal(byClass(toggle, 'timeline-answers-chevron')[0].props.name, 'chevron-up')
     const [block] = byClass(root, 'timeline-question-answers')
     assert.ok(block)
+    assert.equal(block.props.id, toggle.props['aria-controls'], 'the toggle points at the block it opens')
     assert.equal(block.props.role, 'group')
     assert.equal(block.props['aria-label'], 'Answers')
     const blockText = textOf(block)
@@ -1049,11 +1062,24 @@ test('an ended question row renders its answers block', async t => {
     assert.ok(authorIndex >= 0, 'the row shows its author label')
     assert.ok(blockIndex >= 0 && blockIndex < authorIndex, 'the block comes before the author label')
     assert.equal(authorIndex, order.length - 1, 'the author label stays the last line')
+    // A second click closes it again.
+    toggle.props.onClick()
+    await flush()
+    assert.equal(byClass(root, 'timeline-question-answers').length, 0)
+})
+
+test('a row without answers has no answers toggle', async t => {
+    const root = await render(t, [make('awaiting_input.ended', { data: { request_type: 'ask_user_question' } })])
+    assert.equal(byClass(root, 'timeline-answers-toggle').length, 0)
+    assert.equal(byClass(root, 'timeline-answers-chevron').length, 0)
+    assert.equal(byClass(root, 'timeline-wording')[0].type, 'span')
 })
 
 test('an answers block with a cli answerer and several records shows each head line', async t => {
     const answers = [answerRecord({ outcome: 'declined', answerer: { source: 'cli', session_id: 'parent' } }), answerRecord({ outcome: 'answered', message: 'Fill it' })]
     const root = await render(t, [make('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers } })])
+    byClass(root, 'timeline-answers-toggle')[0].props.onClick()
+    await flush()
     const heads = byClass(root, 'timeline-question-answers__head')
     assert.equal(heads.length, 2)
     assert.match(textOf(heads[0]), /^Declined via the CLI, from The parent$/)
@@ -1063,11 +1089,21 @@ test('an answers block with a cli answerer and several records shows each head l
 test('an async user message row shows the block and only the typed text', async t => {
     const data = { text: '::: Answers\n\n- Database? PostgreSQL\n:::\n\nmine', answers: [answerRecord()], answers_typed_text: 'mine' }
     const root = await render(t, [make('user_message.sent', { data })])
+    // One toggle: the message label opens the typed text and the answers together, and shows its chevron.
+    assert.equal(byClass(root, 'timeline-question-answers').length, 0)
+    assert.equal(byClass(root, 'timeline-answers-toggle').length, 0)
+    const [label] = byClass(root, 'timeline-message-label')
+    assert.equal(byClass(label, 'timeline-message-chevron').length, 1)
+    label.props.onClick()
+    await flush()
     assert.equal(byClass(root, 'timeline-question-answers').length, 1)
     assert.equal(textOf(byClass(root, 'timeline-message-excerpt')[0]), 'mine')
     assert.doesNotMatch(textOf(root), /::: Answers/)
-    // Nothing typed: no message text, only the block.
+    // Nothing typed: no message text, the line's own toggle opens the block.
     const empty = await render(t, [make('user_message.sent', { data: { ...data, answers_typed_text: '' } })])
+    assert.equal(byClass(empty, 'timeline-question-answers').length, 0)
+    byClass(empty, 'timeline-answers-toggle')[0].props.onClick()
+    await flush()
     assert.equal(byClass(empty, 'timeline-question-answers').length, 1)
     assert.equal(byClass(empty, 'timeline-message-label').length, 0)
     assert.equal(byClass(empty, 'timeline-message-excerpt').length, 0)

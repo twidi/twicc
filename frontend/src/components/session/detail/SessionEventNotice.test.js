@@ -16,7 +16,8 @@ const Mention = compileComponent(new URL('../../timeline/TimelineSessionMention.
     '../ui/ScrollableText.vue': { props: ['text'], setup: props => () => Vue.h('div', props.text) },
 })
 const WordingPart = compileComponent(new URL('../../timeline/TimelineWordingPart.vue', import.meta.url), { './TimelineSessionMention.vue': Mention })
-const QuestionAnswers = compileComponent(new URL('../../timeline/TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart })
+const ClampText = compileComponent(new URL('../../timeline/TimelineClampText.vue', import.meta.url), {})
+const QuestionAnswers = compileComponent(new URL('../../timeline/TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart, './TimelineClampText.vue': ClampText })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
 const settings = Vue.reactive({ areMessageTimestampsShown: true, isTouchDevice: false })
 const Line = compileComponent(new URL('../../timeline/TimelineEventLine.vue', import.meta.url), {
@@ -78,7 +79,12 @@ test('a chat notice of an ended question shows its answers block', async t => {
     const answers = [{ request_id: 'r', tool_name: 'AskUserQuestion', outcome: 'answered', answered_at: '2026-10-27T14:32:00Z', answerer: { source: 'widget', session_id: null }, message: null,
         questions: [{ id: '1', header: '', question: 'Database?', description: null, status: 'answered', options: ['PostgreSQL', 'SQLite'], text: null, value: null }] }]
     const root = await mount(t, event('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers } }))
-    const [block] = descendants(root, n => String(n.props.class ?? '').split(' ').includes('timeline-question-answers'))
+    const byClass = name => descendants(root, n => String(n.props.class ?? '').split(' ').includes(name))
+    // Closed by default in the chat too: the wording opens it.
+    assert.equal(byClass('timeline-question-answers').length, 0)
+    byClass('timeline-answers-toggle')[0].props.onClick()
+    await flush()
+    const [block] = byClass('timeline-question-answers')
     assert.ok(block, 'the answers block is rendered')
     assert.equal(block.props.role, 'group')
     assert.equal(block.props['aria-label'], 'Answers')

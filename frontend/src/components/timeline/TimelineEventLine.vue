@@ -4,7 +4,7 @@
 // looks the same in both. It decides nothing: the view model comes from `describeEvent` (utils/timeline/). Every
 // string from data is rendered as TEXT with interpolation, never as HTML.
 
-import { computed, ref, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useSettingsStore } from '../../stores/settings'
 import { splitLastWord } from '../../utils/timeline/parts'
 import AppTooltip from '../ui/AppTooltip.vue'
@@ -26,6 +26,9 @@ const props = defineProps({
     /** Place in its author run (`authorRunPosition`, utils/timeline/authorLabel.js): the "by ..." label shows once,
      *  under the run's last row, and a rule joins the rows of a run. Null: the label shows on its own row. */
     authorRun: { type: String, default: null },
+    /** Whether the answers block is open, when the parent owns the toggle (a message row: its label opens the text and
+     *  the answers together). Null: the line owns it, and its wording becomes the toggle. */
+    answersExpanded: { type: Boolean, default: null },
 })
 
 // Inside a run, only the last row carries the label.
@@ -41,6 +44,15 @@ const tooltipTrigger = computed(() => (settingsStore.isTouchDevice ? 'click' : '
 const expanded = ref(false)
 // Unique per row, so the toggle can point at the text it shows.
 const errorRestId = computed(() => `timeline-error-rest-${props.eventId}`)
+
+// The answers of a question are closed by default (they can be long): the wording opens them, like a message label.
+// The same event can show in the Timeline and in the chat at once, so the id comes from useId, not from the event.
+const answersId = `timeline-answers-${useId()}`
+const answersOpen = ref(false)
+// Virtual rows can receive a different event without remounting this component.
+watch(() => props.eventId, () => { answersOpen.value = false }, { flush: 'sync' })
+const answersToggle = computed(() => !!props.vm.answers && props.answersExpanded === null)
+const answersShown = computed(() => !!props.vm.answers && (props.answersExpanded ?? answersOpen.value))
 </script>
 
 <template>
@@ -49,16 +61,34 @@ const errorRestId = computed(() => `timeline-error-rest-${props.eventId}`)
         <div class="timeline-row-main">
             <!-- The parts of utils/timeline/parts.js. The tags are inline content of the wording, glued to its last
                  word: they wrap together, a tag is never on a line of its own. -->
-            <slot name="wording"><span class="timeline-wording">
+            <!-- With answers, the wording is the toggle of the answers block, its chevron right after the last word. -->
+            <slot name="wording"><component
+                :is="answersToggle ? 'button' : 'span'"
+                class="timeline-wording"
+                :class="{ 'timeline-answers-toggle': answersToggle }"
+                v-bind="answersToggle ? { type: 'button', 'aria-expanded': answersOpen ? 'true' : 'false', 'aria-controls': answersId } : {}"
+                @click="answersToggle && (answersOpen = !answersOpen)"
+            >
                 <TimelineWordingPart v-for="(part, index) in wording.lead" :key="index" :part="part" />
                 <span v-if="vm.tags.length" class="timeline-tag-glue">
-                    <TimelineWordingPart v-for="(part, index) in wording.last ?? []" :key="`last-${index}`" :part="part" /><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="neutral" class="timeline-tag">{{ tag }}</wa-tag></template>
+                    <TimelineWordingPart v-for="(part, index) in wording.last ?? []" :key="`last-${index}`" :part="part" /><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="neutral" class="timeline-tag">{{ tag }}</wa-tag></template><wa-icon
+                        v-if="answersToggle"
+                        class="timeline-answers-chevron"
+                        :name="answersOpen ? 'chevron-up' : 'chevron-down'"
+                        aria-hidden="true"
+                    ></wa-icon>
                 </span>
-            </span></slot>
+                <wa-icon
+                    v-else-if="answersToggle"
+                    class="timeline-answers-chevron"
+                    :name="answersOpen ? 'chevron-up' : 'chevron-down'"
+                    aria-hidden="true"
+                ></wa-icon>
+            </component></slot>
             <template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template>
             <!-- The answers of a question (a block), before the author label: the run elbow ends on the author line,
                  which must stay the last line of the row. -->
-            <template v-if="vm.answers">{{ ' ' }}<TimelineQuestionAnswers :records="vm.answers" /></template>
+            <template v-if="answersShown">{{ ' ' }}<TimelineQuestionAnswers :id="answersId" :records="vm.answers" /></template>
             <!-- The author on a line of its own, always one line: a session title is cut with an ellipsis, its full
                  title in the tooltip. A real space before it keeps a copied row readable. -->
             <template v-if="showAuthor">{{ ' ' }}<span class="timeline-author">
@@ -190,6 +220,41 @@ const errorRestId = computed(() => `timeline-error-rest-${props.eventId}`)
 
 .timeline-event-line--instance .timeline-wording {
     font-weight: var(--wa-font-weight-semibold);
+}
+
+/* The wording of a row with answers: the toggle of its answers block, with the look of the wording (Web Awesome's
+   native.css styles every <button>, in a layer: these rules win, `user-select` included so the row stays copyable). */
+.timeline-answers-toggle {
+    appearance: none;
+    display: inline;
+    border: none;
+    background: none;
+    padding: 0;
+    margin: 0;
+    height: auto;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    white-space: normal;
+    vertical-align: baseline;
+    cursor: pointer;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+.timeline-answers-toggle:hover {
+    text-decoration: underline;
+}
+
+.timeline-answers-toggle:focus-visible {
+    outline: var(--wa-focus-ring);
+    outline-offset: var(--wa-focus-ring-offset);
+}
+
+.timeline-answers-chevron {
+    margin-inline-start: var(--wa-space-2xs);
+    font-size: 0.75em;
+    color: var(--wa-color-text-quiet);
 }
 
 /* The last word and the tag move to the next line together. An inline block: a last word longer than the line
