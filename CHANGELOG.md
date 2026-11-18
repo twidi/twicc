@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Question answers in the timeline** — When you answer an agent's question, the timeline and the chat now keep what you chose or typed for each question.
 - **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
 
 ### Changed
