@@ -8,11 +8,13 @@ import { i18n } from '../../i18n/index.js'
 // Every field of every kind has a fallback (design 6.1.3): a malformed or future payload never breaks a row.
 // Every string that comes from data stays a plain string here; the components render it as TEXT, never as HTML.
 
+import { validAnswerRecords } from './answerRecords.js'
 import { describeAuthor } from './authorLabel.js'
 import { describeBackgroundWork } from './backgroundBadge.js'
 import { ESTIMATED_MARK, formatClock, formatFullTime, parseOccurredAt, splitFirstLine, truncateText } from './eventTime.js'
 import { formatFullDateTime } from '../date.js'
 import { arrowPart, messageParts, textPart, valuePart } from './parts.js'
+import { describeQuestionAnswers } from './questionAnswers.js'
 import { describeSettingsChange } from './settingsDiff.js'
 import { sessionMention } from './sessions.js'
 
@@ -187,21 +189,35 @@ const AWAITING = {
 }
 const AWAITING_OTHER = { started: (tool) => withTool(i18n.global.t('session.timeline.waitingInput'), tool), ended: () => [text(i18n.global.t('session.timeline.inputHandled'))] }
 
+/** The wording and icon of an ended question row with one answer record, by its outcome: [text, icon]. */
+const QUESTION_OUTCOMES = {
+    get answered() { return [i18n.global.t('session.timeline.answered'), 'circle-check'] },
+    get skipped() { return [i18n.global.t('session.timeline.answered'), 'circle-check'] },
+    get partial() { return [i18n.global.t('session.timeline.questionPartial'), 'circle-check'] },
+    get declined() { return [i18n.global.t('session.timeline.questionDeclined'), 'circle-xmark'] },
+    get interrupted() { return [i18n.global.t('session.timeline.questionInterrupted'), 'circle-stop'] },
+}
+
 /** The tag of an auto-denied request: "no answer in 2 min", from the delay stored with the event (null when absent). */
 function noAnswerTag(seconds) {
     if (!Number.isFinite(seconds) || seconds <= 0) return null
     return seconds % 60 === 0 ? i18n.global.t('session.timeline.noAnswerMinutes', { count: seconds / 60 }) : i18n.global.t('session.timeline.noAnswerSeconds', { count: seconds })
 }
 
-function describeAwaiting(event, data, phase) {
+function describeAwaiting(event, data, phase, context) {
     const wording = (lookup(AWAITING, data.request_type) ?? AWAITING_OTHER)[phase]
     const autoDenied = phase === 'ended' && event.reason === AUTO_DENIED_REASON
+    const records = phase === 'ended' ? validAnswerRecords(data.answers) : null
+    // A question row with one record of a known outcome: the wording says it, the block does not repeat it. An auto-denied row keeps its
+    // icon, severity and tag (spec 7.1). Several records, an unknown outcome or an approval row: each record says it.
+    const outcome = data.request_type === 'ask_user_question' && records?.length === 1 ? lookup(QUESTION_OUTCOMES, records[0].outcome) : undefined
     return {
-        icon: phase === 'started' ? 'hand' : autoDenied ? 'clock' : 'circle-check',
+        icon: phase === 'started' ? 'hand' : autoDenied ? 'clock' : outcome ? outcome[1] : 'circle-check',
         severity: phase === 'started' || autoDenied ? 'warning' : 'neutral',
-        parts: wording(toolName(data), event.reason),
+        parts: outcome ? [text(outcome[0])] : wording(toolName(data), event.reason),
         tags: [autoDenied ? noAnswerTag(data.auto_deny_after) : null],
         saysAutomatic: autoDenied,
+        answers: describeQuestionAnswers(records, { showOutcome: !outcome, sessions: context.sessions, isSubagent: context.isSubagent }),
     }
 }
 
@@ -301,7 +317,10 @@ function describeKind(event, data, context, author) {
         case 'settings.changed': return describeSettings(event, data, context)
         case 'process.started': return describeProcessStarted(event, data)
         case 'process.ended': return describeProcessEnded(event, data, context)
-        case 'user_message.sent': return { icon: 'comment', severity: 'neutral', ...plain(i18n.global.t('session.timeline.userMessage')) }
+        case 'user_message.sent': return {
+            icon: 'comment', severity: 'neutral', ...plain(i18n.global.t('session.timeline.userMessage')),
+            answers: describeQuestionAnswers(data.answers, { showOutcome: true, sessions: context.sessions, isSubagent: context.isSubagent }),
+        }
         case 'assistant_message.sent': return { icon: 'robot', severity: 'neutral', ...plain(i18n.global.t('session.timeline.assistantMessage')) }
         case 'turn.started': return { icon: 'robot', severity: 'neutral', ...plain(i18n.global.t('session.timeline.turnStarted')) }
         case 'turn.ended': {
@@ -313,8 +332,8 @@ function describeKind(event, data, context, author) {
             const trigger = lookup(COMPACTION_TRIGGERS, data.trigger)
             return { icon: 'compress', severity: 'neutral', parts: [text(i18n.global.t('session.timeline.compactionCompleted'))], tags: [trigger ?? null], saysAutomatic: true }
         }
-        case 'awaiting_input.started': return describeAwaiting(event, data, 'started')
-        case 'awaiting_input.ended': return describeAwaiting(event, data, 'ended')
+        case 'awaiting_input.started': return describeAwaiting(event, data, 'started', context)
+        case 'awaiting_input.ended': return describeAwaiting(event, data, 'ended', context)
         case 'pinned.started': return describePinned(event, data, 'started')
         case 'pinned.ended': return describePinned(event, data, 'ended')
         case 'workflow.started': return describeWorkflowStarted(event, data)
@@ -356,6 +375,8 @@ function describeTime(event, context) {
  *   "TwiCC shutdown", "hybrid CLI", "project"), then its source ("automatic", "from Codex").
  * @property {{text: string, title: string}|null} badge - Background-work badge of `turn.ended`.
  * @property {{first: string, rest: string}|null} detail - Monospace first line of an error, with the rest behind an expand control.
+ * @property {Array<import('./questionAnswers.js').RecordView>|null} answers - The answers block of an ended question and
+ *   of an async user message (questionAnswers.js); null when the row has no valid answer record.
  * @property {import('./authorLabel.js').AuthorLabel} author
  * @property {{text: string, estimated: boolean, caption: string|null, full: string}} time
  * @property {string} tooltip - Technical details, one per line.
@@ -397,6 +418,7 @@ export function describeEvent(event, context) {
         tags,
         badge: described.badge ?? null,
         detail: described.detail ?? null,
+        answers: described.answers ?? null,
         author,
         time,
         tooltip: lines.join('\n'),

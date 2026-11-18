@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { isPlainObject, validAnswerRecords } from './answerRecords.js'
 
 // Parse only. The collapsed excerpt never renders HTML or loads the Markdown renderer's store dependencies.
 const markdown = new MarkdownIt({ html: false })
@@ -26,10 +27,18 @@ export function showsMessageText(kind) {
     return Object.hasOwn(TEXT_ROLES, kind)
 }
 
+/** The text a message row shows. With answers (an async Codex send), `data.text` holds the formatted answers too: the
+ *  answers block shows them, so the row shows only what the user typed. */
+function messageText(data) {
+    if (!isPlainObject(data)) return ''
+    if (validAnswerRecords(data.answers) !== null) return typeof data.answers_typed_text === 'string' ? data.answers_typed_text : ''
+    return typeof data.text === 'string' ? data.text : ''
+}
+
 /** Describe only saved message events. The kind identifies the role; the event origin does not. */
 export function describeMessageSnapshot(kind, data) {
     const role = Object.hasOwn(TEXT_ROLES, kind) ? TEXT_ROLES[kind] : null
-    const text = role && data && typeof data === 'object' && !Array.isArray(data) && typeof data.text === 'string' ? data.text : ''
+    const text = role ? messageText(data) : ''
     const expandable = text.trim().length > 0
     const lines = expandable ? plainText(markdown.parse(text, {})).split(/\n+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean) : []
     const hasMoreLines = lines.length > 1

@@ -429,3 +429,75 @@ test('compaction.completed: its trigger is a tag, once, and an unknown trigger h
     assert.deepEqual(describe('compaction.completed', { actor: 'system', data: { trigger: 'auto' } }).tags, ['automatic'])
     assert.deepEqual(describe('compaction.completed', { actor: 'agent', data: { trigger: 'other' } }).tags, [])
 })
+
+const answerRecord = (outcome, fields = {}) => ({
+    request_id: 'r1', tool_name: 'AskUserQuestion', outcome, answered_at: '2026-10-14T14:32:07Z', answerer: { source: 'widget', session_id: null },
+    message: null, questions: [{ id: '1', header: '', question: 'Database?', description: null, status: 'answered', options: ['PostgreSQL'], text: null, value: null }],
+    ...fields,
+})
+const endedQuestion = (answers, fields = {}) => describe('awaiting_input.ended', { ...fields, data: { request_type: 'ask_user_question', tool_name: 'AskUserQuestion', answers, ...fields.data } })
+
+test('a single-record question row says its outcome', () => {
+    for (const [outcome, wording, icon] of [
+        ['answered', 'Question answered', 'circle-check'], ['skipped', 'Question answered', 'circle-check'],
+        ['partial', 'Question partly answered', 'circle-check'], ['declined', 'Question declined', 'circle-xmark'],
+        ['interrupted', 'Question left unanswered', 'circle-stop'],
+    ]) {
+        const vm = endedQuestion([answerRecord(outcome)])
+        assert.deepEqual([words(vm), vm.icon, vm.severity], [wording, icon, 'neutral'], outcome)
+        assert.equal(vm.answers.length, 1)
+        assert.equal(vm.answers[0].outcomeLabel, null, outcome)
+        assert.deepEqual(vm.answers[0].items[0].options, ['PostgreSQL'])
+    }
+})
+
+test('a multi-record or approval row keeps its wording and shows each outcome', () => {
+    const several = endedQuestion([answerRecord('declined'), answerRecord('answered')])
+    assert.deepEqual([words(several), several.icon], ['Question answered', 'circle-check'])
+    assert.deepEqual(several.answers.map(view => view.outcomeLabel), ['Declined', 'Answered'])
+    const approval = describe('awaiting_input.ended', { data: { request_type: 'tool_approval', answers: [answerRecord('declined')] } })
+    assert.deepEqual([words(approval), approval.icon], ['Approval handled', 'circle-check'])
+    assert.equal(approval.answers[0].outcomeLabel, 'Declined')
+})
+
+test('an auto-denied approval row with a record keeps its auto-deny wording', () => {
+    const vm = describe('awaiting_input.ended', { reason: 'auto_denied', data: { request_type: 'tool_approval', auto_deny_after: 120, answers: [answerRecord('declined')] } })
+    assert.deepEqual([words(vm), vm.icon, vm.severity], ['Approval denied automatically', 'clock', 'warning'])
+    assert.deepEqual(vm.tags, ['no answer in 2 min'])
+    assert.equal(vm.answers[0].outcomeLabel, 'Declined')
+})
+
+test('an auto-denied question row follows its outcome with the auto-deny icon', () => {
+    const vm = endedQuestion([answerRecord('declined')], { reason: 'auto_denied', data: { auto_deny_after: 120 } })
+    assert.deepEqual([words(vm), vm.icon, vm.severity], ['Question declined', 'clock', 'warning'])
+    assert.deepEqual(vm.tags, ['no answer in 2 min'])
+    assert.equal(vm.answers[0].outcomeLabel, null)
+})
+
+test('an unknown or malformed outcome keeps the current wording', () => {
+    for (const [answers, hasView] of [
+        ['x', false], [[null], false], [[{ outcome: 'future', questions: [] }], true], [[{ outcome: 'constructor', questions: [] }], true],
+        [[{ outcome: 3, questions: [] }], true],
+    ]) {
+        const vm = endedQuestion(answers)
+        assert.deepEqual([words(vm), vm.icon, vm.severity], ['Question answered', 'circle-check', 'neutral'], JSON.stringify(answers))
+        assert.equal(vm.answers !== null, hasView, JSON.stringify(answers))
+        if (hasView) assert.equal(vm.answers[0].outcomeLabel, null)
+    }
+})
+
+test('a row without answers is unchanged', () => {
+    const vm = describe('awaiting_input.ended', { data: { request_type: 'ask_user_question', tool_name: 'AskUserQuestion' } })
+    assert.equal(vm.answers, null)
+    assert.deepEqual([words(vm), vm.icon], ['Question answered', 'circle-check'])
+    assert.equal(describe('awaiting_input.started', { data: { request_type: 'ask_user_question', answers: [answerRecord('answered')] } }).answers, null)
+    assert.equal(describe('turn.started').answers, null)
+    assert.equal(describe('user_message.sent', { data: { text: 'Hello' } }).answers, null)
+})
+
+test('a user message with async answers carries them', () => {
+    const vm = describe('user_message.sent', { data: { text: '::: Answers', answers: [answerRecord('skipped', { tool_name: 'request_user_input_async' })], answers_typed_text: '' } })
+    assert.equal(words(vm), 'User message')
+    assert.equal(vm.answers.length, 1)
+    assert.equal(vm.answers[0].outcomeLabel, 'Not answered')
+})

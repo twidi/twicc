@@ -16,11 +16,12 @@ const Mention = compileComponent(new URL('../../timeline/TimelineSessionMention.
     '../ui/ScrollableText.vue': { props: ['text'], setup: props => () => Vue.h('div', props.text) },
 })
 const WordingPart = compileComponent(new URL('../../timeline/TimelineWordingPart.vue', import.meta.url), { './TimelineSessionMention.vue': Mention })
+const QuestionAnswers = compileComponent(new URL('../../timeline/TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
 const settings = Vue.reactive({ areMessageTimestampsShown: true, isTouchDevice: false })
 const Line = compileComponent(new URL('../../timeline/TimelineEventLine.vue', import.meta.url), {
     '../../stores/settings': { useSettingsStore: () => settings }, '../ui/AppTooltip.vue': AppTooltip, './TimelineSessionMention.vue': Mention,
-    '../../utils/timeline/parts': parts, './TimelineWordingPart.vue': WordingPart,
+    '../../utils/timeline/parts': parts, './TimelineWordingPart.vue': WordingPart, './TimelineQuestionAnswers.vue': QuestionAnswers,
 })
 const Notice = compileComponent(new URL('./SessionEventNotice.vue', import.meta.url), {
     '../../../stores/settings': { useSettingsStore: () => settings },
@@ -72,4 +73,17 @@ test('the time follows the message timestamps setting; the wording is not semibo
     const shown = await mount(t, event('turn.started'))
     assert.equal(descendants(shown, n => String(n.props.class).includes('timeline-time')).length, 1)
     assert.equal(descendants(shown, n => n.props?.class === 'app-tooltip').length, 1)
+})
+test('a chat notice of an ended question shows its answers block', async t => {
+    const answers = [{ request_id: 'r', tool_name: 'AskUserQuestion', outcome: 'answered', answered_at: '2026-10-27T14:32:00Z', answerer: { source: 'widget', session_id: null }, message: null,
+        questions: [{ id: '1', header: '', question: 'Database?', description: null, status: 'answered', options: ['PostgreSQL', 'SQLite'], text: null, value: null }] }]
+    const root = await mount(t, event('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers } }))
+    const [block] = descendants(root, n => String(n.props.class ?? '').split(' ').includes('timeline-question-answers'))
+    assert.ok(block, 'the answers block is rendered')
+    assert.equal(block.props.role, 'group')
+    assert.equal(block.props['aria-label'], 'Answers')
+    assert.match(text(block), /Database\?/)
+    assert.match(text(block), /PostgreSQL SQLite/)
+    const main = descendants(root, n => String(n.props.class ?? '').split(' ').includes('timeline-row-main'))[0]
+    assert.ok(descendants(main, n => n === block).length === 1, 'the block is inside the main column')
 })

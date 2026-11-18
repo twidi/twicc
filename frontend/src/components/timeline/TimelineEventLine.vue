@@ -1,5 +1,5 @@
 <script setup>
-// TimelineEventLine.vue - One event line: icon | wording, tags, badge, author label, error detail | time.
+// TimelineEventLine.vue - One event line: icon | wording, tags, badge, answers, author label, error detail | time.
 // Shared by the Timeline (TimelineEventRow, inside a session block) and the chat (SessionEventNotice), so an event
 // looks the same in both. It decides nothing: the view model comes from `describeEvent` (utils/timeline/). Every
 // string from data is rendered as TEXT with interpolation, never as HTML.
@@ -8,6 +8,7 @@ import { computed, ref, useId } from 'vue'
 import { useSettingsStore } from '../../stores/settings'
 import { splitLastWord } from '../../utils/timeline/parts'
 import AppTooltip from '../ui/AppTooltip.vue'
+import TimelineQuestionAnswers from './TimelineQuestionAnswers.vue'
 import TimelineSessionMention from './TimelineSessionMention.vue'
 import TimelineWordingPart from './TimelineWordingPart.vue'
 
@@ -55,6 +56,9 @@ const errorRestId = computed(() => `timeline-error-rest-${props.eventId}`)
                 </span>
             </span></slot>
             <template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template>
+            <!-- The answers of a question (a block), before the author label: the run elbow ends on the author line,
+                 which must stay the last line of the row. -->
+            <template v-if="vm.answers">{{ ' ' }}<TimelineQuestionAnswers :records="vm.answers" /></template>
             <!-- The author on a line of its own, always one line: a session title is cut with an ellipsis, its full
                  title in the tooltip. A real space before it keeps a copied row readable. -->
             <template v-if="showAuthor">{{ ' ' }}<span class="timeline-author">

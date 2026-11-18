@@ -28,7 +28,7 @@ import { SUMMARY_ICON_SRC } from '../../utils/summaryIcon'
 import { RouterLink } from 'vue-router'
 import { useDataStore } from '../../stores/data'
 import { describeEvent } from '../../utils/timeline/describeEvent'
-import { showsMessageText } from '../../utils/timeline/messageSnapshot'
+import { describeMessageSnapshot, showsMessageText } from '../../utils/timeline/messageSnapshot'
 import ProjectBadge from '../project/ProjectBadge.vue'
 import TimelineSessionMention from './TimelineSessionMention.vue'
 import TimelineEventLine from './TimelineEventLine.vue'
@@ -60,7 +60,8 @@ const rail = computed(() => props.row.rail ?? null)
 const railEnd = computed(() => (rail.value?.role === 'end' || rail.value?.role === 'start' ? rail.value.role : null))
 // A message, or an event that shows a text like one (the instructions of a /compact, a compaction summary).
 const isMessage = computed(() => showsMessageText(props.row.event.kind))
-const hasMessageText = computed(() => isMessage.value && typeof props.row.event.data?.text === 'string' && !!props.row.event.data.text.trim())
+// The text the row shows (describeMessageSnapshot): only what the user typed when the message carries answers.
+const hasMessageText = computed(() => isMessage.value && describeMessageSnapshot(props.row.event.kind, props.row.event.data).expandable)
 const messageExpanded = ref(false)
 const summary = useMessageSummary(() => props.row.event.kind === 'assistant_message.sent'
     ? { event_id: props.row.event.id } : null)

@@ -57,3 +57,18 @@ test('a compaction shows its text like a message: the instructions as the user, 
     assert.equal(describeMessageSnapshot('compaction.completed', { text: null }).expandable, false)
     assert.equal(describeMessageSnapshot('turn.ended', { text: 'x' }).role, null)
 })
+
+test('a message with answers shows only the typed text', () => {
+    const answers = [{ outcome: 'answered', questions: [] }]
+    const vm = describeMessageSnapshot('user_message.sent', { text: '::: Answers…\n\nmine', answers, answers_typed_text: 'mine' })
+    assert.equal(vm.text, 'mine')
+    assert.equal(vm.excerpt, 'mine')
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: '::: Answers…', answers, answers_typed_text: '' }).expandable, false)
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: '::: Answers…', answers }).text, '')
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: '::: Answers…', answers, answers_typed_text: 4 }).text, '')
+})
+
+test('invalid answers never hide the message text', () => {
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: 'full', answers: [{}], answers_typed_text: '' }).text, 'full')
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: 'full', answers: 'x', answers_typed_text: '' }).text, 'full')
+})

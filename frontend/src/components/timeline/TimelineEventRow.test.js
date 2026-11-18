@@ -47,6 +47,7 @@ const Mention = compileComponent(new URL('./TimelineSessionMention.vue', import.
     '../ui/ScrollableText.vue': ScrollableText,
 })
 const WordingPart = compileComponent(new URL('./TimelineWordingPart.vue', import.meta.url), { './TimelineSessionMention.vue': Mention })
+const QuestionAnswers = compileComponent(new URL('./TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
 const Line = compileComponent(new URL('./TimelineEventLine.vue', import.meta.url), {
     '../../stores/settings': { useSettingsStore: () => ({ isTouchDevice: false }) },
@@ -54,6 +55,7 @@ const Line = compileComponent(new URL('./TimelineEventLine.vue', import.meta.url
     '../../utils/timeline/parts': partsModule,
     './TimelineSessionMention.vue': Mention,
     './TimelineWordingPart.vue': WordingPart,
+    './TimelineQuestionAnswers.vue': QuestionAnswers,
 })
 const SpeechButton = compileComponent(new URL('../ui/TextToSpeechButton.vue', import.meta.url), {
     '../../stores/textToSpeech': speechModule,
@@ -1009,4 +1011,62 @@ test('a compaction shows its text like a message, keeps its tag, and offers no s
     assert.equal(byClass(requested, 'timeline-message-label').length, 0, 'no instructions: a plain line')
     assert.equal(byClass(requested, 'timeline-row-message').length, 0, 'and no room kept for a text')
     assert.match(textOf(byClass(requested, 'timeline-wording')[0]), /Compaction requested/)
+})
+
+const answerEntry = (fields) => ({ id: '1', header: '', question: 'Q?', description: null, status: 'answered', options: [], text: null, value: null, ...fields })
+const answerRecord = (fields = {}) => ({
+    request_id: 'r1', tool_name: 'AskUserQuestion', outcome: 'partial', answered_at: '2026-10-14T14:32:07Z', answerer: { source: 'widget', session_id: null }, message: null,
+    questions: [answerEntry({ header: 'DB', question: 'Database?', options: ['PostgreSQL', 'SQLite'] }), answerEntry({ question: 'Strategy?', text: 'keep both' }),
+        answerEntry({ question: 'Deadline?', status: 'skipped' })],
+    ...fields,
+})
+
+test('an ended question row renders its answers block', async t => {
+    const root = await render(t, [make('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers: [answerRecord()] } })])
+    assert.equal(textOf(byClass(root, 'timeline-wording')[0]), 'Question partly answered')
+    const [block] = byClass(root, 'timeline-question-answers')
+    assert.ok(block)
+    assert.equal(block.props.role, 'group')
+    assert.equal(block.props['aria-label'], 'Answers')
+    const blockText = textOf(block)
+    assert.match(blockText, /Database\?/)
+    assert.match(blockText, /PostgreSQL SQLite/, 'a real space between two options')
+    assert.deepEqual(byClass(block, 'timeline-question-answers__option').map(textOf), ['PostgreSQL', 'SQLite'])
+    assert.deepEqual(byClass(block, 'timeline-question-answers__header').map(textOf), ['DB'])
+    assert.match(blockText, /“keep both”/)
+    assert.deepEqual(byClass(block, 'timeline-question-answers__free-text-label').map(textOf), ['free text'])
+    const muted = byClass(block, 'timeline-question-answers__status')
+    assert.deepEqual(muted.map(textOf), ['skipped'])
+    // The outcome is in the wording of a single-record question row: no head line.
+    assert.equal(byClass(block, 'timeline-question-answers__head').length, 0)
+    // After the wording, before the author label: the author elbow assumes the author line is the last one.
+    const [main] = byClass(root, 'timeline-row-main')
+    const order = main.children.filter(child => child.type !== '#text' && child.type !== '#comment').map(classesOf)
+    const blockIndex = order.findIndex(name => name.includes('timeline-question-answers'))
+    assert.ok(blockIndex > order.findIndex(name => name.includes('timeline-wording')))
+    const authorIndex = order.findIndex(name => name.includes('timeline-author'))
+    if (authorIndex >= 0) assert.ok(blockIndex < authorIndex)
+})
+
+test('an answers block with a cli answerer and several records shows each head line', async t => {
+    const answers = [answerRecord({ outcome: 'declined', answerer: { source: 'cli', session_id: 'parent' } }), answerRecord({ outcome: 'answered', message: 'Fill it' })]
+    const root = await render(t, [make('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers } })])
+    const heads = byClass(root, 'timeline-question-answers__head')
+    assert.equal(heads.length, 2)
+    assert.match(textOf(heads[0]), /^Declined via the CLI, from The parent$/)
+    assert.equal(textOf(heads[1]), 'Answered Fill it')
+})
+
+test('an async user message row shows the block and only the typed text', async t => {
+    const data = { text: '::: Answers\n\n- Database? PostgreSQL\n:::\n\nmine', answers: [answerRecord()], answers_typed_text: 'mine' }
+    const root = await render(t, [make('user_message.sent', { data })])
+    assert.equal(byClass(root, 'timeline-question-answers').length, 1)
+    assert.equal(textOf(byClass(root, 'timeline-message-excerpt')[0]), 'mine')
+    assert.doesNotMatch(textOf(root), /::: Answers/)
+    // Nothing typed: no message text, only the block.
+    const empty = await render(t, [make('user_message.sent', { data: { ...data, answers_typed_text: '' } })])
+    assert.equal(byClass(empty, 'timeline-question-answers').length, 1)
+    assert.equal(byClass(empty, 'timeline-message-label').length, 0)
+    assert.equal(byClass(empty, 'timeline-message-excerpt').length, 0)
+    assert.doesNotMatch(textOf(empty), /::: Answers/)
 })
