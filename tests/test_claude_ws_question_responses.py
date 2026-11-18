@@ -54,10 +54,15 @@ def _record(pending, content_extra: dict):
     return _resolve(pending, content_extra).await_args.kwargs["answer_record"]
 
 
-def _resolve(pending, content_extra: dict):
-    """Run the handler over one widget payload; return the mocked ``resolve_pending_request``."""
+def _resolve(pending, content_extra: dict, *, agent_info_error=None):
+    """Run the handler over one widget payload; return the mocked ``resolve_pending_request``.
+
+    ``agent_info_error``, when given, is raised by the pending request lookup.
+    """
     manager = MagicMock()
     manager.get_agent_info.return_value = MagicMock(pending_requests=[pending])
+    if agent_info_error is not None:
+        manager.get_agent_info.side_effect = agent_info_error
     manager.resolve_pending_request = AsyncMock(return_value=True)
 
     handler = ClaudeCodeWSHandler(consumer=None)
@@ -345,5 +350,34 @@ def test_a_failing_elicitation_record_never_blocks_the_answer(monkeypatch):
 
     resolve = _resolve(pending, {"tool_name": "elicitationForm", "action": "decline"})
 
+    assert resolve.await_args.args[2] == {"action": "decline"}
+    assert resolve.await_args.kwargs["answer_record"] is None
+
+
+def test_a_question_frame_for_an_elicitation_pending_passes_no_record():
+    """A stale or malformed frame: the pending request is a form, not an ``AskUserQuestion``."""
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationForm",
+        tool_input={"requestedSchema": {"properties": {"name": {"type": "string"}}}},
+        created_at=1_700_000_000.0,
+    )
+
+    for action in ("submit", "cancel"):
+        record = _record(pending, {"action": action, "answers": {},
+                                   "selections": {"name": {"options": [], "text": "Ada"}}})
+
+        assert record is None
+
+
+def test_a_failing_elicitation_lookup_never_blocks_the_answer():
+    pending = PendingRequest(
+        request_id="req-1", request_type="ask_user_question", tool_name="elicitationForm",
+        tool_input={}, created_at=1_700_000_000.0,
+    )
+
+    resolve = _resolve(pending, {"tool_name": "elicitationForm", "action": "decline"},
+                       agent_info_error=RuntimeError("boom"))
+
+    resolve.assert_awaited_once()
     assert resolve.await_args.args[2] == {"action": "decline"}
     assert resolve.await_args.kwargs["answer_record"] is None

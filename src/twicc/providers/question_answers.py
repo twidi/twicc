@@ -230,6 +230,19 @@ def split_values(question: dict, values: list[str]) -> AnswerValue:
     return AnswerValue(tuple(options), text)
 
 
+def answers_from_values(pending, values: Mapping[str, list[str]]) -> dict[str, AnswerValue]:
+    """Split raw ``{question id: [value, …]}`` answers over the questions the agent asked.
+
+    An id that names no asked question is left out; ``{}`` for a pending
+    request that is not a recorded question.
+    """
+    return {
+        question["id"]: split_values(question, values[question["id"]])
+        for question in recorded_questions(pending)
+        if question["id"] in values
+    }
+
+
 def _is_empty(value: AnswerValue | None) -> bool:
     return value is None or (not value.options and not value.text and value.value is None)
 

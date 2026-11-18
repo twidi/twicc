@@ -13,8 +13,13 @@ SDK never receives a malformed wire response.
 
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import orjson
 import pytest
 
+from twicc.agent.states import PendingRequest
 from twicc.providers.codex.ws import CodexWSHandler
 
 
@@ -23,6 +28,27 @@ def handler():
     # The builders don't touch ``self.consumer`` — passing None is safe
     # for pure unit testing of the response builders.
     return CodexWSHandler(consumer=None)
+
+
+def _dispatch(handler, content, *, pendings=None, agent_info_error=None):
+    """Run the WebSocket handler with a mocked manager; return it for inspection.
+
+    ``pendings``, when given, are the pending requests the live agent holds.
+    ``agent_info_error``, when given, is raised by the pending request lookup.
+    """
+    manager = MagicMock()
+    manager.resolve_pending_request = AsyncMock(return_value=True)
+    if pendings is not None:
+        manager.get_agent_info.return_value = MagicMock(pending_requests=list(pendings))
+    if agent_info_error is not None:
+        manager.get_agent_info.side_effect = agent_info_error
+    registry = MagicMock()
+    registry.get.return_value = manager
+    with patch("twicc.providers.codex.ws.ensure_provider_running"), \
+         patch("twicc.providers.codex.ws.get_agent_manager_registry",
+               return_value=registry):
+        asyncio.run(handler._handle_pending_request_response(content))
+    return manager
 
 
 class TestBuildCommandResponse:
@@ -364,29 +390,9 @@ class TestTheToolNameGate:
     the agent — so both directions are pinned here.
     """
 
-    def _dispatch(self, handler, content, pendings=None):
-        """Run the handler with a mocked manager; return it for inspection.
-
-        ``pendings``, when given, are the pending requests the live agent holds.
-        """
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock, patch
-
-        manager = MagicMock()
-        manager.resolve_pending_request = AsyncMock(return_value=True)
-        if pendings is not None:
-            manager.get_agent_info.return_value = MagicMock(pending_requests=list(pendings))
-        registry = MagicMock()
-        registry.get.return_value = manager
-        with patch("twicc.providers.codex.ws.ensure_provider_running"), \
-             patch("twicc.providers.codex.ws.get_agent_manager_registry",
-                   return_value=registry):
-            asyncio.run(handler._handle_pending_request_response(content))
-        return manager
-
     @pytest.mark.parametrize("tool_name", [["mcpToolCall"], {"a": 1}, 42, None, ""])
     def test_a_non_string_tool_name_is_refused_rather_than_raising(self, handler, tool_name):
-        manager = self._dispatch(handler, {
+        manager = _dispatch(handler, {
             "session_id": "s-1", "request_id": "r-1", "tool_name": tool_name,
         })
 
@@ -401,7 +407,7 @@ class TestTheToolNameGate:
         ("autoReviewDenial", {"decision": "accept"}),
     ])
     def test_a_real_tool_name_still_reaches_the_agent(self, handler, tool_name, content):
-        manager = self._dispatch(handler, {
+        manager = _dispatch(handler, {
             "session_id": "s-1", "request_id": "r-1", "tool_name": tool_name, **content,
         })
 
@@ -420,14 +426,12 @@ class TestAnswerRecords:
 
     def _dispatch(self, handler, content, pendings=()):
         """Run the handler over agent-held ``pendings``; the answer always reaches the agent."""
-        manager = TestTheToolNameGate._dispatch(self, handler, content, pendings)
+        manager = _dispatch(handler, content, pendings=pendings)
         manager.resolve_pending_request.assert_awaited_once()
         return manager
 
     @staticmethod
     def _pending(tool_name="toolRequestUserInput", tool_input=None, request_type="ask_user_question"):
-        from twicc.agent.states import PendingRequest
-
         return PendingRequest(
             request_id="r-1", request_type=request_type, tool_name=tool_name,
             tool_input=tool_input if tool_input is not None else {}, created_at=1_700_000_000.0,
@@ -483,8 +487,6 @@ class TestAnswerRecords:
         assert self._record(manager)["outcome"] == "declined"
 
     def test_codex_secret_answer_is_not_recorded(self, handler):
-        import orjson
-
         secret = {"id": "pw", "header": "", "question": "Password?", "options": None,
                   "isOther": True, "isSecret": True}
         manager = self._dispatch(handler, {
@@ -545,5 +547,15 @@ class TestAnswerRecords:
             "answers": {"db": {"answers": ["PG"]}},
         }, pendings=[self._question_pending()])
 
+        assert manager.resolve_pending_request.await_args.args[2] == {"answers": {"db": {"answers": ["PG"]}}}
+        assert self._record(manager) is None
+
+    def test_a_failing_pending_lookup_never_blocks_the_answer(self, handler):
+        manager = _dispatch(handler, {
+            "session_id": "s-1", "request_id": "r-1", "tool_name": "toolRequestUserInput",
+            "answers": {"db": {"answers": ["PG"]}},
+        }, agent_info_error=RuntimeError("boom"))
+
+        manager.resolve_pending_request.assert_awaited_once()
         assert manager.resolve_pending_request.await_args.args[2] == {"answers": {"db": {"answers": ["PG"]}}}
         assert self._record(manager) is None

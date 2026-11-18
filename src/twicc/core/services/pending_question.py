@@ -30,9 +30,8 @@ from twicc.providers.pending_question import is_answerable, untargetable_reason
 from twicc.providers.question_answers import (
     Answerer,
     answer_record,
+    answers_from_values,
     is_recorded_question,
-    recorded_questions,
-    split_values,
 )
 
 
@@ -256,11 +255,7 @@ def _cli_answer_record(pending, action: str, answers: dict, caller_session_id) -
     """
     if not is_recorded_question(pending):
         return None
-    values = {} if action == "cancel" else {
-        question["id"]: split_values(question, answers[question["id"]])
-        for question in recorded_questions(pending)
-        if question["id"] in answers
-    }
+    values = {} if action == "cancel" else answers_from_values(pending, answers)
     caller = caller_session_id if isinstance(caller_session_id, str) and caller_session_id else None
     return answer_record(
         pending, action=action, answers=values, answerer=Answerer("cli", caller),

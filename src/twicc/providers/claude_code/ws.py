@@ -70,9 +70,10 @@ def _question_answer_record(pending, action: str, content: dict) -> dict | None:
     The widget's structured ``selections`` are the only source of a submitted
     answer: the ``answers`` the agent receives join a multi-select into one
     string, which cannot be split back without guessing. A payload without
-    readable ``selections`` (a stale bundle) therefore gives no record.
+    readable ``selections`` (a stale bundle) therefore gives no record. So does
+    a question frame aimed at another kind of pending request (a form).
     """
-    if not is_recorded_question(pending):
+    if pending.tool_name != "AskUserQuestion" or not is_recorded_question(pending):
         return None
     at = datetime.now(UTC).isoformat()
     if action == "cancel":

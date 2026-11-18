@@ -22,10 +22,9 @@ from twicc.core.session_availability import aensure_session_id_available
 from twicc.providers.question_answers import (
     WIDGET,
     answer_record,
+    answers_from_values,
     elicitation_record,
     is_recorded_question,
-    recorded_questions,
-    split_values,
 )
 from twicc.providers.state import ProviderDisabledError, ensure_provider_running
 from twicc.usage_task import broadcast_usage_updated, get_usage_message_for_connection
@@ -62,11 +61,7 @@ def _answer_record_for(manager, session_id: str, request_id: str, tool_name: str
     if not answers:
         # An empty answer map is how Codex reads a dismissal.
         return answer_record(pending, action="cancel", answers={}, answerer=WIDGET, at=at)
-    values = {
-        question["id"]: split_values(question, answers[question["id"]]["answers"])
-        for question in recorded_questions(pending)
-        if question["id"] in answers
-    }
+    values = answers_from_values(pending, {qid: entry["answers"] for qid, entry in answers.items()})
     return answer_record(pending, action="submit", answers=values, answerer=WIDGET, at=at)
 
 

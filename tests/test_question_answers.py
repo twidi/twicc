@@ -15,6 +15,7 @@ from twicc.providers.question_answers import (
     Answerer,
     AnswerValue,
     answer_record,
+    answers_from_values,
     elicitation_record,
     entry_payload,
     interrupted_record,
@@ -217,6 +218,24 @@ def test_split_values_separates_labels_from_free_text():
 def test_split_values_keeps_input_order_of_labels():
     question = {"options": [{"label": "A", "value": "A"}, {"label": "B", "value": "B"}]}
     assert split_values(question, ["B", "", "A"]) == AnswerValue(("B", "A"))
+
+
+def test_answers_from_values_splits_each_asked_question():
+    values = {"1": ["PostgreSQL"], "2": ["my own cache"], "9": ["unknown question"]}
+    assert answers_from_values(claude_pending, values) == {
+        "1": AnswerValue(("PostgreSQL",)), "2": AnswerValue(text="my own cache"),
+    }
+
+
+def test_answers_from_values_keeps_the_label_order_of_a_multi_select():
+    # A label holding a comma stays one option: values are never joined then split.
+    assert answers_from_values(multi_pending, {"1": ["C", "A, B"]}) == {"1": AnswerValue(("C", "A, B"))}
+
+
+def test_answers_from_values_is_empty_for_a_non_recorded_request():
+    approval = _pending("Bash", {"command": "ls"}, request_type="tool_approval")
+    assert answers_from_values(approval, {"1": ["x"]}) == {}
+    assert answers_from_values(claude_pending, {}) == {}
 
 
 def test_selections_from_ui_drops_blank_values_like_split_values():
