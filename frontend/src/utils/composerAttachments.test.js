@@ -1291,7 +1291,10 @@ test('composer wiring: one editable AttachmentStrip, Remove and Retry by id, Med
     assert.doesNotMatch(strip, /MediaPreviewDialog/, 'images preview through the global media preview')
 
     const dialog = readSource('../components/media/MediaPreviewDialog.vue')
-    assert.doesNotMatch(dialog, /removable|textUrl|readTextPreview/, 'the dialog previews images only')
+    assert.doesNotMatch(dialog, /textUrl|readTextPreview/, 'the dialog previews images only')
+    // The composer's preview removes the attachment it shows, by id; sent messages stay read-only.
+    assert.match(dialog, /removable:\s*\{\s*type: Boolean,\s*default: false/)
+    assert.match(strip, /props\.editable \? \{ onRemove: item => remove\(item\.id\) \} : \{\}/)
 })
 
 // ── Entry points (source contract) ───────────────────────────────────────────
