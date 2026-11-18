@@ -1,4 +1,6 @@
 import { onMounted, onBeforeUnmount } from 'vue'
+import { SHORTCUT } from '../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../utils/shortcutGate'
 
 /**
  * Cmd/Ctrl+Enter to validate a pending-request body.
@@ -21,6 +23,7 @@ import { onMounted, onBeforeUnmount } from 'vue'
 export function usePendingRequestSubmitShortcut(onShortcut, isResponding) {
     function handler(e) {
         if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return
+        if (!isShortcutEnabled(SHORTCUT.SUBMIT_PENDING)) return
         if (isResponding && isResponding()) return
         // Not a form fading out (footer motion): its wrapper carries data-footer-leaving.
         const form = document.querySelector('.pending-request-form:not([data-footer-leaving] *)')

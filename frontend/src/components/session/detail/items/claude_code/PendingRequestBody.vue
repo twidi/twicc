@@ -27,6 +27,8 @@ import ElicitationFormBody from '../shared/ElicitationFormBody.vue'
 import ElicitationUrlBody from '../shared/ElicitationUrlBody.vue'
 import { getLanguageFromPath } from '../../../../../utils/languages'
 import { canStealFocus } from '../../../../../utils/focusGuard'
+import { SHORTCUT } from '../../../../../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../../../../../utils/shortcutGate'
 import { usePendingRequestDraft } from '../../../../../composables/usePendingRequestDraft'
 
 // Per-tool overrides for JsonHumanView (display type or visibility).
@@ -326,6 +328,7 @@ onMounted(focusPrimaryTarget)
 function onSubmitShortcut(e) {
     if (e.key !== 'Enter') return
     if (!(e.metaKey || e.ctrlKey)) return
+    if (!isShortcutEnabled(SHORTCUT.SUBMIT_PENDING)) return
     // Self-contained bodies register their own Cmd/Ctrl+Enter handler
     // (usePendingRequestSubmitShortcut) — never double-fire from here.
     if (selfContainedBody.value) return

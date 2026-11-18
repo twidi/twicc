@@ -8,6 +8,8 @@ import { getProviderLabel } from '../../../../../providers'
 import { useDataStore } from '../../../../../stores/data'
 import { fileIconFor } from '../../../../../providers/utils/path'
 import { canStealFocus } from '../../../../../utils/focusGuard'
+import { SHORTCUT } from '../../../../../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../../../../../utils/shortcutGate'
 import McpToolCallApprovalBody from './McpToolCallApprovalBody.vue'
 import PlanImplementationBody from './PlanImplementationBody.vue'
 import RequestUserInputBody from './RequestUserInputBody.vue'
@@ -231,6 +233,7 @@ function handleCancelTurn() {
 function onSubmitShortcut(e) {
     if (e.key !== 'Enter') return
     if (!(e.metaKey || e.ctrlKey)) return
+    if (!isShortcutEnabled(SHORTCUT.SUBMIT_PENDING)) return
     if (selfContainedBody.value) return
     const form = document.querySelector('.pending-request-form:not([data-footer-leaving] *)')
     if (!form || !form.contains(document.activeElement)) return
