@@ -63,6 +63,8 @@ import { focusChatPrimary, gotoChatFooterPanel } from './utils/focusChat'
 import { sessionRouteLocation } from './utils/sessionRoute'
 import { PROJECT_DETAIL_ROUTES, TERMINAL_ROUTES, WORKFLOW_ROUTES } from './utils/tabRoutes'
 import { toggleSearchInActiveCodeMirror } from './composables/useCodeMirror'
+import { SHORTCUT, tabShortcutId } from './utils/shortcutRegistry.js'
+import { isShortcutEnabled } from './utils/shortcutGate.js'
 import { useSessionSwitcher } from './composables/useSessionSwitcher'
 import BrandLogo from './components/ui/BrandLogo.vue'
 import AndroidAppMenu from './components/sidebar/AndroidAppMenu.vue'
@@ -246,6 +248,12 @@ const FILE_EDITOR_ROUTES = new Set([
     'project-files', 'projects-files', 'project-git', 'projects-git',
 ])
 
+// Gate of a tab action: a key that belongs to no shortcut row stays ungated.
+function gateTab(family, tabAction) {
+    const id = tabShortcutId(family, tabAction)
+    return id === null || isShortcutEnabled(id)
+}
+
 function handleGlobalKeydown(e) {
     const modKey = settingsStore.isMac ? e.metaKey : e.ctrlKey
 
@@ -290,12 +298,12 @@ function handleGlobalKeydown(e) {
             return
         }
     }
-    if (modKey && e.key === 'k') {
+    if (modKey && e.key === 'k' && isShortcutEnabled(SHORTCUT.PALETTE)) {
         e.preventDefault()
         e.stopPropagation()
         commandPaletteRef.value?.open()
     }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'F') {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'F' && isShortcutEnabled(SHORTCUT.SEARCH)) {
         e.preventDefault()
         e.stopPropagation()
         searchOverlayRef.value?.open()
@@ -307,7 +315,7 @@ function handleGlobalKeydown(e) {
     //    falls through to the browser's native Find bar.
     // 2. Otherwise, on a session's chat tab, toggle the in-session search bar
     //    with the same first-open / second-close-and-fall-through pattern.
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'f') {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'f' && isShortcutEnabled(SHORTCUT.FIND_SESSION)) {
         const cmAction = toggleSearchInActiveCodeMirror()
         if (cmAction) {
             // stopPropagation prevents CodeMirror's own searchKeymap from
@@ -342,7 +350,7 @@ function handleGlobalKeydown(e) {
         } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             tabAction = { type: 'last-visited' }
         }
-        if (tabAction) {
+        if (tabAction && gateTab('terminal', tabAction)) {
             e.preventDefault()
             e.stopPropagation()
             window.dispatchEvent(new CustomEvent('twicc:terminal-tab-shortcut', { detail: tabAction }))
@@ -362,7 +370,7 @@ function handleGlobalKeydown(e) {
         } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             tabAction = { type: 'last-visited' }
         }
-        if (tabAction) {
+        if (tabAction && gateTab('workflow', tabAction)) {
             e.preventDefault()
             e.stopPropagation()
             window.dispatchEvent(new CustomEvent('twicc:workflow-tab-shortcut', { detail: tabAction }))
@@ -386,7 +394,7 @@ function handleGlobalKeydown(e) {
         } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             tabAction = { type: 'last-visited' }
         }
-        if (tabAction) {
+        if (tabAction && gateTab(PROJECT_DETAIL_ROUTES.has(route.name) ? 'project' : 'session', tabAction)) {
             e.preventDefault()
             e.stopPropagation()
             window.dispatchEvent(new CustomEvent('twicc:tab-shortcut', { detail: tabAction }))
@@ -397,7 +405,7 @@ function handleGlobalKeydown(e) {
     // the open agent-settings popover (close intent). Uses e.code (physical
     // key) because Alt+Shift+O produces a composed character on macOS (Ø)
     // which makes e.key unreliable across layouts.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyO' && SESSION_CHAT_ROUTES.has(route.name)) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyO' && SESSION_CHAT_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.AGENT_SETTINGS)) {
         const active = document.activeElement
         const inTextarea = active?.tagName === 'WA-TEXTAREA' && active.closest('.message-input') !== null
         // The agent-settings popover is identified by .settings-panel-presets,
@@ -421,7 +429,7 @@ function handleGlobalKeydown(e) {
     // from inside the popover. This branch deliberately skips the in-editable
     // check (handled by hasBlockingOverlay only) so the shortcut still
     // closes the popover even if focus is inside one of its inputs.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM' && SESSION_ROUTES.has(route.name)) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM' && SESSION_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.FOCUS_INPUT)) {
         const agentPopoverOpen = document.querySelector('wa-popover[open] .settings-panel-presets') !== null
 
         if (agentPopoverOpen && !hasBlockingOverlay({ allowPopoverContaining: '.settings-panel-presets' })) {
@@ -456,7 +464,8 @@ function handleGlobalKeydown(e) {
     // composer); only a modal-overlay skip. We always swallow the chord (when no
     // overlay) so a no-op PageUp never falls through to the composer's own PageUp
     // = message-history shortcut.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'PageDown' || e.code === 'PageUp') && SESSION_CHAT_ROUTES.has(route.name)) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'PageDown' || e.code === 'PageUp') && SESSION_CHAT_ROUTES.has(route.name)
+        && isShortcutEnabled(e.code === 'PageDown' ? SHORTCUT.GO_INPUT : SHORTCUT.GO_PENDING)) {
         if (!hasBlockingOverlay()) {
             e.preventDefault()
             e.stopPropagation()
@@ -480,7 +489,7 @@ function handleGlobalKeydown(e) {
     // input — hybrid sessions only, like Alt+Shift+M for the message input (works
     // from any session sub-tab, navigating to the chat tab first). e.code
     // (physical key) for layout safety.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT' && SESSION_ROUTES.has(route.name)) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT' && SESSION_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.TOGGLE_HYBRID_INPUT)) {
         const sess = dataStore.getSession(route.params.sessionId)
         if (sess?.hybrid === true && settingsStore.isClaudeHybridEnabled && !hasBlockingOverlay()) {
             e.preventDefault()
@@ -492,7 +501,7 @@ function handleGlobalKeydown(e) {
     // button, where it's toggleable: enable/disable a Claude draft, stage/un-stage
     // an SDK session, or open the confirm dialog. A committed-permanent session
     // has nothing to toggle, so the chord is left untouched there.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH' && SESSION_ROUTES.has(route.name)) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH' && SESSION_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.TOGGLE_HYBRID)) {
         const sess = dataStore.getSession(route.params.sessionId)
         const toggleable = sess
             && settingsStore.isClaudeHybridEnabled
@@ -512,7 +521,7 @@ function handleGlobalKeydown(e) {
     // when it actually toggles (writable file open), so we only swallow the key
     // — and the browser's native Edit menu — when something happened. e.code
     // (physical key) because Alt+E is a dead key on macOS (´ accent).
-    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyE' && FILE_EDITOR_ROUTES.has(route.name)) {
+    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyE' && FILE_EDITOR_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.TOGGLE_EDIT)) {
         const detail = { handled: false }
         window.dispatchEvent(new CustomEvent('twicc:toggle-file-edit', { detail }))
         if (detail.handled) {
@@ -531,7 +540,7 @@ function handleGlobalKeydown(e) {
         let layoutAction = null
         if (e.code === 'Enter' || e.code === 'NumpadEnter') layoutAction = 'maximize'
         else if (e.code === 'Backspace') layoutAction = 'minimize'
-        if (layoutAction && !hasBlockingOverlay()) {
+        if (layoutAction && isShortcutEnabled(layoutAction === 'maximize' ? SHORTCUT.MAXIMIZE : SHORTCUT.MINIMIZE) && !hasBlockingOverlay()) {
             const detail = { action: layoutAction, handled: false }
             window.dispatchEvent(new CustomEvent('twicc:layout-shortcut', { detail }))
             if (detail.handled) {
@@ -544,7 +553,7 @@ function handleGlobalKeydown(e) {
     // toggle button. Global (any route where ProjectView is mounted); its listener flips
     // detail.handled so we swallow the key (and the character macOS composes from
     // Alt+Shift+B) only when it actually toggled. e.code is the physical key (layout-safe).
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyB' && !hasBlockingOverlay()) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyB' && isShortcutEnabled(SHORTCUT.TOGGLE_SIDEBAR) && !hasBlockingOverlay()) {
         const detail = { handled: false }
         window.dispatchEvent(new CustomEvent('twicc:toggle-sidebar', { detail }))
         if (detail.handled) {
