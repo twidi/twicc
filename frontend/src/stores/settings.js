@@ -93,6 +93,8 @@ export const SETTINGS_SCHEMA = {
     // wait for your next visit, and the inbox badge is there when you come.
     notifPeerSound: NOTIFICATION_SOUNDS.NONE,
     notifPeerBrowser: false,
+    // Ids of the keyboard shortcuts the user turned off (disabled ids only; local to this device).
+    disabledShortcuts: [],
     // --- Synced settings (defaults from backend, null as placeholder) ---
     defaultProvider: null,
     defaultLayoutId: null,
@@ -215,6 +217,7 @@ const SETTINGS_VALIDATORS = {
     notifExtraUsageStartBrowser: (v) => typeof v === 'boolean',
     notifPeerSound: (v) => Object.values(NOTIFICATION_SOUNDS).includes(v),
     notifPeerBrowser: (v) => typeof v === 'boolean',
+    disabledShortcuts: (v) => Array.isArray(v) && v.every(x => typeof x === 'string'),
     externalNotificationTargets: (v) =>
         Array.isArray(v) && v.every(item =>
             item && typeof item === 'object'
@@ -434,6 +437,7 @@ export const useSettingsStore = defineStore('settings', {
         isNotifExtraUsageStartBrowser: (state) => state.notifExtraUsageStartBrowser,
         getNotifPeerSound: (state) => state.notifPeerSound,
         isNotifPeerBrowser: (state) => state.notifPeerBrowser,
+        getDisabledShortcuts: (state) => state.disabledShortcuts,
         getExternalNotificationTargets: (state) => state.externalNotificationTargets,
         getPublicBaseUrl: (state) => state.publicBaseUrl,
         getShareBaseUrl: (state) => state.shareBaseUrl,
@@ -1083,6 +1087,17 @@ export const useSettingsStore = defineStore('settings', {
         },
 
         /**
+         * Turn one keyboard shortcut off or on (this device only).
+         * Assigns a new array: the schema default is shared by reference.
+         * @param {string} id - Shortcut id
+         * @param {boolean} disabled
+         */
+        setShortcutDisabled(id, disabled) {
+            const rest = this.disabledShortcuts.filter(x => x !== id)
+            this.disabledShortcuts = disabled ? [...rest, id] : rest
+        },
+
+        /**
          * Replace the external notification targets list.
          * @param {Array<{url: string, enabled: boolean, tested: boolean|null}>} targets
          */
@@ -1364,6 +1379,7 @@ export function initSettings() {
             notifExtraUsageStartBrowser: store.notifExtraUsageStartBrowser,
             notifPeerSound: store.notifPeerSound,
             notifPeerBrowser: store.notifPeerBrowser,
+            disabledShortcuts: store.disabledShortcuts,
             externalNotificationTargets: store.externalNotificationTargets,
             publicBaseUrl: store.publicBaseUrl,
             shareBaseUrl: store.shareBaseUrl,
