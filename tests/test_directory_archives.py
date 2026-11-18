@@ -394,19 +394,21 @@ def test_payload_memory_does_not_scale_with_file_size(tmp_path, monkeypatch):
                 fixture.truncate(total)
 
             class GeneratedSource(io.BufferedIOBase):
-                remaining = total
-                generator = random.Random(17)
+                def __init__(self, total, random_content):
+                    self.remaining = total
+                    self.random_content = random_content
+                    self.generator = random.Random(17)
 
                 def read(self, size=-1):
                     assert 0 < size <= 65536
                     count = min(size, self.remaining)
                     self.remaining -= count
-                    block = self.generator.randbytes(count) if random_content else b"\0" * count
+                    block = self.generator.randbytes(count) if self.random_content else b"\0" * count
                     account(len(block))
                     return block
 
-            source = GeneratedSource()
-            monkeypatch.setattr(directory_archives, "open", lambda *args, **kwargs: source, raising=False)
+            source = GeneratedSource(total, random_content)
+            monkeypatch.setattr(directory_archives, "open", lambda *args, source=source, **kwargs: source, raising=False)
             tracemalloc.start()
             reader = DirectoryZipReader(str(tmp_path))
             active["reader"] = reader

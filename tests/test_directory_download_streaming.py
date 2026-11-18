@@ -275,9 +275,11 @@ async def test_asgi_progressive_zip(app, probe):
 @pytest.mark.parametrize("compressible", [True, False])
 async def test_asgi_payload_bounds_and_paused_send(app, probe, size_mib, compressible):
     # One file keeps ZIP metadata constant while source size changes eightfold.
-    with builtins.open(probe.file, "wb") as source:
-        for _ in range(size_mib * 16):
-            source.write(b"x" * 65536 if compressible else os.urandom(65536))
+    def prepare_source():
+        with builtins.open(probe.file, "wb") as source:
+            source.writelines(b"x" * 65536 if compressible else os.urandom(65536) for _ in range(size_mib * 16))
+
+    await asyncio.to_thread(prepare_source)
     digest = hashlib.sha256()
     sent_bytes = 0
     paused = asyncio.Event()
