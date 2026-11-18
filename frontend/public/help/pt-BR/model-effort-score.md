@@ -20,7 +20,7 @@ As pontuações usam as avaliações publicadas pelo
 de benchmarks. Ele mede cada modelo, em cada esforço de raciocínio, em
 várias avaliações. Também mede o **custo** e o **tempo** de cada tarefa.
 
-O TwiCC inclui uma cópia desses resultados obtida em **2026-11-10**, na
+O TwiCC inclui uma cópia desses resultados obtida em **2026-11-18**, na
 versão 5.0.1 do Intelligence Index. Ela não é atualizada automaticamente.
 
 ## Os controles

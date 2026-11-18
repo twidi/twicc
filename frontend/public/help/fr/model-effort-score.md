@@ -20,7 +20,7 @@ Les scores sont construits à partir des évaluations publiées par
 Il mesure chaque modèle, à chaque effort de réflexion, sur de nombreuses évaluations, avec le
 **coût** et la **durée** de chaque tâche.
 
-TwiCC fournit un instantané de ces résultats, pris le **10/11/2026**, sur la version 5.0.1 de
+TwiCC fournit un instantané de ces résultats, pris le **18/11/2026**, sur la version 5.0.1 de
 l'Intelligence Index. Il n'est pas actualisé automatiquement.
 
 ## Les commandes

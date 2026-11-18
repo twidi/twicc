@@ -24,7 +24,7 @@ Scores are built from the evaluations published by
 benchmarking site. It measures each model, at each reasoning effort, on
 many evaluations, with the **cost** and **time** of each task.
 
-TwiCC ships a snapshot of these results taken on **2026-11-10**, on
+TwiCC ships a snapshot of these results taken on **2026-11-18**, on
 version 5.0.1 of the Intelligence Index. It is not refreshed automatically.
 
 ## The controls

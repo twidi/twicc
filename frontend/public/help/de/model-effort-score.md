@@ -19,7 +19,7 @@ Die Scores basieren auf den Auswertungen von
 Benchmarking-Site. Sie misst jedes Modell, bei jedem Reasoning-Aufwand, in
 vielen Auswertungen, mit den **Kosten** und der **Zeit** jeder Aufgabe.
 
-TwiCC liefert einen Snapshot dieser Ergebnisse mit, erstellt am **2026-11-10**, auf Basis von
+TwiCC liefert einen Snapshot dieser Ergebnisse mit, erstellt am **2026-11-18**, auf Basis von
 Version 5.0.1 des Intelligence Index. Er wird nicht automatisch aktualisiert.
 
 ## Die Regler

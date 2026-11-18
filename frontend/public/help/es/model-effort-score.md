@@ -19,7 +19,7 @@ Las puntuaciones se construyen a partir de las evaluaciones publicadas por
 benchmarks. Mide cada modelo, con cada esfuerzo de razonamiento, en
 muchas evaluaciones, junto con el **costo** y el **tiempo** de cada tarea.
 
-TwiCC incluye una instantánea de estos resultados tomada el **2026-11-10**, con
+TwiCC incluye una instantánea de estos resultados tomada el **2026-11-18**, con
 la versión 5.0.1 del Intelligence Index. No se actualiza automáticamente.
 
 ## Los controles
