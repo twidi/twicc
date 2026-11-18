@@ -30,7 +30,7 @@ import { canStealFocus } from '../../../../../utils/focusGuard'
 import { SHORTCUT } from '../../../../../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../../../../../utils/shortcutGate'
 import { usePendingRequestDraft } from '../../../../../composables/usePendingRequestDraft'
-import { buildQuestionSelections } from '../../../../../utils/questionSelections'
+import { answerFromSelection, buildQuestionSelections, questionSelection } from '../../../../../utils/questionSelections'
 
 // Per-tool overrides for JsonHumanView (display type or visibility).
 // Only keys that need an override (not auto-detected) are listed.
@@ -853,22 +853,8 @@ function onOtherInput(questionIndex, event) {
  * @returns {string|null} The answer value or null
  */
 function getQuestionAnswer(questionIndex) {
-    // "Other" takes priority when active and has text
-    if (otherActive[questionIndex]) {
-        const text = (otherTexts[questionIndex] || '').trim()
-        return text || null
-    }
-
-    const question = questions.value[questionIndex]
-    const multiSelect = question?.multiSelect
-
-    if (multiSelect) {
-        const selections = questionSelections[questionIndex]
-        if (!(selections instanceof Set) || selections.size === 0) return null
-        return Array.from(selections).join(', ')
-    }
-
-    return questionSelections[questionIndex] || null
+    const selection = questionSelection(questions.value[questionIndex], questionIndex, { otherActive, otherTexts, questionSelections })
+    return answerFromSelection(selection)
 }
 
 /**
