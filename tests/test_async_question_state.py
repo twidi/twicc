@@ -513,3 +513,45 @@ def test_accepting_the_send_keeps_its_answer_records(session):
     prepared = prepare(session, payload=response(answers=[{"item_id": "q1", "index": 0, "kind": "option", "value": "No"}]))
     service.accept_question_send(session.id, prepared.submission)
     assert service.submission_answers(session.id, "send-1")[0][0]["questions"][0]["options"] == ["No"]
+
+
+def test_answer_records_keep_the_formatter_batch_order():
+    from twicc.providers.codex.async_questions import async_answer_records, format_question_answers
+
+    def batch(item_id, second, line, title):
+        return {"item_id": item_id, "at": at(second), "line": line,
+                "questions": [{"index": 0, "title": title, "options": ["Yes", "No"]}]}
+
+    # The unsent L1 anchors the unlined U before L2. Ordering the sent subset alone gives L2, U.
+    batches = [batch("L1", 5, 1, "First?"), batch("L2", 3, 2, "Second?"), batch("U", 4, None, "Third?")]
+    answers = [{"item_id": "L2", "index": 0, "kind": "option", "value": "Yes"},
+               {"item_id": "U", "index": 0, "kind": "option", "value": "No"}]
+    text = format_question_answers(batches, answers, "")
+    assert text.index("Third?") < text.index("Second?")
+    records = async_answer_records(batches, answers, at=at(6), batch_ids=["L2", "U"])
+    assert [record["request_id"] for record in records] == ["U", "L2"]
+
+
+def test_an_unsent_ready_batch_gets_no_answer_record(session):
+    service.merge_question_facts(session.id, [question(), question("q2", "t2", 3), end(), end("t2", 3)])
+    assert {batch["item_id"] for batch in service.read_question_snapshot(session.id)["batches"]} == {"q1", "q2"}
+    prepare(session, payload=response(ids=["q1"], answers=[{"item_id": "q1", "index": 0, "kind": "option", "value": "Yes"}]))
+    records = state(session)["facts"]["send:send-1"]["data"]["answer_records"]
+    assert [record["request_id"] for record in records] == ["q1"]
+
+
+def test_a_batch_with_some_answers_is_partial(session):
+    two_questions = QuestionFact(
+        "question:q1", "question", at(1), "t1", "q1", None,
+        {"source": "sdk", "questions": [
+            {"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]},
+            {"index": 1, "title": "Which color?", "options": []},
+        ]},
+    )
+    service.merge_question_facts(session.id, [two_questions, end()])
+    prepare(session, payload=response(answers=[{"item_id": "q1", "index": 1, "kind": "other", "value": "Blue"}]))
+    record = state(session)["facts"]["send:send-1"]["data"]["answer_records"][0]
+    assert record["outcome"] == "partial"
+    assert [(entry["id"], entry["status"], entry["text"]) for entry in record["questions"]] == [
+        ("0", "skipped", None), ("1", "answered", "Blue"),
+    ]

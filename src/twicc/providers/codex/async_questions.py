@@ -15,7 +15,14 @@ from functools import cmp_to_key
 from typing import NamedTuple
 
 from twicc.core.ui_messages import UiMessageError
-from twicc.providers.question_answers import ASYNC_TOOL_NAME, WIDGET, AnswerValue, _counted_outcome, entry_payload
+from twicc.providers.question_answers import (
+    ASYNC_TOOL_NAME,
+    WIDGET,
+    AnswerValue,
+    answerer_payload,
+    counted_outcome,
+    entry_payload,
+)
 
 
 class AsyncQuestion(NamedTuple):
@@ -665,6 +672,12 @@ def validate_question_answers(snapshot: dict, response: dict | None) -> list[dic
     return valid
 
 
+def _answer_order(batches: list[dict]) -> list[dict]:
+    """The order of the answered batches, shared by the agent text and the records."""
+    # Snapshots already have source order; explicit source metadata permits sorting.
+    return _ordered(batches) if all(batch.get("at") for batch in batches) else batches
+
+
 def format_question_answers(batches: list[dict], answers: list[dict], text: str) -> str:
     """Build one normal message, preserving question, option, and user language."""
     selected = {
@@ -672,10 +685,8 @@ def format_question_answers(batches: list[dict], answers: list[dict], text: str)
         for answer in answers
         if isinstance(answer.get("value"), str) and answer["value"].strip()
     }
-    # Snapshots already have source order; explicit source metadata permits sorting.
-    ordered = _ordered(batches) if all(batch.get("at") for batch in batches) else batches
     sections = []
-    for batch in ordered:
+    for batch in _answer_order(batches):
         for question in sorted(batch["questions"], key=lambda entry: entry["index"]):
             value = selected.get((batch["item_id"], question["index"]))
             if value is not None:
@@ -702,16 +713,23 @@ def _async_answer_value(answer: dict | None) -> AnswerValue | None:
     return AnswerValue(text=answer["value"])
 
 
-def async_answer_records(batches: list[dict], answers: list[dict], *, at: str) -> list[dict]:
+def async_answer_records(
+    batches: list[dict], answers: list[dict], *, at: str, batch_ids: list[str],
+) -> list[dict]:
     """One answer record per sent batch, in the order ``format_question_answers`` uses.
 
+    ``batches`` are all the snapshot batches given to the formatter: they are
+    ordered first, then only those in ``batch_ids`` are kept. Ordering the sent
+    subset alone could differ, as an unsent batch can anchor an unlined one.
     ``answers`` are the validated answers of :func:`validate_question_answers`.
     A question without an answer is ``skipped``; a batch without any is ``skipped``.
     """
     selected = {(answer["item_id"], answer["index"]): answer for answer in answers}
-    ordered = _ordered(batches) if all(batch.get("at") for batch in batches) else batches
+    sent = set(batch_ids)
     records = []
-    for batch in ordered:
+    for batch in _answer_order(batches):
+        if batch["item_id"] not in sent:
+            continue
         entries = [
             entry_payload(
                 {
@@ -728,9 +746,9 @@ def async_answer_records(batches: list[dict], answers: list[dict], *, at: str) -
         records.append({
             "request_id": batch["item_id"],
             "tool_name": ASYNC_TOOL_NAME,
-            "outcome": _counted_outcome(entries, none="skipped"),
+            "outcome": counted_outcome(entries, none="skipped"),
             "answered_at": at,
-            "answerer": WIDGET._asdict(),
+            "answerer": answerer_payload(WIDGET),
             "message": None,
             "questions": entries,
         })

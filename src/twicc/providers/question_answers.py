@@ -255,7 +255,14 @@ def entry_payload(question: dict, value: AnswerValue | None) -> dict:
     }
 
 
-def _counted_outcome(entries: list[dict], *, none: str) -> str:
+def answerer_payload(answerer: Answerer | None) -> dict | None:
+    """The record's ``answerer``: ``{"source", "session_id"}``, or ``None`` (``interrupted``)."""
+    if answerer is None:
+        return None
+    return {"source": answerer.source, "session_id": answerer.session_id}
+
+
+def counted_outcome(entries: list[dict], *, none: str) -> str:
     """``answered`` when every entry has an answer, ``partial`` for some, else ``none``."""
     count = sum(1 for entry in entries if entry["status"] in ("answered", "secret"))
     if count == 0:
@@ -279,10 +286,7 @@ def _record(pending, *, outcome: str, answerer: Answerer | None, at: str,
         "tool_name": pending.tool_name,
         "outcome": outcome,
         "answered_at": at,
-        "answerer": (
-            {"source": answerer.source, "session_id": answerer.session_id}
-            if answerer is not None else None
-        ),
+        "answerer": answerer_payload(answerer),
         "message": _message(pending),
         "questions": entries,
     }
@@ -308,7 +312,7 @@ def answer_record(pending, *, action: str, answers: Mapping[str, AnswerValue],
         entry_payload(question, answers.get(question["id"]) if question["id"] else None)
         for question in questions
     ]
-    return _record(pending, outcome=_counted_outcome(entries, none="declined"),
+    return _record(pending, outcome=counted_outcome(entries, none="declined"),
                    answerer=answerer, at=at, entries=entries)
 
 

@@ -227,9 +227,8 @@ def prepare_question_send(
     if response is not None:
         # The timeline records how the batches were answered, never by
         # re-parsing the agent-visible text. A plain send carries no record.
-        sent = set(response["batch_ids"])
         submission["answer_records"] = async_answer_records(
-            [batch for batch in snapshot["batches"] if batch["item_id"] in sent], answers, at=at,
+            snapshot["batches"], answers, at=at, batch_ids=response["batch_ids"],
         )
         submission["typed_text"] = text
     _merge(
