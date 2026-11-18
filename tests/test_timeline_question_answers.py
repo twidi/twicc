@@ -220,7 +220,8 @@ def test_a_hybrid_gui_answer_is_recorded_and_a_terminal_reap_is_not():
 @pytest.mark.django_db(transaction=True)
 def test_the_ended_row_carries_the_drained_records(project):
     agent = _hook_agent(
-        "answers-ended", drain_question_answer_records=lambda at: [{"request_id": "q-1", "outcome": "answered"}],
+        "answers-ended",
+        drain_question_answer_records=lambda at, final=False: [{"request_id": "q-1", "outcome": "answered"}],
     )
     record_process_changes(
         agent, ProcessSnapshot("assistant_turn", True, None), new_state="assistant_turn", new_awaiting=False,
@@ -232,7 +233,7 @@ def test_the_ended_row_carries_the_drained_records(project):
 
 @pytest.mark.django_db(transaction=True)
 def test_an_ended_row_without_records_has_no_answers(project):
-    agent = _hook_agent("answers-none", drain_question_answer_records=lambda at: None)
+    agent = _hook_agent("answers-none", drain_question_answer_records=lambda at, final=False: None)
     record_process_changes(
         agent, ProcessSnapshot("assistant_turn", True, None), new_state="assistant_turn", new_awaiting=False,
         new_work=None,
@@ -334,7 +335,8 @@ def test_an_ephemeral_agent_still_drains_when_its_wait_ends(project):
         new_work=None,
     )
     drain.assert_called_once()
-    assert set(drain.call_args.kwargs) == {"at"}
+    assert drain.call_args.kwargs.keys() == {"at", "final"}
+    assert drain.call_args.kwargs["final"] is False
     # Also without a previous snapshot: the drain runs before every early return.
     record_process_changes(agent, None, new_state="assistant_turn", new_awaiting=False, new_work=None)
     assert drain.call_count == 2

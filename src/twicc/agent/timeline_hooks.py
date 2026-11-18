@@ -152,13 +152,12 @@ def record_process_started(agent, *, resume: bool) -> None:
 def _drain_answers(agent, *, at: datetime, final: bool = False) -> list | None:
     """The answer records the agent kept for the end of its wait (``BaseAgent.drain_question_answer_records``).
 
-    ``None`` when the agent has no drain (a stand-in agent) or nothing to drain. ``final`` is
-    passed only when set, so a stand-in drain needs to take only ``at``.
+    ``None`` when the agent has no drain (a stand-in agent) or nothing to drain.
     """
     drain = getattr(agent, "drain_question_answer_records", None)
     if not callable(drain):
         return None
-    return drain(at=at.isoformat(), final=True) if final else drain(at=at.isoformat())
+    return drain(at=at.isoformat(), final=final)
 
 
 def _with_answers(specs, answers: list | None):
