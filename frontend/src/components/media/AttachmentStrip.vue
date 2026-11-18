@@ -18,7 +18,8 @@
 // retried (`retry` event, the item id). The tooltip adds the size and the state.
 // No artifact link.
 //
-// In both modes, only images preview (the global media preview).
+// In both modes, only images preview (the global media preview). In editable mode
+// the preview also has a Remove button.
 import { computed, inject, nextTick, ref, useId, watch } from 'vue'
 import { openMediaPreview } from '../../composables/useMediaPreview'
 import {
@@ -85,8 +86,10 @@ function openPreview(id) {
     const list = thumbnailEntries.value
     const index = list.findIndex(entry => entry.item.id === id)
     openMediaPreview(
-        list.map(entry => ({ type: 'image', src: entry.thumbnail, name: entry.item.name })),
+        list.map(entry => ({ type: 'image', src: entry.thumbnail, name: entry.item.name, id: entry.item.id })),
         Math.max(0, index),
+        // The composer's preview can remove the attachment it shows.
+        props.editable ? { onRemove: item => remove(item.id) } : {},
     )
 }
 

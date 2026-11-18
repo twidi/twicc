@@ -13,10 +13,16 @@ const props = defineProps({
     items: {
         type: Array,
         default: () => []
+    },
+    // Shows a Remove button (and the Delete key). `remove` carries the current
+    // item: the owner removes it and passes the shorter list back in `items`.
+    removable: {
+        type: Boolean,
+        default: false
     }
 })
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['remove', 'close'])
 
 const dialogRef = ref(null)
 const currentIndex = ref(0)
@@ -25,6 +31,15 @@ const { reset: resetZoom } = usePanZoom(panzoomRef)
 
 watch(currentIndex, () => {
     resetZoom()
+})
+
+// The list shrinks after a removal: keep the index in range, close when empty.
+watch(() => props.items.length, (length) => {
+    if (length === 0) {
+        close()
+    } else if (currentIndex.value >= length) {
+        currentIndex.value = length - 1
+    }
 })
 const prevButtonId = useId()
 const nextButtonId = useId()
@@ -78,6 +93,14 @@ function next() {
 }
 
 /**
+ * Ask the owner to remove the current item.
+ */
+function removeCurrent() {
+    if (!props.removable || !currentItem.value) return
+    emit('remove', currentItem.value)
+}
+
+/**
  * Handle keyboard navigation.
  */
 function onKeyDown(event) {
@@ -93,6 +116,9 @@ function onKeyDown(event) {
     } else if (event.key === 'End') {
         event.preventDefault()
         currentIndex.value = props.items.length - 1
+    } else if (event.key === 'Delete' && props.removable) {
+        event.preventDefault()
+        removeCurrent()
     }
 }
 
@@ -217,6 +243,19 @@ defineExpose({ open, close })
         >
             <wa-icon name="arrow-up-right-from-square" slot="start"></wa-icon>
             {{ $t('media.preview.openLink') }}
+        </wa-button>
+
+        <!-- Remove button in footer (removable previews only) -->
+        <wa-button
+            v-if="removable"
+            slot="footer"
+            variant="danger"
+            appearance="outlined"
+            size="small"
+            @click="removeCurrent"
+        >
+            <wa-icon name="trash" slot="start"></wa-icon>
+            {{ $t('media.attachments.remove') }}
         </wa-button>
     </wa-dialog>
 </template>

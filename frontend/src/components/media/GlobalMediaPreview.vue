@@ -10,7 +10,7 @@
 // hundreds of dialog instances in the DOM at once.
 import { ref, watch, nextTick } from 'vue'
 import MediaPreviewDialog from './MediaPreviewDialog.vue'
-import { items, currentIndex, isOpen, closeMediaPreview } from '../../composables/useMediaPreview'
+import { items, currentIndex, isOpen, onRemove, closeMediaPreview } from '../../composables/useMediaPreview'
 
 const dialogRef = ref(null)
 
@@ -39,6 +39,13 @@ watch(isOpen, async (open) => {
 // Sync state back when the dialog hides for any reason (Escape, light-dismiss,
 // programmatic close). Without this, isOpen would stay true after a manual
 // dismissal and the next openMediaPreview() call wouldn't retrigger the watcher.
+// A removable preview: the owner removes the item, then the dialog drops it from
+// its list. The dialog closes itself when the list is empty.
+function onDialogRemove(item) {
+    onRemove.value?.(item)
+    items.value = items.value.filter(candidate => candidate !== item)
+}
+
 function onDialogClose() {
     if (isOpen.value) closeMediaPreview()
 }
@@ -48,6 +55,8 @@ function onDialogClose() {
     <MediaPreviewDialog
         ref="dialogRef"
         :items="items"
+        :removable="!!onRemove"
+        @remove="onDialogRemove"
         @close="onDialogClose"
     />
 </template>
