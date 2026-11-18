@@ -11,7 +11,7 @@ from django.utils import timezone
 from tests.timeline_decision_helpers import accept_legacy_message_decisions
 from tests import content_storage_helpers
 from twicc.agent.completion_types import NativeMessageRef, VerifiedMessageRef
-from twicc.core.models import LogicalTurn, Project, Session, TimelineEvent
+from twicc.core.models import AsyncQuestionState, LogicalTurn, Project, Session, TimelineEvent
 from twicc.providers.live_sync import LiveSyncLimits
 
 # Export imported fixtures for pytest discovery.
@@ -171,6 +171,52 @@ def test_codex_async_question_and_client_alias(live_session):
     f.append(f.message('question', 'question?', delivery='async'), f.message('u', 'input', user=True, clientId='client'))
     assert f.texts() == ['input']
     assert {'kind': 'codex_client', 'native_id': 'client', 'turn_id': None} in f.events()[0].data['source_refs']
+
+
+RECORD = {'request_id': 'batch-1', 'tool_name': 'request_user_input_async', 'outcome': 'answered',
+          'answered_at': '2026-11-18T12:00:00Z', 'answerer': {'source': 'widget', 'session_id': None},
+          'message': None, 'questions': [{'id': '1', 'header': '', 'question': 'Which one?', 'description': None,
+                                          'status': 'answered', 'options': ['A'], 'text': None, 'value': None}]}
+
+
+def _send_state(session, *, records):
+    data = {'request_id': 'client', 'client_message_id': 'client', 'typed_text': 'and also this'}
+    if records is not None:
+        data['answer_records'] = records
+    AsyncQuestionState.objects.create(session=session, state={'schema': 1, 'revision': 1, 'batches': {}, 'facts': {
+        'send:client': {'key': 'send:client', 'kind': 'user_submission', 'at': '2026-11-18T12:00:00Z',
+                        'turn_id': None, 'item_id': None, 'line': None, 'data': data}}})
+
+
+def test_codex_async_answers_attach_to_their_message(live_session):
+    f = live_session
+    if f.provider != 'codex':
+        pytest.skip('Codex protocol')
+    _send_state(f.session, records=[RECORD])
+    f.append(f.message('u', 'formatted answers\n\nand also this', user=True, clientId='client'))
+    data = f.events()[0].data
+    assert data['answers'] == [RECORD] and data['answers_typed_text'] == 'and also this'
+    assert data['text'] == 'formatted answers\n\nand also this'
+
+
+def test_a_message_without_an_exact_send_has_no_answers(live_session):
+    f = live_session
+    if f.provider != 'codex':
+        pytest.skip('Codex protocol')
+    _send_state(f.session, records=[RECORD])
+    f.append(f.message('u', 'formatted answers', user=True, clientId='someone-else'))
+    data = f.events()[0].data
+    assert 'answers' not in data and 'answers_typed_text' not in data
+
+
+def test_a_plain_send_has_no_answers(live_session):
+    f = live_session
+    if f.provider != 'codex':
+        pytest.skip('Codex protocol')
+    _send_state(f.session, records=None)
+    f.append(f.message('u', 'plain text', user=True, clientId='client'))
+    data = f.events()[0].data
+    assert 'answers' not in data and 'answers_typed_text' not in data
 
 
 def test_recovery_reads_only_saved_live_references(live_session):

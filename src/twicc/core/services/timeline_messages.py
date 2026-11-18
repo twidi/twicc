@@ -131,6 +131,15 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
             decision_id = str(row.pk)
         publish_message_if_ready(decision_id=decision_id)
     else:
+        if user and session.provider == 'codex':
+            # A TwiCC send carries its client id: the exact link to the structured
+            # async answers stored with that send. No client id, no lookup.
+            client = next((ref for ref in aliases if ref.kind == 'codex_client'), None)
+            if client is not None:
+                from twicc.core.services.async_questions import submission_answers
+                submitted = submission_answers(session.id, client.native_id)
+                if submitted is not None:
+                    data['answers'], data['answers_typed_text'] = submitted
         record_event_sync(kind, session_id=session.id, project_id=session.project_id, provider=session.provider,
                           occurred_at=first.timestamp, origin=origin or RequestOrigin('external' if user else 'agent'),
                           dedupe_key=dedupe_key, data=data)
