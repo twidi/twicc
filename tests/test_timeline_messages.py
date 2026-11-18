@@ -199,6 +199,27 @@ def test_codex_async_answers_attach_to_their_message(live_session):
     assert data['text'] == 'formatted answers\n\nand also this'
 
 
+def test_a_prepared_structured_send_attaches_its_answers(live_session):
+    from twicc.core.services.async_questions import merge_question_facts, prepare_question_send
+    from twicc.providers.codex.async_questions import QuestionFact
+    f = live_session
+    if f.provider != 'codex':
+        pytest.skip('Codex protocol')
+    merge_question_facts(f.session.id, [
+        QuestionFact('question:q1', 'question', '2026-11-18T12:00:01Z', 't1', 'q1', None,
+                     {'source': 'sdk', 'questions': [{'index': 0, 'title': 'Keep the menu?', 'options': ['Yes', 'No']}]}),
+        QuestionFact('end:t1', 'turn_end', '2026-11-18T12:00:02Z', 't1', None, None, {})])
+    prepared = prepare_question_send(f.session.id, 'and also this', {
+        'revision': 1, 'batch_ids': ['q1'], 'answers': [{'item_id': 'q1', 'index': 0, 'kind': 'option', 'value': 'No'}]},
+        request_id='client', origin='human', at='2026-11-18T12:00:04Z')
+    f.append(f.message('u', prepared.text, user=True, clientId='client'))
+    data = f.events()[0].data
+    entry = data['answers'][0]['questions'][0]
+    assert (entry['question'], entry['status'], entry['options']) == ('Keep the menu?', 'answered', ['No'])
+    assert data['answers_typed_text'] == 'and also this'
+    assert data['text'] == prepared.text
+
+
 def test_a_message_without_an_exact_send_has_no_answers(live_session):
     f = live_session
     if f.provider != 'codex':

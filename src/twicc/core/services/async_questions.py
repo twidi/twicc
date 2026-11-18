@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from twicc.core.ui_messages import UiMessageError
 from django.db import transaction
+from django.db.models.fields.json import KeyTransform
 
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Session, SessionType
@@ -119,10 +120,16 @@ def submission_answers(session_id: str, client_id: str) -> tuple[list[dict], str
     """The answer records and typed text of the send ``client_id``, or ``None``.
 
     Reads the stored state as is: no reduce, no write. ``None`` unless that exact
-    send carried a structured answer payload.
+    send carried a structured answer payload. SQLite extracts the one fact, so
+    the cost does not grow with the session's other facts. Explicit key
+    transforms keep the arbitrary id (and the ``:``) a literal key.
     """
-    stored = AsyncQuestionState.objects.filter(session_id=session_id).values_list("state", flat=True).first()
-    fact = (stored or {}).get("facts", {}).get(f"send:{client_id}")
+    fact = (
+        AsyncQuestionState.objects.filter(session_id=session_id)
+        .annotate(fact=KeyTransform(f"send:{client_id}", KeyTransform("facts", "state")))
+        .values_list("fact", flat=True)
+        .first()
+    )
     data = fact.get("data") if isinstance(fact, dict) else None
     if not isinstance(data, dict) or data.get("client_message_id") != client_id:
         return None
