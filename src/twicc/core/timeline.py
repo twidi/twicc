@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 class SessionCreatedData(NamedTuple):
@@ -56,6 +56,10 @@ class MessageSentData(NamedTuple):
     source_line: int
     storage_incarnation: str | None = None
     history_epoch: int | None = None
+    # ``user_message.sent`` of a Codex async question batch: one answer record per batch it answers
+    # (``twicc.providers.question_answers``), and the text the user typed in the composer. Not stored when None.
+    answers: list | None = None
+    answers_typed_text: str | None = None
 
 
 class TurnStartedData(NamedTuple):
@@ -101,6 +105,9 @@ class AwaitingInputEndedData(NamedTuple):
     tool_name: str | None = None
     # Set with reason "auto_denied": the delay (seconds) TwiCC waited before denying the request.
     auto_deny_after: int | None = None
+    # One answer record per question closed during the interval (``twicc.providers.question_answers``).
+    # Not stored when None.
+    answers: list | None = None
 
 
 class PinnedStartedData(NamedTuple):
@@ -234,6 +241,13 @@ def validate_data(kind: str, data: dict | None) -> dict:
         # Preserve the stored shape of existing process events without presentation metadata.
         if payload_type is ProcessEndedData and payload["error_ui_message"] is None:
             payload.pop("error_ui_message")
+        # Same for the answer records: rows without answers keep their stored shape.
+        if payload_type is AwaitingInputEndedData and payload["answers"] is None:
+            payload.pop("answers")
+        if payload_type is MessageSentData:
+            for name in ("answers", "answers_typed_text"):
+                if payload[name] is None:
+                    payload.pop(name)
         return payload
     except TypeError as exc:
         raise ValueError(f"{kind}: {exc}") from exc

@@ -968,23 +968,29 @@ class HybridClaudeAgent(BaseAgent):
     # GUI answer delivery (manager → resolve_pending_request → status file)
     # ------------------------------------------------------------------
 
-    def resolve_pending_request(self, request_id: str, response: Any) -> bool:
+    def resolve_pending_request(
+        self, request_id: str, response: Any, *, answer_record: dict | None = None,
+    ) -> bool:
         """Deliver a GUI answer by writing the hook's ``.status.json``.
 
         Overrides the Future-based SDK contract: hybrid pendings have no
         awaiter — the polling hook is the consumer. The base contract is
         sync, so the file I/O finishes in a task; the pending is popped
         immediately (the next ``process_state`` broadcast clears the widget,
-        same as the SDK path).
+        same as the SDK path). ``answer_record`` is kept for the timeline,
+        as on the SDK path.
         """
-        pending = self._pending_requests.pop(request_id, None)
-        if pending is None:
+        if request_id not in self._pending_requests:
             logger.warning(
                 "[session %s] resolve_pending_request: no hybrid pending for "
                 "request_id=%s (already cleared?)",
                 self.session_id, request_id,
             )
             return False
+        # Captured before the pop, as on the SDK path: a worker-thread drain
+        # never sees the request gone without its record.
+        self._capture_question_answer(request_id, answer_record)
+        pending = self._pending_requests.pop(request_id)
         self._completion_awaiting_changed(bool(self._pending_requests or self._completion_hook_checks))
         self._cancel_gui_expiry(request_id)
         if not self._pending_requests:

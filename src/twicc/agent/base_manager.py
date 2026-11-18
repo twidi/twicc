@@ -312,6 +312,8 @@ class BaseAgentManager:
         session_id: str,
         request_id: str,
         response: Any,
+        *,
+        answer_record: dict | None = None,
     ) -> bool:
         """Resolve a specific pending request on an agent.
 
@@ -319,7 +321,8 @@ class BaseAgentManager:
         and the correct in-flight Future on that agent (by ``request_id``).
         ``response`` is provider-specific; the caller (typically the WS
         handler) is responsible for shaping it correctly for the SDK that
-        will receive it.
+        will receive it. ``answer_record`` is the answer record of a question
+        widget, kept by the agent for the timeline (``None``: no record).
 
         Returns ``True`` if the request was resolved, ``False`` if no agent
         or no matching pending request was found.
@@ -327,7 +330,7 @@ class BaseAgentManager:
         agent = self._agents.get(session_id)
         if agent is None:
             return False
-        return agent.resolve_pending_request(request_id, response)
+        return agent.resolve_pending_request(request_id, response, answer_record=answer_record)
 
     async def shutdown(self, timeout: float = 5.0) -> None:
         """Stop all agents and cancel monitors. Best-effort, time-bounded.

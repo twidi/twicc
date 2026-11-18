@@ -194,6 +194,13 @@ class BaseAgent(StopOriginMixin):
         # Ids of the requests TwiCC auto-denied, until the timeline records the end of the wait
         # (``timeline_hooks.record_process_changes``). Lets the ``awaiting_input.ended`` event say why.
         self.auto_denied_request_ids: set[str] = set()
+        # Answer records of the question widgets (``twicc.providers.question_answers``), until the
+        # timeline writes them on the ``awaiting_input.ended`` row (``drain_question_answer_records``).
+        # ``_open_questions``: the recorded questions not answered yet, keyed by request_id; one still
+        # open once it left ``_pending_requests`` ended with no decision (``interrupted``).
+        # ``_question_answer_records``: the records captured on a successful resolution.
+        self._open_questions: dict[str, PendingRequest] = {}
+        self._question_answer_records: list[dict] = []
 
         # ProcessRun model row, populated by the manager once the agent is registered.
         self.process_run: Any = None
@@ -1142,9 +1149,15 @@ class BaseAgent(StopOriginMixin):
         The return type is ``Any`` because each provider's wire decision is its
         own type — the caller in the subclass casts.
         """
+        from twicc.providers.question_answers import is_recorded_question
+
         if auto_deny_response is not None:
             request = replace(request, auto_deny_at=request.created_at + AUTO_DENY_DELAY_SECONDS)
         self._pending_requests[request.request_id] = request
+        # A question stays open until a resolution captures its record (``_capture_question_answer``)
+        # or a drain turns it into ``interrupted``. The ``finally`` below leaves it to them.
+        if is_recorded_question(request):
+            self._open_questions[request.request_id] = request
         self._completion_awaiting_changed(True)
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending_futures[request.request_id] = future
@@ -1233,12 +1246,18 @@ class BaseAgent(StopOriginMixin):
             if not future.done():
                 future.cancel()
 
-    def resolve_pending_request(self, request_id: str, response: Any) -> bool:
+    def resolve_pending_request(
+        self, request_id: str, response: Any, *, answer_record: dict | None = None,
+    ) -> bool:
         """Resolve a specific pending request with the user's response.
 
         Called by the manager when a WebSocket response arrives from the
         frontend. ``request_id`` disambiguates between concurrent pending
         requests on the same session (e.g. Claude's parallel Read + Glob).
+
+        ``answer_record`` is the answer record of a question widget
+        (``twicc.providers.question_answers``), kept for the timeline's
+        ``awaiting_input.ended`` row; ``None`` writes no record.
 
         Returns ``True`` if the request was resolved, ``False`` if there was no
         matching in-flight Future (typically meaning the request was already
@@ -1255,8 +1274,44 @@ class BaseAgent(StopOriginMixin):
                     list(self._pending_requests.keys()),
                 )
             return False
+        # Captured while the request is still in ``_pending_requests`` (the awaiter's ``finally``
+        # pops it later): a worker-thread drain never sees it gone without its record.
+        self._capture_question_answer(request_id, answer_record)
         future.set_result(response)
         return True
+
+    def _capture_question_answer(self, request_id: str, answer_record: dict | None) -> None:
+        """Close the question ``request_id`` and keep its record, if any, for the timeline.
+
+        Called on a successful resolution only. A question resolved without a
+        record (no exact data) is closed too: it is answered, not ``interrupted``.
+        """
+        self._open_questions.pop(request_id, None)
+        if answer_record is not None:
+            self._question_answer_records.append(answer_record)
+
+    def drain_question_answer_records(self, *, at: str, final: bool = False) -> list[dict] | None:
+        """Take the captured records, plus an ``interrupted`` record per question that ended unanswered.
+
+        Called by the timeline hooks on a worker thread while the event loop can
+        open or resolve questions, so it never iterates a live container: the
+        records list is swapped, and the open questions are iterated over a copy.
+        A question still in ``_pending_requests`` is still waiting and stays
+        open, unless ``final`` (the process is dead: the awaiter's ``finally``
+        may not have run yet). ``at`` is the ISO time of the ``interrupted``
+        records. Returns ``None`` when there is nothing.
+        """
+        from twicc.providers.question_answers import interrupted_record
+
+        records, self._question_answer_records = self._question_answer_records, []
+        interrupted = []
+        for request_id in list(self._open_questions):
+            if not final and request_id in self._pending_requests:
+                continue
+            pending = self._open_questions.pop(request_id, None)
+            if pending is not None:
+                interrupted.append(interrupted_record(pending, at=at))
+        return (records + interrupted) or None
 
     # ------------------------------------------------------------------
     # Process introspection

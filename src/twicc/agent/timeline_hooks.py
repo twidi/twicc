@@ -149,6 +149,27 @@ def record_process_started(agent, *, resume: bool) -> None:
     )
 
 
+def _drain_answers(agent, *, at: datetime, final: bool = False) -> list | None:
+    """The answer records the agent kept for the end of its wait (``BaseAgent.drain_question_answer_records``).
+
+    ``None`` when the agent has no drain (a stand-in agent) or nothing to drain. ``final`` is
+    passed only when set, so a stand-in drain needs to take only ``at``.
+    """
+    drain = getattr(agent, "drain_question_answer_records", None)
+    if not callable(drain):
+        return None
+    return drain(at=at.isoformat(), final=True) if final else drain(at=at.isoformat())
+
+
+def _with_answers(specs, answers: list | None):
+    """``specs`` with ``answers`` on the ``awaiting_input.ended`` spec; the records are dropped without one."""
+    if not answers:
+        return specs
+    return [spec._replace(data={**spec.data, "answers": answers})
+            if spec.kind == TimelineKind.AWAITING_INPUT_ENDED else spec
+            for spec in specs]
+
+
 def _end_origin(agent, reason: str) -> RequestOrigin:
     """Origin of ``process.ended`` and of the rows closed with it (design 2026-10-14, section 7).
 
@@ -165,6 +186,12 @@ def _end_origin(agent, reason: str) -> RequestOrigin:
 def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: str, new_awaiting: bool,
                            new_work: dict | None, message_refs: list | None = None) -> None:
     """Events of a non-fatal transition (also used for background-work-only changes)."""
+    now = timezone.now()
+    # Drained on every call that leaves no wait open, before the early returns: a record left
+    # behind (its wait was never persisted, or the agent is ephemeral) must never land on a later,
+    # unrelated ``ended`` row. While a wait stays open (a question answered while a tool approval
+    # is pending), the records wait for the one ``ended`` row of the shared interval.
+    answers = None if new_awaiting else _drain_answers(agent, at=now)
     if prev is None or not _enabled(agent):
         return
     pending = _first_pending(agent)
@@ -189,8 +216,9 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
             if spec.kind == TimelineKind.AWAITING_INPUT_ENDED else spec
             for spec in specs
         ]
+    specs = _with_answers(specs, answers)
     _write(
-        agent, specs, occurred_at=timezone.now(),
+        agent, specs, occurred_at=now,
         origin=SYSTEM_ORIGIN if auto_denied else None,
         reasons={TimelineKind.AWAITING_INPUT_ENDED: "auto_denied"} if auto_denied else None,
     )
@@ -215,6 +243,10 @@ def record_process_ended(agent, prev: ProcessSnapshot | None, *, message_refs: l
     specs = _managed_specs(agent, specs)
     specs = [spec._replace(data={**spec.data, "message_refs": message_refs})
              if spec.kind == TimelineKind.TURN_ENDED else spec for spec in specs]
+    if prev.awaiting:
+        # ``final``: on DEAD the awaiter's ``finally`` may not have cleared ``_pending_requests`` yet,
+        # so every question still open ended without a decision.
+        specs = _with_answers(specs, _drain_answers(agent, at=now, final=True))
     # The rows closed with the end take its origin: the stop caused them.
     _write(agent, specs, occurred_at=now, origin=ended_origin)
     # Its workflows die with the CLI process: their transcript will never end them. A run the
