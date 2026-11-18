@@ -18,6 +18,7 @@ import { useTextToSpeechStore } from '../../stores/textToSpeech'
 import { getProviderHelpers, getProviderLabel, getProviderOptions, getRegisteredProviders, getProviderIcon } from '../../providers'
 import ProviderIcon from '../ui/ProviderIcon.vue'
 import { getActivationCharMetadata } from '../../utils/commandActivation'
+import { buildShortcutGroups, commandActivationShortcutId, SHORTCUT } from '../../utils/shortcutRegistry'
 import { validateWorktreeTemplate } from '../../utils/worktreePath'
 import { useOriginSettingsForm } from '../../composables/useOriginSettingsForm'
 import { usePeerSystemConfigured } from '../../composables/usePeerSystemConfigured'
@@ -322,125 +323,32 @@ const shortcutGroups = computed(() => {
         const meta = getActivationCharMetadata(char)
         if (!meta) continue
         commandShortcuts.push({
+            id: commandActivationShortcutId(char),
+            toggleable: true,
             keys: [char],
             description: t('settings.shortcuts.commandActivation', { command: meta.tooltip, providers: new Intl.ListFormat(locale.value, { style: 'long', type: 'conjunction' }).format(labels) }),
         })
     }
 
-    return [
-        {
-            label: t('settings.shortcuts.groups.global'),
-            shortcuts: [
-                { keys: [mod, 'K'], description: t('settings.shortcuts.openPalette') },
-                { keys: [mod, 'Shift', 'F'], description: t('settings.shortcuts.openSearch') },
-                // Always Ctrl (even on macOS, where ⌘+` is an OS shortcut), so these
-                // deliberately don't use `mod`. The cycle key is the physical key
-                // above Tab — backquoteKeyLabel resolves its legend per layout, and
-                // the description names its position too.
-                { keys: ['Ctrl', backquoteKeyLabel.value], description: t('settings.shortcuts.recentSwitcher') },
-                { keys: ['Ctrl', 'Shift', backquoteKeyLabel.value], description: t('settings.shortcuts.displayedSwitcher') },
-                { keys: ['Alt', 'Shift', 'B'], description: t('settings.shortcuts.toggleSidebar') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.sessionTabs'),
-            shortcuts: [
-                { keys: ['Alt', 'Shift', '1–9, 0'], description: t('settings.shortcuts.jumpSessionTab') },
-                { keys: ['Alt', 'Shift', '←/→'], description: t('settings.shortcuts.previousNextTab') },
-                { keys: ['Alt', 'Shift', '↑/↓'], description: t('settings.shortcuts.lastTab') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.sessionChat'),
-            shortcuts: [
-                { keys: ['Alt', 'Shift', 'M'], description: t('settings.shortcuts.focusInput') },
-                { keys: ['Alt', 'Shift', 'PageDown'], description: t('settings.shortcuts.goInput') },
-                // PageUp is dual-purpose: pending-request nav always, plus the hybrid
-                // CLI terminal only when hybrid mode is enabled — drop that clause off.
-                store.isClaudeHybridEnabled
-                    ? { keys: ['Alt', 'Shift', 'PageUp'], description: t('settings.shortcuts.goPendingHybrid') }
-                    : { keys: ['Alt', 'Shift', 'PageUp'], description: t('settings.shortcuts.goPending') },
-                // Hybrid-only chords: listed only when hybrid mode is enabled.
-                ...(store.isClaudeHybridEnabled ? [
-                    { keys: ['Alt', 'Shift', 'T'], description: t('settings.shortcuts.toggleHybridInput') },
-                    { keys: ['Alt', 'Shift', 'H'], description: t('settings.shortcuts.toggleHybrid') },
-                ] : []),
-                { keys: [t('settings.shortcuts.tripleEscape')], description: t('settings.shortcuts.emergencyStop') },
-                { keys: ['Shift', t('settings.shortcuts.tripleEscape')], description: t('settings.shortcuts.hardKill') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.layout'),
-            shortcuts: [
-                { keys: ['Alt', 'Shift', '↵'], description: t('settings.shortcuts.maximize') },
-                { keys: ['Alt', 'Shift', 'Backspace'], description: t('settings.shortcuts.minimize') },
-            ]
-        },
-        {
-            label: t('composer.input.label'),
-            shortcuts: [
-                { keys: [mod, '↵'], description: t('settings.shortcuts.send') },
-                { keys: ['Alt', 'Shift', 'O'], description: t('settings.shortcuts.agentSettings') },
-                { keys: ['@'], description: t('settings.shortcuts.insertFile') },
-                ...commandShortcuts,
-                { keys: ['!'], description: t('settings.shortcuts.historyStart') },
-                { keys: ['PageUp'], description: t('settings.shortcuts.historyFirstLine') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.pending'),
-            shortcuts: [
-                { keys: [mod, '↵'], description: t('settings.shortcuts.submitPending') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.projectTabs'),
-            shortcuts: [
-                { keys: ['Alt', 'Shift', '1–5'], description: t('settings.shortcuts.jumpProjectTab') },
-                { keys: ['Alt', 'Shift', '←/→'], description: t('settings.shortcuts.previousNextTab') },
-                { keys: ['Alt', 'Shift', '↑/↓'], description: t('settings.shortcuts.lastTab') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.terminalTabs'),
-            shortcuts: [
-                { keys: ['Alt', 'Ctrl', 'Shift', '1–9'], description: t('settings.shortcuts.jumpTerminalTab') },
-                { keys: ['Alt', 'Ctrl', 'Shift', '←/→'], description: t('settings.shortcuts.previousNextTerminal') },
-                { keys: ['Alt', 'Ctrl', 'Shift', '↑/↓'], description: t('settings.shortcuts.lastTerminal') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.workflowTabs'),
-            shortcuts: [
-                { keys: ['Alt', 'Ctrl', 'Shift', '1–9'], description: t('settings.shortcuts.jumpWorkflowTab') },
-                { keys: ['Alt', 'Ctrl', 'Shift', '←/→'], description: t('settings.shortcuts.previousNextWorkflow') },
-                { keys: ['Alt', 'Ctrl', 'Shift', '↑/↓'], description: t('settings.shortcuts.lastWorkflow') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.search'),
-            shortcuts: [
-                { keys: [mod, 'F'], description: t('settings.shortcuts.findSession') },
-                { keys: ['F3'], description: t('settings.shortcuts.nextMatch') },
-                { keys: ['Shift', 'F3'], description: t('settings.shortcuts.previousMatch') },
-            ]
-        },
-        {
-            label: t('settings.shortcuts.groups.editor'),
-            shortcuts: [
-                { keys: ['Alt', 'E'], description: t('settings.shortcuts.toggleEdit') },
-            ]
-        },
-        {
-            label: t('settings.sections.terminal'),
-            shortcuts: [
-                { keys: ['Ctrl', 'C'], description: t('settings.shortcuts.copyInsteadSignal') },
-                { keys: ['Ctrl', 'Shift', 'C'], description: t('settings.shortcuts.copy') },
-                { keys: ['Ctrl', 'D'], description: t('settings.shortcuts.eof') },
-            ]
-        },
-    ]
+    const groups = buildShortcutGroups({
+        t,
+        mod,
+        backquoteKeyLabel: backquoteKeyLabel.value,
+        hybridEnabled: store.isClaudeHybridEnabled,
+    })
+    // Splice the dynamic command activation rows into the composer group,
+    // right after the "@" (insert file) row.
+    const composer = groups.find(group => group.id === 'composer')
+    const insertFileIndex = composer.shortcuts.findIndex(row => row.id === SHORTCUT.INSERT_FILE)
+    composer.shortcuts.splice(insertFileIndex + 1, 0, ...commandShortcuts)
+    return groups
 })
+
+// wa-checkbox `change` bubbles from nested wa-* children: ignore foreign events.
+function onShortcutToggle(event, id) {
+    if (event.target !== event.currentTarget) return
+    store.setShortcutDisabled(id, !event.target.checked)
+}
 
 // Color scheme options for the select
 const colorSchemeOptions = computed(() => [
@@ -2384,10 +2292,27 @@ function onChangelogClose() {
                     <!-- Keyboard Shortcuts Section -->
                     <section v-if="activeSection === 'shortcuts'" class="settings-section shortcuts-section">
                         <h3 class="settings-section-title">{{ $t('settings.shortcuts.title') }}</h3>
-                        <div v-for="group in shortcutGroups" :key="group.label" class="shortcut-group">
+                        <div v-for="group in shortcutGroups" :key="group.id" class="shortcut-group">
                             <h4 class="shortcut-group-title">{{ group.label }}</h4>
                             <div class="shortcut-list">
-                                <div v-for="(shortcut, i) in group.shortcuts" :key="i" class="shortcut-item">
+                                <div
+                                    v-for="shortcut in group.shortcuts"
+                                    :key="shortcut.id"
+                                    class="shortcut-item"
+                                    :class="{ 'is-disabled': shortcut.toggleable && store.disabledShortcuts.includes(shortcut.id) }"
+                                >
+                                    <wa-checkbox
+                                        v-if="shortcut.toggleable"
+                                        class="shortcut-toggle"
+                                        :checked="!store.disabledShortcuts.includes(shortcut.id)"
+                                        :aria-label="$t('settings.shortcuts.toggleLabel')"
+                                        @change="onShortcutToggle($event, shortcut.id)"
+                                    ></wa-checkbox>
+                                    <span
+                                        v-else
+                                        class="shortcut-toggle shortcut-toggle-spacer"
+                                        :title="$t('settings.shortcuts.notDisableable')"
+                                    ></span>
                                     <span class="shortcut-keys">
                                         <template v-for="(key, j) in shortcut.keys" :key="j">
                                             <span v-if="j > 0" class="shortcut-plus">+</span>
@@ -2861,6 +2786,17 @@ function onChangelogClose() {
     gap: var(--wa-space-m);
     font-size: var(--wa-font-size-s);
     line-height: 1.6;
+}
+
+.shortcut-toggle {
+    flex-shrink: 0;
+    width: 1.25rem;
+    align-self: center;
+}
+
+.shortcut-item.is-disabled .shortcut-keys,
+.shortcut-item.is-disabled .shortcut-description {
+    opacity: 0.45;
 }
 
 .shortcut-keys {

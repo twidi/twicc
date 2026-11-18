@@ -59,9 +59,10 @@ test('the palette: a Timeline command on the bare route and a Stats command on /
 })
 
 test('the settings panel text follows the fixed map', () => {
-    const source = read('../components/app/SettingsPopover.vue')
+    // The rows live in the shortcut registry, not in SettingsPopover.vue.
+    const source = read('./shortcutRegistry.js')
     assert.match(source, /label: t\('settings.shortcuts.groups.projectTabs'\)/)
-    assert.match(source, /keys: \['Alt', 'Shift', '1–5'\], description: t\('settings.shortcuts.jumpProjectTab'\)/)
+    assert.match(source, /\['Alt', 'Shift', '1–5'\], t\('settings.shortcuts.jumpProjectTab'\)/)
     assert.ok(!source.includes("'1–4'"))
 })
 
