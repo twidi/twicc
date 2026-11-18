@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Codex runtime** — Update from v0.169.0 to v0.170.0.
+- **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.184 (bundled Claude Code CLI: 2.1.325 → 2.1.327)
 
 ### Fixed
 
