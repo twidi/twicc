@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
+
 ### Changed
 
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
