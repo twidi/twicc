@@ -476,8 +476,10 @@ test('an auto-denied question row follows its outcome with the auto-deny icon', 
 
 test('an unknown or malformed outcome keeps the current wording', () => {
     for (const [answers, hasView] of [
-        ['x', false], [[null], false], [[{ outcome: 'future', questions: [] }], true], [[{ outcome: 'constructor', questions: [] }], true],
-        [[{ outcome: 3, questions: [] }], true],
+        ['x', false], [[null], false], [[answerRecord('future')], true], [[answerRecord('constructor')], true],
+        [[answerRecord(3)], true],
+        // No label, no answerer, no message, no question: nothing to show, so no block.
+        [[{ outcome: 'future', questions: [] }], false],
     ]) {
         const vm = endedQuestion(answers)
         assert.deepEqual([words(vm), vm.icon, vm.severity], ['Question answered', 'circle-check', 'neutral'], JSON.stringify(answers))

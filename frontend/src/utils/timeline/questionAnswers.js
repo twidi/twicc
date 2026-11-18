@@ -93,12 +93,12 @@ function describeItem(entry, index) {
  * @param {boolean} [options.showOutcome] - Show the outcome of each record (false when the row wording says it).
  * @param {Object<string, Object>} [options.sessions] - The side table, for the session of a CLI answer.
  * @param {(id: string) => boolean} [options.isSubagent] - A subagent is not a link (sessions.js).
- * @returns {Array<RecordView>|null} Null when there is no valid record.
+ * @returns {Array<RecordView>|null} Null when no valid record has something to show (a head or an item).
  */
 export function describeQuestionAnswers(records, { showOutcome = false, sessions = {}, isSubagent } = {}) {
     const valid = validAnswerRecords(records)
     if (!valid) return null
-    return valid.map((record, index) => {
+    const views = valid.map((record, index) => {
         const outcome = isKnownOutcome(record.outcome) ? record.outcome : null
         return {
             key: String(index),
@@ -108,5 +108,11 @@ export function describeQuestionAnswers(records, { showOutcome = false, sessions
             message: nonEmptyString(record.message),
             items: record.questions.filter(isPlainObject).map(describeItem),
         }
-    })
+    }).filter(hasContent)
+    return views.length ? views : null
+}
+
+/** Whether a record view shows something: a head (outcome, answerer or message) or one item. */
+function hasContent(view) {
+    return Boolean(view.outcomeLabel || view.answerer || view.message || view.items.length)
 }

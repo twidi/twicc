@@ -112,6 +112,23 @@ test('malformed answers never break a row', () => {
     assert.equal(describeQuestionAnswers([{ outcome: 'answered', answerer: { source: 'cli', session_id: 'x' }, questions: [{}] }], {}).length, 1)
 })
 
+test('a record with nothing to show is dropped', () => {
+    const empty = { outcome: 'answered', questions: [] }
+    assert.equal(describe([empty], { showOutcome: false }), null)
+    const [view] = describe([empty])
+    assert.equal(view.outcomeLabel, 'Answered')
+    assert.deepEqual(view.items, [])
+    // An unknown outcome has no label: nothing to show either.
+    assert.equal(describe([{ outcome: 'future', questions: [] }]), null)
+    // Only the empty record goes; the others keep their own key.
+    const views = describe([empty, RECORD], { showOutcome: false })
+    assert.equal(views.length, 1)
+    assert.equal(views[0].items.length, 3)
+    // A head alone is something to show.
+    assert.equal(describe([{ ...empty, message: 'Fill the form' }], { showOutcome: false }).length, 1)
+    assert.equal(describe([{ ...empty, answerer: { source: 'cli', session_id: null } }], { showOutcome: false }).length, 1)
+})
+
 test('validAnswerRecords keeps the plain-object records whose questions is an array', () => {
     assert.equal(validAnswerRecords(undefined), null)
     assert.equal(validAnswerRecords([[], { questions: {} }]), null)
