@@ -5,6 +5,8 @@ import { ref, computed, watch, nextTick } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { apiFetch } from '../../../utils/api'
 import AppTooltip from '../../ui/AppTooltip.vue'
+import { SHORTCUT } from '../../../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../../../utils/shortcutGate'
 
 const props = defineProps({
     sessionId: {
@@ -184,14 +186,15 @@ function focusInput() {
  * Handle keyboard events on the search input.
  */
 function handleKeydown(e) {
+    const f3Allowed = e.key !== 'F3' || isShortcutEnabled(e.shiftKey ? SHORTCUT.PREVIOUS_MATCH : SHORTCUT.NEXT_MATCH)
     if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
         emit('close')
-    } else if ((e.key === 'Enter' || e.key === 'F3') && e.shiftKey) {
+    } else if (f3Allowed && (e.key === 'Enter' || e.key === 'F3') && e.shiftKey) {
         e.preventDefault()
         goToPrevious()
-    } else if ((e.key === 'Enter' || e.key === 'F3') && !e.shiftKey) {
+    } else if (f3Allowed && (e.key === 'Enter' || e.key === 'F3') && !e.shiftKey) {
         e.preventDefault()
         goToNext()
     }

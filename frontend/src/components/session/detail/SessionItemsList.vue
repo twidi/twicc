@@ -55,6 +55,8 @@ import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
 import { getProviderLabel, getProviderHelpers } from '../../../providers'
 import { registerSessionLinkComposer, sessionLinkDrag } from '../../../composables/useSessionLinkDrag.js'
+import { SHORTCUT } from '../../../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../../../utils/shortcutGate'
 
 // All states should animate for the bottom process indicator
 const BOTTOM_INDICATOR_ANIMATE_STATES = ['assistant_turn', 'user_turn', 'dead']
@@ -2044,7 +2046,7 @@ function handleSessionSearchKeydown(e) {
     if (props.parentSessionId) return
     if (!sessionActive.value) return
 
-    if (e.key === 'F3') {
+    if (e.key === 'F3' && isShortcutEnabled(e.shiftKey ? SHORTCUT.PREVIOUS_MATCH : SHORTCUT.NEXT_MATCH)) {
         e.preventDefault()
         if (e.shiftKey) {
             sessionSearchRef.value?.goToPrevious()
