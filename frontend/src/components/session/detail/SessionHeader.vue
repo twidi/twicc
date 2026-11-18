@@ -34,6 +34,8 @@ import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useActionsRowLabels } from '../../../composables/useActionsRowLabels'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
+import { SHORTCUT } from '../../../utils/shortcutRegistry.js'
+import { isShortcutEnabled } from '../../../utils/shortcutGate.js'
 
 const { t, n, locale } = useI18n()
 
@@ -484,7 +486,9 @@ function openSessionTimeline() {
     navigateTimelineScope('all-projects')
 }
 
-const searchTooltip = computed(() => t('session.search.openTooltip', { shortcut: settingsStore.isMac ? '⌘F' : 'Ctrl+F' }))
+const searchTooltip = computed(() => isShortcutEnabled(SHORTCUT.FIND_SESSION)
+    ? t('session.search.openTooltip', { shortcut: settingsStore.isMac ? '⌘F' : 'Ctrl+F' })
+    : t('session.search.openTooltipPlain'))
 
 /**
  * Label shown on the pin button tooltip, reflecting the current pin mode.

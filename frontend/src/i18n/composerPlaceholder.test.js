@@ -46,3 +46,56 @@ test('the composer calculation follows the current locale', () => {
     assert.match(value.value, /\/ ou \$ = comandos/)
     assert.doesNotMatch(value.value, / or /)
 })
+
+// Recording stub: returns the key and stores every call.
+function recordingPlaceholder(options = {}) {
+    const calls = []
+    const t = (key, params) => { calls.push({ key, params }); return key }
+    const result = getComposerPlaceholder(t, 'en', { provider: 'Claude Code', commandChars: ['/'], ...options })
+    return { result, calls }
+}
+
+test('message key follows the @ hint, send keys and start hints', () => {
+    const cases = [
+        // [atEnabled, sendEnabled, isTouchDevice, hasStart, expected key]
+        [true, true, false, false, 'composer.shortcuts.keyboard'],
+        [true, true, false, true, 'composer.shortcuts.keyboardWithStart'],
+        [true, false, false, false, 'composer.shortcuts.touch'],
+        [true, false, false, true, 'composer.shortcuts.touchWithStart'],
+        [true, true, true, true, 'composer.shortcuts.touchWithStart'],
+        [true, false, true, false, 'composer.shortcuts.touch'],
+        [false, true, false, false, 'composer.shortcuts.keyboardSendOnly'],
+        [false, true, false, true, 'composer.shortcuts.keyboardStartOnlyWithSend'],
+        [false, false, false, true, 'composer.shortcuts.touchStartOnly'],
+        [false, true, true, true, 'composer.shortcuts.touchStartOnly'],
+        [false, false, false, false, ''],
+        [false, true, true, false, ''],
+    ]
+    for (const [atEnabled, sendEnabled, isTouchDevice, hasStart, expected] of cases) {
+        const { result, calls } = recordingPlaceholder({
+            atEnabled, sendEnabled, isTouchDevice,
+            commandChars: hasStart ? ['/'] : [], isDraft: true,
+        })
+        assert.equal(result, expected, JSON.stringify({ atEnabled, sendEnabled, isTouchDevice, hasStart }))
+        if (!expected) assert.equal(calls.length, 0)
+    }
+})
+
+test('historyHintEnabled false drops the history hint from the start hints', () => {
+    const withHint = recordingPlaceholder({ commandChars: [] })
+    assert.ok(withHint.calls.some(c => c.key === 'composer.shortcuts.historyKeyboard'))
+    const without = recordingPlaceholder({ commandChars: [], historyHintEnabled: false })
+    assert.ok(!without.calls.some(c => c.key.startsWith('composer.shortcuts.history')))
+    assert.equal(without.result, 'composer.shortcuts.keyboard')
+})
+
+test('defaults keep the existing output', () => {
+    assert.equal(
+        recordingPlaceholder({}).result,
+        'composer.shortcuts.keyboardWithStart',
+    )
+    assert.equal(
+        placeholder('en', { sendEnabled: true, atEnabled: true, historyHintEnabled: true }),
+        placeholder('en'),
+    )
+})

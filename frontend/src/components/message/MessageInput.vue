@@ -577,7 +577,11 @@ const placeholderText = computed(() => {
         state: processState.value?.state,
         provider: providerLabel.value,
         workingMessageKey: helpers?.getPlaceholderAssistantTurnMessageKey(),
-        commandChars: helpers?.getCommandActivationChars() ?? [],
+        commandChars: (helpers?.getCommandActivationChars() ?? [])
+            .filter(c => isShortcutEnabled(commandActivationShortcutId(c))),
+        sendEnabled: isShortcutEnabled(SHORTCUT.SEND),
+        atEnabled: isShortcutEnabled(SHORTCUT.INSERT_FILE),
+        historyHintEnabled: isShortcutEnabled(SHORTCUT.HISTORY_START),
         isDraft: isDraft.value,
         isTouchDevice: settingsStore.isTouchDevice,
         isMac: settingsStore.isMac,

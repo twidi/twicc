@@ -24,6 +24,8 @@ import { extractWorkspaceId, isWorkspaceProjectId } from '../../utils/workspaceI
 import { resolveRailItems } from '../../utils/sidebarRail.js'
 import AppTooltip, { onTooltipDismissal } from '../ui/AppTooltip.vue'
 import { createRailSessionLongPress } from '../../utils/railSessionLongPress.js'
+import { SHORTCUT } from '../../utils/shortcutRegistry.js'
+import { isShortcutEnabled } from '../../utils/shortcutGate.js'
 import SettingsPopover from '../app/SettingsPopover.vue'
 import PeerInboxBadge from '../peer/PeerInboxBadge.vue'
 import NewSessionProjectPicker from '../project/NewSessionProjectPicker.vue'
@@ -175,9 +177,13 @@ const items = computed(() => {
             ? t('navigation.listeningTimeline', { label: speech.activeLabel })
             : t('navigation.timeline'),
         speech: t(tts.status === 'loading' ? 'navigation.cancelSpeechRequest' : 'navigation.stopSpeech'),
-        search: t('navigation.search', { shortcut: settingsStore.isMac ? '⌘⇧F' : 'Ctrl+Shift+F' }),
+        search: isShortcutEnabled(SHORTCUT.SEARCH)
+            ? t('navigation.search', { shortcut: settingsStore.isMac ? '⌘⇧F' : 'Ctrl+Shift+F' })
+            : t('navigation.searchPlain'),
         'new-session': t('session.actions.create'),
-        palette: t('navigation.commandPalette', { shortcut: settingsStore.isMac ? '⌘K' : 'Ctrl+K' }),
+        palette: isShortcutEnabled(SHORTCUT.PALETTE)
+            ? t('navigation.commandPalette', { shortcut: settingsStore.isMac ? '⌘K' : 'Ctrl+K' })
+            : t('navigation.commandPalettePlain'),
         inbox: t('navigation.peerInbox'), settings: t('settings.trigger.label'),
         toggle: t(props.sidebarOpen ? 'navigation.closeSidebar' : 'navigation.openSidebar'),
     }

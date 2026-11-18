@@ -9,6 +9,7 @@ import { renderToString } from '@vue/server-renderer'
 import { createRailSessionLongPress } from '../../utils/railSessionLongPress.js'
 import { createRailScopeNavigation } from '../../utils/railScopeNavigation.js'
 import { resolveRailItems } from '../../utils/sidebarRail.js'
+import { SHORTCUT } from '../../utils/shortcutRegistry.js'
 import { ALL_PROJECTS_ID } from '../../constants.js'
 import { extractWorkspaceId, isWorkspaceProjectId } from '../../utils/workspaceIds.js'
 
@@ -64,6 +65,7 @@ function fixture(t, isTouchDevice = true, tts = { status: 'idle', stop() {} }, {
     const script = descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
     const api = runInNewContext(`${script}\n;({setSessionTooltip, sessionPointerDown, sessionPointerEnter, sessionClick, sessionTooltipTrigger, setEntryTooltip, entryPointerDown, scopeClick, scopeSelected, handleEntryTooltipHide, activate, items})`, {
         document, Map, createRailSessionLongPress, useI18n: () => createAppI18n(locale).global,
+        SHORTCUT, isShortcutEnabled: () => true,
         ALL_PROJECTS_ID, extractWorkspaceId, isWorkspaceProjectId, resolveRailItems,
         ref: value => ({ value }), computed: fn => ({ get value() { return fn() } }),
         defineProps: () => ({ mode: 'sessions', sidebarOpen: false }), defineEmits: () => () => {},
