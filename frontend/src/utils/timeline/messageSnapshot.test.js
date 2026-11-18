@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describeMessageSnapshot } from './messageSnapshot.js'
+import { describeMessageSnapshot, shownMessageText } from './messageSnapshot.js'
 
 test('snapshot keeps full Markdown and previews only the first text line', () => {
     const text = '**Reply**\n' + 'x'.repeat(10000)
@@ -71,4 +71,16 @@ test('a message with answers shows only the typed text', () => {
 test('invalid answers never hide the message text', () => {
     assert.equal(describeMessageSnapshot('user_message.sent', { text: 'full', answers: [{}], answers_typed_text: '' }).text, 'full')
     assert.equal(describeMessageSnapshot('user_message.sent', { text: 'full', answers: 'x', answers_typed_text: '' }).text, 'full')
+})
+
+test('shownMessageText is the text rule without parsing', () => {
+    const answers = [{ outcome: 'answered', questions: [] }]
+    assert.equal(shownMessageText('user_message.sent', { text: '**full**' }), '**full**')
+    assert.equal(shownMessageText('user_message.sent', { text: '::: Answers', answers, answers_typed_text: 'mine' }), 'mine')
+    assert.equal(shownMessageText('user_message.sent', { text: '::: Answers', answers, answers_typed_text: null }), '')
+    assert.equal(shownMessageText('user_message.sent', { text: 'full', answers: [{}], answers_typed_text: 'mine' }), 'full')
+    assert.equal(shownMessageText('turn.started', { text: 'not a message' }), '')
+    assert.equal(shownMessageText('constructor', { text: 'x' }), '')
+    for (const data of [null, 'x', [], undefined]) assert.equal(shownMessageText('assistant_message.sent', data), '')
+    assert.equal(describeMessageSnapshot('user_message.sent', { text: '::: Answers', answers, answers_typed_text: 'mine' }).text, 'mine')
 })

@@ -1022,7 +1022,8 @@ const answerRecord = (fields = {}) => ({
 })
 
 test('an ended question row renders its answers block', async t => {
-    const root = await render(t, [make('awaiting_input.ended', { data: { request_type: 'ask_user_question', answers: [answerRecord()] } })])
+    // An agent author through the CLI: the row shows its "by ..." label, so the order of the block can be checked.
+    const root = await render(t, [make('awaiting_input.ended', { actor: 'agent', via: 'cli', actor_ref: 's1', data: { request_type: 'ask_user_question', answers: [answerRecord()] } })])
     assert.equal(textOf(byClass(root, 'timeline-wording')[0]), 'Question partly answered')
     const [block] = byClass(root, 'timeline-question-answers')
     assert.ok(block)
@@ -1045,7 +1046,9 @@ test('an ended question row renders its answers block', async t => {
     const blockIndex = order.findIndex(name => name.includes('timeline-question-answers'))
     assert.ok(blockIndex > order.findIndex(name => name.includes('timeline-wording')))
     const authorIndex = order.findIndex(name => name.includes('timeline-author'))
-    if (authorIndex >= 0) assert.ok(blockIndex < authorIndex)
+    assert.ok(authorIndex >= 0, 'the row shows its author label')
+    assert.ok(blockIndex >= 0 && blockIndex < authorIndex, 'the block comes before the author label')
+    assert.equal(authorIndex, order.length - 1, 'the author label stays the last line')
 })
 
 test('an answers block with a cli answerer and several records shows each head line', async t => {
