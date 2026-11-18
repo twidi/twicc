@@ -263,7 +263,8 @@ function handleGlobalKeydown(e) {
     // matching keyup (handleGlobalKeyup) commits. e.code === 'Backquote' is the
     // physical key, layout-independent. Shift on the engaging press opens the
     // "currently displayed" source instead of the recent (MRU) one.
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'Backquote') {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'Backquote'
+        && (sessionSwitcher.active.value || isShortcutEnabled(e.shiftKey ? SHORTCUT.SWITCHER_DISPLAYED : SHORTCUT.SWITCHER_RECENT))) {
         // Don't engage on top of a modal; once engaged, keep cycling regardless.
         if (!sessionSwitcher.active.value && hasBlockingOverlay()) return
         e.preventDefault()
@@ -280,6 +281,9 @@ function handleGlobalKeydown(e) {
     if (sessionSwitcher.active.value) {
         // A fresh Shift press (not its autorepeat) toggles MRU ↔ displayed.
         if (e.key === 'Shift' && !e.repeat) {
+            // The flip targets the other list: skip it when that list's shortcut is off.
+            const target = sessionSwitcher.mode.value === 'mru' ? SHORTCUT.SWITCHER_DISPLAYED : SHORTCUT.SWITCHER_RECENT
+            if (!isShortcutEnabled(target)) return
             e.preventDefault()
             e.stopPropagation()
             sessionSwitcher.toggleMode(route.params.sessionId || null)
@@ -571,6 +575,8 @@ function handleGlobalKeydown(e) {
     // function. If you add a new shortcut AFTER this block, convert these
     // early returns to not exit the function.
     if (e.key === 'Escape' && !e.repeat) {
+        // A disabled press is ignored: it neither counts nor resets the counter.
+        if (!isShortcutEnabled(e.shiftKey ? SHORTCUT.HARD_KILL : SHORTCUT.EMERGENCY_STOP)) return
         const now = performance.now()
 
         if (now - lastTripleEscapeAt < TRIPLE_ESCAPE_COOLDOWN_MS) {
