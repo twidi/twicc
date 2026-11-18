@@ -45,8 +45,8 @@ from twicc.core.ui_messages import ui_message_text
 
 logger = logging.getLogger(__name__)
 
-CODEX_VERSION = "0.169.0"
-CODEX_RELEASE_TAG = "rust-v0.169.0"
+CODEX_VERSION = "0.170.0"
+CODEX_RELEASE_TAG = "rust-v0.170.0"
 _RELEASE_URL = f"https://github.com/openai/codex/releases/download/{CODEX_RELEASE_TAG}"
 
 # our platform key -> (wheel filename, sha256 of the wheel)
@@ -55,19 +55,19 @@ _RELEASE_URL = f"https://github.com/openai/codex/releases/download/{CODEX_RELEAS
 _WHEELS: dict[str, tuple[str, str]] = {
     "manylinux_2_17_x86_64": (
         f"openai_codex_cli_bin-{CODEX_VERSION}-py3-none-manylinux_2_17_x86_64.whl",
-        "8e0a30a55b05a44f2a8228afca04bbc5e231592be375d2f98fc99eb24bd1ebb5",
+        "7bc46666adda8219d5f55a8978754215225a2efd0952d5bd607bf9e5397e72f9",
     ),
     "manylinux_2_17_aarch64": (
         f"openai_codex_cli_bin-{CODEX_VERSION}-py3-none-manylinux_2_17_aarch64.whl",
-        "23ca658c8bf6b19807ab33cfa27d0d4fec240cf4679e9e7addd5af8870e40222",
+        "80bc561f95a91c27a1352da542a87fb85f0ab91d3d7f071b6584b16640f65b69",
     ),
     "macosx_11_0_arm64": (
         f"openai_codex_cli_bin-{CODEX_VERSION}-py3-none-macosx_11_0_arm64.whl",
-        "19929a5742ba1d043855fd184ec1fbce1a563478a77b1999b126c0e08c799eeb",
+        "a72549daa5356bd76f16fed47fdc583f32d6b0d7480f03821758e4e25c0a8e23",
     ),
     "macosx_10_9_x86_64": (
         f"openai_codex_cli_bin-{CODEX_VERSION}-py3-none-macosx_10_9_x86_64.whl",
-        "d550485eb2d20d50f3b4a9cff03b8835cf4a9d7ddeec14bb1113169d4429576a",
+        "f6c4d203ce82abb1ee5065aca514a20bb50192d8f29d064d40087106ca8bd637",
     ),
 }
 
