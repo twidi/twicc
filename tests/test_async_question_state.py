@@ -475,3 +475,41 @@ def test_completed_active_batch_can_be_dismissed(session):
     service.merge_question_facts(session.id, [question()])
     result = service.dismiss_question_batch(session.id, "q1", request_id="dismiss-active")
     assert result["resolutions"]["q1"] == {"status": "dismissed", "request_id": "dismiss-active"}
+
+
+def test_prepare_stores_answer_records_and_typed_text(session):
+    service.merge_question_facts(session.id, [question(), end()])
+    prepared = prepare(session, payload=response(answers=[{"item_id": "q1", "index": 0, "kind": "option", "value": "Yes"}]))
+    assert prepared.submission["typed_text"] == "Hello"
+    assert state(session)["facts"]["send:send-1"]["data"]["answer_records"] == [{
+        "request_id": "q1", "tool_name": "request_user_input_async", "outcome": "answered", "answered_at": at(4),
+        "answerer": {"source": "widget", "session_id": None}, "message": None,
+        "questions": [{"id": "0", "header": "", "question": "Keep the menu?", "description": None,
+                       "status": "answered", "options": ["Yes"], "text": None, "value": None}]}]
+
+
+def test_an_unanswered_batch_in_the_send_is_skipped(session):
+    service.merge_question_facts(session.id, [question(), end()])
+    prepare(session, payload=response(answers=[]))
+    assert state(session)["facts"]["send:send-1"]["data"]["answer_records"][0]["outcome"] == "skipped"
+
+
+def test_a_plain_send_stores_no_answer_record(session):
+    service.merge_question_facts(session.id, [question(), end()])
+    prepare(session, payload=None)
+    assert "answer_records" not in state(session)["facts"]["send:send-1"]["data"]
+
+
+def test_submission_answers_reads_the_exact_send(session):
+    service.merge_question_facts(session.id, [question(), end()])
+    prepare(session, payload=response(answers=[{"item_id": "q1", "index": 0, "kind": "other", "value": "Later"}]))
+    records, typed = service.submission_answers(session.id, "send-1")
+    assert records[0]["questions"][0]["text"] == "Later" and typed == "Hello"
+    assert service.submission_answers(session.id, "other-id") is None
+
+
+def test_accepting_the_send_keeps_its_answer_records(session):
+    service.merge_question_facts(session.id, [question(), end()])
+    prepared = prepare(session, payload=response(answers=[{"item_id": "q1", "index": 0, "kind": "option", "value": "No"}]))
+    service.accept_question_send(session.id, prepared.submission)
+    assert service.submission_answers(session.id, "send-1")[0][0]["questions"][0]["options"] == ["No"]

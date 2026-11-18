@@ -15,6 +15,7 @@ from functools import cmp_to_key
 from typing import NamedTuple
 
 from twicc.core.ui_messages import UiMessageError
+from twicc.providers.question_answers import ASYNC_TOOL_NAME, WIDGET, AnswerValue, _counted_outcome, entry_payload
 
 
 class AsyncQuestion(NamedTuple):
@@ -690,3 +691,47 @@ def format_question_answers(batches: list[dict], answers: list[dict], text: str)
     if text.strip():
         message += f"\n\n{text}"
     return message
+
+
+def _async_answer_value(answer: dict | None) -> AnswerValue | None:
+    """An ``option`` answer is a selected label; an ``other`` answer is free text."""
+    if answer is None:
+        return None
+    if answer["kind"] == "option":
+        return AnswerValue(options=(answer["value"],))
+    return AnswerValue(text=answer["value"])
+
+
+def async_answer_records(batches: list[dict], answers: list[dict], *, at: str) -> list[dict]:
+    """One answer record per sent batch, in the order ``format_question_answers`` uses.
+
+    ``answers`` are the validated answers of :func:`validate_question_answers`.
+    A question without an answer is ``skipped``; a batch without any is ``skipped``.
+    """
+    selected = {(answer["item_id"], answer["index"]): answer for answer in answers}
+    ordered = _ordered(batches) if all(batch.get("at") for batch in batches) else batches
+    records = []
+    for batch in ordered:
+        entries = [
+            entry_payload(
+                {
+                    "id": str(question["index"]),
+                    "header": "",
+                    "question": question["title"],
+                    "description": None,
+                    "secret": False,
+                },
+                _async_answer_value(selected.get((batch["item_id"], question["index"]))),
+            )
+            for question in sorted(batch["questions"], key=lambda entry: entry["index"])
+        ]
+        records.append({
+            "request_id": batch["item_id"],
+            "tool_name": ASYNC_TOOL_NAME,
+            "outcome": _counted_outcome(entries, none="skipped"),
+            "answered_at": at,
+            "answerer": WIDGET._asdict(),
+            "message": None,
+            "questions": entries,
+        })
+    return records

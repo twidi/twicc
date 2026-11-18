@@ -15,6 +15,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Session, SessionType
 from twicc.providers.codex.async_questions import (
     QuestionFact,
+    async_answer_records,
     build_question_boundary,
     format_question_answers,
     reduce_question_state,
@@ -114,6 +115,23 @@ def read_question_send_statuses(session_id: str, request_ids: list[str]) -> dict
     return result
 
 
+def submission_answers(session_id: str, client_id: str) -> tuple[list[dict], str] | None:
+    """The answer records and typed text of the send ``client_id``, or ``None``.
+
+    Reads the stored state as is: no reduce, no write. ``None`` unless that exact
+    send carried a structured answer payload.
+    """
+    stored = AsyncQuestionState.objects.filter(session_id=session_id).values_list("state", flat=True).first()
+    fact = (stored or {}).get("facts", {}).get(f"send:{client_id}")
+    data = fact.get("data") if isinstance(fact, dict) else None
+    if not isinstance(data, dict) or data.get("client_message_id") != client_id:
+        return None
+    records = data.get("answer_records")
+    if not isinstance(records, list) or not records:
+        return None
+    return deepcopy(records), data.get("typed_text") or ""
+
+
 @transaction.atomic
 def retire_unadmitted_question_sends(session_id: str, request_ids: list[str]) -> dict:
     """Fence absent identities under the manager gate before permitting recovery.
@@ -206,6 +224,14 @@ def prepare_question_send(
         "delivery_route": None,
         "text": final_text,
     }
+    if response is not None:
+        # The timeline records how the batches were answered, never by
+        # re-parsing the agent-visible text. A plain send carries no record.
+        sent = set(response["batch_ids"])
+        submission["answer_records"] = async_answer_records(
+            [batch for batch in snapshot["batches"] if batch["item_id"] in sent], answers, at=at,
+        )
+        submission["typed_text"] = text
     _merge(
         session,
         current,
