@@ -189,11 +189,14 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
     # Drained on every call that leaves no wait open, before the early returns: a record left
     # behind (its wait was never persisted, or the agent is ephemeral) must never land on a later,
     # unrelated ``ended`` row. While a wait stays open (a question answered while a tool approval
-    # is pending), the records wait for the one ``ended`` row of the shared interval.
-    answers = None if new_awaiting else _drain_answers(agent, at=now)
+    # is pending), the records wait for the one ``ended`` row of the shared interval. A live
+    # pending request also keeps them: a background-work persist passes the persisted ``awaiting``,
+    # which can still be ``False`` when a fast answer is captured before the ``awaiting=True``
+    # persist ran. On the state path, ``new_awaiting`` already equals ``bool(pending_requests)``.
+    pending = _first_pending(agent)
+    answers = None if new_awaiting or pending is not None else _drain_answers(agent, at=now)
     if prev is None or not _enabled(agent):
         return
-    pending = _first_pending(agent)
     specs = process_transition_events(
         prev_state=prev.state, prev_awaiting=prev.awaiting, prev_work=prev.work,
         new_state=new_state, new_awaiting=new_awaiting, new_work=new_work,

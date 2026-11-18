@@ -308,6 +308,53 @@ def test_a_record_waits_for_the_end_of_a_shared_interval(project):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_background_work_persist_does_not_drain_while_a_request_is_pending(project):
+    drain = MagicMock(return_value=None)
+    agent = _hook_agent("answers-stale", drain_question_answer_records=drain)
+    agent.pending_requests = (_question("q-1"),)
+    # A background-work persist passes the persisted (stale) ``awaiting``: the request is still live.
+    record_process_changes(
+        agent, ProcessSnapshot("assistant_turn", False, None), new_state="assistant_turn", new_awaiting=False,
+        new_work={"shells": 1},
+    )
+    drain.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_fast_answer_survives_a_background_work_persist(project):
+    agent = _make_agent(session_id="fast-answer", project_id=project.id)
+    record = {"request_id": "q-1", "outcome": "answered"}
+    tasks = {}
+    loop = asyncio.new_event_loop()
+    try:
+        async def open_question():
+            tasks["q"] = asyncio.create_task(agent._await_pending_request(_question("q-1")))
+            await asyncio.sleep(0)
+
+        loop.run_until_complete(open_question())
+        # Answered before the ``awaiting=True`` persist ran: the request is still in ``_pending_requests``.
+        assert agent.resolve_pending_request("q-1", "RESPONSE", answer_record=record)
+        record_process_changes(
+            agent, ProcessSnapshot("assistant_turn", False, None), new_state="assistant_turn", new_awaiting=False,
+            new_work={"shells": 1},
+        )
+        assert loop.run_until_complete(tasks["q"]) == "RESPONSE"
+    finally:
+        loop.close()
+    # The late started/ended pair carries the record.
+    record_process_changes(
+        agent, ProcessSnapshot("assistant_turn", False, None), new_state="assistant_turn", new_awaiting=True,
+        new_work=None,
+    )
+    record_process_changes(
+        agent, ProcessSnapshot("assistant_turn", True, None), new_state="assistant_turn", new_awaiting=False,
+        new_work=None,
+    )
+    [ended] = _ended_rows("fast-answer")
+    assert ended.data["answers"] == [record]
+
+
+@pytest.mark.django_db(transaction=True)
 def test_death_with_an_open_question_records_interrupted(project):
     agent = _make_agent(session_id="death", project_id=project.id)
     question = _question("q-1")
