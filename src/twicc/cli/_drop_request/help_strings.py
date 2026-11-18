@@ -198,9 +198,10 @@ def model_help(ctx: HelpContext) -> str:
 
 def context_max_help(ctx: HelpContext) -> str:
     base = (
-        "Max context window (accepted forms: '200k', '1m', '272k'). "
+        "Max context window (accepted forms: '200k', '1m', '272k', '500k'). "
         "Claude Code: '200k' or '1m' (1m requires a 1m-capable model; "
-        "otherwise silently capped to 200k) | Codex: '272k'."
+        "otherwise silently capped to 200k) | Codex: '272k' or '500k' "
+        "(fixed by the model; silently pinned to its window)."
     )
     base += " Aliases (resolved per provider): 'min', 'max'."
     base += default_suffix(ctx, "context_max", formatter=format_tokens)

@@ -15,13 +15,13 @@ $TWICC update-session '<SESSION_ID>' settings [OPTIONS]
 
 All optional. Discover the supported models, the valid values per provider and the presets with `$TWICC info models agent-settings presets` (skill: `twicc-info`).
 
-- `--model VALUE` — Claude Code: `fable`, `opus`, `sonnet`, `haiku` (Haiku 5.5 only), `fable-5.1`, `fable-5`, `opus-5`, `opus-4.8`, `opus-4.7`, `opus-4.6`, `opus-4.5`, `sonnet-5`, `sonnet-4.6`, `sonnet-4.5`. Codex: `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna`, `gpt`, `gpt-sol-6`, `gpt-sol-5.6`, `gpt-terra-5.6`, `gpt-luna-5.6`.
+- `--model VALUE` — Claude Code: `fable`, `opus`, `sonnet`, `haiku` (Haiku 5.5 only), `fable-5.1`, `fable-5`, `opus-5`, `opus-4.8`, `opus-4.7`, `opus-4.6`, `opus-4.5`, `sonnet-5`, `sonnet-4.6`, `sonnet-4.5`. Codex: `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna`, `gpt`, `gpt-astra-6`, `gpt-sol-6.1`, `gpt-sol-6`, `gpt-sol-5.6`, `gpt-terra-5.6`, `gpt-luna-5.6`.
 - `--effort VALUE` — Claude Code: `low`, `medium`, `high`, `xhigh`, `max`. Codex: `low`, `medium`, `high`, `xhigh`, `max` (`max` needs a GPT-6 or GPT-5.6 model; silently demoted otherwise).
 - `--permission-mode VALUE` — Claude Code: `default`, `auto`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`. Codex: `read_only`, `strict`, `auto`, `autonomous`, `auto_review`, `yolo`.
 - `--thinking / --no-thinking` — Claude Code only.
 - `--claude-in-chrome / --no-claude-in-chrome` — Claude Code only; lets the agent manipulate browser tabs, take screenshots, etc.
 - `--fast-mode / --no-fast-mode` — supported Claude Code and Codex models; increases credit usage.
-- `--context-max VALUE` — Claude Code: `200k` or `1m`. Codex: `272k` (fixed by the model; a divergent value is silently pinned to its window).
+- `--context-max VALUE` — Claude Code: `200k` or `1m`. Codex: `272k` or `500k` (fixed by the model; a divergent value is silently pinned to its window).
 - `--question-widget / --no-question-widget` — Claude Code (`AskUserQuestion`) and Codex (`request_user_input`): whether the agent may ask questions through a UI widget the user answers by clicking, instead of plain text.
 - `--unset TOKEN` (repeatable) — reset a field to NULL. Tokens: `model`, `effort`, `permission-mode`, `thinking`, `claude-in-chrome`, `fast-mode`, `context-max`, `question-widget`. A token the session's provider doesn't support is silently ignored.
 - `--preset NAME` — apply a saved preset (replace mode). `__defaults__` resets all fields to the user-configured defaults. List presets with `$TWICC info presets` (skill: `twicc-info`).

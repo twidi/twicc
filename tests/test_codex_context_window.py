@@ -8,11 +8,12 @@ the values from the JSONL ``task_started`` lines (published as 95% of the
 nominal input window).
 
 NOTE: ``GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED`` is currently on — OpenAI
-rolled the GPT-5.6 tiers back to the pre-5.6 272K, so every model resolves to
-272K here. The 372K plumbing stays wired up (catalogue value, ``372k`` alias,
+rolled the GPT-5.6 tiers back to the pre-5.6 272K, so the 5.6 tiers resolve to
+272K here. The 372K plumbing stays wired up (catalogue value, ``372k`` form,
 95%-recovery of a 353_400 published window) and is still exercised below; only
 the live per-model resolution reflects the rollback. Flip the switch back and
-these 272K expectations for the 5.6 tiers revert to 372K.
+these 272K expectations for the 5.6 tiers revert to 372K. GPT-6.1 Sol, GPT-6.1
+Terra and GPT-6.2 Sol run a 500K window.
 """
 
 import pytest
@@ -42,13 +43,15 @@ def helpers():
 @pytest.mark.parametrize(
     ("selected_model", "expected"),
     [
-        ("gpt-astra", 272_000),
-        ("gpt-sol", 272_000),    # latest of family gpt-sol = gpt-6.1-sol
+        ("gpt-astra", 272_000),  # latest of family gpt-astra = gpt-6.2-astra
+        ("gpt-astra-6", 272_000),
+        ("gpt-sol", 500_000),    # latest of family gpt-sol = gpt-6.2-sol
+        ("gpt-sol-6.1", 500_000),
         ("gpt-sol-6", 272_000),
         ("gpt-luna", 272_000),   # latest of family gpt-luna = gpt-6-luna
         # GPT-5.6 tiers temporarily rolled back to 272K (see module docstring).
         ("gpt-sol-5.6", 272_000),
-        ("gpt-terra", 272_000),  # latest of family gpt-terra = gpt-6.1-terra
+        ("gpt-terra", 500_000),  # latest of family gpt-terra = gpt-6.1-terra
         ("gpt-terra-5.6", 272_000),
         ("gpt-luna-5.6", 272_000),
         ("gpt", 272_000),        # latest of family gpt = gpt-5.5
@@ -61,7 +64,8 @@ def test_selected_model_context_window(helpers, selected_model, expected):
 
 
 def test_astra_alias_resolves_to_the_codex_model(helpers):
-    assert helpers.resolve_sdk_model("gpt-astra") == "gpt-6-astra"
+    assert helpers.resolve_sdk_model("gpt-astra") == "gpt-6.2-astra"
+    assert helpers.resolve_sdk_model("gpt-astra-6") == "gpt-6-astra"
     constraints = helpers.get_agent_settings_constraints()["effort"]
     assert "gpt-astra" in constraints["max"]
     assert "gpt-astra" not in constraints["ultra"]
@@ -71,7 +75,8 @@ def test_astra_alias_resolves_to_the_codex_model(helpers):
     ("selected_model", "sdk_model"),
     [
         # Bare tier aliases follow the latest generation; GPT-6 has no Terra, GPT-6.1 does.
-        ("gpt-sol", "gpt-6.1-sol"),
+        ("gpt-sol", "gpt-6.2-sol"),
+        ("gpt-sol-6.1", "gpt-6.1-sol"),
         ("gpt-sol-6", "gpt-6-sol"),
         ("gpt-luna", "gpt-6-luna"),
         ("gpt-terra", "gpt-6.1-terra"),
@@ -93,10 +98,11 @@ def test_gpt6_tiers_effort_support(helpers):
 
 
 def test_context_window_unknown_model_falls_back_to_default(helpers, temp_settings):
-    # Synced default model is gpt-sol (SYNCED_SETTINGS_DEFAULTS), i.e. GPT-6.1 Sol,
-    # whose window is 272K.
-    assert helpers.selected_model_context_window("no-such-model") == 272_000
-    assert helpers.selected_model_context_window(None) == 272_000
+    # Synced default model is gpt-sol (SYNCED_SETTINGS_DEFAULTS), i.e. GPT-6.2 Sol,
+    # whose window is 500K.
+    assert helpers.SYNCED_SETTINGS_DEFAULTS["codexDefaultContextMax"] == 500_000
+    assert helpers.selected_model_context_window("no-such-model") == 500_000
+    assert helpers.selected_model_context_window(None) == 500_000
 
 
 # ─── enforce_agent_settings_consistency ─────────────────────────────────────
@@ -104,7 +110,21 @@ def test_context_window_unknown_model_falls_back_to_default(helpers, temp_settin
 def test_enforce_pins_window_down_for_56_model_during_rollback(helpers):
     # While the GPT-5.6 window is rolled back to 272K, a stale 372K value on a
     # 5.6 tier is pinned back down to the temporary window.
-    s = AgentSettings(selected_model="gpt-terra", context_max=372_000)
+    s = AgentSettings(selected_model="gpt-terra-5.6", context_max=372_000)
+    assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
+
+
+@pytest.mark.parametrize("selected_model", ["gpt-sol", "gpt-sol-6.1", "gpt-terra"])
+def test_enforce_pins_window_up_for_500k_models(helpers, selected_model):
+    # GPT-6.2 Sol, GPT-6.1 Sol and GPT-6.1 Terra run 500K: a 272K value stored
+    # before the window grew is pinned up.
+    s = AgentSettings(selected_model=selected_model, context_max=272_000)
+    assert helpers.enforce_agent_settings_consistency(s).context_max == 500_000
+
+
+def test_enforce_pins_window_down_when_leaving_a_500k_model(helpers):
+    # GPT-6.2 Astra keeps the 272K window.
+    s = AgentSettings(selected_model="gpt-astra", context_max=500_000)
     assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
 
 
@@ -121,8 +141,10 @@ def test_enforce_leaves_none_context_max_untouched(helpers):
 
 
 def test_enforce_matching_window_returns_same_instance(helpers):
-    # gpt-terra resolves to 272K during the rollback, so a matching value is a no-op.
-    s = AgentSettings(selected_model="gpt-terra", context_max=272_000)
+    # gpt-terra-5.6 resolves to 272K during the rollback, so a matching value is a no-op.
+    s = AgentSettings(selected_model="gpt-terra-5.6", context_max=272_000)
+    assert helpers.enforce_agent_settings_consistency(s) is s
+    s = AgentSettings(selected_model="gpt-sol", context_max=500_000)
     assert helpers.enforce_agent_settings_consistency(s) is s
 
 
@@ -153,19 +175,22 @@ def test_synced_context_not_written_back_when_absent_from_changes(helpers, temp_
 # ─── choices / constraints catalogue ────────────────────────────────────────
 
 def test_context_max_choices_derived_from_live_windows(helpers):
-    # Derived from the registry: during the GPT-5.6 rollback every model is at
-    # 272K, so 372K drops out of the catalogue entirely (it returns on revert).
-    assert helpers.get_agent_settings_choices()["context_max"] == [272_000]
+    # Derived from the registry: during the GPT-5.6 rollback no model is at
+    # 372K, so 372K drops out of the catalogue entirely (it returns on revert).
+    assert helpers.get_agent_settings_choices()["context_max"] == [272_000, 500_000]
 
 
 def test_constraints_map_each_window_to_its_models(helpers):
-    # During the GPT-5.6 rollback every model resolves to 272K and 372K is no
-    # longer a catalogue value, so only the 272K bucket is present.
+    # During the GPT-5.6 rollback 372K is no longer a catalogue value, so only
+    # the 272K and 500K buckets are present.
     constraints = helpers.get_agent_settings_constraints()["context_max"]
     assert set(constraints[272_000]) == {
-        "gpt-astra-6", "gpt-astra", "gpt-sol-6.1", "gpt-sol-6", "gpt-luna-6",
+        "gpt-astra-6.2", "gpt-astra", "gpt-astra-6", "gpt-sol-6", "gpt-luna-6",
         "gpt-5.5", "gpt", "gpt-5.4", "gpt-mini-5.4", "gpt-mini",
-        "gpt-sol-5.6", "gpt-sol", "gpt-terra-6.1", "gpt-terra-5.6", "gpt-terra", "gpt-luna-5.6", "gpt-luna",
+        "gpt-sol-5.6", "gpt-terra-5.6", "gpt-luna-5.6", "gpt-luna",
+    }
+    assert set(constraints[500_000]) == {
+        "gpt-sol-6.2", "gpt-sol", "gpt-sol-6.1", "gpt-terra-6.1", "gpt-terra",
     }
     assert 372_000 not in constraints
 
@@ -177,6 +202,7 @@ def test_constraints_map_each_window_to_its_models(helpers):
     [
         (258_400, 272_000),  # pre-5.6: 272K x 0.95
         (353_400, 372_000),  # GPT-5.6 tiers: 372K x 0.95
+        (475_000, 500_000),  # GPT-6.1 Sol and Terra, GPT-6.2 Sol: 500K x 0.95
     ],
 )
 def test_runtime_window_recovered_from_task_started(published, expected):
@@ -209,9 +235,10 @@ class _FakeBootstrap:
     ("raw", "expected"),
     [
         ("min", 272_000),
-        ("max", 372_000),
+        ("max", 500_000),
         ("272k", 272_000),
         ("372k", 372_000),
+        ("500k", 500_000),
     ],
 )
 def test_cli_context_max_alias_resolution(helpers, raw, expected):

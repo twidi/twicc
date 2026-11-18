@@ -27,11 +27,11 @@ SYNCED_SETTINGS_DEFAULTS: dict = {
     "codexDefaultPermissionMode": "auto",
     "codexDefaultUntrustedPermissionMode": "read_only",
     "codexDefaultFastMode": False,
-    # Matches ``codexDefaultModel``'s window (gpt-sol, GPT-6.1 Sol: 272K). Mostly
+    # Matches ``codexDefaultModel``'s window (gpt-sol, GPT-6.2 Sol: 500K). Mostly
     # inert: the window is a per-model property and
     # ``enforce_agent_settings_consistency`` re-pins it against whichever model
     # actually runs.
-    "codexDefaultContextMax": 272_000,
+    "codexDefaultContextMax": 500_000,
     "codexUsageReadFileEnabled": False,
     "codexUsageReadFilePath": "",
     "codexUsageDumpFileEnabled": False,
@@ -100,7 +100,7 @@ AGENT_SETTINGS_DESCRIPTIONS: dict[str, dict] = {
         "yolo": "No restrictions.",
     },
     "fast_mode": {
-        True: "Faster generation — 2x on GPT-6 Astra and GPT-6.1 Sol, 1.5x on other models; uses credits at 2.5x.",
+        True: "Faster generation — 2x on GPT-6 and GPT-6.2 Astra and on GPT-6.1 and GPT-6.2 Sol, 1.5x on other models; uses credits at 2.5x.",
     },
 }
 
@@ -118,8 +118,10 @@ AGENT_SETTINGS_ALIASES: dict[str, dict[str, str]] = {
     # — and the mini retires on 2026-08-31 anyway. The bare ``gpt-luna`` alias
     # now resolves to GPT-6 Luna ($0.10/$0.50).
     # ``medium``/``balanced`` point at Terra: GPT-6.1 Terra ($1/$5) costs half
-    # of GPT-6.1 Sol ($2/$10). They pointed at Sol while Terra stayed on 5.6
-    # ($2/$12), which Sol undercut.
+    # of GPT-6.1 and GPT-6.2 Sol ($2/$10). They pointed at Sol while Terra
+    # stayed on 5.6 ($2/$12), which Sol undercut.
+    # ``max``/``strongest`` point at Astra; the bare ``gpt-astra`` alias now
+    # resolves to GPT-6.2 Astra.
     "selected_model": {
         "min": "gpt-luna", "fastest": "gpt-luna", "cheapest": "gpt-luna",
         "medium": "gpt-terra", "balanced": "gpt-terra",
@@ -131,8 +133,12 @@ AGENT_SETTINGS_ALIASES: dict[str, dict[str, str]] = {
     "effort": {
         "min": "low", "max": "max",
     },
+    # ``max`` is the largest window any model runs: 500K (GPT-6.1 Sol, GPT-6.1
+    # Terra, GPT-6.2 Sol). It sat at ``372k`` (the GPT-5.6 tiers' window, still
+    # rolled back to 272K) before. The alias only names a value:
+    # ``enforce_agent_settings_consistency`` pins it to the model's window.
     "context_max": {
-        "min": "272k", "max": "372k",
+        "min": "272k", "max": "500k",
     },
     "permission_mode": {
         "min": "strict", "safe": "strict",
@@ -157,9 +163,9 @@ class CodexModelExtra(NamedTuple):
     single-agent reasoning) and ``ultra`` (subagent parallelisation). They are
     NOT uniform across the family, and not Sol-only as the launch coverage
     claimed — the CLI is the source of truth and reports the per-model set in
-    ``model/list`` under ``supportedReasoningEfforts``. Astra, Sol (5.6, 6 and
-    6.1), and Terra expose both, Luna (5.6 and 6) exposes ``max`` only, and every
-    pre-5.6 model exposes neither. Mirrors
+    ``model/list`` under ``supportedReasoningEfforts``. Astra (6 and 6.2), Sol
+    (5.6, 6, 6.1 and 6.2), and Terra expose both, Luna (5.6 and 6) exposes
+    ``max`` only, and every pre-5.6 model exposes neither. Mirrors
     ``claude_code.constants.ClaudeCodeModelExtra``.
 
     ``supports_fast`` mirrors the model catalog's ``serviceTiers`` list: every
@@ -172,9 +178,12 @@ class CodexModelExtra(NamedTuple):
     1M opt-in). It is well below the API-advertised window: Codex reserves
     128K for output and publishes 95% of the input part in
     ``task_started.model_context_window`` (see ``compute.py``'s
-    ``_TASK_STARTED_WINDOW_HEADROOM_FACTOR``). Empirically: 272K for the
-    GPT-6 and the pre-5.6 models (400K total = 272K input + 128K output,
-    published as 258_400) and 372K for the GPT-5.6 tiers (published as 353_400).
+    ``_TASK_STARTED_WINDOW_HEADROOM_FACTOR``). Empirically: 272K for GPT-6
+    Astra, Sol and Luna, GPT-6.2 Astra and the pre-5.6 models (400K total =
+    272K input + 128K output, published as 258_400), 372K for the GPT-5.6 tiers
+    (published as 353_400), and 500K for GPT-6.1 Sol, GPT-6.1 Terra and GPT-6.2
+    Sol (published as 475_000). The Codex model catalogue
+    (``models_cache.json``, ``context_window``) gives the same nominal values.
     ``enforce_agent_settings_consistency`` pins ``context_max`` to this value,
     so the stored/displayed window always matches what Codex actually runs.
     """
@@ -228,7 +237,8 @@ GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED = True
 # tiers as families — ``gpt-6-sol`` is version ``6`` of ``gpt-sol`` — and adds
 # Astra above them. GPT-6 has no Terra tier, so ``gpt-terra`` stayed on 5.6 until
 # GPT-6.1. GPT-6.1 ships Sol and Terra: ``gpt-6.1-sol`` and ``gpt-6.1-terra`` are
-# version ``6.1`` of their families.
+# version ``6.1`` of their families. GPT-6.2 ships Astra and Sol:
+# ``gpt-6.2-astra`` and ``gpt-6.2-sol`` are version ``6.2`` of their families.
 #
 # ``weight`` is laid out by *tier block*, not by generation — the same shape as
 # Claude Code, where Sonnet 5 sits below Opus 4.5. Each tier opens a block with
@@ -245,10 +255,25 @@ MODEL_VERSIONS: list[ModelVersion] = [
     ModelVersion(
         provider=Provider.CODEX,
         model="gpt-astra",
+        version="6.2",
+        full_name="gpt-6.2-astra",
+        retirement_date=None,
+        latest=True,
+        weight=310,
+        provider_extra=CodexModelExtra(
+            supports_effort_max=True,
+            supports_effort_ultra=True,
+            supports_fast=True,
+            context_window=272_000,
+        ),
+    ),
+    ModelVersion(
+        provider=Provider.CODEX,
+        model="gpt-astra",
         version="6",
         full_name="gpt-6-astra",
         retirement_date=None,
-        latest=True,
+        latest=False,
         weight=300,
         provider_extra=CodexModelExtra(
             supports_effort_max=True,
@@ -260,16 +285,31 @@ MODEL_VERSIONS: list[ModelVersion] = [
     ModelVersion(
         provider=Provider.CODEX,
         model="gpt-sol",
+        version="6.2",
+        full_name="gpt-6.2-sol",
+        retirement_date=None,
+        latest=True,
+        weight=230,
+        provider_extra=CodexModelExtra(
+            supports_effort_max=True,
+            supports_effort_ultra=True,
+            supports_fast=True,
+            context_window=500_000,
+        ),
+    ),
+    ModelVersion(
+        provider=Provider.CODEX,
+        model="gpt-sol",
         version="6.1",
         full_name="gpt-6.1-sol",
         retirement_date=None,
-        latest=True,
+        latest=False,
         weight=220,
         provider_extra=CodexModelExtra(
             supports_effort_max=True,
             supports_effort_ultra=True,
             supports_fast=True,
-            context_window=272_000,
+            context_window=500_000,
         ),
     ),
     ModelVersion(
@@ -314,7 +354,7 @@ MODEL_VERSIONS: list[ModelVersion] = [
             supports_effort_max=True,
             supports_effort_ultra=True,
             supports_fast=True,
-            context_window=272_000,
+            context_window=500_000,
         ),
     ),
     ModelVersion(

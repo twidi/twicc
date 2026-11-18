@@ -164,14 +164,16 @@ const AGENT_SETTINGS_CHOICES = () => ({
         },
         { value: false, label: i18n.global.t('agentSettings.disabled'), display_label: i18n.global.t('agentSettings.summary.noFastMode') },
     ],
-    // Not a user choice: the window is fixed by the model (272K for GPT-6 and
-    // pre-5.6, 372K for the GPT-5.6 tiers) — for the selected model the
+    // Not a user choice: the window is fixed by the model (272K for GPT-6,
+    // GPT-6.2 Astra and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1
+    // Sol and Terra and GPT-6.2 Sol) — for the selected model the
     // non-matching option is disabled, a window no model supports is dropped entirely by
     // ``getFieldChoices``, and ``enforceAgentSettingsConsistency`` pins the
     // value to the model's.
     context_max: [
         { value: CONTEXT_MAX.DEFAULT, label: '272K' },
         { value: CONTEXT_MAX.LARGE, label: '372K' },
+        { value: CONTEXT_MAX.XLARGE, label: '500K' },
     ],
 })
 
@@ -354,8 +356,9 @@ export class CodexHelpers extends BaseProviderHelpers {
     /**
      * Effective context window for a Codex session.
      *
-     * The window is a fixed per-model property (272K for GPT-6 and pre-5.6,
-     * 372K for the GPT-5.6 tiers — the registry's
+     * The window is a fixed per-model property (272K for GPT-6, GPT-6.2 Astra
+     * and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra
+     * and GPT-6.2 Sol — the registry's
      * ``provider_extra.context_window``), so
      * when the session names a model the registry knows, that window wins
      * over the persisted ``session.context_max``: rows written before the
@@ -462,8 +465,9 @@ export class CodexHelpers extends BaseProviderHelpers {
     }
 
     /**
-     * The model's fixed Codex input window (272K for GPT-6 and pre-5.6,
-     * 372K for the GPT-5.6 tiers), from the registry's
+     * The model's fixed Codex input window (272K for GPT-6, GPT-6.2 Astra and
+     * pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra and
+     * GPT-6.2 Sol), from the registry's
      * ``provider_extra.context_window``.
      * Falls back to the default model when ``selectedModel`` is unknown
      * (same convention as the effort capability checks); ``null`` when
@@ -547,8 +551,9 @@ export class CodexHelpers extends BaseProviderHelpers {
         }
         if (field === 'context_max') {
             // GPT-5.6's 372K window is temporarily rolled back to 272K (backend
-            // GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED). Restore the
-            // "272K up to GPT 5.5, 372K for the 5.6 tiers" wording when it returns.
+            // GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED), so the help text names
+            // only the 500K and 272K windows. Add the 372K of the 5.6 tiers to
+            // the wording when it returns.
             return super.getFieldHelpText(field, context)
                 ?? i18n.global.t('agentSettings.codex.contextHelp')
         }

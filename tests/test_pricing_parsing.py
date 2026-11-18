@@ -166,7 +166,9 @@ CLAUDE_SPEC = ProviderSpec(
 
 
 CODEX_MODEL_CASES: list[ModelCase] = [
+    ModelCase("gpt-astra", "6.2", ("openai/gpt-6.2-astra",), ("gpt-6.2-astra",)),
     ModelCase("gpt-astra", "6", ("openai/gpt-6-astra",), ("gpt-6-astra",)),
+    ModelCase("gpt-sol",   "6.2", ("openai/gpt-6.2-sol",), ("gpt-6.2-sol",)),
     ModelCase("gpt-sol",   "6.1", ("openai/gpt-6.1-sol",), ("gpt-6.1-sol",)),
     ModelCase("gpt-sol",   "6", ("openai/gpt-6-sol",),   ("gpt-6-sol",)),
     ModelCase("gpt-luna",  "6", ("openai/gpt-6-luna",),  ("gpt-6-luna",)),
@@ -313,7 +315,8 @@ def test_astra_cost_uses_codex_fallback_prices():
         cache_write_input_tokens_1h=1_000_000,
     )
 
-    assert calculate_line_cost(Provider.CODEX, usage, "openai/gpt-6-astra", date.today()) == Decimal("86.000000")
+    # Family fallback = GPT-6.2 Astra rates: 8 + 40 + 0.40 + 10 + 10.
+    assert calculate_line_cost(Provider.CODEX, usage, "openai/gpt-6.2-astra", date.today()) == Decimal("68.400000")
 
 
 def _case_id(spec: ProviderSpec, case: ModelCase) -> str:
