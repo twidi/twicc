@@ -212,6 +212,9 @@ Sketch:
   The record then says `declined`, although the user did not decline.
 - **Duplicate Claude question texts.** Claude answers are keyed by question text.
   Two questions with the same text in one request cannot be told apart. The record must not guess between them.
+- **Claude hybrid status-file failure.** In Claude hybrid mode, TwiCC sends a GUI answer through a status file.
+  If that write fails, the `answered` record stays, but the agent did not receive the answer.
+  The user can then answer differently in the terminal. This needs a local I/O failure, so it is rare.
 
 ## 8. Decisions made by the author (to check)
 
