@@ -15,6 +15,8 @@ import { useDataStore } from '../stores/data'
 import { toast } from '../composables/useToast'
 import { resolveSnippetText } from '../utils/snippetPlaceholders'
 import { getSurfaceColor, getSelectionColor } from '../utils/theme'
+import { SHORTCUT } from '../utils/shortcutRegistry'
+import { isShortcutEnabled } from '../utils/shortcutGate'
 import '@xterm/xterm/css/xterm.css'
 
 // Hybrid CLI terminals (contextKey "h:<session_id>") never go below this
@@ -1716,7 +1718,10 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
             // Intercept Ctrl+C when text is selected: copy to clipboard
             // instead of sending SIGINT to the terminal process.
             // Ctrl+Shift+C also copies (standard terminal emulator shortcut).
-            if (event.ctrlKey && (event.code === 'KeyC')) {
+            // Each combination has its own disable row; a disabled one falls
+            // through to `return true` (the key goes to the PTY).
+            if (event.ctrlKey && event.code === 'KeyC'
+                && isShortcutEnabled(event.shiftKey ? SHORTCUT.TERMINAL_COPY : SHORTCUT.TERMINAL_COPY_INSTEAD_SIGNAL)) {
                 const selection = getTmuxScrollSelectionText() || terminal.getSelection()
                 if (selection) {
                     observeClipboard({ operation: 'copy', trigger: 'shortcut', method: 'writeText', text: selection },
