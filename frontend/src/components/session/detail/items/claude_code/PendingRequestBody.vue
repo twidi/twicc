@@ -30,6 +30,7 @@ import { canStealFocus } from '../../../../../utils/focusGuard'
 import { SHORTCUT } from '../../../../../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../../../../../utils/shortcutGate'
 import { usePendingRequestDraft } from '../../../../../composables/usePendingRequestDraft'
+import { buildQuestionSelections } from '../../../../../utils/questionSelections'
 
 // Per-tool overrides for JsonHumanView (display type or visibility).
 // Only keys that need an override (not auto-detected) are listed.
@@ -894,6 +895,7 @@ function handleSubmitQuestions() {
         request_type: 'ask_user_question',
         action: 'submit',
         answers: buildQuestionAnswers(),
+        selections: buildQuestionSelections(questions.value, { otherActive, otherTexts, questionSelections }),
     })
 }
 
@@ -907,6 +909,7 @@ function handleSubmitPartial() {
         request_type: 'ask_user_question',
         action: 'partial',
         answers: buildQuestionAnswers(),
+        selections: buildQuestionSelections(questions.value, { otherActive, otherTexts, questionSelections }),
     })
 }
 
