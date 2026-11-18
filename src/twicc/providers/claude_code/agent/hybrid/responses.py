@@ -14,9 +14,10 @@ import os
 from pathlib import Path
 
 import orjson
-from claude_agent_sdk import PermissionResultAllow, PermissionUpdate
+from claude_agent_sdk import PermissionResultAllow
 
 from twicc.paths import get_hybrid_hooks_dir
+from twicc.providers.claude_code.agent.permissions import permission_update_to_dict
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +58,11 @@ def to_hook_output(response) -> dict:
         if response.updated_input is not None:
             decision["updatedInput"] = response.updated_input
         if response.updated_permissions is not None:
-            decision["updatedPermissions"] = [
-                p.to_dict() if isinstance(p, PermissionUpdate) else p
-                for p in response.updated_permissions
-            ]
+            updates = [permission_update_to_dict(p) for p in response.updated_permissions]
+            # All together or none, as the SDK does: an update the SDK cannot
+            # serialize may be a restriction the others were meant to come with.
+            if None not in updates:
+                decision["updatedPermissions"] = updates
     else:
         decision = {"behavior": "deny", "message": getattr(response, "message", "Denied")}
     return {"hookSpecificOutput": {"hookEventName": HOOK_EVENT, "decision": decision}}

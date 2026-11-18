@@ -67,12 +67,30 @@ def extract_claude_tool_paths(
     return [], False
 
 
+def permission_update_to_dict(update) -> dict | None:
+    """The wire dict of a permission update, or ``None`` when it cannot be serialized.
+
+    Accepts a ``PermissionUpdate`` or an already serialized dict (returned as
+    is). ``PermissionUpdate.to_dict()`` raises ``ValueError`` for a type the SDK
+    does not know (a newer Claude Code) or a field the type needs and lacks:
+    log it and return ``None`` so one odd update cannot fail the whole request.
+    """
+    if not isinstance(update, PermissionUpdate):
+        return update
+    try:
+        return update.to_dict()
+    except ValueError as exc:
+        logger.warning("Permission update ignored, the SDK cannot serialize it: %s", exc)
+        return None
+
+
 def serialize_and_filter_suggestions(suggestions, cwd: str) -> list[dict]:
     """Serialize, filter and ungroup raw permission suggestions.
 
     Accepts ``PermissionUpdate`` dataclass instances (SDK context) or plain
     dicts (SDK edge cases, hybrid hook payloads) and normalises everything
-    into JSON-serialisable dicts:
+    into JSON-serialisable dicts. A suggestion the SDK cannot serialize is
+    dropped (see :func:`permission_update_to_dict`):
 
     - ``addDirectories`` / ``removeDirectories``: the project directory
       (``cwd``) is removed from the directories list (it is always implicitly
@@ -80,7 +98,7 @@ def serialize_and_filter_suggestions(suggestions, cwd: str) -> list[dict]:
     - Suggestions bundling multiple rules are split into one suggestion per
       rule so the frontend can present them individually.
     """
-    serialized = [s.to_dict() if isinstance(s, PermissionUpdate) else s for s in suggestions or ()]
+    serialized = [d for s in suggestions or () if (d := permission_update_to_dict(s)) is not None]
 
     result: list[dict] = []
     for suggestion in serialized:

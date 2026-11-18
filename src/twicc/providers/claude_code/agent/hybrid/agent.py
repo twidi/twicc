@@ -28,7 +28,7 @@ from typing import Any
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
-from claude_agent_sdk import PermissionResultAllow, PermissionUpdate
+from claude_agent_sdk import PermissionResultAllow
 
 from twicc.agent.base_agent import BaseAgent, StateChangeCallback
 from twicc.agent.completion_types import CompletionSnapshot, NativeMessageRef
@@ -47,6 +47,7 @@ from twicc.providers.claude_code.agent.permissions import (
     extract_claude_tool_paths,
     maybe_update_plan_file,
     order_suggestion_fields,
+    permission_update_to_dict,
     serialize_and_filter_suggestions,
 )
 
@@ -1006,8 +1007,8 @@ class HybridClaudeAgent(BaseAgent):
         # E2E sweep).
         if isinstance(response, PermissionResultAllow):
             for perm in response.updated_permissions or ():
-                p = perm.to_dict() if isinstance(perm, PermissionUpdate) else perm
-                if p.get("type") == "setMode" and p.get("mode") and p.get("destination") in (None, "session"):
+                p = permission_update_to_dict(perm)
+                if p is not None and p.get("type") == "setMode" and p.get("mode") and p.get("destination") in (None, "session"):
                     self.agent_settings = self.agent_settings._replace(permission_mode=p["mode"])
         asyncio.create_task(
             self._finalize_gui_answer(pending, response),

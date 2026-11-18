@@ -22,7 +22,6 @@ from channels.layers import get_channel_layer
 from claude_agent_sdk.types import (
     PermissionResultAllow,
     PermissionResultDeny,
-    PermissionRuleValue,
     PermissionUpdate,
 )
 
@@ -93,43 +92,6 @@ def _elicitation_answer_record(pending, tool_name: str, response: dict) -> dict 
     if pending is None or pending.tool_name != tool_name or not is_recorded_question(pending):
         return None
     return elicitation_record(pending, response, at=datetime.now(UTC).isoformat())
-
-
-def _permission_update_from_dict(data: dict) -> PermissionUpdate:
-    """Reconstruct a PermissionUpdate from its serialized dict form.
-
-    The SDK's ``PermissionUpdate.to_dict()`` uses camelCase keys (e.g., ``toolName``,
-    ``ruleContent``). This function reverses that conversion back to the dataclass
-    with snake_case field names.
-
-    Args:
-        data: Dictionary as produced by ``PermissionUpdate.to_dict()``
-
-    Returns:
-        A ``PermissionUpdate`` instance ready to pass back to the SDK.
-    """
-    rules = None
-    raw_rules = data.get("rules")
-    if raw_rules is not None:
-        rules = [
-            PermissionRuleValue(
-                tool_name=r["toolName"],
-                # SDK bug workaround: PermissionUpdate.to_dict() serializes None as
-                # "ruleContent": null, but Claude Code CLI's Zod schema rejects null
-                # (expects string | undefined). Using "" instead of None avoids the error.
-                rule_content=r.get("ruleContent") or "",
-            )
-            for r in raw_rules
-        ]
-
-    return PermissionUpdate(
-        type=data["type"],
-        rules=rules,
-        behavior=data.get("behavior"),
-        mode=data.get("mode"),
-        directories=data.get("directories"),
-        destination=data.get("destination"),
-    )
 
 
 async def update_session_permission_mode(session_id: str, permission_mode: str) -> None:
@@ -421,7 +383,7 @@ class ClaudeCodeWSHandler:
                     # Clamp a setMode escalation to the trust floor *before* it
                     # reaches the SDK or the DB write below — both read this list.
                     await _clamp_setmode_permissions_for_trust(session_id, raw_permissions)
-                    updated_permissions = [_permission_update_from_dict(p) for p in raw_permissions]
+                    updated_permissions = [PermissionUpdate.from_dict(p) for p in raw_permissions]
 
                 response = PermissionResultAllow(
                     updated_input=updated_input,

@@ -26,7 +26,6 @@ from claude_agent_sdk import (
     HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
-    PermissionUpdate,
     ResultMessage, StreamEvent, SystemMessage, ThinkingConfigAdaptive, ThinkingConfigDisabled,
     TextBlock, ToolPermissionContext, ToolResultBlock, ToolUseBlock, UserMessage,
 )
@@ -67,6 +66,7 @@ from .permissions import (
     extract_claude_tool_paths,
     maybe_update_plan_file,
     order_suggestion_fields,
+    permission_update_to_dict,
     serialize_and_filter_suggestions,
 )
 from .sdk_logger import patch_client as patch_client_for_logging
@@ -919,9 +919,10 @@ class ClaudeCodeAgent(BaseAgent):
         The settings monitor then sees no difference and does not re-apply it.
         """
         for permission in response.updated_permissions or ():
-            data = permission.to_dict() if isinstance(permission, PermissionUpdate) else permission
+            data = permission_update_to_dict(permission)
             if (
-                data.get("type") == "setMode"
+                data is not None
+                and data.get("type") == "setMode"
                 and data.get("mode")
                 and data.get("destination") in (None, "session")
             ):
