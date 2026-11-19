@@ -795,9 +795,9 @@ def test_one_log_line_per_speech_without_the_key(monkeypatch, streams_log):
 
 @pytest.fixture
 def fast_pacing(monkeypatch):
-    """Pacing on a test scale: a 0.1 s margin, a 0.05 s tick, a 0.2 s lookahead."""
+    """Pacing on a test scale: a 0.1 s margin, a 0.05 s step, a 0.2 s lookahead."""
     monkeypatch.setattr(streams, "PACE_MARGIN", 0.1)
-    monkeypatch.setattr(streams, "PACE_TICK", 0.05)
+    monkeypatch.setattr(streams, "PACE_STEP", 0.05)
     monkeypatch.setattr(streams, "LOOKAHEAD_SECONDS", 0.2)
 
 
@@ -976,6 +976,37 @@ def test_a_paced_reader_wakes_as_the_position_advances(fast_pacing):
         assert not reader.done()  # no new append: only the position wakes it
         await _within(reader, 0.3)
         assert stream.deliverable() > offset
+
+    asyncio.run(scenario())
+
+
+def test_the_paced_limit_advances_by_whole_steps(fast_pacing):
+    async def scenario():
+        stream = _paced_stream(PCM_TYPE)
+        stream.append(b"\x00" * 2000)
+        # 0.125 s after the first audio byte: in the middle of the third 0.05 s step.
+        stream._first_audio_at = time.monotonic() - 0.125
+        within_step = stream.deliverable()
+        assert 395 <= within_step <= 400  # (0.10 s step + 0.1 s margin) * 2,000 B/s
+        await asyncio.sleep(0.01)  # still the same step: not one more byte
+        assert stream.deliverable() == within_step
+        stream._first_audio_at -= 0.05  # one step later
+        assert 95 <= stream.deliverable() - within_step <= 105  # one 0.05 s step at 2,000 B/s
+
+    asyncio.run(scenario())
+
+
+def test_a_paced_reader_waits_for_the_step_that_delivers_its_offset(fast_pacing):
+    async def scenario():
+        stream = _paced_stream(PCM_TYPE)
+        stream.append(b"\x00" * 2000)
+        stream._first_audio_at = time.monotonic() - 0.025  # the middle of the first step
+        offset = stream.deliverable() + 150  # delivered two steps later (100 bytes per step)
+        started = time.monotonic()
+        await _within(stream.wait_for_more(offset), 0.3)
+        assert stream.deliverable() > offset
+        # The second next step starts 0.075 s later: never a busy wait before it, never much later.
+        assert 0.07 <= time.monotonic() - started <= 0.15
 
     asyncio.run(scenario())
 

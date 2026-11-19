@@ -20,12 +20,21 @@ of its playback position, and the pump waits before a next part while more than
 Both need the byte rate of the audio; when it is unknown, the speech is neither
 paced nor held.
 
+The paced limit advances by whole ``PACE_STEP`` steps, never continuously. A
+continuous limit grows by one byte every few microseconds (48,000 B/s for 24 kHz
+PCM): a reader that sends what became deliverable always finds a few more bytes
+once its send is done, and sends them at once, without ever waiting. It then
+holds the event loop for as long as received audio is ahead of the limit. With
+steps, a reader sends one step, then waits for the next one; the player still
+has between ``PACE_MARGIN - PACE_STEP`` and ``PACE_MARGIN`` seconds ahead.
+
 Exactly one log line per speech, at its first terminal event. It never holds
 the API key: this module never sees it.
 """
 
 import asyncio
 import logging
+import math
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -46,8 +55,8 @@ PART_TYPE_CHANGED = ui_message_text("The audio format changed between two parts 
 LOOKAHEAD_SECONDS = 60.0
 # How far ahead of the playback position a paced read delivers (never above LOOKAHEAD_SECONDS).
 PACE_MARGIN = 10.0
-# The shortest wait of a paced read for its next byte.
-PACE_TICK = 1.0
+# The step by which the paced limit advances: a paced read sends at most one step at a time.
+PACE_STEP = 0.25
 
 # The pump still runs (or has not started yet).
 _LIVE_STATES = ("opening", "running")
@@ -220,12 +229,17 @@ class AudioStream:
             return None
         return time.monotonic() - self._first_audio_at
 
+    def _paced_limit(self, elapsed: float) -> int:
+        """The bytes the pace allows at *elapsed*: PACE_MARGIN past the position, by whole PACE_STEPs."""
+        step = math.floor(elapsed / PACE_STEP) * PACE_STEP
+        return int((step + PACE_MARGIN) * self._rate)
+
     def deliverable(self) -> int:
-        """The bytes any read may send now: all received, or up to PACE_MARGIN past the position."""
+        """The bytes any read may send now: all received, or up to the paced limit."""
         elapsed = self._playback_seconds()
         if elapsed is None:
             return len(self.data)
-        return min(len(self.data), int((elapsed + PACE_MARGIN) * self._rate))
+        return min(len(self.data), self._paced_limit(elapsed))
 
     async def wait_for_more(self, offset: int) -> None:
         """Return when bytes past *offset* are deliverable, or when no more will come."""
@@ -239,10 +253,12 @@ class AudioStream:
             if elapsed is None or len(self.data) <= offset:
                 await more.wait()
                 continue
-            # Paced: the byte at *offset* is received; wait until the position reaches it.
-            needed = (offset + 1) / self._rate - PACE_MARGIN - elapsed
+            # Paced: the byte at *offset* is received; wait for the step that delivers it. Never
+            # before the next step: a float rounding of the limit must not make it a busy wait.
+            delivering = math.ceil(((offset + 1) / self._rate - PACE_MARGIN) / PACE_STEP) * PACE_STEP
+            next_step = (math.floor(elapsed / PACE_STEP) + 1) * PACE_STEP
             try:
-                async with asyncio.timeout(max(PACE_TICK, needed)):
+                async with asyncio.timeout(max(delivering, next_step) - elapsed):
                     await more.wait()
             except TimeoutError:
                 pass

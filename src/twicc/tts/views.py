@@ -18,6 +18,7 @@ Every error before a body byte is a JSON ``{"error": ...}`` of these views, neve
 Django's error page (in DEBUG it shows frame locals, the key among them).
 """
 
+import asyncio
 import logging
 import re
 
@@ -122,6 +123,10 @@ async def _audio_body(stream: AudioStream, start: int, last: int | None):
 
     *last* set: a range body, which ends after the byte *last*, already deliverable.
     *last* None: the body ends with the stream.
+
+    Each slice is followed by one turn of the event loop. Sending a slice suspends
+    nothing while the socket accepts it: without that turn, a body with bytes left
+    to send would hold the loop, and every other task of the server, until its end.
     """
     offset = start
     while True:
@@ -130,6 +135,7 @@ async def _audio_body(stream: AudioStream, start: int, last: int | None):
             end = min(limit, offset + READ_SLICE)
             yield bytes(stream.data[offset:end])
             offset = end
+            await asyncio.sleep(0)
             continue
         # A released stream ends the body too: its reader is gone, or does not matter any more.
         if last is not None or stream.state == "released":
