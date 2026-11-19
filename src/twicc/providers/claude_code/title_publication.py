@@ -450,6 +450,10 @@ def protect_claude_acceptance_boundary_locked(
 # A baseline read loads its candidates by small pages: it usually stops within the first few.
 _BASELINE_PAGE_ROWS = 16
 _BASELINE_PAGE_BYTES = 2 * 1024 * 1024
+# The largest custom-title line a baseline read considers, in decoded bytes. A line is a
+# fixed part (43 to 116 bytes measured: type, sessionId, JSON syntax) plus the title, and a
+# title fits in ``Session.title`` (250 characters). The largest measured line is 294 bytes.
+_BASELINE_MAX_LINE_BYTES = 1024
 
 
 def read_claude_title_baseline(session_id: str) -> tuple[SourceCursor, TitleObservation | None]:
@@ -462,6 +466,9 @@ def read_claude_title_baseline(session_id: str) -> tuple[SourceCursor, TitleObse
     The last record wins and a ``custom-title`` record depends on no parent: the
     candidates are read from the end, and the read stops at the first match. Only a
     ``system`` item holds one; an item not classified yet (no kind) is a candidate too.
+    A ``custom-title`` line is small: a larger item is never decoded (a session whose
+    title line is old otherwise decodes every large system item written since). An
+    item without current content (legacy storage) has no stored size and stays a candidate.
     """
     import orjson
     from django.db import transaction
@@ -477,6 +484,7 @@ def read_claude_title_baseline(session_id: str) -> tuple[SourceCursor, TitleObse
         committed = SourceCursor(session_id, row['storage_incarnation'], row['history_epoch'], row['last_line'])
         candidates = SessionItem.objects.filter(
             Q(kind=ItemKind.SYSTEM.value) | Q(kind__isnull=True),
+            Q(current_content__raw_size__lte=_BASELINE_MAX_LINE_BYTES) | Q(current_content__isnull=True),
             session_id=session_id, line_num__lte=committed.line_num,
         ).order_by('-line_num')
         for item in readers.iter_current_items(candidates, _BASELINE_PAGE_ROWS, _BASELINE_PAGE_BYTES):
