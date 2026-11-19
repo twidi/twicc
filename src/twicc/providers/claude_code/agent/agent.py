@@ -32,7 +32,6 @@ from claude_agent_sdk import (
 
 from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
-import json_repair
 import orjson
 
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, StateChangeCallback
@@ -70,6 +69,7 @@ from .permissions import (
     serialize_and_filter_suggestions,
 )
 from .sdk_logger import patch_client as patch_client_for_logging
+from .streamed_tool_input import StreamedToolInput
 from .tool_label_filter import filter_tool_input
 
 logger = logging.getLogger(__name__)
@@ -2530,7 +2530,7 @@ class ClaudeCodeAgent(BaseAgent):
         # State variables when streaming is about tools
         current_stream_tool_id: str | None = None
         current_stream_tool_name: str | None = None
-        current_stream_tool_input_raw: str = ""
+        current_stream_tool_input: StreamedToolInput | None = None
         current_stream_tool_input_cleaned: dict | None = None
 
         try:
@@ -2663,7 +2663,7 @@ class ClaudeCodeAgent(BaseAgent):
                             and (current_stream_tool_name := block.get("name"))
                             and (current_stream_tool_id := block.get("id"))
                         ):
-                            current_stream_tool_input_raw = ""
+                            current_stream_tool_input = StreamedToolInput()
                             current_stream_tool_input_cleaned = None
                             # Track the tool from its very first event so the delta
                             # handler's "skip if not tracked" guard can distinguish
@@ -2686,13 +2686,15 @@ class ClaudeCodeAgent(BaseAgent):
                             and delta.get("type") == "input_json_delta"
                             and (chunk := delta.get("partial_json"))
                         ):
-                            current_stream_tool_input_raw += chunk
+                            if current_stream_tool_input is None:
+                                current_stream_tool_input = StreamedToolInput()
                             try:
-                                parsed_input = json_repair.loads(current_stream_tool_input_raw)
+                                # Parsed only as far as the status line needs: see StreamedToolInput.
+                                parsed_input = current_stream_tool_input.add(chunk)
                             except Exception as exc:
                                 self._logger.exception(f"Failed to parse tool input: {exc}")
                             else:
-                                if isinstance(parsed_input, dict):
+                                if parsed_input is not None:
                                     cleaned = filter_tool_input(current_stream_tool_name, parsed_input)
                                     if cleaned != current_stream_tool_input_cleaned:
                                         current_stream_tool_input_cleaned = cleaned
@@ -2714,12 +2716,28 @@ class ClaudeCodeAgent(BaseAgent):
                             # PreToolUse-based flip stays as a redundant safety net.
                             if current_stream_tool_id in self._active_tools:
                                 entry = self._active_tools[current_stream_tool_id]
+                                changed = False
+                                # The input is complete: one exact parse, including the small
+                                # fields written after the parsed prefix.
+                                final_input = None
+                                if current_stream_tool_input is not None:
+                                    try:
+                                        final_input = current_stream_tool_input.final()
+                                    except Exception as exc:
+                                        self._logger.exception(f"Failed to parse tool input: {exc}")
+                                if final_input is not None:
+                                    cleaned = filter_tool_input(current_stream_tool_name, final_input)
+                                    if cleaned != current_stream_tool_input_cleaned:
+                                        entry["input"] = cleaned
+                                        changed = True
                                 if entry.get("streaming"):
                                     entry["streaming"] = False
+                                    changed = True
+                                if changed:
                                     await self._broadcast_process_tools()
                             current_stream_tool_id = None
                             current_stream_tool_name = None
-                            current_stream_tool_input_raw = ""
+                            current_stream_tool_input = None
                             current_stream_tool_input_cleaned = None
 
                 elif (
