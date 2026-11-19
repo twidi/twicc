@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Codex background shells** — Shells that have ended no longer show as still running in sessions using subagents.
+- **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
 - **Peer notifications** — The sound and notification you pick for “A peer needs you” are now remembered instead of being reset when you reload the page.
 
 ## [1.97.1] - 2026-11-15

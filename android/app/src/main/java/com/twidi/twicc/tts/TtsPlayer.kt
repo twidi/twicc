@@ -1,6 +1,8 @@
 package com.twidi.twicc.tts
 
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -81,14 +83,25 @@ internal class TtsAudioDataSource(private val connection: TtsConnection, private
 /** One common output for both browser engines. The service owns all backend resource releases. */
 @UnstableApi
 class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRenderersFactory(context)) : TtsPlaybackOutput {
+    internal companion object {
+        /** Consecutive readings keep focus across this gap, so other media does not resume between two messages. */
+        const val FOCUS_RELEASE_DELAY_MS = 2000L
+        /** Media3's own ducking level. */
+        const val DUCKED_VOLUME = 0.2f
+    }
     private val handler = Handler(Looper.getMainLooper())
+    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
     private val workers = Executors.newCachedThreadPool { runnable -> Thread(runnable, "twicc-tts-ending").apply { isDaemon = true } }
     private val player = ExoPlayer.Builder(context.applicationContext, renderersFactory).setLooper(Looper.getMainLooper())
         .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(1000, 10000, 100, 100).build()).build().apply {
-        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+        // Focus is owned below: Media3 requests permanent focus for USAGE_MEDIA, and other media never resumes after it.
+        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false)
         setHandleAudioBecomingNoisy(true)
         repeatMode = Player.REPEAT_MODE_OFF
     }
+    /** Transient focus pauses other media until it is abandoned. It outlives one reading by FOCUS_RELEASE_DELAY_MS. */
+    private var focus: AudioFocusRequest? = null
+    private val releaseFocus = Runnable { abandonFocus() }
     private class Reading(val resource: AudioResource, val connection: TtsConnection, val feedback: (PlayerSignal) -> Unit) {
         val mediaId = "${resource.readingId}/${resource.generation}"
         val cancelled = AtomicBoolean()
@@ -121,8 +134,7 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
                     .filterIsInstance<TtsUiException>().firstOrNull()?.uiMessage)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (active(reading) && !playWhenReady && reason in setOf(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
-                        Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) {
+                if (active(reading) && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
                     feedback(PlayerSignal.Buffering)
                     settle(reading, drained = false, refused = true)
                 }
@@ -168,13 +180,48 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
     }
     override fun play(readingId: String, generation: Long) {
         checkOwner()
-        current?.takeIf { it.resource.readingId == readingId && it.resource.generation == generation && active(it) }?.let { player.play() }
+        current?.takeIf { it.resource.readingId == readingId && it.resource.generation == generation && active(it) }?.let { reading ->
+            if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
+        }
+    }
+    private fun holdFocus(): Boolean {
+        handler.removeCallbacks(releaseFocus)
+        if (focus != null) return true
+        lateinit var request: AudioFocusRequest
+        request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener({ change -> if (!closed && focus === request) focusChanged(change) }, handler)
+            .build()
+        val granted = try { audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
+            catch (_: SecurityException) { false }
+        if (granted) { focus = request; player.volume = 1f }
+        return granted
+    }
+    private fun focusChanged(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> player.volume = 1f
+            // Android never auto-ducks a speech player: it calls back instead. A notification sound only lowers speech.
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player.volume = DUCKED_VOLUME
+            else -> {
+                // A call or another player takes the output: never speak over it, and let it keep the focus.
+                abandonFocus()
+                current?.takeIf { active(it) }?.let { settle(it, drained = false, refused = true) }
+            }
+        }
+    }
+    private fun abandonFocus() {
+        handler.removeCallbacks(releaseFocus)
+        focus?.let { request -> focus = null; audioManager.abandonAudioFocusRequest(request) }
     }
     private fun detach(reading: Reading) {
         reading.cancelled.set(true)
         reading.connection.cancelAudio(reading.resource)
         player.removeListener(reading.listener); player.removeAnalyticsListener(reading.analytics)
         player.stop(); player.clearMediaItems()
+        handler.removeCallbacks(releaseFocus)
+        if (focus != null) handler.postDelayed(releaseFocus, FOCUS_RELEASE_DELAY_MS)
     }
     private fun authorizationLost(reading: Reading) {
         if (!active(reading)) return
@@ -208,6 +255,7 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
         checkOwner()
         if (closed) return
         current?.let { cancel(it.resource.readingId, it.resource.generation) }
+        abandonFocus()
         closed = true; player.release(); workers.shutdownNow()
     }
 }

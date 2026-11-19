@@ -196,8 +196,8 @@ uv run python -m unittest discover -s android/tests -v
 The script also works from another directory through its absolute path. It runs
 common policy tests, flavor app unit tests, flavor lint, and flavor assembly.
 Each command builds one APK for the selected profile. Native TTS is enabled in
-both engines without an extra argument. Both builds share version **0.5.32**,
-version code **43**, application ID, native preferences, and signing key.
+both engines without an extra argument. Both builds share version **0.5.33**,
+version code **44**, application ID, native preferences, and signing key.
 
 Gradle downloads its distribution and dependencies on the first build.
 The WebView build does not download the Gecko dependency.
@@ -219,9 +219,9 @@ the selected APK to the phone and permit installation from that source. Or use
 USB debugging:
 
 ```sh
-adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.32-release.apk
+adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.33-release.apk
 # Replace the same installation with WebView:
-adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.32-release.apk
+adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.33-release.apk
 ```
 
 **Preserve `android/.signing/`.** The script sets `ANDROID_USER_HOME` there to
@@ -568,6 +568,12 @@ operation results are removed from native memory. Reload does not replay them.
 Pending outcomes expire after ten minutes; no persistent error history exists.
 Matching pending failures share one toast. Skip and Stop all produce no error toast.
 An audio interruption reports an interruption, rather than an Android refusal.
+
+Speech requests transient audio focus. Other media pauses during speech and
+resumes after it. Focus stays held for two seconds after a reading, so other
+media does not resume between consecutive readings. A notification sound lowers
+the speech volume and does not stop the reading. A call or another media player
+that takes focus stops the reading.
 
 Supported speech outputs are:
 

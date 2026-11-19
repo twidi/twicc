@@ -259,4 +259,82 @@ class TtsPlaybackTest {
             } finally { manager.abandonAudioFocusRequest(request) }
         }
     }
+    /** Stands for another media app: it records its focus changes. */
+    private inner class OtherMedia : AutoCloseable {
+        val manager: AudioManager = context.getSystemService(AudioManager::class.java)
+        val changes = CopyOnWriteArrayList<Int>()
+        val paused = CountDownLatch(1)
+        val resumed = CountDownLatch(1)
+        val request: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setOnAudioFocusChangeListener { change ->
+                changes += change
+                if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) paused.countDown()
+                if (change == AudioManager.AUDIOFOCUS_GAIN) resumed.countDown()
+            }.build()
+        init { assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(request)) }
+        fun assertPausedThenResumed() =
+            assertEquals(listOf(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_GAIN), changes.toList())
+        override fun close() { manager.abandonAudioFocusRequest(request) }
+    }
+    @Test fun speechTemporarilyPausesOtherMediaAndReturnsFocusOnEveryExit() {
+        for (exit in listOf("complete", "cancel", "error", "close")) OtherMedia().use { media ->
+            Harness(cut = exit == "error").use { h ->
+                h.start()
+                assertTrue("Other media must pause ($exit): ${media.changes}", media.paused.await(5, TimeUnit.SECONDS))
+                when (exit) {
+                    "complete" -> assertTrue(h.awaitEnd().ok)
+                    "error" -> assertFalse(h.awaitEnd().ok)
+                    "cancel" -> main { h.player.cancel("reading", 1) }
+                    "close" -> main { h.player.close() }
+                }
+                if (exit != "close") assertFalse("Focus must outlive the reading briefly ($exit): ${media.changes}",
+                    media.resumed.await(TtsPlayer.FOCUS_RELEASE_DELAY_MS / 2, TimeUnit.MILLISECONDS))
+                assertTrue("Other media must regain focus ($exit): ${media.changes}",
+                    media.resumed.await(TtsPlayer.FOCUS_RELEASE_DELAY_MS + 3000, TimeUnit.MILLISECONDS))
+                media.assertPausedThenResumed()
+            }
+        }
+    }
+    @Test fun consecutiveReadingsKeepOtherMediaPausedBetweenThem() {
+        OtherMedia().use { media ->
+            Harness().use { h ->
+                h.start(); assertTrue(h.awaitEnd().ok)
+                val next = AudioResource("instance", "session", "secret", "reading", 2, "audio", h.contentType)
+                val ended = CountDownLatch(1)
+                val signals = CopyOnWriteArrayList<PlayerSignal>()
+                main {
+                    h.player.prepare(next, h.transport) { signal ->
+                        signals += signal
+                        if (signal is PlayerSignal.Ended) { ended.countDown(); Thread { h.transport.release(next) }.start() }
+                    }
+                    h.player.play(next.readingId, next.generation)
+                }
+                assertTrue("Second reading must settle: $signals", ended.await(15, TimeUnit.SECONDS))
+                assertEquals(PlayerSignal.Ended(true), signals.filterIsInstance<PlayerSignal.Ended>().single())
+                assertTrue("Other media must regain focus: ${media.changes}",
+                    media.resumed.await(TtsPlayer.FOCUS_RELEASE_DELAY_MS + 3000, TimeUnit.MILLISECONDS))
+                media.assertPausedThenResumed()
+            }
+        }
+    }
+    @Test fun duckableNotificationSoundLowersSpeechWithoutCancellingIt() {
+        Harness().use { h ->
+            h.start(); assertTrue(h.started.await(8, TimeUnit.SECONDS))
+            val manager = context.getSystemService(AudioManager::class.java)
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setOnAudioFocusChangeListener { }.build()
+            try {
+                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(request))
+                Thread.sleep(300)
+            } finally { manager.abandonAudioFocusRequest(request) }
+            assertEquals(PlayerSignal.Ended(true), h.awaitEnd())
+            assertArrayEquals(h.expected, h.output.captured())
+        }
+    }
 }
