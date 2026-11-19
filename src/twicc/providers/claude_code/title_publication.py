@@ -447,6 +447,51 @@ def protect_claude_acceptance_boundary_locked(
     return True
 
 
+# A baseline read loads its candidates by small pages: it usually stops within the first few.
+_BASELINE_PAGE_ROWS = 16
+_BASELINE_PAGE_BYTES = 2 * 1024 * 1024
+
+
+def read_claude_title_baseline(session_id: str) -> tuple[SourceCursor, TitleObservation | None]:
+    """The committed cursor of *session_id*, and its last ``custom-title`` record targeting it.
+
+    One read snapshot, outside the DB write lane: a watcher write cannot split the
+    cursor from the records, and no writer waits on this read. The caller validates
+    the cursor again inside the lane before it attaches.
+
+    The last record wins and a ``custom-title`` record depends on no parent: the
+    candidates are read from the end, and the read stops at the first match. Only a
+    ``system`` item holds one; an item not classified yet (no kind) is a candidate too.
+    """
+    import orjson
+    from django.db import transaction
+    from django.db.models import Q
+
+    from twicc.core.content_storage import readers
+    from twicc.core.enums import ItemKind
+    from twicc.core.models import Session, SessionItem
+    from .compute import extract_title_observations
+
+    with transaction.atomic():
+        row = Session.objects.values('storage_incarnation', 'history_epoch', 'last_line').get(pk=session_id)
+        committed = SourceCursor(session_id, row['storage_incarnation'], row['history_epoch'], row['last_line'])
+        candidates = SessionItem.objects.filter(
+            Q(kind=ItemKind.SYSTEM.value) | Q(kind__isnull=True),
+            session_id=session_id, line_num__lte=committed.line_num,
+        ).order_by('-line_num')
+        for item in readers.iter_current_items(candidates, _BASELINE_PAGE_ROWS, _BASELINE_PAGE_BYTES):
+            try:
+                parsed = orjson.loads(readers.effective_current(item))
+            except (orjson.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(parsed, dict) or parsed.get('type') != 'custom-title':
+                continue
+            for record in extract_title_observations(parsed, committed._replace(line_num=item.line_num)):
+                if record.kind == 'title' and record.target_session_id == session_id:
+                    return committed, record
+    return committed, None
+
+
 def attach_claude_process_locked(
     session_id: str, process_token: str, *, hybrid: bool, baseline: TitleObservation | None = None,
     initial_transcript_absent: bool = False,

@@ -422,8 +422,9 @@ def test_attachment_baseline_includes_newer_title_committed_during_finite_drain(
     original_items = readers.iter_current_items
     snapshots = []
     def admitted_items(*args, **kwargs):
+        # A read: the baseline never holds the write lane, so no writer waits on it.
         lease = db_writer._db_write_lock_lease.get()
-        assert lease is not None and lease.active
+        assert lease is None or not lease.active
         snapshots.append(True)
         yield from original_items(*args, **kwargs)
     monkeypatch.setattr(readers, 'iter_current_items', admitted_items)

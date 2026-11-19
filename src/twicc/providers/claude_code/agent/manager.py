@@ -279,27 +279,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             await self._broadcast_session_updated(session_id)
 
     async def _attach_title_process(self, agent):
-        from twicc.core.content_storage.readers import effective_current, iter_current_items
-        from twicc.core.models import Session, SessionItem
-        from twicc.providers.claude_code.title_publication import attach_claude_process_locked
-        import orjson
-
-        def actual_baseline():
-            from twicc.providers.claude_code.compute import extract_title_observations
-            from twicc.providers.claude_code.title_sync import SourceCursor
-            row = Session.objects.values('storage_incarnation', 'history_epoch', 'last_line').get(pk=agent.session_id)
-            committed = SourceCursor(agent.session_id, row['storage_incarnation'], row['history_epoch'], row['last_line'])
-            latest = None
-            rows = SessionItem.objects.filter(session_id=agent.session_id, line_num__lte=committed.line_num).order_by('line_num')
-            for item in iter_current_items(rows, 128, 8 * 1024 * 1024):
-                try:
-                    parsed = orjson.loads(effective_current(item))
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                for record in extract_title_observations(parsed, committed._replace(line_num=item.line_num)):
-                    if record.kind == 'title' and record.target_session_id == agent.session_id:
-                        latest = record
-            return committed, latest
+        from asgiref.sync import sync_to_async
+        from twicc.core.models import Session
+        from twicc.providers.claude_code.title_publication import (
+            attach_claude_process_locked, read_claude_title_baseline,
+        )
 
         while True:
             # The finite drain target proves ingestion succeeded. Attachment
@@ -307,9 +291,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             boundary = await self._ingest_title_available(agent.session_id)
             baseline = None
             if boundary is not None:
-                # Stored content uses SQL and decoding only. Admit metadata
-                # and baseline together so watcher writes cannot split them.
-                boundary, baseline = await self._title_lane(actual_baseline)
+                # One read snapshot keeps metadata and baseline together, outside
+                # the write lane: a read never makes the writers wait. ``attach``
+                # checks the cursor again inside the lane, and retries if it moved.
+                boundary, baseline = await sync_to_async(read_claude_title_baseline)(agent.session_id)
 
             def attach(boundary=boundary, baseline=baseline):
                 # Do not seed the admitted snapshot at a newer or
