@@ -229,6 +229,71 @@ def test_a_row_that_both_queries_return_is_listed_once(projects):
     assert ids(body) == [both.id]
 
 
+def make_project_event(project, at=0, kind="peer_message.received", **fields):
+    """A project row: a project, no session, no provider (peer-authored by default)."""
+    fields.setdefault("actor", "external")
+    fields.setdefault("via", "peer")
+    return make_event(
+        kind, project=project, session_id=None, at=at, provider=None,
+        data={"peer_id": "p", "message_pk": 1, "message_id": "m", "direction": "in"}, **fields,
+    )
+
+
+def test_a_project_row_stays_out_of_another_project(projects):
+    row = make_project_event(projects[0], at=1)
+    assert row.id in ids(call(project_ids=projects[0].id).json())
+    assert row.id not in ids(call(project_ids=projects[1].id).json())
+    assert row.id not in ids(call(project_ids=projects[1].id, provider="codex").json())
+    assert row.id in ids(call(project_ids=f"{projects[1].id},{projects[0].id}").json())
+    assert row.id in ids(call().json())  # global
+    assert row.id in ids(call(provider="codex").json())  # no provider: kept by a provider filter
+    assert row.id in ids(call(project_ids=projects[0].id, provider="codex").json())
+
+
+def test_a_project_row_follows_the_after_id_scope(projects):
+    before = make_event(project=projects[0], at=0)
+    row = make_project_event(projects[0], at=1)
+    assert ids(call(project_ids=projects[1].id, after_id=before.id).json()) == []
+    assert ids(call(project_ids=projects[1].id, provider="codex", after_id=before.id).json()) == []
+    assert row.id in ids(call(project_ids=projects[0].id, after_id=before.id).json())
+    assert row.id in ids(call(project_ids=projects[0].id, provider="codex", after_id=before.id).json())
+    assert row.id in ids(call(provider="codex", after_id=before.id).json())
+
+
+def test_an_external_author_page_still_includes_project_and_instance_rows(projects):
+    a, b, _ = projects
+    project_row = make_project_event(a, at=1)
+    instance_row = make_event(
+        "peer.accepted", project=None, session_id=None, at=2, provider=None, actor="external", via="peer",
+        data={"peer_id": "p"},
+    )
+    session_row = make_event("peer_message.sent", project=a, session_id="s1", at=3, actor="external", via="peer")
+    make_project_event(b, at=4)  # another project's row
+    make_event(project=a, at=5)  # not peer-authored
+    expected = [session_row.id, instance_row.id, project_row.id]
+    assert ids(call(project_ids=a.id, authors="peer").json()) == expected
+    assert ids(call(project_ids=a.id, authors="peer", provider="codex").json()) == expected
+    assert ids(call(project_ids=a.id, authors="external_mcp,peer").json()) == expected
+
+
+def test_a_peers_family_page_is_newest_first_across_kinds_and_a_cursor_continues_it(projects):
+    a = projects[0]
+    rows = [
+        make_project_event(a, at=1, kind="peer_message.received"),
+        make_event("peer.accepted", project=None, session_id=None, at=2, provider=None, actor="external",
+                   via="peer", data={"peer_id": "p"}),
+        make_event("peer_message.sent", project=a, session_id="s1", at=3, actor="user", via="ui"),
+        make_project_event(a, at=4, kind="peer_message.delivered"),
+        make_project_event(a, at=4, kind="peer_message.received"),  # a tie: the id breaks it
+    ]
+    make_event(project=a, at=5)  # not a peer row
+    first = call(project_ids=a.id, families="peers", limit=3).json()
+    assert ids(first) == [rows[4].id, rows[3].id, rows[2].id] and first["has_more"] is True
+    last = first["events"][-1]
+    second = call(project_ids=a.id, families="peers", limit=3, before=f"{last['occurred_at']},{last['id']}").json()
+    assert ids(second) == [rows[1].id, rows[0].id] and second["has_more"] is False
+
+
 @pytest.mark.parametrize("params,queries", [
     ({}, 1),                                          # global, no provider: the main query already holds them
     ({"provider": "codex"}, 3),                       # global with a provider: instance + null-provider queries
@@ -576,10 +641,12 @@ def test_the_page_query_uses_an_index_with_the_row_value_keyset_and_no_or(busy, 
     assert "(occurred_at, id) < (" in sql and " OR " not in sql.upper()
 
 
-def test_the_instance_query_uses_the_session_index(busy):
-    request = parse_request({"project_ids": "-tl-api-a", "before": CURSOR})
-    _, plan = plan_of(timeline_feed._page_querysets(request)[1])
-    assert "idx_timeline_session" in plan and "USE TEMP B-TREE" not in plan
+def test_the_sessionless_query_uses_the_session_index(busy):
+    # The rows without a session (project rows and instance rows): the extra project condition carries a unary plus,
+    # so the query keeps walking the session index (``session_id IS NULL``) in order.
+    for params in ({"project_ids": "-tl-api-a"}, {"project_ids": "-tl-api-a,-tl-api-b"}, {"provider": "codex"}):
+        _, plan = plan_of(timeline_feed._page_querysets(parse_request({**params, "before": CURSOR}))[1])
+        assert "idx_timeline_session" in plan and "USE TEMP B-TREE" not in plan, plan
 
 
 @pytest.mark.parametrize("params", [
@@ -662,24 +729,40 @@ EXTERNAL_SCOPES = [{}, {"project_ids": "-tl-api-a"}, {"project_ids": "-tl-api-a,
                    {"project_ids": "-tl-api-a", "provider": "codex"}]
 
 
-@pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
-def test_an_external_author_filter_walks_the_partial_external_index(busy, scope):
-    # ``idx_timeline_external`` (actor = 'external' only): the scope columns carry a unary plus, so the page
-    # query walks that tiny index in order instead of reading the whole scope for rows that are rare.
-    for before in ({}, {"before": CURSOR}):
-        request = parse_request({"authors": "external_mcp", **scope, **before})
-        _, plan = plan_of(timeline_feed._page_querysets(request)[0])
-        assert "idx_timeline_external" in plan, plan
-        assert "USE TEMP B-TREE" not in plan and "MULTI-INDEX OR" not in plan, plan
-
-
 @pytest.mark.parametrize("authors", ["you", "external_mcp,you", "unknown,external_mcp"])
 def test_other_author_filters_keep_the_scope_index(busy, authors):
     for scope, index_name in (({}, "idx_timeline_occurred"), ({"project_ids": "-tl-api-a"}, "idx_timeline_project")):
         request = parse_request({"authors": authors, **scope, "before": CURSOR})
         _, plan = plan_of(timeline_feed._page_querysets(request)[0])
-        assert index_name in plan and "idx_timeline_external" not in plan, plan
+        # Every page plan also shows ``idx_session_hidden``, from the hidden-session subquery.
+        assert index_name in plan, plan
+        assert "idx_timeline_mcp_external" not in plan and "idx_timeline_peer" not in plan, plan
         assert "USE TEMP B-TREE" not in plan and "MULTI-INDEX OR" not in plan, plan
+
+
+@pytest.mark.parametrize(("authors", "index_names"), [
+    ("external_mcp", ["idx_timeline_mcp_external"]), ("peer", ["idx_timeline_peer"]),
+    ("external_mcp,peer", ["idx_timeline_mcp_external", "idx_timeline_peer"]),
+])
+@pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
+def test_external_authors_walk_only_their_own_partial_indexes(busy, scope, authors, index_names):
+    # One query per external author, on its own partial index: neither author walks the rows of the other. The
+    # scope is inline with a unary plus, so there is no sessionless or null-provider query.
+    for before in ({}, {"before": CURSOR}):
+        queries = timeline_feed._page_querysets(parse_request({"authors": authors, **scope, **before}))
+        assert len(queries) == len(index_names)
+        for query, index_name in zip(queries, index_names, strict=True):
+            _, plan = plan_of(query)
+            assert index_name in plan and "USE TEMP B-TREE" not in plan and "MULTI-INDEX OR" not in plan, plan
+
+
+@pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
+def test_the_peers_family_alone_walks_the_kind_index_per_kind(busy, scope):
+    queries = timeline_feed._page_querysets(parse_request({"families": "peers", **scope, "before": CURSOR}))
+    assert len(queries) == 18
+    for query in queries:
+        _, plan = plan_of(query)
+        assert "idx_timeline_kind" in plan and "USE TEMP B-TREE" not in plan, plan
 
 
 @pytest.mark.parametrize("scope", EXTERNAL_SCOPES)

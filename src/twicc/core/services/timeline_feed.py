@@ -11,37 +11,55 @@ Two query shapes matter for speed (measured on SQLite, no ANALYZE as in producti
   planner cannot pick a project or provider index, which would read every event of the scope for a
   handful of new rows.
 
+Scope (peer events spec ``docs/plans/2026-11-20-timeline-peer-events-spec.md`` sections 5.2 and 9): a row with a
+session is a session row; a row with a project and no session is a project row; a row with neither is an instance
+row. A project scope shows its session rows and its project rows; every scope shows the instance rows. The global
+scope shows every row. A session filter shows the rows of that session only.
+
 Filters (design ``docs/plans/2026-10-26-timeline-filters-design.md`` sections 4.5, 6 and 7): the providers
 and the session filter are scope columns, the view, families and authors are one predicate
 (``timeline_filters.match_q``). A page query has ONE plain scope column, the most selective (the session,
 else the projects, else the providers); the other scope columns carry a unary plus, because two plain ones
 make SQLite pick the wrong index (225 ms against 0.1 ms for a session and a provider on a million rows).
-Two exceptions, described at the end of this doc: the instance-family shape reads the instance rows only
-(``session_id IS NULL``, no project or provider column); the external-author shape makes the plain ``actor``
-its scope column.
+Three exceptions, described at the end of this doc: the instance-family shape reads the instance rows only
+(``session_id IS NULL``, no project or provider column); the external-author shape makes the plain ``actor`` and
+``via`` of each author its scope columns; the Peers-family shape makes a plain ``kind`` its scope column.
 ``match_q`` is a plain predicate on top: every ``kind`` comparison in it carries a unary plus, so it never
 drives an index and the query keeps walking its index in order, stopping at ``limit + 1`` matching rows.
-A provider filter keeps every row without a provider: the instance rows, read by their own query as
-before, and the session rows no source could name, read by a third query on the provider index
-(``provider IS NULL``). The ``after_id`` fetch reads the scope range first (``truncated`` speaks of the
-range), then applies ``match_q`` to the ids of that range.
+A project scope or a provider filter excludes from the main query rows it must keep: the rows without a session
+(no provider; an instance row also has no project). The sessionless query reads them on the session index
+(``session_id IS NULL``), with ``(+project_id IS NULL OR +project_id IN (...))`` for a project scope: the unary
+plus keeps the session index. A provider filter keeps every row without a provider: the rows without a session,
+read by the sessionless query, and the session rows no source could name, read by a third query on the provider
+index (``provider IS NULL``). The ``after_id`` fetch reads the scope range first (``truncated`` speaks of the
+range), then applies ``match_q`` to the ids of that range. Its scope keeps the instance rows with
+``OR (+session_id IS NULL AND +project_id IS NULL)``: a project row follows the project scope.
 
-Two filters select so few rows that walking the scope index in order would read the whole scope before
-the page fills (measured by ``tests/test_timeline_filters_bench.py`` on a million rows):
+Three filters select so few rows that walking the scope index in order would read the whole scope before
+the page fills (measured by ``tests/test_timeline_filters_bench.py`` on a million rows). The first shape that fits
+wins, in this order (after the session filter):
 
+* An author filter on external authors alone (``EXTERNAL_AUTHORS``): one query per checked author. Each query keeps
+  the cursor, the view and the families of ``match_q``, and only that author's own author condition. Its plain
+  ``actor`` and ``via`` comparisons drive the author's own partial index (``idx_timeline_mcp_external`` for
+  ``external_mcp``, ``idx_timeline_peer`` for ``peer``), so neither author walks the rows of the other. The scope is
+  inline, every column with a unary plus: ``(+project_id IN (...) OR (+session_id IS NULL AND +project_id IS
+  NULL))`` for a project scope, ``(+provider IN (...) OR +provider IS NULL)`` for a provider filter. The inline
+  scope already keeps the rows without a session and the rows without a provider: no sessionless query, no
+  null-provider query.
+* A family filter on the Peers family alone (``families=peers``): one query per peer kind the view leaves possible
+  (``timeline_filters.possible_kinds``). A plain ``kind = <kind>`` drives ``idx_timeline_kind``, walked in order;
+  the scope is inline as in the external-author shape. :func:`_fetch_page` merges the walks, as for every shape.
 * A family filter on instance families alone (``INSTANCE_FAMILIES``, ``twicc``): only instance rows carry
   those kinds, so the page is the instance query alone (session index, ``session_id IS NULL``).
-* An author filter on external authors alone (``EXTERNAL_AUTHORS``): ``match_q`` keeps a plain
-  ``actor = 'external'``, served by the partial index ``idx_timeline_external``. That comparison is then the
-  plain scope column of the main query: the projects and the providers carry a unary plus.
 
 Hidden sessions: every read leaves out the rows of a session hidden NOW (``Session.hidden`` at read time, not at
 the time of the event). The page queries carry :func:`visible_sessions_q`, an uncorrelated subquery on the partial
 index ``idx_session_hidden`` under a ``NOT`` and as the last ``WHERE`` term, so it never drives the index choice
 and is only probed for the rows every other term kept. The ``after_id`` fetch drops those
 rows from its range in Python and names the sessions hidden or shown again inside the range (``hidden_sessions``,
-``shown_sessions``), so an open list drops or merges them in place. Instance rows always stay; a visible row that
-only cites a hidden session (``actor_ref``, ``data.spawned_by``) stays too.
+``shown_sessions``), so an open list drops or merges them in place. Project rows and instance rows always stay; a
+visible row that only cites a hidden session (``actor_ref``, ``data.spawned_by``) stays too.
 
 Muted sessions follow the same visibility mechanism unless ``include_muted=1``.
 The existing visibility lists then also describe ``muted.started`` and ``muted.ended`` changes.
@@ -77,6 +95,7 @@ from twicc.core.services.timeline_filters import (
     can_match,
     kind_in,
     match_q,
+    possible_kinds,
     unindexed,
 )
 
@@ -235,17 +254,53 @@ def _page_querysets(request: FeedRequest) -> list:
     return [queryset.filter(visible_sessions_q(include_muted=request.include_muted)) for queryset in _scoped_querysets(request)]
 
 
+def _sessionless_query(ordered, common: list, project_ids: tuple[str, ...]):
+    """The rows without a session of a scope: the instance rows, and the project rows of the scope.
+
+    The plain ``session_id IS NULL`` drives the session index, walked in order. The project condition carries a unary
+    plus: it filters without stealing the index choice. The global scope has no project condition: it keeps every
+    project row.
+    """
+    query = ordered.filter(*common, session_id__isnull=True)
+    if project_ids:
+        project = unindexed("project_id")
+        query = query.filter(Q(IsNull(project, True)) | Q(In(project, project_ids)))
+    return query
+
+
+def _inline_scope(request: FeedRequest) -> list[Q]:
+    """The scope of the two rare shapes, every column with a unary plus (see the module doc).
+
+    A project scope keeps its rows and the instance rows; a provider filter keeps its rows and the rows without a
+    provider. One query reads them all: no sessionless query, no null-provider query.
+    """
+    scope = []
+    if request.project_ids:
+        project = unindexed("project_id")
+        scope.append(
+            Q(In(project, request.project_ids))
+            | (Q(IsNull(unindexed("session_id"), True)) & Q(IsNull(project, True)))
+        )
+    if request.filter.providers:
+        provider = unindexed("provider")
+        scope.append(Q(In(provider, request.filter.providers)) | Q(IsNull(provider, True)))
+    return scope
+
+
 def _scoped_querysets(request: FeedRequest) -> list:
     """The queries of one page before the hidden-session exclusion (see the module doc).
 
-    With a session filter: one query on the session index. With a family filter on instance families alone:
-    the instance query alone. Otherwise the main query, the instance-events query when the scope or a
-    provider filter excludes them from the main one, and the query of the session rows without a provider
+    The first shape that fits wins, in this order. With a session filter: one query on the session index. With an
+    author filter on external authors alone: one query per checked author, on its own partial index. With a family
+    filter on the Peers family alone: one query per possible peer kind, on the kind index. With a family filter on
+    instance families alone: the instance query alone. Otherwise the main query, the sessionless query when the scope
+    or a provider filter excludes those rows from the main one, and the query of the session rows without a provider
     when a provider filter is set.
     """
     flt = request.filter
     ordered = TimelineEvent.objects.order_by("-occurred_at", "-id")
-    common = [before_condition(request.before)] if request.before else []
+    cursor = [before_condition(request.before)] if request.before else []
+    common = list(cursor)
     if (match := match_q(flt)) is not None:
         common.append(match)
     unindexed_projects = [Q(In(unindexed("project_id"), request.project_ids))] if request.project_ids else []
@@ -255,23 +310,34 @@ def _scoped_querysets(request: FeedRequest) -> list:
             provider = unindexed("provider")
             query = query.filter(Q(In(provider, flt.providers)) | Q(IsNull(provider, True)))
         return [query]
+    if flt.authors and set(flt.authors) <= EXTERNAL_AUTHORS:
+        # The plain ``actor`` and ``via`` of each author drive its own partial index; the scope is inline.
+        scope = _inline_scope(request)
+        return [
+            ordered.filter(*cursor, match_q(flt._replace(authors=(author,))), *scope)
+            for author in AUTHORS if author in flt.authors
+        ]
+    if flt.families == ("peers",):
+        # A plain ``kind`` per query drives the kind index; ``_fetch_page`` merges the walks.
+        scope = _inline_scope(request)
+        kinds = possible_kinds(flt)
+        return [ordered.filter(*common, *scope, kind=kind) for kind in FAMILIES["peers"] if kind in kinds]
     if flt.families and set(flt.families) <= INSTANCE_FAMILIES:
         # Instance rows are in every scope and under every provider filter (design 4.5).
         return [ordered.filter(*common, session_id__isnull=True)]
     main = ordered.filter(*common)
-    # The plain scope column: the external actor of ``match_q``, else the projects, else the providers.
-    actor_driven = bool(flt.authors) and set(flt.authors) <= EXTERNAL_AUTHORS
+    # The plain scope column: the projects, else the providers.
     if request.project_ids:
-        main = main.filter(*unindexed_projects) if actor_driven else main.filter(project_id__in=request.project_ids)
+        main = main.filter(project_id__in=request.project_ids)
     if flt.providers:
-        if request.project_ids or actor_driven:
+        if request.project_ids:
             main = main.filter(In(unindexed("provider"), flt.providers))
         else:
             main = main.filter(provider__in=flt.providers)
     queries = [main]
     if request.project_ids or flt.providers:
-        # Instance events have no project and no provider: the filters above exclude them.
-        queries.append(ordered.filter(*common, session_id__isnull=True))
+        # Rows without a session have no provider, and an instance row has no project: the filters above exclude them.
+        queries.append(_sessionless_query(ordered, common, request.project_ids))
     if flt.providers:
         # Session rows no source could name a provider for: a provider filter keeps them (design 4.5).
         queries.append(ordered.filter(*common, *unindexed_projects, provider__isnull=True, session_id__isnull=False))
@@ -301,7 +367,8 @@ def _placeholders(values: tuple[str, ...]) -> str:
 def _after_scope(request: FeedRequest) -> RawSQL | None:
     """Scope of an ``after_id`` fetch, with unary-plus columns (see the module doc).
 
-    Instance events are included, unless a session filter is set (it hides them, design 4.5).
+    Instance rows are included, unless a session filter is set (it hides them, design 4.5). A project row follows
+    the project scope like a session row: only a row with no session and no project is an instance row.
     """
     flt = request.filter
     clauses: list[str] = []
@@ -318,7 +385,10 @@ def _after_scope(request: FeedRequest) -> RawSQL | None:
         return RawSQL(f"({' AND '.join(clauses)})", params, output_field=BooleanField())
     if not clauses:
         return None
-    return RawSQL(f"(({' AND '.join(clauses)}) OR +session_id IS NULL)", params, output_field=BooleanField())
+    return RawSQL(
+        f"(({' AND '.join(clauses)}) OR (+session_id IS NULL AND +project_id IS NULL))", params,
+        output_field=BooleanField(),
+    )
 
 
 def _after_queryset(request: FeedRequest):

@@ -84,8 +84,9 @@ AUTHORS: tuple[str, ...] = (
 
 #: The authors whose rows all have ``actor = 'external'``. The own condition of each one is a plain ``actor`` and
 #: ``via`` comparison, which its own partial index serves (``idx_timeline_mcp_external`` for ``external_mcp``,
-#: ``idx_timeline_peer`` for ``peer``). For a filter on these authors alone, the feed serves each external author
-#: alone, with its own query that walks its own index.
+#: ``idx_timeline_peer`` for ``peer``). For a filter on these authors alone, the feed serves each checked external
+#: author with its own query: the cursor, the view and the families of ``match_q``, that author's ``author_q`` and
+#: an inline scope with a unary plus. Each query walks its own index, so neither author walks the rows of the other.
 EXTERNAL_AUTHORS: frozenset[str] = frozenset({"external_mcp", "peer"})
 
 #: The ``process.ended`` reasons whose severity is warning or danger in the row wording
