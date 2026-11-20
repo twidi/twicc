@@ -2574,7 +2574,7 @@
     "session.timeline.author.external": "par un client MCP externe",
     "session.timeline.author.externalNamed": "par {name} (MCP externe)",
     "session.timeline.author.peer": "par un pair",
-    "session.timeline.author.peerClaimed": "par {name} (nom annoncé)",
+    "session.timeline.author.peerClaimed": "par {name} (nom déclaré)",
     "session.timeline.author.peerNamed": "par {name}",
     "session.timeline.author.session": "par {session}{via}",
     "session.timeline.automatic": "automatique",

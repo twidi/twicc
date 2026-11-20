@@ -96,6 +96,7 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | verification code | The code that confirms a pairing or an MCP connection | code de vérification | código de verificación | Verifizierungscode | código de verificação | - |
 | code verification | The check that a verification code matches | vérification du code | verificación del código | Code-Verifizierung | verificação do código | Process, not the code itself. |
 | credentials | Secrets that a peer exchanges | identifiants | credenciales | Zugangsdaten | credenciais | - |
+| claimed name | A name that another instance or a client announces about itself, not verified | nom déclaré | nombre declarado | angegebener Name | nome declarado | Avoid fr "nom annoncé". |
 
 ## Files, content and tools
 
