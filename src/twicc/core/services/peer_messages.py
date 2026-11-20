@@ -306,7 +306,8 @@ async def attach_project(message, project_id: str | None) -> tuple[bool, list[Pe
     attaching the root is enough — and it never touches the status, the
     sessions or the peer.
     """
-    from twicc.core.models import Project
+    from twicc.core.models import Project, TimelineKind
+    from twicc.core.services import timeline_peers
 
     async with _resolution_lock(message.pk):
         message = await _fresh_message(message.pk)
@@ -320,13 +321,23 @@ async def attach_project(message, project_id: str | None) -> tuple[bool, list[Pe
             exists = await sync_to_async(lambda: Project.objects.filter(id=project_id).exists())()
             if not exists:
                 return False, [PeerError("project_id", "project_not_found", ui_message_text("Project not found.", 'backend.peer_messages.project_not_found'))]
+        old_project_id = message.project_id
+        new_project_id = project_id or None
 
         def _apply():
-            message.project_id = project_id or None
+            message.project_id = new_project_id
             message.save(update_fields=["project"])
 
         await run_under_db_write_lock(lambda: sync_to_async(_apply)())
         await broadcast_peer_message_updated(message)
+        if new_project_id != old_project_id:
+            # No session, ever (``attach_project`` refuses those messages); the removed project
+            # when the project goes away (spec §5.1).
+            await timeline_peers.record_peer_message_event(
+                TimelineKind.PEER_MESSAGE_PROJECT_CHANGED, message, peer=message.peer, use_place=False,
+                project_id=new_project_id or old_project_id,
+                old_project_id=old_project_id, new_project_id=new_project_id,
+            )
     return True, []
 
 
@@ -657,7 +668,10 @@ async def send_peer_message_from_payload(
     payload: the drop-request/RPC surface always sends the default
     ``"agent"``, and only the owner REST composer passes ``"human"``.
     """
-    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, Project, Session
+    from twicc.core.models import (
+        Peer, PeerBrokenReason, PeerMessage, PeerMessageDirection, PeerMessageStatus, Project, Session, TimelineKind,
+    )
+    from twicc.core.services import timeline_peers
     from twicc.core.services.attachments import planner as attachment_planner
     from twicc.core.services.attachments.staging import AttachmentError
     from twicc.peer import outbound
@@ -832,6 +846,8 @@ async def send_peer_message_from_payload(
 
         await run_under_db_write_lock(lambda: sync_to_async(_touch)())
         await broadcast_peer_message_updated(message)
+        # The send rows take the request origin: the sender (spec §6.2).
+        await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_SENT, message, peer=peer)
         return PeerSendResult(True, message_id, peer.id, None, {"peer_status": "pending"})
 
     if http_status == 403:
@@ -855,6 +871,13 @@ async def send_peer_message_from_payload(
 
             await broadcast_peer_updated(broken_peer)
         await broadcast_peer_message_updated(message)
+        await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_FAILED, message, peer=peer)
+        if broken_peer is not None:
+            # A relation row: never the sending session, even when one revealed the breakage (spec §5.1).
+            await timeline_peers.record_peer_event(
+                TimelineKind.PEER_BROKEN, broken_peer, label=timeline_peers.peer_label(broken_peer),
+                reason=PeerBrokenReason.REMOTE_CREDENTIAL_REJECTED,
+            )
         return PeerSendResult(False, message_id, peer.id, [PeerError(
             "peer", "peer_broken",
             ui_message_text("This peer no longer accepts messages (revoked or unreachable). "
@@ -873,6 +896,7 @@ async def send_peer_message_from_payload(
 
     await run_under_db_write_lock(lambda: sync_to_async(_fail)())
     await broadcast_peer_message_updated(message)
+    await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_FAILED, message, peer=peer)
     return PeerSendResult(False, message_id, peer.id, [PeerError(
         "peer", error_code, (
             ui_message_text(f"The message could not be delivered to the peer ({error_detail}).", 'backend.peer_messages.delivery_failed', {"detail": str(error_detail)})
@@ -927,8 +951,10 @@ async def send_peer_attachments_from_drop_payload(payload: dict) -> PeerSendResu
 
 async def receive_peer_message(peer, body: dict) -> tuple[int, dict]:
     """Called by ``POST /peer/messages/``. Stores the row ``pending`` — the
-    human gate does the rest. Idempotent by ``(peer, in, message_id)``."""
-    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus
+    human gate does the rest. Idempotent by ``(peer, in, message_id)``: a
+    replay writes no timeline row."""
+    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, TimelineKind
+    from twicc.core.services import timeline_peers
 
     if not peer_credentials_are_active(peer):
         # Same response as a bad token — no state oracle.
@@ -1010,13 +1036,19 @@ async def receive_peer_message(peer, body: dict) -> tuple[int, dict]:
     if existing_status is not None:
         return 202, {"status": existing_status}
     await broadcast_peer_message_received(message)
+    # ``message.peer`` is the fresh peer read under the lock in ``_store``.
+    await timeline_peers.record_peer_message_event(
+        TimelineKind.PEER_MESSAGE_RECEIVED, message, peer=message.peer,
+        origin=timeline_peers.peer_origin(message.peer, timeline_peers.peer_label(message.peer)),
+    )
     return 202, {"status": "pending"}
 
 
 async def apply_status_callback(peer, message_id: str, status) -> tuple[int, dict]:
     """Called by ``POST /peer/messages/<message_id>/status/`` — the receiving
     side reports the resolution of one of OUR outbound messages."""
-    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus
+    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, TimelineKind
+    from twicc.core.services import timeline_peers
 
     if not peer_credentials_are_active(peer):
         return 403, {"error": "unknown_token"}
@@ -1050,6 +1082,12 @@ async def apply_status_callback(peer, message_id: str, status) -> tuple[int, dic
     if outcome == "unchanged":
         return 200, {}
     await broadcast_peer_message_updated(message)
+    # Only the first resolution is kept (``unchanged`` above): one row at most per sent message. The
+    # label comes from the authenticated ``peer``: ``message`` has no ``select_related`` peer.
+    await timeline_peers.record_peer_message_event(
+        TimelineKind.PEER_MESSAGE_RESOLVED, message, peer=peer,
+        origin=timeline_peers.peer_origin(peer, timeline_peers.peer_label(peer)), status=status,
+    )
     return 200, {}
 
 
@@ -1338,8 +1376,13 @@ async def mark_delivered(
     doubles as a free retry when the first one never reached the peer.
     A DONE or REFUSED message can be delivered without the flag: every
     resolution is reversible, and that one is a real status change (the
-    sender, though, keeps the first resolution it heard of)."""
-    from twicc.core.models import Session
+    sender, though, keeps the first resolution it heard of).
+
+    Every delivery writes a ``peer_message.delivered`` row, a redelivery
+    included. A delivery to a draft has no session yet: its row never takes
+    the thread's session, only the project (spec §5.1)."""
+    from twicc.core.models import PeerMessageStatus, Session, TimelineKind
+    from twicc.core.services import timeline_peers
 
     async with _resolution_lock(message.pk):
         message = await _fresh_message(message.pk)
@@ -1365,7 +1408,12 @@ async def mark_delivered(
                 )]
         peer = message.peer  # select_related — no query
         envelope = build_delivery_envelope(peer, message, note)
+        redelivery = message.status == PeerMessageStatus.DELIVERED
         await _mark_delivered(message, session_id=session_id, note=note)
+        await timeline_peers.record_peer_message_event(
+            TimelineKind.PEER_MESSAGE_DELIVERED, message, peer=peer, redelivery=redelivery,
+            without_session=message.delivered_to_session_id is None,
+        )
     await _notify_status(peer, message.message_id, "delivered")
     return True, envelope, []
 
@@ -1384,9 +1432,10 @@ async def link_delivered_session(message, session_id: str) -> tuple[bool, list[P
     moves an existing one (a redelivery made in the meantime wins), never
     touches the status, the note or ``resolved_at``, and never calls the peer
     back — the peer was told "delivered" long ago and nothing about that
-    changed.
+    changed. Only a filled link writes a ``peer_message.session_linked`` row.
     """
-    from twicc.core.models import PeerMessageDirection, PeerMessageStatus, Session
+    from twicc.core.models import PeerMessageDirection, PeerMessageStatus, Session, TimelineKind
+    from twicc.core.services import timeline_peers
 
     async with _resolution_lock(message.pk):
         message = await _fresh_message(message.pk)
@@ -1398,13 +1447,14 @@ async def link_delivered_session(message, session_id: str) -> tuple[bool, list[P
             # Already routed somewhere (a redelivery happened first): that
             # target is the current truth, this late link is stale.
             return True, []
-        exists = await sync_to_async(
-            lambda: Session.objects.filter(
+        # One read for the existence check and the project of the row.
+        found = await sync_to_async(
+            lambda: list(Session.objects.filter(
                 id=session_id,
                 parent_session_id__isnull=True,
-            ).exists()
+            ).values_list("project_id", flat=True)[:1])
         )()
-        if not exists:
+        if not found:
             return False, [PeerError("session_id", "session_not_found", ui_message_text("Target session not found.", 'backend.peer_messages.target_session_missing'))]
 
         def _apply():
@@ -1413,6 +1463,10 @@ async def link_delivered_session(message, session_id: str) -> tuple[bool, list[P
 
         await run_under_db_write_lock(lambda: sync_to_async(_apply)())
         await broadcast_peer_message_updated(message)
+        await timeline_peers.record_peer_message_event(
+            TimelineKind.PEER_MESSAGE_SESSION_LINKED, message, peer=message.peer, use_place=False,
+            session_id=session_id, project_id=found[0],
+        )
     return True, []
 
 
@@ -1421,7 +1475,14 @@ async def _resolve_without_agent(message, target) -> tuple[bool, list[PeerError]
     hand nothing to an agent. Same lock/refetch discipline as delivery; the
     status callback runs after the lock, best-effort. A previous delivery's
     ``delivered_to_session`` and ``recipient_note`` are left as they are:
-    they are that delivery's history, still worth reading."""
+    they are that delivery's history, still worth reading. Each resolution
+    writes its ``peer_message.done`` / ``peer_message.refused`` row."""
+    from twicc.core.models import PeerMessageStatus, TimelineKind
+    from twicc.core.services import timeline_peers
+
+    kind = (
+        TimelineKind.PEER_MESSAGE_DONE if target == PeerMessageStatus.DONE else TimelineKind.PEER_MESSAGE_REFUSED
+    )
     async with _resolution_lock(message.pk):
         message = await _fresh_message(message.pk)
         if message is None:
@@ -1440,6 +1501,7 @@ async def _resolve_without_agent(message, target) -> tuple[bool, list[PeerError]
 
         await run_under_db_write_lock(lambda: sync_to_async(_apply)())
         await broadcast_peer_message_updated(message)
+        await timeline_peers.record_peer_message_event(kind, message, peer=peer)
     await _notify_status(peer, message.message_id, target.value)
     return True, []
 
