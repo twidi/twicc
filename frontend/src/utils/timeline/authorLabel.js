@@ -61,6 +61,14 @@ export function describeAuthor(event, { sessions, isSubagent }) {
             const label = name ? i18n.global.t('session.timeline.author.externalNamed', { name }) : i18n.global.t('session.timeline.author.external')
             return { kind: 'text', parts: [text(label)], unknown: false }
         }
+        if (via === 'peer') {
+            // The peer label; `claimed` (relation rows) or `peer_claimed` (message rows): a name the other instance claims.
+            const name = event.actor_name ? truncateText(event.actor_name, 80).text : null
+            const data = event.data && typeof event.data === 'object' ? event.data : {}
+            let label = i18n.global.t('session.timeline.author.peer')
+            if (name) label = i18n.global.t(data.claimed || data.peer_claimed ? 'session.timeline.author.peerClaimed' : 'session.timeline.author.peerNamed', { name })
+            return { kind: 'text', parts: [text(label)], unknown: false }
+        }
     } else if (actor === 'system') {
         if (via === null || via === undefined) {
             if (SELF_EXPLAINING.test(event.kind)) return NO_LABEL

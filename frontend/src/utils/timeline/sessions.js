@@ -64,11 +64,20 @@ export function groupHeadIdentity(event, sessions, scope, options = {}) {
         ...options, fullId: true, fallbackProvider: event.provider ?? data.provider ?? null,
     })
     const projectId = event.project_id ?? sessions?.[event.session_id]?.project_id ?? null
-    let showProject = false
-    if (projectId) {
-        if (scope.kind === 'global' || scope.kind === 'workspace') showProject = true
-        // On a project page the rows of the project itself carry no name; the rows of its worktrees do.
-        else if (scope.kind === 'project') showProject = projectId !== scope.projectId
-    }
-    return { mention, projectId, showProject }
+    return { mention, projectId, showProject: showsProject(projectId, scope) }
+}
+
+/**
+ * Whether a row of a project names it, for a block head and a project row alike: on global and workspace pages, yes;
+ * on a project page the rows of the project itself carry no name, the rows of its worktrees do; else no.
+ *
+ * @param {string|null} projectId
+ * @param {{kind: 'global'|'workspace'|'project'|'worktree', projectId?: string|null}} scope
+ * @returns {boolean}
+ */
+export function showsProject(projectId, scope) {
+    if (!projectId) return false
+    if (scope.kind === 'global' || scope.kind === 'workspace') return true
+    if (scope.kind === 'project') return projectId !== scope.projectId
+    return false
 }

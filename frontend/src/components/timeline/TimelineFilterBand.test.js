@@ -449,7 +449,7 @@ test('the panel lists the three groups in constant order, with the family hints 
     assert.deepEqual(labelsOf(boxes[1]), ['Claude Code', 'codex'], 'the product name, else the raw key')
     // Each provider shows its icon before its name.
     assert.deepEqual(boxes[1].map((box) => descendants(box, (node) => node.type === 'i')[0]?.props['data-provider']), ['claude_code', 'codex'])
-    assert.deepEqual(labelsOf(boxes[2]), ['Unknown', 'Automatic', 'You', 'Agent via CLI/MCP', 'External MCP', "The session's agent"])
+    assert.deepEqual(labelsOf(boxes[2]), ['Unknown', 'Automatic', 'You', 'Agent via CLI/MCP', 'External MCP', 'Peer', "The session's agent"])
     assert.deepEqual(hintsOf(boxes[2]), boxes[2].map(() => null))
     assert.ok(boxes.flat().every((box) => box.props.checked === false))
     // Checking goes through the store's action, and the box shows the store's state.

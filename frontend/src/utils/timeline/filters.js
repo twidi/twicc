@@ -28,6 +28,7 @@ export const FAMILIES = [
     { value: 'settings', get label() { return i18n.global.t('session.timeline.filters.settings') }, get hint() { return i18n.global.t('session.timeline.filters.settingsHint') } },
     { value: 'organization', get label() { return i18n.global.t('session.timeline.filters.organization') }, get hint() { return i18n.global.t('session.timeline.filters.organizationHint') } },
     { value: 'workflows', get label() { return i18n.global.t('session.timeline.filters.workflows') }, get hint() { return i18n.global.t('session.timeline.filters.startedResumedEnded') } },
+    { value: 'peers', get label() { return i18n.global.t('session.timeline.filters.peers') }, get hint() { return i18n.global.t('session.timeline.filters.peersHint') } },
     { value: 'twicc', label: 'TwiCC', get hint() { return i18n.global.t('session.timeline.filters.startedStopped') } },
 ]
 
@@ -38,6 +39,7 @@ export const AUTHORS = [
     { value: 'you', get label() { return i18n.global.t('session.timeline.filters.you') } },
     { value: 'agent_cli_mcp', get label() { return i18n.global.t('session.timeline.filters.agentCliMcp') } },
     { value: 'external_mcp', get label() { return i18n.global.t('session.timeline.filters.externalMcp') } },
+    { value: 'peer', get label() { return i18n.global.t('session.timeline.filters.peer') } },
     { value: 'session_agent', get label() { return i18n.global.t('session.timeline.filters.sessionAgent') } },
 ]
 

@@ -91,6 +91,26 @@ test('an external client name is cut near 80 characters', () => {
     assert.ok(!plainText(author).includes('N'.repeat(80)))
 })
 
+test('labels a peer author, claimed or not', () => {
+    const peer = (fields) => describeAuthor({ kind: 'peer.paired', actor: 'external', via: 'peer', precision: 'exact', ...fields }, { sessions: {} })
+    const shown = (fields) => plainText(peer(fields))
+    assert.equal(shown({ actor_name: 'Alice', data: {} }), 'by Alice')
+    // A relation row says `claimed`, a message row `peer_claimed`.
+    assert.equal(shown({ actor_name: 'mallory', data: { claimed: true } }), 'by mallory (claimed name)')
+    assert.equal(shown({ actor_name: 'mallory', data: { peer_claimed: true } }), 'by mallory (claimed name)')
+    assert.equal(shown({ actor_name: 'Alice', data: { claimed: false, peer_claimed: false } }), 'by Alice')
+    assert.equal(shown({ actor_name: null, data: {} }), 'by a peer')
+    assert.equal(shown({ actor_name: null, data: { claimed: true } }), 'by a peer')
+    assert.equal(shown({ actor_name: 'Alice' }), 'by Alice', 'a row without data')
+    assert.deepEqual([peer({ actor_name: 'Alice', data: {} }).kind, peer({ actor_name: 'Alice', data: {} }).unknown], ['text', false])
+})
+
+test('a peer name is cut near 80 characters', () => {
+    const author = describeAuthor({ kind: 'peer.paired', actor: 'external', via: 'peer', precision: 'exact', actor_name: 'N'.repeat(200), data: {} }, { sessions: {} })
+    assert.ok(plainText(author).includes(`${'N'.repeat(79)}…`))
+    assert.ok(!plainText(author).includes('N'.repeat(80)))
+})
+
 test('the author run key: one per labelled author, null without a label', () => {
     const event = (fields) => ({ kind: 'archived.started', precision: 'exact', actor: 'agent', via: 'mcp_internal', actor_ref: 'a', actor_name: null, ...fields })
     assert.equal(authorRunKey(event()), authorRunKey(event({ kind: 'hidden.started' })))

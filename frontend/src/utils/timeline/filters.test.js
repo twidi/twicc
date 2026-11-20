@@ -27,6 +27,7 @@ test('the keys and labels of the global constraints', () => {
         { value: 'settings', label: 'Settings', hint: 'model, effort, permissions' },
         { value: 'organization', label: 'Organization', hint: 'archived, hidden, muted, pinned, detached' },
         { value: 'workflows', label: 'Workflows', hint: 'started, resumed, ended' },
+        { value: 'peers', label: 'Peers', hint: 'pairing, messages' },
         { value: 'twicc', label: 'TwiCC', hint: 'started, stopped' },
     ])
     assert.deepEqual(AUTHORS, [
@@ -35,6 +36,7 @@ test('the keys and labels of the global constraints', () => {
         { value: 'you', label: 'You' },
         { value: 'agent_cli_mcp', label: 'Agent via CLI/MCP' },
         { value: 'external_mcp', label: 'External MCP' },
+        { value: 'peer', label: 'Peer' },
         { value: 'session_agent', label: "The session's agent" },
     ])
     assert.deepEqual(PROVIDERS, ['claude_code', 'codex'])
