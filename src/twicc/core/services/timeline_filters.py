@@ -34,6 +34,7 @@ from twicc.request_origin import (
     VIA_CLI,
     VIA_MCP_EXTERNAL,
     VIA_MCP_INTERNAL,
+    VIA_PEER,
     VIA_RPC,
     VIA_UI,
 )
@@ -58,6 +59,15 @@ FAMILIES: dict[str, tuple[str, ...]] = {
         TimelineKind.PINNED_STARTED, TimelineKind.PINNED_ENDED,
     ),
     "workflows": (TimelineKind.WORKFLOW_STARTED, TimelineKind.WORKFLOW_ENDED),
+    "peers": (
+        TimelineKind.PEER_REQUEST_RECEIVED, TimelineKind.PEER_REQUEST_SENT, TimelineKind.PEER_REQUEST_VERIFIED,
+        TimelineKind.PEER_REQUEST_REFUSED, TimelineKind.PEER_REQUEST_CANCELLED,
+        TimelineKind.PEER_ACCEPTED, TimelineKind.PEER_REVOKED, TimelineKind.PEER_BROKEN, TimelineKind.PEER_RENAMED,
+        TimelineKind.PEER_MESSAGE_RECEIVED, TimelineKind.PEER_MESSAGE_DELIVERED, TimelineKind.PEER_MESSAGE_DONE,
+        TimelineKind.PEER_MESSAGE_REFUSED, TimelineKind.PEER_MESSAGE_SESSION_LINKED,
+        TimelineKind.PEER_MESSAGE_PROJECT_CHANGED, TimelineKind.PEER_MESSAGE_SENT, TimelineKind.PEER_MESSAGE_FAILED,
+        TimelineKind.PEER_MESSAGE_RESOLVED,
+    ),
     "twicc": (TimelineKind.BACKEND_STARTED, TimelineKind.BACKEND_ENDED),
 }
 
@@ -68,11 +78,15 @@ FAMILIES: dict[str, tuple[str, ...]] = {
 INSTANCE_FAMILIES: frozenset[str] = frozenset({"twicc"})
 
 #: The "Done by" values of section 4.3, in rule order: the first rule that fits a row wins.
-AUTHORS: tuple[str, ...] = ("unknown", "automatic", "you", "agent_cli_mcp", "external_mcp", "session_agent")
+AUTHORS: tuple[str, ...] = (
+    "unknown", "automatic", "you", "agent_cli_mcp", "external_mcp", "peer", "session_agent",
+)
 
-#: The authors whose rows all have ``actor = 'external'``. Their condition keeps a plain ``actor`` comparison,
-#: which the partial index ``idx_timeline_external`` serves: the feed walks that index for a filter on them alone.
-EXTERNAL_AUTHORS: frozenset[str] = frozenset({"external_mcp"})
+#: The authors whose rows all have ``actor = 'external'``. The own condition of each one is a plain ``actor`` and
+#: ``via`` comparison, which its own partial index serves (``idx_timeline_mcp_external`` for ``external_mcp``,
+#: ``idx_timeline_peer`` for ``peer``). For a filter on these authors alone, the feed serves each external author
+#: alone, with its own query that walks its own index.
+EXTERNAL_AUTHORS: frozenset[str] = frozenset({"external_mcp", "peer"})
 
 #: The ``process.ended`` reasons whose severity is warning or danger in the row wording
 #: (``PROCESS_ENDED_REASONS`` in ``frontend/src/utils/timeline/describeEvent.js``), section 4.4.
@@ -90,7 +104,7 @@ KNOWN_ORIGIN_PAIRS: frozenset[tuple[str, str | None]] = frozenset({
     (ACTOR_USER, VIA_UI), (ACTOR_USER, VIA_CLI), (ACTOR_USER, VIA_RPC),
     (ACTOR_USER, VIA_MCP_INTERNAL), (ACTOR_USER, None),
     (ACTOR_AGENT, VIA_CLI), (ACTOR_AGENT, VIA_MCP_INTERNAL), (ACTOR_AGENT, None),
-    (ACTOR_EXTERNAL, VIA_MCP_EXTERNAL),
+    (ACTOR_EXTERNAL, VIA_MCP_EXTERNAL), (ACTOR_EXTERNAL, VIA_PEER),
     (ACTOR_SYSTEM, None),
 })
 
@@ -172,6 +186,7 @@ def author_q(author: str) -> Q:
         "you": Q(actor=ACTOR_USER),
         "agent_cli_mcp": Q(actor=ACTOR_AGENT, via__in=_AGENT_TOOL_VIAS),
         "external_mcp": Q(actor=ACTOR_EXTERNAL, via=VIA_MCP_EXTERNAL),
+        "peer": Q(actor=ACTOR_EXTERNAL, via=VIA_PEER),
         "session_agent": Q(actor=ACTOR_AGENT, via__isnull=True),
     }[author]
     return ~unknown & ~automatic & own
@@ -203,10 +218,21 @@ def families_q(families: tuple[str, ...]) -> Q | None:
 
 #: The kind of each problem condition (section 4.4): ``problem_q`` and ``view_kinds`` both read it.
 _PROBLEM_KINDS: tuple[str, ...] = (TimelineKind.PROCESS_ENDED, TimelineKind.BACKEND_ENDED, TimelineKind.WORKFLOW_ENDED)
-#: Messages include turn boundaries. Activity keeps the existing ``without_turns`` API key.
-_MESSAGES_VIEW_KINDS: tuple[str, ...] = FAMILIES["messages"] + FAMILIES["turns"]
-_WITHOUT_TURNS_EXCLUDED: tuple[str, ...] = _MESSAGES_VIEW_KINDS
-_WAITS_VIEW_KINDS: tuple[str, ...] = FAMILIES["waits"]
+#: The peer kinds the Messages view shows: a message received from or sent to a peer.
+PEER_MESSAGES_VIEW_KINDS: tuple[str, ...] = (TimelineKind.PEER_MESSAGE_RECEIVED, TimelineKind.PEER_MESSAGE_SENT)
+#: The peer kinds the Waits and problems view shows: a request or a message that waits for you, and the outcomes
+#: you wait for (an answer, a delivery, a refusal, a failure, a broken peer).
+PEER_WAITS_VIEW_KINDS: tuple[str, ...] = (
+    TimelineKind.PEER_REQUEST_RECEIVED, TimelineKind.PEER_REQUEST_VERIFIED, TimelineKind.PEER_MESSAGE_RECEIVED,
+    TimelineKind.PEER_ACCEPTED, TimelineKind.PEER_REQUEST_REFUSED, TimelineKind.PEER_REQUEST_CANCELLED,
+    TimelineKind.PEER_MESSAGE_DELIVERED, TimelineKind.PEER_MESSAGE_DONE, TimelineKind.PEER_MESSAGE_REFUSED,
+    TimelineKind.PEER_MESSAGE_FAILED, TimelineKind.PEER_BROKEN,
+)
+#: Messages include turn boundaries and the peer messages. Activity keeps the existing ``without_turns`` API key; it
+#: excludes the messages and the turns only, so the peer messages stay in it (the chat reads its notices from it).
+_MESSAGES_VIEW_KINDS: tuple[str, ...] = FAMILIES["messages"] + FAMILIES["turns"] + PEER_MESSAGES_VIEW_KINDS
+_WITHOUT_TURNS_EXCLUDED: tuple[str, ...] = FAMILIES["messages"] + FAMILIES["turns"]
+_WAITS_VIEW_KINDS: tuple[str, ...] = FAMILIES["waits"] + PEER_WAITS_VIEW_KINDS
 
 
 def problem_q() -> Q:
@@ -260,7 +286,7 @@ def possible_kinds(flt: TimelineFilter) -> frozenset[str]:
 
 def can_match(flt: TimelineFilter) -> bool:
     """False when the view and the checked families leave no kind possible (``without_turns`` with Turns alone,
-    ``waits_problems`` with none of Waiting for you, Processes, Workflows and TwiCC): no row can ever match."""
+    ``waits_problems`` with none of Waiting for you, Processes, Workflows, Peers and TwiCC): no row can ever match."""
     return bool(possible_kinds(flt))
 
 
@@ -299,6 +325,8 @@ def author_of(row: Mapping) -> str:
         return "agent_cli_mcp"
     if actor == ACTOR_EXTERNAL and via == VIA_MCP_EXTERNAL:
         return "external_mcp"
+    if actor == ACTOR_EXTERNAL and via == VIA_PEER:
+        return "peer"
     if actor == ACTOR_AGENT and via is None:
         return "session_agent"
     raise AssertionError(f"the known pairs leave no author for {(actor, via)!r}")

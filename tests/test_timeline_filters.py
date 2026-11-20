@@ -10,6 +10,7 @@ from twicc.core.models import TimelineEvent, TimelineKind
 from twicc.core.services.timeline_filters import (
     AUTHORS,
     FAMILIES,
+    PEER_WAITS_VIEW_KINDS,
     PROBLEM_REASONS,
     VIEWS,
     TimelineFilter,
@@ -22,13 +23,14 @@ from twicc.core.services.timeline_filters import (
     match_q,
     possible_kinds,
     problem_q,
+    view_kinds,
     view_q,
 )
 
 T0 = datetime(2026, 10, 26, 10, 0, 0, tzinfo=UTC)
 
 ACTORS = ("user", "agent", "system", "external", "ghost")
-VIAS = (None, "ui", "cli", "rpc", "mcp_internal", "mcp_external")
+VIAS = (None, "ui", "cli", "rpc", "mcp_internal", "mcp_external", "peer")
 PRECISIONS = ("exact", "derived", "estimated")
 TITLE_DATA = ({"source": "auto"}, {"source": "agent"}, {"source": None}, {})
 
@@ -67,9 +69,10 @@ def test_the_keys_and_their_order():
     assert VIEWS == ("all", "messages", "without_turns", "waits_problems")
     assert tuple(FAMILIES) == (
         "sessions", "processes", "turns", "messages", "compactions", "waits", "settings", "organization", "workflows",
-        "twicc",
+        "peers", "twicc",
     )
-    assert AUTHORS == ("unknown", "automatic", "you", "agent_cli_mcp", "external_mcp", "session_agent")
+    assert tuple(FAMILIES)[-2:] == ("peers", "twicc")
+    assert AUTHORS == ("unknown", "automatic", "you", "agent_cli_mcp", "external_mcp", "peer", "session_agent")
 
 
 def test_every_kind_belongs_to_exactly_one_family():
@@ -118,6 +121,8 @@ AUTHOR_EXAMPLES = [
     ("external through the CLI", {"kind": "archived.started", "actor": "external", "via": "cli"}, "unknown"),
     ("user through the external MCP", {"kind": "archived.started", "actor": "user", "via": "mcp_external"}, "unknown"),
     ("unknown actor", {"kind": "archived.started", "actor": "ghost"}, "unknown"),
+    ("peer", {"kind": "peer_message.received", "actor": "external", "via": "peer"}, "peer"),
+    ("peer via user", {"kind": "peer_message.received", "actor": "user", "via": "peer"}, "unknown"),
 ]
 
 
@@ -169,13 +174,31 @@ def test_views():
 
     assert view_q("all") is None
     exchanges = {by_kind[kind] for kind in ("turn.started", "turn.ended", "user_message.sent", "assistant_message.sent")}
-    assert matching_ids(view_q("messages")) == exchanges
+    peer_messages = {by_kind["peer_message.received"], by_kind["peer_message.sent"]}
+    assert matching_ids(view_q("messages")) == exchanges | peer_messages
     assert every_id - matching_ids(view_q("without_turns")) == exchanges
     assert matching_ids(view_q("waits_problems")) == {
         by_kind["awaiting_input.started"], by_kind["awaiting_input.ended"], problem.id, unclean.id, failed.id,
-    }
+    } | {by_kind[kind] for kind in PEER_WAITS_VIEW_KINDS}
     with pytest.raises(ValueError):
         view_q("pending")
+
+
+@pytest.mark.django_db
+def test_peer_kinds_in_views():
+    rows = save(*[build(kind, actor="agent") for kind in TimelineKind.values])
+    by_kind = {row.kind: row.id for row in rows}
+    peer_msgs = {by_kind["peer_message.received"], by_kind["peer_message.sent"]}
+    assert peer_msgs <= matching_ids(view_q("messages"))
+    assert peer_msgs <= matching_ids(view_q("without_turns"))
+    waits = matching_ids(view_q("waits_problems"))
+    assert {by_kind[k] for k in PEER_WAITS_VIEW_KINDS} <= waits
+    assert by_kind["peer_message.sent"] not in waits and by_kind["peer.revoked"] not in waits
+
+
+def test_every_peer_kind_reaches_the_chat():
+    # The chat loads its notices from the Activity view (frontend/src/stores/data.js): spec §5.3.
+    assert set(FAMILIES["peers"]) <= view_kinds("without_turns")
 
 
 @pytest.mark.django_db
@@ -306,7 +329,7 @@ def test_the_combinations_that_can_never_match():
     assert can_match(TimelineFilter(view="without_turns", families=("turns", "waits")))
     for families in (("sessions",), ("turns",), ("settings",), ("organization",), ("sessions", "settings")):
         assert not can_match(TimelineFilter(view="waits_problems", families=families)), families
-    for family in ("waits", "processes", "workflows", "twicc"):
+    for family in ("waits", "processes", "workflows", "peers", "twicc"):
         assert can_match(TimelineFilter(view="waits_problems", families=(family, "sessions")))
     # The other groups never make a filter impossible here: only the view and the families decide.
     assert can_match(TimelineFilter(authors=("you",), providers=("codex",), session_id="s1"))
