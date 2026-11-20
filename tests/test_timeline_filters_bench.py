@@ -5,8 +5,9 @@ TWICC_TIMELINE_BENCH=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 It builds one million synthetic events (the mix of section 7) and ``PEER_ROWS`` peer rows (spec
 ``docs/plans/2026-11-20-timeline-peer-events-spec.md``): message rows of a session, project rows (a project, no
 session) and instance rows, spread over the whole time range. With ``TWICC_TIMELINE_BENCH_HOSTILE=1`` it also adds
-``HOSTILE_ROWS`` instance ``peer_request.received`` rows, all newer than every other row: the worst case for the
-walks of the rows without a session, which read them first. Run it with:
+``HOSTILE_ROWS`` instance ``peer_request.received`` rows: five years of continuous abuse at the budget rate (at most
+20 rows per rolling 24 h), one row every 72 minutes, the newest at the end of the table (``T_END``), going back in
+time. Most of them are older than ``T0``; the others (about 6,900) are interleaved with the main rows. Run it with:
 TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_HOSTILE=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
 It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in three scopes
@@ -90,10 +91,11 @@ T_END = T0 + timedelta(seconds=ROWS * STEP_SECONDS)  # every main row is older
 PEER_ROWS = 2_000
 PEER_SESSION_SHARE, PEER_PROJECT_SHARE = 0.50, 0.20
 PEERS = 20
-#: The hostile volume (``TWICC_TIMELINE_BENCH_HOSTILE=1``): 20 requests a day for five years, all newer than
-#: every other row.
+#: The hostile volume (``TWICC_TIMELINE_BENCH_HOSTILE=1``): 20 requests a day (the budget) for five years, one row
+#: every ``HOSTILE_STEP_SECONDS``, the newest at ``T_END``, going back in time.
 HOSTILE = os.environ.get("TWICC_TIMELINE_BENCH_HOSTILE") == "1"
 HOSTILE_ROWS = 20 * 365 * 5
+HOSTILE_STEP_SECONDS = 24 * 3600 // 20  # 72 minutes
 
 BIG_PROJECT = "-bench-p000"  # ~10 % of the rows
 WORKSPACE = tuple(f"-bench-p{index:03d}" for index in range(1, 21))  # ~30 % of the rows together
@@ -265,7 +267,7 @@ def _generate_peers(rng, projects, session_project, session_provider, facts):
     if HOSTILE:
         events += [
             _peer_event(TimelineKind.PEER_REQUEST_RECEIVED, index=PEER_ROWS + index, author="peer", rng=rng,
-                        occurred_at=T_END + timedelta(seconds=(index + 1) * STEP_SECONDS))
+                        occurred_at=T_END - timedelta(seconds=index * HOSTILE_STEP_SECONDS))
             for index in range(HOSTILE_ROWS)
         ]
     for event in events:
