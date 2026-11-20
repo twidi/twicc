@@ -736,18 +736,19 @@ def test_other_author_filters_keep_the_scope_index(busy, authors):
         _, plan = plan_of(timeline_feed._page_querysets(request)[0])
         # Every page plan also shows ``idx_session_hidden``, from the hidden-session subquery.
         assert index_name in plan, plan
-        assert "idx_timeline_mcp_external" not in plan and "idx_timeline_peer" not in plan, plan
+        assert "idx_timeline_external" not in plan, plan
         assert "USE TEMP B-TREE" not in plan and "MULTI-INDEX OR" not in plan, plan
 
 
 @pytest.mark.parametrize(("authors", "index_names"), [
-    ("external_mcp", ["idx_timeline_mcp_external"]), ("peer", ["idx_timeline_peer"]),
-    ("external_mcp,peer", ["idx_timeline_mcp_external", "idx_timeline_peer"]),
+    ("external_mcp", ["idx_timeline_external"]), ("peer", ["idx_timeline_external"]),
+    ("external_mcp,peer", ["idx_timeline_external", "idx_timeline_external"]),
 ])
 @pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
-def test_external_authors_walk_only_their_own_partial_indexes(busy, scope, authors, index_names):
-    # One query per external author, on its own partial index: neither author walks the rows of the other. The
-    # scope is inline with a unary plus, so there is no sessionless or null-provider query.
+def test_external_authors_walk_the_partial_external_index(busy, scope, authors, index_names):
+    # One query per external author, on the partial index of the external authors (``via IS NOT NULL``: never the
+    # messages read from a session file). The scope is inline with a unary plus, so there is no sessionless or
+    # null-provider query.
     for before in ({}, {"before": CURSOR}):
         queries = timeline_feed._page_querysets(parse_request({"authors": authors, **scope, **before}))
         assert len(queries) == len(index_names)

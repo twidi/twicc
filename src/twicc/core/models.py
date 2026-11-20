@@ -2511,17 +2511,15 @@ class TimelineEvent(models.Model):
             # The display feed (design 2026-10-15, section 8): the global feed and the provider filter.
             models.Index(fields=["occurred_at", "id"], name="idx_timeline_occurred"),
             models.Index(fields=["provider", "occurred_at", "id"], name="idx_timeline_provider"),
-            # The "External MCP" and "Peer" author filters (design 2026-10-26-timeline-filters, section 7; peer
-            # events spec, section 9.2): rows so rare that an ordered walk of any other index reads the whole scope.
-            # One partial index per author, so neither author walks the rows of the other. Partial: no cost for the
-            # other rows.
+            # The external authors ("External MCP", "Peer"; design 2026-10-26-timeline-filters, section 7; peer events
+            # spec, section 9.2): rows so rare that an ordered walk of any other index reads the whole scope. One
+            # partial index for every external author with a known path: ``via IS NOT NULL`` leaves out the user
+            # messages and compaction requests seen in a session file without a TwiCC send (``external`` with no
+            # ``via``), which can be many. A query ``actor = 'external' AND via = '<path>'`` implies the condition, so
+            # SQLite uses it. Partial: no cost for the other rows.
             models.Index(
-                fields=["occurred_at", "id"], condition=models.Q(actor="external", via="mcp_external"),
-                name="idx_timeline_mcp_external",
-            ),
-            models.Index(
-                fields=["occurred_at", "id"], condition=models.Q(actor="external", via="peer"),
-                name="idx_timeline_peer",
+                fields=["occurred_at", "id"], condition=models.Q(actor="external", via__isnull=False),
+                name="idx_timeline_external",
             ),
         ]
         constraints = [

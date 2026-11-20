@@ -2,8 +2,10 @@
 #
 # One migration for the whole feature:
 # - the 18 peer event kinds join the choices of TimelineEvent.kind (no SQL);
-# - the partial index of the external authors is split in two, one per author
-#   (external MCP, peer), so a filter on one never walks the rows of the other;
+# - the partial index of the external authors keeps its name but only holds the
+#   rows with a known path (via IS NOT NULL): external MCP, peer and any later
+#   external path, without the user messages and compaction requests read from
+#   a session file without a TwiCC send (external, no via);
 # - a partial index on the muted sessions serves the feed's visibility subquery.
 
 from django.db import migrations, models
@@ -27,11 +29,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddIndex(
             model_name='timelineevent',
-            index=models.Index(condition=models.Q(('actor', 'external'), ('via', 'mcp_external')), fields=['occurred_at', 'id'], name='idx_timeline_mcp_external'),
-        ),
-        migrations.AddIndex(
-            model_name='timelineevent',
-            index=models.Index(condition=models.Q(('actor', 'external'), ('via', 'peer')), fields=['occurred_at', 'id'], name='idx_timeline_peer'),
+            index=models.Index(condition=models.Q(('actor', 'external'), ('via__isnull', False)), fields=['occurred_at', 'id'], name='idx_timeline_external'),
         ),
         migrations.AddIndex(
             model_name='session',

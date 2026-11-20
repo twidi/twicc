@@ -41,8 +41,9 @@ wins, in this order (after the session filter):
 
 * An author filter on external authors alone (``EXTERNAL_AUTHORS``): one query per checked author. Each query keeps
   the cursor, the view and the families of ``match_q``, and only that author's own author condition. Its plain
-  ``actor`` and ``via`` comparisons drive the author's own partial index (``idx_timeline_mcp_external`` for
-  ``external_mcp``, ``idx_timeline_peer`` for ``peer``), so neither author walks the rows of the other. The scope is
+  ``actor`` and ``via`` comparisons drive the partial index of the external authors (``idx_timeline_external``,
+  ``actor = 'external' AND via IS NOT NULL``): an author walks only the rows of the external authors, never the
+  messages read from a session file without a TwiCC send (``external`` with no ``via``). The scope is
   inline, every column with a unary plus: ``(+project_id IN (...) OR (+session_id IS NULL AND +project_id IS
   NULL))`` for a project scope, ``(+provider IN (...) OR +provider IS NULL)`` for a provider filter. The inline
   scope already keeps the rows without a session and the rows without a provider: no sessionless query, no
