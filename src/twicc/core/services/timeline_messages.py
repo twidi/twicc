@@ -85,7 +85,14 @@ def _input_origin(session, first, aliases, origins):
     return None
 
 
-def _capture(session, records, *, timeline_since, verified=(), eligible=False, input_origins=(), fulfill=True):
+def _capture(session, records, *, timeline_since, verified=(), eligible=False, input_origins=(), fulfill=True,
+             decision_context=None):
+    """Publish or admit one source group.
+
+    ``verified`` and ``input_origins`` prove the group itself. ``decision_context``, when
+    given, returns the ``(input_origins, verified)`` an admitted decision keeps for its
+    classifier context, whose earlier messages may predate the caller's own window.
+    """
     if not records or session.type != SessionType.SESSION:
         return
     records = sorted(records, key=lambda record: record[0].line_num)
@@ -149,14 +156,16 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
                        'dedupe_key': dedupe_key, 'event_data': data,
                        'source_floor': first.line_num - 1, 'source_boundary': max(item.line_num for item, _, _ in records)}
             from twicc.providers.db_writer import _holds_db_write_lease
+            context_origins, context_verified = (
+                decision_context() if decision_context is not None else (input_origins, verified))
             if _holds_db_write_lease():
                 # Ingestion captures the candidate only. The decision worker
                 # reads its preceding context after releasing writer admission.
-                payload.update(context_pending=True, input_context=list(input_origins),
-                               verified_refs=[ref._asdict() for ref in verified])
+                payload.update(context_pending=True, input_context=list(context_origins),
+                               verified_refs=[ref._asdict() for ref in context_verified])
             else:
                 payload['previous_messages'] = capture_message_context(session, before=first.line_num,
-                    occurred_at=first.timestamp, input_origins=input_origins, verified=verified)
+                    occurred_at=first.timestamp, input_origins=context_origins, verified=context_verified)
             decision_id = admit_decision(DecisionRequest(str(uuid4()), 'message', session.id, scope,
                 payload, now + timedelta(seconds=45), 'provider'), identity_key=dedupe_key,
                 occurred_at=first.timestamp, not_before=now + timedelta(seconds=1))
@@ -428,8 +437,8 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
         session = Session.objects.get(pk=session_id)
         rows = SessionItem.objects.filter(session_id=session_id, line_num__in=new_line_nums)
         groups = list(_groups(session, _read(session, rows)))
-        origins = [*(get_input_origins() if get_input_origins is not None else []),
-                   *(entry for provider, entry in saved_origins if provider == session.provider)]
+        live_origins = get_input_origins() if get_input_origins is not None else []
+        origins = [*live_origins, *(entry for provider, entry in saved_origins if provider == session.provider)]
         helpers = get_provider_helpers(session.provider)
         needs_proof = (session.provider == 'claude_code' or verified_final_refs) and any(
             group[0][0].kind == ItemKind.ASSISTANT_MESSAGE
@@ -442,21 +451,46 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
         saved = _current_saved_refs(session, saved_groups, turns=turns)
         runtime_proof = [proof for proof in verified_final_refs or () if _same_scope(proof, session)]
         runtime_refs = {proof.ref for proof in runtime_proof}
-        # Opening scope travels with runtime proof after journal cleanup.
-        # Open Codex journal refs include unverified replacement candidates.
-        # Saved event refs preserve verified proof after runtime cleanup.
-        proof = [NativeMessageRef(**ref) for turn in turns
-                 if _same_scope(turn, session) and turn.outcome in (None, 'normal') for ref in turn.final_refs
-                 if (session.provider != 'codex' or NativeMessageRef(**ref) in runtime_refs
-                     or turn.outcome == 'normal' and NativeMessageRef(**ref) in saved)]
+        proof = _journal_final_proof(session, turns, saved, runtime_refs)
+        history = []
+
+        def decision_context(group):
+            # An admitted decision keeps the whole session's saved origins and proofs: its
+            # classifier context reads earlier messages, which can predate the recent window.
+            # Read once per slice, and only when a group admits a decision (about once a turn).
+            if not history:
+                all_groups = _saved_ref_groups(session_id)
+                all_turns = list(LogicalTurn.objects.filter(session_id=session.id)) if all_groups or needs_proof else []
+                all_saved = _current_saved_refs(session, all_groups, turns=all_turns)
+                history.append(([*live_origins, *_saved_input_origins(session)],
+                                (*all_saved, *_journal_final_proof(session, all_turns, all_saved, runtime_refs))))
+            all_origins, all_verified = history[0]
+            return all_origins, (*all_verified, *runtime_for(group))
+
+        def runtime_for(group):
+            return tuple(item.ref for item in runtime_proof if group[0][0].line_num > item.source_floor)
+
         for group in groups:
             _capture(session, group, timeline_since=timeline_since,
-                     verified=(*saved, *proof, *(item.ref for item in runtime_proof
-                                                if group[0][0].line_num > item.source_floor)),
-                     eligible=any(ref in saved for _, _, aliases in group for ref in aliases), input_origins=origins)
+                     verified=(*saved, *proof, *runtime_for(group)),
+                     eligible=any(ref in saved for _, _, aliases in group for ref in aliases), input_origins=origins,
+                     decision_context=lambda group=group: decision_context(group))
         _fulfill_pending(session_id)
     except Exception:
         logger.exception('Timeline message capture failed for %s', session_id)
+
+
+def _journal_final_proof(session, turns, saved, runtime_refs):
+    """The journal's final refs that prove a terminal message of ``session``.
+
+    Opening scope travels with runtime proof after journal cleanup. Open Codex
+    journal refs include unverified replacement candidates. Saved event refs
+    preserve verified proof after runtime cleanup.
+    """
+    return [NativeMessageRef(**ref) for turn in turns
+            if _same_scope(turn, session) and turn.outcome in (None, 'normal') for ref in turn.final_refs
+            if (session.provider != 'codex' or NativeMessageRef(**ref) in runtime_refs
+                or turn.outcome == 'normal' and NativeMessageRef(**ref) in saved)]
 
 
 def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, verified=None, saved=(), input_origins=()):

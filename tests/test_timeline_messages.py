@@ -794,3 +794,67 @@ def test_saved_input_origins_only_count_for_the_session_provider(live_session, s
     f.append(f.message('saved-request', 'From the UI', user=True, clientId='saved-request'))
     event, = f.events()
     assert (event.actor, event.via) == (('user', 'ui') if same_provider else ('external', None))
+
+
+def _old_turns_with_context(f):
+    """Three turns back: a saved input origin and a saved final reference, then two newer turns."""
+    from twicc.request_origin import UI_ORIGIN
+    old_user = NativeMessageRef('claude_uuid', 'old-user')
+    old_final = NativeMessageRef('claude_uuid', 'old-final')
+    _turn_boundary(f, 'turn.started', [old_user], origins=[{'ref': old_user._asdict(), 'origin': UI_ORIGIN._asdict(),
+        'source_floor': 0, 'storage_incarnation': None, 'history_epoch': None}])
+    _turn_boundary(f, 'turn.ended', [old_final])
+    for _ in range(3):
+        _turn_boundary(f, 'turn.started')
+    return old_user, old_final
+
+
+def test_an_admitted_decision_context_keeps_saved_history_beyond_the_recent_turns(live_session, monkeypatch):
+    from twicc.core.services import timeline_messages
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    old_user, old_final = _old_turns_with_context(f)
+    seen = []
+    monkeypatch.setattr(timeline_messages, 'capture_message_context', lambda session, **kwargs: seen.append(kwargs) or [])
+    f.append(f.message('answer', 'The answer.'))
+    context, = seen
+    assert old_user._asdict() in [entry['ref'] for entry in context['input_origins']]
+    assert old_final in context['verified']
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_decision_admitted_under_the_writer_lease_keeps_saved_history(live_session, monkeypatch):
+    import asyncio
+
+    from twicc.core.models import TimelineDecision
+    from twicc.providers import db_writer
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    old_user, old_final = _old_turns_with_context(f)
+    monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+    monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+
+    async def under_lease():
+        await db_writer.run_under_db_write_lock(lambda: asyncio.to_thread(f.append, f.message('answer', 'The answer.')))
+
+    asyncio.run(under_lease())
+    payload = TimelineDecision.objects.get(kind='message').payload
+    assert payload['context_pending'] is True
+    assert old_user._asdict() in [entry['ref'] for entry in payload['input_context']]
+    assert old_final._asdict() in payload['verified_refs']
+
+
+def test_an_admitted_decision_context_keeps_the_runtime_proofs(live_session, monkeypatch):
+    from twicc.core.services import timeline_messages
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    _old_turns_with_context(f)
+    runtime = NativeMessageRef('claude_uuid', 'runtime-final')
+    seen = []
+    monkeypatch.setattr(timeline_messages, 'capture_message_context', lambda session, **kwargs: seen.append(kwargs) or [])
+    f.append(f.message('answer', 'The answer.'), verified_final_refs=verified(f, runtime))
+    context, = seen
+    assert runtime in context['verified']
