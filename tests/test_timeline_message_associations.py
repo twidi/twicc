@@ -46,7 +46,7 @@ def index(agent, factory, ref, line, text, *, final=True):
         parsed = {"type": "event_msg", "payload": {"type": "item_completed", "thread_id": agent.session_id,
                   "turn_id": ref.turn_id or "physical", "item": {"type": "UserMessage" if user else "AgentMessage",
                   "id": "native-" + ref.native_id if user else ref.native_id,
-                  **({"clientId": ref.native_id} if user else {"phase": "final_answer" if final else None}),
+                  **({"client_id": ref.native_id} if user else {"phase": "final_answer" if final else None}),
                   "content": [{"type": "text" if user else "Text", "text": text}]}}}
     SessionItem.objects.create(session_id=agent.session_id, line_num=line,
         kind=ItemKind.USER_MESSAGE if user else ItemKind.ASSISTANT_MESSAGE, timestamp=timezone.now(),
@@ -95,6 +95,10 @@ def test_turn_start_precedes_its_user_message(bridge, content_row_factory, monke
     assert start.occurred_at < message.occurred_at
     assert LogicalTurn.objects.get().opened_at == sent_at
     assert refs(start) == [user]
+    if not indexed_before_activity:
+        # The message is the user's own send: its origin comes from the captured input, never the "external"
+        # fallback. (Indexed before its turn starts, no input origin exists yet: that ordering stays external.)
+        assert (message.actor, message.via) == ("user", "ui")
 
 
 @pytest.mark.parametrize("unused_input", ["staged", "rejected"])

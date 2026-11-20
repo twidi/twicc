@@ -72,7 +72,7 @@ def sdk_question(number=0, *, turn="t1", second=1, started=False):
 def source_user(text, *, request_id=None, second=31):
     value = user(text, turn="reply", second=second)
     if request_id is not None:
-        value["payload"]["item"]["clientId"] = request_id
+        value["payload"]["item"]["client_id"] = request_id
     return value
 
 

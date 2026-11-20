@@ -360,7 +360,7 @@ def test_source_user_links_to_native_client_id_without_a_second_boundary():
             "payload": {
                 "type": "item_completed",
                 "turn_id": "t2",
-                "item": {"type": "UserMessage", "id": "u1", "clientId": "r1", "content": []},
+                "item": {"type": "UserMessage", "id": "u1", "client_id": "r1", "content": []},
             },
         },
         source="jsonl",

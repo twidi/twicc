@@ -11,8 +11,10 @@ def _refs(helpers, parsed):
     if helpers.provider == 'codex':
         from twicc.providers.codex.canonical import completed_item
         item = completed_item(parsed)
-        if item and item.get('type') == 'UserMessage' and isinstance(item.get('clientId'), str) and item['clientId']:
-            refs.append(NativeMessageRef('codex_client', item['clientId']))
+        # Codex rollout files write ``client_id``; ``clientId`` is the app-server notification spelling.
+        client_id = (item.get('client_id') or item.get('clientId')) if item and item.get('type') == 'UserMessage' else None
+        if isinstance(client_id, str) and client_id:
+            refs.append(NativeMessageRef('codex_client', client_id))
     return [ref for ref in refs if isinstance(ref.native_id, str) and ref.native_id]
 
 
