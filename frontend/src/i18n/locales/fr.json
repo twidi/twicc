@@ -2684,7 +2684,7 @@
     "session.timeline.peer.requestVerified": "{peer} a saisi le code de vérification",
     "session.timeline.peer.resolvedDelivered": "{peer} a transmis votre message",
     "session.timeline.peer.resolvedDone": "{peer} a marqué votre message comme traité",
-    "session.timeline.peer.resolvedOther": "{peer} a répondu à votre message",
+    "session.timeline.peer.resolvedOther": "{peer} a mis à jour le statut de votre message",
     "session.timeline.peer.resolvedRefused": "{peer} a refusé votre message",
     "session.timeline.peer.revoked": "Relation avec {peer} révoquée",
     "session.timeline.peer.unknownPeer": "un pair",

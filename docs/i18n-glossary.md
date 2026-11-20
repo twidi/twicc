@@ -87,6 +87,7 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | peer messaging | Messages between two TwiCC instances | messagerie entre pairs | mensajería entre pares | Peer-Messaging | mensagens entre instâncias parceiras | - |
 | pairing | The steps that link two instances | appairage (s'appairer) | emparejamiento (emparejarse) | Kopplung (koppeln) | pareamento (parear) | pt-BR: "pareamento / parear", so that "conexão" keeps the meaning of connection; avoid "parceria", "conectar". fr: "appairer"; avoid "associer". |
 | relationship | The link between two peers | relation | relación | Beziehung | conexão | pt-BR: "conexão" is also the word for connection (see connection). |
+| broken (peer relationship) | State of a relationship that no longer works and needs a reconnection | rompu(e) | roto(a) | defekt | com falha | The peers manager state and the timeline rows use the same word. fr and es agree with the noun: "rompu" / "roto" for the peer state, "relation … rompue" / "relación … rota" in the timeline. Avoid de "unterbrochen" and pt-BR "interrompida" (they read as interrupt). |
 | connection | A network connection (peer, MCP, server) | connexion | conexión | Verbindung | conexão | pt-BR: "conexão" is also the target for relationship (see pairing and relationship). |
 | reconnect | Connect again after a loss or a revoke | reconnecter | reconectar | neu verbinden | reconectar | - |
 | revoke | Cancel the access of a peer or an MCP client | révoquer | revocar | widerrufen | revogar | - |

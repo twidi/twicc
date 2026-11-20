@@ -39,10 +39,10 @@ const PEER_KIND_CASES = [
     ['peer_request.cancelled', relation(), { actor: 'user', via: null, reason: 'local_address_disabled' }, 'Request with Alice cancelled: your peer address was disabled', 'xmark', 'neutral', manager],
     ['peer.accepted', relation(), {}, 'Alice accepted the pairing', 'handshake', 'neutral', manager],
     ['peer.accepted', relation(), { actor: 'user', via: null }, 'Pairing with Alice accepted', 'handshake', 'neutral', manager],
-    ['peer.revoked', relation(), { actor: 'user', via: null }, 'Relation with Alice revoked', 'ban', 'neutral', manager],
-    ['peer.broken', relation(), { actor: 'agent', via: null, reason: 'remote_credential_rejected' }, 'Relation with Alice broken: Alice rejected our credentials', 'link-slash', 'warning', manager],
-    ['peer.broken', relation(), { actor: 'user', via: null, reason: 'local_address_changed' }, 'Relation with Alice broken: your peer address changed', 'link-slash', 'warning', manager],
-    ['peer.broken', relation(), { actor: 'user', via: null, reason: 'local_address_disabled' }, 'Relation with Alice broken: your peer address was disabled', 'link-slash', 'warning', manager],
+    ['peer.revoked', relation(), { actor: 'user', via: null }, 'Relationship with Alice revoked', 'ban', 'neutral', manager],
+    ['peer.broken', relation(), { actor: 'agent', via: null, reason: 'remote_credential_rejected' }, 'Relationship with Alice broken: Alice rejected our credentials', 'link-slash', 'warning', manager],
+    ['peer.broken', relation(), { actor: 'user', via: null, reason: 'local_address_changed' }, 'Relationship with Alice broken: your peer address changed', 'link-slash', 'warning', manager],
+    ['peer.broken', relation(), { actor: 'user', via: null, reason: 'local_address_disabled' }, 'Relationship with Alice broken: your peer address was disabled', 'link-slash', 'warning', manager],
     ['peer.renamed', { peer_id: 'pe1', old: 'Alice', new: 'Bob' }, { actor: 'user', via: null }, 'Peer Alice renamed Bob', 'pen', 'neutral', manager],
     ['peer.renamed', { peer_id: 'pe1', old: '', new: 'Bob' }, { actor: 'user', via: null }, 'Peer named Bob', 'pen', 'neutral', manager],
     ['peer.renamed', { peer_id: 'pe1', old: 'Alice', new: '' }, { actor: 'user', via: null }, 'Name of peer Alice removed', 'pen', 'neutral', manager],
@@ -138,10 +138,10 @@ test('a malformed payload still gives a row', () => {
         else assert.deepEqual(vm.action, { type: 'peers-manager', peerId: null }, kind)
     }
     assert.equal(text(describe('peer_request.received', {})), 'Pairing request from a peer')
-    assert.equal(text(describe('peer.broken', {}, { reason: 'other' })), 'Relation with a peer broken')
+    assert.equal(text(describe('peer.broken', {}, { reason: 'other' })), 'Relationship with a peer broken')
     assert.equal(text(describe('peer_request.cancelled', {}, { reason: 'other' })), 'Request with a peer cancelled')
     assert.equal(text(describe('peer.renamed', {})), 'Peer renamed')
-    assert.equal(text(describe('peer_message.resolved', {})), 'a peer answered your message')
+    assert.equal(text(describe('peer_message.resolved', {})), 'a peer updated the status of your message')
     // A non-string id is no id.
     assert.deepEqual(describe('peer.revoked', { peer_id: 12 }).action, { type: 'peers-manager', peerId: null })
     assert.deepEqual(describe('peer_message.done', { message_pk: '42' }).action, { type: 'peer-message', messageId: null })

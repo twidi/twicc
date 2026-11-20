@@ -1161,7 +1161,7 @@ test('clicking a peer row wording dispatches the action', async (t) => {
     assert.equal(wording.type, 'button')
     assert.equal(wording.props.type, 'button')
     assert.match(classesOf(wording), /timeline-wording--action/)
-    assert.equal(textOf(wording), 'Relation with Alice revoked')
+    assert.equal(textOf(wording), 'Relationship with Alice revoked')
     wording.props.onClick({ detail: 1 })
     await flush()
     assert.deepEqual(openedActions, [{ type: 'peers-manager', peerId: 'pe1' }])
