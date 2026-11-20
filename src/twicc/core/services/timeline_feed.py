@@ -254,12 +254,12 @@ def _page_querysets(request: FeedRequest) -> list:
     return [queryset.filter(visible_sessions_q(include_muted=request.include_muted)) for queryset in _scoped_querysets(request)]
 
 
-def _sessionless_query(ordered, common: list, project_ids: tuple[str, ...]):
+def sessionless_query(ordered, common: list, project_ids: tuple[str, ...]):
     """The rows without a session of a scope: the instance rows, and the project rows of the scope.
 
     The plain ``session_id IS NULL`` drives the session index, walked in order. The project condition carries a unary
     plus: it filters without stealing the index choice. The global scope has no project condition: it keeps every
-    project row.
+    project row. The CLI/MCP listing (``timeline_listing``) reads its rows without a session with it too.
     """
     query = ordered.filter(*common, session_id__isnull=True)
     if project_ids:
@@ -337,7 +337,7 @@ def _scoped_querysets(request: FeedRequest) -> list:
     queries = [main]
     if request.project_ids or flt.providers:
         # Rows without a session have no provider, and an instance row has no project: the filters above exclude them.
-        queries.append(_sessionless_query(ordered, common, request.project_ids))
+        queries.append(sessionless_query(ordered, common, request.project_ids))
     if flt.providers:
         # Session rows no source could name a provider for: a provider filter keeps them (design 4.5).
         queries.append(ordered.filter(*common, *unindexed_projects, provider__isnull=True, session_id__isnull=False))

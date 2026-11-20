@@ -57,11 +57,21 @@ Archived sessions and projects remain eligible. `--include-archived` is a compat
 
 ## Instance events and missing sessions
 
-Baseline global, project, and workspace selections include instance events. Instance events have no target session. An empty workspace includes none.
+Baseline global, project, and workspace selections include instance events. Instance events have no session and no project. An empty workspace includes none.
 
-An exact-session scope, provider, annotation, filiation, state, `--active`, or `--only-hidden` filter excludes instance events. These selections also exclude events whose session metadata is missing.
+Project events have a project and no session. Peer messaging places some events on a project. They follow the project scope, like session events: a project includes the project events of its worktrees. The global selection includes every project event.
+
+An exact-session scope, provider, annotation, filiation, state, `--active`, or `--only-hidden` filter excludes instance and project events. These selections also exclude events whose session metadata is missing.
 
 Baseline selections preserve events whose session metadata is missing. `--include-hidden` does not change that policy. A hidden actor can appear in the `sessions` table without making its own events eligible.
+
+Peer events (`peer_request.*`, `peer.*`, `peer_message.*`) are redacted:
+
+- No peer address and no name a request claims.
+- `data.peer_id` and `data.peer_name` (the current local name, else `null`) only for a peer that is active or broken now, as in `peers`. An event the peer authored then has the same `actor_ref` and `actor_name`. Otherwise both are `null`.
+- No peer id on the events of a received request not accepted yet.
+- An inbound message's `title` and `message_id` only after its delivery to a session.
+- `peer.renamed` keeps no old or new name.
 
 ## Pagination and output
 

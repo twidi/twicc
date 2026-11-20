@@ -10,7 +10,9 @@ from twicc.core.services.timeline_feed import (
     cited_session_ids,
     format_occurred_at,
     serialize_event,
+    sessionless_query,
 )
+from twicc.core.services.timeline_peer_redaction import redact_peer_items
 
 
 def _reference_tables(
@@ -59,7 +61,11 @@ def fetch_timeline_page(
     """Select eligible target events before applying the event page boundary.
 
     ``None`` project IDs mean global; an empty tuple means no events. Missing
-    target metadata remains eligible only for baseline history reads.
+    target metadata remains eligible only for baseline history reads. With
+    ``include_instance``, the rows without a session follow the scope rule of the
+    browser feed: every instance row (no session, no project), and the project
+    rows of the scope (all of them when global). Peer rows are redacted
+    (``timeline_peer_redaction``).
     """
     events: list[TimelineEvent] = []
     if project_ids != ():
@@ -77,7 +83,7 @@ def fetch_timeline_page(
             eligible |= ~Q(session_id__in=Session.objects.order_by().values("id"))
         queries = [targets.filter(eligible)]
         if include_instance:
-            queries.append(ordered.filter(session_id__isnull=True))
+            queries.append(sessionless_query(ordered, [], project_ids or ()))
 
         # Each branch reads at most one page plus lookahead, as the REST feed does.
         merged = {event.id: event for query in queries for event in query[:limit + 1]}
@@ -93,7 +99,7 @@ def fetch_timeline_page(
         events, known_projects=known_projects, known_sessions=known_sessions, full=full, process_rows=process_rows,
     )
     result = {
-        "items": [serialize_event(event, include_ui_messages=False) for event in events],
+        "items": redact_peer_items([serialize_event(event, include_ui_messages=False) for event in events]),
         "pagination": {"limit": limit, "has_more": has_more, "next_cursor": next_cursor},
         "sessions": sessions,
         "projects": projects,

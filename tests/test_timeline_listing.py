@@ -162,3 +162,45 @@ def test_listing_keeps_row_value_keyset(corpus, record_property):
         with connection.cursor() as cursor:
             cursor.execute("EXPLAIN QUERY PLAN " + sql)
             record_property("listing_query_plan", str(cursor.fetchall()))
+
+
+@pytest.fixture
+def scoped(monkeypatch):
+    main = Project.objects.create(id="-tl-rows-main", directory="/tmp/tl-rows-main")
+    worktree = Project.objects.create(id="-tl-rows-wt", directory="/tmp/tl-rows-wt", worktree_of=main)
+    other = Project.objects.create(id="-tl-rows-other", directory="/tmp/tl-rows-other")
+    Session.objects.create(id="tl-rows-s", project=main, provider="codex", file_path="tl-rows-s.jsonl")
+    rows = {
+        "session": make_event(session_id="tl-rows-s", project=main, at=0),
+        "main": make_event("peer_message.project_changed", session_id=None, project=main, provider=None, at=1),
+        "worktree": make_event("peer_message.project_changed", session_id=None, project=worktree, provider=None, at=2),
+        "other": make_event("peer_message.project_changed", session_id=None, project=other, provider=None, at=3),
+        "instance": make_instance_event(at=4),
+    }
+    monkeypatch.setattr("twicc.workspaces.read_workspaces", lambda: {"workspaces": [
+        {"id": "tl-rows-ws", "projectIds": [other.id]},
+    ]})
+    monkeypatch.setattr("twicc.cli._process_state.resolve_listing_twicc_pid", lambda: 4242)
+    return {name: row.id for name, row in rows.items()}
+
+
+def cli_rows(scoped, *args):
+    from twicc.rpc.invoker import invoke
+
+    response = invoke(["timeline", *args])
+    assert response.exit_code == 0, response.error
+    names = {row_id: name for name, row_id in scoped.items()}
+    return {names[row["id"]] for row in response.result["items"]}
+
+
+def test_cli_project_row_stays_in_its_project(scoped):
+    assert cli_rows(scoped) == {"session", "main", "worktree", "other", "instance"}
+    assert cli_rows(scoped, "--project=-tl-rows-main") == {"session", "main", "worktree", "instance"}
+    assert cli_rows(scoped, "--project=-tl-rows-wt") == {"worktree", "instance"}
+    assert cli_rows(scoped, "--workspace=tl-rows-ws") == {"other", "instance"}
+
+
+def test_cli_session_filter_drops_project_rows(scoped):
+    assert cli_rows(scoped, "--session=tl-rows-s") == {"session"}
+    for flag in ("--provider=codex", "--annotation=team:not-exists", "--state=dead"):
+        assert cli_rows(scoped, "--project=-tl-rows-main", flag) == {"session"}, flag

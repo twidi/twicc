@@ -22,13 +22,13 @@ MCP_DESCRIPTIONS: dict[str, str] = {
 Scope: all projects by default, or project, workspace or session. A project includes its worktrees; \
 a worktree only itself. Session filters use current metadata: annotation, filiation, provider, state, active. \
 Hidden excluded by default; filiation includes them as in sessions. Use include_hidden or only_hidden. \
-Archived sessions always included.
+Archived always included.
 
-Events carry IDs; sessions and projects map cited IDs to serialized objects. Sessions use the sessions command's \
-reduced format; full=true includes every session field and the full process block. Projects are fully serialized. \
-Workspace scope also returns the complete workspace object. \
+Events carry IDs; sessions and projects map cited IDs to serialized objects. Sessions are reduced as in \
+sessions; full=true gives every field and the full process block. Workspace scope adds the workspace object. \
 pagination: limit (default 20, max 100), has_more, next_cursor. Pass next_cursor as before with the same filters. \
-No offset or total. Instance events appear only in baseline scopes without explicit session-selection filters.""",
+No offset or total. Events without a session (instance; project events in their project scope) appear \
+only without session filters. Peer events are redacted: no address or claimed name, inbound title once delivered.""",
     "create-session": """Create a session. PROMPT is required; other options use settings defaults.
 
 Asynchronous: created means started, not completed. wait_reply waits for confirmed logical completion and returns a reply block. Prefer the returned wait_token with session_wait_reply for a later wait. Reuse it after an ordinary timeout for the same input. Without a token, use from_line=0 for a new session. To wait past a consumed or ignored answer, omit the old token and use its line_num as from_line.

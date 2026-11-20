@@ -224,3 +224,29 @@ def test_existing_absolute_project_path(tmp_path):
     Session.objects.create(id="path-session", project=project, provider="codex", file_path="path.jsonl")
     make_event(session_id="path-session", project=project)
     assert targets(f"--project={tmp_path}") == {"path-session"}
+
+
+def test_peer_rows_reach_the_listing_redacted(history):
+    from twicc.core.models import Peer, PeerMessage, PeerState, TimelineEvent
+
+    peer = Peer.objects.create(name="", remote_display_name="claimed-name", base_url="https://peer.example",
+                               state=PeerState.PENDING_RECEIVED)
+    message = PeerMessage.objects.create(peer=peer, direction="in", message_id="pm_remote", thread_id="pm_remote",
+                                         title="Remote title", status="pending", payload={"text": "secret"})
+    origin = {"actor": "external", "via": "peer", "actor_ref": peer.id, "actor_name": "claimed-name"}
+    TimelineEvent.objects.create(
+        kind="peer_request.received", occurred_at=timezone.now(), **origin,
+        data={"peer_id": peer.id, "base_url": peer.base_url, "label": "claimed-name", "claimed": True,
+              "direction": "received", "reconnect": False},
+    )
+    TimelineEvent.objects.create(
+        kind="peer_message.received", occurred_at=timezone.now(), project=history.main, **origin,
+        data={"peer_id": peer.id, "message_pk": message.pk, "message_id": "pm_remote", "direction": "in",
+              "title": "Remote title", "peer_label": "claimed-name", "peer_claimed": True},
+    )
+    body = result("--project=-tl-main")
+    peer_items = [row for row in body["items"] if row["kind"].startswith("peer")]
+    assert [row["kind"] for row in peer_items] == ["peer_message.received", "peer_request.received"]
+    dumped = orjson.dumps(body).decode()
+    for secret in (peer.id, "claimed-name", "peer.example", "Remote title", "pm_remote"):
+        assert secret not in dumped, secret
