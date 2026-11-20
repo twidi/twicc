@@ -921,18 +921,14 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         consistently with the session's items already persisted in DB
         up to (but not including) current_line_num.
 
-        Algorithm:
-          1. If state already exists, return it.
-          2. Initialise empty state.
-          3. Find the latest SessionItem (line_num < current_line_num)
-             whose content contains 'twiccTasksData'. Use that snapshot
-             to seed the task dict.
-          4. Walk every task tool_use item from the beginning of the
-             session, registering each block's tool_use id in
-             ``seen_tool_use_ids`` (so compaction-duplicated lines are
-             recognised — see :class:`_SessionTaskState`). TaskCreate /
-             TaskUpdate blocks after the snapshot (and not duplicated)
-             also advance the task dict.
+        The state needs every task tool_use block before that line: each
+        block's id (``seen_tool_use_ids``, to recognise compaction
+        duplicates), the latest ``twiccTasksData`` snapshot, and the
+        TaskCreate / TaskUpdate blocks after it. When the session's history
+        facts are current, its ``TOOL_CALL`` facts index exactly those
+        blocks: only the snapshot's item and the ones after it are read
+        (:meth:`_rebuild_state_from_facts`). Otherwise every item of the
+        session is read (:meth:`_rebuild_state_by_scan`).
         """
         state = self._session_task_states.get(session_id)
         if state is not None:
@@ -940,7 +936,109 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
 
         state = _SessionTaskState()
         self._session_task_states[session_id] = state
+        if not self._rebuild_state_from_facts(state, session_id, current_line_num):
+            self._rebuild_state_by_scan(state, session_id, current_line_num)
+        return state
 
+    @staticmethod
+    def _seed_state_from_snapshot(state: _SessionTaskState, snapshot: list | None) -> bool:
+        """Seed the task dict from a ``twiccTasksData`` snapshot. False when there is none."""
+        if snapshot is None:
+            return False
+        for task in snapshot:
+            if not isinstance(task, dict):
+                continue
+            task_id = task.get('id')
+            if isinstance(task_id, str):
+                state.tasks[task_id] = dict(task)
+        return True
+
+    def _replay_task_blocks(self, state: _SessionTaskState, parsed: dict, line_num: int,
+                            replay_after_line: int) -> None:
+        """Register the task blocks of one item, and replay those after the snapshot.
+
+        A block whose id was already seen is a compaction duplicate: it never
+        advances the state.
+        """
+        for block in _iter_task_tool_use_blocks(parsed):
+            block_id = block.get('id')
+            if isinstance(block_id, str) and block_id:
+                if block_id in state.seen_tool_use_ids:
+                    state.duplicates_seen = True
+                    continue
+                state.seen_tool_use_ids.add(block_id)
+            if line_num <= replay_after_line:
+                continue
+            name = block.get('name')
+            tool_input = block.get('input') or {}
+            if name == 'TaskCreate':
+                self._apply_task_create(state.tasks, tool_input)
+            elif name == 'TaskUpdate':
+                self._apply_task_update(state.tasks, tool_input)
+
+    def _rebuild_state_from_facts(self, state: _SessionTaskState, session_id: str, current_line_num: int) -> bool:
+        """Rebuild from the session's indexed ``TOOL_CALL`` facts; False when they are not current.
+
+        The facts hold one row per task block id and line (a compaction
+        duplicate is the same id on another line): the ids before the
+        snapshot come from them, without reading any item. The snapshot is
+        the latest task item carrying one; the items after it are replayed
+        as a scan would.
+        """
+        from twicc.core.models import SessionHistoryFact
+        from twicc.providers.history_facts import history_facts_are_current
+
+        session = Session.objects.only('provider', 'compute_version').filter(pk=session_id).first()
+        if session is None or not history_facts_are_current(session):
+            return False
+        facts = list(
+            SessionHistoryFact.objects
+            .filter(session_id=session_id, kind=HistoryFactKind.TOOL_CALL, line_num__lt=current_line_num,
+                    data__tool_name__in=list(_TASK_TOOL_NAMES))
+            .values_list('line_num', 'key', 'data')
+        )
+        # Source order: by line, then by first block position on that line.
+        facts.sort(key=lambda fact: (fact[0], min((fact[2] or {}).get('blocks') or [0])))
+        lines = sorted({line_num for line_num, _, _ in facts})
+
+        def parsed_at(line_num: int) -> dict | None:
+            item = SessionItem.objects.filter(session_id=session_id, line_num=line_num).first()
+            if item is None:
+                return None
+            load_current([item])
+            try:
+                return orjson.loads(effective_current(item))
+            except orjson.JSONDecodeError:
+                return None
+
+        replay_after_line = 0
+        for line_num in reversed(lines):
+            parsed = parsed_at(line_num)
+            if parsed is not None and self._seed_state_from_snapshot(state, _extract_tasks_snapshot(parsed)):
+                replay_after_line = line_num
+                break
+
+        # The ids up to the snapshot: the facts only.
+        for line_num, key, data in facts:
+            if line_num > replay_after_line:
+                break
+            if key in state.seen_tool_use_ids or len((data or {}).get('blocks') or ()) > 1:
+                state.duplicates_seen = True  # the same id again, here or on an earlier line
+            state.seen_tool_use_ids.add(key)
+        # After it: the task items themselves, replayed in order.
+        for line_num in lines:
+            if line_num <= replay_after_line:
+                continue
+            parsed = parsed_at(line_num)
+            if parsed is not None:
+                self._replay_task_blocks(state, parsed, line_num, replay_after_line)
+        return True
+
+    def _rebuild_state_by_scan(self, state: _SessionTaskState, session_id: str, current_line_num: int) -> None:
+        """Rebuild by reading the session's items: the fallback when its history facts are not current.
+
+        Reads every item before the current line, whatever its storage.
+        """
         # Pre-filter on the literal substring 'twiccTasksData' to avoid
         # scanning every item. False positives are rare (a tool_result
         # text could in theory mention the string) and benign:
@@ -964,14 +1062,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 parsed = orjson.loads(effective_current(snapshot_item))
             except orjson.JSONDecodeError:
                 parsed = None
-            snapshot = _extract_tasks_snapshot(parsed) if parsed else None
-            if snapshot is not None:
-                for task in snapshot:
-                    if not isinstance(task, dict):
-                        continue
-                    task_id = task.get('id')
-                    if isinstance(task_id, str):
-                        state.tasks[task_id] = dict(task)
+            if self._seed_state_from_snapshot(state, _extract_tasks_snapshot(parsed) if parsed else None):
                 replay_after_line = snapshot_item.line_num
 
         # Same idea here: pre-filter on the literal tool_use name
@@ -988,7 +1079,6 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 session_id=session_id,
                 line_num__lt=current_line_num,
             )
-
             .order_by('line_num')
         )
         for item in iter_matching_items(replay_items, [
@@ -999,23 +1089,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 parsed = orjson.loads(effective_current(item))
             except orjson.JSONDecodeError:
                 continue
-            for block in _iter_task_tool_use_blocks(parsed):
-                block_id = block.get('id')
-                if isinstance(block_id, str) and block_id:
-                    if block_id in state.seen_tool_use_ids:
-                        state.duplicates_seen = True
-                        continue
-                    state.seen_tool_use_ids.add(block_id)
-                if item.line_num <= replay_after_line:
-                    continue
-                name = block.get('name')
-                tool_input = block.get('input') or {}
-                if name == 'TaskCreate':
-                    self._apply_task_create(state.tasks, tool_input)
-                elif name == 'TaskUpdate':
-                    self._apply_task_update(state.tasks, tool_input)
-
-        return state
+            self._replay_task_blocks(state, parsed, item.line_num, replay_after_line)
 
     def _enrich_task_tool_uses(self, content: list, session_id: str, line_num: int) -> bool:
         """In-memory enrichment of the four task-tracking tool_use blocks.
