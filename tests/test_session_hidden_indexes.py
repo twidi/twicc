@@ -4,13 +4,15 @@ Django 6.1 compiles `hidden=False` as `"hidden" = False`. TwiCC never runs
 ANALYZE, so SQLite plans without statistics: a full index on `hidden` would
 look selective and be picked for the visible-session filters. Only a partial
 index on the hidden rows may exist, and the visible filters must keep using
-the project indexes.
+the project indexes. The muted sessions follow the same rule: a partial index on
+the muted rows serves the visibility subquery of the timeline feed.
 """
 
 import pytest
 from django.db import connection
 
-from twicc.core.models import Session, SessionType
+from twicc.core.models import Session, SessionType, TimelineEvent
+from twicc.core.services.timeline_feed import visible_sessions_q
 
 pytestmark = pytest.mark.django_db
 
@@ -39,3 +41,15 @@ def test_visible_session_filters_never_use_a_hidden_index(queryset):
 
 def test_hidden_sessions_use_the_partial_index():
     assert "idx_session_hidden" in plan(Session.objects.filter(hidden=True).values_list("id", flat=True))
+
+
+def test_muted_sessions_use_the_partial_index():
+    assert "idx_session_muted" in plan(Session.objects.filter(mute_on_user_turn=True).values_list("id", flat=True))
+
+
+def test_feed_visibility_subqueries_search_their_partial_indexes():
+    """Each page query of the feed carries both subqueries: neither scans the session table."""
+    feed_plan = plan(TimelineEvent.objects.filter(visible_sessions_q()).order_by("-occurred_at", "-id")[:51])
+    assert "USING INDEX idx_session_muted" in feed_plan
+    assert "USING INDEX idx_session_hidden" in feed_plan
+    assert "SCAN U0" not in feed_plan

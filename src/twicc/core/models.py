@@ -741,6 +741,10 @@ class Session(models.Model):
             ),
             # Lists the few hidden sessions (WebSocket connect, `--only-hidden`).
             models.Index(fields=["hidden"], name="idx_session_hidden", condition=models.Q(hidden=True)),
+            # Lists the few muted sessions (the visibility subquery of every timeline feed query).
+            models.Index(
+                fields=["mute_on_user_turn"], name="idx_session_muted", condition=models.Q(mute_on_user_turn=True),
+            ),
             # Lists the few sessions whose history is unavailable (every search excludes them).
             models.Index(
                 fields=["unavailable_reason"], name="idx_session_unavailable",
