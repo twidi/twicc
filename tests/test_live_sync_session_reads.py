@@ -437,10 +437,12 @@ BUDGETS: dict[tuple[str, str], int] = {
     # A third lookup finds accepted endings whose exact final message is still
     # unpublished (``force_pending``), so a late indexed source fulfils them.
     # Do not negative-cache these reads: later references must be discovered.
-    ("claude_code", "root"): 38,
-    ("codex", "root"): 40,
-    ("claude_code", "child"): 45,
-    ("codex", "child"): 37,
+    # The recent turn boundaries cost two plain lookups (the floor, then the window),
+    # measured faster than one statement with a subquery (``_recent_turn_sources``).
+    ("claude_code", "root"): 39,
+    ("codex", "root"): 41,
+    ("claude_code", "child"): 46,
+    ("codex", "child"): 38,
 }
 
 

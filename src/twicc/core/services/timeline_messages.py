@@ -31,6 +31,38 @@ class FinalMessageResult(NamedTuple):
     event_id: int | None
 
 
+# Turns a live slice reads its saved references from: the current one and the one before.
+RECENT_TURNS = 2
+
+
+def _recent_turn_sources(session_id):
+    """The saved reference groups and input origins of the session's recent turn boundaries.
+
+    A live slice indexes lines that just reached the source: their turn is the current one,
+    or the one before when the watcher lags behind a new turn start. On a real database, every
+    message the live path published found its saved refs and input origins at a boundary
+    with no turn started since, but one, one turn back; older proofs only appeared at a
+    backend start, for the startup recovery (``DecisionRuntime.recover_sources``), which reads
+    its own window. The read starts at the second-to-last ``turn.started``, so it no longer
+    grows with the session's history. Returns ``(groups, origins)``; each origin comes with
+    the provider of its event, as :func:`_saved_input_origins` filters them.
+    """
+    kinds = [TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED]
+    starts = TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.TURN_STARTED)
+    # Two plain statements: measured ~5 % faster on a real database than one statement with the
+    # floor as a ``Coalesce(Subquery(...))``, whose compilation costs Django more than a round trip.
+    floor = next(iter(starts.order_by('-id').values_list('id', flat=True)[RECENT_TURNS - 1:RECENT_TURNS]), None)
+    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=kinds)
+    if floor is not None:
+        query = query.filter(id__gte=floor)
+    groups, origins = [], []
+    for refs, entries, provider in query.values_list('data__message_refs', 'data__input_origins', 'provider'):
+        if refs:
+            groups.append({NativeMessageRef(**ref) for ref in refs})
+        origins.extend((provider, entry) for entry in entries or [])
+    return groups, origins
+
+
 def _saved_input_origins(session):
     return [entry for entries in TimelineEvent.objects.filter(
         session_id=session.id, provider=session.provider,
@@ -389,20 +421,24 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
     if not new_line_nums:
         return
     try:
-        saved_groups = _saved_ref_groups(session_id)
+        saved_groups, saved_origins = _recent_turn_sources(session_id)
         if timeline_since is None and not saved_groups:
             _fulfill_pending(session_id)
             return
         session = Session.objects.get(pk=session_id)
         rows = SessionItem.objects.filter(session_id=session_id, line_num__in=new_line_nums)
         groups = list(_groups(session, _read(session, rows)))
-        origins = [*(get_input_origins() if get_input_origins is not None else []), *_saved_input_origins(session)]
+        origins = [*(get_input_origins() if get_input_origins is not None else []),
+                   *(entry for provider, entry in saved_origins if provider == session.provider)]
         helpers = get_provider_helpers(session.provider)
         needs_proof = (session.provider == 'claude_code' or verified_final_refs) and any(
             group[0][0].kind == ItemKind.ASSISTANT_MESSAGE
             and all(helpers.is_final_assistant_message(parsed) is None for _, parsed, _ in group)
             for group in groups)
-        turns = list(LogicalTurn.objects.filter(session_id=session.id)) if saved_groups or needs_proof else []
+        # The journal turns of the same recent window: they hold the final proof and the scope of
+        # the recent boundaries, and a turn's refs only ever name its own messages.
+        turns = (list(LogicalTurn.objects.filter(session_id=session.id).order_by('-position')[:RECENT_TURNS])
+                 if saved_groups or needs_proof else [])
         saved = _current_saved_refs(session, saved_groups, turns=turns)
         runtime_proof = [proof for proof in verified_final_refs or () if _same_scope(proof, session)]
         runtime_refs = {proof.ref for proof in runtime_proof}

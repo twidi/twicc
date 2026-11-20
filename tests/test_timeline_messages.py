@@ -700,3 +700,97 @@ def test_verified_publication_batch_keeps_first_source_order(live_session):
 @pytest.fixture(autouse=True)
 def legacy_semantic_acceptance(accept_legacy_message_decisions):
     """Source regressions explicitly approve every eligible Claude candidate."""
+
+
+def _turn_boundary(f, kind, refs=(), *, origins=None):
+    from twicc.core.services.session_timeline import record_event_sync
+    data = {'message_refs': [ref._asdict() for ref in refs]}
+    if origins is not None:
+        data['input_origins'] = origins
+    record_event_sync(kind, session_id=f.session.id, actor='agent', data=data)
+
+
+def _late_ref(f):
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    return NativeMessageRef(kind, 'late', 'native-turn' if f.provider == 'codex' else None)
+
+
+def test_a_live_slice_finds_saved_refs_one_turn_back(live_session):
+    # The watcher lags: a new turn started before the previous final message was indexed.
+    f = live_session
+    _turn_boundary(f, 'turn.started')
+    _turn_boundary(f, 'turn.ended', [_late_ref(f)])
+    _turn_boundary(f, 'turn.started')
+    f.append(f.message('late', 'delayed'), since=timezone.now() + timedelta(days=1))
+    assert f.texts() == ['delayed']
+
+
+def test_a_live_slice_leaves_older_saved_refs_to_the_startup_recovery(live_session):
+    f = live_session
+    _turn_boundary(f, 'turn.started')
+    _turn_boundary(f, 'turn.ended', [_late_ref(f)])
+    _turn_boundary(f, 'turn.started')
+    _turn_boundary(f, 'turn.started')
+    f.append(f.message('late', 'delayed'), since=timezone.now() + timedelta(days=1))
+    assert f.texts() == []
+
+
+def test_the_live_read_of_turn_boundaries_does_not_grow_with_the_history(live_session):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from twicc.core.services.timeline_messages import RECENT_TURNS, _recent_turn_sources
+
+    f = live_session
+    kind = _late_ref(f).kind
+    for number in range(30):
+        ref = NativeMessageRef(kind, f'old-{number}', 'native-turn' if f.provider == 'codex' else None)
+        _turn_boundary(f, 'turn.started', [ref], origins=[{'ref': ref._asdict(), 'old': number}])
+        _turn_boundary(f, 'turn.ended', [ref])
+        LogicalTurn.objects.create(id=uuid4(), session_id=f.session.id, provider=f.provider, run_id=uuid4(),
+            ordinal=number + 1, position=number + 1, source_floor=0, opened_at=f.boundary)
+    groups, origins = _recent_turn_sources(f.session.id)
+    # Each turn has a start and an end citing its message; only the last two turns are read.
+    assert sorted(ref.native_id for group in groups for ref in group) == ['old-28', 'old-28', 'old-29', 'old-29']
+    assert sorted((provider, entry['old']) for provider, entry in origins) == [(f.provider, 28), (f.provider, 29)]
+    assert RECENT_TURNS == 2
+
+    with CaptureQueriesContext(connection) as queries:
+        f.append(f.message('late', 'delayed'), since=timezone.now() + timedelta(days=1))
+    turn_sql = [query['sql'] for query in queries if query['sql'].startswith('SELECT') and 'FROM "core_logicalturn"' in query['sql']]
+    # The recent window, never the whole journal (the unbound-turn binding reads only unbound rows).
+    assert any(sql.endswith('LIMIT 2') for sql in turn_sql), turn_sql
+    assert not [sql for sql in turn_sql if 'LIMIT' not in sql and 'IS NULL' not in sql], turn_sql
+
+
+def test_a_journal_proof_older_than_the_recent_turns_is_not_read_live(live_session):
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude terminal UUID proof')
+    ref = NativeMessageRef('claude_uuid', 'terminal')
+    LogicalTurn.objects.create(id=uuid4(), session_id=f.session.id, provider=f.provider,
+        run_id=uuid4(), ordinal=1, position=1, source_floor=0, opened_at=f.boundary,
+        final_refs=[ref._asdict()])
+    for position in (2, 3):
+        LogicalTurn.objects.create(id=uuid4(), session_id=f.session.id, provider=f.provider,
+            run_id=uuid4(), ordinal=position, position=position, source_floor=0, opened_at=f.boundary)
+    f.append(f.message('first', 'first', message_id='api', final=None))
+    f.append(f.message('terminal', 'last', message_id='api', final=None))
+    assert f.texts() == []
+
+
+@pytest.mark.parametrize('same_provider', [True, False])
+def test_saved_input_origins_only_count_for_the_session_provider(live_session, same_provider):
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.request_origin import UI_ORIGIN
+
+    f = live_session
+    ref = NativeMessageRef('claude_uuid' if f.provider == 'claude_code' else 'codex_client', 'saved-request')
+    provider = f.provider if same_provider else ('codex' if f.provider == 'claude_code' else 'claude_code')
+    record_event_sync('turn.started', session_id=f.session.id, actor='agent', provider=provider, data={
+        'message_refs': [ref._asdict()], 'input_origins': [{'ref': ref._asdict(), 'origin': UI_ORIGIN._asdict(),
+            'source_floor': 0, 'storage_incarnation': None, 'history_epoch': None}]})
+    assert TimelineEvent.objects.get(kind='turn.started').provider == provider
+    f.append(f.message('saved-request', 'From the UI', user=True, clientId='saved-request'))
+    event, = f.events()
+    assert (event.actor, event.via) == (('user', 'ui') if same_provider else ('external', None))
