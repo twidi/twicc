@@ -80,3 +80,19 @@ def run_with_direct_writes(factory):
         # Also restores a module first imported during the call (it bound the stand-in).
         for name, stand_in in _DIRECT_STAND_INS.items():
             _swap(name, stand_in, reals[name])
+
+
+def use_database_file(path) -> None:
+    """Point this thread's default connection to the database file *path*.
+
+    Worker threads keep their connection from one call to the next, so switching
+    the file closes the open one first. Django's SQLite close() ignores an
+    in-memory connection (the test database): close it through the base class.
+    """
+    from django.db import connections
+    from django.db.backends.base.base import BaseDatabaseWrapper
+
+    db = connections['default']
+    if db.settings_dict['NAME'] != str(path):
+        BaseDatabaseWrapper.close(db)
+        db.settings_dict = {**db.settings_dict, 'NAME': str(path)}

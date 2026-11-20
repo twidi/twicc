@@ -436,7 +436,13 @@ async def run_server(port: int):
         signal.signal(signal.SIGTERM, handle_signal)
         signal.signal(signal.SIGINT, handle_signal)
 
+        # The WebSocket consumers no longer close the shared thread's connection
+        # before each message: check it periodically instead. Created here, under
+        # the shutdown sequence that stops it, whatever ends the server.
+        from twicc.db_connections import check_shared_thread_connection
+        shared_connection_check_task = None
         try:
+            shared_connection_check_task = asyncio.create_task(check_shared_thread_connection(shutdown_event))
             await server.serve()
         finally:
             logger.info("Server shutdown initiated...")
@@ -485,6 +491,10 @@ async def run_server(port: int):
 
             logger.info("Stopping telemetry task...")
             await _cancel_task(telemetry_task, "Telemetry task")
+
+            logger.info("Stopping shared thread connection check...")
+            if shared_connection_check_task is not None:
+                await _cancel_task(shared_connection_check_task, "Shared thread connection check")
 
             logger.info("Stopping version check task...")
             stop_version_check_task()

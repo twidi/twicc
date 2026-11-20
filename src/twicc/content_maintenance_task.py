@@ -11,13 +11,14 @@ from time import perf_counter
 from uuid import uuid4
 
 
-from channels.db import database_sync_to_async
+from asgiref.sync import sync_to_async
 from django.db import connections, transaction
 from django.db.models import BinaryField, QuerySet
 from django.db.models.functions import Cast, Length
 from django.utils import timezone
 
 from twicc.core.content_storage.codec import ContentIntegrityError, transcode_content
+from twicc.db_connections import close_if_broken
 from twicc.core.content_storage.lifecycle import active_session_ids, set_root_promotion_wakeup
 from twicc.core.content_storage.maintenance_cache import MaintenanceSessionCache
 from twicc.core.content_storage.maintenance_metrics import MaintenanceMetrics
@@ -62,6 +63,14 @@ class PromotionDeferral:
         _promotion_deferrals.remove(self)
         if _deferral_wakeup is not None:
             _deferral_wakeup()
+
+
+def _run_then_close_if_broken(function, *args):
+    """Run one codec call, then close its worker's connection only if left inside a transaction."""
+    try:
+        return function(*args)
+    finally:
+        close_if_broken()
 
 
 def defer_background_promotions(root_id: str, root_incarnation: str) -> PromotionDeferral:
@@ -789,7 +798,10 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
             agent.session_id for agent in get_agent_manager_registry().get_active_agents()
         ))
         try:
-            return await database_sync_to_async(partial(function, *args), thread_sensitive=False, executor=executor)()
+            # The codec worker keeps its connection between calls (not Channels' per-call
+            # cleanup); one left inside a transaction is closed after the call.
+            return await sync_to_async(partial(_run_then_close_if_broken, function, *args),
+                                       thread_sensitive=False, executor=executor)()
         finally:
             active_session_ids.reset(token)
 

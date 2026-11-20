@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from django.db import connection, connections
 
+from tests.db_write_helpers import use_database_file
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem
 from twicc.core.content_storage import extraction
@@ -33,8 +34,7 @@ def wal_runtime(tmp_path, monkeypatch, small_compute_pages):
     destination.close()
 
     def configure(function, args, kwargs):
-        db = connections['default']
-        db.settings_dict = {**db.settings_dict, 'NAME': str(path)}
+        use_database_file(path)
         return function(*args, **kwargs)
 
     ordinary = db_writer.run_compute_sync
@@ -487,11 +487,10 @@ def test_child_compute_defers_existing_root_recovery_and_binding_targets(
     original_compute_prepare = extraction.prepare_compute_batch
     original_publish = extraction.publish_compute_batch
     slice_count = []
-    original_database = maintenance.database_sync_to_async
+    original_database = maintenance.sync_to_async
 
     def configure(function, args, kwargs):
-        db = connections['default']
-        db.settings_dict = {**db.settings_dict, 'NAME': str(path)}
+        use_database_file(path)
         return function(*args, **kwargs)
 
     def database(function, **options):
@@ -499,7 +498,7 @@ def test_child_compute_defers_existing_root_recovery_and_binding_targets(
             return await original_database(configure, **options)(function, args, kwargs)
         return call
 
-    monkeypatch.setattr(maintenance, 'database_sync_to_async', database)
+    monkeypatch.setattr(maintenance, 'sync_to_async', database)
     monkeypatch.setattr(compute_executor, 'run_compute_sync', db_writer.run_compute_sync)
 
     def fixture():

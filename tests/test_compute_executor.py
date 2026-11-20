@@ -201,7 +201,8 @@ def test_stop_drains_closes_worker_connection_and_allows_restart():
         assert not first_thread.is_alive()
         # Django intentionally keeps an in-memory SQLite connection open when
         # close() is called. The close callback and worker join are observable.
-        assert len(close_threads) >= 2
+        # The worker keeps its connection between calls: the stop closes it.
+        assert len(close_threads) >= 1
         assert all(thread is first_thread for thread in close_threads)
         if not first_connection.is_in_memory_db():
             assert first_connection.connection is None

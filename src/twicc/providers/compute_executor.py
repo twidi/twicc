@@ -9,9 +9,10 @@ from contextvars import copy_context
 from threading import get_ident
 from time import perf_counter
 
-from channels.db import database_sync_to_async
+from asgiref.sync import sync_to_async
 from django.db import connections
 
+from twicc.db_connections import close_if_broken
 from twicc.sync_diagnostics import log_slow
 
 _executor: ThreadPoolExecutor | None = None
@@ -27,7 +28,13 @@ def start_compute_executor() -> None:
 
 
 async def run_compute_sync[T](function: Callable[..., T], /, *args, **kwargs) -> T:
-    """Run synchronous database work on the dedicated worker."""
+    """Run synchronous database work on the dedicated worker.
+
+    The worker keeps its connection from one call to the next: asgiref's
+    ``sync_to_async``, not Channels' ``database_sync_to_async``, which closed it
+    before and after every call. A connection left inside a transaction is
+    closed after the call (:func:`~twicc.db_connections.close_if_broken`).
+    """
     executor = _executor
     if executor is None:
         raise RuntimeError("Compute executor not started")
@@ -40,9 +47,10 @@ async def run_compute_sync[T](function: Callable[..., T], /, *args, **kwargs) ->
         try:
             return function(*args, **kwargs)
         finally:
+            close_if_broken()
             log_slow('executor_run', (perf_counter() - started) * 1000)
 
-    return await database_sync_to_async(measured, thread_sensitive=False, executor=executor)()
+    return await sync_to_async(measured, thread_sensitive=False, executor=executor)()
 
 
 async def stop_compute_executor() -> None:

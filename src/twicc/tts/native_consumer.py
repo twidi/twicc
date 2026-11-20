@@ -12,6 +12,7 @@ from django.conf import settings
 from twicc.auth.access import scope_allowed
 from twicc.auth.local_access import scope_remote_access_blocked
 from twicc.auth.session_auth import SESSION_AUTH_KEY, SESSION_FINGERPRINT_KEY, compute_fingerprint
+from twicc.db_connections import KeptConnectionConsumerMixin
 from twicc.tts.native_protocol import MAX_COMMAND_BYTES, parse_native_command
 from twicc.tts.native_sessions import SessionLost, registry
 from twicc.core.ui_messages import ui_message
@@ -35,7 +36,7 @@ async def authorize_scope(scope) -> tuple | None:
     return (fresh.session_key or '', compute_fingerprint(settings.TWICC_PASSWORD_HASH))
 
 
-class NativeTtsConsumer(AsyncJsonWebsocketConsumer):
+class NativeTtsConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     """Validate authorization on every command and heartbeat."""
 
     async def connect(self):

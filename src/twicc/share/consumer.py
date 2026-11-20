@@ -11,6 +11,7 @@ from asgiref.sync import sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
 from twicc.core.services.share_tokens import aresolve_share, password_fingerprint
+from twicc.db_connections import KeptConnectionConsumerMixin
 from twicc.share.display import display_ceiling
 from twicc.share.resolver import SHARE_GRANTS_SESSION_KEY
 
@@ -32,7 +33,7 @@ def _session_is_ready(session_id: str) -> bool:
     )
 
 
-class ShareConsumer(AsyncJsonWebsocketConsumer):
+class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     # One obligation coalesces skipped terminal updates; root compute recovery drains it.
     _inline_manifest_pending = False
 

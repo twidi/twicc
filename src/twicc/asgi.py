@@ -24,6 +24,7 @@ from django.urls import path
 from django.utils import timezone
 
 from twicc.core.ui_messages import ui_message_text
+from twicc.db_connections import KeptConnectionConsumerMixin
 from twicc.sync_diagnostics import log_slow
 from twicc.frontend_static import FrontendStaticFiles
 from twicc.http_streams import DownloadCleanupMiddleware
@@ -497,7 +498,7 @@ def _spawn_detached(coro, *, label: str) -> asyncio.Task:
     return task
 
 
-class WSConsumer(AsyncJsonWebsocketConsumer):
+class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     """
     WebSocket consumer for broadcasting real-time updates.
 

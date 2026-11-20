@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from tests import content_storage_helpers, test_compute_continuation
 from tests.content_storage_helpers import _public_dictionary
+from tests.db_write_helpers import use_database_file
 from twicc import content_maintenance_task as maintenance
 from twicc.core.content_storage import extraction
 from twicc.core.models import HistoryFactKind, Session, SessionItem
@@ -179,7 +180,7 @@ def test_periodic_candidate_waits_for_real_compute_cleanup(
         return original_close(operation)
 
     def configure(function, *args, **kwargs):
-        connections['default'].settings_dict = {**connections['default'].settings_dict, 'NAME': str(path)}
+        use_database_file(path)
         return function(*args, **kwargs)
 
     def compression(*args, **kwargs):
