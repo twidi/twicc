@@ -1442,3 +1442,39 @@ test('final response from an old connection is revalidated when short catch-up f
     assert.deepEqual(h.opens, [])
     assert.deepEqual(h.finalRequests.map(request => request.endingIds), [[10], [10]])
 })
+
+const compaction = (id, second = id, trigger = 'manual', project = 'p', session = 's') => ({
+    id, kind: 'compaction.completed', occurred_at: at(second), project_id: project, session_id: session,
+    data: { trigger, text: `Summary of compaction ${id}` },
+})
+
+test('a manual compaction reads a fixed notice without a summary; an automatic one stays silent', async () => {
+    const h = setup(); h.summariesEnabled()
+    await h.enable([compaction(1, 1, 'auto'), compaction(2)])
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.opens[0].text, 'Compaction completed.')
+    assert.equal(h.opens[0].announcement, 'Project. Session.')
+    assert.deepEqual(h.summaryCalls, [])
+})
+
+test('a manual compaction is read in the final-message mode, in time order with final messages', async () => {
+    const h = setup(true)
+    h.finals.set(10, finalResult(10, message(1), 10))
+    await h.enable([message(1), ending(10)])
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    await h.start()
+    await h.live([compaction(20, 20), { ...ending(21, 21), data: { final_message: { state: 'none' } } }])
+    assert.equal(h.store.pendingCount, 1)
+    await h.end()
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'Compaction completed.'])
+    await h.start(); await h.end()
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('a manual compaction notice is read once, even when the feed returns it again', async () => {
+    const h = setup()
+    await h.enable([compaction(3)])
+    await h.start(); await h.end()
+    await h.live([compaction(3)])
+    assert.deepEqual(h.opens.map(body => body.text), ['Compaction completed.'])
+})

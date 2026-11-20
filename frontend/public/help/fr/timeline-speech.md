@@ -9,6 +9,10 @@ Les messages de progression restent visibles et peuvent rester silencieux. La fi
 strictement le début de l’écoute. Désactivez le switch pour lire aussi les messages intermédiaires.
 La lecture manuelle reste disponible dans les deux modes.
 
+Une **compaction manuelle** se termine sans message de l'assistant. À la fin, TwiCC lit
+**Compactage terminé.** dans les deux modes, après l'annonce habituelle du projet et de la session.
+Les compactions automatiques restent silencieuses : la réponse de leur tour suit.
+
 - L'écoute utilise la portée de la chronologie : tous les projets, un espace de travail, un projet
   ou un worktree. Les sessions en sourdine sont masquées et ignorées par défaut. Sélectionnez
   **Filtres → Afficher les sessions en sourdine** pour les afficher et les lire dans cette chronologie.

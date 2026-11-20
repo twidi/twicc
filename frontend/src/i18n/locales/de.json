@@ -2708,6 +2708,7 @@
     "session.timeline.workflowStopped": "Workflow gestoppt",
     "session.timeline.workflowTaskId": "Aufgaben-ID: {id}",
     "session.timelineSpeech.allProjects": "Alle Projekte",
+    "session.timelineSpeech.compactionCompleted": "Komprimierung beendet.",
     "session.timelineSpeech.loadFailed": "Einige Nachrichten konnten nicht geladen werden. Aktiviere das Vorlesen der Zeitachse erneut.",
     "session.timelineSpeech.startFailed": "Das Vorlesen der Zeitachse konnte nicht gestartet werden. Versuche es erneut.",
     "session.timelineSpeech.backlogSkipped": "Nachrichten aus der Unterbrechung werden nicht vorgelesen. Das automatische Vorlesen wird fortgesetzt.",

@@ -2708,6 +2708,7 @@
     "session.timeline.workflowStopped": "Workflow stopped",
     "session.timeline.workflowTaskId": "Task id: {id}",
     "session.timelineSpeech.allProjects": "All projects",
+    "session.timelineSpeech.compactionCompleted": "Compaction completed.",
     "session.timelineSpeech.loadFailed": "Some messages could not be loaded. Turn timeline reading on again.",
     "session.timelineSpeech.startFailed": "Timeline reading could not start. Try again.",
     "session.timelineSpeech.backlogSkipped": "Messages received during the interruption will not be read. Automatic reading resumes.",

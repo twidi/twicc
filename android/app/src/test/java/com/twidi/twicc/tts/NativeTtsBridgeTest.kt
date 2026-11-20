@@ -52,6 +52,15 @@ class NativeTtsBridgeTest {
         controller.dispatch(TtsCommand.AttachDocument(owner)); controller.dispatch(command)
         assertEquals("project-one", controller.snapshot().listening!!.pageId)
     }
+    @Test fun listeningKeepsTheCompactionTextAndIgnoresAnInvalidOne() {
+        val args = """{"pageId":"project-one","scope":{"kind":"project","id":"project-one","label":"One"},"includeMuted":true,"boundary":"2026-11-05T12:00:00.000000Z"}"""
+        bridge().request("tts.listen", JSONObject(args).put("compactionText", "Compactage terminé."))
+        assertEquals("Compactage terminé.", (commands.last() as TtsCommand.Listen).compactionText)
+        bridge().request("tts.listen", JSONObject(args).put("compactionText", ""))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).compactionText)
+        bridge().request("tts.listen", JSONObject(args))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).compactionText)
+    }
     @Test fun snapshotIsSafeAndIncludesTerminalResultsAndMutedScope() {
         val result = bridge().request("tts.state", JSONObject()).getJSONObject("snapshot")
         assertEquals("settling", result.getJSONObject("playback").getString("phase"))

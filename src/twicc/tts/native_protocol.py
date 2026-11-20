@@ -17,7 +17,7 @@ _COMMON = {'protocol', 'type', 'seq'}
 _FIELDS = {
     'open': {'client_id'},
     'resume': {'session_id', 'resume_secret', 'ack_seq', 'commands', 'current'},
-    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids'},
+    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'compaction_text'},
     'set_muted': {'activation_id', 'include_muted'},
     'disable': {'activation_id'},
     'manual': {'reading_id', 'generation', 'request'},
@@ -187,6 +187,8 @@ def parse_native_command(data: object) -> dict:
                 raise ValueError('Invalid recovery notice')
             _reading(notice)
             _string(notice['text'], 'notice text', 4096)
+        if 'compaction_text' in data:
+            _string(data['compaction_text'], 'compaction_text', 4096)
         for key in ('ending_cursor', 'ordinary_after_id'):
             if key in data:
                 _integer(data[key], key, 0)

@@ -33,6 +33,16 @@ INVALIDATIONS = frozenset({
     'workspaces_updated', 'session_updated', 'session_removed', 'synced_settings_updated',
     'tts_config_updated', 'summary_saved', 'resync_required',
 })
+#: Read when the activation carries no translated text (an Android app older than this text).
+DEFAULT_COMPACTION_TEXT = 'Compaction completed.'
+
+
+def _is_manual_compaction(event):
+    """A compaction the user asked for: its turn has no assistant message, so a fixed notice is read instead.
+
+    Automatic compactions happen inside a turn whose own reply is read: they stay silent.
+    """
+    return event['kind'] == 'compaction.completed' and (event.get('data') or {}).get('trigger') == 'manual'
 
 
 def _spoken_project(project, projects):
@@ -130,6 +140,7 @@ class TimelineListener:
         self.finals, self.final_entries, self.consumed = {}, {}, set()
         self._final_dirty = set()
         self._final_only = True
+        self._compaction_text = DEFAULT_COMPACTION_TEXT
         self.preparations = {}
         self._summary_policy = None
         self._selections = {}
@@ -239,6 +250,8 @@ class TimelineListener:
         self.active.update(final_boundary=activation.get('final_boundary', activation['boundary']),
                            ending_cursor=activation.get('ending_cursor', 0),
                            ordinary_after_id=activation.get('ordinary_after_id', 0))
+        # The backend has no translations: the page gives this text in the listener's language.
+        self._compaction_text = activation.get('compaction_text') or DEFAULT_COMPACTION_TEXT
         self.finals = dict.fromkeys(activation.get('pending_final_ending_ids', []))
         self.final_entries = {}
         self._final_dirty = set(self.finals)
@@ -341,6 +354,13 @@ class TimelineListener:
         final = self.final_entries.get(event['id'])
         return (final['speech_time'], final['ending_id']) if final else (event['occurred_at'], event['id'])
 
+    def _kept_in_final_only(self, event):
+        """In the final-message mode, only final messages and compaction notices stay pending."""
+        return event['id'] in self.final_entries or _is_manual_compaction(event)
+
+    def _spoken_text(self, event):
+        return self._compaction_text if _is_manual_compaction(event) else event['data']['text']
+
     def _drop_final(self, ending_id):
         event = self.finals.pop(ending_id, None)
         self._final_dirty.discard(ending_id)
@@ -367,17 +387,28 @@ class TimelineListener:
                     and event['occurred_at'] > self.final_boundaries.get(event['project_id'], self.active['final_boundary'])):
                 self.finals.setdefault(event['id'], None)
                 self._final_dirty.add(event['id'])
+            # Read in both reading modes: the turn of a manual compaction has no final message.
+            if _is_manual_compaction(event):
+                after_id = self.active['ending_cursor'] if self._final_only else self.active['ordinary_after_id']
+                if (visible and event['id'] not in self.consumed and event['id'] > after_id
+                        and event['occurred_at'] > boundary and not self._before_watermark(event)
+                        and event['id'] not in {item['id'] for item in self.pending}):
+                    self.pending.append(event)
+                continue
             if (self._final_only or event['id'] in self.consumed
                     or event['id'] <= self.active['ordinary_after_id'] or not visible
                     or event['kind'] != 'assistant_message.sent' or not isinstance(event['data'].get('text'), str)
                     or not event['data']['text'].strip() or event['occurred_at'] <= boundary):
                 continue
-            occurred = timezone.datetime.fromisoformat(event['occurred_at'])
-            if self.watermark is not None and occurred < self.watermark - timedelta(seconds=5):
+            if self._before_watermark(event):
                 continue
             if event['id'] not in {item['id'] for item in self.pending}:
                 self.pending.append(event)
         self.pending.sort(key=self._speech_key)
+
+    def _before_watermark(self, event):
+        occurred = timezone.datetime.fromisoformat(event['occurred_at'])
+        return self.watermark is not None and occurred < self.watermark - timedelta(seconds=5)
 
     async def _resolve_finals(self, active, epoch):
         # Remove the captured dirty IDs before awaiting. A concurrent signal stays dirty.
@@ -437,9 +468,9 @@ class TimelineListener:
             self._final_only = policy.get('final_only', True)
             if self._final_only:
                 for event in list(self.pending):
-                    if event['id'] not in self.final_entries:
+                    if not self._kept_in_final_only(event):
                         self.pending.remove(event)
-                request = self._request()._replace(filter=TimelineFilter(families=('turns', 'organization')))
+                request = self._request()._replace(filter=TimelineFilter(families=('turns', 'organization', 'compactions')))
                 body = await sync_to_async(_read_range)(request, active['final_boundary'], active['ending_cursor'])
             else:
                 request = self._request()._replace(after_id=max(self.cursor, active['ordinary_after_id']))
@@ -489,7 +520,7 @@ class TimelineListener:
             return
         if policy.get('final_only', True):
             active['ordinary_after_id'] = max(active['ordinary_after_id'], self.cursor)
-            self.pending = [event for event in self.pending if event['id'] in self.final_entries]
+            self.pending = [event for event in self.pending if self._kept_in_final_only(event)]
         summary_policy = (policy['summary'], policy.get('summary_model'))
         pending_ids = {e['id'] for e in self.pending}
         for event_id in list(self.preparations):
@@ -521,7 +552,7 @@ class TimelineListener:
                 return False
             if policy.get('final_only', True):
                 active['ordinary_after_id'] = max(active['ordinary_after_id'], self.cursor)
-                self.pending = [event for event in self.pending if event['id'] in self.final_entries]
+                self.pending = [event for event in self.pending if self._kept_in_final_only(event)]
             same_policy = summary_policy == (policy['summary'], policy.get('summary_model'))
             pending_ids = {event['id'] for event in self.pending}
             for event_id in list(self.preparations):
@@ -533,7 +564,8 @@ class TimelineListener:
 
         if not await admitted(current):
             return
-        missing = [e for e in self.pending if e['id'] not in self.preparations]
+        # A compaction notice is a fixed text: it never has a summary.
+        missing = [e for e in self.pending if e['id'] not in self.preparations and not _is_manual_compaction(e)]
         for event in missing:
             if event not in self.pending:
                 continue
@@ -613,13 +645,13 @@ class TimelineListener:
             return
         event = self.pending[0]
         preparation = self.preparations.get(event['id'])
-        if self._summary_policy and self._summary_policy[0] and preparation is None:
+        if self._summary_policy and self._summary_policy[0] and preparation is None and not _is_manual_compaction(event):
             return
         descriptor = preparation['descriptor'] if preparation else {}
         identity = ({'sourceKey': descriptor['source_key'], 'sourceHash': descriptor['source_hash'], 'variant': 'summary'}
                     if descriptor.get('eligible') and not descriptor.get('error') else None)
         await self.session.offer_candidate({'activation_id': self.active['activation_id'], 'event_id': event['id'],
-                                            'identity': identity, 'text': event['data']['text'],
+                                            'identity': identity, 'text': self._spoken_text(event),
                                             'occurred_at': event['occurred_at'],
                                             **({'final_ending_id': self.final_entries[event['id']]['ending_id'],
                                                 'final_occurred_at': self.final_entries[event['id']]['speech_time']}
@@ -697,8 +729,9 @@ class TimelineListener:
                 speech.update(kind='script', script_id=entry['id'])
             else:
                 speech.update({field: entry.get(field) for field in SPEECH_FIELDS})
-            request = {'kind': 'text', 'speech': {**speech, 'text': event['data']['text']}}
-            metadata = {'identity': None, 'text': event['data']['text'], 'source': 'message', 'config_id': entry['id']}
+            text = self._spoken_text(event)
+            request = {'kind': 'text', 'speech': {**speech, 'text': text}}
+            metadata = {'identity': None, 'text': text, 'source': 'message', 'config_id': entry['id']}
             preparation = self.preparations.get(event_id) if policy['summary'] else None
             descriptor = preparation['descriptor'] if preparation else {}
             if descriptor.get('error'):

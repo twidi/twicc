@@ -13,6 +13,10 @@ message after an official turn ending. Visible progress messages can remain sile
 The ending must be strictly after listening starts. Turn the switch off to read
 intermediate messages too. Manual reading stays available in either mode.
 
+A **manual compaction** ends with no assistant message. When it completes, TwiCC reads
+**Compaction completed.** in both modes, after the usual project and session announcement.
+Automatic compactions stay silent: the reply of their turn follows.
+
 - Listening uses the timeline's scope: all projects, a workspace, a project,
   or one worktree. Muted sessions are hidden and skipped by default. Select
   **Filters → Show muted sessions** to display and read them in that timeline.

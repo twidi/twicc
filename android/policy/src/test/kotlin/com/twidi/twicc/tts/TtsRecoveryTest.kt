@@ -19,6 +19,27 @@ class TtsRecoveryTest {
         assertFalse(listen(h.state("recovery", handshake["seq"])).containsKey("telemetry_epoch"))
     }
 
+    @Test fun compactionTextFromThePageIsReplayedWithoutThePage() {
+        val h = Harness()
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z", compactionText = "Compactage terminé."))
+        assertEquals("Compactage terminé.", listen(explicit)["compaction_text"])
+        val activationId = h.controller.snapshot().listening!!.activationId
+        h.controller.dispatch(TtsCommand.PauseTimeline(activationId))
+        val resumed = h.controller.dispatch(TtsCommand.ResumeTimeline(activationId, "2026-11-05T12:00:01.000000Z"))
+        assertEquals("Compactage terminé.", listen(resumed)["compaction_text"])
+        h.lost(); h.now = 120000
+        val handshake = h.reconnect()
+        assertEquals("Compactage terminé.", listen(h.state("recovery", handshake["seq"]))["compaction_text"])
+    }
+
+    @Test fun listenWithoutCompactionTextSendsNoField() {
+        val h = Harness()
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z"))
+        assertFalse(listen(explicit).containsKey("compaction_text"))
+    }
+
     @Test fun replacementKeepsFinalBoundaryAndOwnedBacklogWithoutAdvancingOrdinaryCheckpoint() {
         val h = Harness()
         val activation = h.controller.snapshot().listening!!.activationId

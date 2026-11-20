@@ -159,3 +159,14 @@ def test_final_recovery_metadata_round_trips_with_ordinary_checkpoint():
 def test_final_recovery_metadata_rejects_invalid_values(extra):
     with pytest.raises(ValueError):
         parse_native_command(final_listen(**extra))
+
+
+def test_listen_carries_the_translated_compaction_text():
+    command = final_listen(compaction_text='Compactage terminé.')
+    assert parse_native_command(command) == command
+
+
+@pytest.mark.parametrize('value', ['', None, 12, 'x' * 4097])
+def test_listen_rejects_an_invalid_compaction_text(value):
+    with pytest.raises(ValueError):
+        parse_native_command(final_listen(compaction_text=value))

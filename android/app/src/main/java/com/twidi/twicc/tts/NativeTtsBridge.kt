@@ -39,7 +39,10 @@ class NativeTtsBridge(
                     val telemetryEpoch = if (args.isNull("telemetryEpoch")) null else args.string("telemetryEpoch", 64).also {
                         require(Regex("[a-f0-9]{64}").matches(it))
                     }
-                    TtsCommand.Listen(document, ListeningScope(kind, id, label), args.boolean("includeMuted"), boundary, args.string("pageId"), telemetryEpoch)
+                    // A cosmetic text never blocks listening: an invalid value falls back to the backend default.
+                    val compactionText = (args.opt("compactionText") as? String)?.takeIf { it.isNotEmpty() && it.length <= 4096 }
+                    TtsCommand.Listen(document, ListeningScope(kind, id, label), args.boolean("includeMuted"), boundary, args.string("pageId"),
+                        telemetryEpoch, compactionText)
                 }
                 "tts.set_muted" -> TtsCommand.SetMuted(document, args.string("activationId"), args.boolean("includeMuted"))
                 "tts.disable" -> TtsCommand.Disable(document, args.string("activationId"))

@@ -1591,3 +1591,40 @@ async def test_summary_time_mode_change_persists_cutoff_before_off_replacement(h
     await replace_native(h, recovery)
     assert [e['id'] for e in h.listener.pending] == [unread.id]
     await h.registry.shutdown()
+
+
+async def compaction(second, trigger='manual', session='s'):
+    return await sync_to_async(record_event_sync)('compaction.completed', project_id='p', session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', actor='agent',
+        data={'trigger': trigger, 'text': f'Summary {second}'})
+
+
+async def test_manual_compaction_reads_the_page_text_without_summary(harness, fake_summaries):
+    h = harness
+    h.policy['summary'] = True
+    await compaction(1, trigger='auto')
+    manual = await compaction(2)
+    await h.listener.enable({**activation(), 'compaction_text': 'Compactage terminé.'})
+    assert [e['id'] for e in h.listener.pending] == [manual.id]
+    assert fake_summaries.acquired == []
+    assert h.session._candidate['text'] == 'Compactage terminé.'
+    await select(h, manual)
+    body, _ = h.opened[-1]
+    assert body['text'] == 'Compactage terminé.'
+    assert body['announcement'] == 'Project. Session.'
+    await h.registry.shutdown()
+
+
+async def test_manual_compaction_is_read_in_final_only_mode_with_the_default_text(harness):
+    h = harness
+    h.policy['final_only'] = True
+    await event(1, text='Progress')
+    manual = await compaction(2)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [manual.id]
+    await select(h, manual)
+    assert h.opened[-1][0]['text'] == native_timeline.DEFAULT_COMPACTION_TEXT
+    await finish(h)
+    await h.listener.refresh()
+    assert h.listener.pending == []
+    await h.registry.shutdown()

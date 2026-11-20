@@ -25,6 +25,10 @@ const RECOVERY_CUTOFF_MS = 120_000
 // After this much silence the listener may have lost track of where they are: announce the full context again.
 const CONTEXT_SILENCE_MS = 3 * 60 * 1000
 const wireTime = milliseconds => new Date(milliseconds).toISOString().replace('Z', '000Z')
+// A compaction the user asked for ends with no assistant message: the listener hears a fixed notice instead.
+// Automatic compactions happen inside a turn whose own reply is read, so they stay silent.
+const isManualCompaction = event => event.kind === 'compaction.completed' && event.data?.trigger === 'manual'
+const compactionText = () => i18n.global.t('session.timelineSpeech.compactionCompleted')
 
 /** Native mode has no Web feed, summary preparation, or playback coordinator. */
 function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarget }) {
@@ -113,9 +117,10 @@ function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarge
             const id = scope.kind === 'global' ? null : scope.kind === 'workspace' ? extractWorkspaceId(pageId) : scope.projectId
             const label = scope.kind === 'global' ? i18n.global.t('session.timelineSpeech.allProjects') : scope.kind === 'workspace'
                 ? workspacesStore.getWorkspaceById(id)?.name ?? '' : dataStore.getProjectDisplayName(pageId)
+            // The backend has no translations: the native app keeps this text with the activation.
             const accepted = await client.listen({ pageId, scope: { kind: scope.kind, id, label },
                 includeMuted: filters.filtersFor(pageId).includeMuted, boundary: wireTime(store._now()),
-                telemetryEpoch: captureTelemetry() })
+                compactionText: compactionText(), telemetryEpoch: captureTelemetry() })
             // Native displays the advice. Its next state poll adopts listening only after confirmation.
             if (!accepted?.accepted && accepted?.error?.code !== 'confirmation_required')
                 showError(store, accepted?.error?.uiMessage || accepted?.error?.message || localUiMessage('session.timelineSpeech.startFailed'))
@@ -197,15 +202,16 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     function prepare(activation) {
         if (!current(activation) || store.suspended) return
         // Reconcile policy before summaries can acquire speculative ownership.
-        activation.pending = activation.pending.filter(entry => entry.endingId || !finalOnly())
+        activation.pending = activation.pending.filter(entry => entry.endingId || entry.compaction || !finalOnly())
         count(activation)
         const pendingIds = new Set(activation.pending.map(entry => entry.message.id))
         for (const id of activation.preparations.keys()) {
             if (activation.reading?.id !== id && (!summaryEnabled() || !pendingIds.has(id))) releasePreparation(activation, id)
         }
         if (!summaryEnabled()) { queueMicrotask(() => drain(activation)); return }
-        for (const { message: event } of activation.pending) {
-            if (activation.preparations.has(event.id)) continue
+        // A compaction notice is a fixed text: it never has a summary.
+        for (const { message: event, compaction } of activation.pending) {
+            if (compaction || activation.preparations.has(event.id)) continue
             const preparation = { event, descriptor: null, subscription: null }
             activation.preparations.set(event.id, preparation)
             preparation.unwatch = watch(() => summaries.versionFor({ event_id: event.id }), async () => {
@@ -228,7 +234,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             && preparation.subscription.entry.state === 'running' && !preparation.descriptor?.saved).length
         for (const { message: event } of activation.pending) {
             const preparation = activation.preparations.get(event.id)
-            if (preparation.subscription || !preparation.descriptor?.eligible) continue
+            if (!preparation || preparation.subscription || !preparation.descriptor?.eligible) continue
             if (running >= 2 && !preparation.descriptor.saved) continue
             acquirePreparation(activation, preparation)
             if (!preparation.descriptor.saved) running++
@@ -294,8 +300,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             || connectionStatus.value !== 'OPEN' || !tts.available || tts.status !== 'idle') return
         const next = activation.pending[0]
         if (!next) return
-        let preparation = summaryEnabled() ? activation.preparations.get(next.message.id) : null
-        if (summaryEnabled() && !preparation?.descriptor) return
+        const summarized = summaryEnabled() && !next.compaction
+        let preparation = summarized ? activation.preparations.get(next.message.id) : null
+        if (summarized && !preparation?.descriptor) return
         if (next.endingId) {
             // The saved association remains unselected while another reader owns playback.
             const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch
@@ -361,7 +368,8 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                     })
                     if (acquisitionError && !result.aborted) result = { ...result, error: acquisitionError }
                 }
-            } else result = await tts.play(event.data.text, { owner: activation.token, announcement: announcement(activation, event) })
+            } else result = await tts.play(entry.compaction ? compactionText() : event.data.text,
+                { owner: activation.token, announcement: announcement(activation, event) })
             if (!current(activation)) return
             if (result.busy) {
                 activation.consumed.delete(event.id)
@@ -500,6 +508,13 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                 activation.finals.set(event.id, { id: event.id, project_id: event.project_id, session_id: event.session_id })
                 activation.finalDirty.add(event.id)
                 addedFinal = true
+            }
+            // Read in both reading modes: the turn of a manual compaction has no final message.
+            if (isManualCompaction(event)) {
+                if (!activation.consumed.has(event.id) && !activation.pending.some(entry => entry.message.id === event.id)
+                    && !(activation.watermark && event.occurred_at < shiftEventTime(activation.watermark, -5000)))
+                    activation.pending.push({ message: event, speechTime: event.occurred_at, compaction: true })
+                continue
             }
             if (finalOnly() || event.kind !== 'assistant_message.sent' || typeof event.data?.text !== 'string'
                 || !event.data.text.trim() || activation.consumed.has(event.id)

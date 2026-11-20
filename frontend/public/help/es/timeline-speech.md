@@ -9,6 +9,10 @@ fin de turno oficial. Los mensajes de progreso visibles pueden permanecer en sil
 turno debe ser estrictamente posterior al inicio de la escucha. Desactiva la opción para leer también
 mensajes intermedios. La lectura manual sigue disponible en ambos modos.
 
+Una **compactación manual** termina sin mensaje del asistente. Al terminar, TwiCC lee
+**Compactación terminada.** en ambos modos, tras el anuncio habitual del proyecto y la sesión.
+Las compactaciones automáticas no se leen: la respuesta de su turno viene después.
+
 - La escucha usa el alcance de la cronología: todos los proyectos, un espacio de trabajo, un proyecto
   o un solo worktree. Las sesiones silenciadas se ocultan y se omiten de forma predeterminada. Selecciona
   **Filtros → Mostrar sesiones silenciadas** para mostrarlas y leerlas en esa cronología.

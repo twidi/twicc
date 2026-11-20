@@ -9,6 +9,10 @@ offiziellen Zugende vor. Sichtbare Fortschrittsmeldungen können stumm bleiben. 
 nach dem Start des Lauschens liegen. Schalte die Option aus, um auch Zwischennachrichten vorzulesen.
 Manuelles Vorlesen bleibt in beiden Modi verfügbar.
 
+Eine **manuelle Komprimierung** endet ohne Nachricht des Assistenten. Danach liest TwiCC
+**Komprimierung beendet.** in beiden Modi vor, nach der üblichen Ansage von Projekt und Sitzung.
+Automatische Komprimierungen bleiben still: Die Antwort ihres Durchgangs folgt.
+
 - Das Lauschen nutzt den Geltungsbereich der Zeitachse: alle Projekte, ein Arbeitsbereich, ein
   Projekt oder ein einzelner Worktree. Stummgeschaltete Sitzungen sind standardmäßig ausgeblendet und
   werden übersprungen. Wähle **Filter → Stummgeschaltete Sitzungen anzeigen**, um sie in dieser

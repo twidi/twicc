@@ -81,7 +81,9 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
         "include_muted" to current.includeMuted, "boundary" to (checkpoint ?: current.boundary),
         "excluded_event_ids" to consumedEvents.toList(), "final_boundary" to current.finalBoundary,
         "ending_cursor" to current.endingCursor, "ordinary_after_id" to current.ordinaryAfterId,
-        "pending_final_ending_ids" to current.pendingFinalEndingIds)
+        "pending_final_ending_ids" to current.pendingFinalEndingIds) +
+        // The backend has no translations: the page gives this text once, recovery replays it.
+        (current.compactionText?.let { mapOf("compaction_text" to it) } ?: emptyMap())
     private fun longOutage() = outageAt?.let { elapsedMs() - it >= 120000L } == true
     private fun recoverTimeline(fresh: Boolean = true) {
         val current = listening ?: return
@@ -230,7 +232,8 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                 if (!valid(command.owner) || stopSeq != null) return emptyList()
                 activate()
                 listening?.let { queue("disable", mapOf("activation_id" to it.activationId)); if (playback.automatic) cancel() }
-                val next = NativeListening(newId(), command.pageId, command.scope, command.boundary, command.includeMuted)
+                val next = NativeListening(newId(), command.pageId, command.scope, command.boundary, command.includeMuted,
+                    compactionText = command.compactionText)
                 listening = next; pendingCount = 0; checkpoint = null; checkpointEvents.clear(); consumedEvents.clear()
                 outageAt = if (!ready) elapsedMs() else null; recoverySeq = null; noticeDue = false; longPolicyApplied = false
                 // Only explicit user activation carries the collection epoch.

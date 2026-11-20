@@ -227,7 +227,7 @@ test('native automatic activation sends real worktree scope and six-fraction UTC
     timeline._now = () => Date.parse('2026-11-05T12:00:00Z')
     timeline.initialize({ dataStore: { projectsLoaded: true, getProject: id => ({ id, worktree_of: 'parent' }), getProjectScopeIds: id => [id], getProjectDisplayName: () => 'Worktree', getMainRepoProjectId: id => id }, workspacesStore: {}, connectionStatus: ref('OPEN'), eventTarget: new EventTarget() })
     await timeline.enable('worktree')
-    assert.deepEqual(calls[0], ['listen', { pageId: 'worktree', scope: { kind: 'worktree', id: 'worktree', label: 'Worktree' }, includeMuted: false, boundary: '2026-11-05T12:00:00.000000Z', telemetryEpoch: 'a'.repeat(64) }])
+    assert.deepEqual(calls[0], ['listen', { pageId: 'worktree', scope: { kind: 'worktree', id: 'worktree', label: 'Worktree' }, includeMuted: false, boundary: '2026-11-05T12:00:00.000000Z', compactionText: 'Compaction completed.', telemetryEpoch: 'a'.repeat(64) }])
     timeline.dispose(); tts.detachNative()
     configureTelemetry({})
 })

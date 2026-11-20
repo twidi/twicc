@@ -2708,6 +2708,7 @@
     "session.timeline.workflowStopped": "Workflow arrêté",
     "session.timeline.workflowTaskId": "ID de tâche : {id}",
     "session.timelineSpeech.allProjects": "Tous les projets",
+    "session.timelineSpeech.compactionCompleted": "Compactage terminé.",
     "session.timelineSpeech.loadFailed": "Certains messages n'ont pas pu être chargés. Réactivez la lecture de la chronologie.",
     "session.timelineSpeech.startFailed": "La lecture de la chronologie n'a pas pu démarrer. Réessayez.",
     "session.timelineSpeech.backlogSkipped": "Les messages reçus pendant la coupure ne seront pas lus. La lecture automatique reprend.",

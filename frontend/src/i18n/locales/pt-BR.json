@@ -2708,6 +2708,7 @@
     "session.timeline.workflowStopped": "Workflow parado",
     "session.timeline.workflowTaskId": "ID da tarefa: {id}",
     "session.timelineSpeech.allProjects": "Todos os projetos",
+    "session.timelineSpeech.compactionCompleted": "Compactação concluída.",
     "session.timelineSpeech.loadFailed": "Não foi possível carregar algumas mensagens. Ative novamente a leitura da linha do tempo.",
     "session.timelineSpeech.startFailed": "Não foi possível iniciar a leitura da linha do tempo. Tente novamente.",
     "session.timelineSpeech.backlogSkipped": "As mensagens recebidas durante a interrupção não serão lidas. A leitura automática será retomada.",
