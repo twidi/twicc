@@ -56,6 +56,17 @@ test('the 23 kinds: wording, icon and severity (section 6.1)', () => {
     }
 })
 
+test('only a peer row has a click action', () => {
+    for (const kind of ['session.created', 'title.changed', 'settings.changed', 'process.started', 'process.ended', 'user_message.sent',
+        'assistant_message.sent', 'turn.started', 'turn.ended', 'compaction.requested', 'compaction.completed', 'awaiting_input.started',
+        'awaiting_input.ended', 'archived.started', 'archived.ended', 'hidden.started', 'hidden.ended', 'muted.started', 'muted.ended',
+        'tree_detached.started', 'tree_detached.ended', 'pinned.started', 'pinned.ended', 'workflow.started', 'workflow.ended',
+        'backend.started', 'backend.ended', 'plan.approved']) {
+        assert.equal(describe(kind, {}).action, null, kind)
+    }
+    assert.deepEqual(describe('peer.revoked', { data: { peer_id: 'pe1' } }).action, { type: 'peers-manager', peerId: 'pe1' })
+})
+
 test('an unknown kind shows its raw name with a generic icon and no detail', () => {
     const vm = describe('plan.approved', { data: { anything: 1 } })
     assert.deepEqual([words(vm), vm.icon, vm.severity, vm.tags, vm.badge, vm.detail], ['plan.approved', 'circle-info', 'neutral', [], null, null])

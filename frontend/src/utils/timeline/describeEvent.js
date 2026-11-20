@@ -14,6 +14,7 @@ import { describeBackgroundWork } from './backgroundBadge.js'
 import { ESTIMATED_MARK, formatClock, formatFullTime, parseOccurredAt, splitFirstLine, truncateText } from './eventTime.js'
 import { formatFullDateTime } from '../date.js'
 import { arrowPart, messageParts, textPart, valuePart } from './parts.js'
+import { PEER_KINDS, describePeerEvent } from './peerEvents.js'
 import { describeQuestionAnswers } from './questionAnswers.js'
 import { describeSettingsChange } from './settingsDiff.js'
 import { sessionMention } from './sessions.js'
@@ -342,6 +343,7 @@ function describeKind(event, data, context, author) {
         case 'backend.ended': return describeBackendEnded(event, data)
         default: break
     }
+    if (PEER_KINDS.has(event.kind)) return describePeerEvent(event, data)
     const flag = lookup(FLAG_KINDS, event.kind)
     if (flag) return { icon: flag[1], severity: 'neutral', ...plain(flag[0]) }
     // A future kind on an older frontend: its raw name, a generic icon, no detail.
@@ -377,6 +379,8 @@ function describeTime(event, context) {
  * @property {{first: string, rest: string}|null} detail - Monospace first line of an error, with the rest behind an expand control.
  * @property {Array<import('./questionAnswers.js').RecordView>|null} answers - The answers block of an ended question and
  *   of an async user message (questionAnswers.js); null when the row has no valid answer record.
+ * @property {{type: 'peers-manager', peerId: string|null}|{type: 'peer-message', messageId: number|null}|null} action - What a
+ *   click on the wording opens (peerEvents.js): the peers manager on a peer, or a peer message. Null for every other kind.
  * @property {import('./authorLabel.js').AuthorLabel} author
  * @property {{text: string, estimated: boolean, caption: string|null, full: string}} time
  * @property {string} tooltip - Technical details, one per line.
@@ -419,6 +423,7 @@ export function describeEvent(event, context) {
         badge: described.badge ?? null,
         detail: described.detail ?? null,
         answers: described.answers ?? null,
+        action: described.action ?? null,
         author,
         time,
         tooltip: lines.join('\n'),

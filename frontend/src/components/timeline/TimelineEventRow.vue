@@ -6,6 +6,8 @@ const { t } = useI18n()
 //                    icon | wording, tags, badge, author label                   | time
 //   following:       icon | wording ...                                          | time
 //   instance:    icon | wording (semibold)                                       | time
+//   project row:        project
+//                icon | wording (semibold)                                       | time
 // The header line is the head row's own first line; every event line of a session sits at the same indent,
 // under the start of the title. The time is a fixed right column; long text wraps in its own column.
 // The header shows current archived, muted and pinned state. Event lines keep their historical meaning.
@@ -14,7 +16,8 @@ const { t } = useI18n()
 // styles/surfaces.css), without their state border. The scroller renders one item per event row, so each
 // row draws its part of the card: the head row its top, every row its sides, the last row its bottom. The gap
 // between two blocks is split, outside the card: half above the head row, half below the last row. An instance
-// row is no card: it is a plain line between the blocks.
+// row is no card: it is a plain line between the blocks. A project row (a project, no session: a peer message row) is
+// no card either. When the scope shows projects, its project shows above its line.
 //
 // All the decisions (wording, icon, severity, links, time) are made by the pure modules of
 // utils/timeline/; this component only shows them. Every string from data is rendered as TEXT with
@@ -89,6 +92,9 @@ async function focusMessageLabel() {
 }
 // A project the store does not know (deleted) is shown as plain text, never as a broken link.
 const knownProject = computed(() => (identity.value?.projectId ? !!dataStore.getProject(identity.value.projectId) : false))
+// The project of a project row, when the scope shows it (rows.js `project`): the same link as a head row's.
+const rowProjectId = computed(() => (props.row.project?.showProject ? props.row.project.projectId : null))
+const knownRowProject = computed(() => (rowProjectId.value ? !!dataStore.getProject(rowProjectId.value) : false))
 
 // "Only this session" (filters design section 3.4), on the head row of a session block. Pressed when the timeline is
 // restricted to this session: pressed again, it shows every session.
@@ -111,10 +117,10 @@ function toggleSession() {
     <div
         class="timeline-row"
         :class="[`timeline-row--${vm.severity}`, {
-            'timeline-row--block': !row.instance,
+            'timeline-row--block': row.inBlock,
             'timeline-row--head': row.head,
             'timeline-row--last': row.last,
-            'timeline-row--instance': row.instance,
+            'timeline-row--instance': !row.inBlock,
             'timeline-row--rail': !!rail,
         }]"
         :data-kind="vm.kind"
@@ -145,7 +151,14 @@ function toggleSession() {
                 ><ProjectBadge :project-id="identity.projectId" /></RouterLink>
                 <span v-else class="timeline-project timeline-project--plain">{{ identity.projectId }}</span>
             </template>
-        </div><template v-if="identity">{{ ' ' }}</template><div
+        </div><template v-if="identity">{{ ' ' }}</template><div v-if="rowProjectId" class="timeline-row-project"><RouterLink
+                v-if="knownRowProject"
+                :to="{ name: 'project', params: { projectId: rowProjectId } }"
+                class="timeline-project"
+            ><ProjectBadge :project-id="rowProjectId" /></RouterLink><span
+                v-else
+                class="timeline-project timeline-project--plain"
+            >{{ rowProjectId }}</span></div><template v-if="rowProjectId">{{ ' ' }}</template><div
             class="timeline-row-body"
             :class="rail ? [`timeline-row-body--${rail.role}`, { 'timeline-row-body--before-start': rail.beforeStart }] : null"
             :data-rail-up="rail?.up ?? null"
@@ -156,8 +169,8 @@ function toggleSession() {
             <TimelineEventLine
                 :vm="vm"
                 :event-id="row.event.id"
-                :indented="!row.instance"
-                :instance="row.instance"
+                :indented="row.inBlock"
+                :instance="!row.inBlock"
                 :author-run="row.authorRun ?? null"
                 :answers-expanded="hasMessageText ? messageExpanded : null"
             >
@@ -499,6 +512,16 @@ a.timeline-project {
 .timeline-project--plain {
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+/* The project line of a project row, above its event line: the project at the start, where the event text starts
+   (the project row has no session title to sit after). */
+.timeline-row-project {
+    display: flex;
+    align-items: center;
+    min-height: 1.5rem;
+    min-width: 0;
+    padding-inline-start: calc(var(--timeline-icon-width, 1.25rem) + var(--wa-space-s));
 }
 
 </style>

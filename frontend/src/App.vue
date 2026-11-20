@@ -666,7 +666,10 @@ function openShareManager() {
 // Peer dialogs — mounted here so the settings section, the toasts and the
 // inbox badge can all open them from anywhere via window events.
 const showPeersManager = ref(false)
-function openPeersManager() {
+// The peer to focus when the manager opens (a timeline row on that peer), else null.
+const peersManagerFocusId = ref(null)
+function openPeersManager(e) {
+    peersManagerFocusId.value = e?.detail?.peerId ?? null
     showPeersManager.value = true
 }
 const showPeerInbox = ref(false)
@@ -733,7 +736,11 @@ function onPeerComposeClose() {
     peerCompose.value = null
     const back = peerComposeReturn
     peerComposeReturn = null
-    if (back?.kind === 'manager') showPeersManager.value = true
+    if (back?.kind === 'manager') {
+        // Back from the composer: no timeline row asked for a focus.
+        peersManagerFocusId.value = null
+        showPeersManager.value = true
+    }
     else if (back?.kind === 'inbox') showPeerInbox.value = true
     else if (back?.kind === 'review') {
         peerReviewFromInbox.value = back.fromInbox
@@ -924,7 +931,7 @@ const toastTheme = computed(() => {
     <ShareManagerDialog :open="showShareManager" @close="showShareManager = false" />
     <!-- Peer messaging: manager, inbox, read-and-route dialog and the
          owner-written composer. -->
-    <PeersManagerDialog :open="showPeersManager" @close="showPeersManager = false" />
+    <PeersManagerDialog :open="showPeersManager" :focus-peer-id="peersManagerFocusId" @close="showPeersManager = false" />
     <PeerInboxDialog :open="showPeerInbox" @close="showPeerInbox = false" @review="onPeerInboxReview" />
     <PeerMessageReviewDialog
         :open="peerReviewMessageId != null"

@@ -20,8 +20,10 @@ const ClampText = compileComponent(new URL('../../timeline/TimelineClampText.vue
 const QuestionAnswers = compileComponent(new URL('../../timeline/TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart, './TimelineClampText.vue': ClampText })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
 const settings = Vue.reactive({ areMessageTimestampsShown: true, isTouchDevice: false })
+const openedActions = []
 const Line = compileComponent(new URL('../../timeline/TimelineEventLine.vue', import.meta.url), {
     '../../stores/settings': { useSettingsStore: () => settings }, '../ui/AppTooltip.vue': AppTooltip, './TimelineSessionMention.vue': Mention,
+    '../../utils/timeline/peerActions': { openTimelineAction: action => openedActions.push(action) },
     '../../utils/timeline/parts': parts, './TimelineWordingPart.vue': WordingPart, './TimelineQuestionAnswers.vue': QuestionAnswers,
 })
 const Notice = compileComponent(new URL('./SessionEventNotice.vue', import.meta.url), {
@@ -92,4 +94,13 @@ test('a chat notice of an ended question shows its answers block', async t => {
     assert.match(text(block), /PostgreSQL SQLite/)
     const main = descendants(root, n => String(n.props.class ?? '').split(' ').includes('timeline-row-main'))[0]
     assert.ok(descendants(main, n => n === block).length === 1, 'the block is inside the main column')
+})
+test('a peer notice opens its message from the chat', async t => {
+    openedActions.length = 0
+    const root = await mount(t, event('peer_message.delivered', { actor: 'user', data: { peer_id: 'pe1', message_pk: 42, title: 'Deploy notes', peer_label: 'Alice', redelivery: false } }))
+    const [wording] = descendants(root, n => String(n.props.class).includes('timeline-wording--action'))
+    assert.equal(wording.type, 'button')
+    assert.equal(text(wording), 'Message from Alice delivered: Deploy notes')
+    wording.props.onClick({ detail: 1 })
+    assert.deepEqual(openedActions, [{ type: 'peer-message', messageId: 42 }])
 })

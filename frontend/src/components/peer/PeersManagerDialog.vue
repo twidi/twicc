@@ -21,9 +21,15 @@ import { SESSION_TIME_FORMAT } from '../../constants'
 import { formatDate } from '../../utils/date'
 import { apiFetch } from '../../utils/api'
 import { mutatePeer, reloadPeers } from '../../utils/peerManagerRequests'
+import { focusPeerRow } from '../../utils/peerFocus'
 import PeerHelpLink from './PeerHelpLink.vue'
 
-const props = defineProps({ open: Boolean })
+const props = defineProps({
+    open: Boolean,
+    /** The peer whose row is scrolled to and highlighted on open (a timeline row on that peer). A peer that no longer
+     *  exists (a refused or removed request) has no row: the dialog opens with no focus. */
+    focusPeerId: { type: String, default: null },
+})
 const emit = defineEmits(['close'])
 
 const peersStore = usePeersStore()
@@ -284,6 +290,11 @@ function onHide(event) {
     if (event.target !== dialogRef.value) return
     emit('close')
 }
+
+function onAfterShow(event) {
+    if (event.target !== event.currentTarget) return
+    focusPeerRow(event.currentTarget, props.focusPeerId)
+}
 </script>
 
 <template>
@@ -291,6 +302,7 @@ function onHide(event) {
         ref="dialogRef" :open="open" :label="$t('peer.manager.title')"
         style="--width: min(760px, calc(100vw - 2rem))"
         @wa-hide="onHide"
+        @wa-after-show="onAfterShow"
     >
         <div slot="label" class="peer-dialog-title">
             <span>{{ $t('peer.manager.title') }}</span>
@@ -321,7 +333,7 @@ function onHide(event) {
         <!-- Pending incoming requests -->
         <template v-if="incomingRequests.length">
             <h4 class="pm-section-title">{{ $t('peer.manager.incomingRequests') }}</h4>
-            <div v-for="peer in incomingRequests" :key="peer.id" class="pm-request">
+            <div v-for="peer in incomingRequests" :key="peer.id" class="pm-request" :data-peer-id="peer.id">
                 <div class="pm-request__claim">
                     <span class="pm-request__name">{{ peer.remote_display_name || $t('peer.common.unnamedInstance') }}</span>
                     <span class="pm-request__url">{{ peer.base_url }}</span>
@@ -392,7 +404,7 @@ function onHide(event) {
             <p v-if="reconnectSent.length" class="pm-hint">
                 {{ $t('peer.manager.crossedReconnectHint') }}
             </p>
-            <div v-for="peer in sentRequests" :key="peer.id" class="pm-request">
+            <div v-for="peer in sentRequests" :key="peer.id" class="pm-request" :data-peer-id="peer.id">
                 <div class="pm-request__claim">
                     <span class="pm-request__name">{{ peer.name }}</span>
                     <span class="pm-request__url">{{ peer.base_url }}</span>
@@ -461,7 +473,7 @@ function onHide(event) {
         <!-- Established peers -->
         <h4 class="pm-section-title">{{ $t('peer.manager.title') }}</h4>
         <p v-if="!establishedPeers.length" class="pm-empty">{{ $t('peer.manager.noPeers') }}</p>
-        <div v-for="peer in establishedPeers" :key="peer.id" class="pm-peer">
+        <div v-for="peer in establishedPeers" :key="peer.id" class="pm-peer" :data-peer-id="peer.id">
             <div class="pm-peer__main">
                 <template v-if="renaming === peer.id">
                     <wa-input
@@ -592,8 +604,16 @@ wa-dialog > wa-callout { margin-block: var(--wa-space-s); }
     gap: var(--wa-space-xs);
     padding: var(--wa-space-s) 0;
     border-bottom: 1px solid var(--wa-color-surface-border);
+    transition: background 0.3s, box-shadow 0.3s;
 }
 .pm-request:last-of-type, .pm-peer:last-of-type { border-bottom: none; }
+/* The row a timeline row opened the dialog on (utils/peerFocus.js adds the class for 2 s). A tint, no layout change:
+   a spread shadow of the same color widens it around the row. It fades out (the transition is on the row). */
+.pm-request.pm-row--focus, .pm-peer.pm-row--focus {
+    background: var(--wa-color-brand-fill-quiet);
+    box-shadow: 0 0 0 var(--wa-space-xs) var(--wa-color-brand-fill-quiet);
+    border-radius: var(--wa-border-radius-s);
+}
 
 .pm-request__claim {
     display: flex;

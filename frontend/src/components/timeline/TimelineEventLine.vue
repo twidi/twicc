@@ -7,6 +7,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import { useSettingsStore } from '../../stores/settings'
 import { splitLastWord } from '../../utils/timeline/parts'
+import { openTimelineAction } from '../../utils/timeline/peerActions'
 import AppTooltip from '../ui/AppTooltip.vue'
 import TimelineQuestionAnswers from './TimelineQuestionAnswers.vue'
 import TimelineSessionMention from './TimelineSessionMention.vue'
@@ -53,6 +54,14 @@ const answersOpen = ref(false)
 watch(() => props.eventId, () => { answersOpen.value = false }, { flush: 'sync' })
 const answersToggle = computed(() => !!props.vm.answers && props.answersExpanded === null)
 const answersShown = computed(() => !!props.vm.answers && (props.answersExpanded ?? answersOpen.value))
+// A row with an action (a peer row, peerEvents.js): the wording opens it (the peers manager, a peer message). The
+// answers toggle wins: no row has both today.
+const actionButton = computed(() => !answersToggle.value && !!props.vm.action)
+
+function onWordingClick() {
+    if (answersToggle.value) answersOpen.value = !answersOpen.value
+    else if (actionButton.value) openTimelineAction(props.vm.action)
+}
 </script>
 
 <template>
@@ -61,13 +70,14 @@ const answersShown = computed(() => !!props.vm.answers && (props.answersExpanded
         <div class="timeline-row-main">
             <!-- The parts of utils/timeline/parts.js. The tags are inline content of the wording, glued to its last
                  word: they wrap together, a tag is never on a line of its own. -->
-            <!-- With answers, the wording is the toggle of the answers block, its chevron right after the last word. -->
+            <!-- With answers, the wording is the toggle of the answers block, its chevron right after the last word. With
+                 an action, the wording is a button that opens it. -->
             <slot name="wording"><component
-                :is="answersToggle ? 'button' : 'span'"
+                :is="answersToggle || actionButton ? 'button' : 'span'"
                 class="timeline-wording"
-                :class="{ 'timeline-answers-toggle': answersToggle }"
-                v-bind="answersToggle ? { type: 'button', 'aria-expanded': answersOpen ? 'true' : 'false', 'aria-controls': answersId } : {}"
-                @click="answersToggle && (answersOpen = !answersOpen)"
+                :class="{ 'timeline-answers-toggle': answersToggle, 'timeline-wording--action': actionButton }"
+                v-bind="answersToggle ? { type: 'button', 'aria-expanded': answersOpen ? 'true' : 'false', 'aria-controls': answersId } : actionButton ? { type: 'button' } : {}"
+                @click="onWordingClick"
             >
                 <TimelineWordingPart v-for="(part, index) in wording.lead" :key="index" :part="part" />
                 <span v-if="vm.tags.length" class="timeline-tag-glue">
@@ -223,8 +233,10 @@ const answersShown = computed(() => !!props.vm.answers && (props.answersExpanded
 }
 
 /* The wording of a row with answers: the toggle of its answers block, with the look of the wording (Web Awesome's
-   native.css styles every <button>, in a layer: these rules win, `user-select` included so the row stays copyable). */
-.timeline-answers-toggle {
+   native.css styles every <button>, in a layer: these rules win, `user-select` included so the row stays copyable).
+   The wording of a row with an action (a peer row) is a button with the same look. */
+.timeline-answers-toggle,
+.timeline-wording--action {
     appearance: none;
     display: inline;
     border: none;
@@ -242,11 +254,13 @@ const answersShown = computed(() => !!props.vm.answers && (props.answersExpanded
     user-select: text;
 }
 
-.timeline-answers-toggle:hover {
+.timeline-answers-toggle:hover,
+.timeline-wording--action:hover {
     text-decoration: underline;
 }
 
-.timeline-answers-toggle:focus-visible {
+.timeline-answers-toggle:focus-visible,
+.timeline-wording--action:focus-visible {
     outline: var(--wa-focus-ring);
     outline-offset: var(--wa-focus-ring-offset);
 }

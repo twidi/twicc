@@ -50,8 +50,12 @@ const WordingPart = compileComponent(new URL('./TimelineWordingPart.vue', import
 const ClampText = compileComponent(new URL('./TimelineClampText.vue', import.meta.url), {})
 const QuestionAnswers = compileComponent(new URL('./TimelineQuestionAnswers.vue', import.meta.url), { './TimelineWordingPart.vue': WordingPart, './TimelineClampText.vue': ClampText })
 const AppTooltip = { props: ['for', 'trigger'], setup: (_, { slots }) => () => Vue.h('span', { class: 'app-tooltip' }, slots.default?.()) }
+/** The actions the event lines opened, in order (the real module dispatches window events). */
+const openedActions = []
+const peerActions = { openTimelineAction: (action) => openedActions.push(action) }
 const Line = compileComponent(new URL('./TimelineEventLine.vue', import.meta.url), {
     '../../stores/settings': { useSettingsStore: () => ({ isTouchDevice: false }) },
+    '../../utils/timeline/peerActions': peerActions,
     '../ui/AppTooltip.vue': AppTooltip,
     '../../utils/timeline/parts': partsModule,
     './TimelineSessionMention.vue': Mention,
@@ -1108,4 +1112,66 @@ test('an async user message row shows the block and only the typed text', async 
     assert.equal(byClass(empty, 'timeline-message-label').length, 0)
     assert.equal(byClass(empty, 'timeline-message-excerpt').length, 0)
     assert.doesNotMatch(textOf(empty), /::: Answers/)
+})
+
+const peerMessage = (fields = {}) => make('peer_message.received', {
+    session_id: null, project_id: 'p1', provider: null, actor: 'external', via: 'peer', actor_ref: 'pe1', actor_name: 'Alice',
+    data: { peer_id: 'pe1', message_pk: 42, message_id: 'm-1', direction: 'in', title: 'Deploy notes', peer_label: 'Alice', peer_claimed: false },
+    ...fields,
+})
+
+test('renders a project badge on a project row in the global scope, without block card or indent', async (t) => {
+    const root = await render(t, [peerMessage()])
+    const [row] = byClass(root, 'timeline-row')
+    assert.doesNotMatch(classesOf(row), /timeline-row--block/)
+    assert.match(classesOf(row), /timeline-row--instance/)
+    assert.equal(byClass(root, 'timeline-row-header').length, 0, 'no session header')
+    const [line] = byClass(root, 'timeline-event-line')
+    assert.doesNotMatch(classesOf(line), /timeline-event-line--indented/)
+    assert.match(classesOf(line), /timeline-event-line--instance/)
+    const [project] = byClass(root, 'timeline-row-project')
+    assert.ok(project, 'the project line')
+    const [link] = descendants(project, (n) => n.type === 'a')
+    assert.deepEqual(JSON.parse(link.props['data-to']), { name: 'project', params: { projectId: 'p1' } })
+    assert.equal(textOf(link), 'p1')
+    // The project line comes before the event line, in the card.
+    const [card] = byClass(root, 'timeline-row-card')
+    const order = descendants(card, (n) => ['timeline-row-project', 'timeline-event-line'].some((name) => classesOf(n).split(' ').includes(name)))
+    assert.deepEqual(order.map((n) => classesOf(n).split(' ')[0]), ['timeline-row-project', 'timeline-event-line'])
+    // The Peer author label shows on a project row.
+    assert.match(textOf(line), /by Alice/)
+})
+
+test('a project row in its own project shows no badge; an unknown project is plain text', async (t) => {
+    const own = await render(t, [peerMessage()], { scope: { kind: 'project', projectId: 'p1' } })
+    assert.equal(byClass(own, 'timeline-row-project').length, 0)
+    const unknown = await render(t, [peerMessage({ project_id: 'gone' })])
+    const [project] = byClass(unknown, 'timeline-row-project')
+    assert.equal(descendants(project, (n) => n.type === 'a').length, 0)
+    assert.equal(textOf(byClass(project, 'timeline-project--plain')[0]), 'gone')
+    // An instance row has no project line.
+    const instance = await render(t, [make('peer.revoked', { session_id: null, project_id: null, provider: null, actor: 'user', data: { peer_id: 'pe1', label: 'Alice', claimed: false } })])
+    assert.equal(byClass(instance, 'timeline-row-project').length, 0)
+})
+
+test('clicking a peer row wording dispatches the action', async (t) => {
+    openedActions.length = 0
+    const root = await render(t, [make('peer.revoked', { session_id: null, project_id: null, provider: null, actor: 'user', data: { peer_id: 'pe1', label: 'Alice', claimed: false } })])
+    const [wording] = byClass(root, 'timeline-wording')
+    assert.equal(wording.type, 'button')
+    assert.equal(wording.props.type, 'button')
+    assert.match(classesOf(wording), /timeline-wording--action/)
+    assert.equal(textOf(wording), 'Relation with Alice revoked')
+    wording.props.onClick({ detail: 1 })
+    await flush()
+    assert.deepEqual(openedActions, [{ type: 'peers-manager', peerId: 'pe1' }])
+    // A message row opens its message, from a session block too.
+    const message = await render(t, [peerMessage({ session_id: 's1', provider: 'codex' })])
+    const [messageWording] = byClass(message, 'timeline-wording')
+    assert.match(classesOf(messageWording), /timeline-wording--action/)
+    messageWording.props.onClick({ detail: 1 })
+    assert.deepEqual(openedActions.at(-1), { type: 'peer-message', messageId: 42 })
+    // Any other row keeps a plain wording.
+    const plain = await render(t, [make('turn.started')])
+    assert.equal(byClass(plain, 'timeline-wording')[0].type, 'span')
 })
