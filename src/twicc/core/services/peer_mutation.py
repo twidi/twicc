@@ -9,6 +9,13 @@ Mirrors ``share_mutation.py``: results are NamedTuples (never raise for
 business-rule errors), writes run under ``run_under_db_write_lock``, broadcasts
 go out AFTER the lock is released.
 
+Timeline rows (spec ``docs/plans/2026-11-20-timeline-peer-events-spec.md`` §4.1):
+each relation event writes its row through ``timeline_peers`` after the locked
+write and after its broadcast (``invalidate_peers_for_local_origin``: right after
+the locked write, whatever ``broadcast_changes``). The helpers never raise. ``timeline_peers`` loads
+the models at import time: import it inside the functions, like the models, so
+this module stays importable before the app registry is ready.
+
 Activation race note (design §4.2): on requester-side rows,
 ``active ⇔ code_confirmed_at AND remote_accepted_at`` is split across two
 writers (the inbound accept callback and the local code submission). EVERY
@@ -19,6 +26,8 @@ to ``active``. Never decide from an instance fetched before the lock.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import hmac
 import logging
 from datetime import datetime, UTC
@@ -84,6 +93,11 @@ def _clear_handshake(peer) -> None:
     peer.code_confirmed_at = None
     peer.remote_accepted_at = None
     peer.reconnect_direction = ""
+
+
+def _sent_key(peer) -> str:
+    """Dedupe key of a ``peer_request.sent`` row: one row per attempt token (spec §4.1, retry rule)."""
+    return "peer-sent:" + peer.id + ":" + hashlib.sha256((peer.token_ours or "").encode()).hexdigest()[:16]
 
 
 def normalize_base_url(url: str) -> str:
@@ -270,13 +284,26 @@ async def create_peer_and_request(*, name: str, base_url: str) -> PeerMutationRe
         return PeerMutationResult(False, None, [PeerError("peer", "not_found", ui_message_text("Peer no longer exists.", 'backend.peers.not_found'))])
     await broadcast_peer_updated(fresh)
     logger.info("[peer_create] id=%s base_url=%s", fresh.id, base_url)
+    await _record_sent_request(fresh, reconnect=False)
     return PeerMutationResult(True, fresh.id, None)
+
+
+async def _record_sent_request(peer, *, reconnect: bool) -> None:
+    """The ``peer_request.sent`` row of a request the other instance received (once per attempt token)."""
+    from twicc.core.models import TimelineKind
+    from twicc.core.services import timeline_peers
+
+    await timeline_peers.record_peer_request_event(
+        TimelineKind.PEER_REQUEST_SENT, peer, label=timeline_peers.peer_label(peer), direction="sent",
+        reconnect=reconnect, dedupe_key=_sent_key(peer),
+    )
 
 
 async def accept_peer(peer, *, name: str) -> PeerMutationResult:
     """Accept an incoming request: mint (or, after a crossed handshake, reuse)
     ``token_ours``, call back the requester, then activate locally."""
-    from twicc.core.models import Peer, PeerReconnectDirection, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
     from twicc.peer import outbound
 
     if peer.state == PeerState.ACTIVE:
@@ -381,7 +408,22 @@ async def accept_peer(peer, *, name: str) -> PeerMutationResult:
         return PeerMutationResult(False, peer.id, [PeerError("peer", "not_found", ui_message_text("Peer no longer exists.", 'backend.peers.not_found'))])
     await broadcast_peer_updated(fresh)
     logger.info("[peer_accept] id=%s", fresh.id)
+    await timeline_peers.record_peer_event(
+        TimelineKind.PEER_ACCEPTED, fresh, label=timeline_peers.peer_label(fresh),
+    )
     return PeerMutationResult(True, fresh.id, None)
+
+
+async def _record_accepted_by_peer(peer) -> None:
+    """The ``peer.accepted`` row of an acceptance by the other instance (spec §4.1: a held accept
+    activated by our code submission is still the other instance's acceptance)."""
+    from twicc.core.models import TimelineKind
+    from twicc.core.services import timeline_peers
+
+    label = timeline_peers.peer_label(peer)
+    await timeline_peers.record_peer_event(
+        TimelineKind.PEER_ACCEPTED, peer, label=label, origin=timeline_peers.peer_origin(peer, label),
+    )
 
 
 async def submit_verification_code(peer, code: str) -> PeerMutationResult:
@@ -448,6 +490,7 @@ async def submit_verification_code(peer, code: str) -> PeerMutationResult:
         await broadcast_peer_updated(fresh)
         if activated:
             await broadcast_peer_accepted(fresh)
+            await _record_accepted_by_peer(fresh)
         return PeerMutationResult(True, fresh.id, None)
 
     remote_error = (body or {}).get("error") if status == 403 else None
@@ -469,7 +512,8 @@ async def submit_verification_code(peer, code: str) -> PeerMutationResult:
 
 async def refuse_peer(peer) -> PeerMutationResult:
     """Refuse an initial request or clear one received reconnect attempt."""
-    from twicc.core.models import Peer, PeerReconnectDirection, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     reconnect_received = (
         peer.state in (PeerState.BROKEN, PeerState.REVOKED)
@@ -490,53 +534,89 @@ async def refuse_peer(peer) -> PeerMutationResult:
         if fresh is None:
             return PeerMutationResult(False, peer.id, [PeerError("state", "bad_state", ui_message_text("Reconnect changed.", 'backend.peers.reconnect_changed'))])
         await broadcast_peer_updated(fresh)
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_REFUSED, fresh, label=timeline_peers.claimed_label(fresh),
+            direction="received", reconnect=True,
+        )
         return PeerMutationResult(True, fresh.id, None)
     peer_id = peer.id
+    # The delete sets ``pk`` to ``None`` on ``peer``: the row reads this unsaved copy.
+    snapshot = copy.copy(peer)
     await run_under_db_write_lock(lambda: peer.adelete())
     await broadcast_peer_removed(peer_id)
+    await timeline_peers.record_peer_request_event(
+        TimelineKind.PEER_REQUEST_REFUSED, snapshot, label=timeline_peers.claimed_label(snapshot),
+        direction="received", reconnect=False,
+    )
     return PeerMutationResult(True, peer_id, None)
 
 
 async def rename_peer(peer, name: str) -> PeerMutationResult:
+    from twicc.core.services import timeline_peers
+
+    old = peer.name
     peer.name = (name or "").strip()
     await run_under_db_write_lock(lambda: peer.asave(update_fields=["name"]))
     await broadcast_peer_updated(peer)
+    if peer.name != old:
+        await timeline_peers.record_peer_renamed(peer, old, peer.name)
     return PeerMutationResult(True, peer.id, None)
+
+
+def _pending_cancel_args(peer) -> dict:
+    """Label and direction of the ``peer_request.cancelled`` row of a removed initial pending row:
+    a received request never uses the local name (spec §6.1)."""
+    from twicc.core.models import PeerState
+    from twicc.core.services import timeline_peers
+
+    if peer.state == PeerState.PENDING_SENT:
+        return {"label": timeline_peers.peer_label(peer), "direction": "sent"}
+    return {"label": timeline_peers.claimed_label(peer), "direction": "received"}
 
 
 async def delete_peer(peer) -> PeerMutationResult:
     """Delete an initial pending row. Established rows use ``revoke_peer``."""
-    from twicc.core.models import PeerState
+    from twicc.core.models import PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     if peer.state not in (PeerState.PENDING_SENT, PeerState.PENDING_RECEIVED):
         return PeerMutationResult(False, peer.id, [PeerError(
             "state", "bad_state", ui_message_text("Only an initial pending request can be removed.", 'backend.peers.remove_pending_only'),
         )])
     peer_id = peer.id
+    # The delete sets ``pk`` to ``None`` on ``peer``: the row reads this unsaved copy.
+    snapshot = copy.copy(peer)
     await run_under_db_write_lock(lambda: peer.adelete())
     await broadcast_peer_removed(peer_id)
+    await timeline_peers.record_peer_request_event(
+        TimelineKind.PEER_REQUEST_CANCELLED, snapshot, reason="deleted", **_pending_cancel_args(snapshot),
+    )
     return PeerMutationResult(True, peer_id, None)
 
 
 async def revoke_peer(peer) -> PeerMutationResult:
     """Silently revoke an established Peer while preserving its history."""
-    from twicc.core.models import Peer, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     def _apply():
         fresh = Peer.objects.filter(pk=peer.pk).first()
         if fresh is None:
-            return None, "not_found"
+            return None, "not_found", None, None
         if fresh.state not in (PeerState.ACTIVE, PeerState.BROKEN, PeerState.REVOKED):
-            return fresh, "bad_state"
+            return fresh, "bad_state", None, None
+        previous_state, previous_reconnect = fresh.state, fresh.reconnect_direction
         fresh.state = PeerState.REVOKED
         fresh.broken_reason = ""
         _clear_handshake(fresh)
         fresh.save(update_fields=[
             "state", "broken_reason", *_HANDSHAKE_UPDATE_FIELDS,
         ])
-        return fresh, None
+        return fresh, None, previous_state, previous_reconnect
 
-    fresh, error = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+    fresh, error, previous_state, previous_reconnect = await run_under_db_write_lock(
+        lambda: sync_to_async(_apply)()
+    )
     if error == "not_found":
         return PeerMutationResult(False, peer.id, [PeerError("peer", "not_found", ui_message_text("Peer no longer exists.", 'backend.peers.not_found'))])
     if error == "bad_state":
@@ -545,6 +625,22 @@ async def revoke_peer(peer) -> PeerMutationResult:
         )])
     await broadcast_peer_updated(fresh)
     logger.info("[peer_revoke] id=%s", fresh.id)
+    # Spec §4.1: a state change writes ``peer.revoked`` only; on a peer already revoked, the row is
+    # about the reconnection it cleared, if any.
+    if previous_state in (PeerState.ACTIVE, PeerState.BROKEN):
+        await timeline_peers.record_peer_event(
+            TimelineKind.PEER_REVOKED, fresh, label=timeline_peers.peer_label(fresh),
+        )
+    elif previous_reconnect == PeerReconnectDirection.RECEIVED:
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_REFUSED, fresh, label=timeline_peers.claimed_label(fresh),
+            direction="received", reconnect=True, reason="revoked",
+        )
+    elif previous_reconnect == PeerReconnectDirection.SENT:
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_CANCELLED, fresh, label=timeline_peers.peer_label(fresh),
+            direction="sent", reconnect=True, reason="revoked",
+        )
     return PeerMutationResult(True, fresh.id, None)
 
 
@@ -607,12 +703,15 @@ async def reconnect_peer(peer) -> PeerMutationResult:
                 body, ui_message_text("The remote instance rejected the reconnect request.", 'backend.peers.reconnect_rejected'),
             ),
         )])
+    # A retry with the same token writes no second row (dedupe key per attempt token).
+    await _record_sent_request(fresh, reconnect=True)
     return PeerMutationResult(True, fresh.id, None)
 
 
 async def cancel_reconnect(peer) -> PeerMutationResult:
     """Withdraw one sent reconnect attempt from both instances."""
-    from twicc.core.models import Peer, PeerReconnectDirection
+    from twicc.core.models import Peer, PeerReconnectDirection, TimelineKind
+    from twicc.core.services import timeline_peers
     from twicc.peer import outbound
 
     def _snapshot():
@@ -669,6 +768,10 @@ async def cancel_reconnect(peer) -> PeerMutationResult:
         )])
     if cleared:
         await broadcast_peer_updated(fresh)
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_CANCELLED, fresh, label=timeline_peers.peer_label(fresh),
+            direction="sent", reconnect=True, reason="reconnect_cancelled",
+        )
     return PeerMutationResult(True, fresh.id, None)
 
 
@@ -681,9 +784,13 @@ async def invalidate_peers_for_local_origin(
     """Invalidate local Peer credentials after a supported address change."""
     from django.db import transaction
 
-    from twicc.core.models import Peer, PeerBrokenReason, PeerState
+    from twicc.core.models import Peer, PeerBrokenReason, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     def _apply():
+        """Return ``(updated, removed, cleared, broken)``: the saved rows, the deleted pending rows
+        (copies taken before the delete), ``(row, previous reconnect direction)`` for each cleared
+        reconnection, and the active rows made broken."""
         with transaction.atomic():
             active = Peer.objects.filter(state=PeerState.ACTIVE)
             changed = bool(previous_base_url) and previous_base_url != current_base_url
@@ -691,15 +798,15 @@ async def invalidate_peers_for_local_origin(
                 paired_local_base_url=current_base_url,
             ).exists()
             if not changed and not interrupted:
-                return [], []
+                return [], [], [], []
 
-            removed_ids = list(Peer.objects.filter(
+            removed = [copy.copy(row) for row in Peer.objects.filter(
                 state__in=[PeerState.PENDING_SENT, PeerState.PENDING_RECEIVED],
-            ).values_list("id", flat=True))
-            if removed_ids:
-                Peer.objects.filter(id__in=removed_ids).delete()
+            )]
+            if removed:
+                Peer.objects.filter(id__in=[row.id for row in removed]).delete()
 
-            updated = []
+            updated, cleared, broken = [], [], []
             for fresh in Peer.objects.filter(
                 state__in=[PeerState.ACTIVE, PeerState.BROKEN, PeerState.REVOKED],
             ):
@@ -713,19 +820,38 @@ async def invalidate_peers_for_local_origin(
                     )
                     _clear_handshake(fresh)
                     fields.extend(["state", "broken_reason", *_HANDSHAKE_UPDATE_FIELDS])
+                    broken.append(fresh)
                 elif fresh.reconnect_direction:
+                    cleared.append((fresh, fresh.reconnect_direction))
                     _clear_handshake(fresh)
                     fields.extend(_HANDSHAKE_UPDATE_FIELDS)
                 if fields:
                     fresh.save(update_fields=fields)
                     updated.append(fresh)
-            return updated, removed_ids
+            return updated, removed, cleared, broken
 
-    updated, removed_ids = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+    updated, removed, cleared, broken = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+    # The rows go right after the locked write: the caller can skip the broadcasts, never the rows.
+    reason = "local_address_disabled" if not current_base_url else "local_address_changed"
+    for row in removed:
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_CANCELLED, row, reason=reason, **_pending_cancel_args(row),
+        )
+    for row, previous_direction in cleared:
+        received = previous_direction == PeerReconnectDirection.RECEIVED
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_CANCELLED, row,
+            label=timeline_peers.claimed_label(row) if received else timeline_peers.peer_label(row),
+            direction="received" if received else "sent", reconnect=True, reason=reason,
+        )
+    for row in broken:
+        await timeline_peers.record_peer_event(
+            TimelineKind.PEER_BROKEN, row, label=timeline_peers.peer_label(row), reason=row.broken_reason,
+        )
     if not broadcast_changes:
         return
-    for peer_id in removed_ids:
-        await broadcast_peer_removed(peer_id)
+    for row in removed:
+        await broadcast_peer_removed(row.id)
     for fresh in updated:
         await broadcast_peer_updated(fresh)
 
@@ -746,7 +872,8 @@ def mark_peer_broken(peer) -> None:
 
 async def register_incoming_request(*, display_name: str, base_url: str, token: str) -> tuple[int, dict]:
     """Write path of ``POST /peer/handshake/request/`` (unauthenticated)."""
-    from twicc.core.models import Peer, PeerReconnectDirection, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     base_url = normalize_base_url(base_url)
 
@@ -822,12 +949,20 @@ async def register_incoming_request(*, display_name: str, base_url: str, token: 
 
     status, body, action, obj = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
     await _emit(action, obj)
+    # A new request, a reconnection or a crossed request. A request on a request already pending
+    # (``peer_updated``) writes no row (spec §4.1, §10).
+    if action == "peer_request_received":
+        await timeline_peers.record_unauthenticated_peer_request_event(
+            TimelineKind.PEER_REQUEST_RECEIVED, obj, label=timeline_peers.claimed_label(obj),
+            reconnect=obj.state in (PeerState.BROKEN, PeerState.REVOKED),
+        )
     return status, body
 
 
 async def cancel_incoming_reconnect(token: str) -> tuple[int, dict]:
     """Clear the received reconnect attempt identified by ``token``."""
-    from twicc.core.models import Peer, PeerReconnectDirection, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     def _apply():
         peer = Peer.objects.filter(
@@ -845,13 +980,19 @@ async def cancel_incoming_reconnect(token: str) -> tuple[int, dict]:
     if peer is None:
         return 404, {"error": "unknown_request"}
     await broadcast_peer_updated(peer)
+    # The withdrawal endpoint is unauthenticated: its row shares the budget (spec §10).
+    await timeline_peers.record_unauthenticated_peer_request_event(
+        TimelineKind.PEER_REQUEST_CANCELLED, peer, label=timeline_peers.claimed_label(peer),
+        reconnect=True, reason="withdrawn",
+    )
     return 200, {}
 
 
 async def record_verification_attempt(peer_id: str, code: str) -> tuple[int, dict]:
     """Write path of ``POST /peer/handshake/verify/`` (the requester echoes the
     out-of-band code). Constant-time compare; hard guess ceiling."""
-    from twicc.core.models import Peer, PeerReconnectDirection, PeerState
+    from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineKind
+    from twicc.core.services import timeline_peers
 
     def _apply():
         peer = Peer.objects.filter(pk=peer_id).first()
@@ -860,26 +1001,27 @@ async def record_verification_attempt(peer_id: str, code: str) -> tuple[int, dic
             and peer.reconnect_direction == PeerReconnectDirection.RECEIVED
         )
         if peer is None or peer.state not in (PeerState.PENDING_RECEIVED, PeerState.ACTIVE) and not reconnect_received:
-            return 403, {"error": "unknown_token"}, None, None
+            return 403, {"error": "unknown_token"}, None, None, False
         if peer.state == PeerState.ACTIVE:
             from twicc.core.services.peer_tokens import peer_credentials_are_active
 
             if not peer_credentials_are_active(peer):
-                return 403, {"error": "unknown_token"}, None, None
+                return 403, {"error": "unknown_token"}, None, None, False
         if hmac.compare_digest(peer.verification_code or "", code):
             if peer.state == PeerState.ACTIVE:
                 # Pure no-op: idempotent across the accept transition, so a
                 # requester whose earlier verify 200 was lost can recover the
                 # held accept after the acceptor already went active.
-                return 200, {}, None, None
-            if peer.verified_at is None:
+                return 200, {}, None, None, False
+            first_verification = peer.verified_at is None
+            if first_verification:
                 peer.verified_at = _now()
             peer.verification_attempts = 0
             peer.save(update_fields=["verified_at", "verification_attempts"])
-            return 200, {}, "peer_updated", peer
+            return 200, {}, "peer_updated", peer, first_verification
         if peer.state == PeerState.ACTIVE:
             # Never let mismatches damage an established relationship.
-            return 403, {"error": "bad_code"}, None, None
+            return 403, {"error": "bad_code"}, None, None, False
         peer.verification_attempts += 1
         if peer.verification_attempts >= VERIFICATION_MAX_ATTEMPTS:
             peer.verification_regens += 1
@@ -887,22 +1029,33 @@ async def record_verification_attempt(peer_id: str, code: str) -> tuple[int, dic
                 if reconnect_received:
                     _clear_handshake(peer)
                     peer.save(update_fields=_HANDSHAKE_UPDATE_FIELDS)
-                    return 403, {"error": "too_many_attempts"}, "peer_updated", peer
+                    return 403, {"error": "too_many_attempts"}, "peer_updated", peer, False
                 # "5-then-regenerate" alone is an unbounded guessing loop —
                 # drop the pending request entirely (silent-refusal semantics).
                 dropped_id = peer.id
                 peer.delete()
-                return 403, {"error": "too_many_attempts"}, "peer_removed", dropped_id
+                return 403, {"error": "too_many_attempts"}, "peer_removed", dropped_id, False
             peer.verification_code = mint_verification_code()
             peer.verification_attempts = 0
             peer.save(update_fields=["verification_code", "verification_attempts", "verification_regens"])
             # The owner sees the new code live.
-            return 403, {"error": "too_many_attempts"}, "peer_updated", peer
+            return 403, {"error": "too_many_attempts"}, "peer_updated", peer, False
         peer.save(update_fields=["verification_attempts"])
-        return 403, {"error": "bad_code"}, None, None
+        return 403, {"error": "bad_code"}, None, None, False
 
-    status, body, action, obj = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+    status, body, action, obj, first_verification = await run_under_db_write_lock(
+        lambda: sync_to_async(_apply)()
+    )
     await _emit(action, obj)
+    if first_verification:
+        # Once per request (spec §4.1). The success leaves the state and the reconnection unchanged:
+        # a broken or revoked row here is a received reconnection.
+        label = timeline_peers.claimed_label(obj)
+        await timeline_peers.record_peer_request_event(
+            TimelineKind.PEER_REQUEST_VERIFIED, obj, label=label, direction="received",
+            reconnect=obj.state in (PeerState.BROKEN, PeerState.REVOKED),
+            origin=timeline_peers.peer_origin(obj, label),
+        )
     return status, body
 
 
@@ -958,4 +1111,6 @@ async def apply_handshake_accept(peer_id: str, *, token: str, display_name: str)
 
     status, body, action, obj = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
     await _emit(action, obj)
+    if action == "peer_accepted":
+        await _record_accepted_by_peer(obj)
     return status, body
