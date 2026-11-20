@@ -432,17 +432,18 @@ def test_live_sync_matches_golden_record(scenario, tmp_path, django_capture_on_c
 # in the count fails, so a removed read lowers its budget on purpose. Before the duplicate ``core_session``
 # reads were removed: 51 / 53 / 60 / 52.
 BUDGETS: dict[tuple[str, str], int] = {
-    # One intentional lookup detects newly admitted unbound logical intervals.
-    # A second lookup detects explicit pending timeline message references.
-    # A third lookup finds accepted endings whose exact final message is still
+    # One intentional lookup detects explicit pending timeline message references.
+    # A second lookup finds accepted endings whose exact final message is still
     # unpublished (``force_pending``), so a late indexed source fulfils them.
     # Do not negative-cache these reads: later references must be discovered.
     # The recent turn boundaries cost two plain lookups (the floor, then the window),
     # measured faster than one statement with a subquery (``_recent_turn_sources``).
-    ("claude_code", "root"): 39,
-    ("codex", "root"): 41,
-    ("claude_code", "child"): 46,
-    ("codex", "child"): 38,
+    # No journal read: unbound logical intervals are bound by prepared operations
+    # (manager snapshots, decision runtime recovery), never under the slice's lease.
+    ("claude_code", "root"): 38,
+    ("codex", "root"): 40,
+    ("claude_code", "child"): 45,
+    ("codex", "child"): 37,
 }
 
 
@@ -524,22 +525,26 @@ def test_managed_binding_has_bounded_incremental_slice_cost(
 
     count, statements = slice_query_count(provider, "root", tmp_path, before_slice=admit,
                                          commit_callbacks=django_capture_on_commit_callbacks)
-    journal_reads = [sql for sql in statements if sql.startswith("SELECT") and 'FROM "core_logicalturn"' in sql]
-    assert len(journal_reads) == 1
-    if not unbound:
-        assert count == BUDGETS[(provider, "root")]
-    else:
-        # One scope read, one incremental item read, and bounded content prefetches.
-        assert BUDGETS[(provider, "root")] < count <= BUDGETS[(provider, "root")] + 6
-        cache = _BINDING_CACHES[identities[0].session_id]
+    # A live slice never reads the journal, bound or not: binding belongs to prepared operations.
+    assert not [sql for sql in statements if 'FROM "core_logicalturn"' in sql]
+    assert count == BUDGETS[(provider, "root")]
+    if unbound:
+        session_id = identities[0].session_id
+        assert LogicalTurn.objects.filter(session_id=session_id, storage_incarnation__isnull=True).count() == 32
+        # Called directly, the binding builds its incremental cache with bounded reads:
+        # one journal read, one scope read, one item read and content prefetches.
+        with django_capture_on_commit_callbacks(execute=True), CaptureQueriesContext(connection) as first:
+            bind_indexed_turn_sources(session_id)
+        assert len(first.captured_queries) <= 7, [query["sql"] for query in first.captured_queries]
+        cache = _BINDING_CACHES[session_id]
         watermark = cache.watermark
         assert watermark > 0
         with django_capture_on_commit_callbacks(execute=True), CaptureQueriesContext(connection) as queries:
-            bind_indexed_turn_sources(identities[0].session_id)
+            bind_indexed_turn_sources(session_id)
         sql = [query["sql"] for query in queries.captured_queries]
         assert len(sql) == 3, sql  # Journal, scope, empty incremental item slice; never one read per turn.
         assert any(f'"core_sessionitem"."id" > {watermark}' in query for query in sql)
-        _BINDING_CACHES.pop(identities[0].session_id, None)
+        _BINDING_CACHES.pop(session_id, None)
 
 
 @pytest.mark.parametrize("provider,kind", BUDGET_CASES)

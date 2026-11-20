@@ -218,9 +218,11 @@ _BINDING_CACHE_LIMIT = 128
 def bind_indexed_turn_sources(session_id: str) -> None:
     """Bind native proof only on the caller's existing admitted writer path.
 
-    Live ingestion and journal snapshot publication call this in their existing
-    transactions. Reader-side waits never call it. The bounded cache retains
-    incremental observations only while a session has bindable unbound rows.
+    Journal snapshot publication and the decision runtime's source recovery call
+    this in their existing transactions; live ingestion leaves it to them (its
+    writer lease has no prepared reads). Reader-side waits never call it. The
+    bounded cache retains incremental observations only while a session has
+    bindable unbound rows.
     """
     from django.db import transaction
     from django.db.models import Q

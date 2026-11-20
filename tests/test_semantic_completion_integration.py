@@ -519,8 +519,10 @@ def test_first_ending_binds_unknown_scope_with_exact_native_proof(bridge, live_s
 @pytest.mark.parametrize('restart', [False, True])
 def test_ending_binds_unknown_scope_after_late_native_indexing(bridge, live_session, restart):
     from tests.test_completion_integration import drain
+    from twicc import timeline_decision_task as runtime
     from twicc.agent.completion_types import NativeMessageRef
     from twicc.core.services.timeline_decisions import recover_semantic_decisions
+    from twicc.providers import db_writer
 
     manager, agent = bridge
     f = live_session
@@ -543,7 +545,18 @@ def test_ending_binds_unknown_scope_after_late_native_indexing(bridge, live_sess
         await drain(agent)
         row = await asyncio.to_thread(lambda: TimelineDecision.objects.get(kind='ending'))
         assert row.status == 'pending' and row.storage_incarnation is None
-        await asyncio.to_thread(f.append, f.message('last', 'Exact late final'), capture=False)
+        # As in production, the watcher indexes the late line under the writer lease: the slice
+        # leaves the journal unbound, and the decision runtime's recovery, woken after the
+        # slice commits, binds it with prepared reads.
+        await db_writer.run_under_db_write_lock(lambda: asyncio.to_thread(
+            f.append, f.message('last', 'Exact late final'), capture=False))
+        turn = await asyncio.to_thread(LogicalTurn.objects.get, pk=ticket.turn_id)
+        assert turn.storage_incarnation is None
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+        finally:
+            await worker.stop()
         turn = await asyncio.to_thread(LogicalTurn.objects.get, pk=ticket.turn_id)
         assert turn.storage_incarnation is not None
         if restart:
