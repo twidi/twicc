@@ -2,11 +2,17 @@
 section 7). Run with:
 TWICC_TIMELINE_BENCH=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
-It builds one million synthetic events (the mix of section 7), then times ``fetch_feed`` (the whole body
-of ``GET /api/timeline/``) for every case below, in three scopes (global, a workspace of 20 projects, one
-project) and two pages (the first one, a ``before`` page whose cursor is the middle of the table): 5 runs,
-the median. Bounds: a single filter answers in under 100 ms, a combination in under 500 ms. It prints a
-table of every timing and the query plans of the three slowest cases.
+It builds one million synthetic events (the mix of section 7) and ``PEER_ROWS`` peer rows (spec
+``docs/plans/2026-11-20-timeline-peer-events-spec.md``): message rows of a session, project rows (a project, no
+session) and instance rows, spread over the whole time range. With ``TWICC_TIMELINE_BENCH_HOSTILE=1`` it also adds
+``HOSTILE_ROWS`` instance ``peer_request.received`` rows, all newer than every other row: the worst case for the
+walks of the rows without a session, which read them first. Run it with:
+TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_HOSTILE=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
+
+It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in three scopes
+(global, a workspace of 20 projects, one project) and two pages (the first one, a ``before`` page whose cursor is
+the middle of the table): 5 runs, the median. Bounds: a single filter answers in under 100 ms, a combination in
+under 500 ms. It prints a table of every timing and the query plans of the three slowest cases.
 
 Combinations measured (a view, one value per panel group, with or without the session filter). The rarest
 ones are on purpose: a combination with few or no matching rows walks the most rows before the page fills.
@@ -33,6 +39,15 @@ ones are on purpose: a combination with few or no matching rows walks the most r
 |18 | waits_problems | twicc        | external_mcp  | claude_code | yes     | a session, no row                 |
 |19 | all            | settings     | agent_cli_mcp | claude_code | yes     | a session, rare author            |
 |20 | without_turns  | sessions     | automatic     | claude_code | yes     | a session, generated titles       |
+|21 | all            | peers        | peer          | claude_code | no      | the rows a peer caused            |
+|22 | all            | sessions     | peer          | codex       | no      | can match, no row: walks the most |
+|23 | without_turns  | organization | peer          | claude_code | no      | no row (a peer never organizes)   |
+|24 | all            | peers        | external_mcp, | codex       | no      | both external authors             |
+|   |                |              | peer          |             |         |                                   |
+|25 | messages       | peers        | you           | claude_code | no      | the peer messages you sent        |
+|26 | all            | peers        | external_mcp  | codex       | no      | no row (no external MCP)          |
+
+The single cases cover every family and every author, ``peers`` and ``peer`` included.
 """
 
 import os
@@ -51,6 +66,7 @@ from twicc.core.models import Project, Session, TimelineEvent, TimelineKind, Tim
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import fetch_feed, format_occurred_at, parse_request
 from twicc.core.services.timeline_filters import AUTHORS, FAMILIES, PROBLEM_REASONS, VIEWS, author_of
+from twicc.core.timeline import validate_data
 
 pytestmark = [
     pytest.mark.django_db,
@@ -67,6 +83,17 @@ SINGLE_BOUND_MS = 100
 COMBINATION_BOUND_MS = 500
 T0 = datetime(2025, 10, 26, tzinfo=UTC)
 STEP_SECONDS = 30  # one row every 30 s: about 347 days for the whole table
+T_END = T0 + timedelta(seconds=ROWS * STEP_SECONDS)  # every main row is older
+#: Peer rows added after the main rows, spread uniformly over ``T0`` to ``T_END``: 50 % ``peer_message.*`` rows of a
+#: session, 20 % project rows (``peer_message.*``, a project, no session, no provider), 30 % instance rows
+#: (``peer_request.*`` and ``peer.*``).
+PEER_ROWS = 2_000
+PEER_SESSION_SHARE, PEER_PROJECT_SHARE = 0.50, 0.20
+PEERS = 20
+#: The hostile volume (``TWICC_TIMELINE_BENCH_HOSTILE=1``): 20 requests a day for five years, all newer than
+#: every other row.
+HOSTILE = os.environ.get("TWICC_TIMELINE_BENCH_HOSTILE") == "1"
+HOSTILE_ROWS = 20 * 365 * 5
 
 BIG_PROJECT = "-bench-p000"  # ~10 % of the rows
 WORKSPACE = tuple(f"-bench-p{index:03d}" for index in range(1, 21))  # ~30 % of the rows together
@@ -84,7 +111,7 @@ KIND_SHARES = {
     **{kind: 4.95 / len(FAMILIES["organization"]) for kind in FAMILIES["organization"]},
     TimelineKind.BACKEND_STARTED: 0.025, TimelineKind.BACKEND_ENDED: 0.025,
 }
-#: Author -> share of the rows (section 7). No external MCP row at all.
+#: Author -> share of the main rows (section 7). No external MCP row at all; the peer rows add their own authors.
 AUTHOR_SHARES = {"session_agent": 60, "automatic": 25, "unknown": 8, "you": 6, "agent_cli_mcp": 1}
 #: Share of the ``process.ended`` rows with a problem reason: 10 % of 5 % = 0.5 % of all rows.
 PROBLEM_SHARE_OF_PROCESS_ENDED = 0.10
@@ -114,7 +141,27 @@ COMBINATIONS = [
     ("waits_problems", "twicc", "external_mcp", "claude_code", True),
     ("all", "settings", "agent_cli_mcp", "claude_code", True),
     ("without_turns", "sessions", "automatic", "claude_code", True),
+    ("all", "peers", "peer", "claude_code", False),
+    ("all", "sessions", "peer", "codex", False),
+    ("without_turns", "organization", "peer", "claude_code", False),
+    ("all", "peers", "external_mcp,peer", "codex", False),
+    ("messages", "peers", "you", "claude_code", False),
+    ("all", "peers", "external_mcp", "codex", False),
 ]
+
+_PEER_MESSAGE_KINDS = tuple(kind for kind in FAMILIES["peers"] if kind.startswith("peer_message."))
+_PEER_RELATION_KINDS = tuple(kind for kind in FAMILIES["peers"] if not kind.startswith("peer_message."))
+#: The peer kinds the other instance causes (spec section 4): their author is ``peer``.
+_PEER_AUTHORED_KINDS = frozenset({
+    TimelineKind.PEER_REQUEST_RECEIVED, TimelineKind.PEER_REQUEST_VERIFIED,
+    TimelineKind.PEER_MESSAGE_RECEIVED, TimelineKind.PEER_MESSAGE_RESOLVED,
+})
+#: The inbound message kinds (``direction = "in"``); the others are about a message we sent.
+_PEER_INBOUND_KINDS = frozenset({
+    TimelineKind.PEER_MESSAGE_RECEIVED, TimelineKind.PEER_MESSAGE_DELIVERED, TimelineKind.PEER_MESSAGE_DONE,
+    TimelineKind.PEER_MESSAGE_REFUSED, TimelineKind.PEER_MESSAGE_SESSION_LINKED,
+    TimelineKind.PEER_MESSAGE_PROJECT_CHANGED,
+})
 
 _NON_PROBLEM_REASONS = ("user_stop", "idle", "replaced")
 _USER_VIAS = ("ui", "cli", "rpc", "mcp_internal")
@@ -140,6 +187,97 @@ def _origin(author, kind, rng):
     else:  # agent_cli_mcp
         precision, actor, via = TimelinePrecision.EXACT, "agent", rng.choice(_AGENT_TOOL_VIAS)
     return precision, actor, via, data
+
+
+class Generated(NamedTuple):
+    """The generation facts the cases and the sanity checks need."""
+
+    rows: int  # every row: the main ones, the peer ones, the hostile ones
+    author_counts: Counter  # author -> rows, through ``author_of``
+    expected_peer_authors: Counter  # author -> peer rows (normal and hostile), as generated
+    provider_counts: Counter
+    session_counts: Counter
+    problems: int
+    session_project: list[int]
+    session_hidden: list[bool]
+
+
+def _peer_event(kind, *, index, author, rng, session_id=None, project=None, provider=None, occurred_at):
+    """One peer row of ``author`` (``peer`` or ``you``), with a minimal valid payload."""
+    peer = f"peer_bench{index % PEERS:02d}"
+    label = f"Bench peer {index % PEERS}"
+    reason = ""
+    if kind.startswith("peer_message."):
+        data = {"peer_id": peer, "message_pk": index + 1, "message_id": f"bench-message-{index}",
+                "direction": "in" if kind in _PEER_INBOUND_KINDS else "out", "title": f"Message {index}",
+                "peer_label": label}
+        if kind == TimelineKind.PEER_MESSAGE_RESOLVED:
+            data["status"] = "done"
+    elif kind == TimelineKind.PEER_RENAMED:
+        data = {"peer_id": peer, "old": label, "new": f"{label} (renamed)"}
+    elif kind.startswith("peer_request."):
+        data = {"peer_id": peer, "base_url": f"https://{peer}.example.test", "label": label, "claimed": True}
+        if kind == TimelineKind.PEER_REQUEST_CANCELLED:
+            reason = "withdrawn" if author == "peer" else "deleted"
+    else:  # peer.accepted, peer.revoked, peer.broken
+        data = {"peer_id": peer, "label": label}
+        if kind == TimelineKind.PEER_BROKEN:
+            reason = "remote_credential_rejected"
+    if author == "peer":
+        actor, via, actor_ref, actor_name = "external", "peer", peer, label
+    else:
+        actor, via, actor_ref, actor_name = "user", rng.choice(_USER_VIAS), None, None
+    return TimelineEvent(
+        session_id=session_id, project=project, kind=kind, precision=TimelinePrecision.EXACT, actor=actor, via=via,
+        actor_ref=actor_ref, actor_name=actor_name, provider=provider, reason=reason, data=validate_data(kind, data),
+        occurred_at=occurred_at,
+    )
+
+
+def _peer_author(kind, rng):
+    """``peer`` for the kinds the other instance causes and for half the acceptances, ``you`` otherwise."""
+    if kind in _PEER_AUTHORED_KINDS or (kind == TimelineKind.PEER_ACCEPTED and rng.random() < 0.5):
+        return "peer"
+    return "you"
+
+
+def _generate_peers(rng, projects, session_project, session_provider, facts):
+    """Insert the normal peer rows, then the hostile ones when asked. Updates the counters of ``facts``."""
+    events = []
+    for index in range(PEER_ROWS):
+        draw = rng.random()
+        occurred_at = T0 + timedelta(seconds=rng.random() * ROWS * STEP_SECONDS)
+        if draw < PEER_SESSION_SHARE:
+            kind = rng.choice(_PEER_MESSAGE_KINDS)
+            session = rng.randrange(SESSIONS)
+            session_id = f"bs{session:05d}"
+            place = {"session_id": session_id, "project": projects[session_project[session]],
+                     "provider": session_provider[session]}
+            facts.session_counts[session_id] += 1
+        elif draw < PEER_SESSION_SHARE + PEER_PROJECT_SHARE:
+            kind = rng.choice(_PEER_MESSAGE_KINDS)
+            place = {"project": projects[rng.choices(range(PROJECTS), weights=PROJECT_SHARES)[0]]}
+        else:
+            kind = rng.choice(_PEER_RELATION_KINDS)
+            place = {}
+        author = _peer_author(kind, rng)
+        events.append(_peer_event(kind, index=index, author=author, rng=rng, occurred_at=occurred_at, **place))
+    if HOSTILE:
+        events += [
+            _peer_event(TimelineKind.PEER_REQUEST_RECEIVED, index=PEER_ROWS + index, author="peer", rng=rng,
+                        occurred_at=T_END + timedelta(seconds=(index + 1) * STEP_SECONDS))
+            for index in range(HOSTILE_ROWS)
+        ]
+    for event in events:
+        generated = "peer" if event.actor == "external" else "you"
+        author = author_of({"kind": event.kind, "precision": event.precision, "actor": event.actor, "via": event.via,
+                            "data": event.data})
+        assert author == generated, (event.kind, event.actor, event.via, author)
+        facts.author_counts[author] += 1
+        facts.expected_peer_authors[generated] += 1
+        facts.provider_counts[event.provider] += 1
+    TimelineEvent.objects.bulk_create(events, batch_size=BATCH)
+    return len(events)
 
 
 def _generate():
@@ -199,7 +337,10 @@ def _generate():
                 occurred_at=T0 + timedelta(seconds=index * STEP_SECONDS + rng.random() * (STEP_SECONDS - 1)),
             ))
         TimelineEvent.objects.bulk_create(events, batch_size=BATCH)
-    return author_counts, provider_counts, session_counts, problems, session_project, session_hidden
+    facts = Generated(ROWS, author_counts, Counter(), provider_counts, session_counts, problems, session_project,
+                      session_hidden)
+    peer_rows = _generate_peers(rng, projects, session_project, session_provider, facts)
+    return facts._replace(rows=ROWS + peer_rows)
 
 
 class Timing(NamedTuple):
@@ -251,18 +392,26 @@ def _plans(params):
 
 def test_filtered_feed_speed():
     started = time.perf_counter()
-    author_counts, provider_counts, session_counts, problems, session_project, session_hidden = _generate()
-    print(f"\nGenerated {ROWS} events in {time.perf_counter() - started:.0f} s")
+    facts = _generate()
+    total, session_counts = facts.rows, facts.session_counts
+    session_project, session_hidden = facts.session_project, facts.session_hidden
+    print(f"\nGenerated {total} events ({ROWS} main, {total - ROWS} peer, hostile={HOSTILE}) "
+          f"in {time.perf_counter() - started:.0f} s")
 
-    # The mix of section 7, measured through the same rules as the filter (``author_of``).
-    author_share = {author: 100 * author_counts[author] / ROWS for author in AUTHORS}
+    # The mix of section 7 plus the generated peer rows, measured through the same rules as the filter (``author_of``).
+    author_share = {author: 100 * facts.author_counts[author] / total for author in AUTHORS}
     print("Authors (%):", {author: round(share, 2) for author, share in author_share.items()})
-    for author, expected in {**AUTHOR_SHARES, "external_mcp": 0}.items():
-        assert abs(author_share[author] - expected) <= 1, (author, author_share[author])
-    print("Providers (%):", {key: round(100 * value / ROWS, 3) for key, value in provider_counts.items()})
-    print(f"Problems: {100 * problems / ROWS:.3f} %")
+    for author in AUTHORS:
+        expected_rows = AUTHOR_SHARES.get(author, 0) * ROWS / 100 + facts.expected_peer_authors[author]
+        assert abs(author_share[author] - 100 * expected_rows / total) <= 1, (author, author_share[author])
+    assert facts.author_counts["external_mcp"] == 0
+    print("Providers (%):", {key: round(100 * value / total, 3) for key, value in facts.provider_counts.items()})
+    print(f"Problems: {100 * facts.problems / total:.3f} %")
     hidden_rows = sum(count for sid, count in session_counts.items() if session_hidden[int(sid[2:])])
-    print(f"Hidden sessions: {sum(session_hidden)} ({100 * hidden_rows / ROWS:.2f} % of the rows)")
+    print(f"Hidden sessions: {sum(session_hidden)} ({100 * hidden_rows / total:.2f} % of the rows)")
+    sessionless = TimelineEvent.objects.filter(session_id__isnull=True)
+    print(f"Project rows: {sessionless.filter(project__isnull=False).count()}, instance peer rows: "
+          f"{sessionless.filter(project__isnull=True, kind__in=FAMILIES['peers']).count()}")
     scopes = {
         "global": ({}, range(PROJECTS)),
         "workspace": ({"project_ids": ",".join(WORKSPACE)}, range(1, 21)),
@@ -270,10 +419,10 @@ def test_filtered_feed_speed():
     }
     for name, (params, _) in scopes.items():
         ids = params.get("project_ids", "").split(",") if params else None
-        rows = TimelineEvent.objects.filter(project_id__in=ids).count() if ids else ROWS
-        print(f"Scope {name}: {100 * rows / ROWS:.1f} % of the rows")
+        rows = TimelineEvent.objects.filter(project_id__in=ids).count() if ids else total
+        print(f"Scope {name}: {100 * rows / total:.1f} % of the rows")
 
-    middle = TimelineEvent.objects.order_by("occurred_at", "id")[ROWS // 2]
+    middle = TimelineEvent.objects.order_by("occurred_at", "id")[total // 2]
     pages = {"first": {}, "before": {"before": f"{format_occurred_at(middle.occurred_at)},{middle.id}"}}
 
     results: list[Timing] = []

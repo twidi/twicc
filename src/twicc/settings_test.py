@@ -44,6 +44,7 @@ paths._undo_env_load()
 #    tests; a test that needs any other variable sets it itself.
 _TEST_SWITCHES = frozenset({
     "TWICC_CLAUDE_INTEGRATION", "TWICC_CODEX_INTEGRATION", "TWICC_UPDATE_FIXTURES", "TWICC_TIMELINE_BENCH",
+    "TWICC_TIMELINE_BENCH_HOSTILE",
 })
 for _key in [key for key in os.environ if key.startswith("TWICC_") and key not in _TEST_SWITCHES]:
     del os.environ[_key]
