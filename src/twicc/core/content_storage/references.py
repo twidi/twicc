@@ -213,7 +213,8 @@ def bind_persisted_items(
     # Ingestion owns exact-reference promotion. A binding alone only fences the graph.
     certificates = [certificate for root in roots - owners
                     if (certificate := capture_plaintext_certificate(root, metadata=metadata)) is not None]
-    invalidate_roots(roots)
+    # The owners' own epochs move too: a native child's certificate covers its own references.
+    invalidate_roots(roots | owners)
     for certificate in certificates:
         carry_plaintext_certificate(certificate, metadata=metadata)
     from twicc.core.content_storage.ingestion import record_ingestion_bindings

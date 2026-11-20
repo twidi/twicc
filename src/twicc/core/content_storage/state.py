@@ -209,30 +209,32 @@ def invalidate_roots(
 
 
 def capture_plaintext_certificate(
-    root_id: str, *, metadata: Mapping[str, Mapping | None] | None = None, storage_fields: Mapping | None = None,
+    session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None, storage_fields: Mapping | None = None,
 ) -> RootStorageSnapshot | None:
     """Capture a current certificate only while persisted policy still requires plaintext.
 
     Wall-clock aging can permit compression without changing the epoch. Runtime
     activity cannot turn that old certificate into proof of current plaintext.
-    ``metadata`` rows feed the root decision. ``storage_fields`` holds the root's
-    storage-state columns, read in this transaction with no write to the root row since.
+    ``metadata`` rows feed the decision. ``storage_fields`` holds the session's
+    storage-state columns, read in this transaction with no write to its row since.
+
+    A certificate covers one session's own references: a root's, or a native
+    child's (:func:`_certificate_counts`). The child keeps its own epoch, moved by
+    its own reference changes and when it leaves cold policy. The snapshot's
+    ``root_id`` names the certified session.
     """
     _require_writer_transaction()
-    decision = _resolve_root_decisions(
-        [root_id], timezone.now(), frozenset(), cold_from_fields, metadata=metadata,
-    )[root_id]
-    if not decision.resolved or decision.root_id != root_id or decision.is_cold:
+    if not _certificate_counts(session_id, metadata=metadata):
         return None
     fields = storage_fields
     if fields is None:
-        fields = Session.objects.filter(pk=root_id).values(*STORAGE_STATE_FIELDS).first()
+        fields = Session.objects.filter(pk=session_id).values(*STORAGE_STATE_FIELDS).first()
     if (fields is None or not fields['storage_incarnation']
             or fields['content_storage_version'] != CONTENT_STORAGE_VERSION
             or fields['content_state_epoch'] is None
             or fields['plaintext_verified_epoch'] != fields['content_state_epoch']):
         return None
-    return RootStorageSnapshot(root_id, fields['storage_incarnation'], fields['content_state_epoch'])
+    return RootStorageSnapshot(session_id, fields['storage_incarnation'], fields['content_state_epoch'])
 
 
 def carry_plaintext_certificate(
@@ -240,15 +242,14 @@ def carry_plaintext_certificate(
 ) -> bool:
     """Carry caller-owned plaintext preservation evidence to this transaction's final epoch.
 
-    The caller proves every changed root reference is plaintext, or that only
-    descendants/lifecycle metadata changed. Never use this to finish restoration.
-    ``metadata`` rows feed the root decision only: the epoch is always read again.
+    The caller proves every changed reference of the certified session is
+    plaintext, or that only descendants/lifecycle metadata changed. Never use
+    this to finish restoration. ``metadata`` rows feed the decision only: the
+    epoch is always read again. The certified session is a root or a native
+    child (:func:`capture_plaintext_certificate`).
     """
     _require_writer_transaction()
-    decision = _resolve_root_decisions(
-        [snapshot.root_id], timezone.now(), frozenset(), cold_from_fields, metadata=metadata,
-    )[snapshot.root_id]
-    if not decision.resolved or decision.root_id != snapshot.root_id or decision.is_cold:
+    if not _certificate_counts(snapshot.root_id, metadata=metadata):
         return False
     epoch = Session.objects.values_list('content_state_epoch', flat=True).get(pk=snapshot.root_id)
     return bool(Session.objects.filter(
@@ -256,6 +257,47 @@ def carry_plaintext_certificate(
         content_storage_version=CONTENT_STORAGE_VERSION, content_state_epoch=epoch,
         plaintext_verified_epoch=snapshot.epoch,
     ).update(plaintext_verified_epoch=epoch))
+
+
+def certify_probed_plaintext_session(session_id: str) -> bool:
+    """Certify a session without certificate whose own references this transaction proved plaintext.
+
+    The session is a root or a native child (:func:`capture_plaintext_certificate`).
+    The caller proves every reference of the session: a full ``session_plaintext_metadata``
+    probe in this writer transaction, then each reference bound after it. As for a
+    capture, only persisted policy counts: runtime activity never makes a session
+    certified. The epoch is read again: the certificate names this transaction's
+    final epoch, and any later change of the session's references moves the epoch past it.
+    """
+    _require_writer_transaction()
+    if not _certificate_counts(session_id):
+        return False
+    fields = Session.objects.filter(pk=session_id).values(*STORAGE_STATE_FIELDS).first()
+    if (fields is None or not fields['storage_incarnation']
+            or fields['content_storage_version'] != CONTENT_STORAGE_VERSION
+            or fields['content_state_epoch'] is None):
+        return False
+    return bool(Session.objects.filter(
+        pk=session_id, storage_incarnation=fields['storage_incarnation'],
+        content_storage_version=CONTENT_STORAGE_VERSION, content_state_epoch=fields['content_state_epoch'],
+    ).update(plaintext_verified_epoch=fields['content_state_epoch']))
+
+
+def _certificate_counts(session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None) -> bool:
+    """Whether persisted policy lets a certificate of this session count: resolved ancestry, hot.
+
+    Compression places each session by its own lifecycle (``resolve_content_decisions``):
+    a native child can turn cold, and be compressed, while its root stays hot. A child's
+    certificate therefore needs both its root and itself hot. A root's own lifecycle is
+    its root decision. Runtime activity never counts.
+    """
+    now = timezone.now()
+    decision = _resolve_root_decisions([session_id], now, frozenset(), cold_from_fields, metadata=metadata)[session_id]
+    if not decision.resolved or decision.is_cold:
+        return False
+    if decision.root_id == session_id:
+        return True
+    return not resolve_content_decisions([session_id], now, frozenset(), metadata=metadata)[session_id].is_cold
 
 
 def iter_native_tree_session_pages(

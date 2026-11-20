@@ -320,7 +320,8 @@ def certified_root_new_lines(replay: SliceReplay) -> None:
     captures = Spy(replay.monkeypatch, lifecycle, "capture_plaintext_certificate")
     carries = Spy(replay.monkeypatch, ingestion, "carry_plaintext_certificate")
     replay.sync(ROOT, lines[5:8])
-    assert captures.results == [None, None]
+    # Two root captures, stale by then, and the uncertified child a1 the root slice changes.
+    assert captures.results == [None, None, None]
     assert carries.results and carries.results[-1] is True
 
 

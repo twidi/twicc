@@ -50,9 +50,11 @@ def lifecycle_change(session_ids: Iterable[str], *, defer_plaintext_inspection: 
         # Compare persisted policy. Runtime activity may precede the timestamp write.
         old_decisions = resolve_content_decisions(ids, timezone.now(), frozenset(), metadata=before_rows)
         # ``before_rows`` are still current: nothing is written between their read and these captures.
-        certificates = {root: capture_plaintext_certificate(root, metadata=before_rows,
-                                                            storage_fields=before_rows.get(root))
-                        for root in set(old_roots.values())}
+        # A changed native child's own certificate spares its probe below: its epoch only moves when it
+        # leaves cold policy, and its certificate never counts while cold, so no carry is needed.
+        certificates = {sid: capture_plaintext_certificate(sid, metadata=before_rows,
+                                                           storage_fields=before_rows.get(sid))
+                        for sid in set(old_roots.values()) | set(ids)}
         yield
         after_rows = load_native_metadata(ids, ancestors=False)
         after = {sid: after_rows[sid] for sid in ids if after_rows[sid] is not None}
@@ -72,22 +74,34 @@ def lifecycle_change(session_ids: Iterable[str], *, defer_plaintext_inspection: 
                               for field in ('type', 'parent_session_id')) for identity in changed)
         schedule_cold_invalidation(changed | roots, mappings=mappings, lifecycle_session_ids=changed)
         decisions = resolve_content_decisions(changed, timezone.now(), active_session_ids.get(), metadata=after_rows)
-        from twicc.core.content_storage.ingestion import ingestion_preserves_plaintext
+        from twicc.core.content_storage.ingestion import ingestion_preserves_plaintext, record_plaintext_probe
+
+        def plaintext_unproven(sid):
+            # The plaintext probe's storage fields in ``after_rows`` are still current: nothing has been
+            # written since their read. A passing probe also serves the enclosing ingestion of the same
+            # session: it certifies the root at its end instead of probing again at the next slice.
+            if defer_plaintext_inspection:
+                return True
+            if session_plaintext_metadata(sid, fields=after_rows[sid]):
+                record_plaintext_probe(sid)
+                return False
+            return True
 
         # Deferred inspection retains a targeted obligation; a root proof covers only its own references.
-        # The plaintext probe's storage fields in ``after_rows`` are still current: nothing has been
-        # written since their read.
         targets = {sid for sid, decision in decisions.items()
                    if decision.resolved and not decision.is_cold
                    and (old_decisions[sid].is_cold
                         or (certificates.get(sid) is None and not ingestion_preserves_plaintext(sid)
-                            and (defer_plaintext_inspection
-                                 or not session_plaintext_metadata(sid, fields=after_rows[sid]))))}
+                            and plaintext_unproven(sid)))}
         # ``invalidate_roots`` decides its targets' promotion from ``after_rows`` after its own epoch
         # UPDATE, and each carry resolves its root from them after that UPDATE and earlier carries. These
         # writes change only storage-state columns, never the ancestry or cold-policy columns the decisions
         # read; each carry still reads the epoch it compares.
-        invalidate_roots(roots, promotion_targets=targets, metadata=after_rows)
+        # Compression never moves an epoch: it only places cold sessions, whose certificates never
+        # count. A session leaving cold policy may hold compressed references under a certificate from
+        # before its cold period: its own epoch moves (a root's already does, as a root).
+        formerly_cold = {sid for sid in changed if old_decisions[sid].is_cold}
+        invalidate_roots(roots | formerly_cold, promotion_targets=targets, metadata=after_rows)
         for root in roots:
             certificate = certificates.get(root)
             if certificate is not None:

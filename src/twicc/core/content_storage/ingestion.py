@@ -16,16 +16,35 @@ from twicc.core.content_storage.references import (
 )
 from twicc.core.content_storage.session_policy import content_decision_from_fields, resolve_content_decisions
 from twicc.core.content_storage.state import (
-    capture_plaintext_certificate, carry_plaintext_certificate, ensure_known_storage_incarnation,
-    ensure_storage_incarnation, invalidate_roots, native_root_ids, resolve_root_decision,
+    capture_plaintext_certificate, carry_plaintext_certificate, certify_probed_plaintext_session,
+    ensure_known_storage_incarnation, ensure_storage_incarnation, invalidate_roots, native_root_ids,
+    resolve_root_decision, session_plaintext_metadata,
 )
 from twicc.core.content_storage.types import ContentBinding, RootStorageSnapshot
 from twicc.core.models import Session, SessionItem, SessionItemContent
 
 INSERT_BATCH_SIZE = 50
-_ingestion_proof: ContextVar[tuple[str, set[int | None], RootStorageSnapshot | None] | None] = ContextVar(
-    'content_ingestion_proof', default=None,
-)
+
+
+class _IngestionProof:
+    """The plaintext evidence of one ingestion transaction, for its session.
+
+    ``certificate`` is the session's certificate captured before the first write, or None.
+    ``required_ids`` holds every content row this ingestion bound. ``plaintext_probed``
+    records a full plaintext probe of the session that passed in this transaction
+    (:func:`record_plaintext_probe`): the final probe then runs only when it can pass.
+    """
+
+    __slots__ = ('certificate', 'plaintext_probed', 'required_ids', 'session_id')
+
+    def __init__(self, session_id: str, certificate: RootStorageSnapshot | None):
+        self.session_id = session_id
+        self.required_ids: set[int | None] = set()
+        self.certificate = certificate
+        self.plaintext_probed = False
+
+
+_ingestion_proof: ContextVar[_IngestionProof | None] = ContextVar('content_ingestion_proof', default=None)
 
 
 def _require_transaction() -> None:
@@ -44,7 +63,7 @@ def ingestion_plaintext_change(session: Session, *, metadata: Mapping[str, Mappi
     """
     _require_transaction()
     proof = _ingestion_proof.get()
-    if proof is not None and proof[0] == session.id:
+    if proof is not None and proof.session_id == session.id:
         yield
         return
     if metadata is None:
@@ -53,21 +72,14 @@ def ingestion_plaintext_change(session: Session, *, metadata: Mapping[str, Mappi
         certificate = capture_plaintext_certificate(
             session.id, metadata=metadata, storage_fields=metadata.get(session.id),
         )
-    required_ids = set()
-    token = _ingestion_proof.set((session.id, required_ids, certificate))
+    proof = _IngestionProof(session.id, certificate)
+    token = _ingestion_proof.set(proof)
     try:
         yield
         if certificate is not None:
             # Only exact newly bound references are examined; existing root rows
             # remain covered by the certificate captured before the first write.
-            ids = iter(required_ids)
-            complete = True
-            while batch := list(islice(ids, INSERT_BATCH_SIZE * 2)):
-                rows = SessionItemContent.objects.filter(pk__in=batch)
-                if rows.count() != len(batch) or rows.exclude(codec='plain', dictionary_id=None).exists():
-                    complete = False
-                    break
-            if complete:
+            if _bound_references_plaintext(proof.required_ids):
                 carry_plaintext_certificate(certificate)
             else:
                 # An incomplete exact-reference promotion remains genuine demand.
@@ -76,27 +88,51 @@ def ingestion_plaintext_change(session: Session, *, metadata: Mapping[str, Mappi
 
                 priority = write_priority.get()
                 transaction.on_commit(lambda: request_root_promotion(session.id, priority=priority))
+        elif proof.plaintext_probed and session_plaintext_metadata(session.id):
+            # No certificate yet, and a full probe in this transaction passed. The probe runs again
+            # after the last write: it alone proves the final state, whatever ran in between. The
+            # session (a root or a native child) pays it once: later slices carry its certificate.
+            certify_probed_plaintext_session(session.id)
     finally:
         _ingestion_proof.reset(token)
+
+
+def _bound_references_plaintext(required_ids: set[int | None]) -> bool:
+    """Whether every content row bound by this ingestion exists in plaintext."""
+    ids = iter(required_ids)
+    while batch := list(islice(ids, INSERT_BATCH_SIZE * 2)):
+        rows = SessionItemContent.objects.filter(pk__in=batch)
+        if rows.count() != len(batch) or rows.exclude(codec='plain', dictionary_id=None).exists():
+            return False
+    return True
 
 
 def ingestion_preserves_plaintext(session_id: str) -> bool:
     """Identify hot lifecycle writes whose exact references the outer ingestion still owns."""
     proof = _ingestion_proof.get()
-    return proof is not None and proof[0] == session_id and proof[2] is not None
+    return proof is not None and proof.session_id == session_id and proof.certificate is not None
+
+
+def record_plaintext_probe(session_id: str) -> None:
+    """Record that a full plaintext probe of the ingested session passed in this transaction.
+
+    Probes of any other session are ignored: the enclosing ingestion only certifies its own session.
+    """
+    proof = _ingestion_proof.get()
+    if proof is not None and proof.session_id == session_id:
+        proof.plaintext_probed = True
 
 
 def record_ingestion_bindings(bindings: Sequence[ContentBinding]) -> None:
     """Retain the exact changed root references within the active ingestion transaction."""
     proof = _ingestion_proof.get()
     if proof is not None:
-        session_id, required_ids, _ = proof
         for binding in bindings:
-            if binding.session_id == session_id:
+            if binding.session_id == proof.session_id:
                 # A missing required current slot must fail final proof. The original slot is optional.
-                required_ids.add(binding.current_id)
+                proof.required_ids.add(binding.current_id)
                 if binding.original_id is not None:
-                    required_ids.add(binding.original_id)
+                    proof.required_ids.add(binding.original_id)
 
 
 def initialize_ingestion_session(

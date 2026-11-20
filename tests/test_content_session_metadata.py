@@ -305,7 +305,8 @@ def storage_epochs(session_id):
     pytest.param('root', False, 7, id='root-unchanged'),
     pytest.param('child', False, 8, id='child-unchanged'),
     pytest.param('root', True, 10, id='root-changed'),
-    pytest.param('child', True, 13, id='child-changed'),
+    # The changed child's own certificate spares its plaintext probe.
+    pytest.param('child', True, 12, id='child-changed'),
 ])
 def test_lifecycle_change_budget(target, changed, budget, django_assert_num_queries):
     from django.db import transaction
@@ -353,8 +354,9 @@ def test_carry_uses_after_write_policy():
     demoted, _demoted_child = make_certified_tree('demoted', root_kwargs=recent, child_kwargs=recent)
     other, _other_child = make_certified_tree('other', root_kwargs=recent, child_kwargs=recent)
     update_lifecycle(Session.objects.filter(pk=demoted.id), type='subagent', parent_session=other)
-    # A former root is no longer a native root after the write: the carry refuses.
-    assert storage_epochs(demoted.id) == (5, 4)
+    # A former root becomes a hot native child: its certificate covers its own references, unchanged
+    # by the move, so the carry keeps it. The new root's certificate was not captured: it goes stale.
+    assert storage_epochs(demoted.id) == (5, 5)
     assert storage_epochs(other.id) == (5, 4)
 
 
@@ -376,7 +378,9 @@ def test_bulk_lifecycle_change_keeps_wakeups_and_epochs(effects, django_capture_
                              ['bulk1-child', 'bulk1-root', 'bulk2-root'])]
     assert storage_epochs('bulk1-root') == (5, 4)
     assert storage_epochs('bulk2-root') == (5, 4)
-    assert storage_epochs('bulk1-child') == (4, 4)
+    # The child leaves cold policy too: its epoch moves, so its certificate from before the
+    # cold period, when compression may have placed its bytes, stops counting.
+    assert storage_epochs('bulk1-child') == (5, 4)
 
 
 def test_lifecycle_change_with_a_deleted_row(effects, django_capture_on_commit_callbacks):

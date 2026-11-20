@@ -852,7 +852,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 2,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -3310,7 +3310,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 3,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -4562,7 +4562,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -5030,7 +5030,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -5741,7 +5741,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -5865,14 +5865,14 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
             "plaintext_verified_epoch": null
           },
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000b2",
             "incarnation_set": true,
@@ -6179,14 +6179,14 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
             "plaintext_verified_epoch": null
           },
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000b2",
             "incarnation_set": true,
@@ -6713,7 +6713,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -7594,7 +7594,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -12420,7 +12420,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 1,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -12860,7 +12860,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 2,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,
@@ -13319,7 +13319,7 @@
         ],
         "sessions": [
           {
-            "content_state_epoch": null,
+            "content_state_epoch": 3,
             "content_storage_version": null,
             "id": "019f0000-0000-7000-8000-0000000000a1",
             "incarnation_set": true,

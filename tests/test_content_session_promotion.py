@@ -483,7 +483,10 @@ def test_restart_recovers_hot_extracted_child_without_child_epochs(
         row.refresh_from_db()
     assert [exclusive.codec, shared.codec, sibling_exclusive.codec] == ['plain', 'plain', 'zstd']
     child.refresh_from_db()
-    assert child.content_state_epoch is child.plaintext_verified_epoch is None
+    # Promotion never certifies a child: only a passing probe of a live slice does. Unarchiving
+    # moved the child's own epoch once (it left cold policy); runtime activity moves none.
+    assert child.plaintext_verified_epoch is None
+    assert child.content_state_epoch == (None if active else 1)
 
 
 def test_plain_child_recovery_and_publication_read_only_metadata(content_row_factory):
