@@ -31,7 +31,9 @@ VIA_CLI = "cli"
 VIA_RPC = "rpc"
 VIA_MCP_INTERNAL = "mcp_internal"
 VIA_MCP_EXTERNAL = "mcp_external"
-VIA_VALUES = frozenset({VIA_UI, VIA_CLI, VIA_RPC, VIA_MCP_INTERNAL, VIA_MCP_EXTERNAL})
+#: A request made by a peer TwiCC instance (spec 2026-11-20-timeline-peer-events §6.1): ``actor = external``.
+VIA_PEER = "peer"
+VIA_VALUES = frozenset({VIA_UI, VIA_CLI, VIA_RPC, VIA_MCP_INTERNAL, VIA_MCP_EXTERNAL, VIA_PEER})
 
 #: Column widths of ``TimelineEvent.via`` / ``actor_ref`` / ``actor_name`` (a test pins the model to them).
 VIA_MAX_LENGTH = 20

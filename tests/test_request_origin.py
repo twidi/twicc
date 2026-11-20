@@ -22,7 +22,7 @@ def test_each_entry_path_builds_its_row_of_the_mapping_table(origin, expected):
 
 
 def test_constants_are_pinned_to_the_spec():
-    assert VIA_VALUES == {"ui", "cli", "rpc", "mcp_internal", "mcp_external"}
+    assert VIA_VALUES == {"ui", "cli", "rpc", "mcp_internal", "mcp_external", "peer"}
     assert (VIA_MAX_LENGTH, ACTOR_REF_MAX_LENGTH, ACTOR_NAME_MAX_LENGTH) == (20, 255, 80)
     assert DEFAULT_ORIGIN == UI_ORIGIN == RequestOrigin("user", "ui")
     assert SYSTEM_ORIGIN == RequestOrigin("system")

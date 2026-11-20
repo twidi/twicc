@@ -2426,6 +2426,25 @@ class TimelineKind(models.TextChoices):
     WORKFLOW_ENDED = "workflow.ended", "Workflow ended"
     BACKEND_STARTED = "backend.started", "Backend started"
     BACKEND_ENDED = "backend.ended", "Backend ended"
+    # Peer messaging (spec 2026-11-20-timeline-peer-events).
+    PEER_REQUEST_RECEIVED = "peer_request.received", "Peer request received"
+    PEER_REQUEST_SENT = "peer_request.sent", "Peer request sent"
+    PEER_REQUEST_VERIFIED = "peer_request.verified", "Peer request verified"
+    PEER_REQUEST_REFUSED = "peer_request.refused", "Peer request refused"
+    PEER_REQUEST_CANCELLED = "peer_request.cancelled", "Peer request cancelled"
+    PEER_ACCEPTED = "peer.accepted", "Peer accepted"
+    PEER_REVOKED = "peer.revoked", "Peer revoked"
+    PEER_BROKEN = "peer.broken", "Peer broken"
+    PEER_RENAMED = "peer.renamed", "Peer renamed"
+    PEER_MESSAGE_RECEIVED = "peer_message.received", "Peer message received"
+    PEER_MESSAGE_DELIVERED = "peer_message.delivered", "Peer message delivered"
+    PEER_MESSAGE_DONE = "peer_message.done", "Peer message done"
+    PEER_MESSAGE_REFUSED = "peer_message.refused", "Peer message refused"
+    PEER_MESSAGE_SESSION_LINKED = "peer_message.session_linked", "Peer message session linked"
+    PEER_MESSAGE_PROJECT_CHANGED = "peer_message.project_changed", "Peer message project changed"
+    PEER_MESSAGE_SENT = "peer_message.sent", "Peer message sent"
+    PEER_MESSAGE_FAILED = "peer_message.failed", "Peer message failed"
+    PEER_MESSAGE_RESOLVED = "peer_message.resolved", "Peer message resolved"
 
 
 class TimelinePrecision(models.TextChoices):

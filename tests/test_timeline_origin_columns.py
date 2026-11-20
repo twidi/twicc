@@ -32,7 +32,7 @@ def test_widths_nullability_and_constants_are_pinned():
         assert field.max_length == width and field.null is True and field.db_index is False, name
         assert not any(name in index.fields for index in meta.indexes), name
     assert (VIA_MAX_LENGTH, ACTOR_REF_MAX_LENGTH, ACTOR_NAME_MAX_LENGTH) == (20, 255, 80)
-    assert VIA_VALUES == {"ui", "cli", "rpc", "mcp_internal", "mcp_external"}
+    assert VIA_VALUES == {"ui", "cli", "rpc", "mcp_internal", "mcp_external", "peer"}
     assert all(len(value) <= VIA_MAX_LENGTH for value in VIA_VALUES)
 
 

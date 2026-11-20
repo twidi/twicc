@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 class SessionCreatedData(NamedTuple):
@@ -156,6 +156,46 @@ class BackendEndedData(NamedTuple):
     machine_restarted: bool | None = None
 
 
+class PeerRequestData(NamedTuple):
+    # ``peer_request.*``. The row's ``reason`` says why a request ended: ``peer_request.cancelled`` holds
+    # "withdrawn" | "deleted" | "reconnect_cancelled" | "local_address_changed" | "local_address_disabled" | "revoked";
+    # ``peer_request.refused`` holds "" or "revoked".
+    peer_id: str
+    base_url: str
+    label: str | None = None  # local name, else claimed name, else None
+    claimed: bool = False  # label is a name the other instance claims
+    direction: str = "received"  # "received" | "sent": which request the row is about
+    reconnect: bool = False
+
+
+class PeerData(NamedTuple):
+    # ``peer.accepted``, ``peer.revoked``, ``peer.broken`` (its ``reason`` is the ``PeerBrokenReason`` value).
+    peer_id: str
+    label: str | None = None
+    claimed: bool = False
+
+
+class PeerRenamedData(NamedTuple):
+    peer_id: str
+    old: str
+    new: str
+
+
+class PeerMessageData(NamedTuple):
+    # ``peer_message.*``. Never the message text, its attachments or the delivery note.
+    peer_id: str
+    message_pk: int
+    message_id: str
+    direction: str  # "in" | "out"
+    title: str = ""
+    peer_label: str | None = None
+    peer_claimed: bool = False
+    status: str | None = None  # peer_message.resolved: "delivered" | "done" | "refused"
+    redelivery: bool = False  # peer_message.delivered
+    old_project_id: str | None = None  # peer_message.project_changed
+    new_project_id: str | None = None
+
+
 #: ``None`` means "no payload allowed".
 PAYLOAD_TYPES: dict[str, type | None] = {
     TimelineKind.SESSION_CREATED: SessionCreatedData,
@@ -185,6 +225,24 @@ PAYLOAD_TYPES: dict[str, type | None] = {
     TimelineKind.WORKFLOW_ENDED: WorkflowEndedData,
     TimelineKind.BACKEND_STARTED: BackendStartedData,
     TimelineKind.BACKEND_ENDED: BackendEndedData,
+    TimelineKind.PEER_REQUEST_RECEIVED: PeerRequestData,
+    TimelineKind.PEER_REQUEST_SENT: PeerRequestData,
+    TimelineKind.PEER_REQUEST_VERIFIED: PeerRequestData,
+    TimelineKind.PEER_REQUEST_REFUSED: PeerRequestData,
+    TimelineKind.PEER_REQUEST_CANCELLED: PeerRequestData,
+    TimelineKind.PEER_ACCEPTED: PeerData,
+    TimelineKind.PEER_REVOKED: PeerData,
+    TimelineKind.PEER_BROKEN: PeerData,
+    TimelineKind.PEER_RENAMED: PeerRenamedData,
+    TimelineKind.PEER_MESSAGE_RECEIVED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_DELIVERED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_DONE: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_REFUSED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_SESSION_LINKED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_PROJECT_CHANGED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_SENT: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_FAILED: PeerMessageData,
+    TimelineKind.PEER_MESSAGE_RESOLVED: PeerMessageData,
 }
 
 #: ``ended`` kind -> its ``started`` kind. An ``ended`` row repeats the data of its
