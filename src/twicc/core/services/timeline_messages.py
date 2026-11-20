@@ -15,6 +15,7 @@ from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, SessionType, TimelineDecision, TimelineEvent, TimelineKind
 from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read
+from twicc.core.session_queries import message_items
 from twicc.core.services.session_timeline import record_event_sync
 from twicc.core.services.timeline_compactions import capture_source_compaction_request
 from twicc.providers.helpers import get_provider_helpers
@@ -204,8 +205,7 @@ def capture_message_context(session, *, before, occurred_at, input_origins=(), v
             if identity in seen:
                 continue
             if item.kind == ItemKind.ASSISTANT_MESSAGE:
-                group = (_dedupe_claude_records(read(SessionItem.objects.filter(session_id=session.id,
-                    line_num__lt=before, message_id=item.message_id)))
+                group = (_dedupe_claude_records(read(message_items(session.id, item.message_id, below=before)))
                     if session.provider == 'claude_code' else [(item, parsed, refs)])
                 data = _eligible_group(session, group, verified)
                 if data is None:

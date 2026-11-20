@@ -69,7 +69,7 @@ from twicc.core.models import (
     Share,
     ToolResultLink,
 )
-from twicc.core.session_queries import aggregate_tool_state
+from twicc.core.session_queries import aggregate_tool_state, message_items
 from twicc.git import is_git_root_related, read_head_branch, resolve_git_from_path
 from twicc.inline_artifacts.publications import merge_publications
 from twicc.providers.enrichment_cache import BorrowedEnrichment, EnrichmentCache
@@ -2128,6 +2128,27 @@ class BaseSessionCompute:
     # Live (watcher) orchestration — concrete in later steps
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _extend_open_group(session_id: str, head: int, tail: int) -> set[int]:
+        """Move the tail of the open group starting at line ``head`` to line ``tail``.
+
+        Returns the pre-existing lines whose metadata changed: the group's lines
+        before ``tail``, and ``head`` when an ALWAYS item starts the group (its
+        suffix opened it). A group's lines all sit at or after its head. That
+        ``line_num`` bound makes SQLite use the ``(session_id, line_num)`` index:
+        without it, and without ``ANALYZE`` statistics (TwiCC runs none), SQLite
+        picks the ``group_head`` index and reads that head's rows in every session,
+        thousands for a small head.
+        """
+        members = SessionItem.objects.filter(session_id=session_id, line_num__gte=head, group_head=head)
+        modified = set(members.filter(line_num__lt=tail).values_list('line_num', flat=True))
+        members.update(group_tail=tail)
+        if SessionItem.objects.filter(
+            session_id=session_id, line_num=head, display_level=ItemDisplayLevel.ALWAYS,
+        ).update(group_tail=tail):
+            modified.add(head)
+        return modified
+
     def find_open_group_head(
         self, session_id: str, before_line_num: int
     ) -> int | None:
@@ -2201,35 +2222,7 @@ class BaseSessionCompute:
                 item.group_head = open_group_head
                 item.group_tail = item.line_num
 
-                # Get line_nums of pre-existing items that will be updated
-                affected_collapsibles = SessionItem.objects.filter(
-                    session_id=session_id,
-                    group_head=open_group_head,
-                    line_num__lt=item.line_num,
-                ).values_list('line_num', flat=True)
-                modified_line_nums.update(affected_collapsibles)
-
-                # Check if ALWAYS started this group
-                always_starter = SessionItem.objects.filter(
-                    session_id=session_id,
-                    line_num=open_group_head,
-                    display_level=ItemDisplayLevel.ALWAYS,
-                ).exists()
-                if always_starter:
-                    modified_line_nums.add(open_group_head)
-
-                # Update all items in group with new tail
-                SessionItem.objects.filter(
-                    session_id=session_id,
-                    group_head=open_group_head,
-                ).update(group_tail=item.line_num)
-
-                # Also update ALWAYS item if it started the group (via suffix)
-                SessionItem.objects.filter(
-                    session_id=session_id,
-                    line_num=open_group_head,
-                    display_level=ItemDisplayLevel.ALWAYS,
-                ).update(group_tail=item.line_num)
+                modified_line_nums.update(self._extend_open_group(session_id, open_group_head, item.line_num))
             else:
                 # Start new group
                 item.group_head = item.line_num
@@ -2242,35 +2235,7 @@ class BaseSessionCompute:
             if has_prefix and open_group_head is not None:
                 item.group_head = open_group_head
 
-                # Get line_nums of pre-existing items that will be updated
-                affected_collapsibles = SessionItem.objects.filter(
-                    session_id=session_id,
-                    group_head=open_group_head,
-                    line_num__lt=item.line_num,
-                ).values_list('line_num', flat=True)
-                modified_line_nums.update(affected_collapsibles)
-
-                # Check if ALWAYS started this group
-                always_starter = SessionItem.objects.filter(
-                    session_id=session_id,
-                    line_num=open_group_head,
-                    display_level=ItemDisplayLevel.ALWAYS,
-                ).exists()
-                if always_starter:
-                    modified_line_nums.add(open_group_head)
-
-                # Update all items in group with new tail (this item)
-                SessionItem.objects.filter(
-                    session_id=session_id,
-                    group_head=open_group_head,
-                ).update(group_tail=item.line_num)
-
-                # Also update ALWAYS item if it started the group
-                SessionItem.objects.filter(
-                    session_id=session_id,
-                    line_num=open_group_head,
-                    display_level=ItemDisplayLevel.ALWAYS,
-                ).update(group_tail=item.line_num)
+                modified_line_nums.update(self._extend_open_group(session_id, open_group_head, item.line_num))
 
             # Suffix: group_tail stays null until next item arrives and connects
             # (will be updated by the next item's compute_item_metadata_live)
@@ -4708,8 +4673,7 @@ class BaseSessionCompute:
                 message_id = message.get('id') if isinstance(message, dict) else None
                 if message_id and message_id not in checked_message_ids:
                     checked_message_ids.add(message_id)
-                    if SessionItem.objects.filter(
-                        session_id=session.id, message_id=message_id, line_num__lt=current_line_num,
+                    if message_items(session.id, message_id, below=current_line_num).filter(
                         context_usage__isnull=False,
                     ).exists():
                         seen_message_ids.add(message_id)

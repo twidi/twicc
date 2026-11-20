@@ -66,6 +66,31 @@ def aggregate_tool_state(links_qs) -> dict:
     return aggregated
 
 
+def message_items(session_id: str, message_id: str, *, below: int | None = None, through: int | None = None):
+    """The items of one provider message (``SessionItem.message_id``) in one session, as a queryset.
+
+    ``below`` keeps ``line_num < below``, ``through`` keeps ``line_num <= through``.
+    TwiCC runs no ``ANALYZE``: without statistics, SQLite plans ``session_id`` and
+    ``message_id`` with a ``line_num`` bound or order through ``(session_id, line_num)``,
+    or breaks the tie between the single-column indexes toward ``session_id``, and
+    reads the whole session or its prefix. Here ``session_id`` compares unindexed
+    (``+session_id``): only the ``message_id`` index can serve, and a message has a
+    few rows across all sessions. Never add a plain ``session_id`` comparison to the
+    result: it would bring the session read back.
+    """
+    from django.db.models.lookups import Exact
+
+    from twicc.core.models import SessionItem
+    from twicc.core.query_hints import unindexed
+
+    query = SessionItem.objects.filter(Exact(unindexed('session_id'), session_id), message_id=message_id)
+    if below is not None:
+        query = query.filter(line_num__lt=below)
+    if through is not None:
+        query = query.filter(line_num__lte=through)
+    return query
+
+
 def parse_line_ranges(raw_ranges) -> Q | None:
     """Parse repeated ``range`` query values into a combined OR ``Q`` on ``line_num``.
 

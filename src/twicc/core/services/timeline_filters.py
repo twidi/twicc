@@ -20,12 +20,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import NamedTuple
 
-from django.db.models import CharField, F, Func, Q, TextField, Value
+from django.db.models import Q, TextField, Value
 from django.db.models.fields.json import KT
 from django.db.models.functions import Coalesce
 from django.db.models.lookups import Exact, In
 
 from twicc.core.models import TimelineKind, TimelinePrecision
+from twicc.core.query_hints import unindexed
 from twicc.request_origin import (
     ACTOR_AGENT,
     ACTOR_EXTERNAL,
@@ -122,18 +123,6 @@ class TimelineFilter(NamedTuple):
     authors: tuple[str, ...] = ()
     providers: tuple[str, ...] = ()
     session_id: str | None = None
-
-
-def unindexed(column: str) -> Func:
-    """``+column``: the column, kept out of the planner's index choice.
-
-    SQLite (no ANALYZE, as in production) picks an index from any plain comparison on an indexed column,
-    which can be the wrong one: a ``kind IN (...)`` drives ``idx_timeline_kind`` and sorts every matching
-    row, a second scope column steals the index of the first. With a unary plus the comparison still
-    filters, but no index serves it. Built from Django expressions, not raw SQL: the column compiles
-    through the alias machinery, so it names the right table in a join or in a same-model subquery (``U0``).
-    """
-    return Func(F(column), template="+%(expressions)s", output_field=CharField())
 
 
 def kind_in(*kinds: str) -> Q:

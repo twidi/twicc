@@ -15,6 +15,7 @@ from django.db.models import Max, Q
 from twicc.core.content_storage.readers import effective_current
 from twicc.core.models import Session, SessionItem
 from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _read
+from twicc.core.session_queries import message_items
 
 _SESSION_LIMIT = 32
 _INTERVAL_LIMIT = 16
@@ -214,7 +215,7 @@ class _SourceReads:
             groups = []
             for identity, group in grouped.items():
                 if identity.kind == 'claude_message':
-                    query = SessionItem.objects.filter(session_id=self.session_id, message_id=identity.native_id)
+                    query = message_items(self.session_id, identity.native_id)
                     # Capture proof metadata before decoding. A concurrent rewrite
                     # must not pair old parsed records with a newer content FK.
                     hydration_metadata = {row[0]: row for row in query.values_list(*_METADATA)}
@@ -292,9 +293,7 @@ class _SourceReads:
                 pk__in=self.legacy).values_list('pk', 'content')) != self.legacy:
             return False
         for message_id, ceiling, members in self.boundaries:
-            query = SessionItem.objects.filter(session_id=self.session_id, message_id=message_id)
-            if ceiling is not None:
-                query = query.filter(line_num__lte=ceiling)
+            query = message_items(self.session_id, message_id, through=ceiling)
             if tuple(query.order_by('pk').values_list('pk', flat=True)) != members:
                 return False
         for floor, ceiling in set(self.insertion_bounds):

@@ -2,7 +2,7 @@
 
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.core.content_storage.readers import iter_current_items
-from twicc.core.models import SessionItem
+from twicc.core.session_queries import message_items
 from twicc.providers.helpers import get_provider_helpers
 
 
@@ -66,8 +66,7 @@ def _groups(session, records):
         if kind != 'claude_message':
             hydrated.append(group[:1])
             continue
-        complete = _dedupe_claude_records(_read(
-            session, SessionItem.objects.filter(session_id=session.id, message_id=identity)))
+        complete = _dedupe_claude_records(_read(session, message_items(session.id, identity)))
         if complete:
             hydrated.append(complete)
     yield from sorted(hydrated, key=lambda group: group[0][0].line_num)

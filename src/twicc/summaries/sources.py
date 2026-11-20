@@ -11,6 +11,7 @@ from twicc.context_injection import _CONTEXT_BLOCK_RE, _INSTRUCTION_BLOCK_RE
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services.message_sources import _canonical, _groups, _read
+from twicc.core.session_queries import message_items
 from twicc.inline_artifacts.publications import (
     _code_ranges, _colon_block, _comment_block, _comment_inline, _line_offsets, parse_inline_artifact_blocks,
 )
@@ -234,9 +235,10 @@ def _snapshot_data(event):
     session = Session.objects.filter(pk=event.session_id, provider=event.provider).first()
     lines = ()
     if session is not None and refs:
-        query = SessionItem.objects.filter(session_id=session.id)
         if identity is not None and session.provider == 'claude_code':
-            query = query.filter(message_id=identity.native_id)
+            query = message_items(session.id, identity.native_id)
+        else:
+            query = SessionItem.objects.filter(session_id=session.id)
         records = (record for record in _read(session, query) if set(refs).intersection(record[2]))
         for group in _groups(session, records):
             current_text, current_lines = _assembled(session, group)
