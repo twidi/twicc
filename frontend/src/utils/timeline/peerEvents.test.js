@@ -124,6 +124,38 @@ test('appends the title, truncated', () => {
     assert.ok(!vm.tooltip.split('\n').includes('Deploy notes'))
 })
 
+test('cuts a long peer label like a title, with the full label in the tooltip', () => {
+    // A claimed name comes from an unauthenticated request and can be 255 characters long.
+    const long = `${'A'.repeat(200)}-claimed`
+    const cases = [
+        ['peer_request.received', relation({ label: long, claimed: true }), {}],
+        ['peer.broken', relation({ label: long }), { reason: 'local_address_changed' }],
+        ['peer_message.received', message({ peer_label: long, peer_claimed: true }), {}],
+    ]
+    for (const [kind, data, fields] of cases) {
+        const vm = describe(kind, data, fields)
+        const label = vm.parts.find((part) => part.type === 'value')
+        assert.equal(label.text.length, 80, kind)
+        assert.ok(label.text.endsWith('…'), kind)
+        assert.ok(!text(vm).includes(long), kind)
+        assert.ok(vm.tooltip.split('\n').includes(long), `${kind}: the full label is in the tooltip`)
+    }
+    // A label used as the address (no stored label) is cut too.
+    const address = `https://${'a'.repeat(120)}.example`
+    const byAddress = describe('peer_request.received', relation({ label: null, base_url: address }))
+    assert.equal(byAddress.parts.find((part) => part.type === 'value').text.length, 80)
+    assert.ok(byAddress.tooltip.split('\n').includes(address))
+    // A long label and a long title: both are cut, both full texts are in the tooltip.
+    const title = 't'.repeat(120)
+    const both = describe('peer_message.received', message({ peer_label: long, title }))
+    assert.ok(both.tooltip.split('\n').includes(long))
+    assert.ok(both.tooltip.split('\n').includes(title))
+    // A short label stays whole and out of the tooltip.
+    const short = describe('peer.revoked', relation(), { actor: 'user', via: null })
+    assert.equal(text(short), 'Relationship with Alice revoked')
+    assert.ok(!short.tooltip.split('\n').includes('Alice'))
+})
+
 test('a data string never becomes message syntax', () => {
     const vm = describe('peer_message.received', message({ peer_label: '{label} @:x <b>', title: '{title} | %' }))
     assert.equal(text(vm), 'Message from {label} @:x <b>: {title} | %')

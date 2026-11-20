@@ -9,7 +9,7 @@ import { i18n } from '../../i18n/index.js'
 // The peer label, the address and the message title come from data (some from an unauthenticated request): they stay
 // plain strings in value parts, never message syntax, and the components render them as TEXT.
 
-import { truncateText } from './eventTime.js'
+import { TITLE_MAX, truncateText } from './eventTime.js'
 import { messageParts, textPart, valuePart } from './parts.js'
 
 /** The 18 peer kinds: relation (`peer_request.*`, `peer.*`) and message (`peer_message.*`) rows. */
@@ -20,8 +20,6 @@ export const PEER_KINDS = new Set([
     'peer_message.session_linked', 'peer_message.project_changed', 'peer_message.sent', 'peer_message.failed',
     'peer_message.resolved',
 ])
-
-const TITLE_MAX = 80
 
 const key = (name) => `session.timeline.peer.${name}`
 
@@ -65,12 +63,19 @@ const MESSAGE_KEYS = {
 /**
  * The label of the peer: its stored label, else the address the user typed (request rows), else "a peer".
  *
- * @returns {{part: Object, claimed: boolean, isAddress: boolean}}
+ * The label can come from an unauthenticated request (a claimed name, up to 255 characters): the wording shows it cut
+ * like a title, and `tooltip` holds the full text when it is cut (empty otherwise).
+ *
+ * @returns {{part: Object, claimed: boolean, isAddress: boolean, tooltip: string[]}}
  */
 function peerLabel(label, claimed, address) {
-    if (label) return { part: valuePart(label), claimed: claimed === true, isAddress: false }
-    if (address) return { part: valuePart(address), claimed: false, isAddress: true }
-    return { part: valuePart(i18n.global.t(key('unknownPeer'))), claimed: false, isAddress: false }
+    const shown = (text) => {
+        const cut = truncateText(text, TITLE_MAX)
+        return { part: valuePart(cut.text), tooltip: cut.truncated ? [text] : [] }
+    }
+    if (label) return { ...shown(label), claimed: claimed === true, isAddress: false }
+    if (address) return { ...shown(address), claimed: false, isAddress: true }
+    return { part: valuePart(i18n.global.t(key('unknownPeer'))), claimed: false, isAddress: false, tooltip: [] }
 }
 
 function describeRequest(event, data) {
@@ -88,7 +93,7 @@ function describeRequest(event, data) {
     }
     // The address is a tag, unless it is already the label.
     const tags = [peer.claimed ? i18n.global.t(key('claimedTag')) : null, address && !peer.isAddress ? address : null]
-    return { icon, severity: 'neutral', parts: messageParts(key(name), { peer: peer.part }), tags }
+    return { icon, severity: 'neutral', parts: messageParts(key(name), { peer: peer.part }), tags, tooltip: peer.tooltip }
 }
 
 function describeRelation(event, data) {
@@ -102,7 +107,7 @@ function describeRelation(event, data) {
         default: [name, icon, severity] = [lookup(BROKEN_REASONS, event.reason) ?? 'broken', 'link-slash', 'warning']
     }
     const tags = [peer.claimed ? i18n.global.t(key('claimedTag')) : null]
-    return { icon, severity, parts: messageParts(key(name), { peer: peer.part }), tags }
+    return { icon, severity, parts: messageParts(key(name), { peer: peer.part }), tags, tooltip: peer.tooltip }
 }
 
 function describeRenamed(data) {
@@ -132,7 +137,7 @@ function describeMessage(event, data) {
         [name, icon] = MESSAGE_KEYS[event.kind]
     }
     let parts = messageParts(key(name), { peer: peer.part })
-    const tooltip = []
+    const tooltip = [...peer.tooltip]
     const title = asString(data.title)
     if (title) {
         const cut = truncateText(title, TITLE_MAX)
@@ -161,5 +166,5 @@ export function describePeerEvent(event, data) {
     if (event.kind.startsWith('peer_request.')) described = describeRequest(event, data)
     else if (event.kind === 'peer.renamed') described = describeRenamed(data)
     else described = describeRelation(event, data)
-    return { ...described, tooltip: [], action: { type: 'peers-manager', peerId: asString(data.peer_id) } }
+    return { tooltip: [], ...described, action: { type: 'peers-manager', peerId: asString(data.peer_id) } }
 }

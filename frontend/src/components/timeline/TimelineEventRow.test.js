@@ -1160,6 +1160,8 @@ test('clicking a peer row wording dispatches the action', async (t) => {
     const [wording] = byClass(root, 'timeline-wording')
     assert.equal(wording.type, 'button')
     assert.equal(wording.props.type, 'button')
+    // The action opens a dialog (the peers manager or the message dialog).
+    assert.equal(wording.props['aria-haspopup'], 'dialog')
     assert.match(classesOf(wording), /timeline-wording--action/)
     assert.equal(textOf(wording), 'Relationship with Alice revoked')
     wording.props.onClick({ detail: 1 })
@@ -1174,4 +1176,5 @@ test('clicking a peer row wording dispatches the action', async (t) => {
     // Any other row keeps a plain wording.
     const plain = await render(t, [make('turn.started')])
     assert.equal(byClass(plain, 'timeline-wording')[0].type, 'span')
+    assert.equal(byClass(plain, 'timeline-wording')[0].props?.['aria-haspopup'], undefined)
 })

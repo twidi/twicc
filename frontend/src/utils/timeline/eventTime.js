@@ -127,6 +127,9 @@ export function formatFullTime(ms, { locale, timeZone } = {}) {
     return new Date(ms).toLocaleString(locale ?? i18n.global.locale.value, { dateStyle: 'medium', timeStyle: 'medium', timeZone })
 }
 
+/** The max length of a title (and of a peer label) in a row's wording; the full text goes in the tooltip. */
+export const TITLE_MAX = 80
+
 /**
  * Cut `text` to about `max` characters, ending with an ellipsis. The full text is meant for the tooltip.
  *

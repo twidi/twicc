@@ -11,7 +11,7 @@ import { i18n } from '../../i18n/index.js'
 import { validAnswerRecords } from './answerRecords.js'
 import { describeAuthor } from './authorLabel.js'
 import { describeBackgroundWork } from './backgroundBadge.js'
-import { ESTIMATED_MARK, formatClock, formatFullTime, parseOccurredAt, splitFirstLine, truncateText } from './eventTime.js'
+import { ESTIMATED_MARK, TITLE_MAX, formatClock, formatFullTime, parseOccurredAt, splitFirstLine, truncateText } from './eventTime.js'
 import { formatFullDateTime } from '../date.js'
 import { arrowPart, messageParts, textPart, valuePart } from './parts.js'
 import { PEER_KINDS, describePeerEvent } from './peerEvents.js'
@@ -19,7 +19,6 @@ import { describeQuestionAnswers } from './questionAnswers.js'
 import { describeSettingsChange } from './settingsDiff.js'
 import { sessionMention } from './sessions.js'
 
-const TITLE_MAX = 80
 const TOOL_MAX = 40
 
 /**

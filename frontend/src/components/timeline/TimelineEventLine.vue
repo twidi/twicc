@@ -76,7 +76,7 @@ function onWordingClick() {
                 :is="answersToggle || actionButton ? 'button' : 'span'"
                 class="timeline-wording"
                 :class="{ 'timeline-answers-toggle': answersToggle, 'timeline-wording--action': actionButton }"
-                v-bind="answersToggle ? { type: 'button', 'aria-expanded': answersOpen ? 'true' : 'false', 'aria-controls': answersId } : actionButton ? { type: 'button' } : {}"
+                v-bind="answersToggle ? { type: 'button', 'aria-expanded': answersOpen ? 'true' : 'false', 'aria-controls': answersId } : actionButton ? { type: 'button', 'aria-haspopup': 'dialog' } : {}"
                 @click="onWordingClick"
             >
                 <TimelineWordingPart v-for="(part, index) in wording.lead" :key="index" :part="part" />
