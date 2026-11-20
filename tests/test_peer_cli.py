@@ -20,6 +20,7 @@ def _passthrough(monkeypatch):
         return await factory()
     monkeypatch.setattr("twicc.core.services.peer_mutation.run_under_db_write_lock", _p)
     monkeypatch.setattr("twicc.core.services.peer_messages.run_under_db_write_lock", _p)
+    monkeypatch.setattr("twicc.core.services.timeline_peers.run_under_db_write_lock", _p)
 
 
 @pytest.fixture(autouse=True)

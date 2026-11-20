@@ -102,6 +102,7 @@ def peer_db_lock_passthrough(monkeypatch):
         return await factory()
 
     monkeypatch.setattr("twicc.core.services.peer_mutation.run_under_db_write_lock", _passthrough)
+    monkeypatch.setattr("twicc.core.services.timeline_peers.run_under_db_write_lock", _passthrough)
 
 
 @pytest.mark.django_db(transaction=True)

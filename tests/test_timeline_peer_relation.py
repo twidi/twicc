@@ -550,6 +550,10 @@ def test_a_timeline_failure_never_breaks_the_mutation(client, peer_host, broadca
         raise RuntimeError("boom")
 
     monkeypatch.setattr("twicc.core.services.timeline_peers.record_event_sync", boom)
+    failures = []
+    monkeypatch.setattr(
+        "twicc.core.services.timeline_peers.logger.exception", lambda message, *args: failures.append(message % args),
+    )
 
     # Budgeted path.
     assert _post(client, "/peer/handshake/request/", _request_body()).status_code == 201
@@ -567,6 +571,12 @@ def test_a_timeline_failure_never_breaks_the_mutation(client, peer_host, broadca
     assert not Peer.objects.filter(pk=received_id).exists()
     assert Peer.objects.get(pk=active.id).name == "Robert"
     assert TimelineEvent.objects.count() == 0
+    # Each of the three writes failed inside its helper, which logged it and returned.
+    assert failures == [
+        "Timeline peer request event peer_request.received could not be written",
+        "Timeline peer event peer.renamed could not be written",
+        "Timeline peer request event peer_request.refused could not be written",
+    ]
 
 
 def test_excluded_events_write_no_row(client, peer_host, broadcasts, monkeypatch):
