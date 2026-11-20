@@ -1036,11 +1036,12 @@ async def receive_peer_message(peer, body: dict) -> tuple[int, dict]:
     if existing_status is not None:
         return 202, {"status": existing_status}
     await broadcast_peer_message_received(message)
-    # ``message.peer`` is the fresh peer read under the lock in ``_store``.
-    await timeline_peers.record_peer_message_event(
+    # ``message.peer`` is the fresh peer read under the lock in ``_store``. Shielded: a client disconnect
+    # during the wait for the write lock must not lose the row.
+    await asyncio.shield(timeline_peers.record_peer_message_event(
         TimelineKind.PEER_MESSAGE_RECEIVED, message, peer=message.peer,
         origin=timeline_peers.peer_origin(message.peer, timeline_peers.peer_label(message.peer)),
-    )
+    ))
     return 202, {"status": "pending"}
 
 
@@ -1083,11 +1084,12 @@ async def apply_status_callback(peer, message_id: str, status) -> tuple[int, dic
         return 200, {}
     await broadcast_peer_message_updated(message)
     # Only the first resolution is kept (``unchanged`` above): one row at most per sent message. The
-    # label comes from the authenticated ``peer``: ``message`` has no ``select_related`` peer.
-    await timeline_peers.record_peer_message_event(
+    # label comes from the authenticated ``peer``: ``message`` has no ``select_related`` peer. Shielded: a
+    # client disconnect during the wait for the write lock must not lose the row.
+    await asyncio.shield(timeline_peers.record_peer_message_event(
         TimelineKind.PEER_MESSAGE_RESOLVED, message, peer=peer,
         origin=timeline_peers.peer_origin(peer, timeline_peers.peer_label(peer)), status=status,
-    )
+    ))
     return 200, {}
 
 
@@ -1410,10 +1412,11 @@ async def mark_delivered(
         envelope = build_delivery_envelope(peer, message, note)
         redelivery = message.status == PeerMessageStatus.DELIVERED
         await _mark_delivered(message, session_id=session_id, note=note)
-        await timeline_peers.record_peer_message_event(
+        # Shielded: a client disconnect during the wait for the write lock must not lose the row.
+        await asyncio.shield(timeline_peers.record_peer_message_event(
             TimelineKind.PEER_MESSAGE_DELIVERED, message, peer=peer, redelivery=redelivery,
             without_session=message.delivered_to_session_id is None,
-        )
+        ))
     await _notify_status(peer, message.message_id, "delivered")
     return True, envelope, []
 
@@ -1501,7 +1504,8 @@ async def _resolve_without_agent(message, target) -> tuple[bool, list[PeerError]
 
         await run_under_db_write_lock(lambda: sync_to_async(_apply)())
         await broadcast_peer_message_updated(message)
-        await timeline_peers.record_peer_message_event(kind, message, peer=peer)
+        # Shielded: a client disconnect during the wait for the write lock must not lose the row.
+        await asyncio.shield(timeline_peers.record_peer_message_event(kind, message, peer=peer))
     await _notify_status(peer, message.message_id, target.value)
     return True, []
 

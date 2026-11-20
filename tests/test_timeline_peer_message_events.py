@@ -1,5 +1,7 @@
 """Timeline rows of the peer message write sites (spec 2026-11-20-timeline-peer-events, §4.2, §5.1, §6)."""
 
+import asyncio
+
 import orjson
 import pytest
 from django.test import AsyncClient
@@ -18,9 +20,10 @@ from twicc.core.models import (
     TimelineEvent,
     TimelineKind,
 )
-from twicc.core.services import peer_messages
+from twicc.core.services import peer_messages, peer_mutation
 from twicc.core.services.peer_tokens import mint_token
 from twicc.peer import inbound_views
+from twicc.request_origin import agent_cli_origin, origin_scope
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -340,6 +343,25 @@ def test_sent_row_is_placed_by_its_session(monkeypatch):
     assert _place(row) == (session.id, session.project_id)
 
 
+def test_agent_authored_send_row_names_the_agent(monkeypatch):
+    """A send under an agent origin (``twicc peer-send`` from a session): the row names that session."""
+    _active_peer()
+    session = _session("agent")
+    _patch_post_message(monkeypatch, 202)
+
+    async def send():
+        with origin_scope(agent_cli_origin(session.id)):
+            return await peer_messages.send_peer_message_from_payload(
+                {"peer": "alice", "title": "T", "text": TEXT, "origin_session_id": session.id},
+            )
+
+    assert _run(send).success
+    [row] = _rows()
+    assert row.kind == TimelineKind.PEER_MESSAGE_SENT
+    assert (row.actor, row.via, row.actor_ref) == ("agent", "cli", session.id)
+    assert _place(row) == (session.id, session.project_id)
+
+
 # ── peer_message.resolved ───────────────────────────────────────────────────
 
 def test_resolution_callback_row(client):
@@ -383,3 +405,82 @@ def test_message_rows_never_store_the_text(client, monkeypatch):
         assert "text" not in row.data
         dumped = orjson.dumps(row.data).decode()
         assert TEXT not in dumped and "private note" not in dumped
+
+
+# ── Cancellation: the paths that answer or call back a peer ─────────────────
+
+def _make_pending_sent_peer():
+    return Peer.objects.create(
+        name="bob", base_url="https://bob.example.com", state=PeerState.PENDING_SENT, token_ours=mint_token(),
+        paired_local_base_url=ME, code_confirmed_at=timezone.now(),
+    )
+
+
+def _cancelled_sites():
+    """[id, setup() -> call factory, expected kind] of each shielded timeline write."""
+    def receive():
+        peer = _active_peer()
+        return lambda: peer_messages.receive_peer_message(peer, _wire_body())
+
+    def status_callback():
+        peer = _active_peer()
+        message = _out_message(peer)
+        return lambda: peer_messages.apply_status_callback(peer, message.message_id, PeerMessageStatus.DONE)
+
+    def delivered():
+        message = _in_message(_active_peer())
+        target = _session("target")
+        return lambda: peer_messages.mark_delivered(message, session_id=target.id)
+
+    def done():
+        message = _in_message(_active_peer())
+        return lambda: peer_messages.mark_done(message)
+
+    def request_received():
+        return lambda: peer_mutation.register_incoming_request(
+            display_name="carol", base_url="https://carol.example.com", token="tok-" + "c" * 40,
+        )
+
+    def accepted():
+        peer = _make_pending_sent_peer()
+        return lambda: peer_mutation.apply_handshake_accept(peer.id, token="their-token", display_name="bob-remote")
+
+    return [
+        pytest.param(receive, TimelineKind.PEER_MESSAGE_RECEIVED, id="receive_peer_message"),
+        pytest.param(status_callback, TimelineKind.PEER_MESSAGE_RESOLVED, id="apply_status_callback"),
+        pytest.param(delivered, TimelineKind.PEER_MESSAGE_DELIVERED, id="mark_delivered"),
+        pytest.param(done, TimelineKind.PEER_MESSAGE_DONE, id="resolve_without_agent"),
+        pytest.param(request_received, TimelineKind.PEER_REQUEST_RECEIVED, id="register_incoming_request"),
+        pytest.param(accepted, TimelineKind.PEER_ACCEPTED, id="apply_handshake_accept"),
+    ]
+
+
+@pytest.mark.parametrize(("setup", "kind"), _cancelled_sites())
+def test_cancelled_request_still_writes_its_row(monkeypatch, setup, kind):
+    """A client disconnect cancels the request while its timeline write waits for the write lock: the row
+    is still written once the lock is free."""
+    call = setup()
+    state = {}
+
+    async def blocking_lock(coro_factory):
+        # Stand-in for the write lock of the timeline writes only: it blocks until the test releases it.
+        state["waiting"].set()
+        await state["release"].wait()
+        result = await coro_factory()
+        state["written"].set()
+        return result
+
+    monkeypatch.setattr("twicc.core.services.timeline_peers.run_under_db_write_lock", blocking_lock)
+
+    async def scenario():
+        state.update(waiting=asyncio.Event(), release=asyncio.Event(), written=asyncio.Event())
+        request = asyncio.create_task(call())
+        await asyncio.wait_for(state["waiting"].wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        state["release"].set()
+        await asyncio.wait_for(state["written"].wait(), 5)
+
+    _run(scenario)
+    assert [row.kind for row in _rows()] == [kind]

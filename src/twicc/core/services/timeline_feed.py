@@ -235,7 +235,8 @@ def visible_sessions_q(*, include_muted: bool = False) -> Q:
     nullable column (``NOT (session_id IN (...) AND session_id IS NOT NULL)``): an instance row (``session_id IS
     NULL``) survives, where a bare ``NOT IN`` would be NULL for it as soon as one session is hidden. The comparison
     sits under a ``NOT``, so it never drives an index: each page query keeps its own index choice.
-    A second uncorrelated subquery excludes muted sessions unless explicitly included.
+    A second uncorrelated subquery excludes muted sessions unless explicitly included. It reads once through its own
+    partial index ``idx_session_muted`` (``mute_on_user_turn = True``); with ``include_muted`` it is absent.
     """
     visible = ~Q(session_id__in=Session.objects.filter(hidden=True).values("id"))
     if include_muted:

@@ -26,6 +26,7 @@ to ``active``. Never decide from an instance fetched before the lock.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import hmac
@@ -951,11 +952,12 @@ async def register_incoming_request(*, display_name: str, base_url: str, token: 
     await _emit(action, obj)
     # A new request, a reconnection or a crossed request. A request on a request already pending
     # (``peer_updated``) writes no row (spec §4.1, §10).
+    # Shielded: a client disconnect during the wait for the write lock must not lose the row.
     if action == "peer_request_received":
-        await timeline_peers.record_unauthenticated_peer_request_event(
+        await asyncio.shield(timeline_peers.record_unauthenticated_peer_request_event(
             TimelineKind.PEER_REQUEST_RECEIVED, obj, label=timeline_peers.claimed_label(obj),
             reconnect=obj.state in (PeerState.BROKEN, PeerState.REVOKED),
-        )
+        ))
     return status, body
 
 
@@ -1112,5 +1114,6 @@ async def apply_handshake_accept(peer_id: str, *, token: str, display_name: str)
     status, body, action, obj = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
     await _emit(action, obj)
     if action == "peer_accepted":
-        await _record_accepted_by_peer(obj)
+        # Shielded: a client disconnect during the wait for the write lock must not lose the row.
+        await asyncio.shield(_record_accepted_by_peer(obj))
     return status, body

@@ -53,3 +53,14 @@ def test_feed_visibility_subqueries_search_their_partial_indexes():
     assert "USING INDEX idx_session_muted" in feed_plan
     assert "USING INDEX idx_session_hidden" in feed_plan
     assert "SCAN U0" not in feed_plan
+
+
+def test_feed_with_muted_sessions_keeps_only_the_hidden_subquery():
+    """With ``include_muted``, the page query has no muted subquery, and its hidden subquery keeps its index."""
+    queryset = TimelineEvent.objects.filter(visible_sessions_q(include_muted=True)).order_by("-occurred_at", "-id")[:51]
+    sql, _params = queryset.query.sql_with_params()
+    assert "mute_on_user_turn" not in sql
+    feed_plan = plan(queryset)
+    assert "USING INDEX idx_session_hidden" in feed_plan
+    assert "idx_session_muted" not in feed_plan
+    assert "SCAN U0" not in feed_plan

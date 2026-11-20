@@ -6,7 +6,8 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
 from twicc.core.models import (
-    Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, PeerState, Project, Session, TimelineKind,
+    Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, PeerState, Project, Session, TimelineEvent,
+    TimelineKind,
 )
 from twicc.core.services.session_timeline import record_event_sync
 from twicc.core.services.timeline_feed import serialize_event
@@ -206,3 +207,56 @@ def test_the_redaction_reads_current_state_in_one_query_per_table(session):
     with CaptureQueriesContext(connection) as captured:
         redact_peer_items(items)
     assert len(captured) == 2
+
+
+_MISSING = object()
+
+
+def _raw_message_row(kind, message, **overrides):
+    """A message row whose stored payload is then overridden (``_MISSING`` drops the key): a malformed or future
+    row, which the write-time validation would refuse."""
+    row = _message_row(kind, message)
+    data = {**row.data, **overrides}
+    data = {key: value for key, value in data.items() if value is not _MISSING}
+    TimelineEvent.objects.filter(pk=row.pk).update(data=data)
+    row.refresh_from_db()
+    return row
+
+
+def test_unknown_direction_is_treated_as_inbound():
+    peer = _peer()
+    message = _message(peer, "pm_unknown")  # pending: no target session
+    for direction in ("sideways", None, 1, _MISSING):
+        item = redacted(_raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, direction=direction))
+        assert "title" not in item["data"] and "message_id" not in item["data"], direction
+    # Only an explicit "out" keeps them.
+    item = redacted(_raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, direction="out"))
+    assert (item["data"]["title"], item["data"]["message_id"]) == ("Remote title", "pm_unknown")
+
+
+def test_malformed_message_pk_hides_the_inbound_title(session):
+    peer = _peer()
+    # Delivered to a session: a well-formed row of it shows its title. Its pk is 1, the value of ``True``.
+    message = _message(peer, "pm_routed", pk=1, status=PeerMessageStatus.DELIVERED, delivered_to_session=session)
+    well_formed = redacted(_raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message))
+    assert (well_formed["data"]["title"], well_formed["data"]["message_id"]) == ("Remote title", "pm_routed")
+    rows = [
+        _raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, message_pk=_MISSING),
+        _raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, message_pk=None),
+        _raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, message_pk=str(message.pk)),
+        _raw_message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message, message_pk=True),
+    ]
+    for row, item in zip(rows, redacted(*rows), strict=True):
+        assert "title" not in item["data"] and "message_id" not in item["data"], row.data.get("message_pk")
+
+
+def test_cancelled_sent_request_keeps_the_active_peer_id():
+    peer = _peer()
+    row = _request_row(TimelineKind.PEER_REQUEST_CANCELLED, peer, label="Alice", claimed=False, direction="sent",
+                       origin=RequestOrigin("user", "ui"), reason="deleted")
+    item = redacted(row)
+    assert item["data"] == {"peer_id": peer.id, "direction": "sent", "reconnect": False, "peer_name": "Alice"}
+    assert item["reason"] == "deleted"
+    # The same row about a received request is a claimed row: no id.
+    received = redacted(_request_row(TimelineKind.PEER_REQUEST_CANCELLED, peer, reason="withdrawn"))
+    assert "peer_id" not in received["data"]
