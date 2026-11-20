@@ -64,6 +64,7 @@ from twicc.core.models import (
     AgentRunEnd,
     AgentRunEndSource,
     Session,
+    SessionHistoryFact,
     SessionItem,
     SessionType,
     Share,
@@ -2365,6 +2366,14 @@ class BaseSessionCompute:
     def get_spawn_metas_for_tree(self, session: Session) -> dict[str, SpawnMetaInfo]:
         return {}
 
+    def get_spawn_meta_for_tree(self, session: Session, agent_id: str) -> SpawnMetaInfo | None:
+        """The one spawn metadata entry of ``agent_id`` in ``session``'s tree, or None.
+
+        Same result as ``get_spawn_metas_for_tree(session).get(agent_id)``; a provider
+        whose metadata is stored per agent overrides it to read that entry alone.
+        """
+        return self.get_spawn_metas_for_tree(session).get(agent_id)
+
     def extract_agent_spawn_ack(self, parsed_json: dict) -> tuple[str, str] | None:
         return None
 
@@ -2710,7 +2719,10 @@ class BaseSessionCompute:
             return None
         owners = (list(owner_ids) if owner_ids is not None else
                   [root.id, *Session.objects.filter(parent_session_id=root.id).values_list("id", flat=True)])
-        info = (metas if metas is not None else self.get_spawn_metas_for_tree(root)).get(completion.task_id)
+        if self._tree_call_launched_no_agent(owners, completion.tool_use_id):
+            return None
+        info = (metas.get(completion.task_id) if metas is not None
+                else self.get_spawn_meta_for_tree(root, completion.task_id))
         if info is not None:
             if info.launcher_session_id not in owners:
                 return None
@@ -2766,6 +2778,28 @@ class BaseSessionCompute:
             tool_use_id=completion.tool_use_id, tool_use_line_num=item.line_num,
             is_background=True, started_at=item.timestamp)
 
+    @staticmethod
+    def _tree_call_launched_no_agent(owner_ids, tool_use_id) -> bool:
+        """Whether current facts prove ``tool_use_id`` is a call of the tree that launched no agent.
+
+        A background shell's completion names its ``Bash`` call, in the root or in any
+        subagent. Tool use ids are unique, so such a call leaves no spawn to find in any
+        owner: without this answer the resolution reads every owner's calls. One indexed
+        statement per page of owners. Only facts that carry ``is_agent: false``, in sessions
+        whose facts are current, answer; anything else resolves as before.
+        """
+        owner_ids = list(owner_ids)
+        facts = []
+        for offset in range(0, len(owner_ids), 500):
+            facts.extend(SessionHistoryFact.objects.filter(
+                kind=HistoryFactKind.TOOL_CALL, key=tool_use_id, session_id__in=owner_ids[offset:offset + 500],
+            ).values_list("session_id", "data"))
+        if not facts or any(data.get("is_agent") is not False for _session_id, data in facts):
+            return False
+        holder_ids = {session_id for session_id, _data in facts}
+        holders = list(Session.objects.filter(id__in=holder_ids).only("provider", "compute_version"))
+        return len(holders) == len(holder_ids) and all(history_facts_are_current(holder) for holder in holders)
+
     def apply_queue_completion(self, root_session_id, completion) -> AgentLinkUpdate | None:
         """Recover the spawn link a root-file queue completion proves (design §6.1).
 
@@ -2775,6 +2809,13 @@ class BaseSessionCompute:
         root = Session.objects.get(id=root_session_id)
         child = Session.objects.filter(id=completion.task_id).first()
         if child is not None and child.parent_session_id != root.id:
+            return None
+        # A recovered queue link is always a background one for the completion's own tool id:
+        # an existing link that is already background, or names another call, keeps
+        # ``_create_recovered_agent_link`` from changing anything. Skip the resolution then:
+        # most completions arrive long after their spawn was linked.
+        existing = AgentLink.objects.filter(agent_id=completion.task_id).first()
+        if existing is not None and (existing.is_background or existing.tool_use_id != completion.tool_use_id):
             return None
         # A child may not be ingested yet: its proven spawn is enough.
         link = self._resolve_queue_spawn(root, completion)

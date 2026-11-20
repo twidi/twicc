@@ -2533,6 +2533,19 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         return {agent_id: SpawnMetaInfo(meta.parent_agent_id or root_id, meta.tool_use_id)
                 for agent_id, meta in read_subagent_metas(subagents_dir_for_file(root_file)).items()}
 
+    def get_spawn_meta_for_tree(self, session: Session, agent_id: str):
+        from ..compute_base import SpawnMetaInfo
+
+        # The scan keeps only ``agent-<id>.meta.json`` names with an ``a…`` hex id: same filter.
+        if not re.fullmatch(r"a[0-9a-f]+", agent_id):
+            return None
+        root_id = session.parent_session_id or session.id
+        root_file = session.file_path
+        if session.parent_session_id:
+            root_file = Session.objects.filter(id=root_id).values_list("file_path", flat=True).first() or root_file
+        meta = read_subagent_meta(subagents_dir_for_file(root_file), agent_id)
+        return None if meta is None else SpawnMetaInfo(meta.parent_agent_id or root_id, meta.tool_use_id)
+
     def extract_agent_info_from_tool_result(
         self, parsed_json: dict
     ) -> tuple[str, str, bool] | None:

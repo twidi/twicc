@@ -515,3 +515,107 @@ def test_claude_history_facts_batch_live_parity(tree, per_line):
                      .order_by('line_num', 'kind', 'key').values('line_num', 'kind', 'key', 'data'))
     assert persisted
     assert compute(owner, apply=False)['history_facts'] == persisted
+
+
+def _completion(agent="ad123", tool="tool_nested"):
+    from twicc.providers.claude_code.notifications import parse_queue_completion
+    return parse_queue_completion(queue_entry(agent, tool))
+
+
+def _current(session):
+    from twicc.providers.helpers import get_provider_helpers
+    session.compute_version = get_provider_helpers(session.provider).current_compute_version
+    session.save(update_fields=["compute_version"])
+
+
+def _count_resolver_reads(monkeypatch):
+    from twicc.providers import compute_base
+    calls = []
+    original = compute_base.iter_resolver_items
+
+    def counted(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(compute_base, "iter_resolver_items", counted)
+    return calls
+
+
+def test_a_completion_of_an_already_linked_agent_skips_the_resolution(tree, monkeypatch):
+    root, owner, child, home = tree
+    AgentLink.objects.create(session_id=owner.id, agent_id=child.id, tool_use_id="tool_nested",
+                             tool_use_line_num=1, is_background=True, started_at=NOW)
+    compute = get_compute()
+    monkeypatch.setattr(type(compute), "_resolve_queue_spawn", lambda *args, **kwargs: pytest.fail("resolved"))
+    assert compute.apply_queue_completion(root.id, _completion()) is None
+    # A link to another call cannot be re-marked either.
+    AgentLink.objects.filter(agent_id=child.id).update(is_background=False, tool_use_id="other_tool")
+    assert compute.apply_queue_completion(root.id, _completion()) is None
+
+
+def test_a_completion_still_marks_a_foreground_link_of_its_call_background(tree):
+    root, owner, child, home = tree
+    seed(owner, spawn())
+    AgentLink.objects.create(session_id=owner.id, agent_id=child.id, tool_use_id="tool_nested",
+                             tool_use_line_num=1, is_background=False, started_at=NOW)
+    update = get_compute().apply_queue_completion(root.id, _completion())
+    assert update is not None and update.is_background
+    assert AgentLink.objects.get(agent_id=child.id).is_background
+
+
+@pytest.mark.parametrize("launcher", ["root", "subagent"])
+def test_a_background_shell_completion_reads_no_owner_calls(tree, monkeypatch, launcher):
+    # A shell launched by a subagent also reports its end in the root file.
+    root, owner, child, home = tree
+    holder = root if launcher == "root" else owner
+    _current(holder)
+    shell = entry("assistant", [{"type": "tool_use", "id": "toolu_shell", "name": "Bash",
+                                 "input": {"command": "sleep 1", "run_in_background": True}}])
+    live(holder, home, shell)
+    assert SessionHistoryFact.objects.get(session_id=holder.id, key="toolu_shell").data["is_agent"] is False
+    reads = _count_resolver_reads(monkeypatch)
+    assert get_compute().apply_queue_completion(root.id, _completion("bshell1", "toolu_shell")) is None
+    assert reads == []
+    # Without current facts in the holder the resolution runs as before, through every owner.
+    Session.objects.filter(id=holder.id).update(compute_version=None)
+    assert get_compute().apply_queue_completion(root.id, _completion("bshell1", "toolu_shell")) is None
+    assert set(reads) == {root.id, owner.id, child.id}
+
+
+def test_a_root_agent_call_still_resolves_its_completion(tree):
+    root, owner, child, home = tree
+    _current(root)
+    live(root, home, spawn("root_tool"))
+    assert SessionHistoryFact.objects.get(session_id=root.id, key="root_tool").data["is_agent"] is True
+    update = get_compute().apply_queue_completion(root.id, _completion(child.id, "root_tool"))
+    assert update is not None and update.parent_session_id == root.id
+
+
+def test_a_completion_reads_only_its_agent_meta_file(tree, monkeypatch):
+    from twicc.providers.claude_code import compute as claude_compute
+    root, owner, child, home = tree
+    meta(tree)
+    seed(owner, spawn())
+    monkeypatch.setattr(claude_compute, "read_subagent_metas", lambda *args, **kwargs: pytest.fail("scanned"))
+    read = []
+    original = claude_compute.read_subagent_meta
+    monkeypatch.setattr(claude_compute, "read_subagent_meta",
+                        lambda directory, agent_id: read.append(agent_id) or original(directory, agent_id))
+    update = get_compute().apply_queue_completion(root.id, _completion())
+    assert update is not None and update.parent_session_id == owner.id
+    assert read == [child.id]
+    # A task id the metadata scan would not keep (not ``a…`` hex) reads no file at all.
+    read.clear()
+    assert get_compute().get_spawn_meta_for_tree(root, "bshell1") is None
+    assert read == []
+
+
+def test_a_root_call_fact_without_agent_field_never_shortcuts(tree, monkeypatch):
+    from twicc.providers.history_facts import HistoryFact, HistoryFactKind, append_history_facts
+    root, owner, child, home = tree
+    _current(root)
+    seed(root, entry("assistant", [{"type": "tool_use", "id": "toolu_unknown", "name": "Bash", "input": {}}]))
+    append_history_facts(root.id, [HistoryFact(1, HistoryFactKind.TOOL_CALL, "toolu_unknown", {"tool_name": "Bash"})])
+    reads = _count_resolver_reads(monkeypatch)
+    assert get_compute().apply_queue_completion(root.id, _completion("bshell2", "toolu_unknown")) is None
+    assert set(reads) == {root.id, owner.id, child.id}
