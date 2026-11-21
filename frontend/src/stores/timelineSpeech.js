@@ -362,8 +362,13 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             try {
                 const body = await store._fetchPeerSpeech({ eventIds: [event.id] })
                 facts = body.items.find(item => item.event_id === event.id)
+                next.factsFailed = false
             } catch {
-                if (current(activation)) showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
+                // Every drain trigger retries the read: report its failure once per entry, not once per retry.
+                if (current(activation) && !next.factsFailed) {
+                    next.factsFailed = true
+                    showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
+                }
                 return
             } finally {
                 activation.processing = false

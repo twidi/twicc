@@ -1734,3 +1734,23 @@ test('a failed peer fact read reports the error and keeps the row', async () => 
     await readAll(h, 2)
     assert.deepEqual(h.opens.map(body => body.text), ['Alice sent you a message.', 'Message 2'])
 })
+
+test('a persistent peer fact read failure reports the error once and reads the row once the read succeeds', async () => {
+    const h = setup()
+    const fetchFacts = h.store._fetchPeerSpeech
+    let failures = 0
+    h.store._fetchPeerSpeech = async () => { failures++; throw new Error('500') }
+    await h.enable([peer(1, 'peer_message.received')])
+    // Each live body retries the read while it fails.
+    await h.live([message(2)])
+    await h.live([message(3)])
+    assert.ok(failures >= 3, `${failures} reads`)
+    assert.equal(h.errors.length, 1)
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 3)
+    h.store._fetchPeerSpeech = fetchFacts
+    await h.live([message(4)])
+    await readAll(h, 4)
+    assert.deepEqual(h.opens.map(body => body.text), ['Alice sent you a message.', 'Message 2', 'Message 3', 'Message 4'])
+    assert.equal(h.errors.length, 1)
+})
