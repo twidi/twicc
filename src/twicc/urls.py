@@ -62,6 +62,7 @@ urlpatterns = [
     path("api/tts/audio/<str:audio_id>/", tts_views.tts_audio),
     path("api/tts/audio/<str:audio_id>/ending/", tts_views.tts_audio_ending),
     path("api/tts/models/", tts_views.tts_models),
+    path("api/tts/peer-speech/", tts_views.tts_peer_speech),
     # Standalone filesystem endpoints (for directory picker, no project required)
     path("api/directory-tree/", views.standalone_directory_tree),
     path("api/directory-download/", views.standalone_directory_download),

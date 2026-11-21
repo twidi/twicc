@@ -1,4 +1,4 @@
-"""Text-to-speech REST endpoints: the speech audio by id, and the speech model list.
+"""Text-to-speech REST endpoints: the speech audio by id, the speech model list, and the peer speech facts.
 
 A speech goes through four steps (design: ``docs/plans/2026-10-30-tts-streaming-design.md``):
 
@@ -23,9 +23,12 @@ import logging
 import re
 
 import orjson
+from asgiref.sync import sync_to_async
 from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 
+from twicc.core.services.timeline_feed import FeedError
+from twicc.tts import peer_speech_facts
 from twicc.tts.openrouter import fetch_speech_models
 from twicc.tts.service import SPEECH_FAILED, SpeechError, open_speech
 from twicc.tts.streams import AudioStream, ending_of, get_stream, release_stream
@@ -238,3 +241,24 @@ async def tts_models(request):
     if request.method != "GET":
         return _method_not_allowed("GET")
     return JsonResponse({"models": await fetch_speech_models()})
+
+
+async def tts_peer_speech(request):
+    """GET /api/tts/peer-speech/?event_ids=1,2 — ``{"items": [...]}``: the current facts of peer speech rows.
+
+    One item per cited row of a peer speech kind (:func:`twicc.tts.peer_speech_facts.peer_speech_facts`), in
+    request order; the other ids are absent. The web reader asks for them when it builds a peer sentence.
+    """
+    if request.method != "GET":
+        return _method_not_allowed("GET")
+
+    def read() -> list[dict]:
+        event_ids = peer_speech_facts.parse_request(request.GET)
+        facts = peer_speech_facts.peer_speech_facts(event_ids)
+        return [facts[event_id]._asdict() for event_id in event_ids if event_id in facts]
+
+    try:
+        items = await sync_to_async(read)()
+    except FeedError as error:
+        return JsonResponse({"error": str(error), "ui_message": error.ui_message}, status=400)
+    return JsonResponse({"items": items})

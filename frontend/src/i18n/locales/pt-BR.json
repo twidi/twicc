@@ -4360,6 +4360,8 @@
     "backend.peer.sessionRequired": "session_id é obrigatório",
     "backend.sharing.rangeRequired": "É necessário pelo menos um parâmetro de consulta 'range'",
     "backend.tts.adaptationStopped": "A adaptação do texto parou antes do fim",
+    "backend.tts.eventIdsRange": "event_ids deve conter IDs positivos até 2**63 - 1.",
+    "backend.tts.eventIdsLimit": "event_ids deve conter no máximo 100 IDs distintos.",
     "backend.peer.immutableAddress": "O endereço de uma instância parceira não pode ser alterado. Crie um novo pareamento para o novo endereço.",
     "backend.peer.replyNotInbound": "A mensagem respondida não é uma mensagem recebida.",
     "backend.mcp.admissionLimits": "Limites de admissão OAuth atingidos repetidamente",

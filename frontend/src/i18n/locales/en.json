@@ -4360,6 +4360,8 @@
     "backend.peer.sessionRequired": "session_id is required",
     "backend.sharing.rangeRequired": "At least one 'range' query parameter is required",
     "backend.tts.adaptationStopped": "The text adaptation stopped before the end",
+    "backend.tts.eventIdsRange": "event_ids must contain positive IDs up to 2**63 - 1.",
+    "backend.tts.eventIdsLimit": "event_ids must contain at most 100 distinct IDs.",
     "backend.peer.immutableAddress": "A peer address cannot be changed. Create a new peering for the new address.",
     "backend.peer.replyNotInbound": "The answered message is not an inbound message.",
     "backend.mcp.admissionLimits": "Repeated OAuth admission limits",
