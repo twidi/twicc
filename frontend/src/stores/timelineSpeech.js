@@ -6,6 +6,9 @@ import { ALL_PROJECTS_ID } from '../constants.js'
 import { createTimelineFeed, positionOfCursor } from '../utils/timeline/feed.js'
 import { shiftEventTime } from '../utils/timeline/eventTime.js'
 import { bindTimelineEvents } from '../utils/timeline/liveEvents.js'
+import {
+    PEER_SPEECH_KEYS, announcementParts, contextSession, isPeerSpeechRow, peerSpeechSentence,
+} from '../utils/timeline/peerSpeech.js'
 import { resolveTimelineScope } from '../utils/timeline/scope.js'
 import { sessionMention } from '../utils/timeline/sessions.js'
 import { extractWorkspaceId } from '../utils/workspaceIds.js'
@@ -29,6 +32,13 @@ const wireTime = milliseconds => new Date(milliseconds).toISOString().replace('Z
 // Automatic compactions happen inside a turn whose own reply is read, so they stay silent.
 const isManualCompaction = event => event.kind === 'compaction.completed' && event.data?.trigger === 'manual'
 const compactionText = () => i18n.global.t('session.timelineSpeech.compactionCompleted')
+// A received message waits for the listener's decision: it is read even when its session is hidden, muted, or
+// hidden then shown again (timeline speech peer events spec, section 7).
+const isReceivedMessage = event => event.kind === 'peer_message.received'
+const peerText = (key, slots) => i18n.global.t(`session.timelineSpeech.peer.${key}`, slots)
+// The native reader has no catalog: it fills these templates, whose slots stay as written.
+const peerSpeechTexts = () => Object.fromEntries(PEER_SPEECH_KEYS.map(key =>
+    [key, peerText(key, { peer: '{peer}', title: '{title}' })]))
 
 /** Native mode has no Web feed, summary preparation, or playback coordinator. */
 function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarget }) {
@@ -120,7 +130,7 @@ function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarge
             // The backend has no translations: the native app keeps this text with the activation.
             const accepted = await client.listen({ pageId, scope: { kind: scope.kind, id, label },
                 includeMuted: filters.filtersFor(pageId).includeMuted, boundary: wireTime(store._now()),
-                compactionText: compactionText(), telemetryEpoch: captureTelemetry() })
+                compactionText: compactionText(), peerTexts: peerSpeechTexts(), telemetryEpoch: captureTelemetry() })
             // Native displays the advice. Its next state poll adopts listening only after confirmation.
             if (!accepted?.accepted && accepted?.error?.code !== 'confirmation_required')
                 showError(store, accepted?.error?.uiMessage || accepted?.error?.message || localUiMessage('session.timelineSpeech.startFailed'))
@@ -202,16 +212,16 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     function prepare(activation) {
         if (!current(activation) || store.suspended) return
         // Reconcile policy before summaries can acquire speculative ownership.
-        activation.pending = activation.pending.filter(entry => entry.endingId || entry.compaction || !finalOnly())
+        activation.pending = activation.pending.filter(entry => entry.endingId || entry.compaction || entry.peer || !finalOnly())
         count(activation)
         const pendingIds = new Set(activation.pending.map(entry => entry.message.id))
         for (const id of activation.preparations.keys()) {
             if (activation.reading?.id !== id && (!summaryEnabled() || !pendingIds.has(id))) releasePreparation(activation, id)
         }
         if (!summaryEnabled()) { queueMicrotask(() => drain(activation)); return }
-        // A compaction notice is a fixed text: it never has a summary.
-        for (const { message: event, compaction } of activation.pending) {
-            if (compaction || activation.preparations.has(event.id)) continue
+        // A compaction notice and a peer sentence are fixed texts: they never have a summary.
+        for (const { message: event, compaction, peer } of activation.pending) {
+            if (compaction || peer || activation.preparations.has(event.id)) continue
             const preparation = { event, descriptor: null, subscription: null }
             activation.preparations.set(event.id, preparation)
             preparation.unwatch = watch(() => summaries.versionFor({ event_id: event.id }), async () => {
@@ -242,9 +252,12 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         queueMicrotask(() => drain(activation))
     }
 
+    // A row without a project (an instance row) is in every scope.
+    const inScope = (activation, event) => event.project_id == null || activation.boundaries.has(event.project_id)
+
     function purge(activation) {
-        const eligible = (event, eligibilityId) => activation.boundaries.has(event.project_id)
-            && !hidden(activation, event, eligibilityId) && (includeMuted() || !muted(activation, event))
+        const eligible = (event, eligibilityId) => inScope(activation, event) && (isReceivedMessage(event)
+            || (!hidden(activation, event, eligibilityId) && (includeMuted() || !muted(activation, event))))
         activation.pending = activation.pending.filter(entry => eligible(entry.message, entry.endingId))
         for (const [id, obligation] of activation.finals) {
             if (!eligible(obligation)) {
@@ -272,8 +285,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     }
 
     // A worktree is a work folder of its main project: the listener hears the main project's name.
+    // A row without a project has no spoken project.
     function spokenProjectId(projectId) {
-        return dataStore.getMainRepoProjectId(projectId)
+        return projectId == null ? null : dataStore.getMainRepoProjectId(projectId)
     }
 
     function rememberStart(activation) {
@@ -282,17 +296,17 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         activation.readingStarted = true
         if (!activation.readingEntry.endingId && (!activation.watermark || event.occurred_at > activation.watermark))
             activation.watermark = event.occurred_at
-        activation.context = { project: spokenProjectId(event.project_id), session: event.session_id, endedAt: null }
+        activation.context = { ...activation.readingEntry.context, endedAt: null }
     }
 
-    function announcement(activation, event) {
+    // The context is the pair (spoken project, session or introduction): a change of either part announces it.
+    function announcement(activation, entry) {
         let context = activation.context
         if (context?.endedAt && Date.now() - context.endedAt > CONTEXT_SILENCE_MS) context = null
-        const names = []
-        const projectId = spokenProjectId(event.project_id)
-        if (context?.project !== projectId) names.push(dataStore.getProjectDisplayName(projectId))
-        if (context?.session !== event.session_id) names.push(sessionMention(event.session_id, activation.feed.state.sessions).title)
-        return names.map(name => `${name}.`).join(' ')
+        return announcementParts(context, entry.context).map(part => part === 'project'
+            ? `${dataStore.getProjectDisplayName(entry.context.project)}.`
+            : part === 'session' ? `${sessionMention(entry.context.session, activation.feed.state.sessions).title}.`
+                : peerText('intro')).join(' ')
     }
 
     async function drain(activation) {
@@ -300,7 +314,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             || connectionStatus.value !== 'OPEN' || !tts.available || tts.status !== 'idle') return
         const next = activation.pending[0]
         if (!next) return
-        const summarized = summaryEnabled() && !next.compaction
+        const summarized = summaryEnabled() && !next.compaction && !next.peer
         let preparation = summarized ? activation.preparations.get(next.message.id) : null
         if (summarized && !preparation?.descriptor) return
         if (next.endingId) {
@@ -340,7 +354,44 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             if (activation.pending[0] !== next || pageHidden() || tts.status !== 'idle'
                 || !tts.available || (summaryEnabled() && !preparation?.descriptor)) return
         }
+        if (next.peer) {
+            // The sentence is built now, from the peer's current local name and state.
+            const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
+            activation.processing = true
+            let facts
+            try {
+                const body = await store._fetchPeerSpeech({ eventIds: [event.id] })
+                facts = body.items.find(item => item.event_id === event.id)
+            } catch {
+                if (current(activation)) showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
+                return
+            } finally {
+                activation.processing = false
+            }
+            if (!current(activation) || store.suspended) return
+            if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
+                queueMicrotask(() => drain(activation))
+                return
+            }
+            if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return
+            const sentence = facts ? peerSpeechSentence(event,
+                { ...facts, request_heard: activation.consumed.has(facts.request_event_id) }) : null
+            if (!sentence) {
+                // No longer read (settled, a withdrawal of a request never heard, or gone): it leaves the queue
+                // without being consumed.
+                activation.pending = activation.pending.filter(entry => entry !== next)
+                purge(activation)
+                return
+            }
+            next.text = peerText(sentence.key, sentence.slots)
+            // A row without a session, or of a session hidden now, is announced with the introduction.
+            next.context = { project: spokenProjectId(event.project_id),
+                session: contextSession(event, { sessionHidden: facts.session_hidden }) }
+            purge(activation)
+            if (activation.pending[0] !== next || pageHidden() || tts.status !== 'idle' || !tts.available) return
+        }
         const entry = activation.pending.shift(), event = entry.message
+        if (!entry.peer) entry.context = { project: spokenProjectId(event.project_id), session: event.session_id }
         activation.processing = true
         activation.reading = event
         activation.readingEntry = entry
@@ -364,12 +415,12 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                     })
                     result = await tts.playSummary(reference, {
                         identity: { sourceKey: descriptor.source_key, sourceHash: descriptor.source_hash, variant: 'summary' },
-                        owner: activation.token, announcement: announcement(activation, event),
+                        owner: activation.token, announcement: announcement(activation, entry),
                     })
                     if (acquisitionError && !result.aborted) result = { ...result, error: acquisitionError }
                 }
-            } else result = await tts.play(entry.compaction ? compactionText() : event.data.text,
-                { owner: activation.token, announcement: announcement(activation, event) })
+            } else result = await tts.play(entry.peer ? entry.text : entry.compaction ? compactionText() : event.data.text,
+                { owner: activation.token, announcement: announcement(activation, entry) })
             if (!current(activation)) return
             if (result.busy) {
                 activation.consumed.delete(event.id)
@@ -500,20 +551,24 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         for (const event of body.events) {
             if (activation.seen.has(event.id)) continue
             activation.seen.add(event.id)
-            const boundary = activation.boundaries.get(event.project_id)
-            if (!boundary || event.occurred_at <= boundary || hidden(activation, event)
-                || (!includeMuted() && muted(activation, event))) continue
+            // A row without a project is in every scope, from the activation boundary.
+            const boundary = event.project_id == null ? activation.boundary : activation.boundaries.get(event.project_id)
+            if (!boundary || event.occurred_at <= boundary || (!isReceivedMessage(event) && (hidden(activation, event)
+                || (!includeMuted() && muted(activation, event))))) continue
             if (finalOnly() && event.kind === 'turn.ended'
                 && ['pending', 'ready'].includes(event.data?.final_message?.state)) {
                 activation.finals.set(event.id, { id: event.id, project_id: event.project_id, session_id: event.session_id })
                 activation.finalDirty.add(event.id)
                 addedFinal = true
             }
-            // Read in both reading modes: the turn of a manual compaction has no final message.
-            if (isManualCompaction(event)) {
+            // Read in both reading modes: the turn of a manual compaction has no final message, a peer row is no
+            // message of a turn.
+            const compaction = isManualCompaction(event)
+            if (compaction || isPeerSpeechRow(event)) {
                 if (!activation.consumed.has(event.id) && !activation.pending.some(entry => entry.message.id === event.id)
                     && !(activation.watermark && event.occurred_at < shiftEventTime(activation.watermark, -5000)))
-                    activation.pending.push({ message: event, speechTime: event.occurred_at, compaction: true })
+                    activation.pending.push(compaction ? { message: event, speechTime: event.occurred_at, compaction: true }
+                        : { message: event, speechTime: event.occurred_at, peer: true })
                 continue
             }
             if (finalOnly() || event.kind !== 'assistant_message.sent' || typeof event.data?.text !== 'string'
@@ -599,8 +654,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             unbindFeed()
             eventTarget.removeEventListener('twicc:timeline-changed', onFinalized)
         }
-        // Observe mute changes even while excluded, without replaying messages when inclusion changes.
-        feed.setScope(scope.projectIds, { include_muted: '1' }, { afterId })
+        // Observe mute changes even while excluded, without replaying messages when inclusion changes. The speech-only
+        // mode also carries the received messages of hidden sessions.
+        feed.setScope(scope.projectIds, { include_muted: '1', include_hidden_received: '1' }, { afterId })
         // Scope reset clears metadata; retain known titles before fresh responses merge over them.
         feed.state.sessions = { ...previous?.state.sessions }
         // A replacement bootstrap must inherit the reconnect refresh discarded with its previous feed.
@@ -759,6 +815,18 @@ export const useTimelineSpeechStore = defineStore('timelineSpeech', {
             const response = await apiFetch(`/api/timeline/final-messages/?${query}`)
             if (!response.ok) throw new Error(String(response.status))
             return response.json()
+        },
+        // The current facts behind peer speech rows: the endpoint takes at most 100 ids per call.
+        async _fetchPeerSpeech({ eventIds }) {
+            const { apiFetch } = await import('../utils/api.js')
+            const items = []
+            for (let offset = 0; offset < eventIds.length; offset += 100) {
+                const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
+                const response = await apiFetch(`/api/tts/peer-speech/?${query}`)
+                if (!response.ok) throw new Error(String(response.status))
+                items.push(...(await response.json()).items)
+            }
+            return { items }
         },
         async _showInfo(messageDescriptor) {
             const { toast } = await import('../composables/useToast.js')

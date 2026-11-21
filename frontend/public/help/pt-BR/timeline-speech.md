@@ -13,6 +13,14 @@ Uma **compactação manual** termina sem mensagem do assistente. Ao terminar, o 
 **Compactação concluída.** nos dois modos, após o anúncio habitual do projeto e da sessão.
 As compactações automáticas ficam em silêncio: a resposta do turno delas vem depois.
 
+As **mensagens entre instâncias parceiras** são lidas nos dois modos: uma mensagem, uma solicitação de pareamento ou
+uma reconexão que espera por você, as respostas de uma instância parceira às suas mensagens e solicitações, uma
+conexão que a instância parceira deixou com falha, e as mensagens que um agente ou um cliente externo envia, ou não
+consegue enviar, em seu nome. Suas próprias ações não são lidas. Uma linha sem sessão começa com
+**Mensagens entre instâncias parceiras.** Uma mensagem recebida é lida mesmo quando a sessão dela está oculta ou
+silenciada; uma sessão oculta não é nomeada. Só são lidos os nomes locais das suas instâncias parceiras e os títulos das suas próprias
+mensagens.
+
 - A escuta usa o escopo da linha do tempo: todos os projetos, um espaço de trabalho, um projeto
   ou um worktree. As sessões silenciadas ficam ocultas e são ignoradas por padrão. Selecione
   **Filtros → Mostrar sessões silenciadas** para mostrá-las e lê-las nessa linha do tempo.

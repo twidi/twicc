@@ -169,7 +169,8 @@ test('slow activation preserves all click-time arrivals and live overlap', async
     assert.equal(new Set(h.opens.map(({ body }) => body.text)).size, 57)
     assert.equal(h.endings.length, 57)
     assert.equal(h.releases.length, 57)
-    assert.ok(h.requests.every(request => request.query.include_muted === '1' && Object.keys(request.query).length === 1))
+    assert.ok(h.requests.every(request => request.query.include_muted === '1'
+        && request.query.include_hidden_received === '1' && Object.keys(request.query).length === 2))
     assert.equal(h.replies.length, 0)
 })
 

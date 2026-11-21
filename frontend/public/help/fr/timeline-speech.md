@@ -13,6 +13,13 @@ Une **compaction manuelle** se termine sans message de l'assistant. À la fin, T
 **Compactage terminé.** dans les deux modes, après l'annonce habituelle du projet et de la session.
 Les compactions automatiques restent silencieuses : la réponse de leur tour suit.
 
+La **messagerie entre pairs** est lue dans les deux modes : un message, une demande d'appairage ou une reconnexion
+qui vous attend, les réponses d'un pair à vos messages et à vos demandes, une relation que le pair a rompue, et les
+messages qu'un agent ou un client externe envoie, ou ne parvient pas à envoyer, en votre nom. Vos propres actions ne
+sont pas lues. Une ligne sans session commence par **Messagerie entre pairs.** Un message reçu est lu même quand sa
+session est masquée ou en sourdine ; une session masquée n'est pas nommée. Seuls les noms locaux de vos pairs et les
+titres de vos propres messages sont lus.
+
 - L'écoute utilise la portée de la chronologie : tous les projets, un espace de travail, un projet
   ou un worktree. Les sessions en sourdine sont masquées et ignorées par défaut. Sélectionnez
   **Filtres → Afficher les sessions en sourdine** pour les afficher et les lire dans cette chronologie.

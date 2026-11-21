@@ -13,6 +13,13 @@ Una **compactación manual** termina sin mensaje del asistente. Al terminar, Twi
 **Compactación terminada.** en ambos modos, tras el anuncio habitual del proyecto y la sesión.
 Las compactaciones automáticas no se leen: la respuesta de su turno viene después.
 
+La **mensajería entre pares** se lee en ambos modos: un mensaje, una solicitud de emparejamiento o una reconexión
+que te espera, las respuestas de un par a tus mensajes y solicitudes, una relación que el par rompió, y los mensajes
+que un agente o un cliente externo envía, o no logra enviar, en tu nombre. Tus propias acciones no se leen. Una fila
+sin sesión empieza con **Mensajería entre pares.** Un mensaje recibido se lee aunque su sesión esté oculta o
+silenciada; una sesión oculta no se nombra. Solo se leen los nombres locales de tus pares y los títulos de tus
+propios mensajes.
+
 - La escucha usa el alcance de la cronología: todos los proyectos, un espacio de trabajo, un proyecto
   o un solo worktree. Las sesiones silenciadas se ocultan y se omiten de forma predeterminada. Selecciona
   **Filtros → Mostrar sesiones silenciadas** para mostrarlas y leerlas en esa cronología.

@@ -94,6 +94,12 @@ function setup(finalOnly = false) {
             ending_id: id, state: 'pending', occurred_at: at(10), message: null,
         }), sessions: page().sessions }
     }
+    const peerFacts = new Map(), peerRequests = []
+    store._fetchPeerSpeech = async ({ eventIds }) => {
+        peerRequests.push(eventIds)
+        return { items: eventIds.map(id => ({ event_id: id, peer_name: 'Alice', settled: false, request_event_id: null,
+            session_hidden: false, ...peerFacts.get(id) })) }
+    }
     const summaries = useSummariesStore(), summaryCalls = [], summaryStreams = new Map(), summaryDeletes = []
     let eligible = false
     const descriptor = id => ({ source_key: `event-${id}`, source_hash: `hash-${id}`, policy_key: settings.summaryModel,
@@ -131,6 +137,7 @@ function setup(finalOnly = false) {
     return {
         store, filters, tts, data, workspaces, status, target, opens, requests, replies, errors, emit,
         settings, summaries, summaryCalls, summaryDeletes, acquisitions, infos, finals, finalRequests, finalReplies,
+        peerFacts, peerRequests,
         visibility(value) { target.document.visibilityState = value; target.document.dispatchEvent(new Event('visibilitychange')) },
         summariesEnabled() { eligible = true },
         async summary(id, state = 'complete', error = null) {
@@ -230,7 +237,8 @@ test('display filters and navigation do not affect listening', async () => {
     const h = setup()
     await h.enable([], 'ws:w')
     assert.equal(h.store.activeLabel, 'Workspace')
-    assert.deepEqual(h.requests[0], { projectIds: ['p'], query: { include_muted: '1' }, before: null, afterId: null })
+    assert.deepEqual(h.requests[0], { projectIds: ['p'], query: { include_muted: '1', include_hidden_received: '1' },
+        before: null, afterId: null })
     h.data.currentProjectId = 'q'
     h.data.filters = { session: 'other', kind: 'user_message.sent' }
     await h.live([message(1)])
@@ -1477,4 +1485,252 @@ test('a manual compaction notice is read once, even when the feed returns it aga
     await h.start(); await h.end()
     await h.live([compaction(3)])
     assert.deepEqual(h.opens.map(body => body.text), ['Compaction completed.'])
+})
+
+// A peer row: a row without a project or session (an instance row) unless the options give them.
+const peer = (id, kind, { second = id, actor = 'external', via = 'peer', reason = '', project = null, session = null,
+    ...data } = {}) => ({
+    id, kind, occurred_at: at(second), project_id: project, session_id: session, actor, via, reason, data,
+})
+const spoken = h => h.opens.map(body => [body.text, body.announcement ?? ''])
+async function readAll(h, count) {
+    for (let i = 0; i < count; i++) { await h.start(); await h.end() }
+}
+
+test('peer rows are read with their sentences in the ordinary mode', async () => {
+    const h = setup()
+    h.peerFacts.set(2, { peer_name: 'Bob' })
+    await h.enable([
+        peer(5, 'peer_request.received', { reconnect: true }),
+        peer(4, 'peer_message.resolved', { status: 'done', direction: 'out', title: 'Status' }),
+        peer(3, 'peer_message.sent', { actor: 'agent', via: 'mcp', direction: 'out', title: 'Report' }),
+        peer(2, 'peer.accepted'),
+        peer(1, 'peer_message.received'),
+    ])
+    assert.equal(h.store.pendingCount, 4)
+    await readAll(h, 5)
+    assert.deepEqual(h.opens.map(body => body.text), [
+        'Alice sent you a message.', 'Bob accepted your pairing request.', 'The agent sent a message to Alice: Report.',
+        'Alice handled your message: Status.', 'A reconnection request has arrived.',
+    ])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.peerRequests, [[1], [2], [3], [4], [5]])
+})
+
+test('peer rows are read in the final-message mode, in time order with final messages', async () => {
+    const h = setup(true)
+    h.finals.set(10, finalResult(10, message(1), 10))
+    await h.enable([message(1), ending(10)])
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    await h.start()
+    h.finals.set(22, finalResult(22, message(15, 15), 22))
+    await h.live([peer(23, 'peer.broken', { reason: 'remote_credential_rejected' }), ending(22, 22),
+        message(15, 15), peer(20, 'peer_message.received')])
+    assert.equal(h.store.pendingCount, 3)
+    await h.end()
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'Alice sent you a message.', 'Message 15',
+        'Alice no longer accepts your messages: the relationship is broken.'])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('peer rows the user authored are not read', async () => {
+    const h = setup()
+    const user = { actor: 'user', via: 'web' }
+    await h.enable([
+        peer(5, 'peer_message.received'),
+        peer(4, 'peer_request.cancelled', { ...user, reason: 'withdrawn' }),
+        peer(3, 'peer.accepted', user),
+        peer(2, 'peer_message.failed', { ...user, direction: 'out', title: 'Mine' }),
+        peer(1, 'peer_message.sent', { ...user, direction: 'out', title: 'Mine' }),
+    ])
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Alice sent you a message.'])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.peerRequests, [[5]])
+})
+
+test('a settled pairing request is dropped when its sentence is built', async () => {
+    const h = setup()
+    h.peerFacts.set(1, { settled: true })
+    await h.enable([peer(2, 'peer_request.verified'), peer(1, 'peer_request.received')])
+    assert.deepEqual(h.peerRequests, [[1], [2]])
+    assert.deepEqual(h.opens.map(body => body.text), ['The verification code was entered: you can accept the request.'])
+    await readAll(h, 1)
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+    h.peerFacts.set(3, { settled: true })
+    await h.live([peer(3, 'peer_message.received')])
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('a withdrawal is read only after its request', async () => {
+    const h = setup()
+    const withdrawal = id => peer(id, 'peer_request.cancelled', { reason: 'withdrawn' })
+    h.peerFacts.set(2, { request_event_id: 1 })
+    h.peerFacts.set(3, { request_event_id: 99 })
+    h.peerFacts.set(4, { request_event_id: null })
+    await h.enable([withdrawal(4), withdrawal(3), withdrawal(2), peer(1, 'peer_request.received', { reconnect: true })])
+    await readAll(h, 2)
+    assert.deepEqual(h.opens.map(body => body.text), ['A reconnection request has arrived.',
+        'The reconnection request was withdrawn.'])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.peerRequests, [[1], [2], [3], [4]])
+})
+
+test('rows without a session start with the introduction once per context', async t => {
+    const h = setup()
+    let now = CLICK
+    t.mock.method(Date, 'now', () => now)
+    await h.enable([
+        message(7, 7, 'p', 's'),
+        peer(6, 'peer_message.received', { project: 'q' }),
+        peer(5, 'peer.broken', { reason: 'remote_credential_rejected' }),
+        peer(4, 'peer_message.received', { project: 'p' }),
+        message(3, 3, 'p', 's'),
+        peer(2, 'peer_request.verified'),
+        peer(1, 'peer_request.received'),
+    ], '__all__')
+    await readAll(h, 7)
+    assert.deepEqual(h.opens.map(body => body.announcement ?? ''), ['Peer messaging.', '', 'Project. Session.',
+        'Peer messaging.', 'Peer messaging.', 'Other. Peer messaging.', 'Project. Session.'])
+    await h.live([peer(8, 'peer_request.received')])
+    await readAll(h, 1)
+    await h.live([peer(9, 'peer_request.received')])
+    await readAll(h, 1)
+    now += 3 * 60 * 1000 + 1
+    await h.live([peer(10, 'peer_request.received')])
+    assert.deepEqual(h.opens.slice(7).map(body => body.announcement ?? ''), ['Peer messaging.', '', 'Peer messaging.'])
+})
+
+test('a received message of a hidden session is read and the session is not named', async () => {
+    const h = setup()
+    h.peerFacts.set(3, { session_hidden: true })
+    const sessions = { s: { title: 'Session' }, t: { title: 'Other session' } }
+    await h.enable([message(1, 1, 'p', 't')], 'p', { sessions })
+    await h.start()
+    await h.live([peer(3, 'peer_message.received', { project: 'p', session: 's' }), message(2, 2, 'p', 's')], { sessions })
+    assert.equal(h.store.pendingCount, 2)
+    // The session is hidden: the range names it, and its received message stays pending.
+    await h.live([], { latest_id: 4, hidden_sessions: ['s'], sessions: { s: { title: 'Session', hidden: true } } })
+    assert.equal(h.store.pendingCount, 1)
+    h.data.sessions.s = { hidden: true }
+    await settle()
+    assert.equal(h.store.pendingCount, 1)
+    await h.end()
+    // The speech feed carries it later too: a row of a hidden session in a body is read.
+    h.peerFacts.set(5, { session_hidden: true })
+    await h.start()
+    await h.live([peer(5, 'peer_message.received', { project: 'p', session: 's' }), message(6, 6, 'p', 's')],
+        { sessions: { s: { title: 'Session', hidden: true } } })
+    assert.equal(h.store.pendingCount, 1)
+    await h.end()
+    await readAll(h, 1)
+    assert.deepEqual(spoken(h), [['Message 1', 'Project. Other session.'], ['Alice sent you a message.', 'Peer messaging.'],
+        ['Alice sent you a message.', '']])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('a received message of a muted session is read with the usual announcement', async () => {
+    const h = setup()
+    const sessions = { s: { title: 'Muted', mute_on_user_turn: true } }
+    await h.enable([message(2, 2, 'p', 's'), peer(1, 'peer_message.received', { project: 'p', session: 's' })], 'p',
+        { sessions })
+    assert.equal(h.store.pendingCount, 0)
+    await h.start()
+    await h.live([message(4, 4, 'p', 's'), peer(3, 'peer_message.received', { project: 'p', session: 's' })], { sessions })
+    assert.equal(h.store.pendingCount, 1)
+    h.data.sessions.s = { mute_on_user_turn: true }
+    await settle()
+    assert.equal(h.store.pendingCount, 1)
+    await h.end()
+    await readAll(h, 1)
+    assert.deepEqual(spoken(h), [['Alice sent you a message.', 'Project. Muted.'], ['Alice sent you a message.', '']])
+})
+
+test('a received message of a session hidden then shown is read', async () => {
+    const h = setup()
+    const shown = id => ({ id, kind: 'hidden.ended', occurred_at: at(id), project_id: 'p', session_id: 's', data: {} })
+    const sessions = { s: { title: 'Session' }, t: { title: 'Other session' } }
+    // The received row, then a hidden.ended row of its session with a larger id, in the same body.
+    await h.enable([shown(5), message(4, 4, 'p', 's'), peer(3, 'peer_message.received', { project: 'p', session: 's' }),
+        message(1, 1, 'p', 't')], 'p', { sessions })
+    await readAll(h, 2)
+    assert.equal(h.store.pendingCount, 0)
+    // The received row, pending, then a hidden.ended row of its session in a later live body.
+    await h.live([message(6, 6, 'p', 't')], { sessions })
+    await h.start()
+    await h.live([message(8, 8, 'p', 's'), peer(7, 'peer_message.received', { project: 'p', session: 's' })], { sessions })
+    assert.equal(h.store.pendingCount, 2)
+    await h.live([shown(9)], { sessions })
+    assert.equal(h.store.pendingCount, 1)
+    await h.end()
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'Alice sent you a message.', 'Message 6',
+        'Alice sent you a message.'])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('peer rows never request a summary', async () => {
+    for (const finalOnly of [false, true]) {
+        const h = setup(finalOnly); h.summariesEnabled()
+        await h.enable([peer(2, 'peer_message.received', { project: 'p', session: 's' }), peer(1, 'peer_request.received')])
+        await readAll(h, 2)
+        assert.deepEqual(h.opens.map(body => [body.text, body.summary_id]), [
+            ['A new pairing request has arrived.', undefined], ['Alice sent you a message.', undefined]])
+        assert.deepEqual(h.summaryCalls, [])
+        h.store.dispose()
+    }
+})
+
+test('a peer row in a worktree announces the main project, then the introduction', async () => {
+    const h = setup()
+    await h.enable([message(2, 2, 'wt', 's'), peer(1, 'peer_message.received', { project: 'wt' })], 'wt')
+    await readAll(h, 2)
+    assert.deepEqual(spoken(h), [['Alice sent you a message.', 'Project. Peer messaging.'], ['Message 2', 'Session.']])
+})
+
+test('the current local name and our title are read; a received title never is', async () => {
+    const h = setup()
+    h.peerFacts.set(4, { peer_name: '' })
+    await h.enable([
+        peer(4, 'peer_message.received', { title: 'Their title' }),
+        peer(3, 'peer_message.resolved', { status: 'refused', direction: 'out', title: 'Sent title' }),
+        peer(2, 'peer_message.failed', { actor: 'agent', via: 'mcp', direction: 'out', title: 'Out title' }),
+        peer(1, 'peer_message.received', { title: 'Re: Our title', reply_to_ours: true, reply_to_title: 'Our title',
+            remote_display_name: 'Claimed' }),
+    ])
+    await h.start()
+    // The name is read when the sentence is built: a rename before the row's turn is heard.
+    h.peerFacts.set(2, { peer_name: 'Renamed' })
+    await h.end()
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), [
+        'Alice replied to your message: Our title.', 'A message to Renamed could not be sent: Out title.',
+        'Alice refused your message: Sent title.', 'A peer sent you a message.',
+    ])
+})
+
+test('a name that looks like catalog syntax is spoken literally', async () => {
+    const h = setup()
+    h.peerFacts.set(1, { peer_name: '{title}' })
+    h.peerFacts.set(2, { peer_name: '@:x | {peer}' })
+    await h.enable([peer(2, 'peer_message.received'), peer(1, 'peer_message.received')])
+    await readAll(h, 2)
+    assert.deepEqual(h.opens.map(body => body.text), ['{title} sent you a message.', '@:x | {peer} sent you a message.'])
+})
+
+test('a failed peer fact read reports the error and keeps the row', async () => {
+    const h = setup()
+    const fetchFacts = h.store._fetchPeerSpeech
+    h.store._fetchPeerSpeech = async () => { throw new Error('500') }
+    await h.enable([peer(1, 'peer_message.received')])
+    assert.deepEqual(h.errors, ['Some messages could not be loaded. Turn timeline reading on again.'])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 1)
+    h.store._fetchPeerSpeech = fetchFacts
+    await h.live([message(2)])
+    await readAll(h, 2)
+    assert.deepEqual(h.opens.map(body => body.text), ['Alice sent you a message.', 'Message 2'])
 })

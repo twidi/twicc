@@ -17,6 +17,12 @@ A **manual compaction** ends with no assistant message. When it completes, TwiCC
 **Compaction completed.** in both modes, after the usual project and session announcement.
 Automatic compactions stay silent: the reply of their turn follows.
 
+**Peer messaging** is read in both modes: a message, a pairing request or a reconnection that waits for you,
+the answers of a peer to your messages and requests, a relationship the peer broke, and the messages an agent
+or an external client sends, or fails to send, on your behalf. Your own actions are not read. A row without a
+session starts with **Peer messaging.** A received message is read even when its session is hidden or muted;
+a hidden session is not named. Only your peers' local names and the titles of your own messages are read.
+
 - Listening uses the timeline's scope: all projects, a workspace, a project,
   or one worktree. Muted sessions are hidden and skipped by default. Select
   **Filters → Show muted sessions** to display and read them in that timeline.

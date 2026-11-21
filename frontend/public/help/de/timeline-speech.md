@@ -13,6 +13,14 @@ Eine **manuelle Komprimierung** endet ohne Nachricht des Assistenten. Danach lie
 **Komprimierung beendet.** in beiden Modi vor, nach der üblichen Ansage von Projekt und Sitzung.
 Automatische Komprimierungen bleiben still: Die Antwort ihres Durchgangs folgt.
 
+**Peer-Messaging** wird in beiden Modi vorgelesen: eine Nachricht, eine Kopplungsanfrage oder eine Neuverbindung,
+die auf dich wartet, die Antworten eines Peers auf deine Nachrichten und Anfragen, eine Beziehung, die durch den Peer
+defekt ist, und die Nachrichten, die ein Agent oder ein externer Client in deinem Namen sendet oder nicht senden kann.
+Deine eigenen Aktionen werden nicht vorgelesen. Eine Zeile ohne Sitzung beginnt mit **Peer-Messaging.** Eine
+empfangene Nachricht wird auch vorgelesen, wenn ihre Sitzung ausgeblendet oder stummgeschaltet ist; eine ausgeblendete
+Sitzung wird nicht genannt. Nur die lokalen Namen deiner Peers und die Titel deiner eigenen Nachrichten werden
+vorgelesen.
+
 - Das Lauschen nutzt den Geltungsbereich der Zeitachse: alle Projekte, ein Arbeitsbereich, ein
   Projekt oder ein einzelner Worktree. Stummgeschaltete Sitzungen sind standardmäßig ausgeblendet und
   werden übersprungen. Wähle **Filter → Stummgeschaltete Sitzungen anzeigen**, um sie in dieser
