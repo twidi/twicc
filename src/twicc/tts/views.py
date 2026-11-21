@@ -1,5 +1,5 @@
-"""Text-to-speech REST endpoints: the speech audio by id, the speech model list, the peer speech facts and the
-open waits.
+"""Text-to-speech REST endpoints: the speech audio by id, the speech model list, the peer speech facts, the open
+waits and the unhandled stops.
 
 A speech goes through four steps (design: ``docs/plans/2026-10-30-tts-streaming-design.md``):
 
@@ -29,7 +29,7 @@ from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 
 from twicc.core.services.timeline_feed import FeedError
-from twicc.tts import peer_speech_facts, wait_speech_facts
+from twicc.tts import peer_speech_facts, stop_speech_facts, wait_speech_facts
 from twicc.tts.openrouter import fetch_speech_models
 from twicc.tts.service import SPEECH_FAILED, SpeechError, open_speech
 from twicc.tts.streams import AudioStream, ending_of, get_stream, release_stream
@@ -278,6 +278,28 @@ async def tts_wait_speech(request):
         event_ids = peer_speech_facts.parse_request(request.GET)
         waits = wait_speech_facts.open_waits(event_ids)
         return [{"event_id": event_id, "open": waits[event_id]} for event_id in event_ids if event_id in waits]
+
+    try:
+        items = await sync_to_async(read)()
+    except FeedError as error:
+        return JsonResponse({"error": str(error), "ui_message": error.ui_message}, status=400)
+    return JsonResponse({"items": items})
+
+
+async def tts_stop_speech(request):
+    """GET /api/tts/stop-speech/?event_ids=1,2 — ``{"items": [{"event_id", "unhandled"}, ...]}``: whether stops are
+    unhandled.
+
+    One item per cited ``turn.ended`` row (:func:`twicc.tts.stop_speech_facts.unhandled_stops`), in request order;
+    the other ids are absent. The web reader asks for it just before it reads an error stop.
+    """
+    if request.method != "GET":
+        return _method_not_allowed("GET")
+
+    def read() -> list[dict]:
+        event_ids = peer_speech_facts.parse_request(request.GET)
+        stops = stop_speech_facts.unhandled_stops(event_ids)
+        return [{"event_id": event_id, "unhandled": stops[event_id]} for event_id in event_ids if event_id in stops]
 
     try:
         items = await sync_to_async(read)()
