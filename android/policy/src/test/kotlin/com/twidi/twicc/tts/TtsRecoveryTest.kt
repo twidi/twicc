@@ -40,6 +40,70 @@ class TtsRecoveryTest {
         assertFalse(listen(explicit).containsKey("compaction_text"))
     }
 
+    @Test fun peerTextsFromThePageAreReplayedWithoutThePage() {
+        val h = Harness()
+        val texts = mapOf("received" to "{peer} vous a envoyé un message.")
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z", peerTexts = texts))
+        assertEquals(texts, listen(explicit)["peer_texts"])
+        val activationId = h.controller.snapshot().listening!!.activationId
+        h.controller.dispatch(TtsCommand.PauseTimeline(activationId))
+        val resumed = h.controller.dispatch(TtsCommand.ResumeTimeline(activationId, "2026-11-05T12:00:01.000000Z"))
+        assertEquals(texts, listen(resumed)["peer_texts"])
+        h.lost(); h.now = 120000
+        val handshake = h.reconnect()
+        assertEquals(texts, listen(h.state("recovery", handshake["seq"]))["peer_texts"])
+    }
+
+    @Test fun listenWithoutPeerTextsSendsNoField() {
+        val h = Harness()
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z"))
+        assertFalse(listen(explicit).containsKey("peer_texts"))
+    }
+
+    @Test fun pendingEventIdsSurviveANonFreshRecovery() {
+        val h = Harness()
+        val activation = h.controller.snapshot().listening!!.activationId
+        h.controller.dispatch(TtsCommand.ServerFrame("initial", mapOf("protocol" to 1, "type" to "state",
+            "revision" to 1L, "ack_seq" to 2L, "listening" to mapOf("activation_id" to activation,
+                "pending_event_ids" to listOf(5L, 8L)))))
+        h.lost(); h.now = 60000; h.reconnect()
+        h.controller.dispatch(TtsCommand.ServerFrame("recovery", mapOf("protocol" to 1, "type" to "error", "code" to "session_lost")))
+        h.controller.dispatch(TtsCommand.TransportOpened("new"))
+        val sent = h.opened("new").filterIsInstance<TtsEffect.Send>().filter { it.frame["type"] == "listen" }
+        assertTrue(sent.isNotEmpty())
+        for (value in sent.map { it.frame }) assertEquals(listOf(5L, 8L), value["pending_event_ids"])
+    }
+
+    @Test fun freshRecoveryAndResumeDropPendingEventIds() {
+        for (paused in listOf(false, true)) {
+            val h = Harness()
+            val activation = h.controller.snapshot().listening!!.activationId
+            h.controller.dispatch(TtsCommand.ServerFrame("initial", mapOf("protocol" to 1, "type" to "state",
+                "revision" to 1L, "ack_seq" to 2L, "listening" to mapOf("activation_id" to activation,
+                    "pending_event_ids" to listOf(5L, 8L)))))
+            val value = if (paused) {
+                h.controller.dispatch(TtsCommand.PauseTimeline(activation))
+                listen(h.controller.dispatch(TtsCommand.ResumeTimeline(activation, "2026-11-05T12:30:00.000000Z")))
+            } else {
+                h.lost(); h.now = 120000; val handshake = h.reconnect()
+                listen(h.state("recovery", handshake["seq"])).also { assertEquals(true, it["fresh"]) }
+            }
+            assertFalse(value.containsKey("pending_event_ids"))
+        }
+    }
+
+    @Test fun noPendingEventIdsSendsNoField() {
+        val h = Harness()
+        h.lost(); h.now = 60000; h.reconnect()
+        h.controller.dispatch(TtsCommand.ServerFrame("recovery", mapOf("protocol" to 1, "type" to "error", "code" to "session_lost")))
+        h.controller.dispatch(TtsCommand.TransportOpened("new"))
+        val sent = h.opened("new").filterIsInstance<TtsEffect.Send>().filter { it.frame["type"] == "listen" }
+        assertTrue(sent.isNotEmpty())
+        assertTrue(sent.none { it.frame.containsKey("pending_event_ids") })
+    }
+
     @Test fun replacementKeepsFinalBoundaryAndOwnedBacklogWithoutAdvancingOrdinaryCheckpoint() {
         val h = Harness()
         val activation = h.controller.snapshot().listening!!.activationId

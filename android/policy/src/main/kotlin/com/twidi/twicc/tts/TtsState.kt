@@ -82,8 +82,11 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
         "excluded_event_ids" to consumedEvents.toList(), "final_boundary" to current.finalBoundary,
         "ending_cursor" to current.endingCursor, "ordinary_after_id" to current.ordinaryAfterId,
         "pending_final_ending_ids" to current.pendingFinalEndingIds) +
-        // The backend has no translations: the page gives this text once, recovery replays it.
-        (current.compactionText?.let { mapOf("compaction_text" to it) } ?: emptyMap())
+        // The backend has no translations: the page gives these texts once, recovery replays them.
+        // Each optional field is sent only when present, so an older backend never receives it.
+        (current.compactionText?.let { mapOf("compaction_text" to it) } ?: emptyMap()) +
+        (current.peerTexts?.let { mapOf("peer_texts" to it) } ?: emptyMap()) +
+        (current.pendingEventIds.takeIf { it.isNotEmpty() }?.let { mapOf("pending_event_ids" to it) } ?: emptyMap())
     private fun longOutage() = outageAt?.let { elapsedMs() - it >= 120000L } == true
     private fun recoverTimeline(fresh: Boolean = true) {
         val current = listening ?: return
@@ -91,7 +94,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
         recoveryLostAt = null
         cancel(sendSkip = true)
         val next = if (fresh) current.copy(activationId = newId(), finalBoundary = current.boundary,
-            endingCursor = 0, ordinaryAfterId = 0, pendingFinalEndingIds = emptyList())
+            endingCursor = 0, ordinaryAfterId = 0, pendingFinalEndingIds = emptyList(), pendingEventIds = emptyList())
             else current.copy(activationId = newId())
         listening = next; pendingCount = 0
         if (fresh) { checkpoint = null; checkpointEvents.clear(); consumedEvents.clear() }
@@ -233,7 +236,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                 activate()
                 listening?.let { queue("disable", mapOf("activation_id" to it.activationId)); if (playback.automatic) cancel() }
                 val next = NativeListening(newId(), command.pageId, command.scope, command.boundary, command.includeMuted,
-                    compactionText = command.compactionText)
+                    compactionText = command.compactionText, peerTexts = command.peerTexts)
                 listening = next; pendingCount = 0; checkpoint = null; checkpointEvents.clear(); consumedEvents.clear()
                 outageAt = if (!ready) elapsedMs() else null; recoverySeq = null; noticeDue = false; longPolicyApplied = false
                 // Only explicit user activation carries the collection epoch.
@@ -271,7 +274,8 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                 val current = listening ?: return emptyList()
                 if (stopSeq != null || !current.paused || current.activationId != command.activationId) return emptyList()
                 val next = current.copy(activationId = newId(), boundary = command.boundary, paused = false,
-                    finalBoundary = command.boundary, endingCursor = 0, ordinaryAfterId = 0, pendingFinalEndingIds = emptyList())
+                    finalBoundary = command.boundary, endingCursor = 0, ordinaryAfterId = 0, pendingFinalEndingIds = emptyList(),
+                    pendingEventIds = emptyList())
                 listening = next; pendingCount = 0; checkpoint = null; checkpointEvents.clear(); consumedEvents.clear()
                 if (longOutage()) noticeDue = true
                 if (ready && noticeDue) { longPolicyApplied = true; recoverTimeline() }
@@ -448,7 +452,10 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
             ordinaryAfterId = (state["ordinary_after_id"] as? Number)?.toLong() ?: current.ordinaryAfterId,
             pendingFinalEndingIds = (state["pending_final_ending_ids"] as? List<*>)?.mapNotNull {
                 (it as? Number)?.toLong()
-            } ?: current.pendingFinalEndingIds)
+            } ?: current.pendingFinalEndingIds,
+            pendingEventIds = (state["pending_event_ids"] as? List<*>)?.mapNotNull {
+                (it as? Number)?.toLong()
+            } ?: current.pendingEventIds)
         (state["excluded_event_ids"] as? List<*>)?.forEach {
             (it as? Number)?.toLong()?.let(consumedEvents::add)
         }

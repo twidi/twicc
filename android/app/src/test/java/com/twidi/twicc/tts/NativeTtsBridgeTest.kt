@@ -61,6 +61,23 @@ class NativeTtsBridgeTest {
         bridge().request("tts.listen", JSONObject(args))
         assertEquals(null, (commands.last() as TtsCommand.Listen).compactionText)
     }
+    @Test fun listeningKeepsThePeerTextsAndDropsInvalidEntries() {
+        val args = """{"pageId":"project-one","scope":{"kind":"project","id":"project-one","label":"One"},"includeMuted":true,"boundary":"2026-11-05T12:00:00.000000Z"}"""
+        val mixed = JSONObject().put("received", "Texte").put("bad-key", "x").put("reply", "").put("intro", 5)
+            .put("long", "x".repeat(1025)).put("a".repeat(65), "Texte")
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("peerTexts", mixed)).getBoolean("accepted"))
+        assertEquals(mapOf("received" to "Texte"), (commands.last() as TtsCommand.Listen).peerTexts)
+        val invalid = JSONObject().put("bad-key", "x").put("reply", "").put("intro", 5)
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("peerTexts", invalid)).getBoolean("accepted"))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).peerTexts)
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("peerTexts", "Texte")).getBoolean("accepted"))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).peerTexts)
+        bridge().request("tts.listen", JSONObject(args))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).peerTexts)
+        val many = JSONObject().apply { for (index in 0 until 70) put("key" + ('a' + index / 26) + ('a' + index % 26), "Texte") }
+        bridge().request("tts.listen", JSONObject(args).put("peerTexts", many))
+        assertEquals(64, (commands.last() as TtsCommand.Listen).peerTexts!!.size)
+    }
     @Test fun snapshotIsSafeAndIncludesTerminalResultsAndMutedScope() {
         val result = bridge().request("tts.state", JSONObject()).getJSONObject("snapshot")
         assertEquals("settling", result.getJSONObject("playback").getString("phase"))
