@@ -3965,6 +3965,7 @@
     "backend.codex.actionDenied": "Der Nutzer hat diese Aktion abgelehnt",
     "backend.codex.agentDead": "Nachricht kann nicht gesendet werden: Der Agent ist beendet",
     "backend.codex.agentStateCannotSend": "Nachricht kann nicht gesendet werden: Der Agent ist im Zustand {state}",
+    "backend.codex.appServerClosed": "Der app-server von Codex wurde unerwartet gestoppt.",
     "backend.codex.asyncQuestionDismissalInvalid": "Ungültiges Schließen einer asynchronen Frage",
     "backend.codex.asyncQuestionsInvalid": "Ungültige Antworten auf die Fragen",
     "backend.codex.asyncQuestionsStale": "Diese Fragen sind nicht mehr verfügbar",

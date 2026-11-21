@@ -399,6 +399,32 @@ def test_transport_close_during_shutdown_preserves_shutdown_reason():
     asyncio.run(run())
 
 
+def test_an_app_server_crash_during_a_goal_is_a_crash(monkeypatch):
+    from twicc import backend_stop
+    from twicc.core.ui_messages import ui_message
+
+    monkeypatch.setattr(backend_stop, "EXIT_STATUS_WAIT_SECONDS", 0.05)
+
+    async def run():
+        agent, router, client = agent_fixture()
+        agent._codex.close = AsyncMock()
+        agent._settle_async_questions = AsyncMock()
+        await agent.run_goal_command("Work")
+        event(router, "turn/started", "a")
+        router.fail_all(TransportClosedError("Codex process closed stdout. stderr_tail="))
+        await asyncio.wait_for(agent._turn_task, 0.5)
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason == "error"
+        assert agent.error.startswith("The Codex app-server stopped unexpectedly: ")
+        assert agent.error_ui_message == ui_message("backend.codex.appServerClosed")
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == "crash"
+        agent._cancel_completion_timer()
+
+    asyncio.run(run())
+
+
 def test_cancelled_command_settlement_keeps_goal_consumer():
     async def run():
         agent, router, client = agent_fixture()

@@ -21,6 +21,7 @@ import base64
 import concurrent.futures
 import logging
 import re
+import subprocess
 import time
 import uuid
 from collections.abc import Collection
@@ -55,6 +56,7 @@ from openai_codex.generated.v2_all import (
 import psutil
 from asgiref.sync import sync_to_async
 
+from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, SendDeliveryError, StateChangeCallback
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import ShellExitEvidence
@@ -75,6 +77,7 @@ from twicc.core.ui_messages import UiMessageError, ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
+from twicc.providers.stop_errors import CRASH, codex_stop_error
 
 from ..permission_modes import resolve_codex_turn_overrides
 from ..provider_errors import CodexUiRuntimeError
@@ -515,6 +518,9 @@ class CodexAgent(BaseAgent):
         self._completion_scheduled_tokens: set[str] = set()
         self._completion_finals: dict[str, NativeMessageRef] = {}
         self._completion_turn_outcomes: dict[str, str] = {}
+        # Stop category of a ``failed`` physical turn (turn id → category), read
+        # where its outcome is read (spec 2026-11-21 error stops §5.2).
+        self._completion_turn_stop_errors: dict[str, str] = {}
         self._current_turn: AsyncTurnHandle | None = None
         # Set in ``_run_turn`` once the ``thread.turn`` RPC roundtrip has
         # returned and ``_current_turn`` is published; cleared when the turn
@@ -1570,11 +1576,14 @@ class CodexAgent(BaseAgent):
     ) -> None:
         """Drain one physical turn and update logical completion eligibility.
 
-        Errors raised by the SDK (transport closed, RPC errors, ...) are
-        funnelled through ``_handle_error`` and surface as a ``DEAD`` state
-        with an ``error`` message. ``TransportClosedError`` is treated as a
-        clean shutdown when ``kill_reason`` is already set (i.e. the manager
-        killed us on purpose) — no error toast in that case.
+        Errors raised by the SDK (RPC errors, ...) are funnelled through
+        ``_handle_error`` and surface as a ``DEAD`` state with an ``error``
+        message. A ``TransportClosedError`` goes to ``DEAD`` through
+        ``_classify_transport_close`` (spec 2026-11-21 error stops §5.4): an
+        app-server death without a requested stop (no ``kill_reason``, no
+        stopping mark) and without an external stop (backend stop flag, clean
+        or stop-signal exit status) is a crash, with an error and its UI
+        message. A requested or external stop ends quietly, with no error.
         """
         self._note_main_turn_opening()
         self._actual_root_active = True
@@ -1680,13 +1689,16 @@ class CodexAgent(BaseAgent):
                     await self._handle_stream_event(event)
             finally:
                 await stream.aclose()
-        except TransportClosedError:
-            # Manager closed the transport — expected during interrupt_or_kill
-            # or shutdown. _handle_error already ran (or will run); avoid a
-            # second transition if we're already DEAD.
+        except TransportClosedError as exc:
+            # The transport closed: the manager closed it (interrupt_or_kill,
+            # shutdown), or the app-server died. _handle_error already ran (or
+            # will run); avoid a second transition if we're already DEAD.
             if self.state != AgentState.DEAD:
-                self.last_activity = time.time()
-                await self._transition_to_dead()
+                await self._classify_transport_close(exc)
+                # The status wait can let another path finish the death.
+                if self.state != AgentState.DEAD:
+                    self.last_activity = time.time()
+                    await self._transition_to_dead()
             return
         except asyncio.CancelledError:
             raise
@@ -1703,6 +1715,7 @@ class CodexAgent(BaseAgent):
         await self._send_delivery_done.wait()
         if self._turn_task is not None and self._turn_task is not asyncio.current_task():
             outcome = self._completion_turn_outcomes.pop(turn_handle.id, "completed")
+            self._completion_turn_stop_errors.pop(turn_handle.id, None)
             self._completion_record_physical_end(turn_handle.id, timeline_verified=outcome == "completed")
             # A fallback owns the replacement. This stream has drained, but its
             # old completion must not settle or continue the replacement turn.
@@ -1714,12 +1727,16 @@ class CodexAgent(BaseAgent):
         # ``turn/completed`` arriving before ``self._codex.close()``
         # propagates — and we don't want to overwrite the terminal state.
         if self.state == AgentState.DEAD:
+            self._completion_turn_stop_errors.pop(turn_handle.id, None)
             return
 
         outcome = self._completion_turn_outcomes.pop(turn_handle.id, "completed")
+        stop_error = self._completion_turn_stop_errors.pop(turn_handle.id, "provider")
         if outcome in {"interrupted", "failed"}:
             self._actual_root_active = False
             self._completion_record_physical_end(turn_handle.id, timeline_verified=False)
+            if outcome == "failed":
+                self._completion_note_stop_error(stop_error)
             await self._completion_finish_immediately("ended" if outcome == "interrupted" else "provider_error")
             await self._settle_async_questions(turn_handle.id, outcome=outcome)
             return
@@ -2660,6 +2677,7 @@ class CodexAgent(BaseAgent):
         self._completion_holds_changed(self._completion_assistant_holds())
         stream = monitor.stream()
         terminal_outcome = "unknown"
+        terminal_stop_error = "provider"
         try:
             async for event in stream:
                 if event.method == "turn/started":
@@ -2680,12 +2698,16 @@ class CodexAgent(BaseAgent):
                         event.payload.turn.id, timeline_verified=terminal_outcome == "completed",
                     )
                     self._completion_turn_outcomes.pop(event.payload.turn.id, None)
+                    terminal_stop_error = self._completion_turn_stop_errors.pop(event.payload.turn.id, "provider")
                 if self.state == AgentState.DEAD:
                     return
-        except TransportClosedError:
+        except TransportClosedError as exc:
             if self.state != AgentState.DEAD:
-                self.last_activity = time.time()
-                await self._transition_to_dead()
+                await self._classify_transport_close(exc)
+                # The status wait can let another path finish the death.
+                if self.state != AgentState.DEAD:
+                    self.last_activity = time.time()
+                    await self._transition_to_dead()
             return
         except asyncio.CancelledError:
             raise
@@ -2709,6 +2731,8 @@ class CodexAgent(BaseAgent):
             return
         exceptional = terminal_outcome in {"interrupted", "failed"}
         if exceptional:
+            if terminal_outcome == "failed":
+                self._completion_note_stop_error(terminal_stop_error)
             # Close this goal before bookkeeping can admit a newer interval.
             await self._completion_finish_immediately("ended" if terminal_outcome == "interrupted" else "provider_error")
         turns = getattr(self, "_async_question_turns", [])
@@ -3268,7 +3292,34 @@ class CodexAgent(BaseAgent):
         self, error_message: str, exc: Exception | None = None, *, error_ui_message: dict | None = None,
         kill_reason: str = "error",
     ) -> None:
-        """Surface a runtime error as a clean DEAD transition."""
+        """Surface a runtime error as a clean DEAD transition.
+
+        The app-server exit status is read before TwiCC closes the transport
+        and before ``kill_reason`` is overwritten: a stop signal or a clean
+        exit is an external stop, not a crash (spec 2026-11-21 error stops
+        §5.5). The read can wait; another path that owns the death meanwhile
+        (or before) keeps its ``error`` and ``kill_reason``.
+        """
+        previous_kill_reason = getattr(self, "kill_reason", None)
+        exit_status = await self._app_server_exit_status(process_ended=self._reports_process_end(exc))
+        dead = getattr(self, "state", None) == AgentState.DEAD
+        stop_requested = getattr(self, "_stop_requested", False)
+        if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
+            # No error log: this is no crash.
+            self._logger.debug(
+                "Error for session %s owned by another stop path (kill_reason=%s): %s",
+                self.session_id, getattr(self, "kill_reason", None), error_message,
+            )
+            if stop_requested and not dead:
+                # A requested stop whose error arrived first: finish the death now, quietly,
+                # so the stop does not wait for its own timeout.
+                self._cancel_all_pending_futures()
+                await self._close_codex_after_error()
+                if self.state != AgentState.DEAD:
+                    self.last_activity = time.time()
+                    await self._transition_to_dead()
+            return
+
         if getattr(self, "ephemeral", False):
             self._logger.error("Ephemeral agent for session %s failed", self.session_id)
         else:
@@ -3277,9 +3328,16 @@ class CodexAgent(BaseAgent):
                 self.session_id, error_message,
                 exc_info=exc,
             )
+        self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
         self.error = error_message
         self.error_ui_message = error_ui_message or getattr(exc, "ui_message", None)
         self.kill_reason = kill_reason
+        await self._close_codex_after_error()
+        self.last_activity = time.time()
+        await self._transition_to_dead()
+
+    async def _close_codex_after_error(self) -> None:
+        """Close the Codex transport of an agent that is dying on an error."""
         try:
             await self._codex.close()
         except Exception:
@@ -3288,12 +3346,76 @@ class CodexAgent(BaseAgent):
                 "codex.close() during error handling failed for session %s",
                 self.session_id, exc_info=True,
             )
-        self.last_activity = time.time()
-        await self._transition_to_dead()
+
+    @staticmethod
+    def _reports_process_end(exc: BaseException | None) -> bool:
+        """Tell whether ``exc`` says that the app-server process ended.
+
+        Only the reader's end-of-stream error (``Codex process closed stdout``,
+        ``openai_codex/client.py`` ``_read_message``) does: its exit status can
+        still arrive, so it is worth a bounded wait. ``Turn subscription
+        closed``, ``Turn is no longer streaming``, ``Codex process is not
+        running`` and any other error do not.
+        """
+        return isinstance(exc, TransportClosedError) and str(exc).startswith("Codex process closed stdout")
+
+    async def _app_server_exit_status(self, *, process_ended: bool) -> int | None:
+        """Return the exit status of the app-server process, or ``None`` when unknown.
+
+        Waits at most ``backend_stop.EXIT_STATUS_WAIT_SECONDS`` when
+        ``process_ended`` (the error says the process ended), else reads it
+        once. Never blocks the event loop.
+        """
+        process = self._app_server_process()
+        if process is None:
+            return None
+        timeout = backend_stop.EXIT_STATUS_WAIT_SECONDS if process_ended else 0
+        status = await backend_stop.wait_exit_status(process.poll, timeout=timeout)
+        return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+    async def _classify_transport_close(self, exc: TransportClosedError) -> None:
+        """Turn an app-server death nobody asked for into a crash (spec 2026-11-21 error stops §5.4).
+
+        A requested stop (``kill_reason`` set, stopping mark) keeps the quiet
+        end. Otherwise the exit status decides: an external stop (backend stop
+        flag, clean or stop-signal exit) ends quietly too; any other end is a
+        crash, with an error, its UI message and the ``crash`` category.
+        """
+        if getattr(self, "kill_reason", None) is not None or getattr(self, "_stop_requested", False):
+            return
+        status = await self._app_server_exit_status(process_ended=self._reports_process_end(exc))
+        # A stop that arrived during the wait owns the death.
+        if (self.state == AgentState.DEAD or getattr(self, "_stop_requested", False)
+                or getattr(self, "kill_reason", None) is not None):
+            return
+        if self._crash_stop_error(status) is None:
+            return
+        self._logger.error(
+            "Codex app-server for session %s stopped unexpectedly (exit status %s): %s",
+            self.session_id, status, exc,
+        )
+        self._completion_note_stop_error(CRASH)
+        self.kill_reason = "error"
+        self.error = f"The Codex app-server stopped unexpectedly: {exc}"
+        self.error_ui_message = ui_message("backend.codex.appServerClosed")
 
     # ------------------------------------------------------------------
     # Process introspection
     # ------------------------------------------------------------------
+
+    def _sdk_process_handle(self) -> Any:
+        """Return ``AsyncCodex._client._sync._proc`` as is, or ``None`` when a step is absent.
+
+        PRIVATE SDK API — see memory ``reference_codex_sdk_update_procedure.md``
+        for the upgrade checklist (this attribute path must hold).
+        """
+        client = getattr(self._codex, "_client", None)
+        if client is None:
+            return None
+        sync_client = getattr(client, "_sync", None)
+        if sync_client is None:
+            return None
+        return getattr(sync_client, "_proc", None)
 
     def get_pid(self) -> int | None:
         """Get the PID of the underlying Codex CLI subprocess.
@@ -3301,23 +3423,26 @@ class CodexAgent(BaseAgent):
         ``AsyncCodex._client._sync._proc`` is the :class:`subprocess.Popen`
         wrapping the bundled Rust ``codex app-server`` binary. ``None``
         before ``codex.start()`` runs and again once ``close()`` clears it.
-
-        PRIVATE SDK API — see memory ``reference_codex_sdk_update_procedure.md``
-        for the upgrade checklist (this attribute path must hold).
         """
         try:
-            client = getattr(self._codex, "_client", None)
-            if client is None:
-                return None
-            sync_client = getattr(client, "_sync", None)
-            if sync_client is None:
-                return None
-            proc = getattr(sync_client, "_proc", None)
+            proc = self._sdk_process_handle()
             if proc is None:
                 return None
             return getattr(proc, "pid", None)
         except Exception:
             return None
+
+    def _app_server_process(self) -> subprocess.Popen | None:
+        """Return the app-server :class:`subprocess.Popen`, or ``None``.
+
+        Same path as ``get_pid``, but only a real ``Popen`` counts: the
+        ``poll()`` of a test double of ``_codex`` must never be called.
+        """
+        try:
+            proc = self._sdk_process_handle()
+        except Exception:
+            return None
+        return proc if isinstance(proc, subprocess.Popen) else None
 
     # ------------------------------------------------------------------
     # Stream event handling
@@ -3500,6 +3625,9 @@ class CodexAgent(BaseAgent):
 
         if method == "turn/completed":
             self._completion_turn_outcomes[payload.turn.id] = _enum_value(payload.turn.status)
+            if _enum_value(payload.turn.status) == "failed":
+                self._completion_turn_stop_errors[payload.turn.id] = codex_stop_error(
+                    getattr(getattr(payload.turn, "error", None), "codex_error_info", None))
         elif method == "turn/started":
             self._completion_activity()
         elif method in {"item/started", "item/completed"}:
@@ -3631,6 +3759,8 @@ class CodexAgent(BaseAgent):
             self.error_ui_message = None
             self.kill_reason = "auth_required" if is_auth_error else "error"
             self.last_activity = time.time()
+            self._completion_note_stop_error(
+                codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error))
             await self._transition_to_dead()
 
             if is_auth_error:

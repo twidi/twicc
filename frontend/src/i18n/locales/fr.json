@@ -3965,6 +3965,7 @@
     "backend.codex.actionDenied": "L'utilisateur a refusé cette action",
     "backend.codex.agentDead": "Impossible d'envoyer le message : l'agent est arrêté",
     "backend.codex.agentStateCannotSend": "Impossible d'envoyer le message : l'agent est à l'état {state}",
+    "backend.codex.appServerClosed": "L'app-server Codex s'est arrêté de manière inattendue.",
     "backend.codex.asyncQuestionDismissalInvalid": "Demande invalide pour ignorer la question asynchrone",
     "backend.codex.asyncQuestionsInvalid": "Réponses aux questions invalides",
     "backend.codex.asyncQuestionsStale": "Ces questions ne sont plus disponibles",

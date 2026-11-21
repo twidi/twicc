@@ -2,12 +2,16 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from openai_codex.errors import TransportClosedError
+from openai_codex.generated.v2_all import CodexErrorInfo, ErrorNotification
 
+from twicc import backend_stop
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.states import AgentState
+from twicc.core.ui_messages import ui_message
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
 
@@ -816,5 +820,424 @@ def test_manager_copies_runtime_message_proof_before_worker_use():
         assert copied[0].history_epoch == 2
         assert tuple(proof.ref for proof in manager.timeline_verified_message_refs(agent.session_id)) == (first, second)
         assert manager.timeline_verified_message_refs("absent") is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+# --- Stop categories and app-server crash (spec 2026-11-21 error stops §5.2-§5.5) ---------------
+
+
+class ClosingTurn(Turn):
+    def __init__(self, events, error):
+        super().__init__(events)
+        self.error = error
+
+    async def stream(self):
+        for value in self.events:
+            yield value
+        raise self.error
+
+
+CLOSED = TransportClosedError("Codex process closed stdout. stderr_tail=boom")
+
+
+@pytest.fixture
+def short_status_wait(monkeypatch):
+    monkeypatch.setattr(backend_stop, "EXIT_STATUS_WAIT_SECONDS", 0.05)
+
+
+def process_with(returncode):
+    return lambda: SimpleNamespace(poll=lambda: returncode)
+
+
+def counted_deaths(agent):
+    original = agent._transition_to_dead
+    deaths = []
+
+    async def counted():
+        deaths.append(1)
+        await original()
+
+    agent._transition_to_dead = counted
+    return deaths
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize(("info", "category"), [
+    ("usageLimitExceeded", "limit"), ({"httpConnectionFailed": {"httpStatusCode": 503}}, "unavailable"), (None, "provider"),
+])
+def test_a_failed_turn_records_the_category_of_its_error(info, category):
+    async def scenario():
+        agent = make_agent()
+        failed = event("turn/completed", status="failed")
+        failed.payload.turn.error = SimpleNamespace(
+            codex_error_info=CodexErrorInfo.model_validate(info) if info else None)
+        await run(agent, [final(), failed])
+        assert agent.state == AgentState.USER_TURN
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == category
+        assert agent._completion_turn_stop_errors == {}
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize("status", ["interrupted", "completed"])
+def test_a_turn_that_did_not_fail_leaves_no_category_behind(status):
+    async def scenario():
+        agent = make_agent()
+        await run(agent, [final(), event("turn/completed", status=status)])
+        assert agent._completion_turn_stop_errors == {}
+        assert agent.completion_controller.snapshot().stop_error is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize("returncode", [-9, -11, -6, 1, None, "no-process"])
+def test_an_app_server_crash_during_a_turn_is_a_crash(returncode):
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = (lambda: None) if returncode == "no-process" else process_with(returncode)
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason == "error"
+        assert agent.error.startswith("The Codex app-server stopped unexpectedly: ")
+        assert "stderr_tail=boom" in agent.error
+        assert agent.error_ui_message == ui_message("backend.codex.appServerClosed")
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == "crash"
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize("returncode", [-15, -2, -1, 143, 130, 129, 0])
+def test_an_app_server_ended_by_a_stop_signal_is_no_crash(returncode):
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = process_with(returncode)
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason is None
+        assert agent.error is None
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "ended"
+        assert snapshot.stop_error is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_the_exit_status_is_awaited_only_when_the_process_ended():
+    async def scenario():
+        reads = []
+        agent = make_agent()
+        agent._app_server_process = lambda: SimpleNamespace(poll=lambda: reads.append(1))
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        # 0.05 s at one read per 0.05 s: the first read, then at least one more.
+        assert len(reads) > 1
+        assert agent.completion_controller.snapshot().stop_error == "crash"
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_transport_close_that_does_not_report_a_process_end_reads_the_status_once():
+    async def scenario():
+        reads = []
+        agent = make_agent()
+        agent._app_server_process = lambda: SimpleNamespace(poll=lambda: reads.append(1))
+        await agent._run_turn("", None, turn_handle=ClosingTurn(
+            [final()], TransportClosedError("Turn subscription closed")))
+        assert len(reads) == 1
+        assert agent.completion_controller.snapshot().stop_error == "crash"
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("text", "ended"), [
+    ("Codex process closed stdout. stderr_tail=", True),
+    ("Turn subscription closed", False),
+    ("Turn is no longer streaming", False),
+    ("Codex process is not running", False),
+])
+def test_only_the_end_of_stream_error_reports_a_process_end(text, ended):
+    assert CodexAgent._reports_process_end(TransportClosedError(text)) is ended
+    assert CodexAgent._reports_process_end(RuntimeError("Codex process closed stdout.")) is False
+    assert CodexAgent._reports_process_end(None) is False
+
+
+def test_only_a_real_popen_is_polled():
+    import subprocess
+
+    agent = make_agent()
+    # The test double of ``_codex`` is an ``AsyncMock``: its attributes are never a process.
+    assert agent._app_server_process() is None
+    proc = MagicMock(spec=subprocess.Popen)
+    agent._codex = SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_proc=proc)))
+    assert agent._app_server_process() is proc
+    agent._codex = SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_proc=Mock())))
+    assert agent._app_server_process() is None
+    agent._codex = SimpleNamespace(_client=None)
+    assert agent._app_server_process() is None
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_status_that_is_not_an_int_is_unknown():
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = process_with(Mock())
+        assert await agent._app_server_exit_status(process_ended=False) is None
+        agent._app_server_process = lambda: None
+        assert await agent._app_server_exit_status(process_ended=True) is None
+        agent._app_server_process = process_with(-15)
+        assert await agent._app_server_exit_status(process_ended=True) == -15
+    asyncio.run(scenario())
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("short_status_wait")
+def test_an_app_server_crash_writes_its_error_on_process_ended():
+    from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_ended
+    from twicc.core.models import Project, Session, TimelineEvent, TimelineKind
+
+    project = Project.objects.create(id="project")
+    Session.objects.create(id="completion-codex", project=project, provider="codex")
+
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = process_with(-9)
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        cleanup(agent)
+        return agent
+
+    agent = asyncio.run(scenario())
+    agent.ephemeral = False
+    record_process_ended(agent, ProcessSnapshot(AgentState.ASSISTANT_TURN.value, False, None))
+    row = TimelineEvent.objects.get(session_id="completion-codex", kind=TimelineKind.PROCESS_ENDED)
+    assert row.reason == "error"
+    assert row.data["error"].startswith("The Codex app-server stopped unexpectedly: ")
+    assert row.data["error_ui_message"] == ui_message("backend.codex.appServerClosed")
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
+    async def scenario():
+        agent = make_agent()
+
+        async def status(*, process_ended):
+            agent.kill_reason = "manual"
+            agent._stop_requested = True
+            return -9
+
+        agent._app_server_exit_status = status
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason == "manual"
+        assert agent.error is None
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "ended"
+        assert snapshot.stop_error is None
+        cleanup(agent)
+
+        agent = make_agent()
+        agent._completion_activity()
+
+        async def settings_status(*, process_ended):
+            agent.kill_reason = "apply-settings"
+            return -9
+
+        agent._app_server_exit_status = settings_status
+        await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+        assert agent.kill_reason == "apply-settings"
+        assert agent.error is None
+        assert agent.state != AgentState.DEAD
+        agent._codex.close.assert_not_awaited()
+        assert getattr(agent, "_completion_stop_error_note", None) is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplog):
+    async def scenario():
+        agent = make_agent(ephemeral=False)  # the error log is visible
+        agent._completion_activity()
+        deaths = counted_deaths(agent)
+
+        async def status(*, process_ended):
+            agent.kill_reason = "manual"
+            agent._stop_requested = True
+            return -9
+
+        agent._app_server_exit_status = status
+        await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+        # One quiet death: the stop keeps its kill_reason, no error, no stop category.
+        assert agent.state == AgentState.DEAD
+        assert len(deaths) == 1
+        assert agent.kill_reason == "manual"
+        assert agent.error is None
+        assert agent.error_ui_message is None
+        assert agent.completion_controller.snapshot().stop_error is None
+        assert getattr(agent, "_completion_stop_error_note", None) is None
+        agent._codex.close.assert_awaited_once()
+        assert not [record for record in caplog.records if record.levelname == "ERROR"]
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_handle_error_on_a_dead_agent_changes_nothing():
+    async def scenario():
+        agent = make_agent()
+        agent._completion_activity()
+        deaths = counted_deaths(agent)
+        gate = asyncio.Event()
+
+        async def status(*, process_ended):
+            if process_ended:
+                await gate.wait()
+                return None
+            return -9
+
+        agent._app_server_exit_status = status
+        first = asyncio.create_task(agent._handle_error("Turn run failed: closed", exc=CLOSED))
+        await asyncio.sleep(0)
+        await agent._handle_error("Turn run failed: y", exc=RuntimeError("y"))
+        gate.set()
+        await first
+        assert agent.error == "Turn run failed: y"
+        assert agent.state == AgentState.DEAD
+        assert len(deaths) == 1
+        agent._codex.close.assert_awaited_once()
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == "crash"
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_an_error_right_after_the_stopping_mark_keeps_the_manual_reason():
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+    async def scenario():
+        manager, agent = CodexAgentManager(), make_agent()
+        agent._completion_activity()
+        agent._app_server_process = process_with(-9)
+        manager._agents[agent.session_id] = agent
+
+        # The turn error lands in the yield between ``mark_stopping`` and ``interrupt_or_kill``.
+        async def broadcast(_info):
+            await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+
+        manager._broadcast_info = broadcast
+        assert await manager.kill_agent(agent.session_id, reason="manual") is True
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason == "manual"
+        assert agent.error is None
+        assert agent.completion_controller.snapshot().stop_error is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_transport_close_after_the_backend_stop_flag_is_no_crash():
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = process_with(-9)
+        backend_stop.mark_backend_stop_requested()
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        assert agent.state == AgentState.DEAD
+        assert agent.error is None
+        assert agent.completion_controller.snapshot().outcome == "ended"
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize("requested", ["kill_reason", "stopping"])
+def test_a_transport_close_during_a_requested_stop_keeps_todays_behavior(requested):
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = Mock(side_effect=AssertionError)
+        if requested == "kill_reason":
+            agent.kill_reason = "manual"
+        else:
+            agent._completion_activity()
+            assert agent.mark_stopping()
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], CLOSED))
+        assert agent.state == AgentState.DEAD
+        assert agent.error is None
+        agent._app_server_process.assert_not_called()
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize(("info", "unauthorized", "category"), [
+    ("contextWindowExceeded", False, "context"), ("other", True, "auth"),
+])
+def test_a_terminal_error_notification_records_its_category(monkeypatch, info, unauthorized, category):
+    from twicc.providers.codex import auth
+
+    async def scenario():
+        agent = make_agent()
+        agent._completion_activity()
+        monkeypatch.setattr(CodexAgent, "_is_unauthorized_error", staticmethod(lambda payload: unauthorized))
+        monkeypatch.setattr(auth, "mark_unauthenticated_and_broadcast", AsyncMock())
+        payload = ErrorNotification.model_validate({
+            "error": {"message": "x", "codexErrorInfo": info},
+            "threadId": agent.session_id, "turnId": "physical-1", "willRetry": False,
+        })
+        await agent._handle_stream_event(SimpleNamespace(method="error", payload=payload))
+        assert agent.state == AgentState.DEAD
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == category
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize(("returncode", "category"), [(-15, None), (-9, "crash")])
+def test_a_handle_error_crash_reads_the_exit_status_before_closing(returncode, category):
+    async def scenario():
+        order = []
+        agent = make_agent()
+        agent._app_server_process = lambda: SimpleNamespace(poll=lambda: order.append("poll") or returncode)
+        agent._codex.close = AsyncMock(side_effect=lambda: order.append("close"))
+        agent._completion_activity()
+        await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+        assert order[:2] == ["poll", "close"]
+        assert agent.kill_reason == "error"
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == category
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize(("info", "category"), [("usageLimitExceeded", "limit"), (None, "provider")])
+def test_a_failed_goal_turn_records_the_category_of_its_error(info, category):
+    async def scenario():
+        agent = make_agent()
+        agent._codex = MagicMock()
+        failed = event("turn/completed", status="failed")
+        failed.payload.turn.error = SimpleNamespace(
+            codex_error_info=CodexErrorInfo.model_validate(info) if info else None)
+        monitor = SimpleNamespace(stream=lambda: Turn([event("turn/started"), final("goal"), failed]).stream(),
+                                  close=MagicMock())
+        agent._goal_monitor = monitor
+        agent._goal_continuation_active = True
+        agent._turn_task = asyncio.create_task(agent._run_goal_continuation(monitor))
+        await agent._turn_task
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome == "provider_error"
+        assert snapshot.stop_error == category
+        assert agent._completion_turn_stop_errors == {}
         cleanup(agent)
     asyncio.run(scenario())
