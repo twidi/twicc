@@ -5,6 +5,7 @@ the already-migrated in-memory test database instead, and ``tiny_generate`` writ
 """
 
 import sqlite3
+import urllib.parse
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -36,7 +37,7 @@ def _facts(**overrides):
 
 def _meta_rows(path):
     """The rows of ``bench_meta`` in the file at ``path``, read without writing to it."""
-    reader = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    reader = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True)
     try:
         return reader.execute("SELECT key, facts FROM bench_meta").fetchall()
     finally:
@@ -121,6 +122,9 @@ def test_the_bench_key_changes_with_each_input(monkeypatch):
         "HOSTILE": not bench.HOSTILE,
         "KIND_SHARES": {**bench.KIND_SHARES, TimelineKind.TURN_STARTED: 17.4, TimelineKind.TURN_ENDED: 17.6},
         "NULL_PROVIDER_SHARE": bench.NULL_PROVIDER_SHARE * 2,
+        "PROBLEM_REASONS": bench.PROBLEM_REASONS | {"bench_other_reason"},
+        "FAMILIES": {**bench.FAMILIES, "twicc": (*bench.FAMILIES["twicc"], TimelineKind.TURN_STARTED)},
+        "_USER_VIAS": (*bench._USER_VIAS, "bench_other_via"),
     }
     for name, value in changes.items():
         with monkeypatch.context() as patch:

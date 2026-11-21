@@ -177,7 +177,8 @@ HIDDEN_SESSION_SHARE = 0.01
 _DB_VALUE = os.environ.get("TWICC_TIMELINE_BENCH_DB")
 DB_PATH = Path(_DB_VALUE).expanduser().resolve() if _DB_VALUE else None
 DISK = os.environ.get("TWICC_TIMELINE_BENCH_DISK") == "1"
-#: Bump it on every change of the generator LOGIC: a file built by another logic is rebuilt. The constants are in the
+#: Bump it on every change of the generator LOGIC, or of the author rules it relies on (``author_of``): a file built
+#: by another logic is rebuilt. The constants, the problem reasons and the family kinds the generator reads are in the
 #: key themselves (``_bench_key``).
 GENERATOR_VERSION = "2026-11-21.1"
 #: The production connection options (WAL, ``cache_size``, ``mmap_size``, ``timeout``): ``settings_test`` star-imports
@@ -438,7 +439,7 @@ def _generate():
     return facts._replace(rows=ROWS + peer_rows)
 
 
-def _latest_core_migration() -> str:
+def _latest_core_migration() -> str | None:
     """The name of the latest applied migration of the ``core`` app, on the current default connection."""
     return (
         MigrationRecorder.Migration.objects.filter(app="core").order_by("-name").values_list("name", flat=True).first()
@@ -473,6 +474,11 @@ def _bench_key() -> bytes:
         "HOSTILE": HOSTILE,
         "HOSTILE_ROWS": HOSTILE_ROWS if HOSTILE else 0,
         "HOSTILE_STEP_SECONDS": HOSTILE_STEP_SECONDS,
+        "PROBLEM_REASONS": sorted(PROBLEM_REASONS),
+        "FAMILIES": {family: sorted(map(str, FAMILIES[family])) for family in ("twicc", "messages", "peers")},
+        "_NON_PROBLEM_REASONS": sorted(_NON_PROBLEM_REASONS),
+        "_USER_VIAS": sorted(_USER_VIAS),
+        "_AGENT_TOOL_VIAS": sorted(_AGENT_TOOL_VIAS),
         "latest_core_migration": _latest_core_migration(),
     }, option=orjson.OPT_SORT_KEYS)
 
