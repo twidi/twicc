@@ -2437,6 +2437,14 @@ function onChangelogClose() {
     background-image: linear-gradient(var(--rail-button-fill-hover), var(--rail-button-fill-hover));
 }
 
+/* The hidden label's containing block. Without it, the label is positioned against the rail
+   (SidebarRail.vue), outside the rail's scroll containers: they do not clip it. When the rail
+   overflows (Android app, on-screen keyboard open), the label sits below the viewport and makes the
+   whole document scrollable, with an empty band under the app. */
+#settings-trigger.settings-trigger--icon-only {
+    position: relative;
+}
+
 .settings-trigger--icon-only > .settings-trigger-label {
     position: absolute;
     inline-size: 1px;

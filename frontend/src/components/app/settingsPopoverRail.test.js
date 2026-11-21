@@ -131,6 +131,9 @@ test('icon-only resets, hidden label, and shared sizing', () => {
     assert.match(style, /#settings-trigger.settings-trigger--icon-only:active::part\(base\)/)
     const hidden = style.match(/\.settings-trigger--icon-only > \.settings-trigger-label \{([^}]+)\}/)[1]
     for (const declaration of ['position: absolute', 'inline-size: 1px', 'block-size: 1px', 'overflow: hidden', 'clip-path: inset(50%)', 'white-space: nowrap']) assert.ok(hidden.includes(declaration), declaration)
+    // The trigger contains the absolute label, so the rail's scroll containers clip it and it never
+    // extends the document below the viewport.
+    assert.match(style, /#settings-trigger\.settings-trigger--icon-only \{\s*position: relative;\s*\}/)
     assert.match(style, /--max-width: v-bind\(popoverWidth\)/)
     assert.match(style, /width: min\(v-bind\(popoverWidth\), v-bind\(popoverMaxWidth\)\)/)
     assert.match(style, /transition: rotate 600ms var\(--motion-ease-out\)/)
