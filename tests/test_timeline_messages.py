@@ -749,7 +749,8 @@ def test_the_live_read_of_turn_boundaries_does_not_grow_with_the_history(live_se
         _turn_boundary(f, 'turn.ended', [ref])
         LogicalTurn.objects.create(id=uuid4(), session_id=f.session.id, provider=f.provider, run_id=uuid4(),
             ordinal=number + 1, position=number + 1, source_floor=0, opened_at=f.boundary)
-    groups, origins = _recent_turn_sources(f.session.id)
+    groups, origins, ceiling = _recent_turn_sources(f.session.id)
+    assert ceiling == TimelineEvent.objects.filter(kind='turn.ended').latest('id').id
     # Each turn has a start and an end citing its message; only the last two turns are read.
     assert sorted(ref.native_id for group in groups for ref in group) == ['old-28', 'old-28', 'old-29', 'old-29']
     assert sorted((provider, entry['old']) for provider, entry in origins) == [(f.provider, 28), (f.provider, 29)]
@@ -796,65 +797,217 @@ def test_saved_input_origins_only_count_for_the_session_provider(live_session, s
     assert (event.actor, event.via) == (('user', 'ui') if same_provider else ('external', None))
 
 
-def _old_turns_with_context(f):
-    """Three turns back: a saved input origin and a saved final reference, then two newer turns."""
-    from twicc.request_origin import UI_ORIGIN
-    old_user = NativeMessageRef('claude_uuid', 'old-user')
-    old_final = NativeMessageRef('claude_uuid', 'old-final')
-    _turn_boundary(f, 'turn.started', [old_user], origins=[{'ref': old_user._asdict(), 'origin': UI_ORIGIN._asdict(),
+
+_AGENT_ORIGIN = {'actor': 'agent', 'via': 'mcp', 'actor_ref': None, 'actor_name': None}
+
+
+def _saved_turn(f, refs=(), *, origins=None, ended_at=None, turn_id=None):
+    """One saved turn whose start and end cite ``refs``; ``ended_at`` dates both boundaries."""
+    from twicc.core.services.session_timeline import record_event_sync
+    data = {'message_refs': [ref._asdict() for ref in refs], 'input_origins': origins}
+    for kind in ('turn.started', 'turn.ended'):
+        record_event_sync(kind, session_id=f.session.id, actor='agent', provider=f.provider, data=data,
+                          occurred_at=ended_at, dedupe_key=f'turn:{turn_id}:{kind}' if turn_id else None)
+
+
+def _agent_request_turn(f, *, ended_at=None):
+    """A saved turn whose input was sent by another agent: its message never counts as the user's."""
+    ref = NativeMessageRef('claude_uuid', 'agent-request')
+    _saved_turn(f, [ref], ended_at=ended_at, origins=[{'ref': ref._asdict(), 'origin': _AGENT_ORIGIN,
         'source_floor': 0, 'storage_incarnation': None, 'history_epoch': None}])
-    _turn_boundary(f, 'turn.ended', [old_final])
-    for _ in range(3):
-        _turn_boundary(f, 'turn.started')
-    return old_user, old_final
 
 
-def test_an_admitted_decision_context_keeps_saved_history_beyond_the_recent_turns(live_session, monkeypatch):
-    from twicc.core.services import timeline_messages
+def _conversation(f):
+    return (f.message('agent-request', 'Sent by an agent', user=True),
+            f.message('ui-request', 'Typed in the UI', user=True), f.message('answer', 'The answer.'))
+
+
+def _message_decision():
+    from twicc.core.models import TimelineDecision
+    return TimelineDecision.objects.get(kind='message')
+
+
+def _pending_message_decision():
+    # Tests run without a classifier: the decision is settled at once. A real one waits for its worker.
+    from twicc.core.models import TimelineDecision
+    TimelineDecision.objects.filter(kind='message').update(status='pending', resolved_at=None)
+    return _message_decision()
+
+
+def _texts(messages):
+    return [message['text'] for message in messages]
+
+
+def test_a_decision_context_reads_saved_turns_beyond_the_first_page(live_session):
+    from twicc.core.services.timeline_messages import CONTEXT_TURN_PAGE
     f = live_session
     if f.provider != 'claude_code':
         pytest.skip('Claude assistant finals admit message decisions')
-    old_user, old_final = _old_turns_with_context(f)
-    seen = []
-    monkeypatch.setattr(timeline_messages, 'capture_message_context', lambda session, **kwargs: seen.append(kwargs) or [])
-    f.append(f.message('answer', 'The answer.'))
-    context, = seen
-    assert old_user._asdict() in [entry['ref'] for entry in context['input_origins']]
-    assert old_final in context['verified']
+    _agent_request_turn(f)
+    # Every later turn ended after the examined messages were written: none proves the read can stop.
+    for _ in range(CONTEXT_TURN_PAGE + 1):
+        _saved_turn(f)
+    f.append(*_conversation(f))
+    assert _texts(_message_decision().payload['previous_messages']) == ['Typed in the UI']
 
 
-@pytest.mark.django_db(transaction=True)
-def test_a_decision_admitted_under_the_writer_lease_keeps_saved_history(live_session, monkeypatch):
+@pytest.mark.parametrize('ended_before', [True, False])
+def test_the_decision_context_stops_at_a_turn_that_ended_before_the_examined_messages(live_session, ended_before):
+    from django.utils.dateparse import parse_datetime
+
+    from twicc.core.services.timeline_messages import CONTEXT_TURN_PAGE
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    written = parse_datetime(f.message('unused', '')['timestamp'])
+    # An equal time cannot prove the order: the read goes on to the older turn.
+    ended_at = written - timedelta(seconds=1) if ended_before else written
+    _agent_request_turn(f, ended_at=ended_at)
+    for _ in range(CONTEXT_TURN_PAGE):
+        _saved_turn(f, ended_at=ended_at)
+    f.append(*_conversation(f))
+    expected = ['Sent by an agent', 'Typed in the UI'] if ended_before else ['Typed in the UI']
+    assert _texts(_message_decision().payload['previous_messages']) == expected
+
+
+def test_a_decision_context_keeps_the_runtime_proofs(live_session):
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    runtime = NativeMessageRef('claude_uuid', 'runtime-final')
+    f.append(f.message('ui-request', 'Typed in the UI', user=True),
+             f.message('runtime-final', 'Proven at runtime.', final=None), f.message('answer', 'The answer.'),
+             verified_final_refs=verified(f, runtime))
+    from twicc.core.models import TimelineDecision
+    # The runtime-proven message admits its own decision; the answer's context includes it.
+    answer = TimelineDecision.objects.get(kind='message', payload__target={'text': 'The answer.'})
+    assert _texts(answer.payload['previous_messages']) == ['Typed in the UI', 'Proven at runtime.']
+
+
+def _under_lease(monkeypatch, function, *args, **kwargs):
     import asyncio
 
-    from twicc.core.models import TimelineDecision
     from twicc.providers import db_writer
-    f = live_session
-    if f.provider != 'claude_code':
-        pytest.skip('Claude assistant finals admit message decisions')
-    old_user, old_final = _old_turns_with_context(f)
     monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
     monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
 
-    async def under_lease():
-        await db_writer.run_under_db_write_lock(lambda: asyncio.to_thread(f.append, f.message('answer', 'The answer.')))
+    async def run():
+        await db_writer.run_under_db_write_lock(lambda: asyncio.to_thread(function, *args, **kwargs))
 
-    asyncio.run(under_lease())
-    payload = TimelineDecision.objects.get(kind='message').payload
-    assert payload['context_pending'] is True
-    assert old_user._asdict() in [entry['ref'] for entry in payload['input_context']]
-    assert old_final._asdict() in payload['verified_refs']
+    asyncio.run(run())
 
 
-def test_an_admitted_decision_context_keeps_the_runtime_proofs(live_session, monkeypatch):
+@pytest.mark.django_db(transaction=True)
+def test_a_decision_admitted_under_the_writer_lease_copies_no_saved_history(live_session, monkeypatch):
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.timeline_messages import MESSAGE_CONTEXT_KEYS
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    _agent_request_turn(f)
+    for _ in range(3):
+        _saved_turn(f)
+    # A live snapshot typed after the answer: kept for the worker, which drops it by time.
+    live = [{'input_snapshot': {'token': 'later', 'text': 'Typed later', 'ref': None, 'source_floor': 0,
+        'origin': {'actor': 'user', 'via': 'ui', 'actor_ref': None, 'actor_name': None},
+        'captured_at': (timezone.now() + timedelta(days=1)).isoformat(),
+        'storage_incarnation': None, 'history_epoch': None}}]
+    _under_lease(monkeypatch, f.append, *_conversation(f), get_input_origins=lambda: live)
+    row = _pending_message_decision()
+    newest = TimelineEvent.objects.filter(kind__in=['turn.started', 'turn.ended']).latest('id').id
+    assert {key: row.payload.get(key) for key in MESSAGE_CONTEXT_KEYS} == {
+        'context_origins': live, 'context_refs': [], 'context_turn_ceiling': newest,
+        'input_context': None, 'verified_refs': None}
+    assert row.payload['context_pending'] is True
+    # A boundary saved after the capture is not part of its context, even when it names a sender.
+    ui = NativeMessageRef('claude_uuid', 'ui-request')
+    _saved_turn(f, [ui], origins=[{'ref': ui._asdict(), 'origin': _AGENT_ORIGIN, 'source_floor': 0,
+                                   'storage_incarnation': None, 'history_epoch': None}])
+    prepared = runtime._prepare_decision_reads(row)
+    assert _texts(prepared.evidence['previous_messages']) == ['Typed in the UI']
+    claimed = runtime._claim_prepared(row, prepared)
+    assert claimed is not None
+    stored = _message_decision().payload
+    assert not set(MESSAGE_CONTEXT_KEYS) & set(stored)
+    assert (stored['context_pending'], _texts(stored['previous_messages'])) == (False, ['Typed in the UI'])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_decision_captured_with_a_copied_history_still_reads_its_copy(live_session, monkeypatch):
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineDecision
+    from twicc.core.services.timeline_messages import MESSAGE_CONTEXT_KEYS
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    _under_lease(monkeypatch, f.append, *_conversation(f))
+    row = _pending_message_decision()
+    # The payload shape written before TurnHistory: no saved turn exists, only the copy proves the sender.
+    ref = NativeMessageRef('claude_uuid', 'agent-request')
+    legacy = {key: value for key, value in row.payload.items() if key not in MESSAGE_CONTEXT_KEYS}
+    legacy.update(input_context=[{'ref': ref._asdict(), 'origin': _AGENT_ORIGIN, 'source_floor': 0,
+                                  'storage_incarnation': None, 'history_epoch': None}], verified_refs=[])
+    TimelineDecision.objects.filter(pk=row.pk).update(payload=legacy)
+    row.refresh_from_db()
+    prepared = runtime._prepare_decision_reads(row)
+    assert _texts(prepared.evidence['previous_messages']) == ['Typed in the UI']
+    assert runtime._claim_prepared(row, prepared) is not None
+    assert not set(MESSAGE_CONTEXT_KEYS) & set(_message_decision().payload)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_settled_decision_reads_no_context(live_session, monkeypatch):
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineDecision
     from twicc.core.services import timeline_messages
     f = live_session
     if f.provider != 'claude_code':
         pytest.skip('Claude assistant finals admit message decisions')
-    _old_turns_with_context(f)
-    runtime = NativeMessageRef('claude_uuid', 'runtime-final')
-    seen = []
-    monkeypatch.setattr(timeline_messages, 'capture_message_context', lambda session, **kwargs: seen.append(kwargs) or [])
-    f.append(f.message('answer', 'The answer.'), verified_final_refs=verified(f, runtime))
-    context, = seen
-    assert runtime in context['verified']
+    _under_lease(monkeypatch, f.append, *_conversation(f))
+    TimelineDecision.objects.filter(kind='message').update(status='accepted', forced=True)
+    monkeypatch.setattr(timeline_messages, 'capture_message_context',
+                        lambda *args, **kwargs: pytest.fail('a settled decision read its context'))
+    assert runtime._prepare_decision_reads(_message_decision()).evidence == {}
+
+
+def test_the_journal_turn_of_a_saved_boundary_proves_its_final(live_session):
+    from twicc.core.services.timeline_messages import TurnHistory
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude terminal UUID proof')
+    final = NativeMessageRef('claude_uuid', 'journal-final')
+    turn_id = uuid4()
+    LogicalTurn.objects.create(id=turn_id, session_id=f.session.id, provider=f.provider, run_id=uuid4(), ordinal=1,
+        position=1, source_floor=0, opened_at=f.boundary, outcome='normal', final_refs=[final._asdict()])
+    _saved_turn(f, turn_id=turn_id)
+    ceiling = TimelineEvent.objects.latest('id').id
+    history = TurnHistory(f.session, ceiling=ceiling)
+    history.cover(None)
+    assert final in history.verified
+    # A turn whose boundaries the ceiling excludes is never read.
+    assert TurnHistory(f.session, ceiling=0).verified == set()
+
+
+def test_the_migration_strips_only_settled_message_decision_copies(live_session):
+    import importlib
+
+    from django.db import connection
+
+    from twicc.core.models import TimelineDecision
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    copy = {'input_context': [{'x': 1}], 'verified_refs': [{'y': 2}], 'message_refs': [{'z': 3}]}
+    rows = {}
+    for name, kind, status in [('settled', 'message', 'accepted'), ('rejected', 'message', 'rejected'),
+                               ('pending', 'message', 'pending'), ('running', 'message', 'running'),
+                               ('ending', 'ending', 'accepted')]:
+        rows[name] = TimelineDecision.objects.create(id=uuid4(), session=f.session, provider=f.provider, kind=kind,
+            identity_key=name, occurred_at=timezone.now(), not_before=timezone.now(), expires_at=timezone.now(),
+            status=status, payload=copy)
+    migration = importlib.import_module('twicc.core.migrations.0176_strip_message_decision_context_copies')
+    with connection.cursor() as cursor:
+        cursor.execute(migration.Migration.operations[0].sql)
+    payloads = {name: TimelineDecision.objects.get(pk=row.pk).payload for name, row in rows.items()}
+    assert payloads['settled'] == payloads['rejected'] == {'message_refs': [{'z': 3}]}
+    assert payloads['pending'] == payloads['running'] == payloads['ending'] == copy

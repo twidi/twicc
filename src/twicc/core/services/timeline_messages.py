@@ -35,6 +35,15 @@ class FinalMessageResult(NamedTuple):
 RECENT_TURNS = 2
 
 
+_TURN_KINDS = (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED)
+# Turns a decision context reads per step, from the newest one back.
+CONTEXT_TURN_PAGE = 5
+# What a message decision keeps for its classifier context until the decision worker captures it.
+# ``input_context`` and ``verified_refs`` are the copied history of decisions captured before
+# :class:`TurnHistory`: the worker still reads them while such a decision is pending.
+MESSAGE_CONTEXT_KEYS = ('context_origins', 'context_refs', 'context_turn_ceiling', 'input_context', 'verified_refs')
+
+
 def _recent_turn_sources(session_id):
     """The saved reference groups and input origins of the session's recent turn boundaries.
 
@@ -44,23 +53,113 @@ def _recent_turn_sources(session_id):
     with no turn started since, but one, one turn back; older proofs only appeared at a
     backend start, for the startup recovery (``DecisionRuntime.recover_sources``), which reads
     its own window. The read starts at the second-to-last ``turn.started``, so it no longer
-    grows with the session's history. Returns ``(groups, origins)``; each origin comes with
-    the provider of its event, as :func:`_saved_input_origins` filters them.
+    grows with the session's history. Returns ``(groups, origins, ceiling)``; each origin comes
+    with the provider of its event, as :func:`_saved_input_origins` filters them; ``ceiling`` is
+    the newest boundary's id (0 without any), the :class:`TurnHistory` bound of a decision.
     """
-    kinds = [TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED]
     starts = TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.TURN_STARTED)
     # Two plain statements: measured ~5 % faster on a real database than one statement with the
     # floor as a ``Coalesce(Subquery(...))``, whose compilation costs Django more than a round trip.
     floor = next(iter(starts.order_by('-id').values_list('id', flat=True)[RECENT_TURNS - 1:RECENT_TURNS]), None)
-    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=kinds)
+    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS)
     if floor is not None:
         query = query.filter(id__gte=floor)
-    groups, origins = [], []
-    for refs, entries, provider in query.values_list('data__message_refs', 'data__input_origins', 'provider'):
+    groups, origins, ceiling = [], [], 0
+    for event_id, refs, entries, provider in query.values_list(
+            'id', 'data__message_refs', 'data__input_origins', 'provider'):
+        ceiling = max(ceiling, event_id)
         if refs:
             groups.append({NativeMessageRef(**ref) for ref in refs})
         origins.extend((provider, entry) for entry in entries or [])
-    return groups, origins
+    return groups, origins, ceiling
+
+
+def _turn_ceiling(session_id):
+    """The newest turn boundary's id, 0 without any."""
+    return TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS).order_by(
+        '-id').values_list('id', flat=True).first() or 0
+
+
+class _SavedTurn(NamedTuple):
+    id: int
+    kind: str
+    provider: str
+    dedupe_key: str | None
+    refs: list | None
+    origins: list | None
+    occurred_at: datetime
+
+
+class TurnHistory:
+    """The saved input origins and final proofs a classifier context reads, newest turns first.
+
+    A message decision keeps only what exists in memory when it is captured: the live input
+    origins (with the typed text snapshots), the runtime proofs, and the id of the newest turn
+    boundary (``ceiling``). The decision worker reads the boundaries up to that id, outside the
+    writer, :data:`CONTEXT_TURN_PAGE` turns at a time, only as far back as the examined messages
+    need: :meth:`cover` stops at a turn that ended before the oldest of them. Every message of a
+    turn is written before its end is recorded, so a message created after that end belongs to
+    neither that turn nor an older one. Both times come from the machine's clock; an equal or a
+    missing time keeps reading.
+    """
+
+    def __init__(self, session, *, ceiling, live_origins=(), runtime_refs=()):
+        self.session = session
+        self.live_origins = list(live_origins)
+        self.runtime_refs = set(runtime_refs)
+        self._upper = ceiling + 1
+        self._exhausted = not ceiling
+        self._rows: list[_SavedTurn] = []
+        self._turns = []
+        self._oldest_end = None
+        self.origins = list(self.live_origins)
+        self.verified = set(self.runtime_refs)
+
+    @classmethod
+    def from_payload(cls, session, payload):
+        return cls(session, ceiling=payload['context_turn_ceiling'], live_origins=payload['context_origins'],
+                   runtime_refs=[NativeMessageRef(**ref) for ref in payload['context_refs']])
+
+    def cover(self, oldest):
+        """Read back until no older turn can hold evidence for a message created at ``oldest``."""
+        read = False
+        while not self._exhausted and (oldest is None or self._oldest_end is None or self._oldest_end >= oldest):
+            self._read_page()
+            read = True
+        if read:
+            self._rebuild()
+
+    def _read_page(self):
+        session_id = self.session.id
+        floor = next(iter(TimelineEvent.objects.filter(
+            session_id=session_id, kind=TimelineKind.TURN_STARTED, id__lt=self._upper,
+        ).order_by('-id').values_list('id', flat=True)[CONTEXT_TURN_PAGE - 1:CONTEXT_TURN_PAGE]), None)
+        query = TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS, id__lt=self._upper)
+        if floor is None:
+            self._exhausted = True
+        else:
+            query = query.filter(id__gte=floor)
+            self._upper = floor
+        rows = [_SavedTurn(*row) for row in query.values_list(
+            'id', 'kind', 'provider', 'dedupe_key', 'data__message_refs', 'data__input_origins', 'occurred_at')]
+        self._rows.extend(rows)
+        for row in rows:
+            if row.kind == TimelineKind.TURN_ENDED and (self._oldest_end is None or row.occurred_at < self._oldest_end):
+                self._oldest_end = row.occurred_at
+        # Every journal turn records its ``turn.started`` boundary with the key ``turn:<id>:<kind>``.
+        turn_ids = {row.dedupe_key.split(':')[1] for row in rows
+                    if row.kind == TimelineKind.TURN_STARTED and (row.dedupe_key or '').startswith('turn:')}
+        if turn_ids:
+            self._turns.extend(LogicalTurn.objects.filter(session_id=session_id, pk__in=turn_ids))
+
+    def _rebuild(self):
+        rows = sorted(self._rows, key=lambda row: row.id)
+        groups = [{NativeMessageRef(**ref) for ref in row.refs} for row in rows if row.refs]
+        saved = _current_saved_refs(self.session, groups, turns=self._turns)
+        proof = _journal_final_proof(self.session, self._turns, saved, self.runtime_refs)
+        self.origins = [*self.live_origins, *(entry for row in rows if row.provider == self.session.provider
+                                              for entry in row.origins or [])]
+        self.verified = {*saved, *proof, *self.runtime_refs}
 
 
 def _saved_input_origins(session):
@@ -86,12 +185,13 @@ def _input_origin(session, first, aliases, origins):
 
 
 def _capture(session, records, *, timeline_since, verified=(), eligible=False, input_origins=(), fulfill=True,
-             decision_context=None):
+             context_origins=(), context_refs=(), turn_ceiling=None):
     """Publish or admit one source group.
 
-    ``verified`` and ``input_origins`` prove the group itself. ``decision_context``, when
-    given, returns the ``(input_origins, verified)`` an admitted decision keeps for its
-    classifier context, whose earlier messages may predate the caller's own window.
+    ``verified`` and ``input_origins`` prove the group itself. An admitted decision keeps only
+    the evidence its classifier context cannot read back later: ``context_origins``, the live
+    input origins, and ``context_refs``, the runtime proofs. :class:`TurnHistory` reads the
+    saved turns up to ``turn_ceiling`` (read here when the caller does not know it).
     """
     if not records or session.type != SessionType.SESSION:
         return
@@ -156,16 +256,16 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
                        'dedupe_key': dedupe_key, 'event_data': data,
                        'source_floor': first.line_num - 1, 'source_boundary': max(item.line_num for item, _, _ in records)}
             from twicc.providers.db_writer import _holds_db_write_lease
-            context_origins, context_verified = (
-                decision_context() if decision_context is not None else (input_origins, verified))
+            context = {'context_origins': list(context_origins),
+                       'context_refs': [ref._asdict() for ref in dict.fromkeys(context_refs)],
+                       'context_turn_ceiling': _turn_ceiling(session.id) if turn_ceiling is None else turn_ceiling}
             if _holds_db_write_lease():
                 # Ingestion captures the candidate only. The decision worker
                 # reads its preceding context after releasing writer admission.
-                payload.update(context_pending=True, input_context=list(context_origins),
-                               verified_refs=[ref._asdict() for ref in context_verified])
+                payload.update(context_pending=True, **context)
             else:
                 payload['previous_messages'] = capture_message_context(session, before=first.line_num,
-                    occurred_at=first.timestamp, input_origins=context_origins, verified=context_verified)
+                    occurred_at=first.timestamp, history=TurnHistory.from_payload(session, context))
             decision_id = admit_decision(DecisionRequest(str(uuid4()), 'message', session.id, scope,
                 payload, now + timedelta(seconds=45), 'provider'), identity_key=dedupe_key,
                 occurred_at=first.timestamp, not_before=now + timedelta(seconds=1))
@@ -216,8 +316,12 @@ def _canonical_decision(session, *, identity_key, observed_ref):
     return None
 
 
-def capture_message_context(session, *, before, occurred_at, input_origins=(), verified=()):
-    """Read source pages only before the captured candidate, then freeze the window."""
+def capture_message_context(session, *, before, occurred_at, input_origins=(), verified=(), history=None):
+    """Read source pages only before the captured candidate, then freeze the window.
+
+    ``history``, a :class:`TurnHistory`, replaces ``input_origins`` and ``verified``: it reads
+    the saved turns back only as far as the examined messages need them.
+    """
     from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER
     helpers = get_provider_helpers(session.provider)
     entries = []
@@ -230,7 +334,13 @@ def capture_message_context(session, *, before, occurred_at, input_origins=(), v
         records = list(_read(session, query))
         if prepared is not None:
             prepared.observe([item for item, _, _ in records], floor=0, ceiling=before - 1)
+        if history is not None and records:
+            times = [item.timestamp for item, _, _ in records]
+            history.cover(None if None in times else min(times))
         return records
+
+    def evidence():
+        return (history.origins, history.verified) if history is not None else (input_origins, verified)
     # Pages bound decompression and never include an item after the cutoff.
     while True:
         lines = list(SessionItem.objects.filter(session_id=session.id, line_num__lt=cursor,
@@ -248,7 +358,7 @@ def capture_message_context(session, *, before, occurred_at, input_origins=(), v
             if item.kind == ItemKind.ASSISTANT_MESSAGE:
                 group = (_dedupe_claude_records(read(message_items(session.id, item.message_id, below=before)))
                     if session.provider == 'claude_code' else [(item, parsed, refs)])
-                data = _eligible_group(session, group, verified)
+                data = _eligible_group(session, group, evidence()[1])
                 if data is None:
                     continue
                 text = data['text']
@@ -258,7 +368,7 @@ def capture_message_context(session, *, before, occurred_at, input_origins=(), v
                 text = helpers.extract_timeline_text_from_parsed(parsed)
                 if parse_compaction_request(text, session.provider) is not None:
                     continue
-                origin = _input_origin(session, item, refs, input_origins) or origin_from_payload(parsed.get('_origin'))
+                origin = _input_origin(session, item, refs, evidence()[0]) or origin_from_payload(parsed.get('_origin'))
                 notice = text and text.lstrip().startswith(SHELL_NOTICE_HEADER)
                 if origin is not None and origin.actor not in ('user', 'system'):
                     continue
@@ -275,7 +385,7 @@ def capture_message_context(session, *, before, occurred_at, input_origins=(), v
             break
         cursor = min(lines)
     # Merge only actual ordinary inputs captured before this native candidate.
-    snapshots = [entry['input_snapshot'] for entry in input_origins if entry.get('input_snapshot')]
+    snapshots = [entry['input_snapshot'] for entry in evidence()[0] if entry.get('input_snapshot')]
     for snapshot in snapshots:
         if (snapshot['origin']['actor'] != 'user' or snapshot['captured_at'] > occurred_at.isoformat()
                 or snapshot['source_floor'] >= before
@@ -430,7 +540,7 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
     if not new_line_nums:
         return
     try:
-        saved_groups, saved_origins = _recent_turn_sources(session_id)
+        saved_groups, saved_origins, turn_ceiling = _recent_turn_sources(session_id)
         if timeline_since is None and not saved_groups:
             _fulfill_pending(session_id)
             return
@@ -452,29 +562,17 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
         runtime_proof = [proof for proof in verified_final_refs or () if _same_scope(proof, session)]
         runtime_refs = {proof.ref for proof in runtime_proof}
         proof = _journal_final_proof(session, turns, saved, runtime_refs)
-        history = []
-
-        def decision_context(group):
-            # An admitted decision keeps the whole session's saved origins and proofs: its
-            # classifier context reads earlier messages, which can predate the recent window.
-            # Read once per slice, and only when a group admits a decision (about once a turn).
-            if not history:
-                all_groups = _saved_ref_groups(session_id)
-                all_turns = list(LogicalTurn.objects.filter(session_id=session.id)) if all_groups or needs_proof else []
-                all_saved = _current_saved_refs(session, all_groups, turns=all_turns)
-                history.append(([*live_origins, *_saved_input_origins(session)],
-                                (*all_saved, *_journal_final_proof(session, all_turns, all_saved, runtime_refs))))
-            all_origins, all_verified = history[0]
-            return all_origins, (*all_verified, *runtime_for(group))
 
         def runtime_for(group):
             return tuple(item.ref for item in runtime_proof if group[0][0].line_num > item.source_floor)
 
         for group in groups:
+            # An admitted decision keeps only the live origins and runtime proofs: its worker reads
+            # the saved turns of its classifier context itself, outside the writer (TurnHistory).
             _capture(session, group, timeline_since=timeline_since,
                      verified=(*saved, *proof, *runtime_for(group)),
                      eligible=any(ref in saved for _, _, aliases in group for ref in aliases), input_origins=origins,
-                     decision_context=lambda group=group: decision_context(group))
+                     context_origins=live_origins, context_refs=runtime_for(group), turn_ceiling=turn_ceiling)
         _fulfill_pending(session_id)
     except Exception:
         logger.exception('Timeline message capture failed for %s', session_id)
@@ -498,13 +596,13 @@ def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, veri
     if not wanted:
         return
     origins = [*input_origins, *_saved_input_origins(session)]
+    proofs = refs if verified is None else verified
     for group in _resolve_groups(session, list(wanted), floor=floor):
         if group[0][0].line_num <= floor:
             continue
-        _capture(session, group, timeline_since=timeline_since,
-                 verified=refs if verified is None else verified,
+        _capture(session, group, timeline_since=timeline_since, verified=proofs,
                  eligible=eligible or any(ref in saved for _, _, aliases in group for ref in aliases),
-                 input_origins=origins)
+                 input_origins=origins, context_origins=input_origins, context_refs=proofs)
 
 
 def record_verified_messages(session_id: str, *, refs: Sequence[VerifiedMessageRef], timeline_since: datetime,
@@ -719,7 +817,7 @@ def _fulfill_final_message(ending) -> FinalMessageResult:
                                         identity.kind, identity.native_id])).hexdigest()
     key = 'msg:' + digest
     if session.provider == 'codex':
-        _capture(session, group, timeline_since=None, eligible=True, verified=refs, fulfill=False)
+        _capture(session, group, timeline_since=None, eligible=True, verified=refs, fulfill=False, context_refs=refs)
         event = _matching_event(session, dedupe_key=key, data=data, occurred_at=group[0][0].timestamp)
         return FinalMessageResult(event is not None, event.pk if event is not None else None)
     row = _canonical_decision(session, identity_key=key, observed_ref=identity)
@@ -728,7 +826,7 @@ def _fulfill_final_message(ending) -> FinalMessageResult:
         if TimelineEvent.objects.filter(session_id=session.id, dedupe_key=key).exists():
             event = _matching_event(session, dedupe_key=key, data=data, occurred_at=group[0][0].timestamp)
             return FinalMessageResult(event is not None, event.pk if event is not None else None)
-        _capture(session, group, timeline_since=None, eligible=True, verified=refs, fulfill=False)
+        _capture(session, group, timeline_since=None, eligible=True, verified=refs, fulfill=False, context_refs=refs)
         row = _canonical_decision(session, identity_key=key, observed_ref=identity)
     if row is None or row.occurred_at != group[0][0].timestamp or {
             **row.payload['event_data'], 'storage_incarnation': session.storage_incarnation,

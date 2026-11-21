@@ -82,11 +82,18 @@ def _prepare_decision_reads(row):
                 except ContentIntegrityError:
                     logger.warning('Completion context unavailable for session %s', row.session_id, exc_info=True)
                     evidence = {}
-            elif row.kind == 'message' and payload.get('context_pending'):
+            elif row.kind == 'message' and payload.get('context_pending') and row.status == 'pending':
+                # Only a claim reads the context: a settled row (forced, or accepted at its deadline)
+                # still flagged pending replays effects, never a classification.
+                from twicc.core.services.timeline_messages import TurnHistory
+                if 'context_turn_ceiling' in payload:
+                    context = {'history': TurnHistory.from_payload(session, payload)}
+                else:
+                    # Captured before TurnHistory: the payload holds a copy of the saved history.
+                    context = {'input_origins': payload.get('input_context', []),
+                               'verified': [NativeMessageRef(**ref) for ref in payload.get('verified_refs', [])]}
                 evidence = {'previous_messages': capture_message_context(session,
-                    before=payload['event_data']['source_line'], occurred_at=row.occurred_at,
-                    input_origins=payload.get('input_context', []),
-                    verified=[NativeMessageRef(**ref) for ref in payload.get('verified_refs', [])])}
+                    before=payload['event_data']['source_line'], occurred_at=row.occurred_at, **context)}
     return PreparedDecisionReads(sources, payload, evidence)
 
 
@@ -127,9 +134,12 @@ def _source_ready(row, prepared=None) -> bool:
         return False
     if row.kind == 'message':
         if row.payload.get('context_pending'):
+            from twicc.core.services.timeline_messages import MESSAGE_CONTEXT_KEYS
             if prepared is None:
                 prepared = _prepare_decision_reads(row)
-            row.payload = {**row.payload, **(prepared.evidence or {}), 'context_pending': False}
+            # The captured context replaces the evidence it was read from.
+            row.payload = {**{key: value for key, value in row.payload.items() if key not in MESSAGE_CONTEXT_KEYS},
+                           **(prepared.evidence or {}), 'context_pending': False}
         return _message_application_candidate(row) is not None
     if not _ensure_decision_source(row):
         return False
