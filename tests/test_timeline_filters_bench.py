@@ -16,6 +16,17 @@ of the table (``T_END``), going back in time. Most of them are older than ``T0``
 interleaved with the main rows. Run it with:
 TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_HOSTILE=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
+The generation takes minutes. With ``TWICC_TIMELINE_BENCH_DB=<path>`` (its directory must exist), the generated database
+and its facts are written once to that file, then reused while ``_bench_key`` matches (the generator version, its
+constants, the hostile flag, the latest ``core`` migration); otherwise the file is rebuilt. The build goes through a
+``<path>.building`` file, and the bench refuses to overwrite a file it did not write. Use one file per volume:
+TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_DB=~/.cache/twicc-timeline-bench/bench.sqlite3 \\
+    uv run pytest tests/test_timeline_filters_bench.py -s -q
+The timings run on an in-memory copy of the file. ``TWICC_TIMELINE_BENCH_DISK=1`` (which requires
+``TWICC_TIMELINE_BENCH_DB``) runs them on the file itself, with the production connection options (``PROD_DB_OPTIONS``):
+TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_DB=~/.cache/twicc-timeline-bench/bench.sqlite3 TWICC_TIMELINE_BENCH_DISK=1 \\
+    uv run pytest tests/test_timeline_filters_bench.py -s -q
+
 It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in four scopes
 (global, a workspace of 20 projects, one project, ``absent``: the 60 projects of ``ABSENT_PROJECTS``, with no message
 row) and two pages (the first one, a ``before`` page whose cursor is the middle of the table): 5 runs, the median.
@@ -62,18 +73,27 @@ multi-family cases of ``MULTI_FAMILY_CASES`` (several families at once, one of t
 scope too.
 """
 
+import copy
 import os
 import random
+import sqlite3
 import statistics
 import time
+import urllib.parse
 from collections import Counter
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import NamedTuple
 
+import orjson
 import pytest
+from django.core.management import call_command
 from django.db import connection
+from django.db.migrations.recorder import MigrationRecorder
 from django.utils import timezone
 
+from twicc import settings as production_settings
 from twicc.core.models import Project, Session, TimelineEvent, TimelineKind, TimelinePrecision
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import fetch_feed, format_occurred_at, parse_request
@@ -81,7 +101,7 @@ from twicc.core.services.timeline_filters import AUTHORS, FAMILIES, PROBLEM_REAS
 from twicc.core.timeline import validate_data
 
 pytestmark = [
-    pytest.mark.django_db,
+    pytest.mark.django_db(transaction=True),
     pytest.mark.skipif(os.environ.get("TWICC_TIMELINE_BENCH") != "1", reason="set TWICC_TIMELINE_BENCH=1"),
 ]
 
@@ -145,10 +165,24 @@ WORKFLOW_FAILED_EVERY = 3
 #: a common family absent from a large scope. A message kind drawn for one of their sessions becomes ``turn.started``.
 ABSENT_INDEXES = range(21, 81)
 ABSENT_PROJECTS = tuple(f"-bench-p{index:03d}" for index in ABSENT_INDEXES)
-#: Share of the session rows without a provider; with the instance rows, ~0.1 % of all rows.
+#: Share of the session rows without a provider. With the TwiCC rows and the project and instance peer rows (no
+#: provider either), the run shows ~0.2 % of all rows without a provider.
 NULL_PROVIDER_SHARE = 0.0005
 #: Share of the sessions that are hidden: every page query leaves their rows out (a subquery on the hidden sessions).
 HIDDEN_SESSION_SHARE = 0.01
+
+#: The database file to write once and reuse (``TWICC_TIMELINE_BENCH_DB``), and the disk mode
+#: (``TWICC_TIMELINE_BENCH_DISK=1``, which requires the file): the timings run on that file, with the production
+#: connection options, instead of an in-memory copy.
+_DB_VALUE = os.environ.get("TWICC_TIMELINE_BENCH_DB")
+DB_PATH = Path(_DB_VALUE).expanduser().resolve() if _DB_VALUE else None
+DISK = os.environ.get("TWICC_TIMELINE_BENCH_DISK") == "1"
+#: Bump it on every change of the generator LOGIC: a file built by another logic is rebuilt. The constants are in the
+#: key themselves (``_bench_key``).
+GENERATOR_VERSION = "2026-11-21.1"
+#: The production connection options (WAL, ``cache_size``, ``mmap_size``, ``timeout``): ``settings_test`` star-imports
+#: ``twicc.settings`` and replaces ``DATABASES`` in its own namespace only, so that module keeps them.
+PROD_DB_OPTIONS = copy.deepcopy(production_settings.DATABASES["default"]["OPTIONS"])
 
 COMBINATIONS = [
     ("all", "turns", "session_agent", "claude_code", False),
@@ -370,13 +404,13 @@ def _generate():
                 elif index % TURN_ENDED_REASON_EVERY == 0:
                     reason = "manual"
             elif kind == TimelineKind.WORKFLOW_STARTED:
-                data = {"task_id": f"bench-wf-{index}"}
+                data = {"run_id": f"bench-run-{index}", "task_id": f"bench-wf-{index}"}
             elif kind == TimelineKind.WORKFLOW_ENDED:
                 if index % WORKFLOW_FAILED_EVERY == 0:
-                    data = {"task_id": f"bench-wf-{index}", "status": "failed"}
+                    data = {"run_id": f"bench-run-{index}", "task_id": f"bench-wf-{index}", "status": "failed"}
                     problems += 1
                 else:
-                    data = {"task_id": f"bench-wf-{index}", "status": "completed"}
+                    data = {"run_id": f"bench-run-{index}", "task_id": f"bench-wf-{index}", "status": "completed"}
             if kind in FAMILIES["twicc"]:
                 session_id = project = provider = None
             else:
@@ -402,6 +436,168 @@ def _generate():
                       session_hidden)
     peer_rows = _generate_peers(rng, projects, session_project, session_provider, facts)
     return facts._replace(rows=ROWS + peer_rows)
+
+
+def _latest_core_migration() -> str:
+    """The name of the latest applied migration of the ``core`` app, on the current default connection."""
+    return (
+        MigrationRecorder.Migration.objects.filter(app="core").order_by("-name").values_list("name", flat=True).first()
+    )
+
+
+def _bench_key() -> bytes:
+    """What the generated database depends on: a file holding another key is rebuilt."""
+    return orjson.dumps({
+        "GENERATOR_VERSION": GENERATOR_VERSION,
+        "SEED": SEED,
+        "ROWS": ROWS,
+        "BATCH": BATCH,
+        "PROJECTS": PROJECTS,
+        "SESSIONS": SESSIONS,
+        "T0": T0.isoformat(),
+        "STEP_SECONDS": STEP_SECONDS,
+        "PROJECT_SHARES": PROJECT_SHARES,
+        "KIND_SHARES": [[str(kind), share] for kind, share in KIND_SHARES.items()],
+        "AUTHOR_SHARES": AUTHOR_SHARES,
+        "PROBLEM_SHARE_OF_PROCESS_ENDED": PROBLEM_SHARE_OF_PROCESS_ENDED,
+        "TURN_ENDED_REASON_EVERY": TURN_ENDED_REASON_EVERY,
+        "TURN_STOPPED_EVERY": TURN_STOPPED_EVERY,
+        "WORKFLOW_FAILED_EVERY": WORKFLOW_FAILED_EVERY,
+        "NULL_PROVIDER_SHARE": NULL_PROVIDER_SHARE,
+        "HIDDEN_SESSION_SHARE": HIDDEN_SESSION_SHARE,
+        "ABSENT_INDEXES": [ABSENT_INDEXES.start, ABSENT_INDEXES.stop],
+        "PEER_ROWS": PEER_ROWS,
+        "PEER_SESSION_SHARE": PEER_SESSION_SHARE,
+        "PEER_PROJECT_SHARE": PEER_PROJECT_SHARE,
+        "PEERS": PEERS,
+        "HOSTILE": HOSTILE,
+        "HOSTILE_ROWS": HOSTILE_ROWS if HOSTILE else 0,
+        "HOSTILE_STEP_SECONDS": HOSTILE_STEP_SECONDS,
+        "latest_core_migration": _latest_core_migration(),
+    }, option=orjson.OPT_SORT_KEYS)
+
+
+def _migrate_schema() -> None:
+    """The schema step of a build: migrate the current default connection (the new file)."""
+    call_command("migrate", verbosity=0, interactive=False)
+
+
+#: The ``Counter`` fields of ``Generated``: stored as ``[key, count]`` pairs (the provider counter has a ``None`` key,
+#: which a JSON object cannot hold).
+_COUNTER_FIELDS = ("author_counts", "expected_peer_authors", "provider_counts", "session_counts")
+
+
+def _facts_to_json(facts: Generated) -> bytes:
+    values = facts._asdict()
+    for field in _COUNTER_FIELDS:
+        values[field] = [[key, count] for key, count in values[field].items()]
+    return orjson.dumps(values)
+
+
+def _facts_from_json(data: bytes) -> Generated:
+    values = orjson.loads(data)
+    for field in _COUNTER_FIELDS:
+        values[field] = Counter({key: count for key, count in values[field]})
+    return Generated(**values)
+
+
+@contextmanager
+def _on_file(path: Path, options: dict):
+    """Point the default connection at the database file ``path``, then back at the in-memory test database.
+
+    Django ignores ``close()`` on an in-memory database, so the in-memory handle is set aside (still open: the
+    shared-cache database survives) and put back afterwards.
+    """
+    settings_dict = connection.settings_dict
+    name, saved_options, memory = settings_dict["NAME"], settings_dict["OPTIONS"], connection.connection
+    connection.connection = None
+    settings_dict["NAME"], settings_dict["OPTIONS"] = str(path), options
+    try:
+        connection.ensure_connection()
+        yield
+    finally:
+        connection.close()  # the file: closing its last connection checkpoints the WAL
+        settings_dict["NAME"], settings_dict["OPTIONS"] = name, saved_options
+        connection.connection = memory
+
+
+class PreparedDatabase(NamedTuple):
+    facts: Generated
+    path: Path | None  # the database file, ``None`` for a generation in memory only
+    reused: bool  # the file held the current key: nothing was generated
+
+
+def _unlink_database(path: Path) -> None:
+    """Delete the database file ``path`` and its WAL files, those that exist."""
+    for file in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+        file.unlink(missing_ok=True)
+
+
+def _read_meta(path: Path) -> tuple[bytes, bytes]:
+    """The ``(key, facts)`` of a bench file. Fails, and leaves the file alone, for any other file."""
+    uri = f"file:{urllib.parse.quote(str(path))}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as reader:
+            row = reader.execute("SELECT key, facts FROM bench_meta").fetchone()
+    except sqlite3.DatabaseError:  # no ``bench_meta`` table, or "file is not a database"
+        row = None
+    if row is None:
+        pytest.fail(f"{path} is not a bench database; refusing to overwrite it")
+    return row
+
+
+def _build(path: Path, key: bytes) -> Generated:
+    """Migrate and generate into ``path``, through a ``.building`` file that replaces ``path`` once complete."""
+    building = path.with_name(path.name + ".building")
+    _unlink_database(building)  # an interrupted build
+    with _on_file(building, PROD_DB_OPTIONS):
+        _migrate_schema()
+        facts = _generate()
+        assert _facts_from_json(_facts_to_json(facts)) == facts
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE TABLE bench_meta (key BLOB NOT NULL, facts BLOB NOT NULL)")
+            cursor.execute("INSERT INTO bench_meta (key, facts) VALUES (%s, %s)", [key, _facts_to_json(facts)])
+    # A ``mode=ro`` read of a WAL file leaves its WAL files behind; a stale WAL could be replayed into the new file.
+    _unlink_database(path)
+    os.replace(building, path)
+    return facts
+
+
+def _prepare_database(path: Path | None, *, disk: bool) -> PreparedDatabase:
+    """Generate the database, or reuse the file ``path`` when it holds the current key.
+
+    Without ``disk``, the in-memory test database ends up holding the rows (a copy of the file, when there is one).
+    With ``disk``, the file holds them and the in-memory database stays empty: the caller times on the file.
+    """
+    if path is None:
+        if disk:
+            pytest.fail("TWICC_TIMELINE_BENCH_DISK requires TWICC_TIMELINE_BENCH_DB")
+        facts = _generate()
+        assert _facts_from_json(_facts_to_json(facts)) == facts
+        return PreparedDatabase(facts, None, False)
+    if not path.parent.is_dir():
+        pytest.fail(f"create {path.parent} first")
+    key = _bench_key()  # read on the in-memory test database, before any switch
+    reused = False
+    if path.exists():
+        stored_key, stored_facts = _read_meta(path)
+        if stored_key == key:
+            facts, reused = _facts_from_json(stored_facts), True
+        else:
+            _unlink_database(path)
+    if not reused:
+        facts = _build(path, key)
+    if not disk:
+        connection.ensure_connection()
+        with closing(sqlite3.connect(path)) as source:
+            # The file is built in WAL mode, and ``backup`` copies the WAL flag of the header into the shared
+            # in-memory test database: later tests that back that database up to files would open their copies in
+            # WAL mode. The bench owns the file; the disk mode turns WAL back on through ``PROD_DB_OPTIONS``.
+            source.execute("PRAGMA journal_mode=DELETE")
+            source.backup(connection.connection)
+        with connection.cursor() as cursor:
+            cursor.execute("DROP TABLE bench_meta")
+    return PreparedDatabase(facts, path, reused)
 
 
 class Timing(NamedTuple):
@@ -453,11 +649,19 @@ def _plans(params):
 
 def test_filtered_feed_speed():
     started = time.perf_counter()
-    facts = _generate()
+    prepared = _prepare_database(DB_PATH, disk=DISK)
+    facts = prepared.facts
+    print(f"\nPrepared {facts.rows} events ({ROWS} main, {facts.rows - ROWS} peer, hostile={HOSTILE}) "
+          f"in {time.perf_counter() - started:.1f} s: mode {'disk' if DISK else 'memory'}, "
+          f"{'reused' if prepared.reused else 'built'}, file {prepared.path or 'none'}")
+    with _on_file(prepared.path, PROD_DB_OPTIONS) if DISK else nullcontext():
+        _measure(facts)
+
+
+def _measure(facts):
+    """The sanity checks, the timings and the bounds, on the current default connection."""
     total, session_counts = facts.rows, facts.session_counts
     session_project, session_hidden = facts.session_project, facts.session_hidden
-    print(f"\nGenerated {total} events ({ROWS} main, {total - ROWS} peer, hostile={HOSTILE}) "
-          f"in {time.perf_counter() - started:.0f} s")
 
     # The mix of section 7 plus the generated peer rows, measured through the same rules as the filter (``author_of``).
     author_share = {author: 100 * facts.author_counts[author] / total for author in AUTHORS}
@@ -504,8 +708,8 @@ def test_filtered_feed_speed():
                 params["session"] = session_id
             combinations.append((f"#{number} {view}/{family}/{author}/{provider}{'/session' if with_session else ''}",
                                  params))
-        for label, case_params, kind in MULTI_FAMILY_CASES:
-            (singles if kind == "single" else combinations).append((label, case_params))
+        for label, case_params, case_kind in MULTI_FAMILY_CASES:
+            (singles if case_kind == "single" else combinations).append((label, case_params))
         for kind, cases in (("single", singles), ("combination", combinations)):
             for label, case_params in cases:
                 for page, page_params in pages.items():
