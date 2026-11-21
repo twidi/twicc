@@ -2,6 +2,8 @@
 
 
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import islice
 from threading import get_ident
 from time import sleep
@@ -280,17 +282,47 @@ def history_facts_are_current(session: Session) -> bool:
     return current is not None and session.compute_version == current
 
 
+# Within one live slice, the sessions whose fact readiness was already read: see ``slice_readiness``.
+_slice_readiness: ContextVar[dict | None] = ContextVar('history_fact_slice_readiness', default=None)
+
+
+@contextmanager
+def slice_readiness():
+    """Read each session's fact readiness once for the duration of one live slice.
+
+    A slice runs in one transaction under the writer lease, and nothing in it writes a session's
+    ``compute_version``: only session creation, a background compute result or a migration do, each
+    in an operation of its own. A session not found is never remembered: a later read still sees it.
+    """
+    token = _slice_readiness.set({})
+    try:
+        yield
+    finally:
+        _slice_readiness.reset(token)
+
+
+def _readiness_session(session_id: str) -> Session | None:
+    memo = _slice_readiness.get()
+    if memo is not None and session_id in memo:
+        return memo[session_id]
+    session = Session.objects.only("provider", "compute_version").filter(id=session_id).first()
+    if memo is not None and session is not None:
+        memo[session_id] = session
+    return session
+
+
 def iter_resolver_items(
     session_id: str, kind: str | None, key: str | None = None, *, before_line: int = 2**63 - 1, oldest_first: bool = False,
 ) -> Iterator[SessionItem]:
     """Read source candidates, with authoritative indexed absence for current sessions.
 
-    Read readiness afresh for each operation, never from a long-lived provider cache.
+    Read readiness afresh for each operation (once per live slice: ``slice_readiness``), never from
+    a long-lived provider cache.
     A stale session uses raw pages exclusively, even when partial facts exist.
     ``kind=None`` explicitly requests unsupported legacy evidence (Claude queues).
     Provider predicates still validate each source item.
     """
-    session = Session.objects.only("provider", "compute_version").filter(id=session_id).first()
+    session = _readiness_session(session_id)
     if session is None:
         return
     if kind is not None and history_facts_are_current(session):

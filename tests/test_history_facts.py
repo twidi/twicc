@@ -327,3 +327,56 @@ def test_private_stage_table_allocation_failure_cleans_created_table(session):
     with connection.execute_wrapper(fail_after_allocation), pytest.raises(OSError, match='allocation'):
         history_facts.prepare_compute_history_facts(session.id, [])
     assert not _private_fact_tables()
+
+
+def _readiness_reads(run):
+    with CaptureQueriesContext(connection) as captured:
+        run()
+    return sum('FROM "core_session"' in query["sql"] for query in captured.captured_queries)
+
+
+def test_a_slice_reads_each_session_readiness_once(session):
+    from twicc.providers.history_facts import iter_resolver_items, slice_readiness
+
+    def two_lookups():
+        for _ in range(2):
+            list(iter_resolver_items(session.id, HistoryFactKind.TOOL_CALL, "call-1"))
+
+    # Outside a slice, every lookup reads it afresh.
+    assert _readiness_reads(two_lookups) == 2
+    with slice_readiness():
+        assert _readiness_reads(two_lookups) == 1
+    # The scope ends with the slice.
+    assert _readiness_reads(two_lookups) == 2
+
+
+def test_a_session_not_found_in_a_slice_is_read_again(session):
+    from twicc.providers.history_facts import iter_resolver_items, slice_readiness
+
+    def lookup(session_id):
+        return lambda: list(iter_resolver_items(session_id, HistoryFactKind.TOOL_CALL, "call-1"))
+
+    with slice_readiness():
+        assert _readiness_reads(lookup("not-yet")) == 1
+        Session.objects.create(id="not-yet", project=session.project, provider="codex", file_path="later.jsonl")
+        assert _readiness_reads(lookup("not-yet")) == 1
+
+
+def test_a_live_slice_reads_readiness_within_its_scope(session, monkeypatch, tmp_path):
+    from twicc.providers import history_facts
+    from twicc.providers.compute_base import BaseSessionCompute
+    from twicc.providers.codex.compute import get_compute
+    from twicc.providers.live_sync import LiveSyncLimits, LiveSyncUpdates
+
+    scopes = []
+
+    def fake_slice(self, session, file_path, raw, *, metadata=None):
+        scopes.append(history_facts._slice_readiness.get())
+        return LiveSyncUpdates.empty()
+
+    monkeypatch.setattr(BaseSessionCompute, "_sync_session_slice", fake_slice)
+    path = tmp_path / "history.jsonl"
+    path.write_text("")
+    get_compute().sync_session_slice(session.id, path, limits=LiveSyncLimits(10))
+    assert scopes == [{}]
+    assert history_facts._slice_readiness.get() is None

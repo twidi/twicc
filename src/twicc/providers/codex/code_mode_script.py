@@ -25,6 +25,7 @@ Design: ``docs/archives/plans/2026-07-10-codex-code-mode-display-design.md``.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import NamedTuple
 
 import orjson
@@ -485,10 +486,21 @@ def parse_code_mode_script(source: object) -> CodeModeScript:
     - calls detected but not all resolved (or several of them) → generic
       rendering enriched with the call list;
     - nothing detected → raw-JS rendering.
+
+    Several ingestion steps inspect the same script: the extraction runs once per source text
+    (bounded cache). Each call gets its own ``calls`` list; the argument values and the pragma
+    are shared between calls, and every consumer only reads them.
     """
     if not isinstance(source, str) or not source:
         return _EMPTY_SCRIPT
+    script = _extract_script(source)
+    return CodeModeScript(list(script.calls), script.pragma)
 
+
+# Scripts are a few KB: 256 of them bound the cache while covering the ``exec`` calls a slice
+# and its lookups revisit.
+@lru_cache(maxsize=256)
+def _extract_script(source: str) -> CodeModeScript:
     pragma: dict | None = None
     first_line = source.split("\n", 1)[0]
     pragma_match = _PRAGMA_RE.match(first_line)

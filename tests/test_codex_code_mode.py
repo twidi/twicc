@@ -1461,3 +1461,25 @@ class TestBackgroundProcessEnd:
         assert compute.remap_tool_result_id_live(
             long_end, info.tool_use_id, session_id=codex_session.id, item=end_item,
         ) == "call_exec"
+
+
+class TestCodeModeScriptCache:
+    def test_one_script_is_extracted_once_and_each_call_gets_its_own_list(self):
+        from twicc.providers.codex import code_mode_script
+
+        source = 'const r = await tools.exec_command({cmd:"cache-probe"}); text(r);'
+        code_mode_script._extract_script.cache_clear()
+        first = parse_code_mode_script(source)
+        second = parse_code_mode_script(source)
+        assert first == second == ([("exec_command", {"cmd": "cache-probe"}, True)], None)
+        assert code_mode_script._extract_script.cache_info().hits == 1
+        assert first.calls is not second.calls
+        first.calls.clear()
+        assert parse_code_mode_script(source).calls == [("exec_command", {"cmd": "cache-probe"}, True)]
+
+    def test_an_empty_or_non_text_source_never_reaches_the_cache(self):
+        from twicc.providers.codex import code_mode_script
+
+        code_mode_script._extract_script.cache_clear()
+        assert parse_code_mode_script("") == parse_code_mode_script(None) == ([], None)
+        assert code_mode_script._extract_script.cache_info().currsize == 0

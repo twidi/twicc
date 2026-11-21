@@ -147,7 +147,8 @@ def test_deferred_fk_never_reads_stale_legacy(owner, content_row_factory, django
     stored = content_row_factory('current', False)
     make_item(owner, 1, 'stale' * 10000, stored)
     row = SessionItem.objects.only('id', 'line_num').get()
-    with django_assert_num_queries(3) as captured:
+    # The deferred reference, then its one content row (one row needs no size query).
+    with django_assert_num_queries(2) as captured:
         readers.load_current([row])
     assert all('"core_sessionitem"."content"' not in q['sql'] for q in captured.captured_queries)
     assert readers.effective_current(row) == 'current'
@@ -206,3 +207,24 @@ def test_direct_loader_bounds_payload_batches(owner, content_row_factory, monkey
                        and q['sql'].startswith('SELECT') and 'LENGTH(' not in q['sql']]
     assert [query.split(' IN (')[1].split(')')[0].count(',') + 1 for query in payload_queries] == expected
     assert [readers.effective_current(item) for item in page] == texts
+
+
+def test_one_content_loads_in_one_query(owner, content_row_factory, django_assert_num_queries):
+    stored = content_row_factory('one é' * 100, False)
+    # Several items of the same content: still one target, one batch.
+    rows = [make_item(owner, line, current=stored) for line in (1, 2)]
+    with django_assert_num_queries(1):
+        readers.load_current(rows)
+    assert [readers.effective_current(row) for row in rows] == ['one é' * 100] * 2
+    # Two contents keep the size query that plans their batches.
+    other = make_item(owner, 3, current=content_row_factory('other', False))
+    again = make_item(owner, 4, current=content_row_factory('again', False))
+    with django_assert_num_queries(2):
+        readers.load_current([other, again])
+    assert readers.effective_current(again) == 'again'
+
+
+def test_one_missing_content_row_is_still_an_integrity_error(owner):
+    missing = SessionItem(content='stale', current_content_id=99999999)
+    with pytest.raises(ContentIntegrityError, match='Missing current content row'):
+        readers.load_current([missing])

@@ -440,9 +440,10 @@ BUDGETS: dict[tuple[str, str], int] = {
     # measured faster than one statement with a subquery (``_recent_turn_sources``).
     # No journal read: unbound logical intervals are bound by prepared operations
     # (manager snapshots, decision runtime recovery), never under the slice's lease.
-    ("claude_code", "root"): 38,
+    # A single content row loads without its batch-planning size query (``load_current``).
+    ("claude_code", "root"): 37,
     ("codex", "root"): 40,
-    ("claude_code", "child"): 45,
+    ("claude_code", "child"): 44,
     ("codex", "child"): 37,
 }
 

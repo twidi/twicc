@@ -192,6 +192,7 @@ import os
 import re
 import sys
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from typing import ClassVar, NamedTuple
 
@@ -2376,6 +2377,13 @@ def _agents_with_file_runs_in_rows(rows: _FileRunRows) -> list[str]:
     return sorted(agents)
 
 
+# The tool calls ``_lookup_tool_call`` found while one live result line is linked:
+# ``(session_id, before_line, call_id)`` -> ``(payload, source item)``, or None when no call
+# qualified. Set only for one ``create_tool_result_link_live`` call: the remap hook's search
+# then serves the link's own search of the same call.
+_live_found_tool_calls: ContextVar[dict | None] = ContextVar('codex_live_found_tool_calls', default=None)
+
+
 class CodexSessionCompute(BaseSessionCompute):
     """Concrete :class:`BaseSessionCompute` for Codex sessions.
 
@@ -3515,6 +3523,12 @@ class CodexSessionCompute(BaseSessionCompute):
         Direct ``function_call`` and code-mode ``custom_tool_call`` shapes
         qualify; text merely containing the id is rejected. Newest line first.
         """
+        found = _live_found_tool_calls.get()
+        key = (session_id, max_line_num, call_id)
+        if found is not None and key in found:
+            hit = found[key]
+            return None if hit is None else (hit[0], hit[1].line_num)
+        hit = None
         candidates = iter_resolver_items(
             session_id, HistoryFactKind.TOOL_CALL, call_id, before_line=max_line_num,
         )
@@ -3535,8 +3549,38 @@ class CodexSessionCompute(BaseSessionCompute):
                 continue
             if payload.get("call_id") != call_id:
                 continue
-            return payload, candidate.line_num
-        return None
+            hit = (payload, candidate)
+            break
+        if found is not None:
+            found[key] = hit
+        return None if hit is None else (hit[0], hit[1].line_num)
+
+    def create_tool_result_link_live(self, session_id: str, item: SessionItem, parsed_json: dict):
+        """Link one result line, sharing the remap hook's tool call search with the link's own."""
+        token = _live_found_tool_calls.set({})
+        try:
+            return super().create_tool_result_link_live(session_id, item, parsed_json)
+        finally:
+            _live_found_tool_calls.reset(token)
+
+    def tool_call_candidates_live(self, session_id: str, tool_use_id: str, *, before_line: int):
+        """Start from the call the remap hook found, when it searched the same id below the same line.
+
+        Every newer candidate failed :meth:`_lookup_tool_call`'s checks, which
+        :meth:`extract_tool_use_entries` also makes: the link's search would reject it too. The found
+        call comes next; the older ones follow only if the link rejects it (an ignored tool name).
+        No call found: none qualifies for the link either.
+        """
+        found = _live_found_tool_calls.get()
+        key = (session_id, before_line, tool_use_id)
+        if found is None or key not in found:
+            yield from super().tool_call_candidates_live(session_id, tool_use_id, before_line=before_line)
+            return
+        hit = found[key]
+        if hit is None:
+            return
+        yield hit[1]
+        yield from super().tool_call_candidates_live(session_id, tool_use_id, before_line=hit[1].line_num)
 
     def _lookup_spawn_for_agent_path(
         self,

@@ -142,6 +142,11 @@ def load_current(items: Sequence[SessionItem]) -> None:
         if found != set(ids):
             raise ContentIntegrityError('Missing current content row')
 
+    if len(targets) == 1:
+        # One row is one batch whatever its size: the size query only plans batches. ``attach``
+        # still proves the row exists.
+        attach(list(targets))
+        return
     metadata = SessionItemContent.objects.filter(pk__in=targets).annotate(
         stored_size=Length('payload'),
     ).values_list('id', 'raw_size', 'stored_size').order_by('id')

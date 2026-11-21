@@ -2278,9 +2278,7 @@ class BaseSessionCompute:
 
         # Facts select source pointers; provider predicates verify candidates.
         # Stale sessions use bounded reverse raw pages exclusively.
-        candidates = iter_resolver_items(
-            session_id, HistoryFactKind.TOOL_CALL, tool_use_id, before_line=item.line_num,
-        )
+        candidates = self.tool_call_candidates_live(session_id, tool_use_id, before_line=item.line_num)
 
         for candidate in candidates:
             try:
@@ -2359,6 +2357,15 @@ class BaseSessionCompute:
                 )
 
         return None
+
+    def tool_call_candidates_live(self, session_id: str, tool_use_id: str, *, before_line: int) -> Iterator[SessionItem]:
+        """The source items that may hold the call of ``tool_use_id``, newest first.
+
+        :meth:`create_tool_result_link_live` keeps the first one whose
+        :meth:`extract_tool_use_entries` names ``tool_use_id``. A provider whose
+        remap hook already searched these items may serve its findings.
+        """
+        return iter_resolver_items(session_id, HistoryFactKind.TOOL_CALL, tool_use_id, before_line=before_line)
 
     def get_subagent_spawn_meta(self, session: Session) -> SpawnMetaInfo | None:
         return None
@@ -4411,7 +4418,8 @@ class BaseSessionCompute:
     ) -> LiveSyncResult:
         """Reload and commit one complete slice, including provider state protection."""
         started = perf_counter()
-        with self.live_state_transaction(session_id):
+        from twicc.providers.history_facts import slice_readiness
+        with self.live_state_transaction(session_id), slice_readiness():
             session = Session.objects.get(id=session_id)
             if not file_path.exists():
                 raw = RawLiveSlice([], session.last_offset, False, 0)
