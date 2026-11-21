@@ -76,7 +76,8 @@ from twicc.git import is_git_root_related, read_head_branch, resolve_git_from_pa
 from twicc.inline_artifacts.publications import merge_publications
 from twicc.providers.enrichment_cache import BorrowedEnrichment, EnrichmentCache
 from twicc.providers.live_sync import (
-    LiveSyncLimits, LiveSyncResult, LiveSyncUpdates, RawLiveSlice, WorkflowTimelineSignal, read_live_slice,
+    LiveSyncLimits, LiveSyncResult, LiveSyncUpdates, RawLiveSlice, SearchMessage, WorkflowTimelineSignal,
+    read_live_slice,
 )
 from twicc.providers.live_aggregates import (
     apply_contribution_changes, item_contributions,
@@ -5198,7 +5199,31 @@ class BaseSessionCompute:
             new_user_messages=any(
                 item.kind == ItemKind.USER_MESSAGE for item in items_only if item.line_num in new_line_nums
             ),
+            search_messages=self._search_messages(session, items_to_create, new_line_nums),
         )
+
+    def _search_messages(self, session, items_to_create, new_line_nums) -> tuple[SearchMessage, ...]:
+        """The new chat messages of a main session, as search indexes them.
+
+        Read from the slice's own parsed records, already rewritten in place as the stored
+        current content is (``transform_inline``): the watcher indexes them without reading
+        them back. Subagents are never indexed.
+        """
+        if session.type != SessionType.SESSION:
+            return ()
+        from twicc.providers.helpers import get_provider_helpers
+
+        roles = {ItemKind.USER_MESSAGE: "user", ItemKind.ASSISTANT_MESSAGE: "assistant"}
+        helpers = get_provider_helpers(self.provider)
+        messages = []
+        for item, parsed in items_to_create:
+            role = roles.get(item.kind)
+            if role is None or item.line_num not in new_line_nums or not isinstance(parsed, dict):
+                continue
+            text = helpers.extract_indexable_text_from_parsed(parsed)
+            if text:
+                messages.append(SearchMessage(item.line_num, text, role, item.timestamp))
+        return tuple(messages)
 
     @staticmethod
     def _run_live_stop_step(

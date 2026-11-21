@@ -55,6 +55,14 @@ class WorkflowTimelineSignal(NamedTuple):
     status: str | None = None
 
 
+class SearchMessage(NamedTuple):
+    """A new chat message of a slice, as full-text search indexes it."""
+    line_num: int
+    text: str
+    from_role: str  # "user" or "assistant"
+    timestamp: datetime | None
+
+
 class LiveSyncUpdates(NamedTuple):
     new_line_nums: list[int]
     modified_line_nums: list[int]
@@ -72,6 +80,8 @@ class LiveSyncUpdates(NamedTuple):
     workflow_signals: tuple[WorkflowTimelineSignal, ...] = ()
     # A new line is a user message: the only lines that can make a title check due.
     new_user_messages: bool = False
+    # The new chat messages of a main session, to index for search (taken from the slice itself).
+    search_messages: tuple[SearchMessage, ...] = ()
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
@@ -135,4 +145,5 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
         tuple(dict.fromkeys((*left.unresolved_launcher_lookups, *right.unresolved_launcher_lookups))),
         left.completion_observations + right.completion_observations,
         new_user_messages=left.new_user_messages or right.new_user_messages,
+        search_messages=left.search_messages + right.search_messages,
     )

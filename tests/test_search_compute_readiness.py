@@ -9,6 +9,7 @@ from watchfiles import Change
 from tests.db_write_helpers import run_with_direct_writes
 
 import twicc.providers.sessions_watcher as watcher_module
+from twicc.providers.live_sync import SearchMessage
 import twicc.search_indexing_task as indexing
 from twicc import search
 from twicc.core.models import Project, Session, SessionType
@@ -177,7 +178,7 @@ def test_watcher_removes_obsolete_session_without_indexing_or_marking(monkeypatc
         raise AssertionError("obsolete session was indexed")
 
     watcher.sync_and_broadcast = sync_and_broadcast
-    watcher._index_new_items_for_search = fail_index
+    watcher._index_messages_for_search = fail_index
     monkeypatch.setattr(watcher_module, "run_under_db_write_lock", unlocked)
     monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
     monkeypatch.setattr(search, "is_initialized", lambda: True)
@@ -212,7 +213,8 @@ def test_incremental_indexing_never_rewrites_the_search_version(monkeypatch):
     parsed = ParsedSessionFile(current.project_id, current.id, SessionType.SESSION, current.file_path, title="known")
 
     async def sync_and_broadcast(*_args):
-        return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(current.id, [1], False))
+        return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(
+            current.id, [1], False, search_messages=(SearchMessage(1, "find me later", "user", None),)))
 
     async def unlocked(factory, **kwargs):
         return await factory()
@@ -220,8 +222,8 @@ def test_incremental_indexing_never_rewrites_the_search_version(monkeypatch):
     async def get_session(_session_id):
         return await Session.objects.aget(id=current.id)
 
-    async def index_then_archive(session, line_nums):
-        indexed.append((session.id, line_nums))
+    async def index_then_archive(session, messages):
+        indexed.append((session.id, [message.line_num for message in messages]))
         # An archive resets the version while the new lines are being indexed.
         await Session.objects.filter(id=session.id).aupdate(search_version=0)
 
@@ -229,7 +231,7 @@ def test_incremental_indexing_never_rewrites_the_search_version(monkeypatch):
         raise AssertionError("a current session was rebuilt")
 
     watcher.sync_and_broadcast = sync_and_broadcast
-    watcher._index_new_items_for_search = index_then_archive
+    watcher._index_messages_for_search = index_then_archive
     monkeypatch.setattr(watcher_module, "run_under_db_write_lock", unlocked)
     monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
     monkeypatch.setattr(search, "areindex_session", no_rebuild)
@@ -242,6 +244,80 @@ def test_incremental_indexing_never_rewrites_the_search_version(monkeypatch):
     assert indexed == [(current.id, [1])]
     current.refresh_from_db()
     assert current.search_version == 0
+
+
+@pytest.mark.parametrize("failure", [None, "document", "commit"])
+def test_failed_incremental_indexing_asks_for_a_rebuild(monkeypatch, failure):
+    """The lines a failure missed would never be indexed: the session must be rebuilt."""
+    current = _session("failing-index", settings.CLAUDE_CODE_COMPUTE_VERSION)
+    Session.objects.filter(id=current.id).update(search_version=settings.CURRENT_SEARCH_VERSION)
+    indexed = []
+
+    def index_document(session_id, project_id, line_num, text, *args, **kwargs):
+        if failure == "document":
+            raise OSError("index unavailable")
+        indexed.append((session_id, line_num, text))
+
+    def commit():
+        if failure == "commit":
+            raise OSError("disk full")
+
+    class Watcher(BaseSessionsWatcher):
+        def get_compute(self):
+            return type("Compute", (), {"provider": "claude_code"})()
+
+    monkeypatch.setattr(search, "is_initialized", lambda: True)
+    monkeypatch.setattr(search, "index_document", index_document)
+    monkeypatch.setattr(search, "commit", commit)
+    session = Session.objects.get(id=current.id)
+    messages = (SearchMessage(1, "find me later", "user", None),)
+    run_with_direct_writes(lambda: Watcher()._index_messages_for_search(session, messages))
+
+    assert indexed == ([] if failure == "document" else [(current.id, 1, "find me later")])
+    current.refresh_from_db()
+    assert current.search_version == (settings.CURRENT_SEARCH_VERSION if failure is None else None)
+
+
+@pytest.mark.parametrize("version", ["current", "outdated"])
+def test_a_slice_without_messages_indexes_nothing(monkeypatch, version):
+    """Tool calls, reasoning, metadata: nothing to index, and an outdated session waits for a message."""
+    session = _session(f"no-message-{version}", settings.CLAUDE_CODE_COMPUTE_VERSION)
+    Session.objects.filter(id=session.id).update(
+        search_version=settings.CURRENT_SEARCH_VERSION if version == "current" else None)
+
+    class Watcher(BaseSessionsWatcher):
+        def get_compute(self):
+            return type("Compute", (), {"provider": "claude_code"})()
+
+    watcher = Watcher()
+    parsed = ParsedSessionFile(session.project_id, session.id, SessionType.SESSION, session.file_path, title="known")
+
+    async def sync_and_broadcast(*_args):
+        return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(session.id, [1, 2], False))
+
+    async def unlocked(factory, **kwargs):
+        return await factory()
+
+    async def get_session(_session_id):
+        return await Session.objects.aget(id=session.id)
+
+    calls = []
+
+    async def record(*args):
+        # Not an exception: the watcher logs and swallows indexing errors.
+        calls.append(args)
+
+    watcher.sync_and_broadcast = sync_and_broadcast
+    watcher._index_messages_for_search = record
+    monkeypatch.setattr(watcher_module, "run_under_db_write_lock", unlocked)
+    monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
+    monkeypatch.setattr(search, "areindex_session", record)
+    monkeypatch.setattr(search, "is_initialized", lambda: True)
+
+    run_with_direct_writes(
+        lambda: watcher._process_parsed_session_change(session.file_path, parsed, Change.modified, None)
+    )
+    assert calls == []
 
 
 def test_startup_deletion_invalidates_version_before_tantivy_failure(monkeypatch):
@@ -345,8 +421,10 @@ def test_watcher_rebuilds_invalidated_session_before_marking_current(monkeypatch
         watcher = Watcher()
         parsed = ParsedSessionFile(session.project_id, session.id, SessionType.SESSION, session.file_path, title=session.title)
 
+        # The next message rebuilds it (a slice without one waits: see the test above).
         async def sync_and_broadcast(*_args, **_kwargs):
-            return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(session.id, [], False))
+            return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(
+                session.id, [1], False, search_messages=(SearchMessage(1, "next", "user", None),)))
 
         async def get_session(_session_id):
             return await Session.objects.aget(id=session.id)

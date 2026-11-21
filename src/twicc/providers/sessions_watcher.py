@@ -33,9 +33,8 @@ from django.utils import timezone
 from watchfiles import Change, awatch
 
 from twicc import search
-from twicc.core.content_storage.readers import aload_current, load_current
+from twicc.core.content_storage.readers import load_current
 from twicc.core.agent_runs import late_tree_rule_payloads
-from twicc.core.enums import ItemKind
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.core.session_queries import SpawnRef, spawn_display_names
 from twicc.core.session_availability import asession_unavailable_reason
@@ -55,7 +54,7 @@ from twicc.projects import (
     update_project_metadata as _update_project_metadata_sync,
 )
 from twicc.providers.compute_executor import run_compute_sync
-from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult
+from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage
 from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarget, SessionChangeQueue
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.sync_diagnostics import log_slow, sync_timing_context
@@ -216,6 +215,8 @@ class IndexingRequest(NamedTuple):
     title_changed: bool
     # One of the new lines is a user message: a title check may be due.
     new_user_messages: bool = False
+    # The new chat messages to index, from the slice itself (no read back).
+    search_messages: tuple[SearchMessage, ...] = ()
 
 
 # ---- @sync_to_async helpers (stateless, no provider coupling) ----
@@ -745,55 +746,36 @@ class BaseSessionsWatcher:
     # Full-text search indexing
     # ------------------------------------------------------------------
 
-    async def _index_new_items_for_search(
-        self, session: Session, line_nums: list[int]
-    ) -> None:
-        """Index new session items for full-text search.
+    async def _index_messages_for_search(self, session: Session, messages: tuple[SearchMessage, ...]) -> None:
+        """Index a slice's new chat messages for full-text search, then commit.
 
-        Only indexes ``user_message`` and ``assistant_message`` items.
-        Errors are caught and logged to never crash the watcher.
+        The messages come from the slice itself: nothing is read back from the
+        database. Errors are caught and logged to never crash the watcher. A
+        failure resets the session's ``search_version``: the messages it missed
+        would otherwise never be indexed. Its next message then rebuilds it, or
+        the startup sweep does.
         """
+        def write():
+            for message in messages:
+                search.index_document(
+                    session.id, session.project_id, message.line_num, message.text, message.from_role,
+                    message.timestamp, session.archived, hidden=session.hidden,
+                    spawned_by_id=session.spawned_by_id, spawn_root_id=session.spawn_root_id,
+                )
+            search.commit()
+
         try:
             if not search.is_initialized():
                 return
-
-            items = await sync_to_async(
-                lambda: list(
-                    SessionItem.objects.filter(
-                        session=session,
-                        line_num__in=line_nums,
-                        kind__in=[ItemKind.USER_MESSAGE, ItemKind.ASSISTANT_MESSAGE],
-                    )
-                )
-            )()
-
-            await aload_current(items)
-            helpers = get_provider_helpers(self.get_compute().provider)
-            indexed_count = 0
-            for item in items:
-                text = helpers.extract_indexable_text(item)
-                if text:
-                    await asyncio.to_thread(
-                        search.index_document,
-                        session.id,
-                        session.project_id,
-                        item.line_num,
-                        text,
-                        "user" if item.kind == ItemKind.USER_MESSAGE else "assistant",
-                        item.timestamp,
-                        session.archived,
-                        hidden=session.hidden,
-                        spawned_by_id=session.spawned_by_id,
-                        spawn_root_id=session.spawn_root_id,
-                    )
-                    indexed_count += 1
-
-            if indexed_count > 0:
-                await asyncio.to_thread(search.commit)
+            await asyncio.to_thread(write)
         except Exception:
             logger.exception(
                 "Error indexing session items for search (session=%s)", session.id
             )
+            try:
+                await search.invalidate_sessions_search_version([session.id])
+            except Exception:
+                logger.exception("Error marking session %s for a search rebuild", session.id)
 
     # ------------------------------------------------------------------
     # Change handlers
@@ -1153,6 +1135,7 @@ class BaseSessionsWatcher:
                         new_line_nums=list(new_line_nums),
                         title_changed=title_changed,
                         new_user_messages=updates.new_user_messages,
+                        search_messages=updates.search_messages,
                     )
 
         elif session.stale:
@@ -1295,16 +1278,19 @@ class BaseSessionsWatcher:
 
             request_title_check(indexing.session_id)
 
+        # Only chat messages and the title are indexed: a slice of tool calls, reasoning or
+        # metadata has nothing to add, and an outdated session waits for its next message (or
+        # for the startup sweep) to be rebuilt.
+        if not (indexing.title_changed or indexing.search_messages):
+            return result
         try:
             # An outdated session is rebuilt, and marked current once committed. A current one
-            # only gains its new lines: its version stays as it is, never rewritten here, so an
+            # only gains its new messages: its version stays as it is, never rewritten here, so an
             # invalidation landing meanwhile (archive, compute rollback) is not undone.
             if indexing.title_changed or indexed_session.search_version != settings.CURRENT_SEARCH_VERSION:
                 await search.areindex_session(indexing.session_id)
                 return result
-            await self._index_new_items_for_search(
-                indexed_session, indexing.new_line_nums,
-            )
+            await self._index_messages_for_search(indexed_session, indexing.search_messages)
         except Exception:
             logger.exception(
                 "Error indexing session for search (session=%s, title_changed=%s)",

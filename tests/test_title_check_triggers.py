@@ -107,13 +107,16 @@ def test_live_indexed_lines_request_outside_lock_without_search_dependency(
     if search_failure:
         async def failed_index(*args):
             raise OSError("search unavailable")
-        monkeypatch.setattr(watcher, "_index_new_items_for_search", failed_index)
+        monkeypatch.setattr(watcher, "_index_messages_for_search", failed_index)
 
     async def scenario():
         channel = SimpleNamespace(group_send=AsyncMock())
         result = await watcher._process_parsed_session_change(path, parsed, Change.modified, channel)
         assert result.indexing is not None, result
         assert result.indexing.new_line_nums
+        # The slice hands its new message to search itself.
+        assert [message.text for message in result.indexing.search_messages] == [
+            "Implement automatic session titles" if user else "Working on it"]
         assert await SessionItem.objects.filter(session_id=session.id).acount() > 0
 
     # Real writer: the request must be made once the write lock is released.
@@ -142,7 +145,7 @@ def test_live_request_requires_indexed_top_level_ready_session(tmp_path, monkeyp
     monkeypatch.setattr(watcher, "sync_and_broadcast", AsyncMock(
         return_value=SessionChangeResult("drained", indexing=indexing),
     ))
-    monkeypatch.setattr(watcher, "_index_new_items_for_search", AsyncMock())
+    monkeypatch.setattr(watcher, "_index_messages_for_search", AsyncMock())
 
     async def scenario():
         await watcher._process_parsed_session_change(
