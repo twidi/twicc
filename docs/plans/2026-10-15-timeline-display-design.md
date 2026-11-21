@@ -264,6 +264,7 @@ NULL `via` is not an origin: it means "unknown" for old rows or "automatic". The
 | `limit` | Page size, an integer from 1 to 100. Default 50. A larger value is capped to 100. Zero, a negative or a non-integer value returns 400. |
 | `before` | Keyset cursor `<occurred_at>,<id>`: return events strictly older than `(occurred_at, id)`. The timestamp is the exact string the server returned (7.2), unchanged, URL-encoded by the client (no raw `+`). Mutually exclusive with `after_id`. |
 | `after_id` | Return events with `id` greater than this value (live fetch, 7.4). `limit` does not apply: the cap is 500 rows. |
+| `turns_below` | `1`: a page also returns `turns_below` (7.2), the turn starts below the page, for the turn rail. `0` (default): no such key. Never on `after_id`. Any other value returns 400. The Timeline panel sends `1` when it draws the turn rail. |
 
 Bad parameters (unparseable `before`, non-integer `after_id`, `limit`, both `before` and `after_id`, unknown provider) return 400 `{"error": "..."}`.
 
@@ -276,6 +277,7 @@ Bad parameters (unparseable `before`, non-integer `after_id`, `limit`, both `bef
 - `events`: ordered `occurred_at DESC, id DESC` (an `after_id` response is the exception: `id` ascending, see 7.4). Each event: `id`, `kind`, `occurred_at` (UTC ISO-8601 with microseconds and an explicit `Z`), `precision`, `actor`, `via`, `actor_ref`, `actor_name`, `reason`, `data`, `session_id`, `project_id`, `provider`. `recorded_at`, `dedupe_key` and `caused_by` are not sent.
 - `has_more`: true when more events exist older than the last returned one. Computed with one extra row (limit + 1), as the sessions page does. It is not used for `after_id` responses: the client keeps the list's own `has_more`.
 - `truncated`: only for `after_id` (7.4).
+- `turns_below`: only on a page that sends `turns_below=1` (7.1), never on an `after_id` response. A map `{"<session_id>": "<occurred_at>"}`: for a session of the page in a turn whose start is below the page, the `occurred_at` of that `turn.started`, in the `occurred_at` format. Empty on the last page (`has_more` false). Without the flag, the key is absent and no turn-boundary lookup runs.
 - **Timestamps:** `occurred_at` is returned in UTC with full microsecond precision, in one fixed format with a `Z`. The default JSON encoder of the existing views truncates to milliseconds, so the endpoint produces this format itself. The cursor round-trips without loss: the row-value comparison runs on the stored microsecond value, so equal-millisecond rows are neither skipped nor repeated.
 - `latest_id`: the highest `TimelineEvent.id` in the table, regardless of scope, read **first** in the request, **before** the event queries. A row committed meanwhile may be in `events` with an id above `latest_id`, which is harmless; a row can never be below `latest_id` and missing from a result that claims it.
 - An empty feed gives `latest_id` null. The client treats a null live cursor as 0 for `after_id`, so the first event ever recorded is fetched.

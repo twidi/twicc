@@ -470,6 +470,8 @@ def test_the_cap_applies_to_the_merged_set_of_rows_and_instance_events(projects)
 
 def test_an_empty_feed_has_a_null_latest_id_and_after_id_zero_fetches_the_first_event():
     body = call().json()
+    assert body == {"events": [], "has_more": False, "truncated": False, "latest_id": None, "sessions": {}}
+    body = call(turns_below=1).json()
     assert body == {"events": [], "has_more": False, "truncated": False, "latest_id": None, "sessions": {}, "turns_below": {}}
     assert call(after_id=0).json()["latest_id"] is None
     first = make_event(at=1)
@@ -832,7 +834,7 @@ def test_turns_below_names_the_turn_started_under_the_page_for_a_session_with_no
     make_event("turn.started", project=projects[0], session_id="a", at=0)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=20)
-    body = call(limit=2).json()
+    body = call(limit=2, turns_below=1).json()
     assert body["has_more"] is True
     assert body["turns_below"] == {"a": "2026-10-14T10:00:00.000000Z"}
 
@@ -842,7 +844,7 @@ def test_turns_below_gives_the_start_of_a_turn_whose_end_is_the_oldest_boundary_
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
     make_event("turn.ended", project=projects[0], session_id="a", at=20)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=30)
-    body = call(limit=2).json()
+    body = call(limit=2, turns_below=1).json()
     assert [event["kind"] for event in body["events"]] == ["assistant_message.sent", "turn.ended"]
     assert body["turns_below"] == {"a": "2026-10-14T10:00:00.000000Z"}
 
@@ -853,7 +855,7 @@ def test_turns_below_is_empty_for_a_session_outside_a_turn_or_whose_start_is_on_
     make_event("turn.started", project=projects[0], session_id="b", at=5)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
     make_event("assistant_message.sent", project=projects[0], session_id="b", at=20)
-    body = call(limit=3).json()
+    body = call(limit=3, turns_below=1).json()
     assert [event["session_id"] for event in body["events"]] == ["b", "a", "b"]
     assert body["turns_below"] == {}
 
@@ -861,9 +863,9 @@ def test_turns_below_is_empty_for_a_session_outside_a_turn_or_whose_start_is_on_
 def test_turns_below_is_empty_on_the_last_page_and_on_live_responses(projects):
     make_event("turn.started", project=projects[0], session_id="a", at=0)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
-    assert call().json()["turns_below"] == {}
+    assert call(turns_below=1).json()["turns_below"] == {}
     first = make_event("assistant_message.sent", project=projects[0], session_id="a", at=20)
-    assert "turns_below" not in call(after_id=first.id - 1).json()
+    assert "turns_below" not in call(after_id=first.id - 1, turns_below=1).json()
 
 
 def test_turns_below_looks_for_the_nearest_boundary_before_the_oldest_row_of_the_page_only(projects):
@@ -871,7 +873,7 @@ def test_turns_below_looks_for_the_nearest_boundary_before_the_oldest_row_of_the
     make_event("turn.started", project=projects[0], session_id="a", at=0)
     make_event("turn.ended", project=projects[0], session_id="a", at=5)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
-    body = call(limit=1).json()
+    body = call(limit=1, turns_below=1).json()
     assert body["turns_below"] == {}
 
 
@@ -944,7 +946,7 @@ def test_turns_below_at_the_page_limit(projects):
         make_event("turn.started", project=projects[0], session_id=f"s{i:03}", at=i)
     for i in range(100):
         make_event("assistant_message.sent", project=projects[0], session_id=f"s{i:03}", at=1000 + i)
-    request = parse_request({"limit": "100"})
+    request = parse_request({"limit": "100", "turns_below": "1"})
     body = timeline_feed.fetch_feed(request)
     assert body["has_more"] is True
     assert len(body["turns_below"]) == 100
@@ -960,7 +962,7 @@ def test_turns_below_costs_one_statement_per_page(projects):
     make_event("assistant_message.sent", project=projects[0], session_id="c", at=12)
     # The view runs in another thread: read the statements of the service it calls, in this one.
     with CaptureQueriesContext(connection) as captured:
-        body = timeline_feed.fetch_feed(parse_request({"limit": "3"}))
+        body = timeline_feed.fetch_feed(parse_request({"limit": "3", "turns_below": "1"}))
     assert body["has_more"] is True
     assert body["turns_below"] == {"a": "2026-10-14T10:00:00.000000Z", "c": "2026-10-14T10:00:00.000000Z"}
     reads = turns_below_reads(captured)
@@ -975,7 +977,7 @@ def test_turns_below_sends_no_statement_without_a_member(projects):
     make_event("turn.started", project=projects[0], session_id="a", at=10)
     make_event("turn.started", project=projects[0], session_id="b", at=11)
     with CaptureQueriesContext(connection) as captured:
-        body = timeline_feed.fetch_feed(parse_request({"limit": "2"}))
+        body = timeline_feed.fetch_feed(parse_request({"limit": "2", "turns_below": "1"}))
     assert body["has_more"] is True
     assert body["turns_below"] == {}
     assert turns_below_reads(captured) == []
@@ -986,7 +988,7 @@ def test_turns_below_splits_its_members_in_chunks(projects, monkeypatch):
         make_event("turn.started", project=projects[0], session_id=f"s{i}", at=i)
     for i in range(5):
         make_event("assistant_message.sent", project=projects[0], session_id=f"s{i}", at=100 + i)
-    request = parse_request({"limit": "5"})
+    request = parse_request({"limit": "5", "turns_below": "1"})
     default = timeline_feed.fetch_feed(request)["turns_below"]
     assert len(default) == 5
     monkeypatch.setattr(timeline_feed, "TURNS_BELOW_CHUNK", 2)
@@ -1002,7 +1004,7 @@ def test_turns_below_binds_hostile_session_ids(projects):
         make_event("turn.started", project=projects[0], session_id=session_id, at=i)
     for i, session_id in enumerate(hostile):
         make_event("assistant_message.sent", project=projects[0], session_id=session_id, at=100 + i)
-    request = parse_request({"limit": "3"})
+    request = parse_request({"limit": "3", "turns_below": "1"})
     body = timeline_feed.fetch_feed(request)
     events, has_more = timeline_feed._fetch_page(request)
     assert set(body["turns_below"]) == set(hostile)
@@ -1012,5 +1014,27 @@ def test_turns_below_binds_hostile_session_ids(projects):
 def test_turns_below_keeps_microseconds_and_utc(projects):
     make_event("turn.started", project=projects[0], session_id="a", at=0.123456)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
-    body = timeline_feed.fetch_feed(parse_request({"limit": "1"}))
+    body = timeline_feed.fetch_feed(parse_request({"limit": "1", "turns_below": "1"}))
     assert body["turns_below"] == {"a": "2026-10-14T10:00:00.123456Z"}
+
+
+def test_turns_below_is_answered_only_when_asked(projects):
+    make_event("turn.started", project=projects[0], session_id="a", at=0)
+    make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
+    assert "turns_below" not in call(limit=1).json()
+    assert "turns_below" not in call(limit=1, turns_below="0").json()
+    assert call(limit=1, turns_below="1").json()["turns_below"] == {"a": "2026-10-14T10:00:00.000000Z"}
+    assert "turns_below" not in call(limit=1, turns_below="1", after_id=0).json()
+    # Without the flag, no turn-boundary lookup runs at all.
+    with CaptureQueriesContext(connection) as captured:
+        body = timeline_feed.fetch_feed(parse_request({"limit": "1"}))
+    assert body["has_more"] is True and "turns_below" not in body
+    assert not [query["sql"] for query in captured.captured_queries if "turn.ended" in query["sql"]]
+
+
+@pytest.mark.parametrize("value", ["yes", "2", ""])
+def test_turns_below_must_be_0_or_1(value):
+    response = call(turns_below=value)
+    assert response.status_code == 400
+    assert response.json()["ui_message"]["key"] == "backend.timeline.turns_below"
+    assert response.json()["error"] == "turns_below must be 0 or 1."

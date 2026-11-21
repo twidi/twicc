@@ -4197,6 +4197,7 @@
     "backend.timeline.cursor_conflict": "before et after_id sont mutuellement exclusifs.",
     "backend.timeline.after_range": "after_id doit être compris entre 0 et 2**63 - 1.",
     "backend.timeline.include_muted": "include_muted doit valoir 0 ou 1.",
+    "backend.timeline.turns_below": "turns_below doit valoir 0 ou 1.",
     "backend.timeline.include_hidden_received": "include_hidden_received doit valoir 0 ou 1.",
     "backend.timeline.include_hidden_received_muted": "include_hidden_received=1 nécessite include_muted=1.",
     "backend.timeline.ending_ids_range": "ending_ids doit contenir des IDs positifs jusqu’à 2**63 - 1.",

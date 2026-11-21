@@ -3684,14 +3684,16 @@ async def timeline(request):
                   session rows no source could name) are always included.
         view: ``all`` (default), ``messages`` (messages and turns), ``without_turns`` (Activity:
               neither messages nor turns), or ``waits_problems`` (wait starts, resolutions and problems).
-        families: Comma-separated event families (``sessions``, ``processes``, ``turns``, ``messages``, ``waits``,
-                  ``settings``, ``organization``, ``twicc``).
+        families: Comma-separated event families (``sessions``, ``processes``, ``turns``, ``messages``,
+                  ``compactions``, ``waits``, ``settings``, ``organization``, ``workflows``, ``peers``, ``twicc``).
         authors: Comma-separated "Done by" values (``unknown``, ``automatic``, ``you``, ``agent_cli_mcp``,
-                 ``external_mcp``, ``session_agent``).
+                 ``external_mcp``, ``peer``, ``session_agent``).
         session: A session id: only its rows, instance events excluded.
         include_muted: ``1`` includes muted sessions; ``0`` (default) excludes them. Hidden sessions stay excluded.
         include_hidden_received: ``1`` (speech readers only, requires ``include_muted=1``, else 400) also returns the
                                  ``peer_message.received`` rows of hidden sessions; ``0`` (default) does not.
+        turns_below: ``1``: a page also returns ``turns_below``, the turn starts below the page, for the turn rail;
+                     ``0`` (default): no such key. Never on ``after_id``. Anything else: 400.
         In each comma list, empty items are dropped and a list naming every value is no filter; an unknown
         value or view: 400. The filters apply to the first page, ``before`` pages and ``after_id``.
         limit: Page size, 1..100 (default 50, larger values are capped to 100); anything else: 400.
@@ -3699,7 +3701,8 @@ async def timeline(request):
         after_id: Live fetch: events with a greater id, id ascending, at most 500 (``truncated``).
                   Mutually exclusive with ``before``.
 
-    Returns ``{"events", "has_more", "truncated", "latest_id", "sessions"}``. Read-only.
+    Returns ``{"events", "has_more", "truncated", "latest_id", "sessions"}``, plus ``turns_below`` on a page that
+    asks for it. Read-only.
     Design: ``docs/plans/2026-10-15-timeline-display-design.md`` section 7; filters:
     ``docs/plans/2026-10-26-timeline-filters-design.md`` sections 4 to 7.
     """

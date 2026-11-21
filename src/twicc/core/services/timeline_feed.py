@@ -136,6 +136,8 @@ class FeedRequest(NamedTuple):
     include_muted: bool = False
     #: Speech only: also the ``peer_message.received`` rows of hidden sessions (requires ``include_muted``).
     include_hidden_received: bool = False
+    #: Pages only: also answer ``turns_below`` (the browser sends it when it draws the turn rail).
+    turns_below: bool = False
 
 
 def format_occurred_at(value: datetime) -> str:
@@ -232,8 +234,12 @@ def parse_request(params: Mapping[str, str]) -> FeedRequest:
     if include_hidden_received == "1" and include_muted != "1":
         raise FeedError(ui_message_text(
             "include_hidden_received=1 requires include_muted=1.", 'backend.timeline.include_hidden_received_muted'))
+    turns_below = params.get("turns_below", "0")
+    if turns_below not in ("0", "1"):
+        raise FeedError(ui_message_text("turns_below must be 0 or 1.", 'backend.timeline.turns_below'))
     return FeedRequest(
-        project_ids, limit, before, after_id, flt, include_muted == "1", include_hidden_received == "1")
+        project_ids, limit, before, after_id, flt, include_muted == "1", include_hidden_received == "1",
+        turns_below == "1")
 
 
 def before_condition(before: tuple[datetime, int]) -> RawSQL:
@@ -646,11 +652,11 @@ def latest_event_id() -> int | None:
     return TimelineEvent.objects.order_by("-id").values_list("id", flat=True).first()
 
 
-def fetch_feed(request: FeedRequest, *, with_turns_below: bool = True) -> dict:
+def fetch_feed(request: FeedRequest) -> dict:
     """The response body of ``GET /api/timeline/``.
 
-    ``with_turns_below`` adds ``turns_below`` to a page (:func:`build_turns_below`): the browser list needs it, a
-    reader of the rows alone (the native speech) does not and skips its reads.
+    ``request.turns_below`` adds ``turns_below`` to a page (:func:`build_turns_below`), never to an ``after_id``
+    response: the Timeline panel asks for it when it draws the turn rail. Without it, no turn-boundary lookup runs.
 
     ``latest_id`` is read FIRST (display design 7.2): a row committed afterwards may appear in
     ``events`` with a higher id, which is harmless; a row can never be below ``latest_id`` and missing
@@ -665,7 +671,7 @@ def fetch_feed(request: FeedRequest, *, with_turns_below: bool = True) -> dict:
     else:
         events, has_more = _fetch_page(request)
         truncated = False
-        if with_turns_below:
+        if request.turns_below:
             visibility = {"turns_below": build_turns_below(events, has_more)}
     return {
         "events": [serialize_event(event, include_ui_messages=True) for event in events],
