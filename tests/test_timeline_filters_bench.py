@@ -49,8 +49,8 @@ ones are on purpose: a combination with few or no matching rows walks the most r
 |   |                |              | peer          |             |         |                                   |
 |25 | messages       | peers        | you           | claude_code | no      | the peer messages you sent        |
 |26 | all            | peers        | external_mcp  | codex       | no      | no row (no external MCP)          |
-|27 | waits_problems | turns        | session_agent | claude_code | no      | the stopped turns (the new        |
-|   |                |              |               |             |         | problem kind)                     |
+|27 | waits_problems | turns        | automatic     | claude_code | no      | the stopped turns (the new        |
+|   |                |              |               |             |         | problem kind, written by system)  |
 
 The single cases cover every family and every author, ``peers`` and ``peer`` included.
 """
@@ -157,7 +157,7 @@ COMBINATIONS = [
     ("all", "peers", "external_mcp,peer", "codex", False),
     ("messages", "peers", "you", "claude_code", False),
     ("all", "peers", "external_mcp", "codex", False),
-    ("waits_problems", "turns", "session_agent", "claude_code", False),
+    ("waits_problems", "turns", "automatic", "claude_code", False),
 ]
 
 _PEER_MESSAGE_KINDS = tuple(kind for kind in FAMILIES["peers"] if kind.startswith("peer_message."))

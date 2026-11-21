@@ -190,8 +190,11 @@ test('a turn on a rail: the end row is a sentence with the duration, the start r
     assert.equal(byClass(start, 'timeline-row-body')[0].props['data-rail-down'] ?? null, null)
 })
 
+// A real stopped turn: an automatic row (`actor` system, the `kill_reason` or "error" as its reason).
+const stoppedTurnEnd = (fields = {}) => make('turn.ended', { actor: 'system', reason: 'error', data: { stop_error: 'auth' }, ...fields })
+
 test('a stopped turn on a rail: the error wording with its duration and the category tag', async (t) => {
-    const events = [make('turn.ended', { occurred_at: at(40), data: { stop_error: 'auth' } }), make('assistant_message.sent', { occurred_at: at(30) }), make('turn.started', { occurred_at: at(10) })]
+    const events = [stoppedTurnEnd({ occurred_at: at(40) }), make('assistant_message.sent', { occurred_at: at(30) }), make('turn.started', { occurred_at: at(10) })]
     const end = await render(t, events, { turnRail: true, index: 0 })
     const [line] = byClass(end, 'timeline-turn-line--end')
     assert.match(classesOf(line), /timeline-turn-line--stopped/)
@@ -200,6 +203,14 @@ test('a stopped turn on a rail: the error wording with its duration and the cate
     assert.match(classesOf(byClass(end, 'timeline-row')[0]), /timeline-row--danger/)
     const plain = await render(t, turnEvents(), { turnRail: true, index: 0 })
     assert.equal(byClass(plain, 'timeline-turn-tag').length, 0)
+})
+
+test('a stopped turn on a rail with no duration: the error wording alone and the category tag', async (t) => {
+    // Its start is not on the page and the server gave no start time: no duration.
+    const end = await render(t, [stoppedTurnEnd({ occurred_at: at(40), data: { stop_error: 'limit' } })], { turnRail: true, index: 0 })
+    assert.match(classesOf(byClass(end, 'timeline-turn-line--end')[0]), /timeline-turn-line--stopped/)
+    assert.equal(textOf(byClass(end, 'timeline-turn-text')[0]), 'session.timeline.turnStopped Usage limit')
+    assert.deepEqual(byClass(end, 'timeline-turn-tag').map(textOf), ['Usage limit'])
 })
 
 test('a running turn: its synthetic top row says how long the turn runs', async (t) => {

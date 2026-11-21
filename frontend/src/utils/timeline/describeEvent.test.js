@@ -312,7 +312,11 @@ test('turn.ended with a stop error: danger, the process error icon, the category
     assert.deepEqual(describe('turn.ended', { data: { stop_error: 'future' } }).tags, ['Provider error'])
     assert.deepEqual(describe('turn.ended', { data: { stop_error: 'crash' } }).tags, ['Error'])
     const plain = describe('turn.ended', { data: { stop_error: '' } })
-    assert.deepEqual([words(plain), plain.icon, plain.severity, plain.stopped], ['Turn ended', 'circle-check', 'success', false])
+    assert.deepEqual([words(plain), plain.icon, plain.severity, plain.stopped, plain.stopTag], ['Turn ended', 'circle-check', 'success', false, null])
+    // A real stopped turn is an automatic row: the plain row shows the category, then the automatic tag; the rail
+    // shows the category alone (`stopTag`).
+    const real = describe('turn.ended', { actor: 'system', precision: 'exact', reason: 'error', data: { stop_error: 'limit' } })
+    assert.deepEqual([real.tags, real.stopTag], [['Usage limit', 'automatic'], 'Usage limit'])
 })
 
 test('time: clock in the locale, "~", a flag and a caption for estimated only; derived reads as exact', () => {

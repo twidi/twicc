@@ -329,9 +329,10 @@ function describeKind(event, data, context, author) {
             // A turn stopped by an error (timeline speech error stops spec): the error icon of a process end, and its
             // category, with the fallback of the reading for an unknown value.
             if (isStopSpeechRow(event)) {
+                const stopTag = i18n.global.t(`session.timeline.stopError.${stopSpeechKey(event)}`)
                 return {
                     icon: 'power-off', severity: 'danger', parts: [text(i18n.global.t('session.timeline.turnStopped'))],
-                    tags: [i18n.global.t(`session.timeline.stopError.${stopSpeechKey(event)}`)], badge, stopped: true,
+                    tags: [stopTag], badge, stopped: true, stopTag,
                 }
             }
             return { icon: 'circle-check', severity: 'success', parts: [text(i18n.global.t('session.timeline.turnEnded'))], badge }
@@ -386,6 +387,8 @@ function describeTime(event, context) {
  * @property {{text: string, title: string}|null} badge - Background-work badge of `turn.ended`.
  * @property {boolean} stopped - A `turn.ended` that stopped on an error (a non-empty `data.stop_error`); its tags hold
  *   the error category. False for every other row.
+ * @property {string|null} stopTag - The error category of a stopped turn, alone: the rail shows it, not `tags` (a
+ *   stopped turn is an automatic row, so `tags` also holds the automatic tag). Null for every other row.
  * @property {{first: string, rest: string}|null} detail - Monospace first line of an error, with the rest behind an expand control.
  * @property {Array<import('./questionAnswers.js').RecordView>|null} answers - The answers block of an ended question and
  *   of an async user message (questionAnswers.js); null when the row has no valid answer record.
@@ -432,6 +435,7 @@ export function describeEvent(event, context) {
         tags,
         badge: described.badge ?? null,
         stopped: described.stopped ?? false,
+        stopTag: described.stopTag ?? null,
         detail: described.detail ?? null,
         answers: described.answers ?? null,
         action: described.action ?? null,

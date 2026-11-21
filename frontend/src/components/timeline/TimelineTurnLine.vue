@@ -3,7 +3,8 @@
 //   end   (the `turn.ended` row, the top of the turn):  ╭ "Turn ended in 48 s"
 //   start (the `turn.started` row, the bottom):         ╰── (a short stub that fades out, no text)
 // A running turn has no `turn.ended` row: its end row is a synthetic one (rows.js) that says "Turn running for 2m 30s".
-// A turn stopped by an error (`vm.stopped`) says so in the danger color, with its error category as a tag.
+// A turn stopped by an error (`vm.stopped`) says so in the danger color, with its error category (`vm.stopTag`) as a
+// tag: the category alone, never the other tags of the row (the automatic tag of the plain row).
 // The rail itself (the vertical line through the icons of the turn) is drawn by TimelineEventRow; this component
 // draws the curve where the line turns to the right, and the words.
 
@@ -44,7 +45,7 @@ const showsText = computed(() => sentence.value !== '')
 <template>
     <div class="timeline-turn-line" :class="[`timeline-turn-line--${role}`, { 'timeline-turn-line--text': showsText, 'timeline-turn-line--stopped': stopped }]">
         <span class="timeline-turn-corner" aria-hidden="true"></span>
-        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="stopped"><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="danger" class="timeline-turn-tag">{{ tag }}</wa-tag></template></template><template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
+        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="stopped && vm.stopTag">{{ ' ' }}<wa-tag size="small" variant="danger" class="timeline-turn-tag">{{ vm.stopTag }}</wa-tag></template><template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
         <span v-else class="timeline-turn-hidden-label">{{ label }}</span>
     </div>
 </template>
