@@ -1,4 +1,5 @@
-"""Text-to-speech REST endpoints: the speech audio by id, the speech model list, and the peer speech facts.
+"""Text-to-speech REST endpoints: the speech audio by id, the speech model list, the peer speech facts and the
+open waits.
 
 A speech goes through four steps (design: ``docs/plans/2026-10-30-tts-streaming-design.md``):
 
@@ -28,7 +29,7 @@ from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 
 from twicc.core.services.timeline_feed import FeedError
-from twicc.tts import peer_speech_facts
+from twicc.tts import peer_speech_facts, wait_speech_facts
 from twicc.tts.openrouter import fetch_speech_models
 from twicc.tts.service import SPEECH_FAILED, SpeechError, open_speech
 from twicc.tts.streams import AudioStream, ending_of, get_stream, release_stream
@@ -256,6 +257,27 @@ async def tts_peer_speech(request):
         event_ids = peer_speech_facts.parse_request(request.GET)
         facts = peer_speech_facts.peer_speech_facts(event_ids)
         return [facts[event_id]._asdict() for event_id in event_ids if event_id in facts]
+
+    try:
+        items = await sync_to_async(read)()
+    except FeedError as error:
+        return JsonResponse({"error": str(error), "ui_message": error.ui_message}, status=400)
+    return JsonResponse({"items": items})
+
+
+async def tts_wait_speech(request):
+    """GET /api/tts/wait-speech/?event_ids=1,2 — ``{"items": [{"event_id", "open"}, ...]}``: whether waits are open.
+
+    One item per cited ``awaiting_input.started`` row (:func:`twicc.tts.wait_speech_facts.open_waits`), in request
+    order; the other ids are absent. The web reader asks for it just before it reads a wait.
+    """
+    if request.method != "GET":
+        return _method_not_allowed("GET")
+
+    def read() -> list[dict]:
+        event_ids = peer_speech_facts.parse_request(request.GET)
+        waits = wait_speech_facts.open_waits(event_ids)
+        return [{"event_id": event_id, "open": waits[event_id]} for event_id in event_ids if event_id in waits]
 
     try:
         items = await sync_to_async(read)()
