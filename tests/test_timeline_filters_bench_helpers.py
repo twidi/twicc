@@ -125,6 +125,7 @@ def test_the_bench_key_changes_with_each_input(monkeypatch):
         "PROBLEM_REASONS": bench.PROBLEM_REASONS | {"bench_other_reason"},
         "FAMILIES": {**bench.FAMILIES, "twicc": (*bench.FAMILIES["twicc"], TimelineKind.TURN_STARTED)},
         "_USER_VIAS": (*bench._USER_VIAS, "bench_other_via"),
+        "_AGENT_TOOL_VIAS": tuple(reversed(bench._AGENT_TOOL_VIAS)),  # same values, another draw order
     }
     for name, value in changes.items():
         with monkeypatch.context() as patch:

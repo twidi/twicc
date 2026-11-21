@@ -475,10 +475,16 @@ def _bench_key() -> bytes:
         "HOSTILE_ROWS": HOSTILE_ROWS if HOSTILE else 0,
         "HOSTILE_STEP_SECONDS": HOSTILE_STEP_SECONDS,
         "PROBLEM_REASONS": sorted(PROBLEM_REASONS),
-        "FAMILIES": {family: sorted(map(str, FAMILIES[family])) for family in ("twicc", "messages", "peers")},
-        "_NON_PROBLEM_REASONS": sorted(_NON_PROBLEM_REASONS),
-        "_USER_VIAS": sorted(_USER_VIAS),
-        "_AGENT_TOOL_VIAS": sorted(_AGENT_TOOL_VIAS),
+        # Membership only for twicc and messages; the generator draws from the peer kinds, the reasons and the vias
+        # in their own order (``rng.choice``), so a reorder changes the data: keep it.
+        "FAMILIES": {
+            "twicc": sorted(map(str, FAMILIES["twicc"])),
+            "messages": sorted(map(str, FAMILIES["messages"])),
+            "peers": list(map(str, FAMILIES["peers"])),
+        },
+        "_NON_PROBLEM_REASONS": list(_NON_PROBLEM_REASONS),
+        "_USER_VIAS": list(_USER_VIAS),
+        "_AGENT_TOOL_VIAS": list(_AGENT_TOOL_VIAS),
         "latest_core_migration": _latest_core_migration(),
     }, option=orjson.OPT_SORT_KEYS)
 
