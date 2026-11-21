@@ -577,6 +577,18 @@ def serialize_event(event: TimelineEvent, *, include_ui_messages: bool = False) 
 
 _TURN_BOUNDARIES = (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED)
 
+#: The most members of one ``turns_below`` statement (SQLite's compound limit is 500; a page needs at most 100).
+TURNS_BELOW_CHUNK = 400
+
+# One member per session: the session index, walked newest first from the page edge, stops at the first boundary
+# (the ``kind`` comparison carries a unary plus so it never drives another index).
+_TURNS_BELOW_MEMBER = (
+    "SELECT * FROM ("
+    "SELECT session_id, kind, occurred_at FROM core_timelineevent "
+    "WHERE session_id = %s AND +kind IN (%s, %s) AND (occurred_at, id) < (%s, %s) "
+    "ORDER BY occurred_at DESC, id DESC LIMIT 1)"
+)
+
 
 def build_turns_below(events: list[TimelineEvent], has_more: bool) -> dict[str, str]:
     """The turns the bottom of a page continues: ``{session_id: occurred_at of the turn.started}``.
@@ -589,9 +601,11 @@ def build_turns_below(events: list[TimelineEvent], has_more: bool) -> dict[str, 
     on the page (a turn that runs, or ran across the whole page).
 
     A session needs the lookup only when its OLDEST boundary on the page is a ``turn.ended`` or when it has none: an
-    oldest ``turn.started`` is the start. The last page (``has_more`` false) has nothing below it. One indexed read
-    per session that needs it: the session index, walked newest first from the edge, stops at the first boundary
-    (the ``kind`` comparison carries a unary plus so it never drives another index).
+    oldest ``turn.started`` is the start. The last page (``has_more`` false) has nothing below it. One statement per
+    page: a ``UNION ALL`` of one sliced member per session that needs it, each an indexed read of the session index
+    that stops at the first boundary. It is raw SQL because Django cannot compose sliced compound members on
+    SQLite. A page has at most ``MAX_LIMIT`` (100) sessions; the members still go in chunks of at most
+    ``TURNS_BELOW_CHUNK`` (SQLite's compound limit is 500). No session needs a member: no statement.
     """
     if not has_more or not events:
         return {}
@@ -603,21 +617,27 @@ def build_turns_below(events: list[TimelineEvent], has_more: bool) -> dict[str, 
         sessions.add(event.session_id)
         if event.kind in _TURN_BOUNDARIES:
             oldest_boundary[event.session_id] = event.kind
+    wanted = [
+        session_id for session_id in sorted(sessions)
+        if oldest_boundary.get(session_id) != TimelineKind.TURN_STARTED
+    ]
+    if not wanted:
+        return {}
     edge = events[-1]
+    edge_params = [connection.ops.adapt_datetimefield_value(edge.occurred_at), edge.id]
+    chunk_size = TURNS_BELOW_CHUNK
     below: dict[str, str] = {}
-    for session_id in sorted(sessions):
-        if oldest_boundary.get(session_id) == TimelineKind.TURN_STARTED:
-            continue
-        row = (
-            TimelineEvent.objects.filter(
-                before_condition((edge.occurred_at, edge.id)), kind_in(*_TURN_BOUNDARIES), session_id=session_id,
-            )
-            .order_by("-occurred_at", "-id")
-            .values("kind", "occurred_at")
-            .first()
-        )
-        if row is not None and row["kind"] == TimelineKind.TURN_STARTED:
-            below[session_id] = format_occurred_at(row["occurred_at"])
+    with connection.cursor() as cursor:
+        for start in range(0, len(wanted), chunk_size):
+            chunk = wanted[start:start + chunk_size]
+            params: list = []
+            for session_id in chunk:
+                params += [session_id, *_TURN_BOUNDARIES, *edge_params]
+            cursor.execute(" UNION ALL ".join([_TURNS_BELOW_MEMBER] * len(chunk)), params)
+            for session_id, kind, occurred_at in cursor.fetchall():
+                if kind == TimelineKind.TURN_STARTED:
+                    value = connection.ops.convert_datetimefield_value(occurred_at, None, connection)
+                    below[session_id] = format_occurred_at(value)
     return below
 
 

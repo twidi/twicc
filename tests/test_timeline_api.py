@@ -875,7 +875,84 @@ def test_turns_below_looks_for_the_nearest_boundary_before_the_oldest_row_of_the
     assert body["turns_below"] == {}
 
 
-def test_turns_below_costs_one_indexed_read_per_session_that_needs_it(projects):
+def turns_below_reference(page: list[TimelineEvent], has_more: bool) -> dict[str, str]:
+    """For each session of the page whose oldest boundary ON the page is not a turn.started: the nearest
+    boundary of that session strictly older than the page edge, kept when it is a turn.started."""
+    if not has_more or not page:
+        return {}
+    boundaries = ("turn.started", "turn.ended")
+    edge = (page[-1].occurred_at, page[-1].id)
+    rows = sorted(TimelineEvent.objects.all(), key=lambda row: (row.occurred_at, row.id))
+    expected = {}
+    for session_id in {event.session_id for event in page if event.session_id is not None}:
+        on_page = sorted(
+            (event for event in page if event.session_id == session_id and event.kind in boundaries),
+            key=lambda event: (event.occurred_at, event.id),
+        )
+        if on_page and on_page[0].kind == "turn.started":
+            continue
+        below = [
+            row for row in rows
+            if row.session_id == session_id and row.kind in boundaries and (row.occurred_at, row.id) < edge
+        ]
+        if below and below[-1].kind == "turn.started":
+            expected[session_id] = timeline_feed.format_occurred_at(below[-1].occurred_at)
+    return expected
+
+
+def turns_below_reads(captured):
+    return [query["sql"] for query in captured.captured_queries
+            if "core_timelineevent" in query["sql"] and "turn.ended" in query["sql"]]
+
+
+def test_turns_below_matches_the_per_session_definition_on_mixed_pages(projects):
+    p = projects[0]
+    # Below the first page.
+    make_instance_event(at=0)
+    make_event("turn.started", project=p, session_id="b", at=1)
+    make_event("turn.started", project=p, session_id="a", at=2)
+    make_event("turn.ended", project=p, session_id="c", at=3)
+    make_event("turn.started", project=p, session_id="d", at=5)
+    make_event("turn.ended", project=p, session_id="a", at=10)
+    make_event("assistant_message.sent", project=p, session_id="e", at=25)
+    make_event("turn.ended", project=p, session_id="d", at=30)
+    make_event("turn.started", project=p, session_id="c", at=40)
+    make_event("turn.started", project=p, session_id="b", at=50)
+    # The first page (six rows).
+    make_event("turn.started", project=p, session_id="a", at=100)
+    make_event("turn.ended", project=p, session_id="b", at=101)
+    make_event("assistant_message.sent", project=p, session_id="c", at=102)
+    make_event("assistant_message.sent", project=p, session_id="d", at=103)
+    make_event("assistant_message.sent", project=p, session_id="e", at=104)
+    make_instance_event(at=105)
+    events, has_more = timeline_feed._fetch_page(parse_request({"limit": "6"}))
+    assert has_more is True and len(events) == 6
+    first = timeline_feed.build_turns_below(events, has_more)
+    assert first == turns_below_reference(events, has_more)
+    assert first == {"b": "2026-10-14T10:00:50.000000Z", "c": "2026-10-14T10:00:40.000000Z"}
+    edge = events[-1]
+    cursor = f"{timeline_feed.format_occurred_at(edge.occurred_at)},{edge.id}"
+    events, has_more = timeline_feed._fetch_page(parse_request({"limit": "6", "before": cursor}))
+    assert has_more is True and len(events) == 6
+    second = timeline_feed.build_turns_below(events, has_more)
+    assert second == turns_below_reference(events, has_more)
+    assert second == {"a": "2026-10-14T10:00:02.000000Z"}
+
+
+def test_turns_below_at_the_page_limit(projects):
+    for i in range(100):
+        make_event("turn.started", project=projects[0], session_id=f"s{i:03}", at=i)
+    for i in range(100):
+        make_event("assistant_message.sent", project=projects[0], session_id=f"s{i:03}", at=1000 + i)
+    request = parse_request({"limit": "100"})
+    body = timeline_feed.fetch_feed(request)
+    assert body["has_more"] is True
+    assert len(body["turns_below"]) == 100
+    events, has_more = timeline_feed._fetch_page(request)
+    assert body["turns_below"] == turns_below_reference(events, has_more)
+
+
+def test_turns_below_costs_one_statement_per_page(projects):
     for name in ("a", "b", "c"):
         make_event("turn.started", project=projects[0], session_id=name, at=0)
     make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
@@ -885,6 +962,55 @@ def test_turns_below_costs_one_indexed_read_per_session_that_needs_it(projects):
     with CaptureQueriesContext(connection) as captured:
         body = timeline_feed.fetch_feed(parse_request({"limit": "3"}))
     assert body["has_more"] is True
-    reads = [query["sql"] for query in captured.captured_queries if "LIMIT 1" in query["sql"] and "core_timelineevent" in query["sql"] and "turn.ended" in query["sql"]]
-    # `b` has its start on the page: no read. `a` and `c` need one each.
-    assert len(reads) == 2, reads
+    assert body["turns_below"] == {"a": "2026-10-14T10:00:00.000000Z", "c": "2026-10-14T10:00:00.000000Z"}
+    reads = turns_below_reads(captured)
+    # `b` has its start on the page: no member. `a` and `c` need one each, in one statement.
+    assert len(reads) == 1, reads
+    assert reads[0].count("UNION ALL") == 1, reads
+
+
+def test_turns_below_sends_no_statement_without_a_member(projects):
+    for name in ("a", "b"):
+        make_event("turn.started", project=projects[0], session_id=name, at=0)
+    make_event("turn.started", project=projects[0], session_id="a", at=10)
+    make_event("turn.started", project=projects[0], session_id="b", at=11)
+    with CaptureQueriesContext(connection) as captured:
+        body = timeline_feed.fetch_feed(parse_request({"limit": "2"}))
+    assert body["has_more"] is True
+    assert body["turns_below"] == {}
+    assert turns_below_reads(captured) == []
+
+
+def test_turns_below_splits_its_members_in_chunks(projects, monkeypatch):
+    for i in range(5):
+        make_event("turn.started", project=projects[0], session_id=f"s{i}", at=i)
+    for i in range(5):
+        make_event("assistant_message.sent", project=projects[0], session_id=f"s{i}", at=100 + i)
+    request = parse_request({"limit": "5"})
+    default = timeline_feed.fetch_feed(request)["turns_below"]
+    assert len(default) == 5
+    monkeypatch.setattr(timeline_feed, "TURNS_BELOW_CHUNK", 2)
+    with CaptureQueriesContext(connection) as captured:
+        body = timeline_feed.fetch_feed(request)
+    assert len(turns_below_reads(captured)) == 3
+    assert body["turns_below"] == default
+
+
+def test_turns_below_binds_hostile_session_ids(projects):
+    hostile = ("it's", "100%", "%s")
+    for i, session_id in enumerate(hostile):
+        make_event("turn.started", project=projects[0], session_id=session_id, at=i)
+    for i, session_id in enumerate(hostile):
+        make_event("assistant_message.sent", project=projects[0], session_id=session_id, at=100 + i)
+    request = parse_request({"limit": "3"})
+    body = timeline_feed.fetch_feed(request)
+    events, has_more = timeline_feed._fetch_page(request)
+    assert set(body["turns_below"]) == set(hostile)
+    assert body["turns_below"] == turns_below_reference(events, has_more)
+
+
+def test_turns_below_keeps_microseconds_and_utc(projects):
+    make_event("turn.started", project=projects[0], session_id="a", at=0.123456)
+    make_event("assistant_message.sent", project=projects[0], session_id="a", at=10)
+    body = timeline_feed.fetch_feed(parse_request({"limit": "1"}))
+    assert body["turns_below"] == {"a": "2026-10-14T10:00:00.123456Z"}
