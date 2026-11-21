@@ -78,6 +78,24 @@ class NativeTtsBridgeTest {
         bridge().request("tts.listen", JSONObject(args).put("peerTexts", many))
         assertEquals(64, (commands.last() as TtsCommand.Listen).peerTexts!!.size)
     }
+    @Test fun listeningKeepsTheWaitTextsAndDropsInvalidEntries() {
+        val args = """{"pageId":"project-one","scope":{"kind":"project","id":"project-one","label":"One"},"includeMuted":true,"boundary":"2026-11-05T12:00:00.000000Z"}"""
+        val mixed = JSONObject().put("question", "Une question vous attend.").put("bad-key", "x").put("form", "").put("link", 5)
+            .put("command", "x".repeat(1025)).put("a".repeat(65), "Texte")
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("waitTexts", mixed)).getBoolean("accepted"))
+        assertEquals(mapOf("question" to "Une question vous attend."), (commands.last() as TtsCommand.Listen).waitTexts)
+        assertEquals(null, (commands.last() as TtsCommand.Listen).peerTexts)
+        val invalid = JSONObject().put("bad-key", "x").put("form", "").put("link", 5)
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("waitTexts", invalid)).getBoolean("accepted"))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).waitTexts)
+        assertTrue(bridge().request("tts.listen", JSONObject(args).put("waitTexts", "Texte")).getBoolean("accepted"))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).waitTexts)
+        bridge().request("tts.listen", JSONObject(args))
+        assertEquals(null, (commands.last() as TtsCommand.Listen).waitTexts)
+        val many = JSONObject().apply { for (index in 0 until 70) put("key" + ('a' + index / 26) + ('a' + index % 26), "Texte") }
+        bridge().request("tts.listen", JSONObject(args).put("waitTexts", many))
+        assertEquals(64, (commands.last() as TtsCommand.Listen).waitTexts!!.size)
+    }
     @Test fun snapshotIsSafeAndIncludesTerminalResultsAndMutedScope() {
         val result = bridge().request("tts.state", JSONObject()).getJSONObject("snapshot")
         assertEquals("settling", result.getJSONObject("playback").getString("phase"))

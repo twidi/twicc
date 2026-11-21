@@ -62,6 +62,28 @@ class TtsRecoveryTest {
         assertFalse(listen(explicit).containsKey("peer_texts"))
     }
 
+    @Test fun waitTextsFromThePageAreReplayedWithoutThePage() {
+        val h = Harness()
+        val texts = mapOf("question" to "Une question vous attend.")
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z", waitTexts = texts))
+        assertEquals(texts, listen(explicit)["wait_texts"])
+        val activationId = h.controller.snapshot().listening!!.activationId
+        h.controller.dispatch(TtsCommand.PauseTimeline(activationId))
+        val resumed = h.controller.dispatch(TtsCommand.ResumeTimeline(activationId, "2026-11-05T12:00:01.000000Z"))
+        assertEquals(texts, listen(resumed)["wait_texts"])
+        h.lost(); h.now = 120000
+        val handshake = h.reconnect()
+        assertEquals(texts, listen(h.state("recovery", handshake["seq"]))["wait_texts"])
+    }
+
+    @Test fun listenWithoutWaitTextsSendsNoField() {
+        val h = Harness()
+        val explicit = h.controller.dispatch(TtsCommand.Listen(h.owner, ListeningScope("global", null), false,
+            "2026-11-05T12:00:00.000000Z"))
+        assertFalse(listen(explicit).containsKey("wait_texts"))
+    }
+
     @Test fun pendingEventIdsSurviveANonFreshRecovery() {
         val h = Harness()
         val activation = h.controller.snapshot().listening!!.activationId
@@ -228,9 +250,9 @@ class TtsRecoveryTest {
         }
         fun state(id: String, seq: Any?, revision: Long = 100, boundary: String? = null): List<TtsEffect> = controller.dispatch(TtsCommand.ServerFrame(id,
             mapOf("protocol" to 1, "type" to "state", "revision" to revision, "ack_seq" to seq, "listening" to mapOf("activation_id" to controller.snapshot().listening?.activationId, "boundary" to boundary))))
-        fun candidate(eventId: Long, occurred: String = "2026-11-05T12:01:00.000000Z") = controller.dispatch(TtsCommand.ServerFrame("initial",
+        fun candidate(eventId: Long, occurred: String = "2026-11-05T12:01:00.000000Z", extra: TtsFrame = emptyMap()) = controller.dispatch(TtsCommand.ServerFrame("initial",
             mapOf("protocol" to 1, "type" to "candidate", "activation_id" to controller.snapshot().listening!!.activationId,
-                "event_id" to eventId, "occurred_at" to occurred, "text" to "Hello")))
+                "event_id" to eventId, "occurred_at" to occurred, "text" to "Hello") + extra))
     }
     private fun listen(effects: List<TtsEffect>) = effects.filterIsInstance<TtsEffect.Send>().single { it.frame["type"] == "listen" }.frame
 
@@ -274,6 +296,20 @@ class TtsRecoveryTest {
         assertTrue(replacement.isNotEmpty())
         assertTrue(replacement.any { it.frame["excluded_event_ids"] == listOf(7L) })
         assertTrue(replacement.any { it.frame["boundary"] == "2026-11-05T12:00:54.999999Z" })
+    }
+    @Test fun aStartedWaitReadingLeavesTheCheckpoint() {
+        val h = Harness(); h.candidate(7, extra = mapOf("wait" to true))
+        val reading = h.controller.snapshot().playback
+        h.controller.dispatch(TtsCommand.PlayerFeedback(reading.readingId!!, reading.generation, PlayerSignal.Started))
+        h.lost(); h.now = 60000
+        h.reconnect()
+        h.controller.dispatch(TtsCommand.ServerFrame("recovery", mapOf("protocol" to 1, "type" to "error", "code" to "session_lost")))
+        h.controller.dispatch(TtsCommand.TransportOpened("new"))
+        val replacement = h.opened("new").filterIsInstance<TtsEffect.Send>().filter { it.frame["type"] == "listen" }
+        assertTrue(replacement.isNotEmpty())
+        // The started wait is consumed, but it never moves the recovery watermark.
+        assertTrue(replacement.all { it.frame["excluded_event_ids"] == listOf(7L) })
+        assertTrue(replacement.all { it.frame["boundary"] == "2026-11-05T12:00:00.000000Z" })
     }
     @Test fun lateStartedMessageCannotRegressCheckpointOrReplayEarlierStartedMessages() {
         val h = Harness()

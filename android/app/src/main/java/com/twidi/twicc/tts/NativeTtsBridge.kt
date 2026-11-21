@@ -41,16 +41,8 @@ class NativeTtsBridge(
                     }
                     // A cosmetic text never blocks listening: an invalid value falls back to the backend default.
                     val compactionText = (args.opt("compactionText") as? String)?.takeIf { it.isNotEmpty() && it.length <= 4096 }
-                    // Same rule for the peer templates: an invalid entry is dropped, never a refused listen.
-                    val peerTexts = (args.opt("peerTexts") as? JSONObject)?.let { texts ->
-                        texts.keys().asSequence().mapNotNull { key ->
-                            (texts.opt(key) as? String)?.takeIf {
-                                PEER_TEXT_KEY.matches(key) && it.isNotEmpty() && it.length <= 1024
-                            }?.let { key to it }
-                        }.take(64).toMap().takeIf { it.isNotEmpty() }
-                    }
                     TtsCommand.Listen(document, ListeningScope(kind, id, label), args.boolean("includeMuted"), boundary, args.string("pageId"),
-                        telemetryEpoch, compactionText, peerTexts)
+                        telemetryEpoch, compactionText, speechTexts(args, "peerTexts"), speechTexts(args, "waitTexts"))
                 }
                 "tts.set_muted" -> TtsCommand.SetMuted(document, args.string("activationId"), args.boolean("includeMuted"))
                 "tts.disable" -> TtsCommand.Disable(document, args.string("activationId"))
@@ -81,7 +73,15 @@ class NativeTtsBridge(
             }
         }
 }
-private val PEER_TEXT_KEY = Regex("[A-Za-z]{1,64}")
+private val SPEECH_TEXT_KEY = Regex("[A-Za-z]{1,64}")
+/** Same rule as the compaction text for the peer and wait texts: an invalid entry is dropped, never a refused listen. */
+private fun speechTexts(args: JSONObject, name: String): Map<String, String>? = (args.opt(name) as? JSONObject)?.let { texts ->
+    texts.keys().asSequence().mapNotNull { key ->
+        (texts.opt(key) as? String)?.takeIf {
+            SPEECH_TEXT_KEY.matches(key) && it.isNotEmpty() && it.length <= 1024
+        }?.let { key to it }
+    }.take(64).toMap().takeIf { it.isNotEmpty() }
+}
 private fun JSONObject.string(key: String, limit: Int = 4096): String = (get(key) as? String)?.also {
     require(it.isNotEmpty() && it.length <= limit)
 } ?: throw IllegalArgumentException(key)

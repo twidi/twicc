@@ -15,7 +15,8 @@ data class NativeListening(val activationId: String, val pageId: String, val sco
     val boundary: String, val includeMuted: Boolean, val paused: Boolean = false,
     val finalBoundary: String = boundary, val endingCursor: Long = 0, val ordinaryAfterId: Long = 0,
     val pendingFinalEndingIds: List<Long> = emptyList(), val compactionText: String? = null,
-    val peerTexts: Map<String, String>? = null, val pendingEventIds: List<Long> = emptyList())
+    val peerTexts: Map<String, String>? = null, val pendingEventIds: List<Long> = emptyList(),
+    val waitTexts: Map<String, String>? = null)
 data class NativePlayback(val readingId: String? = null, val generation: Long = 0, val operationId: String? = null,
     val identity: TtsFrame? = null, val source: String? = null, val text: String = "", val configId: String? = null,
     val status: String = "idle", val phase: String = "idle", val automatic: Boolean = false,
@@ -44,7 +45,8 @@ sealed interface TtsCommand {
     data class Acknowledge(val owner: DocumentOwner, val revision: Long) : TtsCommand
     data class Manual(val owner: DocumentOwner, val operationId: String, val request: TtsFrame) : TtsCommand
     data class Listen(val owner: DocumentOwner, val scope: ListeningScope, val includeMuted: Boolean, val boundary: String, val pageId: String = owner.pageId, val telemetryEpoch: String? = null,
-        val compactionText: String? = null, val peerTexts: Map<String, String>? = null) : TtsCommand
+        val compactionText: String? = null, val peerTexts: Map<String, String>? = null,
+        val waitTexts: Map<String, String>? = null) : TtsCommand
     data class SetMuted(val owner: DocumentOwner, val activationId: String, val includeMuted: Boolean) : TtsCommand
     data class Disable(val owner: DocumentOwner, val activationId: String) : TtsCommand
     data class PauseTimeline(val activationId: String) : TtsCommand

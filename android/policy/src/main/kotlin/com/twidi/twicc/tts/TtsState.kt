@@ -41,6 +41,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
     private val checkpointEvents = linkedMapOf<Long, java.time.Instant>()
     private val consumedEvents = linkedSetOf<Long>()
     private var playbackFinalEndingId: Long? = null
+    private var playbackWait = false
     private var playbackEvent: Pair<Long, String>? = null
     private var pendingCount = 0
     private var error: TtsFrame? = null
@@ -86,6 +87,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
         // Each optional field is sent only when present, so an older backend never receives it.
         (current.compactionText?.let { mapOf("compaction_text" to it) } ?: emptyMap()) +
         (current.peerTexts?.let { mapOf("peer_texts" to it) } ?: emptyMap()) +
+        (current.waitTexts?.let { mapOf("wait_texts" to it) } ?: emptyMap()) +
         (current.pendingEventIds.takeIf { it.isNotEmpty() }?.let { mapOf("pending_event_ids" to it) } ?: emptyMap())
     private fun longOutage() = outageAt?.let { elapsedMs() - it >= 120000L } == true
     private fun recoverTimeline(fresh: Boolean = true) {
@@ -188,7 +190,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
             resource?.let { effects += TtsEffect.Release(it) }; resource = null
             finish(false, failure, aborted = failure == null, details = failureDetails)
         }
-        playback = NativePlayback(generation = generation); playbackEvent = null; playbackFinalEndingId = null
+        playback = NativePlayback(generation = generation); playbackEvent = null; playbackFinalEndingId = null; playbackWait = false
     }
     private fun errorOwner(value: NativePlayback): TtsFrame = if (value.readingId == null) emptyMap() else
         mapOf("automatic" to value.automatic, "operation_id" to value.operationId, "reading_id" to value.readingId, "generation" to value.generation)
@@ -236,7 +238,7 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                 activate()
                 listening?.let { queue("disable", mapOf("activation_id" to it.activationId)); if (playback.automatic) cancel() }
                 val next = NativeListening(newId(), command.pageId, command.scope, command.boundary, command.includeMuted,
-                    compactionText = command.compactionText, peerTexts = command.peerTexts)
+                    compactionText = command.compactionText, peerTexts = command.peerTexts, waitTexts = command.waitTexts)
                 listening = next; pendingCount = 0; checkpoint = null; checkpointEvents.clear(); consumedEvents.clear()
                 outageAt = if (!ready) elapsedMs() else null; recoverySeq = null; noticeDue = false; longPolicyApplied = false
                 // Only explicit user activation carries the collection epoch.
@@ -360,6 +362,8 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                     "candidate" -> if (ready && recoverySeq == null && stopSeq == null && playback.readingId == null && listening?.paused == false && listening?.activationId == f["activation_id"]) {
                         reserve(null, f["identity"] as? TtsFrame, "message", f["text"] as? String ?: "", null, true)
                         playbackFinalEndingId = (f["final_ending_id"] as? Number)?.toLong()
+                        // Set after reserve(), whose cancel() clears it.
+                        playbackWait = f["wait"] == true
                         playbackEvent = (f["event_id"] as? Number)?.toLong()?.let { id ->
                             (f["occurred_at"] as? String)?.let { id to it }
                         }
@@ -391,7 +395,8 @@ class TtsController(private var instanceId: String, private val newId: () -> Str
                         if (playback.source == "recovery") noticeDue = false
                         playbackEvent?.let { (id, occurred) ->
                             consumedEvents.add(id)
-                            if (playbackFinalEndingId == null) {
+                            // A final message or a wait reading never moves the recovery watermark.
+                            if (playbackFinalEndingId == null && !playbackWait) {
                                 checkpointEvents[id] = java.time.Instant.parse(occurred)
                                 val latest = checkpointEvents.values.maxOrNull()!!
                                 // The listener admits late arrivals within five seconds of its watermark.
