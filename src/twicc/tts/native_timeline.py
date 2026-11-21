@@ -25,6 +25,10 @@ from twicc.projects import expand_project_ids_with_worktrees, project_scope_ids
 from twicc.summaries import service as summaries
 from twicc.synced_settings import read_synced_settings
 from twicc.tts.config import SPEECH_FIELDS, openrouter_api_key, read_tts_config, script_config_validated
+from twicc.tts.peer_speech import (
+    DEFAULT_PEER_TEXTS, announcement_parts, context_session, fill_peer_text, is_peer_speech_row, peer_speech_sentence,
+)
+from twicc.tts.peer_speech_facts import PeerSpeechFacts, peer_speech_facts
 from twicc.workspaces import read_workspaces
 from twicc.core.ui_messages import ui_message_text
 
@@ -147,6 +151,20 @@ def _read_events(request: FeedRequest, event_ids: Sequence[int]) -> dict:
             'truncated': False}
 
 
+def _peer_facts(event_ids: Sequence[int]) -> dict[int, PeerSpeechFacts]:
+    """:func:`peer_speech_facts` of the pending peer rows, in batches that keep each query under SQLite's limit."""
+    facts = {}
+    for offset in range(0, len(event_ids), 500):
+        facts.update(peer_speech_facts(event_ids[offset:offset + 500]))
+    return facts
+
+
+def _is_received_message(event):
+    """A received message waits for the listener's decision: it is read even when its session is hidden, muted, or
+    hidden then shown again (timeline speech peer events spec, section 7)."""
+    return event['kind'] == 'peer_message.received'
+
+
 def _shown_boundaries(session_ids):
     return {row['session_id']: row['last_id'] for row in TimelineEvent.objects.filter(
         session_id__in=session_ids, kind='hidden.ended').values('session_id').annotate(last_id=Max('id'))}
@@ -166,6 +184,10 @@ class TimelineListener:
         self._final_dirty = set()
         self._final_only = True
         self._compaction_text = DEFAULT_COMPACTION_TEXT
+        #: The page's peer speech templates, known keys only; a missing key reads ``DEFAULT_PEER_TEXTS``.
+        self._peer_texts = {}
+        #: The candidate text of each pending peer row, rebuilt by every refresh from the current facts.
+        self._peer_sentences = {}
         #: Pending fixed-text rows a non-fresh recovery hands back, read by id at the first refresh.
         self._restore = set()
         self.preparations = {}
@@ -280,6 +302,9 @@ class TimelineListener:
                            ordinary_after_id=activation.get('ordinary_after_id', 0))
         # The backend has no translations: the page gives this text in the listener's language.
         self._compaction_text = activation.get('compaction_text') or DEFAULT_COMPACTION_TEXT
+        self._peer_texts = {key: text for key, text in (activation.get('peer_texts') or {}).items()
+                            if key in DEFAULT_PEER_TEXTS}
+        self._peer_sentences = {}
         self.finals = dict.fromkeys(activation.get('pending_final_ending_ids', []))
         self.final_entries = {}
         self._final_dirty = set(self.finals)
@@ -387,15 +412,34 @@ class TimelineListener:
         return (final['speech_time'], final['ending_id']) if final else (event['occurred_at'], event['id'])
 
     def _is_fixed_text(self, event: dict) -> bool:
-        """A row read as a fixed text, never summarized, in both reading modes: a manual compaction."""
-        return _is_manual_compaction(event)
+        """A row read as a fixed text, never summarized, in both reading modes: a manual compaction or a peer row
+        timeline speech reads."""
+        return _is_manual_compaction(event) or is_peer_speech_row(event)
 
     def _kept_in_final_only(self, event):
         """In the final-message mode, only final messages and fixed-text rows stay pending."""
         return event['id'] in self.final_entries or self._is_fixed_text(event)
 
+    def _peer_text(self, key: str) -> str:
+        """The page's template of ``key``, else the English one (an older app, or a key the page lacks)."""
+        return self._peer_texts.get(key) or DEFAULT_PEER_TEXTS[key]
+
+    def _peer_sentence(self, event: dict, fact: PeerSpeechFacts | None) -> str | None:
+        """The text of a peer row from its current facts, ``None`` when it is no longer read (or has no facts)."""
+        if fact is None:
+            return None
+        sentence = peer_speech_sentence(event, {
+            'peer_name': fact.peer_name, 'settled': fact.settled,
+            'request_heard': fact.request_event_id in self.consumed,
+        })
+        return None if sentence is None else fill_peer_text(self._peer_text(sentence.key), sentence.slots)
+
     def _spoken_text(self, event):
-        return self._compaction_text if _is_manual_compaction(event) else event['data']['text']
+        if _is_manual_compaction(event):
+            return self._compaction_text
+        if is_peer_speech_row(event):
+            return self._peer_sentences[event['id']]
+        return event['data']['text']
 
     def _drop_final(self, ending_id):
         event = self.finals.pop(ending_id, None)
@@ -420,18 +464,23 @@ class TimelineListener:
                 continue
             self.seen.add(event['id'])
             session = body['sessions'].get(event['session_id'], {})
-            boundary = self.boundaries.get(event['project_id'])
-            visible = (boundary is not None and not session.get('hidden')
-                       and (self.active['include_muted'] or not session.get('mute_on_user_turn'))
-                       and event['id'] > self.shown.get(event['session_id'], 0))
+            fixed = self._is_fixed_text(event)
+            # A peer row without a project is in every scope, from the activation boundary.
+            boundary = (self.active['boundary'] if fixed and event['project_id'] is None
+                        else self.boundaries.get(event['project_id']))
+            visible = boundary is not None and (_is_received_message(event) or (
+                not session.get('hidden')
+                and (self.active['include_muted'] or not session.get('mute_on_user_turn'))
+                and event['id'] > self.shown.get(event['session_id'], 0)))
             if (self._final_only and event['kind'] == 'turn.ended' and event.get('actor') == 'agent'
                     and isinstance(event['data'].get('final_message'), dict) and visible
                     and event['occurred_at'] > self.active['final_boundary']
                     and event['occurred_at'] > self.final_boundaries.get(event['project_id'], self.active['final_boundary'])):
                 self.finals.setdefault(event['id'], None)
                 self._final_dirty.add(event['id'])
-            # Read in both reading modes: the turn of a manual compaction has no final message.
-            if _is_manual_compaction(event):
+            # Read in both reading modes: the turn of a manual compaction has no final message, a peer row is no
+            # message of a turn.
+            if fixed:
                 if restored:
                     in_range = event['occurred_at'] > self.active['final_boundary']
                 else:
@@ -523,7 +572,8 @@ class TimelineListener:
                 for event in list(self.pending):
                     if not self._kept_in_final_only(event):
                         self.pending.remove(event)
-                request = self._request()._replace(filter=TimelineFilter(families=('turns', 'organization', 'compactions')))
+                request = self._request()._replace(
+                    filter=TimelineFilter(families=('turns', 'organization', 'compactions', 'peers')))
                 body = await sync_to_async(_read_range)(request, active['final_boundary'], active['ending_cursor'])
             else:
                 request = self._request()._replace(after_id=max(self.cursor, active['ordinary_after_id']))
@@ -546,20 +596,38 @@ class TimelineListener:
             await self._resolve_finals(active, epoch)
             if self.active is not active or epoch != self._epoch:
                 return
-            table = await sync_to_async(build_sessions_table)({e['session_id'] for e in self.pending})
+            # A sessionless peer row has no entry: ``build_sessions_table`` sorts its ids, and None would not sort.
+            table = await sync_to_async(build_sessions_table)({e['session_id'] for e in self.pending
+                                                               if e['session_id']})
             if self.active is not active or epoch != self._epoch:
                 return
             for event in list(self.pending):
                 final = self.final_entries.get(event['id'])
                 cutoff_id = final['ending_id'] if final else event['id']
-                if (event['project_id'] not in self.boundaries or table.get(event['session_id'], {}).get('hidden')
-                        or cutoff_id <= self.shown.get(event['session_id'], 0)
-                        or (not active['include_muted'] and table.get(event['session_id'], {}).get('mute_on_user_turn'))):
+                visibility = table.get(event['session_id'], {})
+                in_scope = event['project_id'] is None or event['project_id'] in self.boundaries
+                if not in_scope or (not _is_received_message(event) and (
+                        visibility.get('hidden') or cutoff_id <= self.shown.get(event['session_id'], 0)
+                        or (not active['include_muted'] and visibility.get('mute_on_user_turn')))):
                     self.consumed.add(event['id'])
                     if final:
                         self._drop_final(final['ending_id'])
                     else:
                         self.pending.remove(event)
+            peer_ids = [event['id'] for event in self.pending if is_peer_speech_row(event)]
+            facts = await sync_to_async(_peer_facts)(peer_ids) if peer_ids else {}
+            if self.active is not active or epoch != self._epoch:
+                return
+            # A peer row no longer read (settled, a withdrawal never preceded by its request, or gone) leaves the
+            # queue without being consumed, like on the web reader.
+            self._peer_sentences = {}
+            for event in list(self.pending):
+                if is_peer_speech_row(event):
+                    text = self._peer_sentence(event, facts.get(event['id']))
+                    if text is None:
+                        self.pending.remove(event)
+                    else:
+                        self._peer_sentences[event['id']] = text
             self._caught_up = True
             await self._reconcile_policy(policy)
             if self.active is active and epoch == self._epoch:
@@ -707,6 +775,9 @@ class TimelineListener:
         preparation = self.preparations.get(event['id'])
         if self._summary_policy and self._summary_policy[0] and preparation is None and not self._is_fixed_text(event):
             return
+        if is_peer_speech_row(event) and event['id'] not in self._peer_sentences:
+            # Admitted by a refresh still in progress: that refresh builds its sentence, then offers.
+            return
         descriptor = preparation['descriptor'] if preparation else {}
         identity = ({'sourceKey': descriptor['source_key'], 'sourceHash': descriptor['source_hash'], 'variant': 'summary'}
                     if descriptor.get('eligible') and not descriptor.get('error') else None)
@@ -754,7 +825,7 @@ class TimelineListener:
                 await self._offer()
                 return
             event = self.pending[0]
-            table = await sync_to_async(build_sessions_table)({event['session_id']})
+            table = await sync_to_async(build_sessions_table)({event['session_id']} - {None})
             members, _, projects = await sync_to_async(_scope)(active['scope'])
             if self.active is not active or not self._caught_up or epoch != self._epoch:
                 return
@@ -762,8 +833,9 @@ class TimelineListener:
                 await self._stop('scope_unavailable', ui_message_text('Timeline reading stopped. Choose another timeline.', 'backend.tts.scopeUnavailable'))
                 return
             visibility = table.get(event['session_id'], {})
-            if (event['project_id'] not in members or visibility.get('hidden')
-                    or (not active['include_muted'] and visibility.get('mute_on_user_turn'))):
+            in_scope = event['project_id'] is None or event['project_id'] in members
+            if not in_scope or (not _is_received_message(event) and (
+                    visibility.get('hidden') or (not active['include_muted'] and visibility.get('mute_on_user_turn')))):
                 self.pending.pop(0)
                 self.consumed.add(event_id)
                 if event_id in self.final_entries:
@@ -776,20 +848,44 @@ class TimelineListener:
             if (self.active is not active or epoch != self._epoch or not self._caught_up
                     or not self.pending or self.pending[0]['id'] != event_id):
                 return
-            names = []
-            project = projects.get(event['project_id'])
+            session_hidden = False
+            if is_peer_speech_row(event):
+                # The sentence is built now, from the current local name and state.
+                facts = await sync_to_async(_peer_facts)([event_id])
+                if (self.active is not active or epoch != self._epoch or not self._caught_up
+                        or not self.pending or self.pending[0]['id'] != event_id):
+                    return
+                fact = facts.get(event_id)
+                text = self._peer_sentence(event, fact)
+                if text is None:
+                    # No longer read: it leaves the queue without being consumed.
+                    self.pending.pop(0)
+                    self._peer_sentences.pop(event_id, None)
+                    await self._offer()
+                    return
+                self._peer_sentences[event_id] = text
+                session_hidden = fact.session_hidden
+            else:
+                text = self._spoken_text(event)
+            project = projects.get(event['project_id']) if event['project_id'] else None
             spoken = _spoken_project(project, projects) if project else None
             spoken_id = spoken.id if spoken else event['project_id']
-            if silence_reset or self.context is None or self.context[0] != spoken_id:
-                names.append(_project_name(spoken) if spoken else event['project_id'])
-            if silence_reset or self.context is None or self.context[1] != event['session_id']:
-                names.append(table.get(event['session_id'], {}).get('title') or str(event['session_id'])[:8])
-            speech = {'announcement': ' '.join(f'{name}.' for name in names), 'cache': True}
+            # A row without a session, or of a session hidden now, is announced with the introduction.
+            context = (spoken_id, context_session(event, session_hidden=session_hidden))
+            announcement = []
+            for part in announcement_parts(self.context, *context, silence_reset=silence_reset):
+                if part == 'project':
+                    announcement.append(f'{_project_name(spoken) if spoken else event["project_id"]}.')
+                elif part == 'session':
+                    title = table.get(event['session_id'], {}).get('title') or str(event['session_id'])[:8]
+                    announcement.append(f'{title}.')
+                else:
+                    announcement.append(self._peer_text('intro'))
+            speech = {'announcement': ' '.join(announcement), 'cache': True}
             if entry['kind'] == 'script':
                 speech.update(kind='script', script_id=entry['id'])
             else:
                 speech.update({field: entry.get(field) for field in SPEECH_FIELDS})
-            text = self._spoken_text(event)
             request = {'kind': 'text', 'speech': {**speech, 'text': text}}
             metadata = {'identity': None, 'text': text, 'source': 'message', 'config_id': entry['id']}
             preparation = self.preparations.get(event_id) if policy['summary'] else None
@@ -826,7 +922,7 @@ class TimelineListener:
                 if final:
                     self._drop_final(final['ending_id'])
                 self.selected = {'event': event, 'reading_id': reading_id, 'generation': generation,
-                                 'spoken_project_id': spoken_id, 'final': bool(final)}
+                                 'context': context, 'final': bool(final)}
                 self._publish()
 
     async def started(self, reading: dict | str):
@@ -842,7 +938,7 @@ class TimelineListener:
             occurred = timezone.datetime.fromisoformat(event['occurred_at'])
             if not self.selected.get('final'):
                 self.watermark = max(self.watermark, occurred) if self.watermark else occurred
-            self.context = (self.selected.get('spoken_project_id', event['project_id']), event['session_id'])
+            self.context = self.selected['context']
 
     async def finished(self, reading: dict | str, outcome: str):
         if isinstance(reading, str):

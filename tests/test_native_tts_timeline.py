@@ -9,9 +9,29 @@ import orjson
 import pytest
 from asgiref.sync import sync_to_async
 
-from twicc.core.models import Project, Session, TimelineEvent
+from twicc.core.models import (
+    Peer,
+    PeerMessage,
+    PeerMessageDirection,
+    PeerMessageStatus,
+    PeerReconnectDirection,
+    PeerState,
+    Project,
+    Session,
+    TimelineEvent,
+)
 from twicc.core.services.session_timeline import record_event_sync
 from twicc.core.services.timeline_feed import AFTER_ID_CAP, format_occurred_at
+from twicc.request_origin import (
+    ACTOR_AGENT,
+    ACTOR_EXTERNAL,
+    SYSTEM_ORIGIN,
+    UI_ORIGIN,
+    VIA_MCP_EXTERNAL,
+    VIA_MCP_INTERNAL,
+    VIA_PEER,
+    RequestOrigin,
+)
 from twicc.tts import native_sessions, native_timeline
 from twicc.tts.service import OpenedSpeech
 from twicc.tts.streams import stream_from_bytes
@@ -1747,3 +1767,447 @@ async def test_the_incremental_range_keeps_a_received_message_of_a_hidden_sessio
         body = await sync_to_async(native_timeline._read_range)(request, boundary, before.id)
         assert [e['id'] for e in body['events']] == expected, include_hidden_received
     await harness.registry.shutdown()
+
+
+# Peer rows (timeline speech peer events spec, sections 4 to 7).
+
+PEER = RequestOrigin(ACTOR_EXTERNAL, VIA_PEER, 'peer1', 'Alice')
+AGENT = RequestOrigin(ACTOR_AGENT, VIA_MCP_INTERNAL, 's', 'Session')
+EXTERNAL_CLIENT = RequestOrigin(ACTOR_EXTERNAL, VIA_MCP_EXTERNAL)
+BASE_URL = 'https://alice.example.com'
+
+
+@pytest.fixture
+def peer(harness):
+    return Peer.objects.create(id='peer1', name='Alice', state=PeerState.ACTIVE, base_url=BASE_URL)
+
+
+async def peer_row(kind, second, *, origin=PEER, project=None, session=None, reason='', **data):
+    row = await sync_to_async(record_event_sync)(kind, project_id=project, session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), origin=origin, reason=reason,
+        data={'peer_id': 'peer1', **data})
+    assert row is not None
+    return row
+
+
+def request_data(**data):
+    return {'base_url': BASE_URL, 'direction': 'received', **data}
+
+
+def outbound(pk=1, title='Question', **data):
+    return {'message_pk': pk, 'message_id': f'pm_out_{pk}', 'direction': 'out', 'title': title, **data}
+
+
+async def inbound_message(peer_id='peer1', status=PeerMessageStatus.PENDING, message_id='pm_in_1'):
+    return await PeerMessage.objects.acreate(
+        peer_id=peer_id, direction=PeerMessageDirection.IN, message_id=message_id, thread_id=message_id,
+        title='Their title', payload={'text': 'body'}, status=status)
+
+
+async def received(second, message, **options):
+    data = {key: options.pop(key) for key in ('reply_to_ours', 'reply_to_title') if key in options}
+    return await peer_row('peer_message.received', second, message_pk=message.pk, message_id=message.message_id,
+                          direction='in', title=message.title, **data, **options)
+
+
+async def read_next(h, *, silence_reset=False):
+    """Select and finish the first pending row: its ``(text, announcement)``, ``None`` when selection dropped it."""
+    opened = len(h.opened)
+    await h.listener.select(h.listener.pending[0]['id'], str(uuid4()), h.session.generation + 1,
+                            silence_reset=silence_reset)
+    if h.session.preparation:
+        await h.session.preparation
+    if len(h.opened) == opened:
+        return None
+    body = h.opened[-1][0]
+    await finish(h)
+    return body['text'], body['announcement']
+
+
+async def read_all(h):
+    spoken = []
+    while h.listener.pending:
+        spoken.append(await read_next(h))
+    return spoken
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_every_read_peer_row_is_read_with_its_sentence(harness, peer, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await Peer.objects.acreate(id='newcomer', name='', remote_display_name='Mallory', base_url='https://m.example.com',
+                               state=PeerState.PENDING_RECEIVED)
+    await Peer.objects.acreate(id='returning', name='Alice', base_url='https://r.example.com', state=PeerState.BROKEN,
+                               reconnect_direction=PeerReconnectDirection.RECEIVED)
+    first = await inbound_message()
+    second = await inbound_message(message_id='pm_in_2')
+    await PeerMessage.objects.acreate(peer_id='peer1', direction=PeerMessageDirection.OUT, message_id='pm_out_1',
+                                      thread_id='pm_out_1', title='Question', payload={'text': 'body'})
+    await received(1, first)
+    await received(2, second, reply_to_ours=True, reply_to_title='Question')
+    await peer_row('peer_request.received', 3, peer_id='newcomer', **request_data())
+    await peer_row('peer_request.received', 4, peer_id='returning', **request_data(reconnect=True))
+    await peer_row('peer_request.verified', 5, peer_id='newcomer', **request_data())
+    await peer_row('peer.accepted', 6)
+    for second_, status in ((7, 'delivered'), (8, 'done'), (9, 'refused')):
+        await peer_row('peer_message.resolved', second_, **outbound(status=status))
+    await peer_row('peer.broken', 10, origin=UI_ORIGIN, reason='remote_credential_rejected')
+    await peer_row('peer_message.failed', 11, origin=AGENT, **outbound())
+    await peer_row('peer_message.sent', 12, origin=AGENT, **outbound())
+    await peer_row('peer_message.sent', 13, origin=EXTERNAL_CLIENT, **outbound())
+    await h.listener.enable(activation())
+    assert [text for text, _ in await read_all(h)] == [
+        'Alice sent you a message.',
+        'Alice replied to your message: Question.',
+        'A new pairing request has arrived.',
+        'A reconnection request has arrived.',
+        'The verification code was entered: you can accept the request.',
+        'Alice accepted your pairing request.',
+        'Alice passed your message to an agent: Question.',
+        'Alice handled your message: Question.',
+        'Alice refused your message: Question.',
+        'Alice no longer accepts your messages: the relationship is broken.',
+        'A message to Alice could not be sent: Question.',
+        'The agent sent a message to Alice: Question.',
+        'An external client sent a message to Alice: Question.',
+    ]
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_peer_rows_that_are_not_read_stay_silent(harness, peer, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await peer_row('peer_message.sent', 1, origin=UI_ORIGIN, **outbound())
+    await peer_row('peer_message.failed', 2, origin=UI_ORIGIN, **outbound())
+    await peer_row('peer.accepted', 3, origin=UI_ORIGIN)
+    await peer_row('peer.broken', 4, origin=PEER, reason='local_address_changed')
+    await peer_row('peer_message.sent', 5, origin=SYSTEM_ORIGIN, **outbound())
+    await peer_row('peer_request.sent', 6, origin=UI_ORIGIN, **request_data(direction='sent'))
+    await peer_row('peer_request.refused', 7, origin=UI_ORIGIN, **request_data())
+    await sync_to_async(record_event_sync)('peer.renamed', occurred_at=CLICK + timedelta(seconds=8),
+                                           origin=UI_ORIGIN, data={'peer_id': 'peer1', 'old': 'Al', 'new': 'Alice'})
+    await peer_row('peer_message.delivered', 9, origin=UI_ORIGIN, project='p', session='s',
+                   **outbound(direction='in'))
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+async def test_a_settled_request_or_message_is_dropped_and_not_consumed(harness, peer):
+    h = harness
+    await Peer.objects.acreate(id='newcomer', name='', base_url='https://m.example.com',
+                               state=PeerState.PENDING_RECEIVED)
+    message = await inbound_message()
+    later = await inbound_message(message_id='pm_in_2')
+    row = await received(1, message)
+    request = await peer_row('peer_request.received', 2, peer_id='newcomer', **request_data())
+    last = await received(3, later)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [row.id, request.id, last.id]
+    # Settled before the refresh builds the sentence.
+    await PeerMessage.objects.filter(pk=message.pk).aupdate(status=PeerMessageStatus.DELIVERED)
+    await Peer.objects.filter(pk='newcomer').aupdate(state=PeerState.ACTIVE, name='Mallory')
+    await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [last.id]
+    # Settled between the refresh and the selection.
+    await PeerMessage.objects.filter(pk=later.pk).aupdate(status=PeerMessageStatus.REFUSED)
+    assert await read_next(h) is None
+    assert h.listener.pending == []
+    assert h.opened == []
+    assert {row.id, request.id, last.id}.isdisjoint(h.listener.consumed)
+    await h.registry.shutdown()
+
+
+async def returning_peer():
+    return await Peer.objects.acreate(id='returning', name='Alice', base_url='https://r.example.com',
+                                      state=PeerState.BROKEN, reconnect_direction=PeerReconnectDirection.RECEIVED)
+
+
+async def withdraw(second):
+    # As ``cancel_incoming_reconnect`` does: the request is cleared, then the row is written.
+    await Peer.objects.filter(pk='returning').aupdate(reconnect_direction='')
+    return await peer_row('peer_request.cancelled', second, peer_id='returning', reason='withdrawn',
+                          **request_data(reconnect=True))
+
+
+async def test_a_withdrawal_is_read_only_after_its_request(harness, peer):
+    h = harness
+    await returning_peer()
+    await peer_row('peer_request.received', 1, peer_id='returning', **request_data(reconnect=True))
+    await h.listener.enable(activation())
+    assert [text for text, _ in await read_all(h)] == ['A reconnection request has arrived.']
+    await withdraw(2)
+    await h.listener.refresh()
+    assert [text for text, _ in await read_all(h)] == ['The reconnection request was withdrawn.']
+    await h.registry.shutdown()
+
+
+async def test_a_withdrawal_of_a_request_never_read_stays_silent(harness, peer):
+    h = harness
+    await returning_peer()
+    await peer_row('peer_request.received', 1, peer_id='returning', **request_data(reconnect=True))
+    await withdraw(2)
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+async def test_a_heard_request_still_closes_after_a_non_fresh_recovery(harness, peer):
+    h = harness
+    await returning_peer()
+    request = await peer_row('peer_request.received', 1, peer_id='returning', **request_data(reconnect=True))
+    await h.listener.enable(activation())
+    await read_all(h)
+    recovery = h.session.listening.copy()
+    assert request.id in recovery['excluded_event_ids']
+    await replace_native(h, recovery)
+    await withdraw(2)
+    await h.listener.refresh()
+    assert [text for text, _ in await read_all(h)] == ['The reconnection request was withdrawn.']
+    await h.registry.shutdown()
+
+
+async def test_page_templates_fill_the_sentences(harness, peer):
+    h = harness
+    await received(1, await inbound_message())
+    await h.listener.enable({**activation(), 'peer_texts': {
+        'received': '{peer} vous a envoyé un message.', 'intro': 'Messagerie entre pairs.', 'future': 'Ignored.'}})
+    assert h.session._candidate['text'] == 'Alice vous a envoyé un message.'
+    assert await read_all(h) == [('Alice vous a envoyé un message.', 'Messagerie entre pairs.')]
+    await h.registry.shutdown()
+
+
+async def test_without_templates_the_english_sentences_are_read(harness, peer):
+    h = harness
+    await received(1, await inbound_message())
+    await peer_row('peer.accepted', 2)
+    # A template the page did not send falls back to English, key by key.
+    await h.listener.enable({**activation(), 'peer_texts': {'received': '{peer} vous a envoyé un message.'}})
+    assert await read_all(h) == [('Alice vous a envoyé un message.', 'Peer messaging.'),
+                                 ('Alice accepted your pairing request.', '')]
+    await h.registry.shutdown()
+
+
+async def test_an_activation_without_templates_reads_english(harness, peer):
+    h = harness
+    await received(1, await inbound_message())
+    await h.listener.enable(activation())
+    assert await read_all(h) == [('Alice sent you a message.', 'Peer messaging.')]
+    await h.registry.shutdown()
+
+
+async def test_rows_without_a_session_start_with_the_introduction_once_per_context(harness, peer):
+    h = harness
+    await peer_row('peer.accepted', 1)
+    await peer_row('peer.accepted', 2)
+    await peer_row('peer_message.resolved', 3, project='p', **outbound(status='done'))
+    await peer_row('peer.accepted', 4)
+    await event(5)
+    await h.listener.enable(activation())
+    assert [announcement for _, announcement in await read_all(h)] == [
+        'Peer messaging.', '', 'Project. Peer messaging.', 'Peer messaging.', 'Project. Session.']
+    await h.registry.shutdown()
+
+
+async def test_a_silence_reset_says_the_introduction_again(harness, peer):
+    h = harness
+    await peer_row('peer.accepted', 1)
+    await peer_row('peer.accepted', 2)
+    await peer_row('peer.accepted', 3)
+    await h.listener.enable(activation())
+    assert await read_next(h) == ('Alice accepted your pairing request.', 'Peer messaging.')
+    assert await read_next(h) == ('Alice accepted your pairing request.', '')
+    assert await read_next(h, silence_reset=True) == ('Alice accepted your pairing request.', 'Peer messaging.')
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize(('kind', 'scope_id'), [('workspace', 'w'), ('global', None), ('worktree', 'wt')])
+async def test_a_relation_row_is_read_in_every_scope(harness, peer, kind, scope_id):
+    h = harness
+    await peer_row('peer.accepted', 1)
+    await h.listener.enable(activation(kind, scope_id))
+    assert await read_all(h) == [('Alice accepted your pairing request.', 'Peer messaging.')]
+    await h.registry.shutdown()
+
+
+async def write_then_refresh(h, final_only, write):
+    """Ordinary mode: the rows come through the bootstrap range. Final-only: through the incremental range."""
+    h.policy['final_only'] = final_only
+    if final_only:
+        await h.listener.enable(activation())
+        rows = await write()
+        await h.listener.refresh()
+    else:
+        rows = await write()
+        await h.listener.enable(activation())
+    return rows
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_received_message_of_a_hidden_session_is_read_without_naming_it(harness, peer, final_only):
+    h = harness
+    await Session.objects.filter(pk='s').aupdate(hidden=True)
+
+    async def write():
+        row = await received(1, await inbound_message(), project='p', session='s')
+        await peer_row('peer_message.sent', 2, origin=AGENT, project='p', session='s', **outbound())
+        return row
+
+    row = await write_then_refresh(h, final_only, write)
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    assert await read_all(h) == [('Alice sent you a message.', 'Project. Peer messaging.')]
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_received_message_of_a_session_hidden_then_shown_is_read(harness, peer, final_only):
+    h = harness
+
+    async def write():
+        return (await received(1, await inbound_message(), project='p', session='s'), await compaction(2))
+
+    row, control = await write_then_refresh(h, final_only, write)
+    assert [e['id'] for e in h.listener.pending] == [row.id, control.id]
+    # The session was hidden then shown again: the cutoff drops its pending rows, except the received message.
+    await event(3, kind='hidden.ended')
+    await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    assert control.id in h.listener.consumed
+    assert await read_all(h) == [('Alice sent you a message.', 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_received_message_of_a_muted_session_is_read_with_the_usual_announcement(harness, peer, final_only):
+    h = harness
+    await Session.objects.filter(pk='s').aupdate(mute_on_user_turn=True)
+
+    async def write():
+        row = await received(1, await inbound_message(), project='p', session='s')
+        await event(2)
+        await compaction(3)
+        return row
+
+    row = await write_then_refresh(h, final_only, write)
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    assert await read_all(h) == [('Alice sent you a message.', 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('change', ['hidden', 'muted'])
+async def test_a_received_message_survives_the_selection_visibility_check(harness, peer, change):
+    h = harness
+    await received(1, await inbound_message(), project='p', session='s')
+    await h.listener.enable(activation())
+    update = {'hidden': True} if change == 'hidden' else {'mute_on_user_turn': True}
+    await Session.objects.filter(pk='s').aupdate(**update)
+    expected = 'Project. Peer messaging.' if change == 'hidden' else 'Project. Session.'
+    assert await read_next(h) == ('Alice sent you a message.', expected)
+    await h.registry.shutdown()
+
+
+async def test_a_refresh_without_pending_peer_rows_reads_no_facts(harness, monkeypatch):
+    h = harness
+
+    def forbidden(event_ids):
+        raise AssertionError('peer facts read without a pending peer row')
+
+    monkeypatch.setattr(native_timeline, 'peer_speech_facts', forbidden)
+    row = await event(1)
+    await h.listener.enable(activation())
+    await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    await h.registry.shutdown()
+
+
+async def test_a_pending_peer_row_missing_from_the_facts_is_dropped_not_consumed(harness, peer, monkeypatch):
+    h = harness
+    monkeypatch.setattr(native_timeline, 'peer_speech_facts', lambda event_ids: {})
+    row = await peer_row('peer.accepted', 1)
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    assert row.id not in h.listener.consumed
+    await h.registry.shutdown()
+
+
+async def test_peer_facts_are_read_in_bounded_batches(harness, peer, monkeypatch):
+    h = harness
+    calls = []
+    real = native_timeline.peer_speech_facts
+
+    def counting(event_ids):
+        calls.append(len(event_ids))
+        return real(event_ids)
+
+    monkeypatch.setattr(native_timeline, 'peer_speech_facts', counting)
+    rows = [await peer_row('peer.accepted', 1 + index / 1000) for index in range(501)]
+    await h.listener.enable(activation())
+    # The first refresh reads them in two batches; a late timeline signal may add refreshes of its own.
+    assert calls[:2] == [500, 1] and max(calls) == 500
+    assert [e['id'] for e in h.listener.pending] == [row.id for row in rows]
+    await h.registry.shutdown()
+
+
+async def test_a_sessionless_peer_row_and_a_session_row_pending_together(harness, peer):
+    h = harness
+    await peer_row('peer.accepted', 1)
+    await event(2)
+    await h.listener.enable(activation())
+    await h.listener.refresh()
+    assert await read_all(h) == [('Alice accepted your pairing request.', 'Peer messaging.'),
+                                 ('Message 2', 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_the_current_local_name_is_read_when_the_sentence_is_built(harness, peer):
+    h = harness
+    await received(1, await inbound_message())
+    await received(2, await inbound_message(message_id='pm_in_2'))
+    await h.listener.enable(activation())
+    await Peer.objects.filter(pk='peer1').aupdate(name='Bob')
+    assert (await read_next(h))[0] == 'Bob sent you a message.'
+    await Peer.objects.filter(pk='peer1').aupdate(name='', remote_display_name='Mallory')
+    assert (await read_next(h))[0] == 'A peer sent you a message.'
+    await h.registry.shutdown()
+
+
+async def test_a_worktree_peer_row_announces_the_main_project(harness, peer):
+    h = harness
+    await peer_row('peer_message.resolved', 1, project='wt', **outbound(status='done'))
+    await h.listener.enable(activation())
+    assert await read_all(h) == [('Alice handled your message: Question.', 'Project. Peer messaging.')]
+    await h.registry.shutdown()
+
+
+async def test_peer_rows_never_get_summaries(harness, peer, fake_summaries):
+    h = harness
+    h.policy['summary'] = True
+    row = await peer_row('peer.accepted', 1)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    assert fake_summaries.acquired == []
+    assert h.session._candidate == {**h.session._candidate, 'identity': None,
+                                    'text': 'Alice accepted your pairing request.'}
+    assert await read_all(h) == [('Alice accepted your pairing request.', 'Peer messaging.')]
+    assert fake_summaries.acquired == []
+    await h.registry.shutdown()
+
+
+async def test_a_pending_peer_row_survives_a_non_fresh_recovery(harness, peer):
+    h = harness
+    h.policy['final_only'] = True
+    first = await received(1, await inbound_message())
+    second = await received(2, await inbound_message(message_id='pm_in_2'))
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id]
+    await h.listener.select(first.id, str(uuid4()), 1)  # second stays pending while first plays
+    await h.session.preparation
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [second.id]
+    await replace_native(h, {**recovery, 'peer_texts': {'received': '{peer} vous a envoyé un message.'}})
+    assert [e['id'] for e in h.listener.pending] == [second.id]
+    assert await read_all(h) == [('Alice vous a envoyé un message.', 'Peer messaging.')]
+    await h.registry.shutdown()

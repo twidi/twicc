@@ -182,3 +182,20 @@ def test_listen_accepts_pending_event_ids():
 def test_listen_rejects_bad_pending_event_ids(value):
     with pytest.raises(ValueError):
         parse_native_command(final_listen(pending_event_ids=value))
+
+
+def test_listen_accepts_peer_texts():
+    texts = {'received': '{peer} vous a envoyé un message.', 'future': 'x'}
+    assert parse_native_command(final_listen(peer_texts=texts))['peer_texts'] == texts
+
+
+@pytest.mark.parametrize('value', [
+    [], {'': 'x'}, {'bad-key': 'x'}, {'received': ''}, {'received': 5}, {'received': 'x' * 1025},
+    {f'k{i}': 'x' for i in range(65)},
+    # 65 well-formed keys: only the entry count is wrong.
+    {f'k{chr(97 + i // 26)}{chr(97 + i % 26)}': 'x' for i in range(65)},
+    {'k' * 65: 'x'},
+])
+def test_listen_rejects_bad_peer_texts(value):
+    with pytest.raises(ValueError):
+        parse_native_command(final_listen(peer_texts=value))
