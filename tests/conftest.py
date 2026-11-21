@@ -288,6 +288,21 @@ def fresh_process_state(monkeypatch):
     clear_caches()
 
 
+@pytest.fixture(autouse=True)
+def fresh_backend_stop_flag(monkeypatch):
+    """Give every test a clear process-wide "backend stop requested" flag.
+
+    The flag never clears in production: a test that sets it (a server
+    ``handle_exit``, a ``request_shutdown``) must not turn every later crash
+    into an external stop.
+    """
+    import threading
+
+    from twicc import backend_stop
+
+    monkeypatch.setattr(backend_stop, "_STOP_REQUESTED", threading.Event())
+
+
 @pytest.fixture(autouse=True, scope="session")
 def cheap_password_hashes():
     """Hash new passwords with 1 000 PBKDF2 rounds instead of 600 000.

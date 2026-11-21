@@ -198,6 +198,29 @@ async def _orchestrate_global_search(
     logger.info("Background search indexing started (after every provider's compute)")
 
 
+def _stop_aware_server(config):
+    """Return a ``uvicorn.Server`` that flags the backend stop as soon as a stop signal arrives.
+
+    uvicorn's ``capture_signals`` replaces TwiCC's signal handler during
+    ``serve()``, and the provider processes get the same signal (same process
+    group). ``handle_exit`` sets the flag first, so an agent that sees its
+    provider process die classifies the death as an external stop, not a crash.
+
+    The subclass is built at call time, from the ``uvicorn.Server`` found then:
+    tests replace that class with a fake.
+    """
+    import uvicorn
+
+    from twicc.backend_stop import mark_backend_stop_requested
+
+    class StopAwareServer(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            mark_backend_stop_requested()
+            super().handle_exit(sig, frame)
+
+    return StopAwareServer(config)
+
+
 async def run_server(port: int):
     """Run the ASGI server with all background tasks."""
     import signal
@@ -205,6 +228,7 @@ async def run_server(port: int):
     import uvicorn
 
     from twicc.asgi import application
+    from twicc.backend_stop import mark_backend_stop_requested
 
     # Set up signal handlers to ensure clean shutdown
     shutdown_event = asyncio.Event()
@@ -328,7 +352,7 @@ async def run_server(port: int):
             log_level="info",
             log_config=None,
         )
-        server = uvicorn.Server(config)
+        server = _stop_aware_server(config)
 
         def request_shutdown() -> None:
             """Trigger a graceful shutdown of every component.
@@ -336,6 +360,7 @@ async def run_server(port: int):
             Used both by the OS signal handler and by background coroutines
             that encounter a non-recoverable startup error.
             """
+            mark_backend_stop_requested()
             # Cooperative stop for any provider's blocking sync threads
             # (async tasks listen for ``shutdown_event`` directly).
             orchestrators.request_thread_stop_all()
