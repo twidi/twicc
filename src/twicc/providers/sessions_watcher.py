@@ -37,7 +37,7 @@ from twicc.core.content_storage.readers import load_current
 from twicc.core.agent_runs import late_tree_rule_payloads
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.core.session_queries import SpawnRef, spawn_display_names
-from twicc.core.session_availability import asession_unavailable_reason
+from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.serializers import (
     serialize_project,
     serialize_session,
@@ -300,6 +300,44 @@ def refresh_project(project: Project) -> Project:
     """Refresh project from database."""
     project.refresh_from_db()
     return project
+
+
+class SliceReads(NamedTuple):
+    """What the broadcasts after a live slice read back, in one pass (:func:`read_after_slice`)."""
+    new_items: list[dict]  # serialized new items, when the session's content is pushed
+    updated_metadata: list[dict]  # metadata of the modified items, sent with the new ones
+
+
+def _read_after_slice(session: Session, project: Project, parent_session: Session | None,
+                      new_line_nums: list[int], modified_line_nums: list[int], is_subagent: bool) -> SliceReads:
+    """Refresh ``session`` (and, for fresh lines of a published session, its parent and
+    ``project``, recounted first), and read the items the broadcasts send. Updates the given
+    rows in place."""
+    session.refresh_from_db()
+    if not new_line_nums or not (session.user_message_count > 0 or is_subagent):
+        return SliceReads([], [])
+    new_items = updated_metadata = []
+    if not session.hidden and session_unavailable_reason(session, parent=parent_session) is None:
+        items = list(SessionItem.objects.filter(session=session, line_num__in=new_line_nums).order_by("line_num"))
+        load_current(items)
+        new_items = [serialize_session_item(item) for item in items]
+        if new_items and modified_line_nums:
+            updated_metadata = serialize_session_items_metadata(
+                SessionItem.objects.filter(session=session, line_num__in=modified_line_nums))
+    if is_subagent and parent_session:
+        parent_session.refresh_from_db()
+    _update_project_metadata_sync(project.id)
+    project.refresh_from_db()
+    return SliceReads(new_items, updated_metadata)
+
+
+async def read_after_slice(*args) -> SliceReads:
+    """:func:`_read_after_slice` on the writer's own worker, under the lease the slice holds.
+
+    One hop instead of one shared-thread call per read: each of those queued behind the shared
+    thread's other work while the write lock stayed held.
+    """
+    return await run_compute_sync(_read_after_slice, *args)
 
 
 async def broadcast_message(channel_layer, message: dict) -> None:
@@ -932,7 +970,7 @@ class BaseSessionsWatcher:
         agent_interaction_updates = updates.agent_interaction_updates
         agent_run_state_updates = updates.agent_run_state_updates
         agents_resumed = updates.agents_resumed
-        session = await refresh_session(session)
+        reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums, is_subagent)
         title_changed = session.title != old_title
 
         # Live-only signal: a freshly-ingested COMPACT_SUMMARY line means a
@@ -978,9 +1016,6 @@ class BaseSessionsWatcher:
             # included (Codex background shells).
             await self._after_any_new_lines_synced(session, list(new_line_nums))
 
-            # Refresh session to get computed values
-            session = await refresh_session(session)
-
             # Only broadcast if session has user messages — empty sessions (e.g. just
             # system/metadata lines) stay silent in DB until a user message arrives.
             # Exception: TwiCC-initiated sessions (identified by having had pending
@@ -1007,35 +1042,29 @@ class BaseSessionsWatcher:
 
             if session.user_message_count > 0 or is_subagent:
                 # No push of the content of a session whose history is unavailable.
-                if not session.hidden and await asession_unavailable_reason(session, parent=parent_session) is None:
-                    # Broadcast new items (with updated metadata of pre-existing items if any)
-                    new_items = await get_session_items(session, new_line_nums)
-                    if new_items:
-                        message = {
-                            "type": "session_items_added",
-                            "session_id": parsed.session_id,
-                            "project_id": parsed.project_id,
-                            "parent_session_id": parsed.parent_session_id,
-                            "items": new_items,
-                        }
-                        if modified_line_nums:
-                            updated_metadata = await get_items_metadata(session, modified_line_nums)
-                            if updated_metadata:
-                                message["updated_metadata"] = updated_metadata
-                        await broadcast_message(channel_layer, message)
+                # Broadcast new items (with updated metadata of pre-existing items if any).
+                # Empty when the session's content is not pushed (hidden, unavailable).
+                if reads.new_items:
+                    message = {
+                        "type": "session_items_added",
+                        "session_id": parsed.session_id,
+                        "project_id": parsed.project_id,
+                        "parent_session_id": parsed.parent_session_id,
+                        "items": reads.new_items,
+                    }
+                    if reads.updated_metadata:
+                        message["updated_metadata"] = reads.updated_metadata
+                    await broadcast_message(channel_layer, message)
 
                 # For subagents, broadcast parent session update (costs have changed)
                 if is_subagent and parent_session:
-                    parent_session = await refresh_session(parent_session)
                     if not parent_session.hidden:
                         await broadcast_message(channel_layer, {
                             "type": "session_updated",
                             "session": serialize_session(parent_session),
                         })
 
-                # Update project metadata (includes total_cost which changes for subagents too)
-                await update_project_metadata(project)
-                project = await refresh_project(project)
+                # Project metadata (recounted by ``read_after_slice``; total_cost changes for subagents too)
                 await broadcast_message(channel_layer, {
                     "type": "project_updated",
                     "project": serialize_project(project),

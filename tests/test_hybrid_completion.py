@@ -272,11 +272,12 @@ def test_watcher_records_root_before_stalled_session_refresh(provider_home, monk
             observation("user_message", "user"), observation("final", "answer"), observation("end")))
         stale = agent.completion_controller.candidate()
         entered, release = asyncio.Event(), asyncio.Event()
-        async def blocked_refresh(current):
+        # The reads after the slice (session refresh first) stall: the root is recorded before.
+        async def blocked_refresh(*args):
             entered.set()
             await release.wait()
             raise asyncio.CancelledError
-        monkeypatch.setattr(base_module, "refresh_session", blocked_refresh)
+        monkeypatch.setattr(base_module, "read_after_slice", blocked_refresh)
         monkeypatch.setattr(agent_package.manager, "get_claude_code_agent_manager", lambda: manager)
         watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
         parsed = base_module.ParsedSessionFile("project", session.id, SessionType.SESSION, session.file_path)
