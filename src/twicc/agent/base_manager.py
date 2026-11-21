@@ -225,6 +225,11 @@ class BaseAgentManager:
                 # the agent's snapshot for any client that (re)connects meanwhile.
                 # Safe under ``_lock``: ``_broadcast_info`` / ``_on_state_change``
                 # never reacquire it.
+                # Set the reason (and its origin) before the stopping mark, as
+                # ``hard_kill_agent`` does: an error that lands in the yield
+                # below makes the agent DEAD quietly, and ``interrupt_or_kill``
+                # then returns on DEAD without setting it.
+                agent.kill_reason = reason
                 if agent.mark_stopping():
                     await self._broadcast_info(agent.get_info())
                 await agent.interrupt_or_kill(reason=reason)

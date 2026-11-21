@@ -755,3 +755,28 @@ def test_a_second_error_during_the_status_wait_changes_nothing():
         assert len(deaths) == 1
         assert closed_stop_error(agent) == "crash"
     asyncio.run(scenario())
+
+
+def test_an_error_right_after_the_stopping_mark_keeps_the_manual_reason():
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+    from twicc.request_origin import RequestOrigin, origin_scope
+    async def scenario():
+        manager, agent = ClaudeCodeAgentManager(), make_agent()
+        await feed(agent, [answer("a")])
+        agent._shutdown_sdk_client = AsyncMock()
+        manager._agents[agent.session_id] = agent
+
+        # The message-loop error lands in the yield between ``mark_stopping`` and ``interrupt_or_kill``.
+        async def broadcast(_info):
+            await agent._handle_error("SDK error: x", exc=ProcessError("x", exit_code=1))
+
+        manager._broadcast_info = broadcast
+        origin = RequestOrigin("agent", "cli", "stopping-session")
+        with origin_scope(origin):
+            assert await manager.kill_agent(agent.session_id, reason="manual") is True
+        assert agent.state == AgentState.DEAD
+        assert agent.kill_reason == "manual"
+        assert agent.stop_origin == origin
+        assert agent.error is None
+        assert agent.completion_controller.snapshot().stop_error is None
+    asyncio.run(scenario())
