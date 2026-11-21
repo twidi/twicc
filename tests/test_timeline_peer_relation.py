@@ -6,7 +6,7 @@ from django.test import AsyncClient
 from django.utils import timezone
 
 from tests.db_write_helpers import run_with_direct_writes
-from twicc.core.models import Peer, PeerState, TimelineEvent, TimelineKind
+from twicc.core.models import Peer, PeerReconnectDirection, PeerState, TimelineEvent, TimelineKind
 from twicc.core.services import peer_mutation
 from twicc.core.services.peer_tokens import mint_token
 from twicc.core.services.session_timeline import record_event_sync
@@ -279,7 +279,7 @@ def test_accept_by_us_and_by_them(client, peer_host, broadcasts, monkeypatch):
     assert row.kind == TimelineKind.PEER_ACCEPTED
     _assert_relation_row(row)
     _assert_by_user(row)
-    assert row.data == {"peer_id": received.id, "label": "Alice", "claimed": False}
+    assert row.data == {"peer_id": received.id, "label": "Alice", "claimed": False, "reconnect": False}
     # The early no-op on an active row writes nothing.
     received.refresh_from_db()
     assert _run(lambda: peer_mutation.accept_peer(received, name="x")).success
@@ -293,7 +293,7 @@ def test_accept_by_us_and_by_them(client, peer_host, broadcasts, monkeypatch):
     row = _rows()[-1]
     assert row.kind == TimelineKind.PEER_ACCEPTED
     _assert_by_peer(row, sent.id, "bob")
-    assert row.data == {"peer_id": sent.id, "label": "bob", "claimed": False}
+    assert row.data == {"peer_id": sent.id, "label": "bob", "claimed": False, "reconnect": False}
 
     # By them: a held accept, activated by our code submission.
     held = _make_pending_sent(name="", base_url="https://carol.example.com")
@@ -307,7 +307,52 @@ def test_accept_by_us_and_by_them(client, peer_host, broadcasts, monkeypatch):
     row = _rows()[-1]
     assert row.kind == TimelineKind.PEER_ACCEPTED
     _assert_by_peer(row, held.id, "carol")
-    assert row.data == {"peer_id": held.id, "label": "carol", "claimed": True}
+    assert row.data == {"peer_id": held.id, "label": "carol", "claimed": True, "reconnect": False}
+
+
+@pytest.mark.parametrize("state", [PeerState.BROKEN, PeerState.REVOKED])
+def test_an_accepted_reconnection_says_so(client, peer_host, broadcasts, monkeypatch, state):
+    # By them, honest flow: a sent reconnection with our code already confirmed.
+    peer = _make_pending_sent(state=state, reconnect_direction=PeerReconnectDirection.SENT,
+                              code_confirmed_at=timezone.now())
+    res = _post(client, "/peer/handshake/accept/", {"token": "their-token", "display_name": "bob-remote"},
+                bearer=peer.token_ours)
+    assert res.status_code == 200
+    row = _rows()[-1]
+    assert row.kind == TimelineKind.PEER_ACCEPTED and row.data["reconnect"] is True
+
+
+def test_a_held_reconnection_accept_activated_by_our_code_says_so(client, peer_host, broadcasts, monkeypatch):
+    held = _make_pending_sent(state=PeerState.BROKEN, reconnect_direction=PeerReconnectDirection.SENT)
+    res = _post(client, "/peer/handshake/accept/", {"token": "bob-token", "display_name": "bob-remote"},
+                bearer=held.token_ours)
+    assert res.status_code == 200
+    assert _rows(TimelineKind.PEER_ACCEPTED) == []  # held: not active yet
+    _patch_verify_response(monkeypatch, 200)
+    held.refresh_from_db()
+    assert _run(lambda: peer_mutation.submit_verification_code(held, "654321")).success
+    [row] = _rows(TimelineKind.PEER_ACCEPTED)
+    _assert_by_peer(row, held.id, "bob")
+    assert row.data["reconnect"] is True
+
+
+def test_accepting_a_received_reconnection_says_so(peer_host, broadcasts, monkeypatch):
+    _patch_accept_response(monkeypatch)
+    reconnection = _make_pending_received(
+        name="Alice", state=PeerState.BROKEN, reconnect_direction=PeerReconnectDirection.RECEIVED,
+        verified_at=timezone.now(),
+    )
+    assert _run(lambda: peer_mutation.accept_peer(reconnection, name="")).success
+    # A first pairing is no reconnection.
+    first = _make_pending_received(
+        remote_display_name="carol", base_url="https://carol.example.com", token_theirs="tok-" + "c" * 40,
+        verified_at=timezone.now(),
+    )
+    assert _run(lambda: peer_mutation.accept_peer(first, name="Carol")).success
+    rows = _rows(TimelineKind.PEER_ACCEPTED)
+    assert [(row.data["peer_id"], row.data["reconnect"]) for row in rows] == [
+        (reconnection.id, True), (first.id, False),
+    ]
 
 
 # ── peer_request.refused ────────────────────────────────────────────────────
@@ -445,10 +490,10 @@ def test_revoke_cases(peer_host, broadcasts):
         _assert_by_user(row)
     active_row, broken_row, received_row, sent_row = rows
     assert active_row.kind == TimelineKind.PEER_REVOKED
-    assert active_row.data == {"peer_id": active.id, "label": "Alice", "claimed": False}
+    assert active_row.data == {"peer_id": active.id, "label": "Alice", "claimed": False, "reconnect": False}
     # Active or broken: peer.revoked only, even when a reconnection was cleared too.
     assert broken_row.kind == TimelineKind.PEER_REVOKED
-    assert broken_row.data == {"peer_id": broken.id, "label": "Bob", "claimed": False}
+    assert broken_row.data == {"peer_id": broken.id, "label": "Bob", "claimed": False, "reconnect": False}
     assert received_row.kind == TimelineKind.PEER_REQUEST_REFUSED
     assert received_row.reason == "revoked"
     assert received_row.data["peer_id"] == received.id
@@ -516,7 +561,7 @@ def test_local_address_change_writes_cancel_and_broken_rows(peer_host, broadcast
 
     row = by_peer[active.id]
     assert (row.kind, row.reason) == (TimelineKind.PEER_BROKEN, reason)
-    assert row.data == {"peer_id": active.id, "label": "Carol", "claimed": False}
+    assert row.data == {"peer_id": active.id, "label": "Carol", "claimed": False, "reconnect": False}
 
 
 def test_unchanged_local_address_writes_no_row(peer_host, broadcasts):

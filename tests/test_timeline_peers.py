@@ -194,7 +194,7 @@ def test_peer_rows_carry_the_peer_origin_and_no_session():
         "peer.accepted", peer, label=peer_label(peer), origin=peer_origin(peer, peer_label(peer))))
     assert (row.actor, row.via, row.actor_ref, row.actor_name) == ("external", "peer", peer.id, "Alice")
     assert row.session_id is None and row.project_id is None
-    assert row.data == {"peer_id": peer.id, "label": "Alice", "claimed": False}
+    assert row.data == {"peer_id": peer.id, "label": "Alice", "claimed": False, "reconnect": False}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -257,6 +257,7 @@ def test_message_rows_take_the_place_of_the_message(project, other_project, sess
         "peer_id": peer.id, "message_pk": reply.pk, "message_id": "in-1", "direction": "in",
         "title": "Re: Hello", "peer_label": "Alice (local)", "peer_claimed": False, "status": None,
         "redelivery": False, "old_project_id": None, "new_project_id": None,
+        "reply_to_ours": False, "reply_to_title": "",
     }
     # A delivery to a draft keeps the place's project and drops its session.
     delivered = run_with_direct_writes(lambda: record_peer_message_event(

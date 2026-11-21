@@ -182,7 +182,31 @@ def test_received_message_row_is_placed_by_its_thread(client):
         "peer_id": peer.id, "message_pk": received.pk, "message_id": received.message_id,
         "direction": "in", "title": "Recap of the day", "peer_label": "alice", "peer_claimed": False,
         "status": None, "redelivery": False, "old_project_id": None, "new_project_id": None,
+        "reply_to_ours": True, "reply_to_title": "Question",
     }
+
+
+def test_a_reply_to_our_message_records_the_marker_and_our_title(client):
+    peer = _active_peer()
+    sent = _out_message(peer, title="Question")
+    assert _post(client, "/peer/messages/", _wire_body(reply_to=sent.message_id), bearer=peer.token_ours).status_code == 202
+    [row] = _rows(TimelineKind.PEER_MESSAGE_RECEIVED)
+    assert row.data["reply_to_ours"] is True
+    assert row.data["reply_to_title"] == "Question"
+    assert row.data["title"] == "Recap of the day"
+
+
+@pytest.mark.parametrize("parent", ["received", "unknown", "root"])
+def test_other_received_messages_record_no_marker(client, parent):
+    peer = _active_peer()
+    body = _wire_body()
+    if parent == "received":
+        body["reply_to"] = _in_message(peer, title="Their subject").message_id
+    elif parent == "unknown":
+        body["reply_to"] = "pm_" + "z" * 16
+    assert _post(client, "/peer/messages/", body, bearer=peer.token_ours).status_code == 202
+    [row] = _rows(TimelineKind.PEER_MESSAGE_RECEIVED)
+    assert (row.data["reply_to_ours"], row.data["reply_to_title"]) == (False, "")
 
 
 def test_received_root_message_is_an_instance_row(client):
@@ -313,7 +337,7 @@ def test_send_success_and_failure(monkeypatch):
     for row in rows:
         _assert_by_user(row)
     assert rows[3].reason == "remote_credential_rejected"
-    assert rows[3].data == {"peer_id": peer.id, "label": "alice", "claimed": False}
+    assert rows[3].data == {"peer_id": peer.id, "label": "alice", "claimed": False, "reconnect": False}
 
 
 def test_broken_on_send_is_an_instance_row(monkeypatch):

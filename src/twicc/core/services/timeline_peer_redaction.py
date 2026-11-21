@@ -14,7 +14,9 @@ What a redacted peer row keeps:
   is active or broken NOW, as in ``twicc peers``. A row the peer authored takes the same id and name as its author
   reference and name. Otherwise: no peer id, and no author reference or name when the peer authored it;
 * an inbound message's title and message id (both chosen by the other instance) only when the message has a
-  delivery target session NOW (``delivered_to_session_id``). An outbound message keeps both.
+  delivery target session NOW (``delivered_to_session_id``). An outbound message keeps both;
+* an inbound message's ``reply_to_title`` and ``reply_to_ours``: the title of OUR message it answers (copied at write
+  time), kept like an outbound title.
 
 The author reference and name of a non-peer author (a session, an MCP client) stay as on every other row. Current
 state is read in batches: one query for the cited peers, one for the cited inbound messages.

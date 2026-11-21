@@ -154,10 +154,13 @@ async def record_unauthenticated_peer_request_event(
 
 async def record_peer_event(
     kind: str, peer, *, label: PeerLabel, reason: str = "", origin: RequestOrigin | None = None,
+    reconnect: bool = False,
 ) -> TimelineEvent | None:
-    """A ``peer.accepted`` / ``peer.revoked`` / ``peer.broken`` row, with no session and no project."""
+    """A ``peer.accepted`` / ``peer.revoked`` / ``peer.broken`` row, with no session and no project.
+
+    ``reconnect``: on ``peer.accepted``, the acceptance ends a reconnection."""
     try:
-        data = {"peer_id": peer.id, "label": label.label, "claimed": label.claimed}
+        data = {"peer_id": peer.id, "label": label.label, "claimed": label.claimed, "reconnect": reconnect}
         return await _write(kind, origin=origin, reason=reason, data=data)
     except Exception:
         logger.exception("Timeline peer event %s could not be written", kind)
@@ -179,6 +182,7 @@ async def record_peer_message_event(
     session_id: str | None = None, project_id: str | None = None,
     use_place: bool = True, without_session: bool = False, status: str | None = None, redelivery: bool = False,
     old_project_id: str | None = None, new_project_id: str | None = None,
+    reply_to_ours: bool = False, reply_to_title: str = "",
 ) -> TimelineEvent | None:
     """A ``peer_message.*`` row.
 
@@ -186,6 +190,8 @@ async def record_peer_message_event(
     with ``without_session`` too, only its project (a delivery to a draft, spec §5.1). Without
     ``use_place`` it takes the explicit ``session_id`` / ``project_id``. The label comes from ``peer``,
     never from ``message.peer`` (a lazy load raises in async code). ``origin=None``: request-caused.
+    ``reply_to_ours`` / ``reply_to_title``: on ``peer_message.received``, the message answers one of our
+    outbound messages, and that message's title.
     """
     try:
         label = peer_label(peer)
@@ -195,6 +201,7 @@ async def record_peer_message_event(
             "peer_label": label.label, "peer_claimed": label.claimed,
             "status": status, "redelivery": redelivery,
             "old_project_id": old_project_id, "new_project_id": new_project_id,
+            "reply_to_ours": reply_to_ours, "reply_to_title": reply_to_title,
         }
         if use_place:
             session_id, project_id = await sync_to_async(message_place_sync, thread_sensitive=False)(message)

@@ -54,10 +54,11 @@ def _peer_row(kind, peer, *, label="Alice", claimed=False, origin=None):
     return record_event_sync(kind, origin=origin or _from_peer(peer, label), data=data)
 
 
-def _message_row(kind, message, *, label="Alice", claimed=False, origin=None, status=None, session_id=None):
+def _message_row(kind, message, *, label="Alice", claimed=False, origin=None, status=None, session_id=None,
+                 **extra):
     data = {"peer_id": message.peer_id, "message_pk": message.pk, "message_id": message.message_id,
             "direction": message.direction, "title": message.title, "peer_label": label, "peer_claimed": claimed,
-            "status": status}
+            "status": status, **extra}
     return record_event_sync(kind, session_id=session_id, origin=origin or _from_peer(message.peer, label), data=data)
 
 
@@ -93,6 +94,18 @@ def test_inbound_title_hidden_until_a_target_session_exists(session):
         assert (item["data"]["title"], item["data"]["message_id"]) == ("Remote title", "pm_remote")
 
 
+def test_an_undelivered_reply_keeps_the_title_of_our_message(session):
+    # An inbound row with no delivery target: title and message_id go, reply_to_title and reply_to_ours stay.
+    peer = _peer()
+    ours = _message(peer, "pm_ours", direction=PeerMessageDirection.OUT, title="Question", origin_session=session)
+    reply = _message(peer, "pm_reply", reply_to="pm_ours", reply_to_message=ours)
+    row = _message_row(TimelineKind.PEER_MESSAGE_RECEIVED, reply, reply_to_ours=True, reply_to_title="Question")
+    redacted_item = redacted(row)
+    assert "title" not in redacted_item["data"] and "message_id" not in redacted_item["data"]
+    assert redacted_item["data"]["reply_to_ours"] is True
+    assert redacted_item["data"]["reply_to_title"] == "Question"
+
+
 def test_claimed_rows_lose_every_peer_identity():
     peer = _peer(state=PeerState.PENDING_RECEIVED, name="")
     rows = [
@@ -124,7 +137,7 @@ def test_active_peer_keeps_id_and_current_local_name():
     sent = _request_row(TimelineKind.PEER_REQUEST_SENT, peer, label="Alice", claimed=False, direction="sent",
                         origin=RequestOrigin("user", "ui"))
     item, sent_item = redacted(accepted, sent)
-    assert item["data"] == {"peer_id": peer.id, "peer_name": "Alicia"}
+    assert item["data"] == {"peer_id": peer.id, "reconnect": False, "peer_name": "Alicia"}
     assert (item["actor_ref"], item["actor_name"]) == (peer.id, "Alicia")
     assert sent_item["data"] == {"peer_id": peer.id, "direction": "sent", "reconnect": False, "peer_name": "Alicia"}
     assert (sent_item["actor"], sent_item["actor_ref"], sent_item["actor_name"]) == ("user", None, None)
@@ -132,13 +145,13 @@ def test_active_peer_keeps_id_and_current_local_name():
     unnamed = _peer(name="", base_url="https://bob.example", remote_display_name="bob-claim")
     row = _peer_row(TimelineKind.PEER_ACCEPTED, unnamed, label="bob-claim", claimed=True)
     item = redacted(row)
-    assert item["data"] == {"peer_id": unnamed.id, "peer_name": None}
+    assert item["data"] == {"peer_id": unnamed.id, "reconnect": False, "peer_name": None}
     assert (item["actor_ref"], item["actor_name"]) == (unnamed.id, None)
     assert "bob-claim" not in orjson.dumps(item).decode()
 
     broken = _peer(state=PeerState.BROKEN, base_url="https://carol.example", name="Carol")
     item = redacted(_peer_row(TimelineKind.PEER_BROKEN, broken, label="Carol", origin=RequestOrigin("system")))
-    assert item["data"] == {"peer_id": broken.id, "peer_name": "Carol"}
+    assert item["data"] == {"peer_id": broken.id, "reconnect": False, "peer_name": "Carol"}
 
 
 def test_revoked_peer_loses_its_id(session):
@@ -147,7 +160,7 @@ def test_revoked_peer_loses_its_id(session):
     message = _message(peer, "pm_revoked", status=PeerMessageStatus.DELIVERED, delivered_to_session=session)
     received = _message_row(TimelineKind.PEER_MESSAGE_RECEIVED, message)
     revoked_item, received_item = redacted(revoked, received)
-    assert revoked_item["data"] == {}
+    assert revoked_item["data"] == {"reconnect": False}
     assert (revoked_item["actor_ref"], revoked_item["actor_name"]) == (session.id, None)
     assert "peer_id" not in received_item["data"] and "peer_name" not in received_item["data"]
     assert (received_item["actor_ref"], received_item["actor_name"]) == (None, None)
@@ -158,7 +171,7 @@ def test_revoked_peer_loses_its_id(session):
     row = _peer_row(TimelineKind.PEER_ACCEPTED, gone)
     gone.delete()
     item = redacted(row)
-    assert item["data"] == {} and (item["actor_ref"], item["actor_name"]) == (None, None)
+    assert item["data"] == {"reconnect": False} and (item["actor_ref"], item["actor_name"]) == (None, None)
 
 
 def test_outbound_title_and_id_stay(session):
@@ -172,7 +185,7 @@ def test_outbound_title_and_id_stay(session):
     assert sent_item["data"] == {
         "peer_id": peer.id, "message_pk": message.pk, "message_id": "pm_out", "direction": "out",
         "title": "Our title", "status": None, "redelivery": False, "old_project_id": None, "new_project_id": None,
-        "peer_name": "Alice",
+        "reply_to_ours": False, "reply_to_title": "", "peer_name": "Alice",
     }
     assert (sent_item["actor"], sent_item["actor_ref"], sent_item["session_id"]) == ("agent", session.id, session.id)
     assert (resolved_item["data"]["title"], resolved_item["data"]["status"]) == ("Our title", "done")

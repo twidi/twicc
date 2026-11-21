@@ -1036,11 +1036,17 @@ async def receive_peer_message(peer, body: dict) -> tuple[int, dict]:
     if existing_status is not None:
         return 202, {"status": existing_status}
     await broadcast_peer_message_received(message)
+    # The parent ``_store`` assigned (no lazy load). Only the title of OUR message is copied: never the
+    # title of a received one.
+    parent = message.reply_to_message
+    reply_to_ours = parent is not None and parent.direction == PeerMessageDirection.OUT
+    reply_to_title = parent.title if reply_to_ours else ""
     # ``message.peer`` is the fresh peer read under the lock in ``_store``. Shielded: a client disconnect
     # during the wait for the write lock must not lose the row.
     await asyncio.shield(timeline_peers.record_peer_message_event(
         TimelineKind.PEER_MESSAGE_RECEIVED, message, peer=message.peer,
         origin=timeline_peers.peer_origin(message.peer, timeline_peers.peer_label(message.peer)),
+        reply_to_ours=reply_to_ours, reply_to_title=reply_to_title,
     ))
     return 202, {"status": "pending"}
 

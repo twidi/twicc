@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class SessionCreatedData(NamedTuple):
@@ -173,6 +173,7 @@ class PeerData(NamedTuple):
     peer_id: str
     label: str | None = None
     claimed: bool = False
+    reconnect: bool = False  # peer.accepted: the acceptance ends a reconnection
 
 
 class PeerRenamedData(NamedTuple):
@@ -194,6 +195,8 @@ class PeerMessageData(NamedTuple):
     redelivery: bool = False  # peer_message.delivered
     old_project_id: str | None = None  # peer_message.project_changed
     new_project_id: str | None = None
+    reply_to_ours: bool = False  # peer_message.received: it answers one of our outbound messages
+    reply_to_title: str = ""  # peer_message.received: the title of that outbound message, copied at write time
 
 
 #: ``None`` means "no payload allowed".

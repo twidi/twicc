@@ -70,7 +70,7 @@ Peer events (`peer_request.*`, `peer.*`, `peer_message.*`) are redacted:
 - No peer address and no name a request claims.
 - `data.peer_id` and `data.peer_name` (the current local name, else `null`) only for a peer that is active or broken now, as in `peers`. An event the peer authored then has the same `actor_ref` and `actor_name`. Otherwise both are `null`.
 - No peer id on the events of a received request not accepted yet.
-- An inbound message's `title` and `message_id` only after its delivery to a session.
+- An inbound message's `title` and `message_id` only after its delivery to a session. A received reply to one of your messages keeps `reply_to_ours` and `reply_to_title` (the title of your message) at all times.
 - `peer.renamed` keeps no old or new name.
 
 ## Pagination and output

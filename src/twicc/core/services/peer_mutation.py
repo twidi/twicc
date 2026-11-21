@@ -410,20 +410,22 @@ async def accept_peer(peer, *, name: str) -> PeerMutationResult:
     await broadcast_peer_updated(fresh)
     logger.info("[peer_accept] id=%s", fresh.id)
     await timeline_peers.record_peer_event(
-        TimelineKind.PEER_ACCEPTED, fresh, label=timeline_peers.peer_label(fresh),
+        TimelineKind.PEER_ACCEPTED, fresh, label=timeline_peers.peer_label(fresh), reconnect=reconnect_received,
     )
     return PeerMutationResult(True, fresh.id, None)
 
 
-async def _record_accepted_by_peer(peer) -> None:
+async def _record_accepted_by_peer(peer, *, reconnect: bool) -> None:
     """The ``peer.accepted`` row of an acceptance by the other instance (spec §4.1: a held accept
-    activated by our code submission is still the other instance's acceptance)."""
+    activated by our code submission is still the other instance's acceptance). ``reconnect``: the
+    acceptance ends a reconnection."""
     from twicc.core.models import TimelineKind
     from twicc.core.services import timeline_peers
 
     label = timeline_peers.peer_label(peer)
     await timeline_peers.record_peer_event(
         TimelineKind.PEER_ACCEPTED, peer, label=label, origin=timeline_peers.peer_origin(peer, label),
+        reconnect=reconnect,
     )
 
 
@@ -457,7 +459,7 @@ async def submit_verification_code(peer, code: str) -> PeerMutationResult:
         def _apply():
             fresh = Peer.objects.filter(pk=peer.pk).first()
             if fresh is None:
-                return None, False
+                return None, False, False
             sent = fresh.state == PeerState.PENDING_SENT or (
                 fresh.state == PeerState.PENDING_RECEIVED and fresh.token_ours
             ) or (
@@ -465,10 +467,12 @@ async def submit_verification_code(peer, code: str) -> PeerMutationResult:
                 and fresh.reconnect_direction == PeerReconnectDirection.SENT
             )
             if not sent or fresh.token_ours != peer.token_ours:
-                return None, False
+                return None, False, False
             if fresh.code_confirmed_at is None:
                 fresh.code_confirmed_at = now
             activated = False
+            # Read before the activation below overwrites the state.
+            reconnect = fresh.state in (PeerState.BROKEN, PeerState.REVOKED)
             # Activation race note (module docstring): decide from the FRESH row.
             if fresh.remote_accepted_at is not None:
                 fresh.state = PeerState.ACTIVE
@@ -483,15 +487,15 @@ async def submit_verification_code(peer, code: str) -> PeerMutationResult:
                 "code_confirmed_at", "state", "accepted_at", "last_contact_at",
                 "broken_reason", "reconnect_direction", "paired_local_base_url",
             ])
-            return fresh, activated
+            return fresh, activated, reconnect
 
-        fresh, activated = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+        fresh, activated, reconnect = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
         if fresh is None:
             return PeerMutationResult(False, peer.id, [PeerError("peer", "not_found", ui_message_text("Peer no longer exists.", 'backend.peers.not_found'))])
         await broadcast_peer_updated(fresh)
         if activated:
             await broadcast_peer_accepted(fresh)
-            await _record_accepted_by_peer(fresh)
+            await _record_accepted_by_peer(fresh, reconnect=reconnect)
         return PeerMutationResult(True, fresh.id, None)
 
     remote_error = (body or {}).get("error") if status == 403 else None
@@ -1068,7 +1072,7 @@ async def apply_handshake_accept(peer_id: str, *, token: str, display_name: str)
     def _apply():
         peer = Peer.objects.filter(pk=peer_id).first()
         if peer is None:
-            return 403, {"error": "unknown_token"}, None, None
+            return 403, {"error": "unknown_token"}, None, None, False
         now = _now()
         reconnect_sent = (
             peer.state in (PeerState.BROKEN, PeerState.REVOKED)
@@ -1091,29 +1095,29 @@ async def apply_handshake_accept(peer_id: str, *, token: str, display_name: str)
                     "token_theirs", "remote_display_name", "state", "accepted_at", "last_contact_at",
                     "broken_reason", "reconnect_direction", "paired_local_base_url",
                 ])
-                return 200, {}, "peer_accepted", peer
+                return 200, {}, "peer_accepted", peer, reconnect_sent
             # Held accept: an accept from a stale/hijacked URL must not
             # silently open the channel (design §4.2 step 4). Activation
             # happens later inside submit_verification_code.
             peer.remote_accepted_at = now
             peer.save(update_fields=["token_theirs", "remote_display_name", "remote_accepted_at"])
-            return 200, {}, "peer_updated", peer
+            return 200, {}, "peer_updated", peer, reconnect_sent
         if peer.state == PeerState.PENDING_RECEIVED and peer.token_ours:
             # Crossed row: the data is already present; activation only ever
             # comes from the LOCAL verify + accept path on this side.
-            return 200, {}, None, None
+            return 200, {}, None, None, False
         if peer.state == PeerState.ACTIVE:
             from twicc.core.services.peer_tokens import peer_credentials_are_active
 
             if not peer_credentials_are_active(peer):
-                return 403, {"error": "unknown_token"}, None, None
+                return 403, {"error": "unknown_token"}, None, None, False
             if hmac.compare_digest(peer.token_theirs or "", token):
-                return 200, {}, None, None
-        return 409, {"error": "bad_state"}, None, None
+                return 200, {}, None, None, False
+        return 409, {"error": "bad_state"}, None, None, False
 
-    status, body, action, obj = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
+    status, body, action, obj, reconnect = await run_under_db_write_lock(lambda: sync_to_async(_apply)())
     await _emit(action, obj)
     if action == "peer_accepted":
         # Shielded: a client disconnect during the wait for the write lock must not lose the row.
-        await asyncio.shield(_record_accepted_by_peer(obj))
+        await asyncio.shield(_record_accepted_by_peer(obj, reconnect=reconnect))
     return status, body
