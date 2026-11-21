@@ -887,19 +887,18 @@ class TimelineListener:
                     return
                 self._peer_sentences[event_id] = text
                 session_hidden = fact.session_hidden
-            elif is_wait_speech_row(event):
-                # Still open now, just before its sentence is spoken. A wait found over leaves the queue without
-                # being consumed. A failed read raises: the wait stays at the head.
-                waits = await sync_to_async(open_waits)([event_id])
-                if (self.active is not active or epoch != self._epoch or not self._caught_up
-                        or not self.pending or self.pending[0]['id'] != event_id):
-                    return
-                if waits.get(event_id) is not True:
-                    self.pending.pop(0)
-                    await self._offer()
-                    return
-                text = self._spoken_text(event)
             else:
+                if is_wait_speech_row(event):
+                    # Still open now, just before its sentence is spoken. A wait found over leaves the queue without
+                    # being consumed. A failed read raises: the wait stays at the head.
+                    waits = await sync_to_async(open_waits)([event_id])
+                    if (self.active is not active or epoch != self._epoch or not self._caught_up
+                            or not self.pending or self.pending[0]['id'] != event_id):
+                        return
+                    if waits.get(event_id) is not True:
+                        self.pending.pop(0)
+                        await self._offer()
+                        return
                 text = self._spoken_text(event)
             project = projects.get(event['project_id']) if event['project_id'] else None
             spoken = _spoken_project(project, projects) if project else None

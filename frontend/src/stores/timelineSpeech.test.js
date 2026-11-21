@@ -1935,7 +1935,8 @@ test('a failed wait state read reports the error once and keeps the row', async 
     // Each live body retries the read while it fails.
     await h.live([message(2)])
     await h.live([message(3)])
-    assert.ok(failures >= 3, `${failures} reads`)
+    // Each drain trigger retries the read, one read at a time: one at the bootstrap page, two per live body here.
+    assert.equal(failures, 5)
     assert.equal(h.errors.length, 1)
     assert.equal(h.opens.length, 0)
     assert.equal(h.store.pendingCount, 3)
@@ -1945,3 +1946,29 @@ test('a failed wait state read reports the error once and keeps the row', async 
     assert.deepEqual(h.opens.map(body => body.text), [QUESTION, 'Message 2', 'Message 3', 'Message 4'])
     assert.equal(h.errors.length, 1)
 })
+
+for (const kind of ['wait', 'peer']) {
+    test(`a drain triggered while a ${kind} facts read resolves does not read them twice`, async () => {
+        const h = setup(), held = deferred()
+        const action = kind === 'wait' ? '_fetchWaitSpeech' : '_fetchPeerSpeech'
+        const fetchFacts = h.store[action], requests = kind === 'wait' ? h.waitRequests : h.peerRequests
+        h.store[action] = async params => { await held.promise; return fetchFacts(params) }
+        await h.enable([kind === 'wait' ? wait(1) : peer(1, 'peer_message.received')])
+        assert.equal(h.opens.length, 0)
+        // A drain trigger on each of the next microtasks: one lands between the read and the selection of its row.
+        let steps = 0
+        const trigger = () => {
+            h.settings.timelineSummaryEnabled = !h.settings.timelineSummaryEnabled
+            if (++steps < 20) queueMicrotask(trigger)
+        }
+        held.resolve()
+        queueMicrotask(trigger)
+        await settle()
+        assert.equal(h.settings.timelineSummaryEnabled, true)
+        assert.deepEqual(requests, [[1]])
+        assert.deepEqual(h.opens.map(body => body.text), [kind === 'wait' ? QUESTION : 'Alice sent you a message.'])
+        await h.start(); await h.end()
+        assert.equal(h.opens.length, 1)
+        assert.equal(h.store.pendingCount, 0)
+    })
+}

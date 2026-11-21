@@ -25,8 +25,8 @@ function showError(store, message) {
 }
 
 const coordinators = new WeakMap()
-// Returned by a row facts read when the drain must stop there.
-const STOP_DRAIN = Symbol('stop-drain')
+// Returned by a row facts read when the drain must stop there, or stop and run again.
+const STOP_DRAIN = Symbol('stop-drain'), RETRY_DRAIN = Symbol('retry-drain')
 const RECOVERY_CUTOFF_MS = 120_000
 // After this much silence the listener may have lost track of where they are: announce the full context again.
 const CONTEXT_SILENCE_MS = 3 * 60 * 1000
@@ -320,14 +320,15 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     }
 
     // Reads the current facts of the fixed-text row at the queue head (a peer row or a wait): the item of its event,
-    // `undefined` when the response has none, or STOP_DRAIN when this drain must stop (failed read, stale activation,
-    // lost connection; a changed epoch schedules a new drain).
-    async function readRowFacts(activation, next, fetchFacts) {
+    // `undefined` when the response has none, STOP_DRAIN when this drain must stop (failed read, stale activation,
+    // lost connection), or RETRY_DRAIN when an epoch changed during the read. The caller owns `processing`: the drain
+    // stays busy until it acts on what this returns.
+    async function readRowFacts(activation, next) {
         const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
-        activation.processing = true
         let facts
         try {
-            const body = await fetchFacts([event.id])
+            const body = await (next.peer ? store._fetchPeerSpeech({ eventIds: [event.id] })
+                : store._fetchWaitSpeech({ eventIds: [event.id] }))
             facts = body.items.find(item => item.event_id === event.id)
             next.factsFailed = false
         } catch {
@@ -337,14 +338,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                 showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
             }
             return STOP_DRAIN
-        } finally {
-            activation.processing = false
         }
         if (!current(activation) || store.suspended) return STOP_DRAIN
-        if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
-            queueMicrotask(() => drain(activation))
-            return STOP_DRAIN
-        }
+        if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) return RETRY_DRAIN
         if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return STOP_DRAIN
         return facts
     }
@@ -394,11 +390,21 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             if (activation.pending[0] !== next || pageHidden() || tts.status !== 'idle'
                 || !tts.available || (summaryEnabled() && !preparation?.descriptor)) return
         }
+        let facts
+        if (next.peer || next.wait) {
+            // Reset only once this drain resumes: from there to the selection below, nothing yields.
+            activation.processing = true
+            try {
+                facts = await readRowFacts(activation, next)
+            } finally {
+                activation.processing = false
+            }
+            if (facts === RETRY_DRAIN) queueMicrotask(() => drain(activation))
+            if (facts === STOP_DRAIN || facts === RETRY_DRAIN) return
+        }
         if (next.peer) {
             // The sentence is built now, from the peer's current local name and state.
             const event = next.message
-            const facts = await readRowFacts(activation, next, eventIds => store._fetchPeerSpeech({ eventIds }))
-            if (facts === STOP_DRAIN) return
             const sentence = facts ? peerSpeechSentence(event,
                 { ...facts, request_heard: activation.consumed.has(facts.request_event_id) }) : null
             if (!sentence) {
@@ -418,9 +424,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         if (next.wait) {
             // The wait is read only while it is still open: its state is read at selection.
             const event = next.message
-            const state = await readRowFacts(activation, next, eventIds => store._fetchWaitSpeech({ eventIds }))
-            if (state === STOP_DRAIN) return
-            if (state?.open !== true) {
+            if (facts?.open !== true) {
                 // Answered, ended, or gone: it leaves the queue without being consumed.
                 activation.pending = activation.pending.filter(entry => entry !== next)
                 purge(activation)
