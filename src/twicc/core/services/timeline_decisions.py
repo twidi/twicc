@@ -320,13 +320,28 @@ def _redirect_forced_message(*, duplicate: TimelineDecision, canonical: Timeline
 
 
 @transaction.atomic
+def _incompatible_scope(session) -> models.Q:
+    """Decisions whose source scope differs from the session's: another provider, or a known
+    storage incarnation or history epoch other than the session's (None never matches one)."""
+    scope = ~models.Q(provider=session.provider)
+    for field in ('storage_incarnation', 'history_epoch'):
+        value = getattr(session, field)
+        known = models.Q(**{f'{field}__isnull': False})
+        scope |= known if value is None else known & ~models.Q(**{field: value})
+    return scope
+
+
 def invalidate_semantic_decisions(*, session_id: str, deleted: bool = False) -> int:
     """Retire incompatible captured history, preserving published timeline events."""
     session = Session.objects.filter(pk=session_id).first()
     changed = 0
-    for row in TimelineDecision.objects.filter(session_id=session_id).filter(
-            models.Q(status__in=_UNRESOLVED) | models.Q(status='accepted', applied_at__isnull=True)
-            | models.Q(force_pending=True) | models.Q(status='rejected')):
+    rows = TimelineDecision.objects.filter(session_id=session_id).filter(
+        models.Q(status__in=_UNRESOLVED) | models.Q(status='accepted', applied_at__isnull=True)
+        | models.Q(force_pending=True) | models.Q(status='rejected'))
+    if not (deleted or session is None or session.stale):
+        # The scope check below, in SQL: the compatible rows (nearly all) are never loaded.
+        rows = rows.filter(_incompatible_scope(session))
+    for row in rows:
         incompatible = (deleted or session is None or session.stale or row.provider != session.provider
             or row.storage_incarnation is not None and row.storage_incarnation != session.storage_incarnation
             or row.history_epoch is not None and row.history_epoch != session.history_epoch)
