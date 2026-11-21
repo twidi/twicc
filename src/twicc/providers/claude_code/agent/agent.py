@@ -2145,6 +2145,8 @@ class ClaudeCodeAgent(BaseAgent):
         A Monitor acknowledgement carries the literal ``Monitor started`` text.
         Prefer ``tool_use_result.taskId`` when present. Otherwise match the
         text's task ID and the tool result's tool-use ID to a live shell task.
+        Either way, the task's ``local_bash`` record must still be live: its
+        absence means the Monitor already ended.
         A successful ``TaskStop`` releases it right away: its result has
         ``task_id`` either in the structured tool result or its JSON text.
 
@@ -2170,9 +2172,14 @@ class ClaudeCodeAgent(BaseAgent):
                     task_id = match.group(1)
                     break
         if isinstance(task_id, str) and _MONITOR_STARTED_RE.search(text):
+            # Its ``local_bash`` task_started came first. A record already
+            # gone means its terminal event came first too: a Monitor that
+            # ends within milliseconds beats its own acknowledgement. Tracking
+            # it now would hold the turn forever, nothing would release it.
+            if task_id not in self._live_shell_tasks:
+                return
             self._live_monitor_tasks.add(task_id)
-            # Its ``local_bash`` task_started came first: a Monitor is not
-            # a shell, it has its own count.
+            # A Monitor is not a shell, it has its own count.
             self._forget_shell_task(task_id)
             self._logger.debug(
                 "Session %s: Monitor %s started (%d live)",

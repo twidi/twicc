@@ -194,7 +194,9 @@ def test_send_blocks_candidate_before_prompt_build_await():
 def test_monitor_release_and_wakeup_expiry_restart_confirmation(monkeypatch):
     async def scenario():
         agent = make_agent()
-        await feed(agent, [UserMessage(content="Monitor started (task monitor, timeout 600000ms).",
+        await feed(agent, [SystemMessage(subtype="task_started", data={
+                               "task_id": "monitor", "task_type": "local_bash", "is_backgrounded": True}),
+                           UserMessage(content="Monitor started (task monitor, timeout 600000ms).",
                                        tool_use_result={"taskId": "monitor"}), answer(), result()])
         assert agent.completion_controller.candidate() is None
         await feed(agent, [SystemMessage(subtype="task_notification", data={"task_id": "monitor"})])

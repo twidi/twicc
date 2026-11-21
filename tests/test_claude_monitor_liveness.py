@@ -9,6 +9,14 @@ from twicc.agent.completion import CompletionController
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 
 
+def _monitor_task_started(task_id: str = "monitor-1") -> SystemMessage:
+    """The ``local_bash`` task_started the CLI emits before the acknowledgement."""
+    return SystemMessage(
+        subtype="task_started",
+        data={"task_id": task_id, "task_type": "local_bash", "is_backgrounded": True},
+    )
+
+
 def _monitor_started(task_id: str = "monitor-1") -> UserMessage:
     """The tool_result the CLI returns when a ``Monitor`` is armed."""
     return UserMessage(
@@ -48,6 +56,8 @@ def _agent() -> ClaudeCodeAgent:
     agent._waiting_label_active = False
     agent._broadcast_process_label = AsyncMock()
     agent._pending_requests = {}
+    # A Monitor's local_bash task_started opens a shell record first.
+    agent._completion_shell_serial = 0
     # A closed turn: forgetting a shell task has no completion delivery to note.
     agent.completion_controller = CompletionController(run_id="run-1")
     agent._init_shell_notice_state()
@@ -58,6 +68,7 @@ def _agent() -> ClaudeCodeAgent:
 def test_monitor_start_holds_liveness_until_terminal_notification() -> None:
     agent = _agent()
 
+    asyncio.run(agent._update_live_tasks(_monitor_task_started()))
     asyncio.run(agent._update_live_monitor_tasks(_monitor_started()))
     assert agent._live_monitor_tasks == {"monitor-1"}
 
@@ -66,6 +77,23 @@ def test_monitor_start_holds_liveness_until_terminal_notification() -> None:
     asyncio.run(agent._update_live_tasks(_task_notification()))
     assert agent._live_monitor_tasks == set()
     assert agent._live_background_tasks == {}
+
+
+def test_monitor_that_ends_before_its_acknowledgement_is_never_tracked() -> None:
+    """A Monitor can end within milliseconds, before the CLI acknowledges it.
+
+    Its terminal event then arrives before ``Monitor started``. Tracking it at
+    the acknowledgement would hold the turn forever: nothing releases it later.
+    """
+    agent = _agent()
+
+    asyncio.run(agent._update_live_tasks(_monitor_task_started()))
+    asyncio.run(agent._update_live_tasks(_task_notification()))
+    asyncio.run(agent._update_live_monitor_tasks(_monitor_started()))
+
+    assert agent._live_monitor_tasks == set()
+    assert agent._live_shell_tasks == {}
+    assert agent.current_background_work() is None
 
 
 def test_monitor_survives_a_non_terminal_task_update() -> None:
