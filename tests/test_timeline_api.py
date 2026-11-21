@@ -641,6 +641,20 @@ def test_the_page_query_uses_an_index_with_the_row_value_keyset_and_no_or(busy, 
     assert "(occurred_at, id) < (" in sql and " OR " not in sql.upper()
 
 
+@pytest.mark.parametrize("params,index_name", [
+    ({}, "idx_timeline_occurred"),
+    ({"provider": "codex"}, "idx_timeline_provider"),
+    ({"project_ids": "-tl-api-a"}, "idx_timeline_project"),
+    ({"project_ids": "-tl-api-a,-tl-api-b"}, "idx_timeline_project"),
+])
+def test_the_speech_mode_page_query_keeps_its_index(busy, params, index_name):
+    request = parse_request({**params, "before": CURSOR, "include_muted": "1", "include_hidden_received": "1"})
+    sql, plan = plan_of(timeline_feed._page_querysets(request)[0])
+    assert index_name in plan and "MULTI-INDEX OR" not in plan
+    # No " OR " check: the flag's own OR is inside the exclusion term.
+    assert "(occurred_at, id) < (" in sql
+
+
 def test_the_sessionless_query_uses_the_session_index(busy):
     # The rows without a session (project rows and instance rows): the extra project condition carries a unary plus,
     # so the query keeps walking the session index (``session_id IS NULL``) in order.

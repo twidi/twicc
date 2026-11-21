@@ -286,6 +286,69 @@ def test_the_new_keys_are_sorted_lists_only_on_an_after_id_response(projects):
     assert "hidden_sessions" not in page and "shown_sessions" not in page
 
 
+# -- Speech mode: the received messages of hidden sessions -------------------------------------------------------
+
+
+SPEECH = {"include_muted": "1", "include_hidden_received": "1"}
+
+
+def received(project, session_id, at):
+    return make_event("peer_message.received", project=project, session_id=session_id, at=at, provider=None,
+                      actor="external", via="peer")
+
+
+def test_the_speech_mode_keeps_the_received_messages_of_a_hidden_session(projects):
+    a = projects[0]
+    make_session(a, "secret", hidden=True)
+    message = received(a, "secret", at=1)
+    make_event("assistant_message.sent", project=a, session_id="secret", at=2)
+    assert ids(call(**SPEECH).json()) == [message.id]
+    assert ids(call(include_muted="1").json()) == []
+    assert ids(call().json()) == []
+
+
+def test_the_speech_mode_keeps_them_on_before_pages_and_after_id(projects):
+    a = projects[0]
+    make_session(a, "shown")
+    make_session(a, "secret", hidden=True)
+    messages, visible = [], []
+    for index in range(3):
+        messages.append(received(a, "secret", at=index * 10))
+        make_event(project=a, session_id="secret", at=index * 10 + 3)
+        visible.append(make_event(project=a, session_id="shown", at=index * 10 + 5))
+    expected = sorted([row.id for row in messages + visible], reverse=True)
+    for params in ({}, {"project_ids": a.id}, {"families": "peers"}):
+        wanted = [i for i in expected if i in {row.id for row in messages}] if params.get("families") else expected
+        assert every_id({**SPEECH, **params, "limit": 1}) == wanted, params
+        assert ids(call(**SPEECH, **params, after_id=0).json()) == sorted(wanted), params
+        assert every_id({**params, "include_muted": "1", "limit": 1}) == [
+            i for i in wanted if i not in {row.id for row in messages}], params
+    # The after_id fetch keeps them without an extra query.
+    with CaptureQueriesContext(connection) as display:
+        timeline_feed.fetch_feed(parse_request({"include_muted": "1", "after_id": "0"}))
+    with CaptureQueriesContext(connection) as speech:
+        timeline_feed.fetch_feed(parse_request({**SPEECH, "after_id": "0"}))
+    assert len(speech.captured_queries) == len(display.captured_queries)
+
+
+def test_include_hidden_received_must_be_0_or_1(projects):
+    response = call(include_muted="1", include_hidden_received="2")
+    assert response.status_code == 400
+    assert response.json()["ui_message"]["key"] == "backend.timeline.include_hidden_received"
+    assert response.json()["error"] == "include_hidden_received must be 0 or 1."
+    assert call(include_muted="1", include_hidden_received="0").status_code == 200
+
+
+def test_include_hidden_received_requires_include_muted(projects):
+    for params in ({"include_hidden_received": "1"}, {"include_hidden_received": "1", "include_muted": "0"}):
+        response = call(**params)
+        assert response.status_code == 400, params
+        assert response.json()["ui_message"]["key"] == "backend.timeline.include_hidden_received_muted"
+        assert response.json()["error"] == "include_hidden_received=1 requires include_muted=1."
+    with pytest.raises(ValueError):
+        timeline_feed.visible_sessions_q(include_hidden_received=True)
+
+
 # -- Query plans ---------------------------------------------------------------------------------------------
 
 
@@ -303,18 +366,25 @@ EXCLUSION = (
 )
 
 
+#: The speech mode's one term: a received message, or a row of a session that is not hidden.
+SPEECH_EXCLUSION = '(+"core_timelineevent"."kind" IN (%s) OR ' + EXCLUSION + ")"
+
+
+@pytest.mark.parametrize("mode", [{}, SPEECH], ids=["display", "speech"])
 @pytest.mark.parametrize("params", [
     {}, {"provider": "codex"}, {"project_ids": "-tl-hid-a"}, {"project_ids": "-tl-hid-a,-tl-hid-b", "provider": "codex"},
     {"session": "s1"}, {"families": "twicc"}, {"authors": "external_mcp"},
 ])
-def test_every_page_query_carries_the_exclusion_as_one_uncorrelated_subquery(busy, params):
+def test_every_page_query_carries_the_exclusion_as_one_uncorrelated_subquery(busy, params, mode):
+    last_term = SPEECH_EXCLUSION if mode else EXCLUSION
     for before in ({}, {"before": "2026-10-14T10:00:15.000000Z,12"}):
-        for queryset in timeline_feed._page_querysets(parse_request({**params, **before})):
+        for queryset in timeline_feed._page_querysets(parse_request({**params, **mode, **before})):
             sql, plan = plan_of(queryset)
-            # An AND under a NOT: no OR of its own (the page queries refuse one), and never an index driver. The LAST
-            # term of the WHERE: the other terms reject a row before its subquery probe.
+            # An AND under a NOT: no OR of its own (the page queries refuse one; the speech mode's OR is inside this
+            # term), and never an index driver. The LAST term of the WHERE: the other terms reject a row before its
+            # subquery probe.
             where = sql.split(" WHERE ", 1)[1].rsplit(" ORDER BY ", 1)[0]
-            assert where.endswith((EXCLUSION, EXCLUSION + ")")), sql
+            assert where.endswith((last_term, last_term + ")")), sql
             # The partial index of the hidden sessions serves the subquery, read once (not per row).
             assert "LIST SUBQUERY" in plan and "CORRELATED" not in plan, plan
             assert "SEARCH U0 USING INDEX idx_session_hidden (hidden=?)" in plan, plan

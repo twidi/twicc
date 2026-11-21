@@ -62,6 +62,12 @@ rows from its range in Python and names the sessions hidden or shown again insid
 ``shown_sessions``), so an open list drops or merges them in place. Project rows and instance rows always stay; a
 visible row that only cites a hidden session (``actor_ref``, ``data.spawned_by``) stays too.
 
+``include_hidden_received=1`` (speech peer events spec ``docs/plans/2026-11-20-timeline-speech-peer-events-spec.md``
+section 7) is a mode only the speech readers use, and only with ``include_muted=1``: every read also keeps the
+``peer_message.received`` rows of a hidden session, and nothing else of that session. On the pages the exclusion
+term becomes ``+kind IN (...) OR <the exclusion>``, still the last term, so the index choice does not change; the
+``after_id`` fetch keeps those rows in Python. The display feed never sends it and keeps its exclusion.
+
 Muted sessions follow the same visibility mechanism unless ``include_muted=1``.
 The existing visibility lists then also describe ``muted.started`` and ``muted.ended`` changes.
 Session references include ``mute_on_user_turn`` for consumers such as automatic speech.
@@ -128,6 +134,8 @@ class FeedRequest(NamedTuple):
     after_id: int | None
     filter: TimelineFilter = TimelineFilter()
     include_muted: bool = False
+    #: Speech only: also the ``peer_message.received`` rows of hidden sessions (requires ``include_muted``).
+    include_hidden_received: bool = False
 
 
 def format_occurred_at(value: datetime) -> str:
@@ -217,7 +225,15 @@ def parse_request(params: Mapping[str, str]) -> FeedRequest:
     include_muted = params.get("include_muted", "0")
     if include_muted not in ("0", "1"):
         raise FeedError(ui_message_text("include_muted must be 0 or 1.", 'backend.timeline.include_muted'))
-    return FeedRequest(project_ids, limit, before, after_id, flt, include_muted == "1")
+    include_hidden_received = params.get("include_hidden_received", "0")
+    if include_hidden_received not in ("0", "1"):
+        raise FeedError(ui_message_text(
+            "include_hidden_received must be 0 or 1.", 'backend.timeline.include_hidden_received'))
+    if include_hidden_received == "1" and include_muted != "1":
+        raise FeedError(ui_message_text(
+            "include_hidden_received=1 requires include_muted=1.", 'backend.timeline.include_hidden_received_muted'))
+    return FeedRequest(
+        project_ids, limit, before, after_id, flt, include_muted == "1", include_hidden_received == "1")
 
 
 def before_condition(before: tuple[datetime, int]) -> RawSQL:
@@ -229,7 +245,7 @@ def before_condition(before: tuple[datetime, int]) -> RawSQL:
     )
 
 
-def visible_sessions_q(*, include_muted: bool = False) -> Q:
+def visible_sessions_q(*, include_muted: bool = False, include_hidden_received: bool = False) -> Q:
     """Exclude hidden sessions and, by default, muted sessions by their current state.
 
     One uncorrelated subquery, read once through the partial index ``idx_session_hidden``. Django guards the
@@ -238,8 +254,15 @@ def visible_sessions_q(*, include_muted: bool = False) -> Q:
     sits under a ``NOT``, so it never drives an index: each page query keeps its own index choice.
     A second uncorrelated subquery excludes muted sessions unless explicitly included. It reads once through its own
     partial index ``idx_session_muted`` (``mute_on_user_turn = True``); with ``include_muted`` it is absent.
+    ``include_hidden_received`` (speech only, requires ``include_muted``) keeps the ``peer_message.received`` rows of
+    hidden sessions: the only term is ``+kind IN (...) OR <the hidden exclusion>``. Its OR stays inside this last
+    term and its ``kind`` carries a unary plus, so it never drives an index either.
     """
     visible = ~Q(session_id__in=Session.objects.filter(hidden=True).values("id"))
+    if include_hidden_received:
+        if not include_muted:
+            raise ValueError("include_hidden_received requires include_muted")
+        return kind_in(TimelineKind.PEER_MESSAGE_RECEIVED) | visible
     if include_muted:
         return visible
     # Keep hidden exclusion last so its indexed lookup follows the other page predicates.
@@ -253,7 +276,11 @@ def _page_querysets(request: FeedRequest) -> list:
     and the filters reject a row before its subquery probe. As the first term, it added about half to the long scan
     of a filter that matches few rows; as the last one, nothing measurable.
     """
-    return [queryset.filter(visible_sessions_q(include_muted=request.include_muted)) for queryset in _scoped_querysets(request)]
+    return [
+        queryset.filter(visible_sessions_q(
+            include_muted=request.include_muted, include_hidden_received=request.include_hidden_received))
+        for queryset in _scoped_querysets(request)
+    ]
 
 
 def sessionless_query(ordered, common: list, project_ids: tuple[str, ...]):
@@ -432,7 +459,8 @@ def _fetch_after(request: FeedRequest) -> AfterResult:
     so the client reloads. The rows of a session hidden now are left out (as on every page), and the range names
     the sessions whose visibility changed inside it, by their state NOW: a session hidden then shown again in the
     same range is only shown. These two lists ignore the view, families and authors: a filtered list still holds
-    the rows of such a session, which it must drop or merge in place.
+    the rows of such a session, which it must drop or merge in place. With ``include_hidden_received`` the
+    ``peer_message.received`` rows of a hidden session stay, with no extra query.
     """
     match = match_q(request.filter)
     queryset = _after_queryset(request)
@@ -454,7 +482,12 @@ def _fetch_after(request: FeedRequest) -> AfterResult:
         row.session_id for row in rows
         if row.kind in show_kinds and row.session_id and row.session_id not in hidden
     })
-    rows = [row for row in rows if row.session_id not in hidden]
+    # The speech mode keeps the received messages of the excluded sessions (only hidden ones: it includes muted).
+    rows = [
+        row for row in rows
+        if row.session_id not in hidden
+        or (request.include_hidden_received and row.kind == TimelineKind.PEER_MESSAGE_RECEIVED)
+    ]
     if not can_match(request.filter):
         # The range is still read: ``truncated`` and the two session lists speak of it, whatever the filters.
         rows = []
