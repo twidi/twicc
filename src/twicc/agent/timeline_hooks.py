@@ -85,6 +85,8 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
     data = {"message_refs": refs, "input_origins": agent._timeline_origins_for_refs(refs) or None}
     if kind == TimelineKind.TURN_ENDED:
         data["background_work"] = background_work
+        if snapshot.outcome == "provider_error" and snapshot.stop_error:
+            data["stop_error"] = snapshot.stop_error
         if ending is not None and snapshot.outcome == "normal":
             data["final_message"] = {"state": "pending",
                 "storage_incarnation": ending.scope.storage_incarnation, "history_epoch": ending.scope.history_epoch}

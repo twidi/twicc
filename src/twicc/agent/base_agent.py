@@ -32,12 +32,14 @@ from twicc.agent.shell_notice import OwnerFacts, ShellLookup, ShellNoticeState, 
 from twicc.agent.stop_origin import StopOriginMixin
 from twicc.agent.work_dir_autoapprove import all_targets_within_work_dirs
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
+from twicc.backend_stop import backend_stop_requested, is_external_exit_status
 from twicc.context_injection import clear_context, reconcile, reset_baseline
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
+from twicc.providers.stop_errors import CRASH
 from twicc.request_origin import RequestOrigin, capture_origin, system_marker
 
-from .states import AgentInfo, AgentState, PendingRequest, get_process_memory
+from .states import AGENT_START_FAILED_KILL_REASON, AgentInfo, AgentState, PendingRequest, get_process_memory
 
 if TYPE_CHECKING:
     from twicc.agent.exceptions import SendDeliveryError
@@ -48,6 +50,10 @@ logger = logging.getLogger(__name__)
 # Async callback invoked when the agent transitions between states.
 StateChangeCallback = Callable[["BaseAgent"], Coroutine[Any, Any, None]]
 BackgroundWorkCallback = Callable[["BaseAgent", "dict | None"], Coroutine[Any, Any, None]]
+
+# The ``kill_reason`` values of a failure: a death with one of them can still be a crash.
+# Any other set reason (``shutdown``, a deliberate stop, ``apply-settings``) is a requested stop.
+_CRASH_KILL_REASONS = frozenset({"error", "auth_required", "startup-failed", AGENT_START_FAILED_KILL_REASON})
 
 
 class TimelineInputSnapshot(NamedTuple):
@@ -250,6 +256,8 @@ class BaseAgent(StopOriginMixin):
         self._completion_pending_ending: EndingContext | None = None
         self._completion_candidate_time: tuple[CompletionCandidate, datetime] | None = None
         self._completion_endings: dict[str, EndingContext] = {}
+        # The stop category noted for the open turn: (turn id, category). Read once, when the turn closes.
+        self._completion_stop_error_note: tuple[str, str | None] | None = None
         self._completion_boundary_times: dict[str, datetime] = {}
         self._completion_ending_results: dict[str, EndingResolution] = {}
         self._completion_cancel_callback: Callable | None = None
@@ -491,12 +499,64 @@ class BaseAgent(StopOriginMixin):
         self._completion_clear_shell_delivery()
         self._completion_clear_tool_refs()
         self._completion_cancel_pending_ending(outcome)
-        snapshot = self.completion_controller.terminate(outcome, asyncio.get_running_loop().time())
+        # Take the category while the turn is still open: the note names the open turn.
+        stop_error = self._completion_take_stop_error(outcome)
+        snapshot = self.completion_controller.terminate(outcome, asyncio.get_running_loop().time(),
+                                                        stop_error=stop_error)
         self._cancel_completion_timer()
         if snapshot is not None:
             self._completion_boundary_times.setdefault(snapshot.turn_id, timezone.now())
             self._completion_refresh()
         return snapshot
+
+    def _completion_open_turn_id(self) -> str | None:
+        controller = getattr(self, "completion_controller", None)
+        if controller is None or not controller.is_open:
+            return None
+        return controller.snapshot().turn_id
+
+    def _completion_note_stop_error(self, category: str | None, *, replace: bool = True) -> None:
+        """Bind a stop category to the open turn (spec 2026-11-21 error stops §5.3).
+
+        The note names the turn: a later turn never reads it. No open turn: nothing to bind.
+        ``replace=False`` keeps a note already bound to the same turn (the first, more precise cause wins).
+        """
+        turn_id = self._completion_open_turn_id()
+        if turn_id is None:
+            return
+        note = getattr(self, "_completion_stop_error_note", None)
+        if not replace and note is not None and note[0] == turn_id:
+            return
+        self._completion_stop_error_note = (turn_id, category)
+
+    def _crash_stop_error(self, exit_status: int | None = None) -> str | None:
+        """``crash`` for a death nobody asked for, else ``None`` (spec 2026-11-21 error stops §5.5).
+
+        An external stop (backend stop flag, stop-signal or clean exit status, ``shutdown``) or a requested
+        stop (stopping mark, deliberate or settings ``kill_reason``) is no crash. Callers that set their own
+        failure ``kill_reason`` call this first.
+        """
+        if backend_stop_requested() or is_external_exit_status(exit_status) or self._stop_requested:
+            return None
+        kill_reason = getattr(self, "kill_reason", None)
+        if kill_reason is not None and kill_reason not in _CRASH_KILL_REASONS:
+            return None
+        return CRASH
+
+    def _completion_take_stop_error(self, outcome: str) -> str | None:
+        """Clear the note and return the category of the closing turn (spec 2026-11-21 error stops §5.3, §5.5).
+
+        Only a ``provider_error`` close has one: the category noted for the open turn, else the default
+        crash classification.
+        """
+        note = getattr(self, "_completion_stop_error_note", None)
+        self._completion_stop_error_note = None
+        if outcome != "provider_error":
+            return None
+        turn_id = self._completion_open_turn_id()
+        if note is not None and turn_id is not None and note[0] == turn_id:
+            return note[1]
+        return self._crash_stop_error()
 
     def _completion_before_input(self, token: str, origin: RequestOrigin) -> None:
         """Claim the old eligible turn before staging or assigning input ownership."""
@@ -704,7 +764,8 @@ class BaseAgent(StopOriginMixin):
         payload = {**evidence, "background_work": self.background_work_snapshot(), "candidate": candidate._asdict(),
             "awaiting_inference": True,
             "input_context": input_context, "boundary_refs": self._timeline_refs_for_turn(snapshot),
-            "snapshot": {**snapshot._asdict(), "first_ref": snapshot.first_ref._asdict() if snapshot.first_ref else None,
+            "snapshot": {**{key: value for key, value in snapshot._asdict().items() if key != "stop_error"},
+                         "first_ref": snapshot.first_ref._asdict() if snapshot.first_ref else None,
                          "final_refs": [ref._asdict() for ref in snapshot.final_refs]},
             "run_id": snapshot.run_id, "turn_id": snapshot.turn_id, "source_floor": floor,
             "message_refs": [ref._asdict() for ref in snapshot.final_refs]}

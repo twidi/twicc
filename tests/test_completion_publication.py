@@ -994,6 +994,33 @@ def test_exceptional_boundary_uses_termination_time_after_open_persistence(bridg
     asyncio.run(scenario())
 
 
+def test_a_stop_category_survives_a_publication_retry_and_the_next_turn(bridge):
+    async def scenario():
+        manager, agent = bridge
+        open_candidate(manager, agent)
+        assert await manager._persist_completion(agent, agent.completion_controller.snapshot())
+        agent._completion_note_stop_error("limit")
+        closed = agent._completion_terminate("provider_error")
+        agent._cancel_completion_timer()
+        if agent._completion_tasks:
+            await asyncio.gather(*tuple(agent._completion_tasks))
+        with patch.object(manager, "_persist_process_run_transition_admitted", side_effect=RuntimeError("rollback")):
+            assert not await manager._end_completion(agent, closed)
+        agent._cancel_completion_timer()
+        # The live agent opens its next turn and notes another category before the retry.
+        agent._completion_activity()
+        agent._completion_note_stop_error("auth")
+        agent._cancel_completion_timer()
+        # The retry commits the closed turn; it reports False only because the controller moved on.
+        assert not await manager._retry_completion(agent, closed)
+        assert closed.turn_id not in agent._completion_pending_publications
+        ended = await asyncio.to_thread(lambda: list(
+            TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).values_list("data", flat=True)))
+        assert [row.get("stop_error") for row in ended] == ["limit"]
+        agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("winner", ["replacement", "stop", "controller_run", "run_id"])
 def test_worker_entry_race_preserves_history_without_obsolete_process_write(bridge, winner):
     import threading

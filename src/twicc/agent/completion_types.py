@@ -33,6 +33,8 @@ class CompletionSnapshot(NamedTuple):
     first_ref: NativeMessageRef | None
     final_refs: tuple[NativeMessageRef, ...]
     outcome: str | None
+    # The stop category of a provider_error close (spec 2026-11-21 error stops §5.3), else None.
+    stop_error: str | None = None
 
 
 class CompletionInput(NamedTuple):

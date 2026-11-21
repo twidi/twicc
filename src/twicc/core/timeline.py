@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class SessionCreatedData(NamedTuple):
@@ -75,6 +75,8 @@ class TurnEndedData(NamedTuple):
     message_refs: list | None = None
     input_origins: list | None = None
     final_message: dict | None = None
+    # The category of the error that stopped the turn, spec 2026-11-21 error stops §4; stored only when set.
+    stop_error: str | None = None
 
 
 class CompactionRequestedData(NamedTuple):
@@ -312,6 +314,9 @@ def validate_data(kind: str, data: dict | None) -> dict:
         # Unarmed waits keep their stored shape: the arming flag exists only when true.
         if payload_type in (AwaitingInputStartedData, AwaitingInputEndedData) and payload["auto_deny_armed"] is None:
             payload.pop("auto_deny_armed")
+        # Rows without a stop keep their stored shape.
+        if payload_type is TurnEndedData and payload["stop_error"] is None:
+            payload.pop("stop_error")
         if payload_type is MessageSentData:
             for name in ("answers", "answers_typed_text"):
                 if payload[name] is None:
