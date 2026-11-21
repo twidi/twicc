@@ -199,6 +199,7 @@ from typing import ClassVar, NamedTuple
 import orjson
 
 from twicc.core.content_storage.readers import effective_current, load_current, iter_matching_items
+from twicc.core.prepared_queries import PreparedValues
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.models import (
@@ -207,6 +208,7 @@ from twicc.core.models import (
     AgentLink,
     AgentRunEnd,
     AgentRunEndSource,
+    SessionHistoryFact,
     SessionItem,
     SessionType,
     ToolResultLink,
@@ -217,7 +219,9 @@ from twicc.pricing import calculate_line_context_usage
 from twicc.providers.goals import GOAL_STATE_ACTIVE, GOAL_STATE_COMPLETED, GoalEvent
 from twicc.providers.helpers import humanize_identifier
 from twicc.providers.plan_docs import DocEditEvent, extract_shell_write_targets, is_plan_doc_path
-from twicc.providers.history_facts import HistoryFact, HistoryFactContext, HistoryFactKind, iter_resolver_items
+from twicc.providers.history_facts import (
+    HistoryFact, HistoryFactContext, HistoryFactKind, facts_readiness, iter_resolver_items,
+)
 from twicc.providers.compute_base import (
     _EMPTY_ANALYSIS,
     _EMPTY_FILE_PATHS,
@@ -925,6 +929,46 @@ def _changes_match_declared(change_paths: list[str], declared: frozenset[str]) -
             if change_path == declared_path or change_path.endswith("/" + declared_path):
                 return True
     return False
+
+
+# The orphan end event's owner is searched among the most recent execs declaring a patch or an MCP
+# call, batch and live alike: the owning script runs its nested calls just before the event.
+_ORPHAN_EXEC_WINDOW = 50
+# The live window: one family's facts (``patch`` or ``mcp``) below a line, newest first.
+_EXEC_TARGET_FACTS = PreparedValues(
+    lambda session_id, key, before_line: SessionHistoryFact.objects.filter(
+        session_id=session_id, kind=HistoryFactKind.CODE_EXEC_TARGET, key=key, line_num__lt=before_line,
+    ).order_by("-line_num").values_list("line_num", "data")[:_ORPHAN_EXEC_WINDOW],
+    session_id="\0prepared-session", key="\0prepared-key", before_line=987654321,
+)
+
+
+def _orphan_end_owner(
+    records, *, is_patch: bool, change_paths: list[str], mcp_qualified: str | None,
+) -> str | None:
+    """The exec owning a nested end event, among ``(call_id, targets)`` records newest first.
+
+    The newest exec whose declared targets match the event wins: a patch path matching the
+    event's ``changes``, or the exact MCP tool name. An exec whose patch paths are unknown
+    (built at run time, e.g. a template literal) cannot be excluded, so it wins when it is the
+    newest one left. Else the newest exec declaring a call of the same family; ``None`` when
+    there is none.
+    """
+    fallback = None
+    for call_id, targets in records:
+        if is_patch:
+            if not targets.has_patch:
+                continue
+            if not targets.patch_paths or _changes_match_declared(change_paths, targets.patch_paths):
+                return call_id
+        else:
+            if not targets.mcp_tools:
+                continue
+            if mcp_qualified is not None and mcp_qualified in targets.mcp_tools:
+                return call_id
+        if fallback is None:
+            fallback = call_id
+    return fallback
 
 
 def _wait_cell_id_from_payload(payload: dict | None) -> str | None:
@@ -2448,8 +2492,8 @@ class CodexSessionCompute(BaseSessionCompute):
         # read by :meth:`_remap_orphan_end_event` to rebind the orphan
         # event (whose ``call_id`` is the nested ``exec-<uuid>``) to the
         # outer ``exec`` call — declared-target match first (patch paths
-        # / MCP tool name), recency as fallback. Bounded (last 50
-        # entries) and freed in :meth:`end_session_compute`.
+        # / MCP tool name), recency as fallback. Bounded (last
+        # ``_ORPHAN_EXEC_WINDOW`` entries) and freed in :meth:`end_session_compute`.
         self._code_exec_targets: dict[str, list[tuple[str, CodeModeScriptTargets]]] = {}
         # {session_id: {process_id: owner_call_id}}. For every unified-exec
         # process an output announced as still running, the call that owns
@@ -3268,10 +3312,14 @@ class CodexSessionCompute(BaseSessionCompute):
            paths) for ``FileChange``, the exact
            ``mcp__<server>__<tool>`` name from the event's ``invocation``
            for ``McpToolCall``;
+           An exec whose patch paths are unknown (unresolvable script)
+           cannot be excluded: it wins when it is the most recent one left;
         2. else the most recent exec declaring a call of the same family
-           (covers the unresolvable-script case; the canonical wrappers
-           run their nested calls synchronously, so recency is right in
-           practice).
+           (the canonical wrappers run their nested calls synchronously, so
+           recency is right in practice).
+
+        Both steps look at the last ``_ORPHAN_EXEC_WINDOW`` registered execs
+        only (:func:`_orphan_end_owner`, shared with the live path).
 
         An exited process's ``CommandExecution`` needs no heuristic: its
         ``process_id`` is an exact key into ``_process_owners``.
@@ -3300,26 +3348,12 @@ class CodexSessionCompute(BaseSessionCompute):
             change_paths = (
                 [p for p in changes if isinstance(p, str)] if isinstance(changes, dict) else []
             )
-            fallback: str | None = None
-            for exec_call_id, targets in reversed(records):
-                if not targets.has_patch:
-                    continue
-                if targets.patch_paths and _changes_match_declared(change_paths, targets.patch_paths):
-                    return exec_call_id
-                if fallback is None:
-                    fallback = exec_call_id
-            return fallback if fallback is not None else naive_tool_use_id
+            owner = _orphan_end_owner(reversed(records), is_patch=True, change_paths=change_paths, mcp_qualified=None)
+            return owner if owner is not None else naive_tool_use_id
         if event_type == "McpToolCall":
-            qualified = _mcp_end_qualified_name(payload)
-            fallback = None
-            for exec_call_id, targets in reversed(records):
-                if not targets.mcp_tools:
-                    continue
-                if qualified is not None and qualified in targets.mcp_tools:
-                    return exec_call_id
-                if fallback is None:
-                    fallback = exec_call_id
-            return fallback if fallback is not None else naive_tool_use_id
+            owner = _orphan_end_owner(reversed(records), is_patch=False, change_paths=[],
+                                      mcp_qualified=_mcp_end_qualified_name(payload))
+            return owner if owner is not None else naive_tool_use_id
         return naive_tool_use_id
 
     def _remap_wait_result_id(
@@ -3623,57 +3657,67 @@ class CodexSessionCompute(BaseSessionCompute):
         changes: object = None,
         mcp_qualified: str | None = None,
     ) -> str:
-        """Live equivalent of :meth:`_remap_orphan_end_event`.
-
-        Walks the preceding code-mode ``exec`` custom_tool_calls (newest
-        first, through target facts or bounded stale raw pages), re-extracts each
-        script, and returns the first whose declared targets match the
-        event — patch paths against ``changes`` for ``FileChange``,
-        the exact ``mcp_qualified`` name for ``McpToolCall``; the
-        newest exec declaring a call of the same family is kept as the
-        recency fallback. Returns ``fallback`` when nothing qualifies,
-        so the live link is still created (just under the naive id).
+        """Live equivalent of :meth:`_remap_orphan_end_event`: the same rule
+        (:func:`_orphan_end_owner`) over the same window of execs
+        (:meth:`_recent_exec_targets`). Returns ``fallback`` when nothing
+        qualifies, so the live link is still created (just under the naive id).
         """
-        is_patch = event_type == "FileChange"
         change_paths = (
             [p for p in changes if isinstance(p, str)] if isinstance(changes, dict) else []
         )
-        recency_fallback: str | None = None
-        candidates = iter_resolver_items(
-            session_id, HistoryFactKind.CODE_EXEC_TARGET, "patch" if is_patch else "mcp", before_line=max_line_num,
+        owner = _orphan_end_owner(
+            self._recent_exec_targets(session_id, max_line_num),
+            is_patch=event_type == "FileChange", change_paths=change_paths, mcp_qualified=mcp_qualified,
         )
-        for candidate in candidates:
+        return owner if owner is not None else fallback
+
+    def _recent_exec_targets(self, session_id: str, max_line_num: int) -> list[tuple[str, CodeModeScriptTargets]]:
+        """The last ``_ORPHAN_EXEC_WINDOW`` execs below a line declaring a patch or an MCP call,
+        newest first, as ``(call_id, targets)`` — the batch's ``_code_exec_targets`` at that line.
+
+        A current session reads them from its ``CODE_EXEC_TARGET`` facts, which hold the call id
+        and the declared targets (one fact per family, on the call line): two indexed reads, no
+        item loaded. An outdated session re-extracts each script from raw pages.
+        """
+        ready = facts_readiness(session_id)
+        if ready is None:
+            return []
+        if ready:
+            calls = {}
+            for key in ("patch", "mcp"):
+                for line_num, data in _EXEC_TARGET_FACTS(session_id=session_id, key=key, before_line=max_line_num):
+                    call_id, has_patch, paths, tools = calls.get(line_num, (data["call_id"], False, frozenset(), frozenset()))
+                    if key == "patch":
+                        has_patch, paths = True, frozenset(data["paths"])
+                    else:
+                        tools = frozenset(data["tools"])
+                    calls[line_num] = (call_id, has_patch, paths, tools)
+            return [(calls[line][0], CodeModeScriptTargets(*calls[line][1:]))
+                    for line in sorted(calls, reverse=True)[:_ORPHAN_EXEC_WINDOW]]
+        records = []
+        for candidate in iter_resolver_items(
+            session_id, HistoryFactKind.CODE_EXEC_TARGET, "patch", before_line=max_line_num,
+        ):
             try:
-                load_current([candidate])
                 parsed = orjson.loads(effective_current(candidate))
             except orjson.JSONDecodeError:
                 continue
-            if not isinstance(parsed, dict):
-                continue
-            if parsed.get("type") != _TYPE_RESPONSE_ITEM:
+            if not isinstance(parsed, dict) or parsed.get("type") != _TYPE_RESPONSE_ITEM:
                 continue
             payload = _payload(parsed)
             if payload is None or payload.get("type") != "custom_tool_call":
                 continue
-            if payload.get("name") != _CODE_MODE_EXEC_TOOL:
+            if _tool_use_name(payload) != _CODE_MODE_EXEC_TOOL:
                 continue
             call_id = payload.get("call_id")
-            if not isinstance(call_id, str) or not call_id:
+            if not isinstance(call_id, str) or not call_id.strip():
                 continue
             targets = _script_targets(payload.get("input"))
-            if is_patch:
-                if not targets.has_patch:
-                    continue
-                if targets.patch_paths and _changes_match_declared(change_paths, targets.patch_paths):
-                    return call_id
-            else:
-                if not targets.mcp_tools:
-                    continue
-                if mcp_qualified is not None and mcp_qualified in targets.mcp_tools:
-                    return call_id
-            if recency_fallback is None:
-                recency_fallback = call_id
-        return recency_fallback if recency_fallback is not None else fallback
+            if targets.has_patch or targets.mcp_tools:
+                records.append((call_id, targets))
+                if len(records) == _ORPHAN_EXEC_WINDOW:
+                    break
+        return records
 
     def _lookup_code_cell_call_id(
         self,
@@ -6059,14 +6103,14 @@ class CodexSessionCompute(BaseSessionCompute):
                 # apply_patch or MCP call, so the later orphan
                 # ``FileChange`` / ``McpToolCall`` can be
                 # rebound to them (see _remap_orphan_end_event). Bounded
-                # to the last 50 records per session.
+                # to the last ``_ORPHAN_EXEC_WINDOW`` records per session.
                 targets = None
                 if sub_type == "custom_tool_call" and name == _CODE_MODE_EXEC_TOOL:
                     targets = _script_targets(payload.get("input"))
                     if targets.has_patch or targets.mcp_tools:
                         records = self._code_exec_target_map(session_id)
                         records.append((call_id, targets))
-                        del records[:-50]
+                        del records[:-_ORPHAN_EXEC_WINDOW]
                 # ``spawn_agent`` is the only agent-spawning tool today.
                 # Always background — see :meth:`extract_task_tool_uses`.
                 # ``name`` is the *qualified* one, so it matches the v2

@@ -137,23 +137,102 @@ def test_plan_goal_and_token_cold_contexts(session, current):
     assert_sql(queries)
 
 
-@pytest.mark.parametrize("current", [False, True])
-def test_orphan_target_exhaustive_matching_and_recency_fallback(session, current):
-    records = [call("old", "exec", type="custom_tool_call",
-                    input='await tools.mcp__server__old({});'),
-               *[call(f"new-{i}", "exec", type="custom_tool_call",
-                      input='await tools.mcp__server__new({});') for i in range(55)],
-               call("patch", "exec", type="custom_tool_call",
-                    input='await tools.apply_patch("*** Begin Patch\\n*** Add File: x.py\\n+x\\n*** End Patch");')]
+def exec_call(id, script):
+    return call(id, "exec", type="custom_tool_call", input=script)
+
+
+def patch_script(path):
+    return f'await tools.apply_patch("*** Begin Patch\\n*** Add File: {path}\\n+x\\n*** End Patch");'
+
+
+# Paths built at run time: the script parser cannot resolve them.
+UNKNOWN_PATCH = 'const p="/repo";await tools.apply_patch(`*** Begin Patch\n*** Add File: ${p}/a.txt\n+x\n*** End Patch`);'
+
+
+def orphan_owners(session, records, line, event_type, current, **match):
+    """The live owner (facts or raw pages) and the batch owner of a nested end event at ``line``."""
     persist(session, records, current)
+    live = CodexSessionCompute()._lookup_orphan_end_exec_call_id(
+        session.id, line, "fallback", event_type=event_type, **match)
+    batch = CodexSessionCompute()
+    batch.begin_session_compute("batch-owner")
+    for record in records[:line - 1]:
+        batch.analyze_content(record, session_id="batch-owner", tool_use_map={})
+    if event_type == "FileChange":
+        item = {"type": "FileChange", "id": "exec-orphan", "changes": match.get("changes") or {}}
+    else:
+        server, tool = match["mcp_qualified"].split("__")[1:]
+        item = {"type": "McpToolCall", "id": "exec-orphan", "invocation": {"server": server, "tool": tool}}
+    owner = batch._remap_orphan_end_event(event("item_completed", item=item), "exec-orphan", session_id="batch-owner")
+    return live, "fallback" if owner == "exec-orphan" else owner
+
+
+@pytest.mark.parametrize("current", [False, True])
+@pytest.mark.parametrize(("line", "event_type", "match", "expected"), [
+    # Beyond the window of the last 50 declaring execs (both families together): recency.
+    (58, "McpToolCall", {"mcp_qualified": "mcp__server__old"}, "new-54"),
+    (58, "McpToolCall", {"mcp_qualified": "mcp__server__absent"}, "new-54"),
+    (58, "FileChange", {"changes": {"/tmp/x.py": {}}}, "patch"),
+    (57, "FileChange", {"changes": {"x.py": {}}}, "fallback"),
+    (57, "McpToolCall", {"mcp_qualified": "mcp__server__new"}, "new-54"),
+])
+def test_orphan_owner_is_searched_in_the_batch_window(session, current, line, event_type, match, expected):
+    records = [exec_call("old", "await tools.mcp__server__old({});"),
+               *[exec_call(f"new-{i}", "await tools.mcp__server__new({});") for i in range(55)],
+               exec_call("patch", patch_script("x.py"))]
+    assert orphan_owners(session, records, line, event_type, current, **match) == (expected, expected)
+
+
+@pytest.mark.parametrize("current", [False, True])
+@pytest.mark.parametrize(("scripts", "expected"), [
+    # Newest first, an exec of unknown paths cannot be excluded: it wins over an older match.
+    (["matching", "unknown"], "unknown"),
+    # An exec of other known paths is skipped on the way.
+    (["matching", "unknown", "other"], "unknown"),
+    (["unknown", "matching", "other"], "matching"),
+    # Known paths only: the match, else the newest patch exec.
+    (["matching", "other"], "matching"),
+    (["other", "other-2"], "other-2"),
+])
+def test_an_exec_of_unknown_patch_paths_owns_the_change_when_newest(session, current, scripts, expected):
+    sources = {"matching": patch_script("docs/a.txt"), "other": patch_script("docs/b.txt"),
+               "other-2": patch_script("docs/c.txt"), "unknown": UNKNOWN_PATCH}
+    records = [exec_call(name, sources[name]) for name in scripts]
+    owners = orphan_owners(session, records, len(records) + 1, "FileChange", current,
+                           changes={"/repo/docs/a.txt": {}})
+    assert owners == (expected, expected)
+
+
+@pytest.mark.parametrize("current", [False, True])
+def test_the_orphan_window_counts_both_families(session, current):
+    # 49 patch execs and one newer MCP exec fill the window: the older matching MCP exec is out.
+    records = [exec_call("old-mcp", "await tools.mcp__server__old({});"),
+               *[exec_call(f"patch-{i}", patch_script(f"docs/{i}.txt")) for i in range(49)],
+               exec_call("new-mcp", "await tools.mcp__server__new({});")]
+    owners = orphan_owners(session, records, 52, "McpToolCall", current, mcp_qualified="mcp__server__old")
+    assert owners == ("new-mcp", "new-mcp")
+
+
+@pytest.mark.parametrize("current", [False, True])
+def test_execs_without_nested_targets_stay_out_of_the_orphan_window(session, current):
+    records = [exec_call("matching", patch_script("docs/a.txt")),
+               *[exec_call(f"shell-{i}", "await tools.exec_command({cmd: 'ls'});") for i in range(55)]]
+    owners = orphan_owners(session, records, 57, "FileChange", current, changes={"/repo/docs/a.txt": {}})
+    assert owners == ("matching", "matching")
+
+
+def test_current_orphan_lookup_reads_facts_only(session):
+    records = [exec_call(f"patch-{i}", patch_script(f"docs/{i}.txt")) for i in range(60)]
+    records.append(exec_call("mcp", "await tools.mcp__server__tool({});"))
+    persist(session, records, True)
     compute = CodexSessionCompute()
     with CaptureQueriesContext(connection) as queries:
-        lookup = compute._lookup_orphan_end_exec_call_id
-        assert lookup(session.id, 58, "fallback", event_type="McpToolCall", mcp_qualified="mcp__server__old") == "old"
-        assert lookup(session.id, 58, "fallback", event_type="McpToolCall", mcp_qualified="absent") == "new-54"
-        assert lookup(session.id, 58, "fallback", event_type="FileChange", changes={"/tmp/x.py": {}}) == "patch"
-        assert lookup(session.id, 57, "fallback", event_type="FileChange", changes={"x.py": {}}) == "fallback"
-    assert_sql(queries)
+        # The only match is past the window: every candidate of the window is examined.
+        assert compute._lookup_orphan_end_exec_call_id(
+            session.id, 62, "fallback", event_type="FileChange", changes={"/r/docs/0.txt": {}}) == "patch-59"
+    sql = [query["sql"] for query in queries]
+    assert not any('"core_sessionitem' in query for query in sql), sql
+    assert len(sql) == 3, sql  # the readiness, then one read per family
 
 
 def test_invalid_indexed_source_does_not_hide_older_valid_call(session):

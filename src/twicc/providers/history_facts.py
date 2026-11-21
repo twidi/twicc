@@ -322,6 +322,12 @@ def _readiness_session(session_id: str) -> Session | None:
     return session
 
 
+def facts_readiness(session_id: str) -> bool | None:
+    """Whether a session's facts are current, ``None`` for no such session (once per live slice)."""
+    session = _readiness_session(session_id)
+    return None if session is None else history_facts_are_current(session)
+
+
 def iter_resolver_items(
     session_id: str, kind: str | None, key: str | None = None, *, before_line: int = 2**63 - 1, oldest_first: bool = False,
 ) -> Iterator[SessionItem]:
