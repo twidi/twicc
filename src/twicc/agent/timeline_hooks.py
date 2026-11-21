@@ -201,6 +201,7 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
         prev_state=prev.state, prev_awaiting=prev.awaiting, prev_work=prev.work,
         new_state=new_state, new_awaiting=new_awaiting, new_work=new_work,
         request_type=getattr(pending, "request_type", None), tool_name=getattr(pending, "tool_name", None),
+        auto_deny_armed=getattr(pending, "auto_deny_at", None) is not None,
     )
     specs = _managed_specs(agent, specs)
     specs = [spec._replace(data={**spec.data, "message_refs": message_refs})

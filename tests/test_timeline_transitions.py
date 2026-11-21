@@ -57,6 +57,20 @@ def test_awaiting_input_follows_the_flag_and_carries_the_request():
                 new_state="assistant_turn", new_awaiting=False) == ["awaiting_input.ended"]
 
 
+def test_an_armed_opening_request_marks_the_wait():
+    got = specs(prev_state="assistant_turn", new_state="assistant_turn", new_awaiting=True,
+                request_type="tool_approval", tool_name="Bash", auto_deny_armed=True)
+    assert got == [EventSpec("awaiting_input.started",
+                             {"request_type": "tool_approval", "tool_name": "Bash", "auto_deny_armed": True})]
+
+
+def test_a_request_added_to_an_open_wait_writes_nothing():
+    # Pin test (passes before the change too): spec §4, one wait, one row; a second request while the
+    # interval is open gives no started row.
+    assert specs(prev_state="assistant_turn", prev_awaiting=True, new_state="assistant_turn", new_awaiting=True,
+                 request_type="ask_user_question", tool_name="AskUserQuestion") == []
+
+
 def test_death_closes_the_turn_and_the_wait_with_no_background_work():
     got = specs(prev_state="assistant_turn", prev_awaiting=True, prev_work=WORK, new_state="dead", new_work=WORK)
     assert got == [EventSpec("turn.ended", {"background_work": None}), EventSpec("awaiting_input.ended", {})]

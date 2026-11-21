@@ -452,3 +452,37 @@ def test_an_auto_denied_wait_ends_with_the_auto_denied_reason(project):
     reasons = list(TimelineEvent.objects.filter(
         session_id="autodeny", kind=TimelineKind.AWAITING_INPUT_ENDED).order_by("id").values_list("reason", flat=True))
     assert reasons == ["auto_denied", ""]
+
+
+def test_an_armed_wait_records_the_arming_on_both_rows(project):
+    armed = SimpleNamespace(request_type="tool_approval", tool_name="Bash", auto_deny_at=123.0)
+    agent = SimpleNamespace(session_id="armed", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False,
+                            process_run=None, pending_requests=(armed,), kill_reason=None, error=None,
+                            is_hybrid=False, auto_denied_request_ids=set())
+    record_process_changes(agent, ProcessSnapshot("assistant_turn", False, None),
+                           new_state="assistant_turn", new_awaiting=True, new_work=None)
+    agent.pending_requests = ()
+    record_process_changes(agent, ProcessSnapshot("assistant_turn", True, None),
+                           new_state="assistant_turn", new_awaiting=False, new_work=None)
+    started = TimelineEvent.objects.get(session_id="armed", kind=TimelineKind.AWAITING_INPUT_STARTED)
+    ended = TimelineEvent.objects.get(session_id="armed", kind=TimelineKind.AWAITING_INPUT_ENDED)
+    assert started.data == {"request_type": "tool_approval", "tool_name": "Bash", "auto_deny_armed": True}
+    # A human answered: the ended row inherits the arming, never a delay.
+    assert ended.data == {"request_type": "tool_approval", "tool_name": "Bash", "auto_deny_armed": True,
+                          "auto_deny_after": None}
+    assert ended.reason == ""
+
+
+def test_an_unarmed_wait_stores_no_arming_field(project):
+    question = SimpleNamespace(request_type="ask_user_question", tool_name="AskUserQuestion", auto_deny_at=None)
+    agent = SimpleNamespace(session_id="plain", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False,
+                            process_run=None, pending_requests=(question,), kill_reason=None, error=None,
+                            is_hybrid=False, auto_denied_request_ids=set())
+    record_process_changes(agent, ProcessSnapshot("assistant_turn", False, None),
+                           new_state="assistant_turn", new_awaiting=True, new_work=None)
+    agent.pending_requests = ()
+    record_process_changes(agent, ProcessSnapshot("assistant_turn", True, None),
+                           new_state="assistant_turn", new_awaiting=False, new_work=None)
+    started = TimelineEvent.objects.get(session_id="plain", kind=TimelineKind.AWAITING_INPUT_STARTED)
+    ended = TimelineEvent.objects.get(session_id="plain", kind=TimelineKind.AWAITING_INPUT_ENDED)
+    assert "auto_deny_armed" not in started.data and "auto_deny_armed" not in ended.data

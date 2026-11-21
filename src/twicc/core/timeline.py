@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 class SessionCreatedData(NamedTuple):
@@ -97,12 +97,16 @@ class CompactionCompletedData(NamedTuple):
 class AwaitingInputStartedData(NamedTuple):
     request_type: str | None = None
     tool_name: str | None = None
+    # True when the opening request is armed for auto-deny; stored only when true; inherited by the ended row.
+    auto_deny_armed: bool | None = None
 
 
 class AwaitingInputEndedData(NamedTuple):
-    # The first two fields repeat AwaitingInputStartedData (inherited, see STARTED_OF).
+    # The first three fields repeat AwaitingInputStartedData (inherited, see STARTED_OF).
     request_type: str | None = None
     tool_name: str | None = None
+    # True when the opening request is armed for auto-deny; stored only when true; inherited from the started row.
+    auto_deny_armed: bool | None = None
     # Set with reason "auto_denied": the delay (seconds) TwiCC waited before denying the request.
     auto_deny_after: int | None = None
     # One answer record per question closed during the interval (``twicc.providers.question_answers``).
@@ -305,6 +309,9 @@ def validate_data(kind: str, data: dict | None) -> dict:
         # Same for the answer records: rows without answers keep their stored shape.
         if payload_type is AwaitingInputEndedData and payload["answers"] is None:
             payload.pop("answers")
+        # Unarmed waits keep their stored shape: the arming flag exists only when true.
+        if payload_type in (AwaitingInputStartedData, AwaitingInputEndedData) and payload["auto_deny_armed"] is None:
+            payload.pop("auto_deny_armed")
         if payload_type is MessageSentData:
             for name in ("answers", "answers_typed_text"):
                 if payload[name] is None:
@@ -331,6 +338,7 @@ def process_transition_events(
     new_work: dict | None,
     request_type: str | None = None,
     tool_name: str | None = None,
+    auto_deny_armed: bool = False,
 ) -> list[EventSpec]:
     """Events of one ``ProcessRun`` change, ends first, then starts.
 
@@ -357,7 +365,12 @@ def process_transition_events(
         ends.append(EventSpec(TimelineKind.AWAITING_INPUT_ENDED, {}))
     elif new_awaiting and not prev_awaiting:
         starts.append(EventSpec(
-            TimelineKind.AWAITING_INPUT_STARTED, {"request_type": request_type, "tool_name": tool_name},
+            TimelineKind.AWAITING_INPUT_STARTED,
+            {
+                "request_type": request_type,
+                "tool_name": tool_name,
+                **({"auto_deny_armed": True} if auto_deny_armed else {}),
+            },
         ))
 
     return ends + starts
