@@ -186,7 +186,8 @@ class TimelineListener:
         self._compaction_text = DEFAULT_COMPACTION_TEXT
         #: The page's peer speech templates, known keys only; a missing key reads ``DEFAULT_PEER_TEXTS``.
         self._peer_texts = {}
-        #: The candidate text of each pending peer row, rebuilt by every refresh from the current facts.
+        #: The candidate text of each pending peer row: built by the refresh that admits it, rebuilt from the current
+        #: facts for the queue head by every refresh and by the selection.
         self._peer_sentences = {}
         #: Pending fixed-text rows a non-fresh recovery hands back, read by id at the first refresh.
         self._restore = set()
@@ -614,20 +615,28 @@ class TimelineListener:
                         self._drop_final(final['ending_id'])
                     else:
                         self.pending.remove(event)
-            peer_ids = [event['id'] for event in self.pending if is_peer_speech_row(event)]
-            facts = await sync_to_async(_peer_facts)(peer_ids) if peer_ids else {}
+            # Facts are read for the peer rows this refresh admits (no sentence yet) and for the queue head, the row
+            # offered next. A checked row behind the head keeps its sentence: ``_select`` re-reads the facts of the
+            # head before it speaks, so waiting peer rows cost no query per refresh.
+            head = self.pending[0] if self.pending and is_peer_speech_row(self.pending[0]) else None
+            candidates = [event for event in self.pending if is_peer_speech_row(event)
+                          and (event is head or event['id'] not in self._peer_sentences)]
+            facts = await sync_to_async(_peer_facts)([event['id'] for event in candidates]) if candidates else {}
             if self.active is not active or epoch != self._epoch:
                 return
+            pending_ids = {event['id'] for event in self.pending}
+            self._peer_sentences = {event_id: text for event_id, text in self._peer_sentences.items()
+                                    if event_id in pending_ids}
             # A peer row no longer read (settled, a withdrawal never preceded by its request, or gone) leaves the
             # queue without being consumed, like on the web reader.
-            self._peer_sentences = {}
-            for event in list(self.pending):
-                if is_peer_speech_row(event):
-                    text = self._peer_sentence(event, facts.get(event['id']))
-                    if text is None:
+            for event in candidates:
+                text = self._peer_sentence(event, facts.get(event['id']))
+                if text is None:
+                    if event in self.pending:
                         self.pending.remove(event)
-                    else:
-                        self._peer_sentences[event['id']] = text
+                    self._peer_sentences.pop(event['id'], None)
+                else:
+                    self._peer_sentences[event['id']] = text
             self._caught_up = True
             await self._reconcile_policy(policy)
             if self.active is active and epoch == self._epoch:

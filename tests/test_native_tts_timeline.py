@@ -1906,10 +1906,14 @@ async def test_a_settled_request_or_message_is_dropped_and_not_consumed(harness,
     last = await received(3, later)
     await h.listener.enable(activation())
     assert [e['id'] for e in h.listener.pending] == [row.id, request.id, last.id]
-    # Settled before the refresh builds the sentence.
+    # Settled before the refresh rebuilds the head's sentence: the head leaves. The checked request behind it keeps
+    # its place until it is the head.
     await PeerMessage.objects.filter(pk=message.pk).aupdate(status=PeerMessageStatus.DELIVERED)
     await Peer.objects.filter(pk='newcomer').aupdate(state=PeerState.ACTIVE, name='Mallory')
     await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [request.id, last.id]
+    # Settled before its selection: the selection re-reads the facts and drops it.
+    assert await read_next(h) is None
     assert [e['id'] for e in h.listener.pending] == [last.id]
     # Settled between the refresh and the selection.
     await PeerMessage.objects.filter(pk=later.pk).aupdate(status=PeerMessageStatus.REFUSED)
@@ -2121,6 +2125,33 @@ async def test_a_refresh_without_pending_peer_rows_reads_no_facts(harness, monke
     await h.listener.enable(activation())
     await h.listener.refresh()
     assert [e['id'] for e in h.listener.pending] == [row.id]
+    await h.registry.shutdown()
+
+
+async def test_a_refresh_reads_facts_for_the_head_and_the_newly_admitted_peer_rows_only(harness, peer, monkeypatch):
+    h = harness
+    first, second, third = [await peer_row('peer.accepted', second) for second in (1, 2, 3)]
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id, third.id]
+    calls = []
+    real = native_timeline._peer_facts
+
+    def recording(event_ids):
+        calls.append(list(event_ids))
+        return real(event_ids)
+
+    monkeypatch.setattr(native_timeline, '_peer_facts', recording)
+    # The rows behind the head were checked by an earlier refresh: only the head is read again.
+    await h.listener.refresh()
+    assert calls and all(ids == [first.id] for ids in calls), calls
+    # A row this refresh admits is read with the head.
+    calls.clear()
+    fourth = await peer_row('peer.accepted', 4)
+    await h.listener.refresh()
+    assert calls[0] == [first.id, fourth.id], calls
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id, third.id, fourth.id]
+    assert await read_all(h) == [('Alice accepted your pairing request.', 'Peer messaging.')] + [
+        ('Alice accepted your pairing request.', '')] * 3
     await h.registry.shutdown()
 
 
