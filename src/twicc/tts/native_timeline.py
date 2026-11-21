@@ -29,6 +29,8 @@ from twicc.tts.peer_speech import (
     DEFAULT_PEER_TEXTS, announcement_parts, context_session, fill_peer_text, is_peer_speech_row, peer_speech_sentence,
 )
 from twicc.tts.peer_speech_facts import PeerSpeechFacts, peer_speech_facts
+from twicc.tts.stop_speech import DEFAULT_STOP_TEXTS, STOP_KEY_BY_WIRE, is_stop_speech_row, stop_speech_key
+from twicc.tts.stop_speech_facts import unhandled_stops
 from twicc.tts.wait_speech import DEFAULT_WAIT_TEXTS, is_wait_speech_row, wait_speech_key
 from twicc.tts.wait_speech_facts import open_waits
 from twicc.workspaces import read_workspaces
@@ -190,6 +192,9 @@ class TimelineListener:
         self._peer_texts = {}
         #: The page's wait sentences, known keys only; a missing key reads ``DEFAULT_WAIT_TEXTS``.
         self._wait_texts = {}
+        #: The page's stop sentences by category key, from the stop wire keys of ``wait_texts``; a missing key reads
+        #: ``DEFAULT_STOP_TEXTS``.
+        self._stop_texts = {}
         #: The candidate text of each pending peer row: built by the refresh that admits it, rebuilt from the current
         #: facts for the queue head by every refresh and by the selection.
         self._peer_sentences = {}
@@ -311,6 +316,9 @@ class TimelineListener:
                             if key in DEFAULT_PEER_TEXTS}
         self._wait_texts = {key: text for key, text in (activation.get('wait_texts') or {}).items()
                             if key in DEFAULT_WAIT_TEXTS}
+        # The stop sentences travel in ``wait_texts`` under their wire keys (stops spec, section 11).
+        self._stop_texts = {STOP_KEY_BY_WIRE[key]: text for key, text in (activation.get('wait_texts') or {}).items()
+                            if key in STOP_KEY_BY_WIRE}
         self._peer_sentences = {}
         self.finals = dict.fromkeys(activation.get('pending_final_ending_ids', []))
         self.final_entries = {}
@@ -419,9 +427,17 @@ class TimelineListener:
         return (final['speech_time'], final['ending_id']) if final else (event['occurred_at'], event['id'])
 
     def _is_fixed_text(self, event: dict) -> bool:
-        """A row read as a fixed text, never summarized, in both reading modes: a manual compaction, or a peer row or
-        a wait row timeline speech reads."""
-        return _is_manual_compaction(event) or is_peer_speech_row(event) or is_wait_speech_row(event)
+        """A row read as a fixed text, never summarized, in both reading modes: a manual compaction, or a peer row, a
+        wait row or a stop row timeline speech reads."""
+        return (_is_manual_compaction(event) or is_peer_speech_row(event) or is_wait_speech_row(event)
+                or is_stop_speech_row(event))
+
+    @staticmethod
+    def _is_written_at_once(event: dict) -> bool:
+        """A wait or stop row: the agent writes it at once, while the last messages of its turn can arrive later
+        through the file watcher. Its reading carries the ``wait`` mark and moves no watermark (waits spec,
+        section 9; stops spec, section 11)."""
+        return is_wait_speech_row(event) or is_stop_speech_row(event)
 
     def _kept_in_final_only(self, event):
         """In the final-message mode, only final messages and fixed-text rows stay pending."""
@@ -434,6 +450,10 @@ class TimelineListener:
     def _wait_text(self, key: str) -> str:
         """The page's sentence of ``key``, else the English one (an older app, or a key the page lacks)."""
         return self._wait_texts.get(key) or DEFAULT_WAIT_TEXTS[key]
+
+    def _stop_text(self, key: str) -> str:
+        """The page's stop sentence of ``key``, else the English one (an older app, or a key the page lacks)."""
+        return self._stop_texts.get(key) or DEFAULT_STOP_TEXTS[key]
 
     def _peer_sentence(self, event: dict, fact: PeerSpeechFacts | None) -> str | None:
         """The text of a peer row from its current facts, ``None`` when it is no longer read (or has no facts)."""
@@ -452,6 +472,8 @@ class TimelineListener:
             return self._peer_sentences[event['id']]
         if is_wait_speech_row(event):
             return self._wait_text(wait_speech_key(event))
+        if is_stop_speech_row(event):
+            return self._stop_text(stop_speech_key(event))
         return event['data']['text']
 
     def _drop_final(self, ending_id):
@@ -805,7 +827,7 @@ class TimelineListener:
         await self.session.offer_candidate({'activation_id': self.active['activation_id'], 'event_id': event['id'],
                                             'identity': identity, 'text': self._spoken_text(event),
                                             'occurred_at': event['occurred_at'],
-                                            **({'wait': True} if is_wait_speech_row(event) else {}),
+                                            **({'wait': True} if self._is_written_at_once(event) else {}),
                                             **({'final_ending_id': self.final_entries[event['id']]['ending_id'],
                                                 'final_occurred_at': self.final_entries[event['id']]['speech_time']}
                                                if event['id'] in self.final_entries else {})})
@@ -899,6 +921,18 @@ class TimelineListener:
                         self.pending.pop(0)
                         await self._offer()
                         return
+                elif is_stop_speech_row(event):
+                    # Still unhandled now (no later turn of the session), just before its sentence is spoken. A stop
+                    # found handled leaves the queue without being consumed. A failed read raises: the stop stays at
+                    # the head. Separate from the open-wait check (stops spec, section 7).
+                    stops = await sync_to_async(unhandled_stops)([event_id])
+                    if (self.active is not active or epoch != self._epoch or not self._caught_up
+                            or not self.pending or self.pending[0]['id'] != event_id):
+                        return
+                    if stops.get(event_id) is not True:
+                        self.pending.pop(0)
+                        await self._offer()
+                        return
                 text = self._spoken_text(event)
             project = projects.get(event['project_id']) if event['project_id'] else None
             spoken = _spoken_project(project, projects) if project else None
@@ -955,7 +989,7 @@ class TimelineListener:
                 if final:
                     self._drop_final(final['ending_id'])
                 self.selected = {'event': event, 'reading_id': reading_id, 'generation': generation,
-                                 'context': context, 'final': bool(final), 'wait': is_wait_speech_row(event)}
+                                 'context': context, 'final': bool(final), 'wait': self._is_written_at_once(event)}
                 self._publish()
 
     async def started(self, reading: dict | str):
@@ -969,7 +1003,8 @@ class TimelineListener:
         if self.selected and reading['reading_id'] == self.selected['reading_id']:
             event = self.selected['event']
             occurred = timezone.datetime.fromisoformat(event['occurred_at'])
-            # Neither a final message nor a wait reading moves the watermark (waits spec, section 9).
+            # Neither a final message nor a wait or stop reading moves the watermark (waits spec, section 9; stops
+            # spec, section 11).
             if not self.selected.get('final') and not self.selected.get('wait'):
                 self.watermark = max(self.watermark, occurred) if self.watermark else occurred
             self.context = self.selected['context']

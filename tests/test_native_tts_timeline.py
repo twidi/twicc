@@ -2530,3 +2530,303 @@ async def test_a_pending_wait_survives_a_non_fresh_recovery_and_is_checked_again
     else:
         assert await read_next(h) == (QUESTION, 'Project. Session 2.')
     await h.registry.shutdown()
+
+
+# Stop rows (timeline speech error stops spec, sections 6 to 11).
+
+LIMIT = 'The session stopped: a usage limit is reached.'
+LIMIT_FR = "La session s'est arrêtée : une limite d'utilisation est atteinte."
+
+
+async def stop_row(second, stop_error='limit', session='s'):
+    return await sync_to_async(record_event_sync)('turn.ended', project_id='p', session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', actor='agent',
+        data={'stop_error': stop_error})
+
+
+async def turn_start(second, session='s'):
+    return await sync_to_async(record_event_sync)('turn.started', project_id='p', session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', actor='agent', data={})
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_stops_are_read_with_their_sentence_in_both_modes(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await stop_row(1, 'limit')
+    await stop_row(2, 'auth')
+    await stop_row(3, 'crash')
+    await stop_row(4, 'future')
+    await h.listener.enable(activation())
+    assert await read_all(h) == [
+        (LIMIT, 'Project. Session.'),
+        ('The session stopped: you need to log in again.', ''),
+        ('The session stopped on an error.', ''),
+        ('The session stopped on a provider error.', ''),
+    ]
+    await h.registry.shutdown()
+
+
+async def test_a_turn_end_without_stop_error_and_a_process_end_stay_silent(harness):
+    h = harness
+    await sync_to_async(record_event_sync)('turn.ended', project_id='p', session_id='s',
+        occurred_at=CLICK + timedelta(seconds=1), provider='codex', actor='agent', data={})
+    await sync_to_async(record_event_sync)('turn.ended', project_id='p', session_id='s',
+        occurred_at=CLICK + timedelta(seconds=2), provider='codex', actor='agent', data={'stop_error': ''})
+    await sync_to_async(record_event_sync)('process.ended', project_id='p', session_id='s',
+        occurred_at=CLICK + timedelta(seconds=3), provider='codex', actor='agent', reason='error',
+        data={'error': 'x'})
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('retried', [False, True])
+async def test_a_stop_retried_before_its_selection_is_dropped_not_consumed(harness, retried):
+    h = harness
+    await second_session()
+    msg = await event(1)
+    s = await stop_row(2, session='s2')
+    await h.listener.enable(activation())
+    await select(h, msg)
+    if retried:
+        await turn_start(3, session='s2')
+    await finish(h)
+    spoken = await read_next(h)
+    if retried:
+        assert spoken is None
+        assert len(h.opened) == 1
+        assert s.id not in h.listener.consumed
+        assert s.id not in h.session.listening['excluded_event_ids']
+        assert h.listener.pending == []
+    else:
+        assert spoken == (LIMIT, 'Session 2.')
+    await h.registry.shutdown()
+
+
+async def test_a_new_turn_of_another_session_does_not_handle_a_stop(harness):
+    h = harness
+    await second_session()
+    await stop_row(1)
+    await turn_start(2, session='s2')
+    await h.listener.enable(activation())
+    assert await read_all(h) == [(LIMIT, 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_a_failed_handled_state_read_keeps_the_stop_at_the_head(harness, monkeypatch):
+    h = harness
+    real = native_timeline.unhandled_stops
+
+    def failing(event_ids):
+        raise RuntimeError('database unavailable')
+
+    s = await stop_row(1)
+    await h.listener.enable(activation())
+    monkeypatch.setattr(native_timeline, 'unhandled_stops', failing)
+    with pytest.raises(RuntimeError):
+        await h.listener.select(s.id, str(uuid4()), h.session.generation + 1)
+    assert h.listener.pending[0]['id'] == s.id
+    assert s.id not in h.listener.consumed
+    assert h.opened == []
+    monkeypatch.setattr(native_timeline, 'unhandled_stops', real)
+    # A failed selection does not offer the head again: the next refresh does.
+    await h.listener.refresh()
+    assert await read_next(h) == (LIMIT, 'Project. Session.')
+    await h.registry.shutdown()
+
+
+async def test_the_open_wait_check_never_runs_for_a_stop(harness, monkeypatch):
+    h = harness
+
+    def forbidden(event_ids):
+        raise AssertionError('the open-wait check ran for a stop row')
+
+    monkeypatch.setattr(native_timeline, 'open_waits', forbidden)
+    await stop_row(1)
+    await h.listener.enable(activation())
+    assert await read_all(h) == [(LIMIT, 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_a_stop_before_listening_starts_is_not_read(harness):
+    h = harness
+    await stop_row(-5)
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    await h.registry.shutdown()
+
+
+async def test_a_stop_during_a_long_outage_is_not_read(harness):
+    h = harness
+    during = await stop_row(10)
+    after = await stop_row(51)
+    listen = {**activation(), 'protocol': 1, 'seq': 1, 'type': 'listen', 'fresh': True}
+    try:
+        await h.session.apply(listen)
+        await asyncio.gather(*tuple(h.listener._tasks))
+        assert h.listener.active['boundary'] == format_occurred_at(CLICK + timedelta(seconds=50))
+        assert [item['id'] for item in h.listener.pending] == [after.id]
+        assert during.id not in [item['id'] for item in h.listener.pending]
+        assert await read_next(h) == (LIMIT, 'Project. Session.')
+    finally:
+        await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_stop_at_or_before_the_shown_cutoff_is_not_read(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await h.listener.enable(activation())
+    await Session.objects.filter(pk='s').aupdate(hidden=True)
+    s = await stop_row(1)
+    await Session.objects.filter(pk='s').aupdate(hidden=False)
+    await event(2, kind='hidden.ended')
+    # One refresh: its range carries the stop, the shown cutoff drops it.
+    await h.listener.refresh()
+    assert h.listener.pending == []
+    assert s.id in h.listener.seen
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('change', ['muted', 'hidden'])
+async def test_a_stop_of_a_session_muted_or_hidden_after_admission_is_not_read(harness, change):
+    h = harness
+    s = await stop_row(1)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [s.id]
+    update = {'hidden': True} if change == 'hidden' else {'mute_on_user_turn': True}
+    await Session.objects.filter(pk='s').aupdate(**update)
+    assert await read_next(h) is None
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('include_muted', [False, True])
+async def test_a_stop_of_a_muted_session_is_read_only_when_muted_sessions_are_included(harness, include_muted):
+    h = harness
+    await Session.objects.filter(pk='s').aupdate(mute_on_user_turn=True)
+    await stop_row(1)
+    await h.listener.enable(activation(include_muted=include_muted))
+    assert await read_all(h) == ([(LIMIT, 'Project. Session.')] if include_muted else [])
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_stop_of_a_hidden_session_is_never_read(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await Session.objects.filter(pk='s').aupdate(hidden=True)
+    await stop_row(1)
+    await h.listener.enable(activation(include_muted=True))
+    assert h.listener.pending == []
+    await h.registry.shutdown()
+
+
+async def test_stop_templates_fill_the_sentences(harness):
+    h = harness
+    await stop_row(1, 'limit')
+    await stop_row(2, 'auth')
+    await h.listener.enable({**activation(), 'wait_texts': {'stopLimit': LIMIT_FR,
+                                                            'question': 'Une question vous attend.',
+                                                            'stopFuture': 'Ignored.'}})
+    assert h.listener._stop_texts == {'limit': LIMIT_FR}
+    assert h.listener._wait_texts == {'question': 'Une question vous attend.'}
+    # A key the page lacks reads its English sentence.
+    assert await read_all(h) == [(LIMIT_FR, 'Project. Session.'),
+                                 ('The session stopped: you need to log in again.', '')]
+    await h.registry.shutdown()
+
+
+async def test_an_activation_without_stop_texts_reads_english(harness):
+    h = harness
+    await stop_row(1)
+    await h.listener.enable({**activation(), 'wait_texts': {'question': 'Une question vous attend.'}})
+    assert h.listener._stop_texts == {}
+    assert await read_all(h) == [(LIMIT, 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_the_candidate_of_a_stop_is_marked_like_a_wait(harness):
+    h = harness
+    await event(1)
+    s = await stop_row(2)
+    await h.listener.enable(activation())
+    assert 'wait' not in h.session._candidate
+    await read_next(h)
+    await h.listener.refresh()
+    assert h.session._candidate['event_id'] == s.id
+    assert h.session._candidate['wait'] is True
+    frames = [frame for frame in h.session._frames if frame['type'] == 'candidate']
+    assert [frame.get('wait') for frame in frames if frame['event_id'] == s.id][-1] is True
+    assert all('wait' not in frame for frame in frames if frame['event_id'] != s.id)
+    await h.registry.shutdown()
+
+
+async def test_a_stop_reading_does_not_move_the_watermark(harness):
+    h = harness
+    s = await stop_row(40)
+    await h.listener.enable(activation())
+    await select(h, s)
+    assert h.listener.selected['wait'] is True
+    await finish(h)
+    assert h.listener.watermark is None
+    later = await event(30)
+    await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [later.id]
+    assert (await read_next(h))[0] == 'Message 30'
+    await h.registry.shutdown()
+
+
+async def test_a_started_stop_reading_is_not_interrupted_by_a_new_turn(harness):
+    h = harness
+    s = await stop_row(1)
+    await h.listener.enable(activation())
+    reading = await select(h, s)
+    await h.session.apply({'protocol': 1, 'type': 'started', 'seq': h.session.ack_seq + 1,
+                           'reading_id': reading, 'generation': h.session.playback['generation']})
+    await turn_start(2)
+    await h.listener.refresh()
+    assert h.session.playback['reading_id'] == reading
+    await finish(h, started=False)
+    assert h.session.playback is None
+    assert [body['text'] for body, _ in h.opened] == [LIMIT]
+    await h.registry.shutdown()
+
+
+async def test_stops_never_get_summaries(harness, fake_summaries):
+    h = harness
+    h.policy['summary'] = True
+    s = await stop_row(1)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [s.id]
+    assert fake_summaries.acquired == []
+    assert h.session._candidate == {**h.session._candidate, 'identity': None, 'text': LIMIT}
+    assert await read_all(h) == [(LIMIT, 'Project. Session.')]
+    assert fake_summaries.acquired == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('retried', [False, True])
+async def test_a_pending_stop_survives_a_non_fresh_recovery_and_is_checked_again(harness, retried):
+    h = harness
+    h.policy['final_only'] = True
+    await second_session()
+    first = await stop_row(1)
+    second = await stop_row(2, session='s2')
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id]
+    await select(h, first)  # second stays pending while first plays
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [second.id]
+    if retried:
+        await turn_start(3, session='s2')
+    await replace_native(h, recovery)
+    assert [e['id'] for e in h.listener.pending] == [second.id]
+    if retried:
+        assert await read_next(h) is None
+        assert second.id not in h.listener.consumed
+    else:
+        assert await read_next(h) == (LIMIT, 'Project. Session 2.')
+    await h.registry.shutdown()

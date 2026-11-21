@@ -206,6 +206,11 @@ def test_listen_accepts_wait_texts():
     assert parse_native_command(final_listen(wait_texts=texts))['wait_texts'] == texts
 
 
+def test_listen_accepts_stop_wire_keys_in_wait_texts():
+    texts = {'question': 'Une question vous attend.', 'stopLimit': "La session s'est arrêtée : une limite d'utilisation est atteinte."}
+    assert parse_native_command(final_listen(wait_texts=texts))['wait_texts'] == texts
+
+
 @pytest.mark.parametrize('value', [
     [], {'': 'x'}, {'a-b': 'x'}, {'question': ''}, {'question': 5}, {'question': 'x' * 1025},
     # 65 well-formed keys: only the entry count is wrong.
