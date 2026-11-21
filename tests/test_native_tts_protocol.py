@@ -199,3 +199,24 @@ def test_listen_accepts_peer_texts():
 def test_listen_rejects_bad_peer_texts(value):
     with pytest.raises(ValueError):
         parse_native_command(final_listen(peer_texts=value))
+
+
+def test_listen_accepts_wait_texts():
+    texts = {'question': 'Une question vous attend.', 'future': 'x'}
+    assert parse_native_command(final_listen(wait_texts=texts))['wait_texts'] == texts
+
+
+@pytest.mark.parametrize('value', [
+    [], {'': 'x'}, {'a-b': 'x'}, {'question': ''}, {'question': 5}, {'question': 'x' * 1025},
+    # 65 well-formed keys: only the entry count is wrong.
+    {f'k{chr(97 + i // 26)}{chr(97 + i % 26)}': 'x' for i in range(65)},
+    {'k' * 65: 'x'},
+])
+def test_listen_rejects_bad_wait_texts(value):
+    with pytest.raises(ValueError, match='wait_texts'):
+        parse_native_command(final_listen(wait_texts=value))
+
+
+def test_a_bad_peer_text_is_reported_with_its_field():
+    with pytest.raises(ValueError, match='peer_texts'):
+        parse_native_command(final_listen(peer_texts={'a-b': 'x'}))

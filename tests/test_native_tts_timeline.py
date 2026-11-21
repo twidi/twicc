@@ -2243,3 +2243,290 @@ async def test_a_pending_peer_row_survives_a_non_fresh_recovery(harness, peer):
     assert [e['id'] for e in h.listener.pending] == [second.id]
     assert await read_all(h) == [('Alice vous a envoyé un message.', 'Peer messaging.')]
     await h.registry.shutdown()
+
+
+# Wait rows (timeline speech waits spec, sections 4 to 9).
+
+QUESTION = 'A question is waiting for you.'
+
+
+async def wait_row(second, request_type='ask_user_question', tool_name='AskUserQuestion', session='s', **data):
+    return await sync_to_async(record_event_sync)('awaiting_input.started', project_id='p', session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', actor='agent',
+        data={'request_type': request_type, 'tool_name': tool_name, **data})
+
+
+async def wait_end(second, session='s'):
+    return await sync_to_async(record_event_sync)('awaiting_input.ended', project_id='p', session_id=session,
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', actor='agent', data={})
+
+
+async def second_session():
+    # A distinct ``file_path``: the column is unique, and the harness session holds the empty one.
+    await Session.objects.acreate(id='s2', project_id='p', provider='codex', title='Session 2',
+                                  file_path='/tmp/p/s2.jsonl')
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_waits_are_read_with_their_sentence_in_both_modes(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await wait_row(1)
+    await wait_row(2, 'tool_approval', 'ExitPlanMode')
+    await wait_row(3, 'tool_approval', 'Bash')
+    await wait_row(4, 'tool_approval', 'mcp__x__y')
+    await wait_row(5, 'unknown', 'Something')
+    await h.listener.enable(activation())
+    assert await read_all(h) == [
+        (QUESTION, 'Project. Session.'),
+        ('A plan is waiting for your approval.', ''),
+        ('A shell command is waiting for your approval.', ''),
+        ('An MCP tool is waiting for your approval.', ''),
+        ('A request is waiting for you.', ''),
+    ]
+    await h.registry.shutdown()
+
+
+async def test_an_armed_wait_and_a_hybrid_terminal_wait_stay_silent(harness):
+    h = harness
+    await wait_row(1, 'tool_approval', 'Bash', auto_deny_armed=True)
+    await wait_row(2, 'hybrid_terminal', None)
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('answered', [False, True])
+async def test_a_wait_answered_before_its_selection_is_dropped_not_consumed(harness, answered):
+    h = harness
+    await second_session()
+    msg = await event(1)
+    w = await wait_row(2, session='s2')
+    await h.listener.enable(activation())
+    await select(h, msg)
+    if answered:
+        await wait_end(3, session='s2')
+    await finish(h)
+    spoken = await read_next(h)
+    if answered:
+        assert spoken is None
+        assert len(h.opened) == 1
+        assert w.id not in h.listener.consumed
+        assert w.id not in h.session.listening['excluded_event_ids']
+        assert h.listener.pending == []
+    else:
+        assert spoken == (QUESTION, 'Session 2.')
+    await h.registry.shutdown()
+
+
+async def test_an_open_wait_is_read_even_when_an_older_wait_of_the_session_ended(harness):
+    h = harness
+    w1 = await wait_row(1)
+    await wait_end(2)
+    w3 = await wait_row(3)
+    await h.listener.enable(activation())
+    # No early drop: the open state is read at selection only.
+    assert [e['id'] for e in h.listener.pending] == [w1.id, w3.id]
+    assert await read_all(h) == [None, (QUESTION, 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_a_wait_already_open_when_listening_starts_is_not_read(harness):
+    h = harness
+    await wait_row(-5)
+    await h.listener.enable(activation())
+    assert h.listener.pending == []
+    await h.registry.shutdown()
+
+
+async def test_a_wait_opened_during_a_long_outage_is_not_read(harness):
+    h = harness
+    during = await wait_row(10)
+    after = await wait_row(51)
+    listen = {**activation(), 'protocol': 1, 'seq': 1, 'type': 'listen', 'fresh': True}
+    try:
+        await h.session.apply(listen)
+        await asyncio.gather(*tuple(h.listener._tasks))
+        assert h.listener.active['boundary'] == format_occurred_at(CLICK + timedelta(seconds=50))
+        assert [item['id'] for item in h.listener.pending] == [after.id]
+        assert during.id not in [item['id'] for item in h.listener.pending]
+        assert await read_next(h) == (QUESTION, 'Project. Session.')
+    finally:
+        await h.registry.shutdown()
+
+
+async def test_a_failed_open_state_read_keeps_the_wait_at_the_head(harness, monkeypatch):
+    h = harness
+    real = native_timeline.open_waits
+
+    def failing(event_ids):
+        raise RuntimeError('database unavailable')
+
+    w = await wait_row(1)
+    await h.listener.enable(activation())
+    monkeypatch.setattr(native_timeline, 'open_waits', failing)
+    with pytest.raises(RuntimeError):
+        await h.listener.select(w.id, str(uuid4()), h.session.generation + 1)
+    assert h.listener.pending[0]['id'] == w.id
+    assert w.id not in h.listener.consumed
+    assert h.opened == []
+    monkeypatch.setattr(native_timeline, 'open_waits', real)
+    # A failed selection does not offer the head again: the next refresh does.
+    await h.listener.refresh()
+    assert await read_next(h) == (QUESTION, 'Project. Session.')
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_wait_at_or_before_the_shown_cutoff_is_not_read(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await h.listener.enable(activation())
+    await Session.objects.filter(pk='s').aupdate(hidden=True)
+    w = await wait_row(1)
+    await Session.objects.filter(pk='s').aupdate(hidden=False)
+    await event(2, kind='hidden.ended')
+    # One refresh: its range carries the wait, the shown cutoff drops it.
+    await h.listener.refresh()
+    assert h.listener.pending == []
+    assert w.id in h.listener.seen
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('change', ['muted', 'hidden'])
+async def test_a_wait_of_a_session_muted_or_hidden_after_admission_is_not_read(harness, change):
+    h = harness
+    w = await wait_row(1)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [w.id]
+    update = {'hidden': True} if change == 'hidden' else {'mute_on_user_turn': True}
+    await Session.objects.filter(pk='s').aupdate(**update)
+    assert await read_next(h) is None
+    assert h.opened == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('include_muted', [False, True])
+async def test_a_wait_of_a_muted_session_is_read_only_when_muted_sessions_are_included(harness, include_muted):
+    h = harness
+    await Session.objects.filter(pk='s').aupdate(mute_on_user_turn=True)
+    await wait_row(1)
+    await h.listener.enable(activation(include_muted=include_muted))
+    assert await read_all(h) == ([(QUESTION, 'Project. Session.')] if include_muted else [])
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_a_wait_of_a_hidden_session_is_never_read(harness, final_only):
+    h = harness
+    h.policy['final_only'] = final_only
+    await Session.objects.filter(pk='s').aupdate(hidden=True)
+    await wait_row(1)
+    await h.listener.enable(activation(include_muted=True))
+    assert h.listener.pending == []
+    await h.registry.shutdown()
+
+
+async def test_wait_templates_fill_the_sentences(harness):
+    h = harness
+    await wait_row(1)
+    await wait_row(2, 'tool_approval', 'Bash')
+    await h.listener.enable({**activation(), 'wait_texts': {'question': 'Une question vous attend.',
+                                                            'future': 'Ignored.'}})
+    assert h.listener._wait_texts == {'question': 'Une question vous attend.'}
+    # A key the page lacks reads its English sentence.
+    assert await read_all(h) == [('Une question vous attend.', 'Project. Session.'),
+                                 ('A shell command is waiting for your approval.', '')]
+    await h.registry.shutdown()
+
+
+async def test_an_activation_without_wait_texts_reads_english(harness):
+    h = harness
+    await wait_row(1)
+    await h.listener.enable(activation())
+    assert await read_all(h) == [(QUESTION, 'Project. Session.')]
+    await h.registry.shutdown()
+
+
+async def test_the_candidate_of_a_wait_is_marked(harness):
+    h = harness
+    await event(1)
+    w = await wait_row(2)
+    await h.listener.enable(activation())
+    assert 'wait' not in h.session._candidate
+    await read_next(h)
+    await h.listener.refresh()
+    assert h.session._candidate['event_id'] == w.id
+    assert h.session._candidate['wait'] is True
+    frames = [frame for frame in h.session._frames if frame['type'] == 'candidate']
+    assert [frame.get('wait') for frame in frames if frame['event_id'] == w.id][-1] is True
+    assert all('wait' not in frame for frame in frames if frame['event_id'] != w.id)
+    await h.registry.shutdown()
+
+
+async def test_a_wait_reading_does_not_move_the_watermark(harness):
+    h = harness
+    w = await wait_row(40)
+    await h.listener.enable(activation())
+    await select(h, w)
+    await finish(h)
+    assert h.listener.watermark is None
+    later = await event(30)
+    await h.listener.refresh()
+    assert [e['id'] for e in h.listener.pending] == [later.id]
+    assert (await read_next(h))[0] == 'Message 30'
+    await h.registry.shutdown()
+
+
+async def test_a_started_wait_reading_is_not_interrupted_by_its_end(harness):
+    h = harness
+    w = await wait_row(1)
+    await h.listener.enable(activation())
+    reading = await select(h, w)
+    await h.session.apply({'protocol': 1, 'type': 'started', 'seq': h.session.ack_seq + 1,
+                           'reading_id': reading, 'generation': h.session.playback['generation']})
+    await wait_end(2)
+    await h.listener.refresh()
+    assert h.session.playback['reading_id'] == reading
+    await finish(h, started=False)
+    assert h.session.playback is None
+    assert [body['text'] for body, _ in h.opened] == [QUESTION]
+    await h.registry.shutdown()
+
+
+async def test_waits_never_get_summaries(harness, fake_summaries):
+    h = harness
+    h.policy['summary'] = True
+    w = await wait_row(1)
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [w.id]
+    assert fake_summaries.acquired == []
+    assert h.session._candidate == {**h.session._candidate, 'identity': None, 'text': QUESTION}
+    assert await read_all(h) == [(QUESTION, 'Project. Session.')]
+    assert fake_summaries.acquired == []
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('answered', [False, True])
+async def test_a_pending_wait_survives_a_non_fresh_recovery_and_is_checked_again(harness, answered):
+    h = harness
+    h.policy['final_only'] = True
+    await second_session()
+    first = await wait_row(1)
+    second = await wait_row(2, session='s2')
+    await h.listener.enable(activation())
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id]
+    await select(h, first)  # second stays pending while first plays
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [second.id]
+    if answered:
+        await wait_end(3, session='s2')
+    await replace_native(h, recovery)
+    assert [e['id'] for e in h.listener.pending] == [second.id]
+    if answered:
+        assert await read_next(h) is None
+        assert second.id not in h.listener.consumed
+    else:
+        assert await read_next(h) == (QUESTION, 'Project. Session 2.')
+    await h.registry.shutdown()

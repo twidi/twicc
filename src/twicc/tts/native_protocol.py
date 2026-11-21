@@ -18,7 +18,7 @@ _COMMON = {'protocol', 'type', 'seq'}
 _FIELDS = {
     'open': {'client_id'},
     'resume': {'session_id', 'resume_secret', 'ack_seq', 'commands', 'current'},
-    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'compaction_text', 'pending_event_ids', 'peer_texts'},
+    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'compaction_text', 'pending_event_ids', 'peer_texts', 'wait_texts'},
     'set_muted': {'activation_id', 'include_muted'},
     'disable': {'activation_id'},
     'manual': {'reading_id', 'generation', 'request'},
@@ -58,14 +58,15 @@ def _timestamp(value, label):
         raise ValueError(f'Invalid {label} timestamp') from None
 
 
-def _peer_texts(value):
-    """The localized peer speech templates: unknown keys pass, the reader keeps only the keys it knows."""
+def _speech_texts(value, label):
+    """The localized speech texts of one field (``peer_texts``, ``wait_texts``): unknown keys pass, the reader keeps
+    only the keys it knows."""
     if not isinstance(value, dict) or len(value) > MAX_PEER_TEXTS:
-        raise ValueError(f'peer_texts must be an object of at most {MAX_PEER_TEXTS} entries')
+        raise ValueError(f'{label} must be an object of at most {MAX_PEER_TEXTS} entries')
     for key, text in value.items():
         if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z]{1,64}', key):
-            raise ValueError('peer_texts keys must be 1 to 64 ASCII letters')
-        _string(text, f'peer_texts {key}')
+            raise ValueError(f'{label} keys must be 1 to 64 ASCII letters')
+        _string(text, f'{label} {key}')
 
 
 def _reading(value):
@@ -200,8 +201,9 @@ def parse_native_command(data: object) -> dict:
             _string(notice['text'], 'notice text', 4096)
         if 'compaction_text' in data:
             _string(data['compaction_text'], 'compaction_text', 4096)
-        if 'peer_texts' in data:
-            _peer_texts(data['peer_texts'])
+        for key in ('peer_texts', 'wait_texts'):
+            if key in data:
+                _speech_texts(data[key], key)
         for key in ('ending_cursor', 'ordinary_after_id'):
             if key in data:
                 _integer(data[key], key, 0)
