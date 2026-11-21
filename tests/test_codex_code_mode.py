@@ -557,6 +557,37 @@ class TestCodeModeCompute:
         assert links[0].extra is None
         assert json.loads(links[1].extra) == {"is_terminated": True}
 
+    @pytest.mark.parametrize(("output", "closed"), [
+        # Codex reports a script it never ran, or cut short, without a status header.
+        ("aborted before dispatch", True),
+        ("aborted by user after 0.2s", True),
+        # Any other output without a header keeps the card open, as before.
+        ([{"type": "input_text", "text": "no header"}], False),
+    ])
+    def test_a_script_aborted_on_its_own_output_closes_its_card(self, codex_session, output, closed):
+        _create_items(codex_session, [
+            _exec_call_line("call_exec_aborted", 'await tools.exec_command({cmd: "rg x"});'),
+            _custom_output_line("call_exec_aborted", output),
+        ])
+        _run_batch_compute(codex_session)
+
+        link = ToolResultLink.objects.get(session=codex_session, tool_use_id="call_exec_aborted")
+        assert (json.loads(link.extra) if link.extra else None) == ({"is_terminated": True} if closed else None)
+
+    def test_an_aborted_wait_leaves_its_running_cell_open(self, codex_session):
+        """The wait was never dispatched; the cell it polls may still run."""
+        _create_items(codex_session, [
+            _exec_call_line("call_exec_cell", 'await tools.exec_command({cmd: "sleep 60"});'),
+            _custom_output_line("call_exec_cell", _RUNNING_CELL_2),
+            _wait_call_line("call_wait_aborted", "2"),
+            _function_output_line("call_wait_aborted", "aborted before dispatch"),
+        ])
+        _run_batch_compute(codex_session)
+
+        links = list(ToolResultLink.objects.filter(session=codex_session).order_by("tool_result_line_num"))
+        assert [(link.tool_use_id, link.tool_result_line_num, link.extra) for link in links] == [
+            ("call_exec_cell", 2, None), ("call_exec_cell", 4, None)]
+
     def test_wrapped_write_stdin_and_its_wait_rebind_to_wrapped_exec_command(
         self, codex_session,
     ):

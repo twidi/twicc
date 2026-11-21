@@ -5635,7 +5635,8 @@ class CodexSessionCompute(BaseSessionCompute):
 
         # Code-mode ``exec``: chained like exec_command (one row for the
         # exec's own output plus one per rebound ``wait`` chunk). Only a
-        # final script status (completed / failed / terminated) — or a
+        # final script status (completed / failed / terminated), an abort
+        # reported on the exec's own output without a header, or a
         # user termination, same signal-based check as exec_command —
         # flips ``is_terminated``; a ``Script running with cell ID <id>``
         # header keeps the spinner on until a wait chunk closes the cell.
@@ -5665,16 +5666,23 @@ class CodexSessionCompute(BaseSessionCompute):
             if not user_terminated:
                 output = payload.get("output")
                 parsed = parse_code_mode_output(output)
-                if parsed is None or parsed.status == "running":
+                if parsed is None:
+                    # A script Codex never ran, or cut short, says so on its own output without
+                    # a status header ("aborted before dispatch", "aborted by user after 1.2s"):
+                    # nothing follows. Any other chunk without a header stays open.
+                    if not (isinstance(output, str) and payload.get("call_id") == tool_use_id):
+                        return None
+                elif parsed.status == "running":
                     return None
-                process_id = _code_mode_exec_command_id_from_output(output)
-                if (
-                    process_id is not None
-                    and session_id is not None
-                    and tool_use_id is not None
-                    and self._process_owners.get(session_id, {}).get(process_id) == tool_use_id
-                ):
-                    return None
+                else:
+                    process_id = _code_mode_exec_command_id_from_output(output)
+                    if (
+                        process_id is not None
+                        and session_id is not None
+                        and tool_use_id is not None
+                        and self._process_owners.get(session_id, {}).get(process_id) == tool_use_id
+                    ):
+                        return None
             return orjson.dumps({"is_terminated": True}).decode()
 
         if tool_name != "apply_patch":
