@@ -26,6 +26,13 @@ Genehmigung (ein Shell-Befehl, eine Dateiänderung, ein Webzugriff, ein MCP-Tool
 solange es offen ist, und nie, wenn TwiCC die Anfrage nach ihrer Frist selbst ablehnt. Ausgeblendete Sitzungen werden
 nie vorgelesen, stummgeschaltete nur, wenn du sie einschließt.
 
+Eine Sitzung, die **wegen eines Fehlers stoppt**, wird in beiden Modi angesagt. Ist die Ursache bekannt, nennt der
+Satz sie: du musst dich erneut anmelden, ein Nutzungslimit ist erreicht, der Anbieter ist im Moment nicht
+verfügbar, die Unterhaltung ist zu lang, oder der Anbieter hat die Anfrage abgelehnt. Der Stopp wird nicht
+angesagt, wenn die Sitzung schon einen neuen Durchgang gestartet hat, zum Beispiel nach **Erneut versuchen**. Ein
+Stopp oder Neustart von TwiCC wird nie als Fehler angesagt. Ausgeblendete Sitzungen werden nie vorgelesen,
+stummgeschaltete nur, wenn du sie einschließt.
+
 - Das Lauschen nutzt den Geltungsbereich der Zeitachse: alle Projekte, ein Arbeitsbereich, ein
   Projekt oder ein einzelner Worktree. Stummgeschaltete Sitzungen sind standardmäßig ausgeblendet und
   werden übersprungen. Wähle **Filter → Stummgeschaltete Sitzungen anzeigen**, um sie in dieser

@@ -25,6 +25,13 @@ approbation (une commande shell, une modification de fichiers, un accès au web,
 que tant qu'elle est ouverte, et jamais quand TwiCC refusera la demande de lui-même après son délai. Les sessions
 masquées ne sont jamais lues ; les sessions en sourdine seulement quand vous les incluez.
 
+Une session qui **s'arrête sur une erreur** est annoncée dans les deux modes. Quand la cause est connue, la phrase
+la donne : vous devez vous connecter à nouveau, une limite d'utilisation est atteinte, le fournisseur est
+indisponible pour le moment, la conversation est trop longue, ou le fournisseur a rejeté la requête. L'arrêt n'est
+pas lu quand la session a déjà démarré un nouveau tour, par exemple après **Réessayer**. Un arrêt ou un redémarrage
+de TwiCC n'est jamais annoncé comme une erreur. Les sessions masquées ne sont jamais lues ; les sessions en
+sourdine seulement quand vous les incluez.
+
 - L'écoute utilise la portée de la chronologie : tous les projets, un espace de travail, un projet
   ou un worktree. Les sessions en sourdine sont masquées et ignorées par défaut. Sélectionnez
   **Filtres → Afficher les sessions en sourdine** pour les afficher et les lire dans cette chronologie.

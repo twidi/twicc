@@ -25,6 +25,12 @@ comando de shell, un cambio de archivos, un acceso a la web, una herramienta MCP
 sigue abierta, y nunca cuando TwiCC denegará la solicitud por sí mismo tras su plazo. Las sesiones ocultas nunca se
 leen; las silenciadas, solo cuando las incluyes.
 
+Una sesión que **se detiene por un error** se anuncia en ambos modos. Cuando se conoce la causa, la frase la dice:
+tienes que iniciar sesión de nuevo, se alcanzó un límite de uso, el proveedor no está disponible por ahora, la
+conversación es demasiado larga, o el proveedor rechazó la solicitud. La detención no se lee cuando la sesión ya
+inició un nuevo turno, por ejemplo después de **Reintentar**. Una detención o un reinicio de TwiCC nunca se anuncia
+como un error. Las sesiones ocultas nunca se leen; las silenciadas, solo cuando las incluyes.
+
 - La escucha usa el alcance de la cronología: todos los proyectos, un espacio de trabajo, un proyecto
   o un solo worktree. Las sesiones silenciadas se ocultan y se omiten de forma predeterminada. Selecciona
   **Filtros → Mostrar sesiones silenciadas** para mostrarlas y leerlas en esa cronología.

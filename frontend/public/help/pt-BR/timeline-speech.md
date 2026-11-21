@@ -26,6 +26,12 @@ Uma sessão que **aguarda você** é anunciada nos dois modos: uma pergunta, um 
 continua aberta, e nunca quando o TwiCC negar a solicitação sozinho após o prazo. Sessões ocultas nunca são lidas;
 sessões silenciadas, só quando você as inclui.
 
+Uma sessão que **para por um erro** é anunciada nos dois modos. Quando a causa é conhecida, a frase a informa: você
+precisa fazer login novamente, um limite de uso foi atingido, o provedor está indisponível no momento, a conversa
+está longa demais, ou o provedor rejeitou a solicitação. A parada não é lida quando a sessão já iniciou um novo
+turno, por exemplo depois de **Tentar novamente**. Uma parada ou um reinício do TwiCC nunca é anunciado como um
+erro. Sessões ocultas nunca são lidas; sessões silenciadas, só quando você as inclui.
+
 - A escuta usa o escopo da linha do tempo: todos os projetos, um espaço de trabalho, um projeto
   ou um worktree. As sessões silenciadas ficam ocultas e são ignoradas por padrão. Selecione
   **Filtros → Mostrar sessões silenciadas** para mostrá-las e lê-las nessa linha do tempo.

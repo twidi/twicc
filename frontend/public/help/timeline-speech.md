@@ -28,6 +28,12 @@ command, a file change, web access, an MCP tool…). The wait is read only while
 TwiCC will deny the request by itself after its delay. Hidden sessions are never read; muted sessions only when you
 include them.
 
+A session that **stops on an error** is announced in both modes. When the cause is known, the sentence says it: you
+need to log in again, a usage limit is reached, the provider is unavailable for now, the conversation is too long,
+or the provider rejected the request. The stop is not read when the session already started a new turn, for example
+after **Retry**. A TwiCC stop or restart is never announced as an error. Hidden sessions are never read; muted
+sessions only when you include them.
+
 - Listening uses the timeline's scope: all projects, a workspace, a project,
   or one worktree. Muted sessions are hidden and skipped by default. Select
   **Filters → Show muted sessions** to display and read them in that timeline.
