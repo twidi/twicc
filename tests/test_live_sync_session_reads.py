@@ -441,10 +441,12 @@ BUDGETS: dict[tuple[str, str], int] = {
     # No journal read: unbound logical intervals are bound by prepared operations
     # (manager snapshots, decision runtime recovery), never under the slice's lease.
     # A single content row loads without its batch-planning size query (``load_current``).
+    # A newly inserted line is not rewritten with its first-pass values: the Codex line, with no
+    # group, needs no second-pass write at all.
     ("claude_code", "root"): 37,
-    ("codex", "root"): 40,
+    ("codex", "root"): 39,
     ("claude_code", "child"): 44,
-    ("codex", "child"): 37,
+    ("codex", "child"): 36,
 }
 
 

@@ -4821,7 +4821,9 @@ class BaseSessionCompute:
 
         # Second pass: compute group membership, tool_result links, and update cost/usage/timestamp fields
         for item, parsed in items_to_create:
-            update_fields = {
+            # A row this slice just inserted already holds these first-pass values; a replayed row,
+            # which the insertion ignored, may still need them. The second pass adds its own below.
+            update_fields = {} if item.line_num in inserted_line_nums else {
                 'message_id': item.message_id,
                 'cost': item.cost,
                 'context_usage': item.context_usage,
@@ -4850,11 +4852,12 @@ class BaseSessionCompute:
                 update_fields['group_head'] = item.group_head
                 update_fields['group_tail'] = item.group_tail
 
-            # Update the item in DB with all computed fields
-            SessionItem.objects.filter(
-                session=session,
-                line_num=item.line_num,
-            ).update(**update_fields)
+            # Update the item in DB with the fields it does not hold yet
+            if update_fields:
+                SessionItem.objects.filter(
+                    session=session,
+                    line_num=item.line_num,
+                ).update(**update_fields)
 
             # Tool result links (tool_result items are DEBUG_ONLY)
             result_tool_name = None
