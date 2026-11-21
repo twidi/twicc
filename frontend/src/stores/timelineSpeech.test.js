@@ -105,6 +105,11 @@ function setup(finalOnly = false) {
         waitRequests.push(eventIds)
         return { items: eventIds.map(id => ({ event_id: id, open: true, ...waitFacts.get(id) })) }
     }
+    const stopFacts = new Map(), stopRequests = []
+    store._fetchStopSpeech = async ({ eventIds }) => {
+        stopRequests.push(eventIds)
+        return { items: eventIds.map(id => ({ event_id: id, unhandled: true, ...stopFacts.get(id) })) }
+    }
     const summaries = useSummariesStore(), summaryCalls = [], summaryStreams = new Map(), summaryDeletes = []
     let eligible = false
     const descriptor = id => ({ source_key: `event-${id}`, source_hash: `hash-${id}`, policy_key: settings.summaryModel,
@@ -142,7 +147,7 @@ function setup(finalOnly = false) {
     return {
         store, filters, tts, data, workspaces, status, target, opens, requests, replies, errors, emit,
         settings, summaries, summaryCalls, summaryDeletes, acquisitions, infos, finals, finalRequests, finalReplies,
-        peerFacts, peerRequests, waitFacts, waitRequests,
+        peerFacts, peerRequests, waitFacts, waitRequests, stopFacts, stopRequests,
         visibility(value) { target.document.visibilityState = value; target.document.dispatchEvent(new Event('visibilitychange')) },
         summariesEnabled() { eligible = true },
         async summary(id, state = 'complete', error = null) {
@@ -1766,6 +1771,16 @@ const wait = (id, { second = id, session = 's', project = 'p', ...data } = {}) =
     actor: 'agent', data: { request_type: 'ask_user_question', tool_name: 'AskUserQuestion', ...data },
 })
 const QUESTION = 'A question is waiting for you.'
+// A stop: a `turn.ended` row of the session `s` of the project `p` with a `stop_error`, `limit` unless the options say
+// otherwise.
+const stop = (id, { second = id, session = 's', project = 'p', stopError = 'limit' } = {}) => ({
+    id, kind: 'turn.ended', occurred_at: at(second), project_id: project, session_id: session,
+    actor: 'agent', data: { stop_error: stopError },
+})
+const turnStart = (id, { second = id, session = 's', project = 'p' } = {}) => ({
+    id, kind: 'turn.started', occurred_at: at(second), project_id: project, session_id: session, actor: 'agent', data: {},
+})
+const LIMIT = 'The session stopped: a usage limit is reached.'
 
 test('waits are read with their sentences in the ordinary mode', async () => {
     const h = setup()
@@ -1947,13 +1962,195 @@ test('a failed wait state read reports the error once and keeps the row', async 
     assert.equal(h.errors.length, 1)
 })
 
-for (const kind of ['wait', 'peer']) {
+test('stops are read with their sentences in the ordinary mode', async () => {
+    const h = setup()
+    await h.enable([stop(3, { stopError: 'future' }), stop(2, { stopError: 'auth' }), stop(1)])
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), [LIMIT, 'The session stopped: you need to log in again.',
+        'The session stopped on a provider error.'])
+    assert.equal(h.opens[0].announcement, 'Project. Session.')
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.stopRequests, [[1], [2], [3]])
+    assert.deepEqual(h.waitRequests, [])
+})
+
+test('stops are read in the final-message mode, in time order with final messages', async () => {
+    const h = setup(true)
+    h.finals.set(10, finalResult(10, message(1), 10))
+    await h.enable([message(1), ending(10)])
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    await h.start()
+    h.finals.set(22, finalResult(22, message(15, 15), 22))
+    await h.live([stop(23), ending(22, 22), message(15, 15), stop(20, { stopError: 'context' })])
+    assert.equal(h.store.pendingCount, 3)
+    await h.end()
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'The session stopped: the conversation is too long.',
+        'Message 15', LIMIT])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('a turn end without a stop error and a process end are not read', async () => {
+    const h = setup()
+    await h.enable([
+        { id: 3, kind: 'process.ended', occurred_at: at(3), project_id: 'p', session_id: 's', actor: 'agent',
+            data: { reason: 'error', error: 'boom' } },
+        { ...stop(2), data: { stop_error: '' } },
+        { ...stop(1), data: {} },
+    ])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.stopRequests, [])
+})
+
+test('a stop retried before its selection is dropped without being consumed', async () => {
+    const h = setup()
+    h.stopFacts.set(2, { unhandled: false })
+    await h.enable([stop(2), message(1)])
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.stopRequests, [[2]])
+    // The feed returns the row again: it is not admitted again.
+    const fetched = h.requests.length
+    await h.live([stop(2)], { latest_id: 3 })
+    assert.equal(h.requests.length, fetched + 1)
+    assert.deepEqual(h.stopRequests, [[2]])
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+    await h.live([stop(3)], { latest_id: 4 })
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', LIMIT])
+    assert.deepEqual(h.stopRequests, [[2], [3]])
+})
+
+test('a stop of a muted session is read only when muted sessions are included; a hidden one never', async () => {
+    const h = setup()
+    const sessions = { s: { title: 'Muted', mute_on_user_turn: true }, t: { title: 'Hidden', hidden: true } }
+    h.data.sessions.t = { hidden: true }
+    await h.enable([stop(2, { session: 't' }), stop(1)], 'p', { sessions })
+    assert.equal(h.store.pendingCount, 0)
+    assert.equal(h.opens.length, 0)
+    h.filters.setIncludeMuted('p', true)
+    await settle()
+    assert.equal(h.opens.length, 0, 'enabling inclusion does not replay skipped stops')
+    await h.live([stop(4, { session: 't' }), stop(3)], { sessions })
+    await readAll(h, 1)
+    assert.deepEqual(spoken(h), [[LIMIT, 'Project. Muted.']])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.stopRequests, [[3]])
+})
+
+test('a stop at or before the shown cutoff is not read', async () => {
+    const h = setup()
+    const shown = id => ({ id, kind: 'hidden.ended', occurred_at: at(id), project_id: 'p', session_id: 's', data: {} })
+    const sessions = { s: { title: 'Session' }, t: { title: 'Other session' } }
+    // The stop, then a hidden.ended row of its session with a larger id, in the same body.
+    await h.enable([shown(5), stop(4), message(1, 1, 'p', 't')], 'p', { sessions })
+    await readAll(h, 1)
+    assert.equal(h.store.pendingCount, 0)
+    // The stop, pending, then a hidden.ended row of its session in a later live body.
+    await h.live([message(6, 6, 'p', 't')], { sessions })
+    await h.start()
+    await h.live([message(8, 8, 'p', 's'), stop(7)], { sessions })
+    assert.equal(h.store.pendingCount, 2)
+    await h.live([shown(9)], { sessions })
+    assert.equal(h.store.pendingCount, 0)
+    await h.end()
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'Message 6'])
+    assert.deepEqual(h.stopRequests, [])
+})
+
+test('a stop before listening starts is not read', async () => {
+    const h = setup()
+    await h.enable([{ ...stop(1), occurred_at: '2026-11-04T10:29:55.000000Z' }])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.stopRequests, [])
+})
+
+test('a stop during a 120-second outage is not read', async () => {
+    const h = setup(), reconnect = deferred()
+    await h.enable([message(2), message(1)])
+    await h.start()
+    h.status.value = 'CLOSED'; await h.end()
+    h.now(CLICK + 119_000)
+    h.replies.push(() => reconnect.promise)
+    h.status.value = 'OPEN'; await settle()
+    h.now(CLICK + 120_000)
+    reconnect.resolve(page([stop(3)])); await settle()
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+    assert.equal(h.infos.length, 1)
+    assert.deepEqual(h.stopRequests, [])
+    await h.live([{ ...stop(4), occurred_at: new Date(CLICK + 121_000).toISOString().replace('Z', '000Z') }])
+    assert.equal(h.opens.at(-1).text, LIMIT)
+})
+
+test('a started stop reading is not interrupted when a new turn starts', async () => {
+    const h = setup()
+    await h.enable([stop(5)])
+    await h.start()
+    await h.live([turnStart(6)])
+    assert.equal(h.tts.status, 'playing')
+    await h.end()
+    assert.equal(h.opens.length, 1)
+    assert.deepEqual(h.errors, [])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('stops never request a summary', async () => {
+    for (const finalOnly of [false, true]) {
+        const h = setup(finalOnly); h.summariesEnabled()
+        await h.enable([stop(2, { stopError: 'crash' }), stop(1)])
+        await readAll(h, 2)
+        assert.deepEqual(h.opens.map(body => [body.text, body.summary_id]), [
+            [LIMIT, undefined], ['The session stopped on an error.', undefined]])
+        assert.deepEqual(h.summaryCalls, [])
+        h.store.dispose()
+    }
+})
+
+test('a stop reading does not move the watermark', async () => {
+    const h = setup()
+    await h.enable([stop(40)])
+    await readAll(h, 1)
+    await h.live([message(30, 30)], { latest_id: 41 })
+    assert.deepEqual(h.opens.map(body => body.text), [LIMIT, 'Message 30'])
+})
+
+test('a failed stop state read reports the error once and keeps the row', async () => {
+    const h = setup()
+    const fetchStops = h.store._fetchStopSpeech
+    let failures = 0
+    h.store._fetchStopSpeech = async () => { failures++; throw new Error('500') }
+    await h.enable([stop(1)])
+    assert.deepEqual(h.errors, ['Some messages could not be loaded. Turn timeline reading on again.'])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 1)
+    // Each live body retries the read while it fails.
+    await h.live([message(2)])
+    await h.live([message(3)])
+    // Each drain trigger retries the read, one read at a time: one at the bootstrap page, two per live body here.
+    assert.equal(failures, 5)
+    assert.equal(h.errors.length, 1)
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 3)
+    h.store._fetchStopSpeech = fetchStops
+    await h.live([message(4)])
+    await readAll(h, 4)
+    assert.deepEqual(h.opens.map(body => body.text), [LIMIT, 'Message 2', 'Message 3', 'Message 4'])
+    assert.equal(h.errors.length, 1)
+})
+
+for (const kind of ['wait', 'peer', 'stop']) {
     test(`a drain triggered while a ${kind} facts read resolves does not read them twice`, async () => {
         const h = setup(), held = deferred()
-        const action = kind === 'wait' ? '_fetchWaitSpeech' : '_fetchPeerSpeech'
-        const fetchFacts = h.store[action], requests = kind === 'wait' ? h.waitRequests : h.peerRequests
+        const action = { wait: '_fetchWaitSpeech', peer: '_fetchPeerSpeech', stop: '_fetchStopSpeech' }[kind]
+        const fetchFacts = h.store[action]
+        const requests = { wait: h.waitRequests, peer: h.peerRequests, stop: h.stopRequests }[kind]
         h.store[action] = async params => { await held.promise; return fetchFacts(params) }
-        await h.enable([kind === 'wait' ? wait(1) : peer(1, 'peer_message.received')])
+        await h.enable([{ wait: wait(1), peer: peer(1, 'peer_message.received'), stop: stop(1) }[kind]])
         assert.equal(h.opens.length, 0)
         // A drain trigger on each of the next microtasks: one lands between the read and the selection of its row.
         let steps = 0
@@ -1966,7 +2163,7 @@ for (const kind of ['wait', 'peer']) {
         await settle()
         assert.equal(h.settings.timelineSummaryEnabled, true)
         assert.deepEqual(requests, [[1]])
-        assert.deepEqual(h.opens.map(body => body.text), [kind === 'wait' ? QUESTION : 'Alice sent you a message.'])
+        assert.deepEqual(h.opens.map(body => body.text), [{ wait: QUESTION, peer: 'Alice sent you a message.', stop: LIMIT }[kind]])
         await h.start(); await h.end()
         assert.equal(h.opens.length, 1)
         assert.equal(h.store.pendingCount, 0)

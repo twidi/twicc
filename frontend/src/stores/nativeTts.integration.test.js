@@ -11,6 +11,7 @@ import { createNativeTtsClient } from '../utils/nativeTtsClient.js'
 import * as uiMessages from '../i18n/uiMessages.js'
 import { configureTelemetry, setTelemetryEpoch } from '../utils/telemetryClient.js'
 import { PEER_SPEECH_KEYS } from '../utils/timeline/peerSpeech.js'
+import { STOP_SPEECH_KEYS, stopWireKey } from '../utils/timeline/stopSpeech.js'
 import { WAIT_SPEECH_KEYS } from '../utils/timeline/waitSpeech.js'
 beforeEach(() => { setActivePinia(createPinia()); _resetSpeechForTests(); setSpeechPlayerFactory(() => assert.fail('native cannot create HTMLAudio')); setPcmStreamPlayerFactory(() => assert.fail('native cannot create AudioContext')) })
 test('displayed native errors are consumed before reload, including after a successful new reading', async () => {
@@ -237,9 +238,11 @@ test('native automatic activation sends real worktree scope and six-fraction UTC
     assert.equal(peerTexts.intro, 'Peer messaging.')
     assert.equal(Object.keys(peerTexts).length, 41)
     assert.deepEqual(Object.keys(peerTexts), PEER_SPEECH_KEYS)
-    // The wait sentences have no slot: the backend reads them as written.
+    // The wait and stop sentences have no slot: the backend reads them as written. The stop sentences travel under
+    // their wire keys.
     assert.equal(waitTexts.question, 'A question is waiting for you.')
-    assert.deepEqual(Object.keys(waitTexts), WAIT_SPEECH_KEYS)
+    assert.equal(waitTexts.stopLimit, 'The session stopped: a usage limit is reached.')
+    assert.deepEqual(Object.keys(waitTexts), [...WAIT_SPEECH_KEYS, ...STOP_SPEECH_KEYS.map(stopWireKey)])
     timeline.dispose(); tts.detachNative()
     configureTelemetry({})
 })
