@@ -2115,7 +2115,8 @@ async def test_a_refresh_without_pending_peer_rows_reads_no_facts(harness, monke
     def forbidden(event_ids):
         raise AssertionError('peer facts read without a pending peer row')
 
-    monkeypatch.setattr(native_timeline, 'peer_speech_facts', forbidden)
+    # The batching helper itself: an empty call would cost a hop to the shared sync thread on every refresh.
+    monkeypatch.setattr(native_timeline, '_peer_facts', forbidden)
     row = await event(1)
     await h.listener.enable(activation())
     await h.listener.refresh()
