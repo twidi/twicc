@@ -11,6 +11,7 @@ import { createNativeTtsClient } from '../utils/nativeTtsClient.js'
 import * as uiMessages from '../i18n/uiMessages.js'
 import { configureTelemetry, setTelemetryEpoch } from '../utils/telemetryClient.js'
 import { PEER_SPEECH_KEYS } from '../utils/timeline/peerSpeech.js'
+import { WAIT_SPEECH_KEYS } from '../utils/timeline/waitSpeech.js'
 beforeEach(() => { setActivePinia(createPinia()); _resetSpeechForTests(); setSpeechPlayerFactory(() => assert.fail('native cannot create HTMLAudio')); setPcmStreamPlayerFactory(() => assert.fail('native cannot create AudioContext')) })
 test('displayed native errors are consumed before reload, including after a successful new reading', async () => {
     const audioError = 'Audio playback was interrupted.'
@@ -228,14 +229,17 @@ test('native automatic activation sends real worktree scope and six-fraction UTC
     timeline._now = () => Date.parse('2026-11-05T12:00:00Z')
     timeline.initialize({ dataStore: { projectsLoaded: true, getProject: id => ({ id, worktree_of: 'parent' }), getProjectScopeIds: id => [id], getProjectDisplayName: () => 'Worktree', getMainRepoProjectId: id => id }, workspacesStore: {}, connectionStatus: ref('OPEN'), eventTarget: new EventTarget() })
     await timeline.enable('worktree')
-    const peerTexts = calls[0][1].peerTexts
-    assert.deepEqual(calls[0], ['listen', { pageId: 'worktree', scope: { kind: 'worktree', id: 'worktree', label: 'Worktree' }, includeMuted: false, boundary: '2026-11-05T12:00:00.000000Z', compactionText: 'Compaction completed.', peerTexts, telemetryEpoch: 'a'.repeat(64) }])
+    const { peerTexts, waitTexts } = calls[0][1]
+    assert.deepEqual(calls[0], ['listen', { pageId: 'worktree', scope: { kind: 'worktree', id: 'worktree', label: 'Worktree' }, includeMuted: false, boundary: '2026-11-05T12:00:00.000000Z', compactionText: 'Compaction completed.', peerTexts, waitTexts, telemetryEpoch: 'a'.repeat(64) }])
     // The templates keep their slots for the backend to fill.
     assert.equal(peerTexts.received, '{peer} sent you a message.')
     assert.equal(peerTexts.failed, 'A message to {peer} could not be sent: {title}.')
     assert.equal(peerTexts.intro, 'Peer messaging.')
     assert.equal(Object.keys(peerTexts).length, 41)
     assert.deepEqual(Object.keys(peerTexts), PEER_SPEECH_KEYS)
+    // The wait sentences have no slot: the backend reads them as written.
+    assert.equal(waitTexts.question, 'A question is waiting for you.')
+    assert.deepEqual(Object.keys(waitTexts), WAIT_SPEECH_KEYS)
     timeline.dispose(); tts.detachNative()
     configureTelemetry({})
 })

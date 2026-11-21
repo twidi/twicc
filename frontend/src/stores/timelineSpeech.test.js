@@ -100,6 +100,11 @@ function setup(finalOnly = false) {
         return { items: eventIds.map(id => ({ event_id: id, peer_name: 'Alice', settled: false, request_event_id: null,
             session_hidden: false, ...peerFacts.get(id) })) }
     }
+    const waitFacts = new Map(), waitRequests = []
+    store._fetchWaitSpeech = async ({ eventIds }) => {
+        waitRequests.push(eventIds)
+        return { items: eventIds.map(id => ({ event_id: id, open: true, ...waitFacts.get(id) })) }
+    }
     const summaries = useSummariesStore(), summaryCalls = [], summaryStreams = new Map(), summaryDeletes = []
     let eligible = false
     const descriptor = id => ({ source_key: `event-${id}`, source_hash: `hash-${id}`, policy_key: settings.summaryModel,
@@ -137,7 +142,7 @@ function setup(finalOnly = false) {
     return {
         store, filters, tts, data, workspaces, status, target, opens, requests, replies, errors, emit,
         settings, summaries, summaryCalls, summaryDeletes, acquisitions, infos, finals, finalRequests, finalReplies,
-        peerFacts, peerRequests,
+        peerFacts, peerRequests, waitFacts, waitRequests,
         visibility(value) { target.document.visibilityState = value; target.document.dispatchEvent(new Event('visibilitychange')) },
         summariesEnabled() { eligible = true },
         async summary(id, state = 'complete', error = null) {
@@ -1752,5 +1757,191 @@ test('a persistent peer fact read failure reports the error once and reads the r
     await h.live([message(4)])
     await readAll(h, 4)
     assert.deepEqual(h.opens.map(body => body.text), ['Alice sent you a message.', 'Message 2', 'Message 3', 'Message 4'])
+    assert.equal(h.errors.length, 1)
+})
+
+// A started wait: a question of the session `s` of the project `p` unless the options say otherwise.
+const wait = (id, { second = id, session = 's', project = 'p', ...data } = {}) => ({
+    id, kind: 'awaiting_input.started', occurred_at: at(second), project_id: project, session_id: session,
+    actor: 'agent', data: { request_type: 'ask_user_question', tool_name: 'AskUserQuestion', ...data },
+})
+const QUESTION = 'A question is waiting for you.'
+
+test('waits are read with their sentences in the ordinary mode', async () => {
+    const h = setup()
+    await h.enable([
+        wait(3, { request_type: 'tool_approval', tool_name: 'mcp__x__y' }),
+        wait(2, { request_type: 'tool_approval', tool_name: 'Bash' }),
+        wait(1),
+    ])
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), [QUESTION, 'A shell command is waiting for your approval.',
+        'An MCP tool is waiting for your approval.'])
+    assert.equal(h.opens[0].announcement, 'Project. Session.')
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.waitRequests, [[1], [2], [3]])
+})
+
+test('waits are read in the final-message mode, in time order with final messages', async () => {
+    const h = setup(true)
+    h.finals.set(10, finalResult(10, message(1), 10))
+    await h.enable([message(1), ending(10)])
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    await h.start()
+    h.finals.set(22, finalResult(22, message(15, 15), 22))
+    await h.live([wait(23), ending(22, 22), message(15, 15),
+        wait(20, { request_type: 'tool_approval', tool_name: 'Edit' })])
+    assert.equal(h.store.pendingCount, 3)
+    await h.end()
+    await readAll(h, 3)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'A file change is waiting for your approval.',
+        'Message 15', QUESTION])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('an armed wait and a hybrid terminal wait are not read', async () => {
+    const h = setup()
+    await h.enable([wait(2, { request_type: 'hybrid_terminal' }), wait(1, { auto_deny_armed: true })])
+    assert.equal(h.store.pendingCount, 0)
+    assert.equal(h.opens.length, 0)
+    assert.deepEqual(h.waitRequests, [])
+})
+
+test('a wait answered before its selection is dropped without being consumed', async () => {
+    const h = setup()
+    h.waitFacts.set(2, { open: false })
+    await h.enable([wait(2), message(1)])
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1'])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.waitRequests, [[2]])
+    // The feed returns the row again: it is not admitted again.
+    const fetched = h.requests.length
+    await h.live([wait(2)], { latest_id: 3 })
+    assert.equal(h.requests.length, fetched + 1)
+    assert.deepEqual(h.waitRequests, [[2]])
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+    await h.live([wait(3)], { latest_id: 4 })
+    await readAll(h, 1)
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', QUESTION])
+    assert.deepEqual(h.waitRequests, [[2], [3]])
+})
+
+test('a wait of a muted session is read only when muted sessions are included; a hidden one never', async () => {
+    const h = setup()
+    const sessions = { s: { title: 'Muted', mute_on_user_turn: true }, t: { title: 'Hidden', hidden: true } }
+    h.data.sessions.t = { hidden: true }
+    await h.enable([wait(2, { session: 't' }), wait(1)], 'p', { sessions })
+    assert.equal(h.store.pendingCount, 0)
+    assert.equal(h.opens.length, 0)
+    h.filters.setIncludeMuted('p', true)
+    await settle()
+    assert.equal(h.opens.length, 0, 'enabling inclusion does not replay skipped waits')
+    await h.live([wait(4, { session: 't' }), wait(3)], { sessions })
+    await readAll(h, 1)
+    assert.deepEqual(spoken(h), [[QUESTION, 'Project. Muted.']])
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.waitRequests, [[3]])
+})
+
+test('a wait at or before the shown cutoff is not read', async () => {
+    const h = setup()
+    const shown = id => ({ id, kind: 'hidden.ended', occurred_at: at(id), project_id: 'p', session_id: 's', data: {} })
+    const sessions = { s: { title: 'Session' }, t: { title: 'Other session' } }
+    // The wait, then a hidden.ended row of its session with a larger id, in the same body.
+    await h.enable([shown(5), wait(4), message(1, 1, 'p', 't')], 'p', { sessions })
+    await readAll(h, 1)
+    assert.equal(h.store.pendingCount, 0)
+    // The wait, pending, then a hidden.ended row of its session in a later live body.
+    await h.live([message(6, 6, 'p', 't')], { sessions })
+    await h.start()
+    await h.live([message(8, 8, 'p', 's'), wait(7)], { sessions })
+    assert.equal(h.store.pendingCount, 2)
+    await h.live([shown(9)], { sessions })
+    assert.equal(h.store.pendingCount, 0)
+    await h.end()
+    assert.deepEqual(h.opens.map(body => body.text), ['Message 1', 'Message 6'])
+    assert.deepEqual(h.waitRequests, [])
+})
+
+test('a wait already open when listening starts is not read', async () => {
+    const h = setup()
+    await h.enable([{ ...wait(1), occurred_at: '2026-11-04T10:29:55.000000Z' }])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 0)
+    assert.deepEqual(h.waitRequests, [])
+})
+
+test('a wait opened during a 120-second outage is not read', async () => {
+    const h = setup(), reconnect = deferred()
+    await h.enable([message(2), message(1)])
+    await h.start()
+    h.status.value = 'CLOSED'; await h.end()
+    h.now(CLICK + 119_000)
+    h.replies.push(() => reconnect.promise)
+    h.status.value = 'OPEN'; await settle()
+    h.now(CLICK + 120_000)
+    reconnect.resolve(page([wait(3)])); await settle()
+    assert.equal(h.opens.length, 1)
+    assert.equal(h.store.pendingCount, 0)
+    assert.equal(h.infos.length, 1)
+    assert.deepEqual(h.waitRequests, [])
+    await h.live([{ ...wait(4), occurred_at: new Date(CLICK + 121_000).toISOString().replace('Z', '000Z') }])
+    assert.equal(h.opens.at(-1).text, QUESTION)
+})
+
+test('a started wait reading is not interrupted when its wait ends', async () => {
+    const h = setup()
+    await h.enable([wait(5)])
+    await h.start()
+    await h.live([{ ...wait(5), id: 6, kind: 'awaiting_input.ended' }])
+    assert.equal(h.tts.status, 'playing')
+    await h.end()
+    assert.equal(h.opens.length, 1)
+    assert.deepEqual(h.errors, [])
+    assert.equal(h.store.pendingCount, 0)
+})
+
+test('waits never request a summary', async () => {
+    for (const finalOnly of [false, true]) {
+        const h = setup(finalOnly); h.summariesEnabled()
+        await h.enable([wait(2, { request_type: 'tool_approval', tool_name: 'WebFetch' }), wait(1)])
+        await readAll(h, 2)
+        assert.deepEqual(h.opens.map(body => [body.text, body.summary_id]), [
+            [QUESTION, undefined], ['Web access is waiting for your approval.', undefined]])
+        assert.deepEqual(h.summaryCalls, [])
+        h.store.dispose()
+    }
+})
+
+test('a wait reading does not move the watermark', async () => {
+    const h = setup()
+    await h.enable([wait(40)])
+    await readAll(h, 1)
+    await h.live([message(30, 30)], { latest_id: 41 })
+    assert.deepEqual(h.opens.map(body => body.text), [QUESTION, 'Message 30'])
+})
+
+test('a failed wait state read reports the error once and keeps the row', async () => {
+    const h = setup()
+    const fetchWaits = h.store._fetchWaitSpeech
+    let failures = 0
+    h.store._fetchWaitSpeech = async () => { failures++; throw new Error('500') }
+    await h.enable([wait(1)])
+    assert.deepEqual(h.errors, ['Some messages could not be loaded. Turn timeline reading on again.'])
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 1)
+    // Each live body retries the read while it fails.
+    await h.live([message(2)])
+    await h.live([message(3)])
+    assert.ok(failures >= 3, `${failures} reads`)
+    assert.equal(h.errors.length, 1)
+    assert.equal(h.opens.length, 0)
+    assert.equal(h.store.pendingCount, 3)
+    h.store._fetchWaitSpeech = fetchWaits
+    await h.live([message(4)])
+    await readAll(h, 4)
+    assert.deepEqual(h.opens.map(body => body.text), [QUESTION, 'Message 2', 'Message 3', 'Message 4'])
     assert.equal(h.errors.length, 1)
 })

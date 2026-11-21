@@ -10,6 +10,7 @@ import {
     PEER_SPEECH_KEYS, announcementParts, contextSession, isPeerSpeechRow, peerSpeechSentence,
 } from '../utils/timeline/peerSpeech.js'
 import { resolveTimelineScope } from '../utils/timeline/scope.js'
+import { WAIT_SPEECH_KEYS, isWaitSpeechRow, waitSpeechKey } from '../utils/timeline/waitSpeech.js'
 import { sessionMention } from '../utils/timeline/sessions.js'
 import { extractWorkspaceId } from '../utils/workspaceIds.js'
 import { REFUSED } from '../utils/speechOutcome.js'
@@ -39,6 +40,9 @@ const peerText = (key, slots) => i18n.global.t(`session.timelineSpeech.peer.${ke
 // The native reader has no catalog: it fills these templates, whose slots stay as written.
 const peerSpeechTexts = () => Object.fromEntries(PEER_SPEECH_KEYS.map(key =>
     [key, peerText(key, { peer: '{peer}', title: '{title}' })]))
+// A started wait is read with a fixed sentence of its kind, without slot (timeline speech waits spec, section 5.2).
+const waitText = key => i18n.global.t(`session.timelineSpeech.wait.${key}`)
+const waitSpeechTexts = () => Object.fromEntries(WAIT_SPEECH_KEYS.map(key => [key, waitText(key)]))
 
 /** Native mode has no Web feed, summary preparation, or playback coordinator. */
 function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarget }) {
@@ -130,7 +134,8 @@ function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarge
             // The backend has no translations: the native app keeps this text with the activation.
             const accepted = await client.listen({ pageId, scope: { kind: scope.kind, id, label },
                 includeMuted: filters.filtersFor(pageId).includeMuted, boundary: wireTime(store._now()),
-                compactionText: compactionText(), peerTexts: peerSpeechTexts(), telemetryEpoch: captureTelemetry() })
+                compactionText: compactionText(), peerTexts: peerSpeechTexts(), waitTexts: waitSpeechTexts(),
+                telemetryEpoch: captureTelemetry() })
             // Native displays the advice. Its next state poll adopts listening only after confirmation.
             if (!accepted?.accepted && accepted?.error?.code !== 'confirmation_required')
                 showError(store, accepted?.error?.uiMessage || accepted?.error?.message || localUiMessage('session.timelineSpeech.startFailed'))
@@ -212,16 +217,17 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     function prepare(activation) {
         if (!current(activation) || store.suspended) return
         // Reconcile policy before summaries can acquire speculative ownership.
-        activation.pending = activation.pending.filter(entry => entry.endingId || entry.compaction || entry.peer || !finalOnly())
+        activation.pending = activation.pending.filter(entry => entry.endingId || entry.compaction || entry.peer || entry.wait
+            || !finalOnly())
         count(activation)
         const pendingIds = new Set(activation.pending.map(entry => entry.message.id))
         for (const id of activation.preparations.keys()) {
             if (activation.reading?.id !== id && (!summaryEnabled() || !pendingIds.has(id))) releasePreparation(activation, id)
         }
         if (!summaryEnabled()) { queueMicrotask(() => drain(activation)); return }
-        // A compaction notice and a peer sentence are fixed texts: they never have a summary.
-        for (const { message: event, compaction, peer } of activation.pending) {
-            if (compaction || peer || activation.preparations.has(event.id)) continue
+        // A compaction notice, a peer sentence and a wait sentence are fixed texts: they never have a summary.
+        for (const { message: event, compaction, peer, wait } of activation.pending) {
+            if (compaction || peer || wait || activation.preparations.has(event.id)) continue
             const preparation = { event, descriptor: null, subscription: null }
             activation.preparations.set(event.id, preparation)
             preparation.unwatch = watch(() => summaries.versionFor({ event_id: event.id }), async () => {
@@ -294,7 +300,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         const event = activation.reading
         if (!event) return
         activation.readingStarted = true
-        if (!activation.readingEntry.endingId && (!activation.watermark || event.occurred_at > activation.watermark))
+        // A wait reading moves no watermark: a wait is no message of a turn (timeline speech waits spec, section 9).
+        if (!activation.readingEntry.endingId && !activation.readingEntry.wait
+            && (!activation.watermark || event.occurred_at > activation.watermark))
             activation.watermark = event.occurred_at
         activation.context = { ...activation.readingEntry.context, endedAt: null }
     }
@@ -314,7 +322,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             || connectionStatus.value !== 'OPEN' || !tts.available || tts.status !== 'idle') return
         const next = activation.pending[0]
         if (!next) return
-        const summarized = summaryEnabled() && !next.compaction && !next.peer
+        const summarized = summaryEnabled() && !next.compaction && !next.peer && !next.wait
         let preparation = summarized ? activation.preparations.get(next.message.id) : null
         if (summarized && !preparation?.descriptor) return
         if (next.endingId) {
@@ -395,6 +403,41 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
             purge(activation)
             if (activation.pending[0] !== next || pageHidden() || tts.status !== 'idle' || !tts.available) return
         }
+        if (next.wait) {
+            // The wait is read only while it is still open: its state is read at selection.
+            const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
+            activation.processing = true
+            let state
+            try {
+                const body = await store._fetchWaitSpeech({ eventIds: [event.id] })
+                state = body.items.find(item => item.event_id === event.id)
+                next.factsFailed = false
+            } catch {
+                // Every drain trigger retries the read: report its failure once per entry, not once per retry.
+                if (current(activation) && !next.factsFailed) {
+                    next.factsFailed = true
+                    showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
+                }
+                return
+            } finally {
+                activation.processing = false
+            }
+            if (!current(activation) || store.suspended) return
+            if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
+                queueMicrotask(() => drain(activation))
+                return
+            }
+            if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return
+            if (state?.open !== true) {
+                // Answered, ended, or gone: it leaves the queue without being consumed.
+                activation.pending = activation.pending.filter(entry => entry !== next)
+                purge(activation)
+                return
+            }
+            next.text = waitText(waitSpeechKey(event))
+            purge(activation)
+            if (activation.pending[0] !== next || pageHidden() || tts.status !== 'idle' || !tts.available) return
+        }
         const entry = activation.pending.shift(), event = entry.message
         if (!entry.peer) entry.context = { project: spokenProjectId(event.project_id), session: event.session_id }
         activation.processing = true
@@ -424,7 +467,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                     })
                     if (acquisitionError && !result.aborted) result = { ...result, error: acquisitionError }
                 }
-            } else result = await tts.play(entry.peer ? entry.text : entry.compaction ? compactionText() : event.data.text,
+            } else result = await tts.play(entry.peer || entry.wait ? entry.text : entry.compaction ? compactionText() : event.data.text,
                 { owner: activation.token, announcement: announcement(activation, entry) })
             if (!current(activation)) return
             if (result.busy) {
@@ -566,14 +609,15 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                 activation.finalDirty.add(event.id)
                 addedFinal = true
             }
-            // Read in both reading modes: the turn of a manual compaction has no final message, a peer row is no
-            // message of a turn.
-            const compaction = isManualCompaction(event)
-            if (compaction || isPeerSpeechRow(event)) {
+            // Read in both reading modes: the turn of a manual compaction has no final message, a peer row and a
+            // wait are no message of a turn.
+            const compaction = isManualCompaction(event), peer = isPeerSpeechRow(event)
+            if (compaction || peer || isWaitSpeechRow(event)) {
                 if (!activation.consumed.has(event.id) && !activation.pending.some(entry => entry.message.id === event.id)
                     && !(activation.watermark && event.occurred_at < shiftEventTime(activation.watermark, -5000)))
                     activation.pending.push(compaction ? { message: event, speechTime: event.occurred_at, compaction: true }
-                        : { message: event, speechTime: event.occurred_at, peer: true })
+                        : peer ? { message: event, speechTime: event.occurred_at, peer: true }
+                            : { message: event, speechTime: event.occurred_at, wait: true })
                 continue
             }
             if (finalOnly() || event.kind !== 'assistant_message.sent' || typeof event.data?.text !== 'string'
@@ -828,6 +872,18 @@ export const useTimelineSpeechStore = defineStore('timelineSpeech', {
             for (let offset = 0; offset < eventIds.length; offset += 100) {
                 const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
                 const response = await apiFetch(`/api/tts/peer-speech/?${query}`)
+                if (!response.ok) throw new Error(String(response.status))
+                items.push(...(await response.json()).items)
+            }
+            return { items }
+        },
+        // Whether wait rows are still open: the endpoint takes at most 100 ids per call.
+        async _fetchWaitSpeech({ eventIds }) {
+            const { apiFetch } = await import('../utils/api.js')
+            const items = []
+            for (let offset = 0; offset < eventIds.length; offset += 100) {
+                const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
+                const response = await apiFetch(`/api/tts/wait-speech/?${query}`)
                 if (!response.ok) throw new Error(String(response.status))
                 items.push(...(await response.json()).items)
             }
