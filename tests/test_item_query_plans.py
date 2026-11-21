@@ -107,3 +107,24 @@ def test_message_items_read_only_the_message_rows():
         assert len(plans) == 1, plans  # one bounded statement
         assert any(MESSAGE_ID_INDEX in step for step in plans[0]), plans
         assert not any('SCAN' in step for step in plans[0]), plans
+
+
+def test_saved_input_origins_read_only_the_session_turn_boundaries():
+    from twicc.core.models import TimelineEvent
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.core.services.timeline_messages import _saved_input_origins
+
+    session = _session('plan-origins', [])
+    other = _session('plan-origins-other', [])
+    for owner, number in ((session, 1), (other, 2), (session, 3)):
+        record_event_sync('turn.started', session_id=owner.id, actor='agent', provider='claude_code',
+                          data={'message_refs': [], 'input_origins': [{'number': number}]})
+    record_event_sync('turn.started', session_id=session.id, actor='agent', provider='codex',
+                      data={'message_refs': [], 'input_origins': [{'number': 4}]})
+    assert TimelineEvent.objects.filter(provider='claude_code').count() == 3
+    origins, plans = _plans(lambda: _saved_input_origins(session), 'input_origins')
+    # The session's own boundaries, of its own provider, in recording order.
+    assert origins == [{'number': 1}, {'number': 3}]
+    # Never the provider index: it walks every session's events of that provider.
+    assert plans and all('idx_timeline_provider' not in step for plan in plans for step in plan), plans
+    assert any('idx_timeline_session' in step for plan in plans for step in plan), plans

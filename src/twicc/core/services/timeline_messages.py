@@ -8,12 +8,14 @@ from typing import NamedTuple
 from uuid import uuid4
 
 import orjson
+from django.db.models.lookups import Exact
 from django.utils import timezone
 
 from twicc.agent.completion_types import NativeMessageRef, VerifiedMessageRef
 from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, SessionType, TimelineDecision, TimelineEvent, TimelineKind
+from twicc.core.query_hints import unindexed
 from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read
 from twicc.core.session_queries import message_items
 from twicc.core.services.session_timeline import record_event_sync
@@ -163,10 +165,11 @@ class TurnHistory:
 
 
 def _saved_input_origins(session):
+    # ``+provider``: a plain provider comparison drives ``idx_timeline_provider``, which walks every
+    # event of the provider in the database; the session's turn boundaries are the rows to read.
     return [entry for entries in TimelineEvent.objects.filter(
-        session_id=session.id, provider=session.provider,
-        kind__in=[TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED],
-    ).values_list('data__input_origins', flat=True) for entry in entries or []]
+        Exact(unindexed('provider'), session.provider), session_id=session.id, kind__in=_TURN_KINDS,
+    ).order_by('id').values_list('data__input_origins', flat=True) for entry in entries or []]
 
 
 def _input_origin(session, first, aliases, origins):
