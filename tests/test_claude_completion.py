@@ -624,9 +624,21 @@ def test_the_cli_exit_status_comes_from_the_error_or_the_process(monkeypatch):
         assert await status_of(CLIConnectionError("Failed to write to process stdin: broken pipe"), process) == -15
         assert process.reads == 3
 
-        process = _Process(-15)
+        process = _Process(-15, known_at=3)
         assert await status_of(CLIConnectionError("Cannot write to terminated process (exit code: -15)"),
                                process) == -15
+        assert process.reads == 3
+
+        process = _Process(-15, known_at=3)
+        assert await status_of(CLIConnectionError("Cannot write to process that exited with error: boom"),
+                               process) == -15
+        assert process.reads == 3
+
+        # The patched timeout (0.2 s, polls every 0.05 s) ends the wait before the status arrives;
+        # the 1 s default would have reached it.
+        process = _Process(-15, known_at=15)
+        assert await status_of(CLIConnectionError("Failed to write to process stdin: broken pipe"), process) is None
+        assert 1 < process.reads < 15
 
         for exc in (CLIConnectionError("Failed to start Claude Code: boom"),
                     CLIConnectionError("Not connected. Call connect() first."), RuntimeError("bug")):
@@ -651,12 +663,20 @@ def test_the_exit_status_is_read_before_the_cli_is_shut_down():
     asyncio.run(scenario())
 
 
-def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
+def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason(caplog):
     async def scenario():
         agent = make_agent()
+        agent.ephemeral = False  # the error log is visible
         await feed(agent, [answer("a")])
-        agent._transition_to_dead = AsyncMock()
         agent._shutdown_sdk_client = AsyncMock()
+        original = agent._transition_to_dead
+        deaths = []
+
+        async def counted():
+            deaths.append(1)
+            await original()
+
+        agent._transition_to_dead = counted
 
         async def status(exc):
             agent.kill_reason = "manual"
@@ -665,11 +685,39 @@ def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
 
         agent._cli_exit_status = status
         await agent._handle_error("SDK error: x", exc=ProcessError("x", exit_code=-9))
+        # One quiet death: the stop keeps its kill_reason, no error, no stop category.
+        assert agent.state == AgentState.DEAD
+        assert len(deaths) == 1
         assert agent.kill_reason == "manual"
         assert agent.error is None
-        agent._transition_to_dead.assert_not_awaited()
+        assert agent.completion_controller.snapshot().stop_error is None
         assert agent._completion_stop_error_note is None
+        assert agent._first_turn_done_event.is_set()
+        agent._shutdown_sdk_client.assert_awaited_once()
+        assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    asyncio.run(scenario())
+
+
+def test_a_kill_reason_set_during_the_status_wait_changes_nothing():
+    async def scenario():
+        agent = make_agent()
+        await feed(agent, [answer("a")])
+        agent._transition_to_dead = AsyncMock()
+        agent._shutdown_sdk_client = AsyncMock()
+
+        async def status(exc):
+            agent.kill_reason = "apply-settings"
+            return -9
+
+        agent._cli_exit_status = status
+        await agent._handle_error("SDK error: x", exc=ProcessError("x", exit_code=-9))
+        assert agent.kill_reason == "apply-settings"
+        assert agent.error is None
+        assert agent.state != AgentState.DEAD
+        assert agent._completion_stop_error_note is None
+        agent._transition_to_dead.assert_not_awaited()
         agent._shutdown_sdk_client.assert_not_awaited()
+        assert not agent._first_turn_done_event.is_set()
         agent._cancel_completion_timer()
     asyncio.run(scenario())
 

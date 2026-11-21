@@ -2987,6 +2987,29 @@ class ClaudeCodeAgent(BaseAgent):
             presentation: UI message to use when the exception does not carry its own
             kill_reason: Reason recorded on the agent for this death
         """
+        # Read the CLI exit status before TwiCC shuts the CLI down: a stop signal or a clean exit
+        # is an external stop, not a crash (spec 2026-11-21 timeline speech error stops, section 5.5).
+        previous_kill_reason = getattr(self, "kill_reason", None)
+        exit_status = await self._cli_exit_status(exc)
+        dead = getattr(self, "state", None) == AgentState.DEAD
+        stop_requested = getattr(self, "_stop_requested", False)
+        if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
+            # Another path owns the death (the message loop's own error, or a manual or settings stop,
+            # possibly set during the wait): it keeps its error and kill_reason. No error log: this is no crash.
+            self._logger.debug(
+                "Error for session %s owned by another stop path (kill_reason=%s): %s",
+                self.session_id, getattr(self, "kill_reason", None), error_message,
+            )
+            if stop_requested and not dead:
+                # A requested stop whose error arrived first: finish the death now, quietly (as the
+                # ``_interrupting`` clean path), so the stop does not wait for its own timeout.
+                self._cancel_all_pending_futures()
+                self.last_activity = time.time()
+                self._first_turn_done_event.set()
+                await self._transition_to_dead()
+                await self._shutdown_sdk_client()
+            return
+
         if getattr(self, "ephemeral", False):
             self._logger.error("Ephemeral agent for session %s failed", self.session_id)
         else:
@@ -2998,15 +3021,6 @@ class ClaudeCodeAgent(BaseAgent):
                 exc_info=exc,
             )
 
-        # Read the CLI exit status before TwiCC shuts the CLI down: a stop signal or a clean exit
-        # is an external stop, not a crash (spec 2026-11-21 timeline speech error stops, section 5.5).
-        previous_kill_reason = getattr(self, "kill_reason", None)
-        exit_status = await self._cli_exit_status(exc)
-        if (getattr(self, "state", None) == AgentState.DEAD or getattr(self, "_stop_requested", False)
-                or getattr(self, "kill_reason", None) != previous_kill_reason):
-            # Another path owns the death, set during the wait (the message loop's own error, or a
-            # manual or settings stop): it keeps its error and kill_reason.
-            return
         self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
 
         # Cancel any pending request Future to avoid asyncio warnings
