@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import orjson
 import pytest
+from django.db.models import F
 from watchfiles import Change
 
 from twicc import search
@@ -75,3 +76,85 @@ def test_a_slice_broadcasts_what_one_read_pass_returns(provider_home, monkeypatc
     project.refresh_from_db()
     assert project.sessions_count == 1
     assert by_type["project_updated"][-1]["project"]["sessions_count"] == 1
+
+
+def _project_queries(queries):
+    """The reads and writes of the project metadata: the sessions count, the latest date, the update."""
+    sqls = [query["sql"] for query in queries]
+    return {
+        "count": sum("COUNT(" in sql and 'FROM "core_session"' in sql for sql in sqls),
+        "mtime": sum('"core_session"."mtime"' in sql and "ORDER BY" in sql and "COUNT(" not in sql for sql in sqls),
+        "update": sum(sql.startswith('UPDATE "core_project"') for sql in sqls),
+    }
+
+
+def _counted_session(project, session_id, mtime, **fields):
+    return Session.objects.create(id=session_id, project=project, provider=Provider.CLAUDE_CODE,
+                                  created_at=datetime(2026, 10, 4, tzinfo=UTC), user_message_count=1, mtime=mtime,
+                                  file_path=session_id, **fields)
+
+
+@pytest.mark.parametrize("recount", [False, True])
+def test_project_update_after_a_slice_counts_only_when_asked(recount):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from twicc.projects import update_project_metadata_after_slice
+
+    project = Project.objects.create(id="after-slice", directory="/tmp/after-slice", sessions_count=1, mtime=100)
+    _counted_session(project, "one", 100)
+    _counted_session(project, "two", 250)  # Counted, but the stored count still says 1.
+    with CaptureQueriesContext(connection) as queries:
+        update_project_metadata_after_slice(project.id, recount=recount)
+    project.refresh_from_db()
+    assert (project.sessions_count, project.mtime) == (2 if recount else 1, 250)
+    assert _project_queries(queries.captured_queries) == {"count": int(recount), "mtime": 1, "update": 1}
+
+
+def test_project_update_after_a_slice_corrects_a_drifted_date_and_writes_only_changes():
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from twicc.projects import update_project_metadata_after_slice
+
+    project = Project.objects.create(id="drifted", directory="/tmp/drifted", sessions_count=1, mtime=999)
+    _counted_session(project, "only", 100)
+    _counted_session(project, "gone", 500, stale=True)  # Stale: never the project's date.
+    update_project_metadata_after_slice(project.id, recount=False)
+    project.refresh_from_db()
+    assert project.mtime == 100
+    with CaptureQueriesContext(connection) as queries:
+        update_project_metadata_after_slice(project.id, recount=False)
+    assert _project_queries(queries.captured_queries)["update"] == 0
+
+
+@pytest.mark.parametrize("case", ["subagent", "first-message", "next-message"])
+def test_reads_after_a_slice_recount_the_project_only_when_the_session_may_change_it(case):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    project = Project.objects.create(id="reads-project", directory="/tmp/reads-project", sessions_count=0, mtime=0)
+    root = Session.objects.create(id="root", project=project, provider=Provider.CLAUDE_CODE, file_path="root",
+                                  created_at=datetime(2026, 10, 4, tzinfo=UTC))
+    session = root
+    if case == "subagent":
+        session = Session.objects.create(id="child", project=project, provider=Provider.CLAUDE_CODE, file_path="child",
+                                         type=SessionType.SUBAGENT, parent_session=root,
+                                         created_at=datetime(2026, 10, 4, tzinfo=UTC))
+    elif case == "next-message":
+        Session.objects.filter(id=root.id).update(user_message_count=1)
+        session.refresh_from_db()
+    before = Session.objects.get(id=session.id)  # The row as the watcher held it before the slice.
+    # The slice: a user message and a later file date.
+    Session.objects.filter(id=session.id).update(user_message_count=F("user_message_count") + 1, mtime=300)
+    SessionItem.objects.create(session=session, line_num=1, content="{}")
+    parent = root if case == "subagent" else None
+    with CaptureQueriesContext(connection) as queries:
+        watcher_module._read_after_slice(before, project, parent, [1], [], case == "subagent")
+    counted = _project_queries(queries.captured_queries)
+    assert counted["count"] == (1 if case == "first-message" else 0)
+    assert counted["mtime"] == (0 if case == "subagent" else 1)
+    project.refresh_from_db()
+    if case == "subagent":
+        assert (project.sessions_count, project.mtime) == (0, 0)
+    else:
+        assert project.mtime == 300
+        assert project.sessions_count == (1 if case == "first-message" else 0)

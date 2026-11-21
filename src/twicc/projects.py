@@ -1084,25 +1084,64 @@ async def update_project_agent_defaults_atomic(
     return result
 
 
+def counts_in_project(session: Session) -> bool:
+    """Whether ``session`` counts in its project's ``sessions_count`` (and, when not stale, its
+    ``mtime``): a top-level session with a user message, not hidden."""
+    return (session.type == SessionType.SESSION and session.created_at is not None
+            and session.user_message_count > 0 and not session.hidden)
+
+
+def _counted_sessions(project_id: str):
+    return Session.objects.filter(
+        project_id=project_id, type=SessionType.SESSION, created_at__isnull=False, user_message_count__gt=0,
+        hidden=False,
+    )
+
+
+def _latest_session_mtime(project_id: str) -> float:
+    # mtime excludes stale sessions (JSONL gone from disk): a stale session
+    # must not keep the project's mtime -- and thus its sort position -- high.
+    # sessions_count intentionally keeps stale sessions (matching
+    # recalc_sessions_count in the DB writer); only this mtime
+    # aggregate filters them out. Keep this filter aligned with
+    # _compute_project_mtime() in twicc.providers.db_writer.
+    return _counted_sessions(project_id).filter(stale=False).order_by("-mtime").values_list(
+        "mtime", flat=True).first() or 0
+
+
 @transaction.atomic
 def update_project_metadata(project_id: str) -> None:
-    """Update project sessions_count, mtime, and total_cost from its sessions."""
+    """Update project sessions_count and mtime from its sessions."""
     try:
         project = Project.objects.get(id=project_id)
     except Project.DoesNotExist:
         return
-    sessions = Session.objects.filter(
-        project=project, type=SessionType.SESSION, created_at__isnull=False, user_message_count__gt=0, hidden=False
-    )
-    project.sessions_count = sessions.count()
-    # mtime excludes stale sessions (JSONL gone from disk): a stale session
-    # must not keep the project's mtime -- and thus its sort position -- high.
-    # sessions_count above intentionally keeps stale sessions (matching
-    # recalc_sessions_count in the DB writer); only this mtime
-    # aggregate filters them out. Keep this filter aligned with
-    # _compute_project_mtime() in twicc.providers.db_writer.
-    max_mtime = (
-        sessions.filter(stale=False).order_by("-mtime").values_list("mtime", flat=True).first()
-    )
-    project.mtime = max_mtime or 0
+    project.sessions_count = _counted_sessions(project_id).count()
+    project.mtime = _latest_session_mtime(project_id)
     project.save(update_fields=["sessions_count", "mtime"])
+
+
+@transaction.atomic
+def update_project_metadata_after_slice(project_id: str, *, recount: bool) -> None:
+    """:func:`update_project_metadata` after a live slice of one of its top-level sessions.
+
+    The latest session date always (one indexed read, which also corrects a drifted value); the
+    sessions count only when the slice may have changed it (``recount``: the session started or
+    stopped counting, see :func:`counts_in_project`), as counting scans every session of the
+    project. Writes only what changed.
+    """
+    project = Project.objects.filter(id=project_id).only("sessions_count", "mtime").first()
+    if project is None:
+        return
+    fields = []
+    if recount:
+        count = _counted_sessions(project_id).count()
+        if count != project.sessions_count:
+            project.sessions_count = count
+            fields.append("sessions_count")
+    mtime = _latest_session_mtime(project_id)
+    if mtime != project.mtime:
+        project.mtime = mtime
+        fields.append("mtime")
+    if fields:
+        project.save(update_fields=fields)

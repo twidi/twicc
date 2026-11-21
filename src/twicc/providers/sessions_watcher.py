@@ -50,8 +50,10 @@ from twicc.projects import (
     ensure_worktree_link,
     load_project_directories,
     load_project_git_roots,
+    counts_in_project,
     register_project,
     update_project_metadata as _update_project_metadata_sync,
+    update_project_metadata_after_slice,
 )
 from twicc.providers.compute_executor import run_compute_sync
 from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage
@@ -311,8 +313,10 @@ class SliceReads(NamedTuple):
 def _read_after_slice(session: Session, project: Project, parent_session: Session | None,
                       new_line_nums: list[int], modified_line_nums: list[int], is_subagent: bool) -> SliceReads:
     """Refresh ``session`` (and, for fresh lines of a published session, its parent and
-    ``project``, recounted first), and read the items the broadcasts send. Updates the given
+    ``project``, updated first), and read the items the broadcasts send. Updates the given
     rows in place."""
+    # ``session`` still holds the row as it was before the slice.
+    counted_before = counts_in_project(session)
     session.refresh_from_db()
     if not new_line_nums or not (session.user_message_count > 0 or is_subagent):
         return SliceReads([], [])
@@ -326,7 +330,9 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
                 SessionItem.objects.filter(session=session, line_num__in=modified_line_nums))
     if is_subagent and parent_session:
         parent_session.refresh_from_db()
-    _update_project_metadata_sync(project.id)
+    # A subagent never counts in its project's sessions or date: only its cost moved, read below.
+    if not is_subagent:
+        update_project_metadata_after_slice(project.id, recount=counted_before != counts_in_project(session))
     project.refresh_from_db()
     return SliceReads(new_items, updated_metadata)
 
