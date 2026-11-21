@@ -1,10 +1,13 @@
 """Claude root ingress, native finals, and logical completion boundaries."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, UserMessage
+from claude_agent_sdk import (
+    AssistantMessage, ClaudeSDKError, CLIConnectionError, ProcessError, ResultMessage, StreamEvent, SystemMessage,
+    TextBlock, UserMessage,
+)
 from claude_agent_sdk.types import ToolResultBlock, ToolUseBlock
 
 from twicc.agent.completion_types import NativeMessageRef
@@ -28,9 +31,15 @@ def answer(identity="final", *, parent=None, message_id=None):
                             parent_tool_use_id=parent)
 
 
-def result(*, error=False):
+def failed(identity, error, *, parent=None):
+    message = answer(identity, parent=parent)
+    message.error = error
+    return message
+
+
+def result(*, error=False, status=None):
     return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
-                         is_error=error, num_turns=1, session_id="completion-claude")
+                         is_error=error, num_turns=1, session_id="completion-claude", api_error_status=status)
 
 
 async def feed(agent, messages):
@@ -485,4 +494,216 @@ def test_explicit_sdk_final_is_retained_before_result_or_stop():
         closed = agent.completion_controller.terminate("ended", asyncio.get_running_loop().time())
         assert agent._timeline_refs_for_turn(closed) == [NativeMessageRef("claude_uuid", "explicit")._asdict()]
         agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
+# --- Stop categories (spec 2026-11-21 timeline speech error stops) -------------------------------
+
+
+async def crash(agent, exc):
+    class Crashing:
+        async def receive_messages(self):
+            yield answer()
+            raise exc
+
+    agent._client = Crashing()
+    await agent._run_message_loop()
+
+
+def closed_stop_error(agent):
+    snapshot = agent.completion_controller.snapshot()
+    assert agent.state == AgentState.DEAD
+    assert snapshot.outcome == "provider_error"
+    return snapshot.stop_error
+
+
+def test_an_api_error_result_records_the_category_of_the_last_root_assistant_error():
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await feed(agent, [answer("a"), failed("e", "rate_limit"), result(error=True, status=429)])
+        assert closed_stop_error(agent) == "limit"
+    asyncio.run(scenario())
+
+
+def test_the_status_rule_covers_an_unknown_error():
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await feed(agent, [failed("e", "unknown"), result(error=True, status=529)])
+        assert closed_stop_error(agent) == "unavailable"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("messages", "expected"), [
+    ([failed("sub", "rate_limit", parent="tool-1"), answer("root"), result(error=True, status=None)], "provider"),
+    ([failed("e", "billing_error"), answer("recovered"), result(error=True, status=401)], "auth"),
+], ids=["sub-agent", "recovered"])
+def test_a_sub_agent_or_recovered_error_never_supplies_the_category(messages, expected):
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await feed(agent, messages)
+        assert closed_stop_error(agent) == expected
+    asyncio.run(scenario())
+
+
+def test_an_authentication_failure_records_auth(monkeypatch):
+    from twicc.providers.claude_code import auth
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        monkeypatch.setattr(auth, "mark_unauthenticated_and_broadcast", AsyncMock())
+        await feed(agent, [answer("a"), failed("auth-error", "authentication_failed")])
+        assert closed_stop_error(agent) == "auth"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("exc", [
+    ProcessError("Command failed", exit_code=-9), ProcessError("x", exit_code=-11), ProcessError("x", exit_code=-6),
+    ProcessError("x", exit_code=1), RuntimeError("bug"), ClaudeSDKError("sdk"),
+], ids=["sigkill", "sigsegv", "sigabrt", "exit-1", "bug", "sdk-error"])
+def test_a_cli_crash_records_crash(exc):
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await crash(agent, exc)
+        assert closed_stop_error(agent) == "crash"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("exit_code", [-15, -2, -1, 143, 130, 129, 0])
+def test_a_cli_ended_by_a_stop_signal_records_no_stop_error(exit_code):
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await crash(agent, ProcessError("x", exit_code=exit_code))
+        assert closed_stop_error(agent) is None
+        assert agent.error is not None
+    asyncio.run(scenario())
+
+
+def test_a_crash_after_the_backend_stop_flag_records_no_stop_error():
+    from twicc.backend_stop import mark_backend_stop_requested
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        mark_backend_stop_requested()
+        await crash(agent, RuntimeError("bug"))
+        assert closed_stop_error(agent) is None
+    asyncio.run(scenario())
+
+
+class _Process:
+    """A CLI process whose ``returncode`` becomes ``status`` on read number ``known_at``."""
+
+    def __init__(self, status, known_at=1):
+        self.status = status
+        self.known_at = known_at
+        self.reads = 0
+
+    @property
+    def returncode(self):
+        self.reads += 1
+        return self.status if self.reads >= self.known_at else None
+
+
+def test_the_cli_exit_status_comes_from_the_error_or_the_process(monkeypatch):
+    from twicc import backend_stop
+    monkeypatch.setattr(backend_stop, "EXIT_STATUS_WAIT_SECONDS", 0.2)
+
+    async def status_of(exc, process):
+        agent = make_agent()
+        agent._cli_process = process if callable(process) else (lambda: process)
+        return await agent._cli_exit_status(exc)
+
+    async def scenario():
+        assert await status_of(ProcessError("x", exit_code=-15), Mock(side_effect=AssertionError)) == -15
+
+        process = _Process(-15, known_at=3)
+        assert await status_of(CLIConnectionError("Failed to write to process stdin: broken pipe"), process) == -15
+        assert process.reads == 3
+
+        process = _Process(-15)
+        assert await status_of(CLIConnectionError("Cannot write to terminated process (exit code: -15)"),
+                               process) == -15
+
+        for exc in (CLIConnectionError("Failed to start Claude Code: boom"),
+                    CLIConnectionError("Not connected. Call connect() first."), RuntimeError("bug")):
+            process = _Process(None)
+            assert await status_of(exc, process) is None
+            assert process.reads == 1
+
+        assert await status_of(RuntimeError("bug"), None) is None
+    asyncio.run(scenario())
+
+
+def test_the_exit_status_is_read_before_the_cli_is_shut_down():
+    async def scenario():
+        agent = make_agent()
+        await feed(agent, [answer()])
+        order = []
+        agent._cli_exit_status = AsyncMock(side_effect=lambda exc: order.append("status") or None)
+        agent._shutdown_sdk_client = AsyncMock(side_effect=lambda: order.append("shutdown"))
+        await agent._handle_error("x", exc=RuntimeError())
+        assert order == ["status", "shutdown"]
+        assert closed_stop_error(agent) == "crash"
+    asyncio.run(scenario())
+
+
+def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
+    async def scenario():
+        agent = make_agent()
+        await feed(agent, [answer("a")])
+        agent._transition_to_dead = AsyncMock()
+        agent._shutdown_sdk_client = AsyncMock()
+
+        async def status(exc):
+            agent.kill_reason = "manual"
+            agent._stop_requested = True
+            return -9
+
+        agent._cli_exit_status = status
+        await agent._handle_error("SDK error: x", exc=ProcessError("x", exit_code=-9))
+        assert agent.kill_reason == "manual"
+        assert agent.error is None
+        agent._transition_to_dead.assert_not_awaited()
+        assert agent._completion_stop_error_note is None
+        agent._shutdown_sdk_client.assert_not_awaited()
+        agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
+def test_a_second_error_during_the_status_wait_changes_nothing():
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        await feed(agent, [answer("a")])
+        gate = asyncio.Event()
+
+        async def status(exc):
+            if isinstance(exc, CLIConnectionError):
+                await gate.wait()
+                return None
+            return -9
+
+        agent._cli_exit_status = status
+        original = agent._transition_to_dead
+        deaths = []
+
+        async def counted():
+            deaths.append(1)
+            await original()
+
+        agent._transition_to_dead = counted
+        first = asyncio.create_task(agent._handle_error(
+            "Failed to send message: x", exc=CLIConnectionError("Failed to write to process stdin")))
+        await asyncio.sleep(0)
+        await agent._handle_error("SDK error: y", exc=ProcessError("y", exit_code=-9))
+        gate.set()
+        await first
+        assert agent.error == "SDK error: y"
+        assert agent.state == AgentState.DEAD
+        assert len(deaths) == 1
+        assert closed_stop_error(agent) == "crash"
     asyncio.run(scenario())

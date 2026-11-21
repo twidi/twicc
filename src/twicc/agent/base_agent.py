@@ -536,7 +536,8 @@ class BaseAgent(StopOriginMixin):
         stop (stopping mark, deliberate or settings ``kill_reason``) is no crash. Callers that set their own
         failure ``kill_reason`` call this first.
         """
-        if backend_stop_requested() or is_external_exit_status(exit_status) or self._stop_requested:
+        if (backend_stop_requested() or is_external_exit_status(exit_status)
+                or getattr(self, "_stop_requested", False)):
             return None
         kill_reason = getattr(self, "kill_reason", None)
         if kill_reason is not None and kill_reason not in _CRASH_KILL_REASONS:

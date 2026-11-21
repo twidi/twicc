@@ -23,9 +23,11 @@ from claude_agent_sdk import (
     AssistantMessage, ClaudeAgentOptions,
     ClaudeSDKClient,
     ClaudeSDKError,
+    CLIConnectionError,
     HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
+    ProcessError,
     ResultMessage, StreamEvent, SystemMessage, ThinkingConfigAdaptive, ThinkingConfigDisabled,
     TextBlock, ToolPermissionContext, ToolResultBlock, ToolUseBlock, UserMessage,
 )
@@ -34,6 +36,7 @@ from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
 import orjson
 
+from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, StateChangeCallback
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS
@@ -58,6 +61,7 @@ from twicc.core.services.attachments.types import AttachmentContent
 from twicc.pending_session_attributes import get_pending_session_attributes
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 from twicc.providers.helpers import AgentSettings
+from twicc.providers.stop_errors import claude_stop_error
 from twicc.server_env import strip_django_settings_env
 
 from .elicitation import attach_elicitation_handler, make_elicitation_pending_request
@@ -103,6 +107,18 @@ _TOOL_USE_PARENTS_MAX = 1024
 
 # Claude ``document`` blocks carry the file name as ``title``, truncated (spec §7.3).
 _DOCUMENT_TITLE_MAX = 200
+
+# Texts of the ``CLIConnectionError`` raised by the SDK transport ``write`` when the CLI process
+# ended (``claude_agent_sdk/_internal/transport/subprocess_cli.py``): its exit status can still arrive.
+_ENDED_PROCESS_ERROR_TEXTS = ("terminated process", "process that exited", "process stdin")
+
+
+def _names_ended_process(exc: BaseException | None) -> bool:
+    """Tell whether ``exc`` is a ``CLIConnectionError`` that names an ended CLI process or its stdin."""
+    if not isinstance(exc, CLIConnectionError):
+        return False
+    text = str(exc)
+    return any(fragment in text for fragment in _ENDED_PROCESS_ERROR_TEXTS)
 
 
 def _native_blocks(content: AttachmentContent) -> list[dict]:
@@ -397,28 +413,59 @@ class ClaudeCodeAgent(BaseAgent):
             line.rstrip(),
         )
 
+    def _cli_process(self) -> Any:
+        """Return the Claude Code CLI subprocess of the SDK transport, or ``None``.
+
+        This accesses internal SDK attributes: ``ClaudeSDKClient._transport._process``.
+        """
+        try:
+            client = getattr(self, "_client", None)
+            if client is None:
+                return None
+            transport = getattr(client, "_transport", None)
+            if transport is None:
+                return None
+            return getattr(transport, "_process", None)
+        except Exception:
+            return None
+
     def get_pid(self) -> int | None:
         """Get the PID of the underlying Claude Code CLI subprocess.
 
-        This accesses internal SDK attributes to extract the subprocess PID.
         May return None if the process is not started or has terminated.
 
         Returns:
             Process ID of the Claude Code CLI subprocess, or None if unavailable
         """
-        try:
-            if self._client is None:
-                return None
-            # Access internal SDK attributes: ClaudeSDKClient._transport._process.pid
-            transport = getattr(self._client, "_transport", None)
-            if transport is None:
-                return None
-            process = getattr(transport, "_process", None)
-            if process is None:
-                return None
-            return getattr(process, "pid", None)
-        except Exception:
+        process = self._cli_process()
+        if process is None:
             return None
+        return getattr(process, "pid", None)
+
+    async def _cli_exit_status(self, exc: BaseException | None) -> int | None:
+        """Return the exit status of the CLI process for the error ``exc``, or ``None`` when unknown.
+
+        Spec 2026-11-21 timeline speech error stops, section 5.5. The ``exit_code`` of a ``ProcessError``
+        wins. Else the process ``returncode`` is read: with a bounded wait only when ``exc`` tells that the
+        process ended (the stdin ``write`` errors of the SDK transport), so its status can arrive. Any
+        other error gets one read, without wait: the process can still run.
+        """
+        if isinstance(exc, ProcessError):
+            exit_code = exc.exit_code
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                return exit_code
+        process = self._cli_process()
+        if process is None:
+            return None
+
+        def read() -> int | None:
+            status = getattr(process, "returncode", None)
+            if isinstance(status, bool) or not isinstance(status, int):
+                return None
+            return status
+
+        timeout = backend_stop.EXIT_STATUS_WAIT_SECONDS if _names_ended_process(exc) else 0
+        return await backend_stop.wait_exit_status(read, timeout=timeout)
 
     def get_expired_recurring_crons(self) -> list:
         """Return recurring SessionCron instances whose CLI auto-delete has occurred.
@@ -2540,6 +2587,10 @@ class ClaudeCodeAgent(BaseAgent):
         current_stream_tool_input: StreamedToolInput | None = None
         current_stream_tool_input_cleaned: dict | None = None
 
+        # ``error`` of the last root AssistantMessage of the turn: the stop category of an
+        # error ResultMessage (spec 2026-11-21 timeline speech error stops, section 5.2).
+        last_root_error: object = None
+
         try:
             async for msg in self._client.receive_messages():
                 self.last_activity = time.time()
@@ -2592,6 +2643,10 @@ class ClaudeCodeAgent(BaseAgent):
                 if isinstance(msg, UserMessage):
                     await self._update_live_monitor_tasks(msg)
                     self._completion_holds_changed(self._completion_assistant_holds())
+
+                # A later root AssistantMessage without error means the CLI recovered: it resets the value.
+                if isinstance(msg, AssistantMessage) and msg.parent_tool_use_id is None:
+                    last_root_error = msg.error
 
                 if isinstance(msg, StreamEvent):
                     # Stream events only carry the parent's own model output
@@ -2778,6 +2833,7 @@ class ClaudeCodeAgent(BaseAgent):
                     )
                     self._cancel_all_pending_futures()
                     self.kill_reason = "auth_required"
+                    self._completion_note_stop_error(claude_stop_error(msg.error))
                     self._completion_terminate("provider_error")
                     self.last_activity = time.time()
                     self._first_turn_done_event.set()
@@ -2791,6 +2847,8 @@ class ClaudeCodeAgent(BaseAgent):
                     return
 
                 if isinstance(msg, ResultMessage):
+                    # The error of the turn this result closes; the next turn starts without one.
+                    root_error, last_root_error = last_root_error, None
                     if getattr(self, "ephemeral", False):
                         self.ephemeral_final_text = msg.result or ""
                         self.ephemeral_usage = {
@@ -2846,6 +2904,9 @@ class ClaudeCodeAgent(BaseAgent):
                                     msg.num_turns,
                                     msg.duration_ms,
                                 )
+                            self._completion_note_stop_error(
+                                claude_stop_error(root_error, api_error_status=msg.api_error_status),
+                            )
                             await self._handle_error(
                                 f"Claude reported error: {msg.result or 'Unknown error'}",
                                 presentation=(
@@ -2936,6 +2997,17 @@ class ClaudeCodeAgent(BaseAgent):
                 error_message,
                 exc_info=exc,
             )
+
+        # Read the CLI exit status before TwiCC shuts the CLI down: a stop signal or a clean exit
+        # is an external stop, not a crash (spec 2026-11-21 timeline speech error stops, section 5.5).
+        previous_kill_reason = getattr(self, "kill_reason", None)
+        exit_status = await self._cli_exit_status(exc)
+        if (getattr(self, "state", None) == AgentState.DEAD or getattr(self, "_stop_requested", False)
+                or getattr(self, "kill_reason", None) != previous_kill_reason):
+            # Another path owns the death, set during the wait (the message loop's own error, or a
+            # manual or settings stop): it keeps its error and kill_reason.
+            return
+        self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
 
         # Cancel any pending request Future to avoid asyncio warnings
         self._cancel_all_pending_futures()
