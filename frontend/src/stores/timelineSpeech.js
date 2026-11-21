@@ -25,6 +25,8 @@ function showError(store, message) {
 }
 
 const coordinators = new WeakMap()
+// Returned by a row facts read when the drain must stop there.
+const STOP_DRAIN = Symbol('stop-drain')
 const RECOVERY_CUTOFF_MS = 120_000
 // After this much silence the listener may have lost track of where they are: announce the full context again.
 const CONTEXT_SILENCE_MS = 3 * 60 * 1000
@@ -317,6 +319,36 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
                 : peerText('intro')).join(' ')
     }
 
+    // Reads the current facts of the fixed-text row at the queue head (a peer row or a wait): the item of its event,
+    // `undefined` when the response has none, or STOP_DRAIN when this drain must stop (failed read, stale activation,
+    // lost connection; a changed epoch schedules a new drain).
+    async function readRowFacts(activation, next, fetchFacts) {
+        const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
+        activation.processing = true
+        let facts
+        try {
+            const body = await fetchFacts([event.id])
+            facts = body.items.find(item => item.event_id === event.id)
+            next.factsFailed = false
+        } catch {
+            // Every drain trigger retries the read: report its failure once per entry, not once per retry.
+            if (current(activation) && !next.factsFailed) {
+                next.factsFailed = true
+                showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
+            }
+            return STOP_DRAIN
+        } finally {
+            activation.processing = false
+        }
+        if (!current(activation) || store.suspended) return STOP_DRAIN
+        if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
+            queueMicrotask(() => drain(activation))
+            return STOP_DRAIN
+        }
+        if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return STOP_DRAIN
+        return facts
+    }
+
     async function drain(activation) {
         if (!current(activation) || store.suspended || pageHidden() || activation.processing || activation.bootstrap || !activation.caughtUp
             || connectionStatus.value !== 'OPEN' || !tts.available || tts.status !== 'idle') return
@@ -364,29 +396,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         }
         if (next.peer) {
             // The sentence is built now, from the peer's current local name and state.
-            const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
-            activation.processing = true
-            let facts
-            try {
-                const body = await store._fetchPeerSpeech({ eventIds: [event.id] })
-                facts = body.items.find(item => item.event_id === event.id)
-                next.factsFailed = false
-            } catch {
-                // Every drain trigger retries the read: report its failure once per entry, not once per retry.
-                if (current(activation) && !next.factsFailed) {
-                    next.factsFailed = true
-                    showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
-                }
-                return
-            } finally {
-                activation.processing = false
-            }
-            if (!current(activation) || store.suspended) return
-            if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
-                queueMicrotask(() => drain(activation))
-                return
-            }
-            if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return
+            const event = next.message
+            const facts = await readRowFacts(activation, next, eventIds => store._fetchPeerSpeech({ eventIds }))
+            if (facts === STOP_DRAIN) return
             const sentence = facts ? peerSpeechSentence(event,
                 { ...facts, request_heard: activation.consumed.has(facts.request_event_id) }) : null
             if (!sentence) {
@@ -405,29 +417,9 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         }
         if (next.wait) {
             // The wait is read only while it is still open: its state is read at selection.
-            const epoch = activation.finalEpoch, connectionEpoch = activation.connectionEpoch, event = next.message
-            activation.processing = true
-            let state
-            try {
-                const body = await store._fetchWaitSpeech({ eventIds: [event.id] })
-                state = body.items.find(item => item.event_id === event.id)
-                next.factsFailed = false
-            } catch {
-                // Every drain trigger retries the read: report its failure once per entry, not once per retry.
-                if (current(activation) && !next.factsFailed) {
-                    next.factsFailed = true
-                    showError(store, localUiMessage('session.timelineSpeech.loadFailed'))
-                }
-                return
-            } finally {
-                activation.processing = false
-            }
-            if (!current(activation) || store.suspended) return
-            if (epoch !== activation.finalEpoch || connectionEpoch !== activation.connectionEpoch) {
-                queueMicrotask(() => drain(activation))
-                return
-            }
-            if (!activation.caughtUp || connectionStatus.value !== 'OPEN') return
+            const event = next.message
+            const state = await readRowFacts(activation, next, eventIds => store._fetchWaitSpeech({ eventIds }))
+            if (state === STOP_DRAIN) return
             if (state?.open !== true) {
                 // Answered, ended, or gone: it leaves the queue without being consumed.
                 activation.pending = activation.pending.filter(entry => entry !== next)
@@ -836,6 +828,19 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
     }
 }
 
+// Reads a per-event TTS endpoint in batches: each endpoint takes at most 100 ids per call. Throws on a non-OK response.
+async function fetchEventBatches(path, eventIds) {
+    const { apiFetch } = await import('../utils/api.js')
+    const items = []
+    for (let offset = 0; offset < eventIds.length; offset += 100) {
+        const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
+        const response = await apiFetch(`${path}?${query}`)
+        if (!response.ok) throw new Error(String(response.status))
+        items.push(...(await response.json()).items)
+    }
+    return { items }
+}
+
 export const useTimelineSpeechStore = defineStore('timelineSpeech', {
     state: () => ({ activePageId: null, activeLabel: '', pendingCount: 0, paused: false, suspended: false }),
     actions: {
@@ -865,30 +870,10 @@ export const useTimelineSpeechStore = defineStore('timelineSpeech', {
             if (!response.ok) throw new Error(String(response.status))
             return response.json()
         },
-        // The current facts behind peer speech rows: the endpoint takes at most 100 ids per call.
-        async _fetchPeerSpeech({ eventIds }) {
-            const { apiFetch } = await import('../utils/api.js')
-            const items = []
-            for (let offset = 0; offset < eventIds.length; offset += 100) {
-                const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
-                const response = await apiFetch(`/api/tts/peer-speech/?${query}`)
-                if (!response.ok) throw new Error(String(response.status))
-                items.push(...(await response.json()).items)
-            }
-            return { items }
-        },
-        // Whether wait rows are still open: the endpoint takes at most 100 ids per call.
-        async _fetchWaitSpeech({ eventIds }) {
-            const { apiFetch } = await import('../utils/api.js')
-            const items = []
-            for (let offset = 0; offset < eventIds.length; offset += 100) {
-                const query = new URLSearchParams({ event_ids: eventIds.slice(offset, offset + 100).join(',') })
-                const response = await apiFetch(`/api/tts/wait-speech/?${query}`)
-                if (!response.ok) throw new Error(String(response.status))
-                items.push(...(await response.json()).items)
-            }
-            return { items }
-        },
+        // The current facts behind peer speech rows.
+        _fetchPeerSpeech({ eventIds }) { return fetchEventBatches('/api/tts/peer-speech/', eventIds) },
+        // Whether wait rows are still open.
+        _fetchWaitSpeech({ eventIds }) { return fetchEventBatches('/api/tts/wait-speech/', eventIds) },
         async _showInfo(messageDescriptor) {
             const { toast } = await import('../composables/useToast.js')
             toast.info(messageDescriptor)
