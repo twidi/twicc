@@ -295,23 +295,6 @@ def refresh_session(session: Session) -> Session:
 
 
 @sync_to_async
-def mark_session_search_version_current(session_id: str) -> None:
-    """Mark ``Session.search_version = CURRENT_SEARCH_VERSION`` for the row.
-
-    Called from the watcher AFTER a successful Tantivy indexing pass
-    (under a separate short DB write lock acquire). An ``asyncio``
-    cancellation between the indexing call and this mark skips it,
-    so the startup search-indexing sweep can retry the session on
-    the next boot — matching the previous behaviour where mark and
-    indexing were both inside the same lock and a cancel skipped both.
-    """
-    from django.conf import settings
-    Session.objects.filter(id=session_id).update(
-        search_version=settings.CURRENT_SEARCH_VERSION,
-    )
-
-
-@sync_to_async
 def refresh_project(project: Project) -> Project:
     """Refresh project from database."""
     project.refresh_from_db()
@@ -1154,20 +1137,16 @@ class BaseSessionsWatcher:
                     )
 
                 # Full-text search indexing (sessions only, not subagents):
-                # build the indexing request — the actual Tantivy I/O AND
-                # the ``search_version`` mark run OUTSIDE this lock, after
-                # the caller has dispatched the indexing pass and observed
-                # its outcome. Tantivy writes touch the search-index
+                # build the indexing request — the actual Tantivy I/O runs
+                # OUTSIDE this lock. Tantivy writes touch the search-index
                 # directory, NOT the SQLite DB the lock protects, so
                 # holding it across the indexing call would block every
                 # other DB writer for nothing (a full ``reindex_session``
-                # on a long session can take several hundred ms).
-                #
-                # The mark is moved out of this lock (and out of this
-                # method entirely) so that a cancellation between the
-                # mark and the Tantivy call cannot leave the row marked
-                # current while Tantivy never ran — which would prevent
-                # the startup sweep from retrying on the next boot.
+                # on a long session can take several hundred ms). Only a
+                # full rebuild marks ``search_version`` current, after its
+                # Tantivy commit (``search.areindex_session``): a
+                # cancellation before it leaves the row outdated, and the
+                # startup sweep retries.
                 if not is_subagent:
                     indexing_request = IndexingRequest(
                         session_id=session.id,
@@ -1317,6 +1296,9 @@ class BaseSessionsWatcher:
             request_title_check(indexing.session_id)
 
         try:
+            # An outdated session is rebuilt, and marked current once committed. A current one
+            # only gains its new lines: its version stays as it is, never rewritten here, so an
+            # invalidation landing meanwhile (archive, compute rollback) is not undone.
             if indexing.title_changed or indexed_session.search_version != settings.CURRENT_SEARCH_VERSION:
                 await search.areindex_session(indexing.session_id)
                 return result
@@ -1328,19 +1310,6 @@ class BaseSessionsWatcher:
                 "Error indexing session for search (session=%s, title_changed=%s)",
                 indexing.session_id,
                 indexing.title_changed,
-            )
-            return result
-
-        try:
-            await run_under_db_write_lock(
-                lambda: mark_session_search_version_current(indexing.session_id)
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception(
-                "Error marking session %s as search-indexed",
-                indexing.session_id,
             )
 
         return result

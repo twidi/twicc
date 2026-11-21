@@ -176,14 +176,10 @@ def test_watcher_removes_obsolete_session_without_indexing_or_marking(monkeypatc
     async def fail_index(*_args):
         raise AssertionError("obsolete session was indexed")
 
-    async def fail_mark(*_args):
-        raise AssertionError("obsolete session was marked indexed")
-
     watcher.sync_and_broadcast = sync_and_broadcast
     watcher._index_new_items_for_search = fail_index
     monkeypatch.setattr(watcher_module, "run_under_db_write_lock", unlocked)
     monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
-    monkeypatch.setattr(watcher_module, "mark_session_search_version_current", fail_mark)
     monkeypatch.setattr(search, "is_initialized", lambda: True)
     monkeypatch.setattr(search, "delete_session_documents", lambda session_id: calls.append(("delete", session_id)))
     monkeypatch.setattr(search, "commit", lambda: calls.append(("commit", None)))
@@ -200,6 +196,52 @@ def test_watcher_removes_obsolete_session_without_indexing_or_marking(monkeypatc
     assert calls == [("delete", stale.id), ("commit", None)]
     stale.refresh_from_db()
     assert stale.search_version is None
+
+
+def test_incremental_indexing_never_rewrites_the_search_version(monkeypatch):
+    """A current session only gains its new lines; an invalidation landing meanwhile stays."""
+    current = _session("current-watcher", settings.CLAUDE_CODE_COMPUTE_VERSION)
+    Session.objects.filter(id=current.id).update(search_version=settings.CURRENT_SEARCH_VERSION)
+    indexed = []
+
+    class Watcher(BaseSessionsWatcher):
+        def get_compute(self):
+            return type("Compute", (), {"provider": "claude_code"})()
+
+    watcher = Watcher()
+    parsed = ParsedSessionFile(current.project_id, current.id, SessionType.SESSION, current.file_path, title="known")
+
+    async def sync_and_broadcast(*_args):
+        return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(current.id, [1], False))
+
+    async def unlocked(factory, **kwargs):
+        return await factory()
+
+    async def get_session(_session_id):
+        return await Session.objects.aget(id=current.id)
+
+    async def index_then_archive(session, line_nums):
+        indexed.append((session.id, line_nums))
+        # An archive resets the version while the new lines are being indexed.
+        await Session.objects.filter(id=session.id).aupdate(search_version=0)
+
+    async def no_rebuild(_session_id):
+        raise AssertionError("a current session was rebuilt")
+
+    watcher.sync_and_broadcast = sync_and_broadcast
+    watcher._index_new_items_for_search = index_then_archive
+    monkeypatch.setattr(watcher_module, "run_under_db_write_lock", unlocked)
+    monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
+    monkeypatch.setattr(search, "areindex_session", no_rebuild)
+    monkeypatch.setattr(search, "is_initialized", lambda: True)
+
+    run_with_direct_writes(
+        lambda: watcher._process_parsed_session_change(current.file_path, parsed, Change.modified, None)
+    )
+
+    assert indexed == [(current.id, [1])]
+    current.refresh_from_db()
+    assert current.search_version == 0
 
 
 def test_startup_deletion_invalidates_version_before_tantivy_failure(monkeypatch):
