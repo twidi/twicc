@@ -2,20 +2,25 @@
 section 7). Run with:
 TWICC_TIMELINE_BENCH=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
-It builds one million synthetic events (the mix of section 7) and ``PEER_ROWS`` peer rows (spec
+It builds one million synthetic events (the mix of ``KIND_SHARES``, spec
+``docs/plans/2026-11-21-timeline-feed-performance-spec.md`` section 4.1) and ``PEER_ROWS`` peer rows (spec
 ``docs/plans/2026-11-20-timeline-peer-events-spec.md``): message rows of a session, project rows (a project, no
-session) and instance rows, spread over the whole time range. A few ``turn.ended`` rows carry a reason (2 % ``manual``,
-0.2 % a stopped turn with ``stop_error``), so the problem filter parses their payload. With
+session) and instance rows, spread over the whole time range. The sessions of ``ABSENT_PROJECTS`` get no message row: a
+message kind drawn for one of them becomes ``turn.started``. This moves about 20 % of the message rows, so the real mix
+is about 16 % messages and 21.5 % ``turn.started``. A few ``turn.ended`` rows carry a reason (2 % ``manual``, 0.2 % a
+stopped turn with ``stop_error``), and a third of the ``workflow.ended`` rows (by row index, ``WORKFLOW_FAILED_EVERY``)
+have the status ``failed``, so the problem filter parses their payload. With
 ``TWICC_TIMELINE_BENCH_HOSTILE=1`` it also adds ``HOSTILE_ROWS`` instance ``peer_request.received`` rows: five years of
 continuous abuse at the budget rate (at most 20 rows per rolling 24 h), one row every 72 minutes, the newest at the end
 of the table (``T_END``), going back in time. Most of them are older than ``T0``; the others (about 6,900) are
 interleaved with the main rows. Run it with:
 TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_HOSTILE=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
-It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in three scopes
-(global, a workspace of 20 projects, one project) and two pages (the first one, a ``before`` page whose cursor is
-the middle of the table): 5 runs, the median. Bounds: a single filter answers in under 100 ms, a combination in
-under 500 ms. It prints a table of every timing and the query plans of the three slowest cases.
+It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in four scopes
+(global, a workspace of 20 projects, one project, ``absent``: the 60 projects of ``ABSENT_PROJECTS``, with no message
+row) and two pages (the first one, a ``before`` page whose cursor is the middle of the table): 5 runs, the median.
+Every page sends ``turns_below=1``, the browser's worst case. Bounds: a single filter answers in under 100 ms, a
+combination in under 500 ms. It prints a table of every timing and the query plans of the three slowest cases.
 
 Combinations measured (a view, one value per panel group, with or without the session filter). The rarest
 ones are on purpose: a combination with few or no matching rows walks the most rows before the page fills.
@@ -25,14 +30,14 @@ ones are on purpose: a combination with few or no matching rows walks the most r
 | 1 | all            | turns        | session_agent | claude_code | no      | the most common rows              |
 | 2 | all            | twicc        | automatic     | codex       | no      | instance rows only (no provider)  |
 | 3 | without_turns  | sessions     | you           | claude_code | no      | a small author                    |
-| 4 | without_turns  | organization | agent_cli_mcp | codex       | no      | ~0.015 % of the rows              |
+| 4 | without_turns  | organization | agent_cli_mcp | codex       | no      | ~0.018 % of the rows              |
 | 5 | waits_problems | waits        | session_agent | claude_code | no      | the waits                         |
 | 6 | waits_problems | processes    | unknown       | codex       | no      | ~0.012 % of the rows              |
 | 7 | waits_problems | twicc        | automatic     | claude_code | no      | no row (no unclean backend end)   |
 | 8 | all            | settings     | external_mcp  | codex       | no      | no row (no external MCP)          |
 | 9 | without_turns  | turns        | session_agent | claude_code | no      | can never match                   |
 |10 | waits_problems | processes    | you           | claude_code | no      | ~0.02 % of the rows               |
-|11 | all            | waits        | agent_cli_mcp | codex       | no      | ~0.045 % of the rows              |
+|11 | all            | waits        | agent_cli_mcp | codex       | no      | ~0.03 % of the rows               |
 |12 | without_turns  | settings     | automatic     | claude_code | no      | a mid-size combination            |
 |13 | all            | sessions     | unknown       | claude_code | no      | the rows dated afterwards         |
 |14 | waits_problems | waits        | external_mcp  | claude_code | no      | no row                            |
@@ -52,7 +57,9 @@ ones are on purpose: a combination with few or no matching rows walks the most r
 |27 | waits_problems | turns        | automatic     | claude_code | no      | the stopped turns (the new        |
 |   |                |              |               |             |         | problem kind, written by system)  |
 
-The single cases cover every family and every author, ``peers`` and ``peer`` included.
+The single cases cover ``no filter``, every family and every author, ``peers`` and ``peer`` included. The
+multi-family cases of ``MULTI_FAMILY_CASES`` (several families at once, one of them with a provider) run in every
+scope too.
 """
 
 import os
@@ -106,15 +113,21 @@ WORKSPACE = tuple(f"-bench-p{index:03d}" for index in range(1, 21))  # ~30 % of 
 # Share of the rows of each project: the big one, the 20 of the workspace, the 179 others.
 PROJECT_SHARES = [0.10] + [0.30 / 20] * 20 + [0.60 / 179] * 179
 
-#: Kind -> share of the rows (section 7: 45 % turns, 15 % waits, 20 % session + title, 10 % process,
-#: 10 % the rest: settings, organization, backend).
+#: Kind -> share of the main rows, in percent, before the absent remap (spec section 4.1). The big families follow
+#: the order of size of the owner's database (one user's data, never a statistic of the users). The rare families
+#: (compactions, workflows, backend) are set at the low end on purpose: a rare family is the worst case for a scope
+#: walk. The absent remap (``ABSENT_PROJECTS``) moves about 20 % of the message rows to ``turn.started``, so the real
+#: mix is about 16 % messages and 21.5 % ``turn.started``.
 KIND_SHARES = {
-    TimelineKind.TURN_STARTED: 22.5, TimelineKind.TURN_ENDED: 22.5,
-    TimelineKind.AWAITING_INPUT_STARTED: 7.5, TimelineKind.AWAITING_INPUT_ENDED: 7.5,
-    TimelineKind.SESSION_CREATED: 2.0, TimelineKind.TITLE_CHANGED: 18.0,
+    TimelineKind.TURN_STARTED: 17.5, TimelineKind.TURN_ENDED: 17.5,
+    TimelineKind.USER_MESSAGE_SENT: 10.0, TimelineKind.ASSISTANT_MESSAGE_SENT: 10.0,
+    TimelineKind.AWAITING_INPUT_STARTED: 5.0, TimelineKind.AWAITING_INPUT_ENDED: 5.0,
+    TimelineKind.SESSION_CREATED: 1.5, TimelineKind.TITLE_CHANGED: 13.5,
     TimelineKind.PROCESS_STARTED: 5.0, TimelineKind.PROCESS_ENDED: 5.0,
-    TimelineKind.SETTINGS_CHANGED: 5.0,
-    **{kind: 4.95 / len(FAMILIES["organization"]) for kind in FAMILIES["organization"]},
+    TimelineKind.SETTINGS_CHANGED: 4.0,
+    **{kind: 5.88 / len(FAMILIES["organization"]) for kind in FAMILIES["organization"]},
+    TimelineKind.COMPACTION_REQUESTED: 0.025, TimelineKind.COMPACTION_COMPLETED: 0.025,
+    TimelineKind.WORKFLOW_STARTED: 0.01, TimelineKind.WORKFLOW_ENDED: 0.01,
     TimelineKind.BACKEND_STARTED: 0.025, TimelineKind.BACKEND_ENDED: 0.025,
 }
 #: Author -> share of the main rows (section 7). No external MCP row at all; the peer rows add their own authors.
@@ -125,6 +138,13 @@ PROBLEM_SHARE_OF_PROCESS_ENDED = 0.10
 #: Chosen by the row index, never by ``rng``: an extra draw would shift every later draw of the seeded generator.
 TURN_ENDED_REASON_EVERY = 50
 TURN_STOPPED_EVERY = 500
+#: The ``workflow.ended`` rows whose row index is a multiple of this value have the problem status ``failed``; the
+#: others are ``completed``. Chosen by the row index, never by ``rng``.
+WORKFLOW_FAILED_EVERY = 3
+#: The projects whose sessions get no message row (about 20 % of the rows, outside ``BIG_PROJECT`` and ``WORKSPACE``):
+#: a common family absent from a large scope. A message kind drawn for one of their sessions becomes ``turn.started``.
+ABSENT_INDEXES = range(21, 81)
+ABSENT_PROJECTS = tuple(f"-bench-p{index:03d}" for index in ABSENT_INDEXES)
 #: Share of the session rows without a provider; with the instance rows, ~0.1 % of all rows.
 NULL_PROVIDER_SHARE = 0.0005
 #: Share of the sessions that are hidden: every page query leaves their rows out (a subquery on the hidden sessions).
@@ -160,8 +180,21 @@ COMBINATIONS = [
     ("waits_problems", "turns", "automatic", "claude_code", False),
 ]
 
+_ALL_BUT_TWICC = ",".join(family for family in FAMILIES if family != "twicc")
+#: Filters on several families at once: ``(label, params, kind)``, ``kind`` being ``single`` or ``combination``.
+MULTI_FAMILY_CASES = [
+    ("families=sessions,turns,messages", {"families": "sessions,turns,messages"}, "single"),
+    ("families=all but twicc", {"families": _ALL_BUT_TWICC}, "single"),
+    ("families=speech set", {"families": "turns,organization,compactions,peers,waits"}, "single"),
+    ("families=compactions,workflows,peers", {"families": "compactions,workflows,peers"}, "single"),
+    ("families=all but twicc/codex", {"families": _ALL_BUT_TWICC, "provider": "codex"}, "combination"),
+]
+
 _PEER_MESSAGE_KINDS = tuple(kind for kind in FAMILIES["peers"] if kind.startswith("peer_message."))
 _PEER_RELATION_KINDS = tuple(kind for kind in FAMILIES["peers"] if not kind.startswith("peer_message."))
+_GENERATED_KINDS = frozenset(KIND_SHARES) | frozenset(_PEER_MESSAGE_KINDS) | frozenset(_PEER_RELATION_KINDS)
+assert all(set(kinds) & _GENERATED_KINDS for kinds in FAMILIES.values()), "a family has no generated row"
+assert abs(sum(KIND_SHARES.values()) - 100) < 1e-9
 #: The peer kinds the other instance causes (spec section 4): their author is ``peer``.
 _PEER_AUTHORED_KINDS = frozenset({
     TimelineKind.PEER_REQUEST_RECEIVED, TimelineKind.PEER_REQUEST_VERIFIED,
@@ -336,10 +369,21 @@ def _generate():
                     problems += 1
                 elif index % TURN_ENDED_REASON_EVERY == 0:
                     reason = "manual"
+            elif kind == TimelineKind.WORKFLOW_STARTED:
+                data = {"task_id": f"bench-wf-{index}"}
+            elif kind == TimelineKind.WORKFLOW_ENDED:
+                if index % WORKFLOW_FAILED_EVERY == 0:
+                    data = {"task_id": f"bench-wf-{index}", "status": "failed"}
+                    problems += 1
+                else:
+                    data = {"task_id": f"bench-wf-{index}", "status": "completed"}
             if kind in FAMILIES["twicc"]:
                 session_id = project = provider = None
             else:
                 session = rng.randrange(SESSIONS)
+                if kind in FAMILIES["messages"] and session_project[session] in ABSENT_INDEXES:
+                    # A common family absent from a large scope; derived from the session, no extra ``rng`` draw.
+                    kind = TimelineKind.TURN_STARTED
                 session_id, project = f"bs{session:05d}", projects[session_project[session]]
                 provider = None if rng.random() < NULL_PROVIDER_SHARE else session_provider[session]
                 session_counts[session_id] += 1
@@ -387,7 +431,7 @@ def _session_near_50(session_counts, session_project, session_hidden, project_in
 
 
 def _timed(params):
-    request = parse_request(params)
+    request = parse_request({**params, "turns_below": "1"})
     durations = []
     for _ in range(RUNS):
         started = time.perf_counter()
@@ -433,6 +477,7 @@ def test_filtered_feed_speed():
         "global": ({}, range(PROJECTS)),
         "workspace": ({"project_ids": ",".join(WORKSPACE)}, range(1, 21)),
         "project": ({"project_ids": BIG_PROJECT}, (0,)),
+        "absent": ({"project_ids": ",".join(ABSENT_PROJECTS)}, ABSENT_INDEXES),
     }
     for name, (params, _) in scopes.items():
         ids = params.get("project_ids", "").split(",") if params else None
@@ -442,10 +487,12 @@ def test_filtered_feed_speed():
     middle = TimelineEvent.objects.order_by("occurred_at", "id")[total // 2]
     pages = {"first": {}, "before": {"before": f"{format_occurred_at(middle.occurred_at)},{middle.id}"}}
 
+    assert fetch_feed(parse_request({"project_ids": ",".join(ABSENT_PROJECTS), "families": "messages"}))["events"] == []
     results: list[Timing] = []
     for scope, (scope_params, project_indexes) in scopes.items():
         session_id = _session_near_50(session_counts, session_project, session_hidden, set(project_indexes))
-        singles = [(f"view={view}", {"view": view}) for view in VIEWS]
+        singles = [("no filter", {})]
+        singles += [(f"view={view}", {"view": view}) for view in VIEWS]
         singles += [(f"family={family}", {"families": family}) for family in FAMILIES]
         singles += [(f"author={author}", {"authors": author}) for author in AUTHORS]
         singles += [(f"provider={provider}", {"provider": provider}) for provider in ("claude_code", "codex")]
@@ -457,6 +504,8 @@ def test_filtered_feed_speed():
                 params["session"] = session_id
             combinations.append((f"#{number} {view}/{family}/{author}/{provider}{'/session' if with_session else ''}",
                                  params))
+        for label, case_params, kind in MULTI_FAMILY_CASES:
+            (singles if kind == "single" else combinations).append((label, case_params))
         for kind, cases in (("single", singles), ("combination", combinations)):
             for label, case_params in cases:
                 for page, page_params in pages.items():
