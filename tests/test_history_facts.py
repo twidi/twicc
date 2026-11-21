@@ -380,3 +380,16 @@ def test_a_live_slice_reads_readiness_within_its_scope(session, monkeypatch, tmp
     get_compute().sync_session_slice(session.id, path, limits=LiveSyncLimits(10))
     assert scopes == [{}]
     assert history_facts._slice_readiness.get() is None
+
+
+def test_a_fact_whose_line_is_missing_yields_no_other_item(session):
+    from twicc.providers.helpers import get_provider_helpers
+    from twicc.providers.history_facts import iter_resolver_items
+
+    Session.objects.filter(pk=session.pk).update(
+        compute_version=get_provider_helpers(session.provider).current_compute_version)
+    # The fact names line 3; only lines 2 and 4 exist.
+    SessionItem.objects.create(session=session, line_num=2, content="two")
+    SessionItem.objects.create(session=session, line_num=4, content="four")
+    append_history_facts(session.id, [HistoryFact(3, HistoryFactKind.TOOL_CALL, "call-1", {"name": "gone"})])
+    assert list(iter_resolver_items(session.id, HistoryFactKind.TOOL_CALL, "call-1")) == []

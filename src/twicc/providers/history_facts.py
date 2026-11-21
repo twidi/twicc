@@ -14,6 +14,7 @@ from django.db import connection, transaction
 
 from twicc.core.content_storage.readers import effective_current, load_current
 from twicc.core.models import HistoryFactKind, Session, SessionHistoryFact, SessionItem
+from twicc.core.prepared_queries import PreparedModels, PreparedValues
 from twicc.providers.helpers import get_provider_helpers
 
 __all__ = [
@@ -37,15 +38,25 @@ _CONTEXT_KINDS = frozenset({
 })
 
 
+# The two lookups every resolver step repeats: compiled once (``twicc.core.prepared_queries``).
+_FACT_PAGE = PreparedValues(
+    lambda session_id, kind, key, before_line: SessionHistoryFact.objects.filter(
+        session_id=session_id, kind=kind, key=key, line_num__lt=before_line,
+    ).order_by("-line_num").values_list("line_num", "kind", "key", "data")[:_FACT_PAGE_SIZE],
+    session_id="\0prepared-session", kind="\0prepared-kind", key="\0prepared-key", before_line=987654321,
+)
+_ITEM_AT_LINE = PreparedModels(
+    SessionItem,
+    lambda session_id, line_num: SessionItem.objects.filter(session_id=session_id, line_num=line_num)[:1],
+    session_id="\0prepared-session", line_num=987654321,
+)
+
+
 def iter_history_facts(session_id: str, kind: str, key: str, *, before_line: int) -> Iterator[HistoryFact]:
     """Yield exact-key facts newest first, strictly before a source line."""
     cursor = before_line
     while True:
-        rows = list(
-            SessionHistoryFact.objects.filter(
-                session_id=session_id, kind=kind, key=key, line_num__lt=cursor,
-            ).order_by("-line_num").values_list("line_num", "kind", "key", "data")[:_FACT_PAGE_SIZE]
-        )
+        rows = _FACT_PAGE(session_id=session_id, kind=kind, key=key, before_line=cursor)
         for line_num, row_kind, row_key, data in rows:
             yield HistoryFact(line_num, row_kind, row_key, data)
         if len(rows) < _FACT_PAGE_SIZE:
@@ -357,7 +368,7 @@ def iter_resolver_items(
                     cursor = page[-1]
             lines = source_lines()
         for line in lines:
-            item = SessionItem.objects.filter(session_id=session_id, line_num=line).first()
+            item = next(iter(_ITEM_AT_LINE(session_id=session_id, line_num=line)), None)
             if item is not None:
                 load_current([item])
                 yield item

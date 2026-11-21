@@ -15,6 +15,7 @@ from django.db.models.functions import Cast, Coalesce, Length
 from twicc.core.content_storage.codec import ContentIntegrityError, decode_content
 from twicc.core.content_storage.types import UNLOADED
 from twicc.core.models import SessionItem, SessionItemContent
+from twicc.core.prepared_queries import PreparedModels
 
 
 DEFAULT_ROW_BUDGET = 256
@@ -76,6 +77,13 @@ def _budgets(row_budget: int, byte_budget: int) -> None:
         raise ValueError('Content read budgets must be positive')
 
 
+_CONTENT_FIELDS = ('id', 'payload', 'codec', 'dictionary_id', 'raw_size', 'sha256')
+# The one-row read of the hot single-item loads, compiled once (``twicc.core.prepared_queries``).
+_ONE_CONTENT = PreparedModels(
+    SessionItemContent, lambda pk: SessionItemContent.objects.filter(pk__in=[pk]).only(*_CONTENT_FIELDS), pk=987654321,
+)
+
+
 def load_current(items: Sequence[SessionItem]) -> None:
     """Decode each distinct requested PK once in bounded payload batches.
 
@@ -128,12 +136,11 @@ def load_current(items: Sequence[SessionItem]) -> None:
     if not targets:
         return
 
-    def attach(ids):
-        rows = SessionItemContent.objects.filter(pk__in=ids).only(
-            'id', 'payload', 'codec', 'dictionary_id', 'raw_size', 'sha256',
-        )
+    def attach(ids, rows=None):
+        if rows is None:
+            rows = SessionItemContent.objects.filter(pk__in=ids).only(*_CONTENT_FIELDS).iterator(chunk_size=1)
         found = set()
-        for row in rows.iterator(chunk_size=1):
+        for row in rows:
             text = decode_content(row)
             found.add(row.pk)
             for item in targets[row.pk]:
@@ -145,7 +152,8 @@ def load_current(items: Sequence[SessionItem]) -> None:
     if len(targets) == 1:
         # One row is one batch whatever its size: the size query only plans batches. ``attach``
         # still proves the row exists.
-        attach(list(targets))
+        pk, = targets
+        attach([pk], _ONE_CONTENT(pk=pk))
         return
     metadata = SessionItemContent.objects.filter(pk__in=targets).annotate(
         stored_size=Length('payload'),

@@ -57,6 +57,7 @@ from twicc.core.services.attachments.types import UserTextSlot
 from twicc.core.content_storage.lifecycle import apply_compute_lifecycle, save_lifecycle, update_lifecycle
 from twicc.core.agent_runs import RunStateExclude, StopStepResult, interaction_payloads, run_stop_step
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
+from twicc.core.prepared_queries import PreparedModels, PreparedUpdate, PreparedValues
 from twicc.core.models import (
     AgentInteraction,
     AgentInteractionKind,
@@ -971,6 +972,46 @@ def _with_title_state(method):
         with title_state_transaction() if 'title_observations' in msg else nullcontext():
             return method(msg)
     return apply
+
+
+# The line-group statements a live slice repeats for every displayed line, compiled once
+# (``twicc.core.prepared_queries``). Each value compared twice takes two names.
+_GROUP_MEMBERS_BEFORE = PreparedValues(
+    lambda session_id, head_line, head_group, tail: SessionItem.objects.filter(
+        session_id=session_id, line_num__gte=head_line, group_head=head_group, line_num__lt=tail,
+    ).values_list('line_num', flat=True),
+    session_id='\0prepared-session', head_line=987654321, head_group=987654320, tail=987654319,
+)
+_GROUP_MEMBERS_TAIL = PreparedUpdate(
+    lambda session_id, head_line, head_group: SessionItem.objects.filter(
+        session_id=session_id, line_num__gte=head_line, group_head=head_group),
+    ('group_tail',), session_id='\0prepared-session', head_line=987654321, head_group=987654320,
+)
+_GROUP_HEAD_TAIL = PreparedUpdate(
+    lambda session_id, line_num: SessionItem.objects.filter(
+        session_id=session_id, line_num=line_num, display_level=ItemDisplayLevel.ALWAYS),
+    ('group_tail',), session_id='\0prepared-session', line_num=987654321,
+)
+_PREVIOUS_DISPLAYED_ITEM = PreparedModels(
+    SessionItem,
+    lambda session_id, before_line: SessionItem.objects.filter(
+        session_id=session_id, line_num__lt=before_line,
+    ).exclude(display_level=ItemDisplayLevel.DEBUG_ONLY).order_by('-line_num')[:1],
+    session_id='\0prepared-session', before_line=987654321,
+)
+# The second-pass write of one live item, per set of written fields (a handful of shapes).
+_ITEM_UPDATES: dict[tuple[str, ...], PreparedUpdate] = {}
+
+
+def _update_live_item(session_id: str, line_num: int, fields: dict) -> None:
+    names = tuple(fields)
+    update = _ITEM_UPDATES.get(names)
+    if update is None:
+        update = _ITEM_UPDATES.setdefault(names, PreparedUpdate(
+            lambda session_id, line_num: SessionItem.objects.filter(session_id=session_id, line_num=line_num),
+            names, session_id='\0prepared-session', line_num=987654321,
+        ))
+    update(fields, session_id=session_id, line_num=line_num)
 
 
 class BaseSessionCompute:
@@ -2141,12 +2182,10 @@ class BaseSessionCompute:
         picks the ``group_head`` index and reads that head's rows in every session,
         thousands for a small head.
         """
-        members = SessionItem.objects.filter(session_id=session_id, line_num__gte=head, group_head=head)
-        modified = set(members.filter(line_num__lt=tail).values_list('line_num', flat=True))
-        members.update(group_tail=tail)
-        if SessionItem.objects.filter(
-            session_id=session_id, line_num=head, display_level=ItemDisplayLevel.ALWAYS,
-        ).update(group_tail=tail):
+        modified = {line for line, in _GROUP_MEMBERS_BEFORE(
+            session_id=session_id, head_line=head, head_group=head, tail=tail)}
+        _GROUP_MEMBERS_TAIL({'group_tail': tail}, session_id=session_id, head_line=head, head_group=head)
+        if _GROUP_HEAD_TAIL({'group_tail': tail}, session_id=session_id, line_num=head):
             modified.add(head)
         return modified
 
@@ -2161,12 +2200,7 @@ class BaseSessionCompute:
         Only the suffix detection on the previous ALWAYS item is
         provider-specific; the rest of the lookup is pure DB plumbing.
         """
-        previous = SessionItem.objects.filter(
-            session_id=session_id,
-            line_num__lt=before_line_num,
-        ).exclude(
-            display_level=ItemDisplayLevel.DEBUG_ONLY,
-        ).order_by('-line_num').first()
+        previous = next(iter(_PREVIOUS_DISPLAYED_ITEM(session_id=session_id, before_line=before_line_num)), None)
 
         if not previous:
             return None
@@ -4854,10 +4888,7 @@ class BaseSessionCompute:
 
             # Update the item in DB with the fields it does not hold yet
             if update_fields:
-                SessionItem.objects.filter(
-                    session=session,
-                    line_num=item.line_num,
-                ).update(**update_fields)
+                _update_live_item(session.id, item.line_num, update_fields)
 
             # Tool result links (tool_result items are DEBUG_ONLY)
             result_tool_name = None
