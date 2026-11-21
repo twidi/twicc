@@ -1,6 +1,7 @@
 """Provider boundaries for one-shot runs without transcript persistence."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -121,6 +122,74 @@ def test_ephemeral_error_retained_in_memory_but_not_logged(provider, caplog):
     asyncio.run(agent._handle_error("SECRET_MARKER", RuntimeError("SECRET_MARKER")))
     assert agent.error == "SECRET_MARKER"
     assert "SECRET_MARKER" not in caplog.text
+
+
+def capture_agent_logs(monkeypatch, caplog, module):
+    """Capture every record of a persistent agent's module logger, whatever ran before.
+
+    A ``dictConfig`` with ``disable_existing_loggers`` (run by an earlier test) can disable it.
+    """
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(logging.getLogger(module), "disabled", False)
+
+
+@pytest.mark.parametrize("ephemeral", [True, False])
+def test_ephemeral_codex_app_server_crash_keeps_its_stderr_out_of_the_logs(monkeypatch, caplog, ephemeral):
+    """The crash text (raw stderr tail) stays in memory; only a persistent agent logs it.
+
+    The persistent case is the control: it proves the capture sees this log line.
+    """
+    from openai_codex.errors import TransportClosedError
+
+    from tests.test_codex_completion import ClosingTurn, final, make_agent
+    from twicc import backend_stop
+    from twicc.agent.states import AgentState
+
+    monkeypatch.setattr(backend_stop, "EXIT_STATUS_WAIT_SECONDS", 0.05)
+    capture_agent_logs(monkeypatch, caplog, "twicc.providers.codex.agent.agent")
+
+    async def run():
+        agent = make_agent(ephemeral=ephemeral)
+        agent._app_server_process = lambda: SimpleNamespace(poll=lambda: -9)
+        closed = TransportClosedError("Codex process closed stdout. stderr_tail=SECRET_MARKER")
+        await agent._run_turn("", None, turn_handle=ClosingTurn([final()], closed))
+        agent._cancel_completion_timer()
+        return agent
+
+    agent = asyncio.run(run())
+    assert agent.state == AgentState.DEAD
+    assert "SECRET_MARKER" in agent.error
+    assert ("SECRET_MARKER" in caplog.text) is not ephemeral
+
+
+@pytest.mark.parametrize("ephemeral", [True, False])
+@pytest.mark.parametrize("provider", ["claude_code", "codex"])
+def test_ephemeral_error_during_a_requested_stop_is_not_logged(provider, ephemeral, monkeypatch, caplog):
+    """The owned-death debug line carries the error text only for a persistent agent (the control)."""
+    capture_agent_logs(monkeypatch, caplog, "twicc.providers.codex.agent.agent" if provider == "codex"
+                       else "twicc.providers.claude_code.agent.agent")
+
+    async def run():
+        if provider == "codex":
+            from tests.test_codex_completion import make_agent
+            agent = make_agent(ephemeral=ephemeral)
+            agent._app_server_exit_status = AsyncMock(return_value=None)
+        else:
+            from tests.test_claude_completion import make_agent
+            agent = make_agent()
+            agent.ephemeral = ephemeral
+            agent._shutdown_sdk_client = AsyncMock()
+            agent._cli_exit_status = AsyncMock(return_value=None)
+        agent._completion_activity()
+        agent.kill_reason = "manual"
+        assert agent.mark_stopping()
+        await agent._handle_error("SECRET_MARKER", RuntimeError("SECRET_MARKER"))
+        agent._cancel_completion_timer()
+        return agent
+
+    agent = asyncio.run(run())
+    assert agent.error is None
+    assert ("SECRET_MARKER" in caplog.text) is not ephemeral
 
 
 @pytest.mark.django_db(transaction=True)

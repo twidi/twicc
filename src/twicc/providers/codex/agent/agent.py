@@ -3333,8 +3333,10 @@ class CodexAgent(BaseAgent):
         self.error_ui_message = error_ui_message or getattr(exc, "ui_message", None)
         self.kill_reason = kill_reason
         await self._close_codex_after_error()
-        self.last_activity = time.time()
-        await self._transition_to_dead()
+        # Another task (the stream, an observer) can reach DEAD during the close.
+        if getattr(self, "state", None) != AgentState.DEAD:
+            self.last_activity = time.time()
+            await self._transition_to_dead()
 
     async def _close_codex_after_error(self) -> None:
         """Close the Codex transport of an agent that is dying on an error."""

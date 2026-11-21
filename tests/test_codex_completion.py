@@ -1241,3 +1241,23 @@ def test_a_failed_goal_turn_records_the_category_of_its_error(info, category):
         assert agent._completion_turn_stop_errors == {}
         cleanup(agent)
     asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_handle_error_crash_does_not_die_twice_when_another_path_dies_during_the_close():
+    async def scenario():
+        agent = make_agent()
+        agent._completion_activity()
+        agent._app_server_process = process_with(-9)
+        deaths = counted_deaths(agent)
+
+        # Another task (the stream, an observer) reaches DEAD while the close is awaited.
+        async def close():
+            await agent._transition_to_dead()
+
+        agent._codex.close = AsyncMock(side_effect=close)
+        await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+        assert agent.state == AgentState.DEAD
+        assert len(deaths) == 1
+        cleanup(agent)
+    asyncio.run(scenario())
