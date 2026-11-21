@@ -14,12 +14,15 @@
 //   * The PAGINATION CURSOR is the last row of the last fetched page, never the tail after live inserts.
 //   * Fetched rows are INSERTED by (occurred_at, id) descending. A live row older than the loaded tail is
 //     not inserted while `has_more` is true: the page that reaches it brings it.
-//   * A change of the project-id SET or of the QUERY (the filters, `filters.js` `toQuery`) discards list,
-//     cursors and queue; a response of an older set or query is ignored. Every request carries the query.
+//   * A change of the project-id SET or of the QUERY (the filters, `filters.js` `toQuery`, plus the
+//     `turns_below: '1'` the Timeline panel adds when it draws the turn rail) discards list, cursors and queue;
+//     a response of an older set or query is ignored. Every request carries the query; a backfill drops its
+//     `turns_below`.
 //   * HIDDEN SESSIONS: the server leaves out the rows of a session hidden at read time. An `after_id` response
 //     names the sessions hidden (`hidden_sessions`) or shown again (`shown_sessions`) inside its range: the rows
 //     of a hidden one leave the list in place (cursors and `has_more` untouched); a shown one is BACKFILLED, its
-//     rows fetched (the query plus `session=<id>`) from the newest down to the pagination cursor and merged.
+//     rows fetched (the query without `turns_below`, plus `session=<id>`) from the newest down to the pagination
+//     cursor and merged. A backfill never merges `turns_below`.
 //     Nothing is reloaded; a failed backfill is queued again after the next successful live fetch. The edge
 //     of the loaded window is the pagination cursor, not the tail, which a removal may have made newer.
 
@@ -54,7 +57,8 @@ export function createFeedState() {
  * @param {string|null} [params.before] - `<occurred_at>,<id>`.
  * @param {number|null} [params.afterId]
  * @param {number|null} [params.limit]
- * @param {Object<string, string>} [params.query] - The filter parameters (`toQuery`), appended after `project_ids`.
+ * @param {Object<string, string>} [params.query] - The filter parameters (`toQuery`), plus the panel's `turns_below`
+ *   when it draws the turn rail, appended after `project_ids`.
  * @returns {string}
  */
 export function buildTimelineUrl({ projectIds = [], before = null, afterId = null, limit = null, query = {} } = {}) {
@@ -117,7 +121,9 @@ function feedKeyOf(projectIds, query) {
 /**
  * @param {Object} options
  * @param {(params: {projectIds: string[], query: Object<string, string>, before: (string|null), afterId: (number|null)}) => Promise<Object>} options.fetchPage
- *   Resolves with the response body of `GET /api/timeline/`; rejects on any failure.
+ *   Resolves with the response body of `GET /api/timeline/`; rejects on any failure. `query` is the one given to
+ *   `setScope`: the filter parameters (`toQuery`) plus the panel's `turns_below`. A backfill sends it without
+ *   `turns_below`, plus `session=<id>`.
  * @param {FeedState} [options.state]
  * @param {(error: *) => void} [options.onLiveError] - A failed `after_id` fetch is silent: the next signal retries.
  * @param {(page: {phase: 'first'|'before'|'live'|'backfill', body: Object}) => void} [options.onPage]
@@ -334,7 +340,10 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
         if (state.status !== 'ready') return
         let body
         try {
-            body = await fetchPage({ projectIds: [...scope], query: { ...query, session: sessionId }, before, afterId: null })
+            // The rows of one session: the list's query without `turns_below` (a backfill never merges it).
+            const backfillQuery = { ...query, session: sessionId }
+            delete backfillQuery.turns_below
+            body = await fetchPage({ projectIds: [...scope], query: backfillQuery, before, afterId: null })
         } catch (error) {
             // Silent, like a failed live fetch. Whatever page failed, the next live fetch starts it again from the newest
             // row: the rows already merged are skipped by id.

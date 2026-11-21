@@ -55,7 +55,8 @@ function createServer(initial = [], { pageSize = PAGE } = {}) {
         }
         const page = rows.slice(0, pageSize + 1)
         const events = page.slice(0, pageSize)
-        return { events, has_more: page.length > pageSize, truncated: false, latest_id, sessions, turns_below: belowFor(events) }
+        // Like the endpoint: `turns_below` only on a page that asks for it.
+        return { events, has_more: page.length > pageSize, truncated: false, latest_id, sessions, ...(query?.turns_below === '1' ? { turns_below: belowFor(events) } : {}) }
     }
     return {
         table,
@@ -1404,6 +1405,22 @@ test('a shown session that the list filters on is backfilled with that same filt
     assert.deepEqual(ids(state), [5, 3, 2])
 })
 
+test('a backfill drops turns_below and keeps the other filters', async () => {
+    const { server, feed, state } = setup(rowsOf(4, [2, 3]), { pageSize: 10 })
+    server.hidden.add('s2')
+    feed.setScope([], { turns_below: '1' })
+    await feed.idle()
+    assert.deepEqual(ids(state), [4, 1])
+    server.setHidden('s2', false, 5, at(5))
+    feed.notifyLatest(5)
+    await feed.idle()
+    assert.deepEqual(labels(server), ['first', 'after:4', 'first@s2'])
+    assert.deepEqual(server.calls[0].query, { turns_below: '1' }, 'the first page asks for it')
+    assert.deepEqual(server.calls[1].query, { turns_below: '1' }, 'the live fetch carries the query of the list')
+    assert.deepEqual(server.calls[2].query, { session: 's2' }, 'the backfill does not ask for it')
+    assert.deepEqual(ids(state), [5, 4, 3, 2, 1])
+})
+
 test('a filter change drops a backfill in flight and the ones still queued', async () => {
     const { server, feed, state } = setup(rowsOf(6, [2, 4]), { pageSize: 10 })
     server.hidden.add('s2')
@@ -1567,7 +1584,7 @@ test('turnsBelow keeps, for each session, the answer of the oldest page that hol
     // First page: `a` and `b` continue a turn started below; second page: `a` has nothing below any more.
     const answers = [{ a: at(0), b: at(0) }, {}]
     server.setTurnsBelow(() => answers.shift())
-    feed.setScope([])
+    feed.setScope([], { turns_below: '1' })
     await feed.idle()
     assert.deepEqual(state.turnsBelow, { b: Date.parse(at(0)), a: Date.parse(at(0)) })
     feed.loadMore()
@@ -1576,10 +1593,20 @@ test('turnsBelow keeps, for each session, the answer of the oldest page that hol
     assert.deepEqual(state.turnsBelow, { a: null, b: null }, 'the lower page holds both sessions and says there is no turn below')
 })
 
+test('a before page carries turns_below like the first page', async () => {
+    const { server, feed } = setup(five())
+    feed.setScope([], { turns_below: '1' })
+    await feed.idle()
+    feed.loadMore()
+    await feed.idle()
+    assert.deepEqual(kinds(server), ['first', 'before'])
+    assert.deepEqual(server.calls[1].query, { turns_below: '1' })
+})
+
 test('a live response does not touch turnsBelow, and a new first page starts it again', async () => {
     const { server, feed, state } = setup([event(1, at(1), { session_id: 'a' }), event(2, at(2), { session_id: 'a' })], { pageSize: 5 })
     server.setTurnsBelow(() => ({ a: at(0) }))
-    feed.setScope([])
+    feed.setScope([], { turns_below: '1' })
     await feed.idle()
     const before = Date.parse(at(0))
     assert.deepEqual(state.turnsBelow, { a: before })
@@ -1588,7 +1615,7 @@ test('a live response does not touch turnsBelow, and a new first page starts it 
     await feed.idle()
     assert.deepEqual(state.turnsBelow, { a: before })
     server.setTurnsBelow(() => ({}))
-    feed.setScope(['p1'])
+    feed.setScope(['p1'], { turns_below: '1' })
     await feed.idle()
     assert.deepEqual(state.turnsBelow, { a: null })
 })

@@ -85,6 +85,11 @@ const filterQueryKey = computed(() => queryKey(filterQuery.value))
 // What the server is asked decides whether the list is filtered: a group with every value checked filters nothing
 // (filters design section 4.5), so its query is empty, like no filter at all.
 const UNFILTERED_QUERY_KEY = queryKey({})
+// Whether the list draws the turn rail. The feed asks the server for `turns_below` exactly then: the rule lives here,
+// where the rail is drawn, and `toQuery` stays the filters.
+const turnRail = computed(() => showsTurnRail(filters.value))
+const feedQuery = computed(() => (turnRail.value ? { ...filterQuery.value, turns_below: '1' } : filterQuery.value))
+const feedQueryKey = computed(() => queryKey(feedQuery.value))
 
 // The list's scroller (VirtualScroller.vue), mounted with the panel and kept through every state.
 const scrollerRef = ref(null)
@@ -92,8 +97,8 @@ provide(MESSAGE_SUMMARY_VISIT, createMessageSummaryVisit(undefined, () => scroll
 
 // The feed compares the SET of ids and the query: a project added, removed or archived, or a filter change,
 // reloads the first page. A filter change also brings the scroll back to the top (filters design section 6).
-watch([() => scope.value.projectIds, filterQueryKey], ([ids, key], previous) => {
-    feed.setScope(ids, filterQuery.value)
+watch([() => scope.value.projectIds, feedQueryKey], ([ids, key], previous) => {
+    feed.setScope(ids, feedQuery.value)
     if (previous && key !== previous[1]) scrollerRef.value?.scrollToTop()
 }, { immediate: true })
 
@@ -132,7 +137,7 @@ const eventRows = computed(() => buildTimelineRows(state.events, {
     scope: { kind: scope.value.kind, projectId: scope.value.projectId },
     isSubagent: context.value.isSubagent,
     // Only when the filters keep the turn boundaries: the rail IS how they are shown.
-    turnRail: showsTurnRail(filters.value),
+    turnRail: turnRail.value,
     // What the server knows of the turns that start below the loaded rows (a turn the page cuts, a session with no boundary on it).
     turnsBelow: state.turnsBelow,
 }))

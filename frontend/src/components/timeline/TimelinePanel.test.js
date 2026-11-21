@@ -130,7 +130,8 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
         fail: false,
         respond: (params) => ({
             events: params.before ? [] : events, has_more: params.before ? false : hasMore, truncated: false,
-            turns_below: server.turnsBelow ?? {},
+            // Like the server: `turns_below` only on a page that asks for it.
+            ...(params.query.turns_below === '1' && params.afterId === null ? { turns_below: server.turnsBelow ?? {} } : {}),
             latest_id: events.length ? events[0].id : null, sessions: { s1: { title: 'My session', project_id: 'p1', provider: 'codex', hidden: false, archived: false } },
         }),
     }
@@ -250,9 +251,33 @@ test('the band is the sticky band of Stats (StickyBand) and holds the filter ban
 test('the global page loads the feed and renders a day separator then the events newest first', async (t) => {
     const f = fixture()
     const root = await mount(t, f)
-    assert.deepEqual(f.calls, [{ projectIds: [], query: {}, before: null, afterId: null }])
+    assert.deepEqual(f.calls, [{ projectIds: [], query: { turns_below: '1' }, before: null, afterId: null }])
     assert.equal(byClass(root, 'day').length, 1)
     assert.deepEqual(rowIds(root), ['event-3', 'event-2', 'event-1'])
+})
+
+test('the panel asks for turns_below exactly when it draws the turn rail', async (t) => {
+    const cases = [
+        ['none', () => {}, '1'],
+        ['families turns,messages', (store) => { store.toggle('__all__', 'families', 'turns'); store.toggle('__all__', 'families', 'messages') }, '1'],
+        ['view messages', (store) => store.setView('__all__', 'messages'), '1'],
+        ['session s1', (store) => store.setSession('__all__', { id: 's1', title: 'My session' }), '1'],
+        ['families messages alone', (store) => store.toggle('__all__', 'families', 'messages'), undefined],
+        ['families turns alone', (store) => store.toggle('__all__', 'families', 'turns'), undefined],
+        ['view without_turns', (store) => store.setView('__all__', 'without_turns'), undefined],
+        ['authors you', (store) => store.toggle('__all__', 'authors', 'you'), undefined],
+    ]
+    for (const [name, apply, expected] of cases) {
+        const f = fixture()
+        apply(f.filtersStore)
+        await mount(t, f)
+        const filters = f.filtersStore.filtersFor('__all__')
+        assert.equal(f.calls.length, 1, name)
+        const { turns_below: turnsBelow, ...rest } = f.calls[0].query
+        assert.equal(turnsBelow, expected, name)
+        assert.equal(turnsBelow === '1', filtersModule.showsTurnRail(filters), `${name}: the rule of the rail`)
+        assert.deepEqual(rest, filtersModule.toQuery(filters), `${name}: the other keys are the filters`)
+    }
 })
 
 test('while the projects are not loaded the page shows the loading state and sends nothing, then loads', async (t) => {
@@ -264,7 +289,7 @@ test('while the projects are not loaded the page shows the loading state and sen
     await flush()
     await new Promise((resolve) => setTimeout(resolve, 5))
     await flush()
-    assert.deepEqual(f.calls, [{ projectIds: ['p1'], query: {}, before: null, afterId: null }])
+    assert.deepEqual(f.calls, [{ projectIds: ['p1'], query: { turns_below: '1' }, before: null, afterId: null }])
     assert.equal(rowIds(root).length, 3)
 })
 
@@ -631,7 +656,7 @@ test('a filter change reloads the first page with the new query and scrolls to t
     const query = filtersModule.toQuery(f.filtersStore.filtersFor('p1'))
     assert.deepEqual(query, { view: 'waits_problems', families: 'processes' })
     assert.deepEqual(f.calls, [
-        { projectIds: ['p1'], query: {}, before: null, afterId: null },
+        { projectIds: ['p1'], query: { turns_below: '1' }, before: null, afterId: null },
         { projectIds: ['p1'], query, before: null, afterId: null },
     ])
     assert.equal(tops(), 1)
@@ -661,7 +686,7 @@ test('the no-match state shows only after a successful first page with zero even
     clear.props.onClick()
     await settle()
     assert.deepEqual(slow.filterActions, [['setView', 'p1', 'waits_problems'], ['clearAll', 'p1']])
-    assert.deepEqual(slow.calls.at(-1).query, {}, 'Clear all reloads without a filter')
+    assert.deepEqual(slow.calls.at(-1).query, { turns_below: '1' }, 'Clear all reloads without a filter')
     assert.equal(textOf(stateBlock(root)), 'No events yet')
 
     // Error wins over it.
@@ -714,7 +739,7 @@ test('"Only this session" from a row sets the session filter, then focuses the s
     await Vue.nextTick()
     assert.deepEqual(f.bandCalls, [['focusSessionPill']])
     await settle()
-    assert.deepEqual(f.calls.at(-1), { projectIds: ['p1'], query: { session: 's1' }, before: null, afterId: null })
+    assert.deepEqual(f.calls.at(-1), { projectIds: ['p1'], query: { session: 's1', turns_below: '1' }, before: null, afterId: null })
     // Every row is told which session is filtered.
     assert.deepEqual(descendants(root, (n) => n.type === 'article').map((n) => n.props['data-session-filter']), ['s1', 's1', 's1'])
     // Pressed again on the same session: released, then the focus goes to the Filters button.
@@ -725,7 +750,7 @@ test('"Only this session" from a row sets the session filter, then focuses the s
     assert.deepEqual(f.bandCalls, [['focusSessionPill'], ['focusFiltersButton', 'all']])
     await settle()
     assert.equal(f.filtersStore.filtersFor('p1').session, null)
-    assert.deepEqual(f.calls.at(-1), { projectIds: ['p1'], query: {}, before: null, afterId: null })
+    assert.deepEqual(f.calls.at(-1), { projectIds: ['p1'], query: { turns_below: '1' }, before: null, afterId: null })
     assert.equal(f.bandCalls.length, 2)
 })
 
@@ -749,7 +774,7 @@ test('every value of a group checked filters nothing: an empty first page is "No
     const checked = filtersModule.activeCount(f.filtersStore.filtersFor('__all__'))
     assert.equal(checked, filtersModule.FAMILIES.length, 'the checked values still show as checked')
     const root = await mount(t, f)
-    assert.deepEqual(f.calls, [{ projectIds: [], query: {}, before: null, afterId: null }])
+    assert.deepEqual(f.calls, [{ projectIds: [], query: { turns_below: '1' }, before: null, afterId: null }])
     assert.equal(textOf(stateBlock(root)), 'No events yet')
     assert.equal(byClass(root, 'timeline-no-match-message').length, 0)
 })
@@ -763,7 +788,7 @@ test('a page keeps its filters when shown again', async (t) => {
     const filtered = { families: 'processes' }
     assert.deepEqual(f.calls.at(-1), { projectIds: ['pA'], query: filtered, before: null, afterId: null })
     await root.setProjectId('pB')
-    assert.deepEqual(f.calls.at(-1), { projectIds: ['pB'], query: {}, before: null, afterId: null })
+    assert.deepEqual(f.calls.at(-1), { projectIds: ['pB'], query: { turns_below: '1' }, before: null, afterId: null })
     await root.setProjectId('pA')
     assert.deepEqual(f.calls.at(-1), { projectIds: ['pA'], query: filtered, before: null, afterId: null })
     // Another panel of the same app (the page mounted again): the same memory.

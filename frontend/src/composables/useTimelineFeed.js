@@ -12,7 +12,8 @@ import { buildTimelineUrl, createFeedState, createTimelineFeed } from '../utils/
 
 /**
  * @param {{projectIds: string[], query: Object<string, string>, before: (string|null), afterId: (number|null)}} params
- *   `query`: the filter parameters (`utils/timeline/filters.js` `toQuery`).
+ *   `query`: the filter parameters (`utils/timeline/filters.js` `toQuery`), plus the panel's `turns_below: '1'` when
+ *   it draws the turn rail. A backfill sends it without `turns_below`, plus `session=<id>`.
  * @returns {Promise<Object>} The response body of `GET /api/timeline/`.
  */
 export async function fetchTimelinePage({ projectIds, query, before, afterId }) {

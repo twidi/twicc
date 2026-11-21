@@ -208,3 +208,9 @@ for (const provider of ['claude_code', 'codex']) {
         assert.deepEqual(order(f), [1, 'event:1', 'event:2', 5, OPTIMISTIC.lineNum, WORKING.lineNum])
     })
 }
+
+test('the session notices read the timeline without turns_below', () => {
+    // Only the Timeline panel asks for it (it draws the turn rail); the notices never read it.
+    assert.match(source, /query: \{ session: sessionId, view: 'without_turns', include_muted: '1' \}/)
+    assert.ok(!source.includes('turns_below'))
+})
