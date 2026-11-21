@@ -77,3 +77,124 @@ def test_a_gone_session_retires_every_open_decision(reason):
     assert invalidate_semantic_decisions(session_id=session.id, deleted=reason == 'deleted') == len(rows)
     assert set(TimelineDecision.objects.filter(status='invalidated').values_list('pk', flat=True)) == {
         row.pk for row in rows}
+
+
+def _gone_sessions(count, *, decisions_every=None):
+    project = Project.objects.create(id='batch-project')
+    sessions = [Session.objects.create(id=f'batch-{number:03}', project=project, provider='claude_code',
+                                       file_path=f'batch-{number}.jsonl', storage_incarnation='current',
+                                       history_epoch=0) for number in range(count)]
+    with_rows = sessions[::decisions_every] if decisions_every else []
+    return sessions, {session.id: _decisions(session) for session in with_rows}
+
+
+def _settled(session, statuses=('invalidated', 'canceled')):
+    """Rows no source change touches: already settled, or accepted and applied."""
+    now = timezone.now()
+    rows = [TimelineDecision.objects.create(id=uuid4(), session=session, provider='claude_code', kind='message',
+        identity_key=f'settled-{status}', occurred_at=now, not_before=now, expires_at=now, status=status,
+        payload={}) for status in statuses]
+    rows.append(TimelineDecision.objects.create(id=uuid4(), session=session, provider='claude_code',
+        kind='message', identity_key='applied', occurred_at=now, not_before=now, expires_at=now,
+        status='accepted', applied_at=now, payload={}))
+    return rows
+
+
+def _decision_reads(queries):
+    return [query['sql'] for query in queries
+            if query['sql'].startswith('SELECT') and 'FROM "core_timelinedecision"' in query['sql']]
+
+
+@pytest.mark.parametrize('path', ['stale', 'delete'])
+def test_gone_sessions_retire_their_decisions_in_one_read(path, monkeypatch):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from twicc.core.enums import Provider
+    from twicc.core.services import timeline_decisions
+    from twicc.providers.db_writer import (
+        DeleteSessionsPayload, MarkSessionsStalePayload, _apply_delete_sessions_payload,
+        _apply_mark_sessions_stale_payload,
+    )
+
+    sessions, rows = _gone_sessions(40, decisions_every=13)
+    settled = _settled(sessions[1])
+    kept = Session.objects.create(id='kept-session', project=sessions[0].project, provider='claude_code',
+                                  file_path='kept.jsonl', storage_incarnation='current', history_epoch=0)
+    kept_rows = _decisions(kept)
+    recorded, wakes = [], []
+    monkeypatch.setattr(timeline_decisions, '_record_after_commit',
+                        lambda row, *, event, **kwargs: recorded.append((row.session_id, row.pk, event)))
+    monkeypatch.setattr(timeline_decisions, '_wake_after_commit', lambda: wakes.append(True))
+    # Not in the database's order: the payload's order rules.
+    ids = [session.id for session in reversed(sessions)]
+    with CaptureQueriesContext(connection) as queries:
+        if path == 'stale':
+            _apply_mark_sessions_stale_payload(MarkSessionsStalePayload(Provider.CLAUDE_CODE, ids))
+        else:
+            _apply_delete_sessions_payload(DeleteSessionsPayload(Provider.CLAUDE_CODE, ids))
+    # One read of the decisions for the whole batch, not one per session.
+    assert len(_decision_reads(queries.captured_queries)) == 1
+    expected = {row.pk for session_rows in rows.values() for row in session_rows}
+    assert {pk for _, pk, _ in recorded} == expected and len(recorded) == len(expected)
+    assert {event for _, _, event in recorded} == {'invalidated'}
+    order = list(dict.fromkeys(session_id for session_id, _, _ in recorded))
+    if path == 'stale':
+        # Sessions in the payload's order (the deletion walks a set of sessions and descendants).
+        assert order == [session_id for session_id in ids if session_id in rows]
+    assert sorted(order) == sorted(rows)
+    assert wakes == [True]
+    if path == 'stale':
+        assert set(TimelineDecision.objects.filter(status='invalidated', reason='source_changed').values_list(
+            'pk', flat=True)) == expected
+        assert all(TimelineDecision.objects.get(pk=row.pk).status == row.status for row in settled)
+    else:
+        assert not TimelineDecision.objects.filter(session_id__in=ids).exists()
+    assert all(TimelineDecision.objects.get(pk=row.pk).status == row.status for row in kept_rows)
+
+
+def test_gone_sessions_without_decisions_change_nothing(monkeypatch):
+    from twicc.core.services import timeline_decisions
+
+    sessions, _ = _gone_sessions(5)
+    wakes = []
+    monkeypatch.setattr(timeline_decisions, '_wake_after_commit', lambda: wakes.append(True))
+    assert timeline_decisions.invalidate_deleted_session_decisions([session.id for session in sessions]) == 0
+    assert timeline_decisions.invalidate_deleted_session_decisions([]) == 0
+    assert wakes == []
+
+
+def test_a_repeated_gone_session_is_retired_once():
+    from twicc.core.services.timeline_decisions import invalidate_deleted_session_decisions
+
+    sessions, rows = _gone_sessions(1, decisions_every=1)
+    session_id = sessions[0].id
+    assert invalidate_deleted_session_decisions([session_id, session_id]) == len(rows[session_id])
+    assert invalidate_deleted_session_decisions([session_id]) == 0
+
+
+@pytest.mark.parametrize('call', ['scope', 'deleted', 'batch'])
+def test_a_failed_invalidation_retires_nothing(call, monkeypatch):
+    from twicc.core.services import timeline_decisions
+
+    session = Session.objects.create(id='failed-session', project=Project.objects.create(id='failed-project'),
+        provider='claude_code', file_path='failed.jsonl', storage_incarnation='current', history_epoch=0,
+        stale=True)
+    rows = _decisions(session)
+    calls = []
+
+    def record(row, *, event, **kwargs):
+        calls.append(row.pk)
+        if len(calls) == 2:
+            raise RuntimeError('log failure')
+
+    monkeypatch.setattr(timeline_decisions, '_record_after_commit', record)
+    with pytest.raises(RuntimeError):
+        if call == 'batch':
+            timeline_decisions.invalidate_deleted_session_decisions([session.id])
+        else:
+            invalidate_semantic_decisions(session_id=session.id, deleted=call == 'deleted')
+    # The first row's update is rolled back with the rest: all or nothing.
+    assert len(calls) == 2
+    assert not TimelineDecision.objects.filter(status='invalidated').exists()
+    assert {row.status for row in rows} == set(TimelineDecision.objects.values_list('status', flat=True))

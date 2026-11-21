@@ -12,7 +12,7 @@ These metadata fields are not classifier wire fields.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from uuid import UUID
 
@@ -319,7 +319,6 @@ def _redirect_forced_message(*, duplicate: TimelineDecision, canonical: Timeline
     _wake_after_commit()
 
 
-@transaction.atomic
 def _incompatible_scope(session) -> models.Q:
     """Decisions whose source scope differs from the session's: another provider, or a known
     storage incarnation or history epoch other than the session's (None never matches one)."""
@@ -331,27 +330,60 @@ def _incompatible_scope(session) -> models.Q:
     return scope
 
 
+def _retirable() -> models.Q:
+    """Decisions a changed source retires: unresolved, accepted but not applied, forced pending,
+    or rejected."""
+    return (models.Q(status__in=_UNRESOLVED) | models.Q(status='accepted', applied_at__isnull=True)
+            | models.Q(force_pending=True) | models.Q(status='rejected'))
+
+
+def _invalidate(row: TimelineDecision) -> None:
+    TimelineDecision.objects.filter(pk=row.pk).update(status='invalidated', reason='source_changed',
+        force_pending=False, resolved_at=timezone.now())
+    row.status, row.reason = 'invalidated', 'source_changed'
+    _record_after_commit(row, event='invalidated')
+
+
+@transaction.atomic
 def invalidate_semantic_decisions(*, session_id: str, deleted: bool = False) -> int:
     """Retire incompatible captured history, preserving published timeline events."""
+    if deleted:
+        return invalidate_deleted_session_decisions([session_id])
     session = Session.objects.filter(pk=session_id).first()
     changed = 0
-    rows = TimelineDecision.objects.filter(session_id=session_id).filter(
-        models.Q(status__in=_UNRESOLVED) | models.Q(status='accepted', applied_at__isnull=True)
-        | models.Q(force_pending=True) | models.Q(status='rejected'))
-    if not (deleted or session is None or session.stale):
+    rows = TimelineDecision.objects.filter(session_id=session_id).filter(_retirable())
+    if not (session is None or session.stale):
         # The scope check below, in SQL: the compatible rows (nearly all) are never loaded.
         rows = rows.filter(_incompatible_scope(session))
     for row in rows:
-        incompatible = (deleted or session is None or session.stale or row.provider != session.provider
+        incompatible = (session is None or session.stale or row.provider != session.provider
             or row.storage_incarnation is not None and row.storage_incarnation != session.storage_incarnation
             or row.history_epoch is not None and row.history_epoch != session.history_epoch)
         if not incompatible:
             continue
-        TimelineDecision.objects.filter(pk=row.pk).update(status='invalidated', reason='source_changed',
-            force_pending=False, resolved_at=timezone.now())
-        row.status, row.reason = 'invalidated', 'source_changed'
-        _record_after_commit(row, event='invalidated')
+        _invalidate(row)
         changed += 1
+    if changed:
+        _wake_after_commit()
+    return changed
+
+
+@transaction.atomic
+def invalidate_deleted_session_decisions(session_ids: Iterable[str]) -> int:
+    """Retire every retirable decision of sessions whose source is gone (deleted or stale), in one
+    read: a batch of sessions marked stale at startup has thousands of them, nearly none with a
+    decision. Sessions are handled in the given order."""
+    session_ids = list(dict.fromkeys(session_ids))
+    if not session_ids:
+        return 0
+    by_session = {}
+    for row in TimelineDecision.objects.filter(session_id__in=session_ids).filter(_retirable()):
+        by_session.setdefault(row.session_id, []).append(row)
+    changed = 0
+    for session_id in session_ids:
+        for row in by_session.get(session_id, ()):
+            _invalidate(row)
+            changed += 1
     if changed:
         _wake_after_commit()
     return changed
