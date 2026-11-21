@@ -2509,6 +2509,13 @@ class TimelineEvent(models.Model):
             models.Index(fields=["session_id", "occurred_at", "id"], name="idx_timeline_session"),
             models.Index(fields=["project", "occurred_at", "id"], name="idx_timeline_project"),
             models.Index(fields=["kind", "occurred_at"], name="idx_timeline_kind"),
+            # The kind-driven page of a family filter in a project scope (``timeline_feed._page_walks``; timeline
+            # feed performance spec 2026-11-21, section 3.4): it seeks each (kind, project) pair and stops each walk
+            # at the page limit. The column order is a contract (spec section 1.2): never ``project`` first. A
+            # project-first index makes today's ``project_id IN (...) AND +kind IN (...)`` plans switch to it and sort
+            # every row of each project (0.60 -> 30.85 ms); kind first, no query without a kind can use it. Cost:
+            # +0.03 ms per insert, about 65 bytes per row.
+            models.Index(fields=["kind", "project", "occurred_at"], name="idx_timeline_kind_project"),
             models.Index(fields=["session_id", "kind"], name="idx_timeline_session_kind"),
             # The display feed (design 2026-10-15, section 8): the global feed and the provider filter.
             models.Index(fields=["occurred_at", "id"], name="idx_timeline_occurred"),
@@ -2518,9 +2525,12 @@ class TimelineEvent(models.Model):
             # partial index for every external author with a known path: ``via IS NOT NULL`` leaves out the user
             # messages and compaction requests seen in a session file without a TwiCC send (``external`` with no
             # ``via``), which can be many. A query ``actor = 'external' AND via = '<path>'`` implies the condition, so
-            # SQLite uses it. Partial: no cost for the other rows.
+            # SQLite uses it. ``via`` leads (timeline feed performance spec 2026-11-21, section 3.4): the query
+            # compares a plain ``via``, so it seeks its own path and walks it in ``(occurred_at, id)`` order, and an
+            # author with no row reads nothing, not every external row of the other paths. Same rows as before (only
+            # the external rows with a known path). Partial: no cost for the other rows.
             models.Index(
-                fields=["occurred_at", "id"], condition=models.Q(actor="external", via__isnull=False),
+                fields=["via", "occurred_at", "id"], condition=models.Q(actor="external", via__isnull=False),
                 name="idx_timeline_external",
             ),
         ]

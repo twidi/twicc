@@ -702,6 +702,17 @@ def test_a_family_or_view_filter_in_a_multi_project_scope_never_uses_the_kind_in
         assert "idx_timeline_kind" not in plan and "MULTI-INDEX OR" not in plan, plan
 
 
+@pytest.mark.parametrize("params", [{}, {"view": "messages"}, {"authors": "you"}, {"provider": "codex"}])
+def test_scope_driven_pages_never_use_the_kind_project_index(busy, params):
+    # The column order of ``idx_timeline_kind_project`` (kind first) is a contract (spec 2026-11-21, section 1.2):
+    # a page driven by its project scope keeps its plan, the index serves only the kind-driven pages.
+    for before in ({}, {"before": CURSOR}):
+        request = parse_request({**params, "project_ids": "-tl-api-a,-tl-api-b", **before})
+        for query in timeline_feed._page_querysets(request):
+            _, plan = plan_of(query)
+            assert "idx_timeline_kind_project" not in plan, plan
+
+
 @pytest.mark.parametrize("params", [
     {"session": "s1"},
     {"session": "s1", "provider": "codex"},
@@ -771,6 +782,8 @@ def test_external_authors_walk_the_partial_external_index(busy, scope, authors, 
         for query, index_name in zip(queries, index_names, strict=True):
             _, plan = plan_of(query)
             assert index_name in plan and "USE TEMP B-TREE" not in plan and "MULTI-INDEX OR" not in plan, plan
+            # ``via`` leads the index: the query seeks its own path, never a walk of every external row.
+            assert "USING INDEX idx_timeline_external (via=?" in plan, plan
 
 
 @pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
