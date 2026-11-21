@@ -1016,8 +1016,9 @@ body {
     padding: 0;
 }
 
-/* Chromium keeps its toolbar on screen: the body fits the visible area instead of Web Awesome's
-   100vh, which left an empty band to scroll into (utils/staticBrowserToolbar.js). */
+/* Chromium keeps its toolbar on screen, and the Android app's 100vh ignores the on-screen keyboard:
+   the body fits the visible area instead of Web Awesome's 100vh, which left an empty band to scroll
+   into (utils/staticBrowserToolbar.js). */
 html.static-browser-toolbar body {
     min-height: 100dvh;
 }
