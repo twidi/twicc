@@ -839,6 +839,30 @@ class BaseProviderHelpers:
         )
         return [message.text for message in self.get_user_messages(items)]
 
+    def count_title_messages_since(self, session_id: str, since: datetime | None, limit: int) -> int:
+        """Count the user messages that count toward a title (``is_relevant_message``) after
+        ``since`` (all of them when ``None``), up to ``limit``.
+
+        Read from the end of the session in pages of ``limit`` rows, stopping as soon as
+        ``limit`` is reached: a long history is never read for a check that is not due, and a
+        pasted image can make one message weigh megabytes. Sync method; callers wrap it in
+        ``sync_to_async`` when needed.
+        """
+        from twicc.core.content_storage.readers import iter_current_items
+        from twicc.core.enums import ItemKind
+        from twicc.core.models import SessionItem
+        from twicc.title_cadence import is_relevant_message
+
+        query = SessionItem.objects.filter(session_id=session_id, kind=ItemKind.USER_MESSAGE)
+        if since is not None:
+            query = query.filter(timestamp__gt=since)
+        count = 0
+        for item in iter_current_items(query.order_by("-line_num"), limit, 8 * 1024 * 1024):
+            count += sum(is_relevant_message(message.text) for message in self.get_user_messages([item]))
+            if count >= limit:
+                break
+        return count
+
     def completion_record_refs(self, parsed: dict) -> tuple[NativeMessageRef, ...]:
         """Return root native record identities without loading agent runtime on import."""
         return ()

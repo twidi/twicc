@@ -5195,6 +5195,9 @@ class BaseSessionCompute:
             tuple(unresolved_launcher_lookups),
             tuple(record for record in completion_observations if record.line_num in new_line_nums),
             tuple(signal for signal in workflow_signals if signal.line_num in new_line_nums),
+            new_user_messages=any(
+                item.kind == ItemKind.USER_MESSAGE for item in items_only if item.line_num in new_line_nums
+            ),
         )
 
     @staticmethod

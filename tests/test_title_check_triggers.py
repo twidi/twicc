@@ -46,12 +46,17 @@ def requests(monkeypatch):
     return recorded
 
 
-def session_file(provider_home, provider, session_id="title-trigger"):
+def session_file(provider_home, provider, session_id="title-trigger", *, user=True):
     if provider == Provider.CLAUDE_CODE:
         path = provider_home.claude / "projects" / "-tmp-title-project" / f"{session_id}.jsonl"
         records = [{"type": "user", "uuid": "message-one", "cwd": "/tmp/title-project",
                     "timestamp": "2026-10-04T12:00:00Z",
                     "message": {"role": "user", "content": "Implement automatic session titles"}}]
+        if not user:
+            records = [{"type": "assistant", "uuid": "answer-one", "cwd": "/tmp/title-project",
+                        "timestamp": "2026-10-04T12:00:00Z", "message": {
+                            "id": "msg-one", "role": "assistant", "model": "claude-sonnet-4-5",
+                            "content": [{"type": "text", "text": "Working on it"}]}}]
     else:
         path = provider_home.codex / "sessions" / "2026" / "10" / "04" / f"rollout-{session_id}.jsonl"
         records = [
@@ -61,7 +66,8 @@ def session_file(provider_home, provider, session_id="title-trigger"):
                 "type": "item_completed", "turn_id": "turn-one", "item": {
                     "type": "UserMessage", "id": "message-one",
                     "content": [{"type": "text", "text": "Implement automatic session titles", "text_elements": []}],
-                },
+                } if user else {"type": "AgentMessage", "id": "answer-one", "content": [
+                    {"type": "Text", "text": "Working on it"}]},
             }},
         ]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,18 +83,20 @@ def watcher_for(provider):
 
 # ``session_file`` dates its lines 2026-10-04: freeze the clock one day later so the content storage sees a hot session.
 @pytest.mark.parametrize("provider", list(Provider))
-@pytest.mark.parametrize("search_failure", [False, True])
+@pytest.mark.parametrize(("search_failure", "user"), [(False, True), (True, True), (False, False)])
 @pytest.mark.usefixtures("frozen_now")
 @pytest.mark.frozen_now_at(datetime(2026, 10, 5, 12, tzinfo=UTC))
 def test_live_indexed_lines_request_outside_lock_without_search_dependency(
-    provider_home, monkeypatch, requests, provider, search_failure,
+    provider_home, monkeypatch, requests, provider, search_failure, user,
 ):
-    path = session_file(provider_home, provider)
+    """Only a new user message can make a title check due: other lines request nothing."""
+    path = session_file(provider_home, provider, user=user)
     watcher = watcher_for(provider)
     project = Project.objects.create(id="title-project", directory="/tmp/title-project")
+    # Without a new user message, an earlier one keeps the session's live updates published.
     session = Session.objects.create(id="title-trigger", project=project, provider=provider,
                                      compute_version=watcher.get_compute().compute_version,
-                                     title="Existing title", title_origin="user")
+                                     title="Existing title", title_origin="user", user_message_count=0 if user else 1)
     if provider == Provider.CODEX:
         metadata = path.read_bytes().splitlines(keepends=True)[0]
         SessionItem.objects.create(session=session, line_num=1, content=metadata.decode().strip())
@@ -110,10 +118,12 @@ def test_live_indexed_lines_request_outside_lock_without_search_dependency(
 
     # Real writer: the request must be made once the write lock is released.
     run_with_writer(scenario)
-    assert requests == [(session.id, False)]
+    assert requests == ([(session.id, False)] if user else [])
 
 
-@pytest.mark.parametrize("case", ["deleted", "no-lines", "subagent", "missing-indexed", "not-ready", "no-indexing"])
+@pytest.mark.parametrize("case", [
+    "deleted", "no-user-message", "subagent", "missing-indexed", "not-ready", "no-indexing",
+])
 def test_live_request_requires_indexed_top_level_ready_session(tmp_path, monkeypatch, requests, case):
     watcher = watcher_for(Provider.CLAUDE_CODE)
     session = Session.objects.create(
@@ -124,9 +134,10 @@ def test_live_request_requires_indexed_top_level_ready_session(tmp_path, monkeyp
     path = tmp_path / "gated.jsonl"
     path.write_text("{}\n")
     parsed = ParsedSessionFile(session.project_id, session.id, session.type, str(path), title="Known")
+    # Every other gate is open: each case closes exactly one.
     indexing = None if case in ("deleted", "no-indexing") else IndexingRequest(
         "absent" if case == "missing-indexed" else session.id,
-        [] if case == "no-lines" else [1], False,
+        [1], False, new_user_messages=case != "no-user-message",
     )
     monkeypatch.setattr(watcher, "sync_and_broadcast", AsyncMock(
         return_value=SessionChangeResult("drained", indexing=indexing),

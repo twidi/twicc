@@ -23,8 +23,9 @@ from twicc.title_cadence import (
     TitleCheckState,
     after_check,
     closing_check_due,
+    interval_elapsed,
     is_relevant_message,
-    rebased,
+    messages_needed,
     title_check_due,
 )
 from twicc.title_echo import record_automatic_title_push
@@ -55,15 +56,6 @@ def _is_eligible(session: Session, *, closing: bool) -> bool:
     return True
 
 
-def _passes_pre_gate(session: Session, now: datetime, *, closing: bool) -> bool:
-    """Use the total count as an upper bound before reading the transcript."""
-    state = TitleCheckState(session.title_check_count, session.title_checked_at)
-    count = session.user_message_count
-    if state.count is not None and count < state.count:
-        return True  # A shrink must reach the exact count, even before the interval.
-    return closing_check_due(state, count) if closing else title_check_due(state, count, now)
-
-
 async def _matching_session(snapshot: Session, *, closing: bool) -> Session | None:
     """Recheck under the caller's shared write lock, for every kind of write."""
     current = await Session.objects.filter(pk=snapshot.pk).afirst()
@@ -92,16 +84,6 @@ async def _update_owned_rows(snapshot: Session, **updates) -> int:
         return _snapshot_rows(snapshot).update(**updates)
 
     return await sync_to_async(persist)()
-
-
-async def _apply_rebase(snapshot: Session, state: TitleCheckState, *, closing: bool) -> bool:
-    """Persist only a lower count, without consuming an attempt or a user choice."""
-    async def apply():
-        if await _matching_session(snapshot, closing=closing) is None:
-            return False
-        return bool(await _update_owned_rows(snapshot, title_check_count=state.count))
-
-    return await run_under_db_write_lock(apply)
 
 
 async def _apply_check(
@@ -201,26 +183,25 @@ async def _check_owned_session_title(session_id: str, *, closing: bool) -> None:
     if snapshot is None or not _is_eligible(snapshot, closing=closing):
         return
     now = timezone.now()
-    if not _passes_pre_gate(snapshot, now, closing=closing):
-        return
     state = TitleCheckState(snapshot.title_check_count, snapshot.title_checked_at)
+    if not closing and not interval_elapsed(state, now):
+        return
+    provider = Provider(snapshot.provider)
+    helpers = get_provider_helpers(provider)
+    needed = messages_needed(state, closing=closing)
+    new_count = await sync_to_async(helpers.count_title_messages_since)(session_id, state.at, needed)
+    if not (closing_check_due(state, new_count) if closing else title_check_due(state, new_count, now)):
+        return
     system_prompt = settings["titleSystemPrompt"]
     if "{text}" not in system_prompt:
         logger.warning("Automatic title prompt lacks {text} for %s", session_id)
         await _apply_check(snapshot, state, title=None, now=now, closing=closing, succeeded=False)
         return
 
-    provider = Provider(snapshot.provider)
-    helpers = get_provider_helpers(provider)
+    # Due: the title is built from the whole conversation (its beginning and its end).
     messages = await sync_to_async(helpers.get_title_messages)(session_id)
     relevant_messages = [text for text in messages if is_relevant_message(text)]
     count = len(relevant_messages)
-    next_state = rebased(state, count)
-    due = closing_check_due(next_state, count) if closing else title_check_due(next_state, count, now)
-    if not due:
-        if next_state != state:
-            await _apply_rebase(snapshot, next_state, closing=closing)
-        return
 
     title = None
     if not title_run_is_current(run_for_check(session_id)):

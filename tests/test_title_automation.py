@@ -17,7 +17,7 @@ from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.providers import db_writer
 from twicc.providers.helpers import get_provider_helpers, TitleValidationResult
 from twicc.providers.hermetic import HermeticGuardViolation
-from twicc.title_cadence import TitleCheckState
+from twicc.title_cadence import TitleCheckState, is_relevant_message
 
 pytestmark = pytest.mark.django_db(transaction=True)
 NOW = datetime(2026, 10, 4, 12, tzinfo=UTC)
@@ -38,10 +38,14 @@ def env(monkeypatch):
     state = SimpleNamespace(
         module=module, settings=settings, messages=["Subject"] * 7, output="Session titles and provider sync",
         calls=[], effects=[], pushes=[], agents={}, running=True, clock=NOW,
-        generation_hook=None, rename_hook=None,
+        generation_hook=None, rename_hook=None, new=None,
     )
     real_helpers = get_provider_helpers(Provider.CLAUDE_CODE)
     state.read = Mock(side_effect=lambda session_id: list(state.messages))
+    # New relevant messages since the last check: by default those of ``state.messages`` past the
+    # first one, which the ``session`` fixture's last check (``title_check_count=1``) counted.
+    state.count = Mock(side_effect=lambda session_id, since, limit: min(limit, max(
+        0, sum(is_relevant_message(text) for text in state.messages) - 1) if state.new is None else state.new))
     state.validate = Mock(side_effect=real_helpers.validate_title)
 
     async def generate(source, system_prompt, *, current_title=None):
@@ -61,7 +65,8 @@ def env(monkeypatch):
         if state.rename_hook:
             await state.rename_hook(len(state.pushes))
 
-    state.helpers = SimpleNamespace(get_title_messages=state.read, generate_title=generate,
+    state.helpers = SimpleNamespace(get_title_messages=state.read, count_title_messages_since=state.count,
+                                    generate_title=generate,
                                     validate_title=state.validate, rename_session=rename)
     def session_helpers(provider):
         assert isinstance(provider, Provider)
@@ -154,16 +159,13 @@ def test_generation_result_from_previous_agent_is_discarded(env, session, provid
 
 
 @pytest.mark.parametrize("provider", list(Provider))
-@pytest.mark.parametrize("outcome", ["changed", "kept", "failure", "rebase"])
+@pytest.mark.parametrize("outcome", ["changed", "kept", "failure"])
 def test_agent_stopped_between_snapshot_and_sql_does_not_write(env, session, monkeypatch, provider, outcome):
     Session.objects.filter(pk=session.pk).update(provider=provider)
     if outcome == "kept":
         env.output = "Current"
     elif outcome == "failure":
         env.output = None
-    elif outcome == "rebase":
-        Session.objects.filter(pk=session.pk).update(user_message_count=3, title_check_count=8)
-        env.messages = ["Subject"] * 3
     original = env.module._matching_session
 
     async def stop_after_snapshot(*args, **kwargs):
@@ -173,7 +175,7 @@ def test_agent_stopped_between_snapshot_and_sql_does_not_write(env, session, mon
 
     monkeypatch.setattr(env.module, "_matching_session", stop_after_snapshot)
     run(env, session)
-    assert_untouched(env, session, count=8 if outcome == "rebase" else 1)
+    assert_untouched(env, session)
     assert session.title == "Current"
 
 
@@ -213,25 +215,31 @@ def test_pending_title_skips_work(env, session):
     env.read.assert_not_called()
 
 
-@pytest.mark.parametrize("count,total,at,closing,reads,generated", [
-    (1, 6, OLD, False, False, False), (1, 7, NOW, False, False, False),
-    (1, 7, OLD, False, True, True), (None, 0, None, False, False, False),
-    (None, 1, None, False, True, True), (None, 1, NOW, False, False, False),
-    (None, 1, OLD, False, True, True), (1, 3, NOW, True, False, False),
-    (1, 4, NOW, True, True, True), (None, 2, None, True, False, False),
-    (None, 3, None, True, True, True), (8, 3, NOW, False, True, False),
-    (8, 3, NOW, True, True, False),
+@pytest.mark.parametrize("count,new,at,closing,counted,generated", [
+    # Not enough time since the last check: nothing is read at all.
+    (1, 6, NOW, False, False, False), (None, 1, NOW, False, False, False),
+    # Then the new messages since the last check, counted up to what a check needs.
+    (1, 5, OLD, False, True, False), (1, 6, OLD, False, True, True),
+    (None, 0, None, False, True, False), (None, 1, None, False, True, True), (None, 1, OLD, False, True, True),
+    # Closing ignores the interval.
+    (1, 2, NOW, True, True, False), (1, 3, NOW, True, True, True),
+    (None, 2, None, True, True, False), (None, 3, None, True, True, True),
 ])
-def test_pre_gate_and_exact_cadence(env, session, count, total, at, closing, reads, generated):
-    Session.objects.filter(pk=session.pk).update(
-        title_check_count=count, user_message_count=total, title_checked_at=at)
-    env.messages = ["Subject"] * total
+def test_cadence_reads_only_what_a_check_needs(env, session, count, new, at, closing, counted, generated):
+    Session.objects.filter(pk=session.pk).update(title_check_count=count, title_checked_at=at)
+    env.new = new
     run(env, session, closing=closing)
-    assert bool(env.read.call_count) is reads
+    if counted:
+        needed = 3 if closing else 1 if count is None else 6
+        env.count.assert_called_once_with(session.id, at, needed)
+    else:
+        env.count.assert_not_called()
+    # The whole conversation is read only to build the title.
+    assert bool(env.read.call_count) is generated
     assert bool(env.calls) is generated
     if not generated:
         assert session.title_checked_at == at
-        assert session.title_check_count == (3 if count == 8 else count)
+        assert session.title_check_count == count
         assert env.effects == []
 
 
@@ -316,14 +324,23 @@ def test_failure_only_moves_attempt_time(env, session, failure):
         env.read.assert_not_called()
 
 
-def test_first_failure_retries_at_interval_without_losing_messages(env, session):
+def test_a_failed_first_title_retries_at_a_new_message_after_the_interval(env, session):
     Session.objects.filter(pk=session.pk).update(title_check_count=None, title_checked_at=None, user_message_count=1)
     env.messages = ["Subject"]
+    env.new = 1
     env.output = None
     run(env, session)
     assert session.title_check_count is None
+    assert session.title_checked_at == NOW
     env.calls.clear()
     env.output = "Subject title"
+    # Messages are counted from the failure on.
+    env.new = 0
+    env.clock = NOW + timedelta(minutes=15)
+    run(env, session)
+    assert env.count.call_args.args[1] == NOW
+    assert env.calls == []
+    env.new = 1
     env.clock = NOW + timedelta(minutes=14, seconds=59)
     run(env, session)
     assert env.calls == []
@@ -351,27 +368,51 @@ def test_same_relevant_list_drives_count_and_source(env, session):
     env.read.assert_called_once_with(session.id)
 
 
+def user_row(session, line, content, timestamp):
+    return SessionItem.objects.create(
+        session=session, line_num=line, kind=ItemKind.USER_MESSAGE, timestamp=timestamp,
+        content=orjson.dumps({"type": "user", "message": {"role": "user", "content": content}}).decode())
+
+
 def test_real_parser_discards_non_text_rows(env, session, monkeypatch):
     helpers = get_provider_helpers(Provider.CLAUDE_CODE)
     monkeypatch.setattr(env.helpers, "get_title_messages", helpers.get_title_messages)
+    monkeypatch.setattr(env.helpers, "count_title_messages_since", helpers.count_title_messages_since)
     for line, content in enumerate(["/compact", [], "...", [{"type": "image", "source": {}}]], 1):
-        SessionItem.objects.create(session=session, line_num=line, kind=ItemKind.USER_MESSAGE,
-                                   content=orjson.dumps({"type": "user", "message": {"role": "user", "content": content}}).decode())
+        user_row(session, line, content, NOW)
     run(env, session)
     assert env.calls == env.effects == []
-    assert session.title_check_count == 0
+    assert session.title_check_count == 1
     assert session.title_checked_at == OLD
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "rebase"])
+def test_new_messages_are_counted_from_the_end_back_to_the_last_check(session, monkeypatch):
+    from twicc.core.content_storage import readers
+
+    helpers = get_provider_helpers(Provider.CLAUDE_CODE)
+    # Before the last check, then after it: relevant, bare command, relevant...
+    for line in range(1, 21):
+        user_row(session, line, f"old {line}", OLD - timedelta(minutes=30 - line))
+    for line, text in enumerate(["new 1", "/compact", "new 2", "...", "new 3", "new 4"], 21):
+        user_row(session, line, text, OLD + timedelta(minutes=line - 20))
+    assert helpers.count_title_messages_since(session.id, OLD, 6) == 4
+    assert helpers.count_title_messages_since(session.id, None, 30) == 24
+    # Enough among the newest rows: the older ones are never loaded.
+    loaded, load = [], readers.load_current
+    monkeypatch.setattr(readers, "load_current", lambda items: loaded.extend(i.line_num for i in items) or load(items))
+    assert helpers.count_title_messages_since(session.id, None, 3) == 3
+    # Each page is loaded once, then each row is parsed (its already loaded content is reused).
+    assert list(dict.fromkeys(loaded)) == [26, 25, 24, 23, 22, 21]
+    loaded.clear()
+    assert helpers.count_title_messages_since(session.id, OLD, 6) == 4
+    assert min(loaded) == 21
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
 @pytest.mark.parametrize("race", ["title", "origin", "aba", "pending", "archive", "hidden", "stale", "subagent", "hybrid", "delete"])
 def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcome, race):
     if outcome == "failure":
         env.output = None
-    elif outcome == "rebase":
-        env.messages = ["Subject"] * 3
-        Session.objects.filter(pk=session.pk).update(user_message_count=3, title_check_count=8)
-    previous_count = 8 if outcome == "rebase" else 1
 
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
@@ -380,16 +421,7 @@ def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcom
             entered.set()
             await release.wait()
 
-        if outcome == "rebase":
-            real_apply = env.module._apply_rebase
-
-            async def paused_apply(*args, **kwargs):
-                await pause()
-                return await real_apply(*args, **kwargs)
-
-            monkeypatch.setattr(env.module, "_apply_rebase", paused_apply)
-        else:
-            env.generation_hook = pause
+        env.generation_hook = pause
         task = asyncio.create_task(env.module.check_session_title(session.id))
         await asyncio.wait_for(entered.wait(), timeout=5)
 
@@ -418,12 +450,12 @@ def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcom
     async_to_sync(scenario)()
     if race != "delete":
         session.refresh_from_db()
-        assert_untouched(env, session, previous_count)
+        assert_untouched(env, session)
         assert session.title == ("Different" if race == "title" else "Current")
     assert env.effects == []
 
 
-@pytest.mark.parametrize("operation", ["success", "failure", "rebase"])
+@pytest.mark.parametrize("operation", ["success", "failure"])
 def test_conditional_update_zero_rows_is_discarded(env, session, monkeypatch, operation):
     Session.objects.filter(pk=session.pk).update(provider=Provider.CODEX)
     session.refresh_from_db()
@@ -434,14 +466,10 @@ def test_conditional_update_zero_rows_is_discarded(env, session, monkeypatch, op
         return 0
 
     monkeypatch.setattr(QuerySet, "update", no_match)
-    if operation == "rebase":
-        result = async_to_sync(env.module._apply_rebase)(session, TitleCheckState(0, OLD), closing=False)
-        assert result is False
-    else:
-        result = async_to_sync(env.module._apply_check)(
-            session, TitleCheckState(7, NOW), title="New title", now=NOW, closing=False,
-            succeeded=operation == "success")
-        assert result == "discarded"
+    result = async_to_sync(env.module._apply_check)(
+        session, TitleCheckState(7, NOW), title="New title", now=NOW, closing=False,
+        succeeded=operation == "success")
+    assert result == "discarded"
     session.refresh_from_db()
     assert_untouched(env, session)
 

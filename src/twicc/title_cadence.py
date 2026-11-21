@@ -2,8 +2,8 @@
 When an automatic title is checked again during a session's life.
 
 Pure functions, no I/O and no clock of their own: the caller passes the time, so
-the live backend passes the check's wall clock, including closing and catch-up
-requests without a new message. A replay supplies historical check times.
+the live backend passes the check's wall clock, including closing requests
+without a new message. A replay supplies historical check times.
 
 A check is due when TWO conditions hold together:
 
@@ -12,7 +12,9 @@ A check is due when TWO conditions hold together:
 
 One alone never triggers anything: time without new messages changes nothing,
 and a burst of messages is not worth a check until the interval has passed. The
-rule is evaluated for new relevant messages and catch-up requests. Closing
+rule is evaluated when a new user message arrives, so a check fires at the first
+relevant message past both conditions. New messages are counted from the end of
+the session back to the last check, never over the whole history. Closing
 requests use their separate message-count rule.
 
 On real sessions (130 of 35 to 90 messages) this gives about 7 checks for a
@@ -39,9 +41,10 @@ _BARE_SLASH_COMMAND = re.compile(r"/[\w-]+")
 class TitleCheckState(NamedTuple):
     """What the last check left behind.
 
-    ``count`` is the number of relevant messages it was based on (``None`` before
-    the first check). ``at`` is when it ran. A failed attempt sets ``at`` only, so
-    its retry waits the interval but still counts the messages already gathered.
+    ``count`` is the number of relevant messages a successful check was based on
+    (``None`` before the first success: the first title is still to come). ``at``
+    is when the last check ran, successful or not: new messages are those after
+    it, so a failed attempt waits for new messages as well as the interval.
     """
     count: int | None = None
     at: datetime | None = None
@@ -52,46 +55,43 @@ def is_relevant_message(text: str) -> bool:
     return has_title_content(text) and not _BARE_SLASH_COMMAND.fullmatch(text.strip())
 
 
-def rebased(state: TitleCheckState, count: int) -> TitleCheckState:
-    """The state to evaluate when ``count`` fell below the last check's count.
-
-    A rewind or a compaction can remove messages. The messages gathered since are
-    then counted from the lower number instead of waiting to climb back to the old
-    one. The caller persists the result when it differs from ``state``, and calls
-    this before :func:`title_check_due` and :func:`closing_check_due`.
-    """
-    if state.count is not None and count < state.count:
-        return state._replace(count=count)
-    return state
+def interval_elapsed(state: TitleCheckState, now: datetime) -> bool:
+    """Whether the interval since the last check has passed: no message read before."""
+    return state.at is None or now - state.at >= CHECK_MIN_INTERVAL
 
 
-def title_check_due(state: TitleCheckState, count: int, now: datetime) -> bool:
+def messages_needed(state: TitleCheckState, *, closing: bool) -> int:
+    """How many new relevant messages make a check due: counting can stop there."""
+    if closing:
+        return CLOSING_MIN_MESSAGES
+    return 1 if state.count is None else CHECK_MIN_MESSAGES
+
+
+def title_check_due(state: TitleCheckState, new_count: int, now: datetime) -> bool:
     """Whether a check is due now.
 
-    ``count`` is the number of relevant messages so far. ``now`` is the check's
-    wall clock, including catch-up requests without a new message. Whether the title may be touched at all (a
-    title the user validated is frozen) is the caller's business, not this rule's.
+    ``new_count`` is the number of relevant messages since the last check (all of
+    them before any check). ``now`` is the check's wall clock. Whether the title
+    may be touched at all (a title the user validated is frozen) is the caller's
+    business, not this rule's.
     """
-    if count < 1:
-        return False
-    if state.at is not None and now - state.at < CHECK_MIN_INTERVAL:
-        return False
-    if state.count is None:
-        return True   # the first title: nothing to wait for
-    return count - state.count >= CHECK_MIN_MESSAGES
+    return interval_elapsed(state, now) and new_count >= messages_needed(state, closing=False)
 
 
-def closing_check_due(state: TitleCheckState, count: int) -> bool:
+def closing_check_due(state: TitleCheckState, new_count: int) -> bool:
     """Whether a last check is worth running when the user stops or archives.
 
     The user is done, so the interval does not apply: only enough new messages
     to be worth a call.
     """
-    return count - (state.count or 0) >= CLOSING_MIN_MESSAGES
+    return new_count >= messages_needed(state, closing=True)
 
 
 def after_check(state: TitleCheckState, count: int, now: datetime, *, succeeded: bool) -> TitleCheckState:
-    """The state once a check has run (the title kept or changed counts as success)."""
+    """The state once a check has run (the title kept or changed counts as success).
+
+    ``count`` is the number of relevant messages the title was built from.
+    """
     if succeeded:
         return TitleCheckState(count, now)
     return state._replace(at=now)
@@ -112,16 +112,18 @@ def simulate_checks(messages: Iterable[tuple[datetime, str]]) -> SimulatedChecks
     message), else ``None``. Every simulated check succeeds.
     """
     state = TitleCheckState()
-    count = 0
+    count = new_count = 0
     checks: list[int] = []
     for when, text in messages:
         if not is_relevant_message(text):
             continue
         count += 1
-        if title_check_due(state, count, when):
+        new_count += 1
+        if title_check_due(state, new_count, when):
             checks.append(count)
             state = after_check(state, count, when, succeeded=True)
-    closing = count if checks and closing_check_due(state, count) else None
+            new_count = 0
+    closing = count if checks and closing_check_due(state, new_count) else None
     return SimulatedChecks(checks, closing)
 
 

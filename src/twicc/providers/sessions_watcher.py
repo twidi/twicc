@@ -214,6 +214,8 @@ class IndexingRequest(NamedTuple):
     session_id: str
     new_line_nums: list[int]
     title_changed: bool
+    # One of the new lines is a user message: a title check may be due.
+    new_user_messages: bool = False
 
 
 # ---- @sync_to_async helpers (stateless, no provider coupling) ----
@@ -1171,6 +1173,7 @@ class BaseSessionsWatcher:
                         session_id=session.id,
                         new_line_nums=list(new_line_nums),
                         title_changed=title_changed,
+                        new_user_messages=updates.new_user_messages,
                     )
 
         elif session.stale:
@@ -1308,7 +1311,7 @@ class BaseSessionsWatcher:
                 await asyncio.to_thread(search.commit)
             return result
 
-        if indexing.new_line_nums and indexed_session.type != SessionType.SUBAGENT:
+        if indexing.new_user_messages and indexed_session.type != SessionType.SUBAGENT:
             from twicc.title_auto_task import request_title_check
 
             request_title_check(indexing.session_id)

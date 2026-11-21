@@ -70,6 +70,8 @@ class LiveSyncUpdates(NamedTuple):
     unresolved_launcher_lookups: tuple = ()
     completion_observations: tuple[CompletionObservation, ...] = ()
     workflow_signals: tuple[WorkflowTimelineSignal, ...] = ()
+    # A new line is a user message: the only lines that can make a title check due.
+    new_user_messages: bool = False
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
@@ -132,4 +134,5 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
         tuple(dict.fromkeys((*left.title_updated_session_ids, *right.title_updated_session_ids))),
         tuple(dict.fromkeys((*left.unresolved_launcher_lookups, *right.unresolved_launcher_lookups))),
         left.completion_observations + right.completion_observations,
+        new_user_messages=left.new_user_messages or right.new_user_messages,
     )
