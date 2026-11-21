@@ -21,6 +21,11 @@ consegue enviar, em seu nome. Suas próprias ações não são lidas. Uma linha 
 silenciada; uma sessão oculta não é nomeada. Só são lidos os nomes locais das suas instâncias parceiras e os títulos das suas próprias
 mensagens.
 
+Uma sessão que **aguarda você** é anunciada nos dois modos: uma pergunta, um formulário, um plano ou uma aprovação
+(um comando de shell, uma alteração de arquivos, um acesso à web, uma ferramenta MCP…). A espera só é lida enquanto
+continua aberta, e nunca quando o TwiCC negar a solicitação sozinho após o prazo. Sessões ocultas nunca são lidas;
+sessões silenciadas, só quando você as inclui.
+
 - A escuta usa o escopo da linha do tempo: todos os projetos, um espaço de trabalho, um projeto
   ou um worktree. As sessões silenciadas ficam ocultas e são ignoradas por padrão. Selecione
   **Filtros → Mostrar sessões silenciadas** para mostrá-las e lê-las nessa linha do tempo.

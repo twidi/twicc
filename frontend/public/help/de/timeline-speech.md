@@ -21,6 +21,11 @@ empfangene Nachricht wird auch vorgelesen, wenn ihre Sitzung ausgeblendet oder s
 Sitzung wird nicht genannt. Nur die lokalen Namen deiner Peers und die Titel deiner eigenen Nachrichten werden
 vorgelesen.
 
+Eine Sitzung, die **auf dich wartet**, wird in beiden Modi angesagt: eine Frage, ein Formular, ein Plan oder eine
+Genehmigung (ein Shell-Befehl, eine Dateiänderung, ein Webzugriff, ein MCP-Tool…). Das Warten wird nur angesagt,
+solange es offen ist, und nie, wenn TwiCC die Anfrage nach ihrer Frist selbst ablehnt. Ausgeblendete Sitzungen werden
+nie vorgelesen, stummgeschaltete nur, wenn du sie einschließt.
+
 - Das Lauschen nutzt den Geltungsbereich der Zeitachse: alle Projekte, ein Arbeitsbereich, ein
   Projekt oder ein einzelner Worktree. Stummgeschaltete Sitzungen sind standardmäßig ausgeblendet und
   werden übersprungen. Wähle **Filter → Stummgeschaltete Sitzungen anzeigen**, um sie in dieser

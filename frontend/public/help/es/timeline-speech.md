@@ -20,6 +20,11 @@ sin sesión empieza con **Mensajería entre pares.** Un mensaje recibido se lee 
 silenciada; una sesión oculta no se nombra. Solo se leen los nombres locales de tus pares y los títulos de tus
 propios mensajes.
 
+Una sesión que **te espera** se anuncia en ambos modos: una pregunta, un formulario, un plan o una aprobación (un
+comando de shell, un cambio de archivos, un acceso a la web, una herramienta MCP…). La espera solo se lee mientras
+sigue abierta, y nunca cuando TwiCC denegará la solicitud por sí mismo tras su plazo. Las sesiones ocultas nunca se
+leen; las silenciadas, solo cuando las incluyes.
+
 - La escucha usa el alcance de la cronología: todos los proyectos, un espacio de trabajo, un proyecto
   o un solo worktree. Las sesiones silenciadas se ocultan y se omiten de forma predeterminada. Selecciona
   **Filtros → Mostrar sesiones silenciadas** para mostrarlas y leerlas en esa cronología.

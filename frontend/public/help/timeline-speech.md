@@ -23,6 +23,11 @@ or an external client sends, or fails to send, on your behalf. Your own actions 
 session starts with **Peer messaging.** A received message is read even when its session is hidden or muted;
 a hidden session is not named. Only your peers' local names and the titles of your own messages are read.
 
+A session that **waits for you** is announced in both modes: a question, a form, a plan, or an approval (a shell
+command, a file change, web access, an MCP tool…). The wait is read only while it is still open, and never when
+TwiCC will deny the request by itself after its delay. Hidden sessions are never read; muted sessions only when you
+include them.
+
 - Listening uses the timeline's scope: all projects, a workspace, a project,
   or one worktree. Muted sessions are hidden and skipped by default. Select
   **Filters → Show muted sessions** to display and read them in that timeline.

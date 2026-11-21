@@ -20,6 +20,11 @@ sont pas lues. Une ligne sans session commence par **Messagerie entre pairs.** U
 session est masquée ou en sourdine ; une session masquée n'est pas nommée. Seuls les noms locaux de vos pairs et les
 titres de vos propres messages sont lus.
 
+Une session qui **vous attend** est annoncée dans les deux modes : une question, un formulaire, un plan ou une
+approbation (une commande shell, une modification de fichiers, un accès au web, un outil MCP…). L'attente n'est lue
+que tant qu'elle est ouverte, et jamais quand TwiCC refusera la demande de lui-même après son délai. Les sessions
+masquées ne sont jamais lues ; les sessions en sourdine seulement quand vous les incluez.
+
 - L'écoute utilise la portée de la chronologie : tous les projets, un espace de travail, un projet
   ou un worktree. Les sessions en sourdine sont masquées et ignorées par défaut. Sélectionnez
   **Filtres → Afficher les sessions en sourdine** pour les afficher et les lire dans cette chronologie.
