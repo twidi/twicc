@@ -272,6 +272,10 @@ def test_complete_catalog_matches_authoritative_spec_json():
         "initially one second without root activity, pending delivery, or assistant holds. "
         "Return the last relevant indexed answer. A pending request takes priority over intermediate text."
     )
+    # A Codex app-server crash also concludes on provider_error (2026-11-21 error stops spec §5.4).
+    expected["description"] = expected["description"].replace(
+        "the provider refused the turn", "the turn stopped on an error",
+    )
     background = expected["inputSchema"]["properties"]["wait_background"]
     background["description"] = background["description"].replace(
         "first final message", "first confirmed logical answer",

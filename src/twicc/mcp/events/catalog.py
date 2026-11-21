@@ -47,7 +47,7 @@ EXPIRY_CLEANUP_MARGIN_SECONDS = 60
 EVENT_DEFINITION = {
     "name": "session.concluded",
     "description": "A TwiCC session concluded past the cursor: it answered, it is blocked on a question or an "
-    "approval, the provider refused the turn, or the turn ended without an answer. Same "
+    "approval, the turn stopped on an error, or the turn ended without an answer. Same "
     "conclusion as the session_wait_reply tool. Managed sessions require confirmed logical completion, "
     "initially one second without root activity, pending delivery, or assistant holds. Return the last relevant indexed answer. "
     "A pending request takes priority over intermediate text.",

@@ -547,15 +547,17 @@ class BaseAgent(StopOriginMixin):
     def _completion_take_stop_error(self, outcome: str) -> str | None:
         """Clear the note and return the category of the closing turn (spec 2026-11-21 error stops §5.3, §5.5).
 
-        Only a ``provider_error`` close has one: the category noted for the open turn, else the default
-        crash classification.
+        Only a ``provider_error`` close of an open turn has one: the category noted for that turn, else the
+        default crash classification. No open turn: nothing to close, so no classification.
         """
         note = getattr(self, "_completion_stop_error_note", None)
         self._completion_stop_error_note = None
         if outcome != "provider_error":
             return None
         turn_id = self._completion_open_turn_id()
-        if note is not None and turn_id is not None and note[0] == turn_id:
+        if turn_id is None:
+            return None
+        if note is not None and note[0] == turn_id:
             return note[1]
         return self._crash_stop_error()
 

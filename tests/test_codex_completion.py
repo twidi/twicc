@@ -883,6 +883,24 @@ def test_a_failed_turn_records_the_category_of_its_error(info, category):
 
 
 @pytest.mark.usefixtures("short_status_wait")
+def test_a_turn_already_dead_at_its_stream_end_leaves_no_outcome_behind():
+    class DyingTurn(Turn):
+        async def stream(self):
+            async for value in super().stream():
+                yield value
+            agent.state = AgentState.DEAD  # an in-stream branch moved the agent to DEAD
+
+    async def scenario():
+        await agent._run_turn("", None, turn_handle=DyingTurn([final(), event("turn/completed", status="failed")]))
+        assert agent._completion_turn_outcomes == {}
+        assert agent._completion_turn_stop_errors == {}
+        cleanup(agent)
+
+    agent = make_agent()
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
 @pytest.mark.parametrize("status", ["interrupted", "completed"])
 def test_a_turn_that_did_not_fail_leaves_no_category_behind(status):
     async def scenario():

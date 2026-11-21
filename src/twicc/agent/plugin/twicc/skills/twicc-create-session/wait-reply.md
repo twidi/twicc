@@ -39,8 +39,8 @@ Keeps going after the session is created, until it answers, and adds a `reply` b
 |---|---|---|
 | `replied` | the message closing the turn | that message; with `--wait-background`, the first one read once the background work has ended |
 | `awaiting_user_input` | a pending request — a tool approval, or a question you can answer yourself | read it with `session <ID> pending-requests`, then `answer-questions` if it is a question |
-| `provider_error` | the provider refused the turn (quota, outage) — your request was not the problem and retrying now fails the same way | the error line |
-| `ended` | the turn is over and nothing closed it — a crash, an interruption, an answer whose text was empty, or one whose provider marker is missing (`is_final: null`) | the last thing it said, or `line_num: null` |
+| `provider_error` | the turn stopped on an error: the provider refused it (quota, outage, login) — your request was not the problem and retrying now fails the same way — or the agent process crashed | the error line, or the last thing it said |
+| `ended` | the turn is over and nothing closed it — an interruption, a stop, an answer whose text was empty, or one whose provider marker is missing (`is_final: null`) | the last thing it said, or `line_num: null` |
 | `timeout` | the deadline passed | the last thing it said, if any; resume from `since_line_num`. With `--wait-background`, the last ignored final message, plus `background_work_in_progress` (what still runs); resume from its `line_num` to wait for the next answer |
 | `backend_gone` | TwiCC stopped or restarted mid-wait | nothing — the session may well be fine, you just cannot see it from here |
 | `wait_failed` | the wait itself broke (a locked DB, a Ctrl-C) — the session is unaffected | nothing, plus an `error` string |

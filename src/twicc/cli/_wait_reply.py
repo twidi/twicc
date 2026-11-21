@@ -70,7 +70,7 @@ SESSION_ROW_GRACE_SECONDS = 5.0
 AGENT_FLUSH_SECONDS = 5.0
 
 REPLIED = "replied"                # a final assistant message landed past the cursor
-PROVIDER_ERROR = "provider_error"  # the provider refused the turn (quota, outage, ...)
+PROVIDER_ERROR = "provider_error"  # the turn stopped on an error: a provider refusal or an agent crash
 ENDED = "ended"                    # the turn is over and no final message appeared
 AWAITING = "awaiting_user_input"   # a pending request: the agent is blocked on a human
 PENDING = "pending"                # batch only: --wait-first ended the wait before this one concluded
@@ -748,7 +748,7 @@ class _SessionWait:
                     else:
                         # Stopped long enough to have flushed, everything it
                         # wrote is indexed, and a scan since then found no
-                        # answer: none is coming. A crash, an interruption, or a
+                        # answer: none is coming. An interruption, a stop, or a
                         # closing message whose text was empty (extraction drops
                         # those). Under ``wait_background`` only a dead agent
                         # gets here with an ignored final message, which it

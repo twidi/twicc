@@ -446,14 +446,18 @@ class ClaudeCodeAgent(BaseAgent):
         """Return the exit status of the CLI process for the error ``exc``, or ``None`` when unknown.
 
         Spec 2026-11-21 timeline speech error stops, section 5.5. The ``exit_code`` of a ``ProcessError``
-        wins. Else the process ``returncode`` is read: with a bounded wait only when ``exc`` tells that the
-        process ended (the stdin ``write`` errors of the SDK transport), so its status can arrive. Any
-        other error gets one read, without wait: the process can still run.
+        wins, except ``-1``: the SDK transport also writes ``-1`` when ``process.wait()`` raises. So ``-1``
+        counts as a ``SIGHUP`` only when the process ``returncode`` is ``-1`` too; else the status is
+        unknown (``None``, a crash). Else the process ``returncode`` is read: with a bounded wait only when
+        ``exc`` tells that the process ended (the stdin ``write`` errors of the SDK transport), so its
+        status can arrive. Any other error gets one read, without wait: the process can still run.
         """
         if isinstance(exc, ProcessError):
             exit_code = exc.exit_code
             if isinstance(exit_code, int) and not isinstance(exit_code, bool):
-                return exit_code
+                if exit_code != -1:
+                    return exit_code
+                return -1 if getattr(self._cli_process(), "returncode", None) == -1 else None
         process = self._cli_process()
         if process is None:
             return None

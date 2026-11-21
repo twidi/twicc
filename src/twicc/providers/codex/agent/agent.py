@@ -1727,6 +1727,7 @@ class CodexAgent(BaseAgent):
         # ``turn/completed`` arriving before ``self._codex.close()``
         # propagates — and we don't want to overwrite the terminal state.
         if self.state == AgentState.DEAD:
+            self._completion_turn_outcomes.pop(turn_handle.id, None)
             self._completion_turn_stop_errors.pop(turn_handle.id, None)
             return
 

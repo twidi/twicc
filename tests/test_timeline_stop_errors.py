@@ -66,6 +66,14 @@ def test_a_note_binds_to_the_open_turn_only():
     asyncio.run(scenario())
 
 
+def test_no_open_turn_skips_the_crash_classification():
+    agent = Agent("s", "p", "/tmp", AgentSettings())
+    agent._completion_stop_error_note = ("old-turn", "limit")
+    agent._crash_stop_error = lambda *args: pytest.fail("classified a death with no open turn")
+    assert agent._completion_take_stop_error("provider_error") is None
+    assert agent._completion_stop_error_note is None
+
+
 @pytest.mark.parametrize("cause", ["flag", "shutdown"])
 def test_an_external_stop_withholds_the_default_crash(cause):
     async def scenario():

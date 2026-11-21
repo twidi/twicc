@@ -912,8 +912,9 @@ def _session_wait_reply(
 
     `outcome` is `replied` (the message closing the turn),
     `awaiting_user_input` (a pending request), `ended` (the turn is over and
-    nothing closed it — a crash, an interruption, an empty answer), `timeout`,
-    `provider_error` (the provider refused: quota, outage), `backend_gone`, or
+    nothing closed it — an interruption, a stop, an empty answer), `timeout`,
+    `provider_error` (the turn stopped on an error: the provider refused it —
+    quota, outage, login — or the agent process crashed), `backend_gone`, or
     `wait_failed`.
     """
     from twicc.cli.session import wait_reply as session_wait_reply

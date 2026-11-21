@@ -56,8 +56,9 @@ With `--wait-background`, a `timeout` that ignored a final message carries the l
 
 - `replied` — the message closing the turn arrived.
 - `awaiting_user_input` — a pending request: read it with `pending-requests`, answer it with `answer-questions` if it is a question (file: `questions.md`).
-- `ended` — the turn is over and nothing closed it: a crash, an interruption, an empty answer.
-- `timeout`, `provider_error` (quota, outage), `backend_gone`, `wait_failed`.
+- `provider_error` — the turn stopped on an error: the provider refused it (quota, outage, login), or the agent process crashed.
+- `ended` — the turn is over and nothing closed it: an interruption, a stop, an empty answer.
+- `timeout`, `backend_gone`, `wait_failed`.
 
 No flag chooses between an answer and a pending request, and a block is an `outcome`, never a separate field. A current pending request takes priority over an intermediate answer.
 

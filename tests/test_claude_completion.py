@@ -1,6 +1,7 @@
 """Claude root ingress, native finals, and logical completion boundaries."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -500,13 +501,15 @@ def test_explicit_sdk_final_is_retained_before_result_or_stop():
 # --- Stop categories (spec 2026-11-21 timeline speech error stops) -------------------------------
 
 
-async def crash(agent, exc):
+async def crash(agent, exc, *, returncode=None):
     class Crashing:
         async def receive_messages(self):
             yield answer()
             raise exc
 
     agent._client = Crashing()
+    if returncode is not None:
+        agent._client._transport = SimpleNamespace(_process=SimpleNamespace(returncode=returncode))
     await agent._run_message_loop()
 
 
@@ -577,9 +580,25 @@ def test_a_cli_ended_by_a_stop_signal_records_no_stop_error(exit_code):
     async def scenario():
         agent = make_agent()
         agent._shutdown_sdk_client = AsyncMock()
-        await crash(agent, ProcessError("x", exit_code=exit_code))
+        await crash(agent, ProcessError("x", exit_code=exit_code), returncode=exit_code)
         assert closed_stop_error(agent) is None
         assert agent.error is not None
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["returncode-none", "no-returncode", "no-process"])
+def test_an_exit_code_minus_one_without_a_sighup_returncode_is_a_crash(transport):
+    """The SDK writes ``-1`` itself when ``process.wait()`` raises: only a ``-1`` returncode is a SIGHUP."""
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        agent._cli_process = {
+            "returncode-none": lambda: SimpleNamespace(returncode=None),
+            "no-returncode": lambda: SimpleNamespace(),
+            "no-process": lambda: None,
+        }[transport]
+        await crash(agent, ProcessError("Command failed with exit code -1", exit_code=-1))
+        assert closed_stop_error(agent) == "crash"
     asyncio.run(scenario())
 
 
@@ -619,6 +638,11 @@ def test_the_cli_exit_status_comes_from_the_error_or_the_process(monkeypatch):
 
     async def scenario():
         assert await status_of(ProcessError("x", exit_code=-15), Mock(side_effect=AssertionError)) == -15
+
+        # ``-1`` is a SIGHUP only when the process says so; else the SDK wrote it after a failed ``wait()``.
+        assert await status_of(ProcessError("x", exit_code=-1), SimpleNamespace(returncode=-1)) == -1
+        assert await status_of(ProcessError("x", exit_code=-1), SimpleNamespace(returncode=None)) is None
+        assert await status_of(ProcessError("x", exit_code=-1), None) is None
 
         process = _Process(-15, known_at=3)
         assert await status_of(CLIConnectionError("Failed to write to process stdin: broken pipe"), process) == -15
