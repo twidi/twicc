@@ -170,3 +170,15 @@ def test_listen_carries_the_translated_compaction_text():
 def test_listen_rejects_an_invalid_compaction_text(value):
     with pytest.raises(ValueError):
         parse_native_command(final_listen(compaction_text=value))
+
+
+def test_listen_accepts_pending_event_ids():
+    command = frame('listen', activation_id=str(uuid4()), page_id='p', scope={'kind': 'project', 'id': 'p'},
+                    include_muted=False, boundary='2026-11-05T12:00:00.000000Z', pending_event_ids=[3, 9])
+    assert parse_native_command(command)['pending_event_ids'] == [3, 9]
+
+
+@pytest.mark.parametrize('value', [5, [0], [True], ['3'], [2**53]])
+def test_listen_rejects_bad_pending_event_ids(value):
+    with pytest.raises(ValueError):
+        parse_native_command(final_listen(pending_event_ids=value))

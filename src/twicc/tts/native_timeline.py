@@ -6,6 +6,7 @@ activation, feed cursor, pending snapshots, and independent summary references.
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import timedelta
 
 from asgiref.sync import sync_to_async
@@ -107,7 +108,9 @@ def _read_range(request, boundary, after_id=0):
             match = match_q(request.filter)
             if match is not None:
                 rows = rows.filter(match)
-            queries = [rows.filter(visible_sessions_q(include_muted=request.include_muted)).order_by('id')]
+            queries = [rows.filter(visible_sessions_q(
+                include_muted=request.include_muted, include_hidden_received=request.include_hidden_received,
+            )).order_by('id')]
         else:
             # The activation date bounds bootstrap once, before a cursor exists.
             queries = [rows.filter(id__lte=high_water, occurred_at__gt=occurred_after)
@@ -119,6 +122,28 @@ def _read_range(request, boundary, after_id=0):
     ordered = sorted(events.values(), key=lambda event: (event.occurred_at, event.id))
     return {'events': [serialize_event(event, include_ui_messages=True) for event in ordered],
             'latest_id': high_water, 'sessions': build_sessions_table(cited_session_ids(ordered)),
+            'truncated': False}
+
+
+def _read_events(request: FeedRequest, event_ids: Sequence[int]) -> dict:
+    """Read rows back by id (the pending rows a non-fresh recovery restores), with the range's scope and visibility.
+
+    The body has the shape of :func:`_read_range`. It is no range: ``latest_id`` is ``None`` and never moves a cursor.
+    """
+    ids = sorted(set(event_ids))
+    scope = _after_scope(request)
+    visible = visible_sessions_q(include_muted=request.include_muted,
+                                 include_hidden_received=request.include_hidden_received)
+    events = []
+    # Bounded batches keep each query under SQLite's variable limit, whatever the replayed list holds.
+    for offset in range(0, len(ids), 500):
+        rows = TimelineEvent.objects.filter(id__in=ids[offset:offset + 500])
+        if scope is not None:
+            rows = rows.filter(scope)
+        events.extend(rows.filter(visible))
+    ordered = sorted(events, key=lambda event: (event.occurred_at, event.id))
+    return {'events': [serialize_event(event, include_ui_messages=True) for event in ordered],
+            'latest_id': None, 'sessions': build_sessions_table(cited_session_ids(ordered)),
             'truncated': False}
 
 
@@ -141,6 +166,8 @@ class TimelineListener:
         self._final_dirty = set()
         self._final_only = True
         self._compaction_text = DEFAULT_COMPACTION_TEXT
+        #: Pending fixed-text rows a non-fresh recovery hands back, read by id at the first refresh.
+        self._restore = set()
         self.preparations = {}
         self._summary_policy = None
         self._selections = {}
@@ -172,7 +199,8 @@ class TimelineListener:
             await self.disable()
             if command.get('fresh'):
                 command = {**command, 'boundary': format_occurred_at(self.clock())}
-                for key in ('final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'excluded_event_ids'):
+                for key in ('final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids',
+                            'excluded_event_ids', 'pending_event_ids'):
                     command.pop(key, None)
             self._activate(command)
             # Only explicit user activations carry an epoch. Android recovery
@@ -256,7 +284,10 @@ class TimelineListener:
         self.final_entries = {}
         self._final_dirty = set(self.finals)
         self.consumed = set(activation.get('excluded_event_ids', []))
-        self.active.update(pending_final_ending_ids=sorted(self.finals), excluded_event_ids=sorted(self.consumed))
+        # The cursor has passed these rows: they come back by id, not through the range.
+        self._restore = set(activation.get('pending_event_ids', []))
+        self.active.update(pending_final_ending_ids=sorted(self.finals), excluded_event_ids=sorted(self.consumed),
+                           pending_event_ids=sorted(self._restore))
         self.session.listening = self.active.copy()
         self.session.error = None
         self.pending, self.seen, self.boundaries, self.shown = [], set(activation.get('excluded_event_ids', [])), {}, {}
@@ -293,8 +324,9 @@ class TimelineListener:
 
     def _request(self):
         projects = () if self.active['scope']['kind'] == 'global' else tuple(self.boundaries)
-        # Always observe mute transitions; admission retains the activation choice.
-        return FeedRequest(projects, 100, None, self.cursor, include_muted=True)
+        # Always observe mute transitions; admission retains the activation choice. Speech reads the received
+        # messages of hidden sessions too: the source carries them, admission decides.
+        return FeedRequest(projects, 100, None, self.cursor, include_muted=True, include_hidden_received=True)
 
     async def _subscribe(self, *, replace=False):
         async with self._subscription_lock:
@@ -354,9 +386,13 @@ class TimelineListener:
         final = self.final_entries.get(event['id'])
         return (final['speech_time'], final['ending_id']) if final else (event['occurred_at'], event['id'])
 
+    def _is_fixed_text(self, event: dict) -> bool:
+        """A row read as a fixed text, never summarized, in both reading modes: a manual compaction."""
+        return _is_manual_compaction(event)
+
     def _kept_in_final_only(self, event):
-        """In the final-message mode, only final messages and compaction notices stay pending."""
-        return event['id'] in self.final_entries or _is_manual_compaction(event)
+        """In the final-message mode, only final messages and fixed-text rows stay pending."""
+        return event['id'] in self.final_entries or self._is_fixed_text(event)
 
     def _spoken_text(self, event):
         return self._compaction_text if _is_manual_compaction(event) else event['data']['text']
@@ -368,12 +404,19 @@ class TimelineListener:
             self.final_entries.pop(event['id'], None)
             self.pending = [item for item in self.pending if item['id'] != event['id']]
 
-    def _consume(self, body):
+    def _consume(self, body, *, restored=False):
+        """Admit the rows of one body. ``restored``: rows read back by id after a non-fresh recovery.
+
+        A restored row was pending before the recovery, so the cursors and the watermark have passed it: it skips
+        them, and its date is checked against the activation's kept ``final_boundary``. Every other rule stays. A
+        restored body is always followed by the range of the same refresh, whose call sorts the pending rows.
+        """
         for event in body['events']:
             if event['kind'] == 'hidden.ended':
                 self.shown[event['session_id']] = max(event['id'], self.shown.get(event['session_id'], 0))
         for event in body['events']:
-            if event['id'] in self.seen:
+            # Only a fixed-text row is restored: any other id keeps its ordinary reading through the range.
+            if event['id'] in self.seen or (restored and not self._is_fixed_text(event)):
                 continue
             self.seen.add(event['id'])
             session = body['sessions'].get(event['session_id'], {})
@@ -389,9 +432,13 @@ class TimelineListener:
                 self._final_dirty.add(event['id'])
             # Read in both reading modes: the turn of a manual compaction has no final message.
             if _is_manual_compaction(event):
-                after_id = self.active['ending_cursor'] if self._final_only else self.active['ordinary_after_id']
-                if (visible and event['id'] not in self.consumed and event['id'] > after_id
-                        and event['occurred_at'] > boundary and not self._before_watermark(event)
+                if restored:
+                    in_range = event['occurred_at'] > self.active['final_boundary']
+                else:
+                    after_id = self.active['ending_cursor'] if self._final_only else self.active['ordinary_after_id']
+                    in_range = (event['id'] > after_id and event['occurred_at'] > boundary
+                                and not self._before_watermark(event))
+                if (visible and in_range and event['id'] not in self.consumed
                         and event['id'] not in {item['id'] for item in self.pending}):
                     self.pending.append(event)
                 continue
@@ -404,7 +451,8 @@ class TimelineListener:
                 continue
             if event['id'] not in {item['id'] for item in self.pending}:
                 self.pending.append(event)
-        self.pending.sort(key=self._speech_key)
+        if not restored:
+            self.pending.sort(key=self._speech_key)
 
     def _before_watermark(self, event):
         occurred = timezone.datetime.fromisoformat(event['occurred_at'])
@@ -466,6 +514,11 @@ class TimelineListener:
             if self.active is not active or epoch != self._epoch:
                 return
             self._final_only = policy.get('final_only', True)
+            # Read before the range of this pass: the two share one seen set, so a row they both carry is read once.
+            restore = sorted(self._restore)
+            restored = await sync_to_async(_read_events)(self._request(), restore) if restore else None
+            if self.active is not active or epoch != self._epoch:
+                return
             if self._final_only:
                 for event in list(self.pending):
                     if not self._kept_in_final_only(event):
@@ -480,6 +533,10 @@ class TimelineListener:
                                                            max(self.cursor, active['ordinary_after_id']))
             if self.active is not active or epoch != self._epoch:
                 return
+            if restored is not None:
+                # Only a refresh whose epoch still holds consumes them: a fenced one keeps them for the next.
+                self._restore.difference_update(restore)
+                self._consume(restored, restored=True)
             self._consume(body)
             self.cursor = max(self.cursor, body['latest_id'] or 0)
             # Cursor and obligations publish together, after the whole captured range.
@@ -564,8 +621,8 @@ class TimelineListener:
 
         if not await admitted(current):
             return
-        # A compaction notice is a fixed text: it never has a summary.
-        missing = [e for e in self.pending if e['id'] not in self.preparations and not _is_manual_compaction(e)]
+        # A fixed text never has a summary.
+        missing = [e for e in self.pending if e['id'] not in self.preparations and not self._is_fixed_text(e)]
         for event in missing:
             if event not in self.pending:
                 continue
@@ -632,7 +689,10 @@ class TimelineListener:
     def _publish(self):
         self.session.pending_count = len(self.pending)
         if self.active:
-            self.active.update(pending_final_ending_ids=sorted(self.finals), excluded_event_ids=sorted(self.consumed))
+            # A recovery replays the fixed-text rows still pending: the cursor has passed them.
+            fixed = {e['id'] for e in self.pending if e['id'] not in self.final_entries and self._is_fixed_text(e)}
+            self.active.update(pending_final_ending_ids=sorted(self.finals), excluded_event_ids=sorted(self.consumed),
+                               pending_event_ids=sorted(fixed | self._restore))
         self.session.listening = self.active.copy() if self.active else None
         self.session.publish_state()
 
@@ -645,7 +705,7 @@ class TimelineListener:
             return
         event = self.pending[0]
         preparation = self.preparations.get(event['id'])
-        if self._summary_policy and self._summary_policy[0] and preparation is None and not _is_manual_compaction(event):
+        if self._summary_policy and self._summary_policy[0] and preparation is None and not self._is_fixed_text(event):
             return
         descriptor = preparation['descriptor'] if preparation else {}
         identity = ({'sourceKey': descriptor['source_key'], 'sourceHash': descriptor['source_hash'], 'variant': 'summary'}

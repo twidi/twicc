@@ -17,7 +17,7 @@ _COMMON = {'protocol', 'type', 'seq'}
 _FIELDS = {
     'open': {'client_id'},
     'resume': {'session_id', 'resume_secret', 'ack_seq', 'commands', 'current'},
-    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'compaction_text'},
+    'listen': {'activation_id', 'scope', 'page_id', 'include_muted', 'boundary', 'fresh', 'notice', 'excluded_event_ids', 'telemetry_epoch', 'final_boundary', 'ending_cursor', 'ordinary_after_id', 'pending_final_ending_ids', 'compaction_text', 'pending_event_ids'},
     'set_muted': {'activation_id', 'include_muted'},
     'disable': {'activation_id'},
     'manual': {'reading_id', 'generation', 'request'},
@@ -197,6 +197,11 @@ def parse_native_command(data: object) -> dict:
             raise ValueError('pending_final_ending_ids must be an array')
         for ending_id in endings:
             _integer(ending_id, 'pending final ending id')
+        pending_events = data.get('pending_event_ids', [])
+        if not isinstance(pending_events, list):
+            raise ValueError('pending_event_ids must be an array')
+        for event_id in pending_events:
+            _integer(event_id, 'pending event id')
         if 'final_boundary' in data:
             _timestamp(data['final_boundary'], 'final_boundary')
         boundary = data.get('boundary')

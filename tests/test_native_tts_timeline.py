@@ -1537,15 +1537,18 @@ async def test_selection_mode_change_persists_ignored_progress_cutoff_before_rep
     await h.registry.shutdown()
 
 
+@pytest.mark.parametrize('include_hidden_received', [False, True])
 @pytest.mark.parametrize('projects', [(), ('p',), ('p', 'q'), ('wt',)])
-async def test_native_incremental_range_traverses_primary_key_with_real_scope_indexes(harness, monkeypatch, projects):
+async def test_native_incremental_range_traverses_primary_key_with_real_scope_indexes(
+    harness, monkeypatch, projects, include_hidden_received,
+):
     from django.db import connection
     from twicc.core.services.timeline_feed import FeedRequest
     from twicc.core.services.timeline_filters import TimelineFilter
 
     monkeypatch.setattr(native_timeline, 'latest_event_id', lambda: 900010)
-    request = FeedRequest(projects, 100, None, 900000,
-                          TimelineFilter(families=('turns', 'organization')), True)
+    request = FeedRequest(projects, 100, None, 900000, TimelineFilter(families=('turns', 'organization')), True,
+                          include_hidden_received=include_hidden_received)
     def read_and_explain():
         plans = []
         def capture(execute, sql, params, many, context):
@@ -1628,3 +1631,119 @@ async def test_manual_compaction_is_read_in_final_only_mode_with_the_default_tex
     await h.listener.refresh()
     assert h.listener.pending == []
     await h.registry.shutdown()
+
+
+async def test_a_pending_manual_compaction_survives_a_non_fresh_recovery_in_final_only_mode(harness):
+    h = harness
+    h.policy['final_only'] = True
+    first, second = await compaction(1), await compaction(2)
+    await h.listener.enable(activation())
+    await select(h, first)  # second stays pending while first plays
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [second.id]
+    await replace_native(h, recovery)
+    assert [e['id'] for e in h.listener.pending] == [second.id]
+    assert h.session.listening['pending_event_ids'] == [second.id]
+    await select(h, second)
+    assert h.opened[-1][0]['text'] == native_timeline.DEFAULT_COMPACTION_TEXT
+    await finish(h)
+    await h.listener.refresh()
+    assert h.listener.pending == []
+    assert h.session.listening['pending_event_ids'] == []
+    await h.registry.shutdown()
+
+
+async def test_without_pending_event_ids_final_only_recovery_keeps_todays_behavior(harness):
+    h = harness
+    h.policy['final_only'] = True
+    first = await compaction(1)
+    await compaction(2)
+    await h.listener.enable(activation())
+    await select(h, first)
+    recovery = h.session.listening.copy()
+    recovery.pop('pending_event_ids')
+    await replace_native(h, recovery)
+    assert h.listener.pending == []
+    assert h.session.listening['pending_event_ids'] == []
+    await h.registry.shutdown()
+
+
+async def test_a_fresh_listen_drops_pending_event_ids(harness):
+    h = harness
+    h.policy['final_only'] = True
+    first = await compaction(1)
+    await compaction(2)
+    await h.listener.enable(activation())
+    await select(h, first)
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids']
+    await h.listener.command({**recovery, 'type': 'listen', 'fresh': True})
+    await asyncio.gather(*tuple(h.listener._tasks))
+    assert h.listener.pending == []
+    assert h.session.listening['pending_event_ids'] == []
+    await h.registry.shutdown()
+
+
+async def test_a_restored_row_also_in_the_range_is_read_once(harness):
+    h = harness
+    row = await compaction(2)
+    await h.listener.enable(activation())
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [row.id]
+    # Ordinary mode: the recovered cursor is below the row, so the range carries it as well.
+    assert recovery['ordinary_after_id'] < row.id
+    await replace_native(h, recovery)
+    assert [e['id'] for e in h.listener.pending] == [row.id]
+    await select(h, row); await finish(h)
+    await h.listener.refresh()
+    assert h.listener.pending == []
+    assert [body['text'] for body, _ in h.opened] == [native_timeline.DEFAULT_COMPACTION_TEXT]
+    await h.registry.shutdown()
+
+
+async def test_a_restored_row_already_read_is_not_restored(harness):
+    h = harness
+    h.policy['final_only'] = True
+    row = await compaction(2)
+    await h.listener.enable(activation())
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [row.id]
+    recovery['excluded_event_ids'] = [row.id]
+    await replace_native(h, recovery)
+    assert h.listener.pending == []
+    assert h.session.listening['pending_event_ids'] == []
+    await h.registry.shutdown()
+
+
+async def test_a_restored_row_of_a_project_left_out_of_the_scope_is_dropped(harness):
+    h = harness
+    h.policy['final_only'] = True
+    row = await compaction(2)
+    await h.listener.enable(activation('workspace', 'w'))
+    recovery = h.session.listening.copy()
+    assert recovery['pending_event_ids'] == [row.id]
+    h.workspaces['workspaces'][0]['projectIds'] = ['q']
+    await replace_native(h, recovery)
+    assert h.listener.pending == []
+    assert h.session.listening['pending_event_ids'] == []
+    await h.registry.shutdown()
+
+
+async def test_the_incremental_range_keeps_a_received_message_of_a_hidden_session(harness):
+    from twicc.core.services.timeline_feed import FeedRequest
+
+    await Session.objects.acreate(id='secret', project_id='p', provider='codex', title='Secret', hidden=True,
+                                  file_path='/tmp/p/secret.jsonl')
+    before = await event(1)
+    received = await sync_to_async(record_event_sync)('peer_message.received', project_id='p', session_id='secret',
+        occurred_at=CLICK + timedelta(seconds=2), actor='external',
+        data={'peer_id': 'peer', 'message_pk': 1, 'message_id': 'm1', 'direction': 'in'})
+    assert received is not None
+    await event(3, session='secret')
+    boundary = format_occurred_at(CLICK)
+    for include_hidden_received, expected in ((True, [received.id]), (False, [])):
+        request = FeedRequest(('p',), 100, None, before.id, include_muted=True,
+                              include_hidden_received=include_hidden_received)
+        body = await sync_to_async(native_timeline._read_range)(request, boundary, before.id)
+        assert [e['id'] for e in body['events']] == expected, include_hidden_received
+    await harness.registry.shutdown()
