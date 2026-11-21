@@ -24,6 +24,7 @@ from twicc.core.models import (
     TimelineKind,
 )
 from twicc.core.services.timeline_feed import MAX_EVENT_ID, FeedError, _integer, _items
+from twicc.core.services.timeline_filters import kind_in
 from twicc.core.ui_messages import ui_message_text
 from twicc.tts.peer_speech import NEEDS_YOU_KINDS, PEER_SPEECH_KINDS
 
@@ -104,8 +105,10 @@ def peer_speech_facts(event_ids: Sequence[int]) -> dict[int, PeerSpeechFacts]:
     """The facts of the cited rows, by event id. Only the rows of ``PEER_SPEECH_KINDS`` appear. Sync, read-only."""
     if not event_ids:
         return {}
+    # ``+kind``: a plain ``kind IN (...)`` makes SQLite (no ANALYZE) walk ``idx_timeline_kind`` over every peer row of
+    # the history from about 30 ids; the unindexed term keeps the primary-key search of the cited ids.
     rows = [
-        _row(*values) for values in TimelineEvent.objects.filter(pk__in=event_ids, kind__in=PEER_SPEECH_KINDS)
+        _row(*values) for values in TimelineEvent.objects.filter(kind_in(*sorted(PEER_SPEECH_KINDS)), pk__in=event_ids)
         .values_list("id", "kind", "session_id", "data")
     ]
     if not rows:

@@ -3,7 +3,9 @@
 import asyncio
 
 import pytest
+from django.db import connection
 from django.test import AsyncClient
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from twicc.core.models import (
@@ -16,11 +18,13 @@ from twicc.core.models import (
     Project,
     Session,
     SessionType,
+    TimelineEvent,
     TimelineKind,
 )
 from twicc.core.services.session_timeline import record_event_sync
 from twicc.request_origin import ACTOR_EXTERNAL, VIA_PEER, RequestOrigin
-from twicc.tts.peer_speech_facts import PeerSpeechFacts, peer_speech_facts
+from twicc.tts.peer_speech import PEER_SPEECH_KINDS
+from twicc.tts.peer_speech_facts import _LIMIT_ERROR, MAX_EVENT_IDS, PeerSpeechFacts, peer_speech_facts
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -257,3 +261,30 @@ def test_endpoint_rejects_bad_ids(client, value):
     assert body["error"]
     expected = "backend.tts.eventIdsLimit" if "," in value else "backend.tts.eventIdsRange"
     assert body["ui_message"]["key"] == expected
+
+
+def _plan(sql, params=()):
+    with connection.cursor() as cursor:
+        cursor.execute("EXPLAIN QUERY PLAN " + sql, params)
+        return " | ".join(str(row[-1]) for row in cursor.fetchall())
+
+
+def test_the_events_query_searches_the_cited_ids_by_primary_key():
+    # The native reader sends batches of up to 500 ids. Without ANALYZE, a plain ``kind IN (...)`` makes SQLite
+    # walk ``idx_timeline_kind`` over every peer row of the history once the batch has about 30 ids.
+    ids = list(range(1, 121))
+    with CaptureQueriesContext(connection) as queries:
+        assert peer_speech_facts(ids) == {}
+    assert len(queries) == 1
+    plan = _plan(queries[0]["sql"])
+    assert "INTEGER PRIMARY KEY" in plan, plan
+    assert "idx_timeline_kind" not in plan, plan
+    # The guard can fail: the same batch with a plain kind term takes the kind index.
+    plain = TimelineEvent.objects.filter(pk__in=ids, kind__in=sorted(PEER_SPEECH_KINDS)).values_list("id")
+    assert "idx_timeline_kind" in _plan(*plain.query.sql_with_params())
+
+
+def test_the_limit_error_names_the_limit():
+    # The English text is the catalog source: it must follow MAX_EVENT_IDS; the key stays a fixed string.
+    assert _LIMIT_ERROR == (f"event_ids must contain at most {MAX_EVENT_IDS} distinct IDs.",
+                            "backend.tts.eventIdsLimit")
