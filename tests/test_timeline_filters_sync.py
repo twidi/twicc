@@ -10,11 +10,14 @@ from pathlib import Path
 import orjson
 
 from twicc.core.enums import Provider
-from twicc.core.services.timeline_filters import AUTHORS, FAMILIES, PROBLEM_REASONS, PROBLEM_WORKFLOW_STATUSES, VIEWS
+from twicc.core.models import TimelineKind
+from twicc.core.services.timeline_filters import (
+    AUTHORS, FAMILIES, PROBLEM_REASONS, PROBLEM_WORKFLOW_STATUSES, VIEWS, view_kinds,
+)
 
 JAVASCRIPT = """
 import { AUTHORS, FAMILIES, PROVIDERS, VIEWS } from './frontend/src/utils/timeline/filters.js';
-import { PROCESS_ENDED_REASONS, WORKFLOW_ENDED_STATUSES } from './frontend/src/utils/timeline/describeEvent.js';
+import { PROCESS_ENDED_REASONS, WORKFLOW_ENDED_STATUSES, describeEvent } from './frontend/src/utils/timeline/describeEvent.js';
 const values = (entries) => entries.map((entry) => entry.value);
 const problemReasons = Object.entries(PROCESS_ENDED_REASONS)
     .filter(([, [, severity]]) => severity === 'warning' || severity === 'danger')
@@ -22,8 +25,15 @@ const problemReasons = Object.entries(PROCESS_ENDED_REASONS)
 const problemWorkflowStatuses = Object.entries(WORKFLOW_ENDED_STATUSES)
     .filter(([, [, severity]]) => severity === 'warning' || severity === 'danger')
     .map(([status]) => status);
+const turnEndedSeverity = (data) => describeEvent(
+    { id: 1, kind: 'turn.ended', data, occurred_at: '2026-10-14T12:00:00.000000Z', actor: 'agent' },
+    { sessions: {}, time: { locale: 'en-GB', timeZone: 'UTC' } },
+).severity;
+const stoppedSeverity = turnEndedSeverity({ stop_error: 'limit' });
+const endedSeverity = turnEndedSeverity({});
 console.log(JSON.stringify({
     views: values(VIEWS), families: values(FAMILIES), messageFamily: FAMILIES.find((entry) => entry.value === "messages"), authors: values(AUTHORS), providers: PROVIDERS, problemReasons, problemWorkflowStatuses,
+    stoppedSeverity, endedSeverity,
 }));
 """
 
@@ -45,3 +55,7 @@ def test_frontend_keys_match_the_backend():
     assert frontend["providers"] == [provider.value for provider in Provider]
     assert sorted(frontend["problemReasons"]) == sorted(PROBLEM_REASONS)
     assert sorted(frontend["problemWorkflowStatuses"]) == sorted(PROBLEM_WORKFLOW_STATUSES)
+    # A stopped turn is a problem on both sides: danger in the frontend, listed by "Waits and problems" on the server.
+    assert frontend["stoppedSeverity"] == "danger"
+    assert frontend["endedSeverity"] == "success"
+    assert TimelineKind.TURN_ENDED in view_kinds("waits_problems")

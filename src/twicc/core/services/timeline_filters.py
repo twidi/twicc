@@ -1,7 +1,8 @@
 """Filters of the timeline feed: views, event families, problems and the "Done by" partition.
 
 Design: ``docs/plans/2026-10-26-timeline-filters-design.md`` sections 4.1 (views), 4.2 (families),
-4.3 (authors), 4.4 (problems) and 4.5 (combining). This module only builds Django ``Q`` objects; the
+4.3 (authors), 4.4 (problems) and 4.5 (combining); the turns stopped by an error are problems too (spec
+``docs/plans/2026-11-21-timeline-speech-stop-errors-spec.md``). This module only builds Django ``Q`` objects; the
 feed (``timeline_feed``) applies them. Providers and the session filter are not here: the feed puts them
 in the scope part of each query, where they drive an index.
 
@@ -207,7 +208,9 @@ def families_q(families: tuple[str, ...]) -> Q | None:
 
 
 #: The kind of each problem condition (section 4.4): ``problem_q`` and ``view_kinds`` both read it.
-_PROBLEM_KINDS: tuple[str, ...] = (TimelineKind.PROCESS_ENDED, TimelineKind.BACKEND_ENDED, TimelineKind.WORKFLOW_ENDED)
+_PROBLEM_KINDS: tuple[str, ...] = (
+    TimelineKind.PROCESS_ENDED, TimelineKind.BACKEND_ENDED, TimelineKind.WORKFLOW_ENDED, TimelineKind.TURN_ENDED,
+)
 #: The peer kinds the Messages view shows: a message received from or sent to a peer.
 PEER_MESSAGES_VIEW_KINDS: tuple[str, ...] = (TimelineKind.PEER_MESSAGE_RECEIVED, TimelineKind.PEER_MESSAGE_SENT)
 #: The peer kinds the Waits and problems view shows: a request or a message that waits for you, and the outcomes
@@ -226,12 +229,18 @@ _WAITS_VIEW_KINDS: tuple[str, ...] = FAMILIES["waits"] + PEER_WAITS_VIEW_KINDS
 
 
 def problem_q() -> Q:
-    """The rows that say something went wrong (section 4.4)."""
-    process_ended, backend_ended, workflow_ended = _PROBLEM_KINDS
+    """The rows that say something went wrong (section 4.4), and the turns stopped by an error.
+
+    A stopped turn is a ``turn.ended`` row with a ``stop_error`` in its payload. Its ``reason`` is never empty, and a
+    normal end stores ``reason=""``: the ``reason`` term comes first, so the JSON of most ``turn.ended`` rows is never
+    parsed.
+    """
+    process_ended, backend_ended, workflow_ended, turn_ended = _PROBLEM_KINDS
     return (
         (kind_in(process_ended) & Q(reason__in=PROBLEM_REASONS))
         | (kind_in(backend_ended) & Q(data__clean=False))
         | (kind_in(workflow_ended) & Q(data__status__in=sorted(PROBLEM_WORKFLOW_STATUSES)))
+        | (kind_in(turn_ended) & ~Q(reason="") & Q(data__has_key="stop_error"))
     )
 
 
@@ -249,7 +258,8 @@ def view_q(view: str) -> Q | None:
 
 
 def view_kinds(view: str) -> frozenset[str]:
-    """The kinds a view can show (built from the same definitions as :func:`view_q`)."""
+    """The kinds a view can show (built from the same definitions as :func:`view_q`): ``waits_problems`` shows the
+    waits and every problem kind, ``turn.ended`` included (a turn stopped by an error)."""
     every = frozenset(TimelineKind.values)
     if view == "all":
         return every
@@ -267,6 +277,7 @@ def possible_kinds(flt: TimelineFilter) -> frozenset[str]:
 
     The authors, the providers and the session filter do not narrow it: only the view and the families speak of
     kinds. A test pins that a matching row of every one of these kinds exists and no row of another kind matches.
+    The problem kinds count in full: ``waits_problems`` with Turns can match (a turn stopped by an error).
     """
     kinds = view_kinds(flt.view)
     if flt.families:
@@ -276,7 +287,8 @@ def possible_kinds(flt: TimelineFilter) -> frozenset[str]:
 
 def can_match(flt: TimelineFilter) -> bool:
     """False when the view and the checked families leave no kind possible (``without_turns`` with Turns alone,
-    ``waits_problems`` with none of Waiting for you, Processes, Workflows, Peers and TwiCC): no row can ever match."""
+    ``waits_problems`` with none of Waiting for you, Turns, Processes, Workflows, Peers and TwiCC): no row can ever
+    match."""
     return bool(possible_kinds(flt))
 
 

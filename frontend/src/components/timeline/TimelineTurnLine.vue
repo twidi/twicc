@@ -3,6 +3,7 @@
 //   end   (the `turn.ended` row, the top of the turn):  ╭ "Turn ended in 48 s"
 //   start (the `turn.started` row, the bottom):         ╰── (a short stub that fades out, no text)
 // A running turn has no `turn.ended` row: its end row is a synthetic one (rows.js) that says "Turn running for 2m 30s".
+// A turn stopped by an error (`vm.stopped`) says so in the danger color, with its error category as a tag.
 // The rail itself (the vertical line through the icons of the turn) is drawn by TimelineEventRow; this component
 // draws the curve where the line turns to the right, and the words.
 
@@ -18,11 +19,12 @@ const props = defineProps({
     role: { type: String, required: true },
     /** The `rail` of the row (utils/timeline/rows.js). */
     rail: { type: Object, required: true },
-    /** The view model of `describeEvent`: the background-work badge of a turn end. */
+    /** The view model of `describeEvent`: the background-work badge, the stop and its category tag of a turn end. */
     vm: { type: Object, required: true },
 })
 
 const running = computed(() => props.role === 'end' && props.rail.open)
+const stopped = computed(() => props.role === 'end' && !running.value && props.vm.stopped)
 const clock = useSecondClock(() => running.value && props.rail.startedAtMs !== null)
 
 const sentence = computed(() => {
@@ -30,9 +32,9 @@ const sentence = computed(() => {
         return props.rail.startedAtMs === null ? '' : t('session.timeline.turnRunningFor', { duration: formatDuration(Math.max(0, clock.value - props.rail.startedAtMs) / 1000) })
     }
     if (props.role === 'start') return ''
-    return props.rail.durationMs === null
-        ? t('session.timeline.turnEnded')
-        : t('session.timeline.turnEndedIn', { duration: formatDuration(props.rail.durationMs / 1000) })
+    if (props.rail.durationMs === null) return t(stopped.value ? 'session.timeline.turnStopped' : 'session.timeline.turnEnded')
+    const duration = formatDuration(props.rail.durationMs / 1000)
+    return stopped.value ? t('session.timeline.turnStoppedAfter', { duration }) : t('session.timeline.turnEndedIn', { duration })
 })
 // A stub with no text still has a name for a screen reader and for a copy.
 const label = computed(() => sentence.value || t('session.timeline.turnStarted'))
@@ -40,9 +42,9 @@ const showsText = computed(() => sentence.value !== '')
 </script>
 
 <template>
-    <div class="timeline-turn-line" :class="[`timeline-turn-line--${role}`, { 'timeline-turn-line--text': showsText }]">
+    <div class="timeline-turn-line" :class="[`timeline-turn-line--${role}`, { 'timeline-turn-line--text': showsText, 'timeline-turn-line--stopped': stopped }]">
         <span class="timeline-turn-corner" aria-hidden="true"></span>
-        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
+        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="stopped"><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="danger" class="timeline-turn-tag">{{ tag }}</wa-tag></template></template><template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
         <span v-else class="timeline-turn-hidden-label">{{ label }}</span>
     </div>
 </template>
@@ -60,6 +62,11 @@ const showsText = computed(() => sentence.value !== '')
     color: var(--wa-color-text-quiet);
 }
 
+/* A turn stopped by an error: the color of the danger row icon (TimelineEventLine.vue). */
+.timeline-turn-line--stopped {
+    color: var(--wa-color-danger-60);
+}
+
 /* A fixed line height, so the curve (at the middle of the first line) does not move when the text wraps. */
 .timeline-turn-line--text {
     min-height: 1.3rem;
@@ -75,6 +82,12 @@ const showsText = computed(() => sentence.value !== '')
     vertical-align: baseline;
     margin-inline-start: var(--wa-space-xs);
     padding-block: 0.1em;
+}
+
+/* The error category of a stopped turn: the same inline spacing as the badge. */
+.timeline-turn-tag {
+    vertical-align: baseline;
+    margin-inline-start: var(--wa-space-xs);
 }
 
 .timeline-turn-hidden-label {

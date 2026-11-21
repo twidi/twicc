@@ -306,6 +306,15 @@ test('turn.ended: the background-work badge, plain when there is none or the sha
     assert.equal(words(describe('turn.ended', { data: { background_work: 'weird' } })), 'Turn ended')
 })
 
+test('turn.ended with a stop error: danger, the process error icon, the category tag', () => {
+    const vm = describe('turn.ended', { data: { background_work: null, stop_error: 'limit' } })
+    assert.deepEqual([words(vm), vm.icon, vm.severity, vm.tags, vm.stopped], ['Turn stopped by an error', 'power-off', 'danger', ['Usage limit'], true])
+    assert.deepEqual(describe('turn.ended', { data: { stop_error: 'future' } }).tags, ['Provider error'])
+    assert.deepEqual(describe('turn.ended', { data: { stop_error: 'crash' } }).tags, ['Error'])
+    const plain = describe('turn.ended', { data: { stop_error: '' } })
+    assert.deepEqual([words(plain), plain.icon, plain.severity, plain.stopped], ['Turn ended', 'circle-check', 'success', false])
+})
+
 test('time: clock in the locale, "~", a flag and a caption for estimated only; derived reads as exact', () => {
     const exact = describe('turn.started', {})
     assert.deepEqual([exact.time.text, exact.time.estimated, exact.time.caption], ['14:32', false, null])

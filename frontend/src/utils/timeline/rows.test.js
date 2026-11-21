@@ -442,6 +442,12 @@ test('the two boundaries of an empty turn are not rows, but a turn with an event
     assert.equal(build(events).filter((row) => row.type === 'event').length, events.length)
 })
 
+test('a stopped turn is kept even with nothing inside', () => {
+    const events = [ev('2026-10-14T12:00:40.000000Z', 'a', { kind: 'turn.ended', data: { stop_error: 'limit' } }), turnEv('turn.started', 10)]
+    const kinds = build(events, { turnRail: true }).filter((row) => row.type === 'event').map((row) => `${row.event.kind}:${row.rail?.role}`)
+    assert.deepEqual(kinds, ['turn.ended:end', 'turn.started:start'])
+})
+
 test('a turn alone with its start not on the page is kept even with nothing inside', () => {
     const rows = build([turnEv('turn.ended', 40)], { turnRail: true, turnsBelow: { a: Date.parse('2026-10-14T11:59:00.000Z') } })
     assert.equal(rows.filter((row) => row.type === 'event').length, 1)

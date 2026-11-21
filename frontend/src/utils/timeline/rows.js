@@ -8,6 +8,7 @@ import { formatDayKey, formatDaySeparatorLabel } from '../date.js'
 import { authorRunKey, authorRunPosition } from './authorLabel.js'
 import { parseOccurredAt } from './eventTime.js'
 import { groupHeadIdentity, showsProject } from './sessions.js'
+import { isStopSpeechRow } from './stopSpeech.js'
 
 /**
  * Estimated heights (px, at the default 16px root size) the scroller starts from, before it measures.
@@ -153,7 +154,8 @@ const COMPACTION_KINDS = new Set(['compaction.requested', 'compaction.completed'
  * The events without the two boundaries of each EMPTY turn: a finished turn with no other event of its session
  * between its start and its end, compactions aside (a tool-only turn, the turn that follows a Claude compaction, the
  * turn Codex opens for a /compact). It says nothing the rail could show, so it is left out, as if it never happened.
- * A running turn, and a turn whose start is not on the page, stay. Pure: the input is not changed.
+ * A running turn, a turn whose start is not on the page, and a turn stopped by an error (its `turn.ended` carries a
+ * `stop_error`: the API error can come before any message) stay. Pure: the input is not changed.
  */
 function withoutEmptyTurns(events) {
     const open = new Map() // session id -> the start of its turn and the number of events seen inside
@@ -166,7 +168,7 @@ function withoutEmptyTurns(events) {
             open.set(sessionId, { started: event, inside: 0 })
         } else if (event.kind === TURN_ENDED) {
             const turn = open.get(sessionId)
-            if (turn && turn.inside === 0) { dropped.add(turn.started); dropped.add(event) }
+            if (turn && turn.inside === 0 && !isStopSpeechRow(event)) { dropped.add(turn.started); dropped.add(event) }
             open.delete(sessionId)
         } else if (open.has(sessionId) && !COMPACTION_KINDS.has(event.kind)) {
             open.get(sessionId).inside += 1

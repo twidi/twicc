@@ -148,7 +148,8 @@ export function queryKey(query) {
 
 /**
  * Whether the list shows the turn boundaries (`turn.started` and `turn.ended`), so it can draw them as the turn
- * rail (see rows.js). The views `all` and `messages` hold them, `without_turns` and `waits_problems` do not.
+ * rail (see rows.js). The views `all` and `messages` hold them, `without_turns` does not, and `waits_problems` holds
+ * stopped `turn.ended` rows but no `turn.started`, so no rail.
  * With the Events group checked, Turns must be one of the values, and not the only one: a list of turns alone has
  * nothing for a rail to join (every turn looks empty), so the boundaries stay plain rows. A Done by filter can keep one boundary of a
  * turn and drop the other: the rail needs both, so it is off then.

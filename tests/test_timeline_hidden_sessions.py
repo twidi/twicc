@@ -394,7 +394,7 @@ def test_every_page_query_carries_the_exclusion_as_one_uncorrelated_subquery(bus
 
 
 IMPOSSIBLE = [{"view": "without_turns", "families": "turns"}, {"view": "waits_problems", "families": "sessions,settings"},
-              {"view": "waits_problems", "families": "turns", "authors": "you", "provider": "codex"}]
+              {"view": "waits_problems", "families": "settings", "authors": "you", "provider": "codex"}]
 
 
 def event_reads(captured):

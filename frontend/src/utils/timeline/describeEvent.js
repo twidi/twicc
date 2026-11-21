@@ -18,6 +18,7 @@ import { PEER_KINDS, describePeerEvent } from './peerEvents.js'
 import { describeQuestionAnswers } from './questionAnswers.js'
 import { describeSettingsChange } from './settingsDiff.js'
 import { sessionMention } from './sessions.js'
+import { isStopSpeechRow, stopSpeechKey } from './stopSpeech.js'
 
 const TOOL_MAX = 40
 
@@ -325,6 +326,14 @@ function describeKind(event, data, context, author) {
         case 'turn.started': return { icon: 'robot', severity: 'neutral', ...plain(i18n.global.t('session.timeline.turnStarted')) }
         case 'turn.ended': {
             const badge = describeBackgroundWork(data.background_work)
+            // A turn stopped by an error (timeline speech error stops spec): the error icon of a process end, and its
+            // category, with the fallback of the reading for an unknown value.
+            if (isStopSpeechRow(event)) {
+                return {
+                    icon: 'power-off', severity: 'danger', parts: [text(i18n.global.t('session.timeline.turnStopped'))],
+                    tags: [i18n.global.t(`session.timeline.stopError.${stopSpeechKey(event)}`)], badge, stopped: true,
+                }
+            }
             return { icon: 'circle-check', severity: 'success', parts: [text(i18n.global.t('session.timeline.turnEnded'))], badge }
         }
         case 'compaction.requested': return { icon: 'compress', severity: 'neutral', ...plain(i18n.global.t('session.timeline.compactionRequested')) }
@@ -375,6 +384,8 @@ function describeTime(event, context) {
  * @property {string[]} tags - Small tags at the end of the wording, in order: facts of the event ("v1.97.0",
  *   "TwiCC shutdown", "hybrid CLI", "project"), then its source ("automatic", "from Codex").
  * @property {{text: string, title: string}|null} badge - Background-work badge of `turn.ended`.
+ * @property {boolean} stopped - A `turn.ended` that stopped on an error (a non-empty `data.stop_error`); its tags hold
+ *   the error category. False for every other row.
  * @property {{first: string, rest: string}|null} detail - Monospace first line of an error, with the rest behind an expand control.
  * @property {Array<import('./questionAnswers.js').RecordView>|null} answers - The answers block of an ended question and
  *   of an async user message (questionAnswers.js); null when the row has no valid answer record.
@@ -420,6 +431,7 @@ export function describeEvent(event, context) {
         parts: described.parts,
         tags,
         badge: described.badge ?? null,
+        stopped: described.stopped ?? false,
         detail: described.detail ?? null,
         answers: described.answers ?? null,
         action: described.action ?? null,

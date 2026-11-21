@@ -4,10 +4,12 @@ TWICC_TIMELINE_BENCH=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
 It builds one million synthetic events (the mix of section 7) and ``PEER_ROWS`` peer rows (spec
 ``docs/plans/2026-11-20-timeline-peer-events-spec.md``): message rows of a session, project rows (a project, no
-session) and instance rows, spread over the whole time range. With ``TWICC_TIMELINE_BENCH_HOSTILE=1`` it also adds
-``HOSTILE_ROWS`` instance ``peer_request.received`` rows: five years of continuous abuse at the budget rate (at most
-20 rows per rolling 24 h), one row every 72 minutes, the newest at the end of the table (``T_END``), going back in
-time. Most of them are older than ``T0``; the others (about 6,900) are interleaved with the main rows. Run it with:
+session) and instance rows, spread over the whole time range. A few ``turn.ended`` rows carry a reason (2 % ``manual``,
+0.2 % a stopped turn with ``stop_error``), so the problem filter parses their payload. With
+``TWICC_TIMELINE_BENCH_HOSTILE=1`` it also adds ``HOSTILE_ROWS`` instance ``peer_request.received`` rows: five years of
+continuous abuse at the budget rate (at most 20 rows per rolling 24 h), one row every 72 minutes, the newest at the end
+of the table (``T_END``), going back in time. Most of them are older than ``T0``; the others (about 6,900) are
+interleaved with the main rows. Run it with:
 TWICC_TIMELINE_BENCH=1 TWICC_TIMELINE_BENCH_HOSTILE=1 uv run pytest tests/test_timeline_filters_bench.py -s -q
 
 It then times ``fetch_feed`` (the whole body of ``GET /api/timeline/``) for every case below, in three scopes
@@ -47,6 +49,8 @@ ones are on purpose: a combination with few or no matching rows walks the most r
 |   |                |              | peer          |             |         |                                   |
 |25 | messages       | peers        | you           | claude_code | no      | the peer messages you sent        |
 |26 | all            | peers        | external_mcp  | codex       | no      | no row (no external MCP)          |
+|27 | waits_problems | turns        | session_agent | claude_code | no      | the stopped turns (the new        |
+|   |                |              |               |             |         | problem kind)                     |
 
 The single cases cover every family and every author, ``peers`` and ``peer`` included.
 """
@@ -117,6 +121,10 @@ KIND_SHARES = {
 AUTHOR_SHARES = {"session_agent": 60, "automatic": 25, "unknown": 8, "you": 6, "agent_cli_mcp": 1}
 #: Share of the ``process.ended`` rows with a problem reason: 10 % of 5 % = 0.5 % of all rows.
 PROBLEM_SHARE_OF_PROCESS_ENDED = 0.10
+#: The ``turn.ended`` rows with a reason: every 50th row index ``manual``, every 500th (at offset 7) a stopped turn.
+#: Chosen by the row index, never by ``rng``: an extra draw would shift every later draw of the seeded generator.
+TURN_ENDED_REASON_EVERY = 50
+TURN_STOPPED_EVERY = 500
 #: Share of the session rows without a provider; with the instance rows, ~0.1 % of all rows.
 NULL_PROVIDER_SHARE = 0.0005
 #: Share of the sessions that are hidden: every page query leaves their rows out (a subquery on the hidden sessions).
@@ -149,6 +157,7 @@ COMBINATIONS = [
     ("all", "peers", "external_mcp,peer", "codex", False),
     ("messages", "peers", "you", "claude_code", False),
     ("all", "peers", "external_mcp", "codex", False),
+    ("waits_problems", "turns", "session_agent", "claude_code", False),
 ]
 
 _PEER_MESSAGE_KINDS = tuple(kind for kind in FAMILIES["peers"] if kind.startswith("peer_message."))
@@ -321,6 +330,12 @@ def _generate():
                     problems += 1
                 else:
                     reason = rng.choice(_NON_PROBLEM_REASONS)
+            elif kind == TimelineKind.TURN_ENDED:
+                if index % TURN_STOPPED_EVERY == 7:
+                    reason, data = "error", {"stop_error": "limit"}
+                    problems += 1
+                elif index % TURN_ENDED_REASON_EVERY == 0:
+                    reason = "manual"
             if kind in FAMILIES["twicc"]:
                 session_id = project = provider = None
             else:

@@ -156,9 +156,16 @@ def test_problems_are_the_warning_and_danger_ends_and_the_unclean_stop():
         build("workflow.ended", data={"task_id": status, "status": status})
         for status in ("completed", "failed", "killed", "stopped", "paused", "interrupted")
     ])
+    # A stopped turn always has a non-empty reason; a `stop_error` without one is never written (the reason guard);
+    # an interrupted turn has a reason and no `stop_error`.
+    stopped, _unwritten, _interrupted = save(
+        build("turn.ended", reason="error", data={"stop_error": "limit"}),
+        build("turn.ended", reason="", data={"stop_error": "limit"}),
+        build("turn.ended", reason="error", data={}),
+    )
     expected = {row.id for row in process_ends if row.reason in PROBLEM_REASONS} | {unclean.id} | {
-        row.id for row in workflow_ends if row.data["status"] in ("failed", "interrupted")}
-    assert len(expected) == len(PROBLEM_REASONS) + 3
+        row.id for row in workflow_ends if row.data["status"] in ("failed", "interrupted")} | {stopped.id}
+    assert len(expected) == len(PROBLEM_REASONS) + 4
     assert matching_ids(problem_q()) == expected
 
 
@@ -308,7 +315,8 @@ def test_possible_kinds_are_exactly_the_kinds_the_view_and_families_can_match():
     # helper calls possible has a matching row, every other kind none.
     save(*[build(kind, actor="agent") for kind in TimelineKind.values])
     save(build("process.ended", reason="error"), build("backend.ended", data={"clean": False}),
-         build("workflow.ended", data={"task_id": "t", "status": "failed"}))
+         build("workflow.ended", data={"task_id": "t", "status": "failed"}),
+         build("turn.ended", reason="error", data={"stop_error": "limit"}))
     for view in VIEWS:
         for size in range(len(FAMILIES) + 1):
             for families in itertools.combinations(FAMILIES, size):
@@ -327,9 +335,9 @@ def test_the_combinations_that_can_never_match():
     assert not can_match(TimelineFilter(view="without_turns", families=("turns", "messages")))
     assert not can_match(TimelineFilter(view="without_turns", families=("turns",)))
     assert can_match(TimelineFilter(view="without_turns", families=("turns", "waits")))
-    for families in (("sessions",), ("turns",), ("settings",), ("organization",), ("sessions", "settings")):
+    for families in (("sessions",), ("settings",), ("organization",), ("sessions", "settings")):
         assert not can_match(TimelineFilter(view="waits_problems", families=families)), families
-    for family in ("waits", "processes", "workflows", "peers", "twicc"):
+    for family in ("waits", "processes", "workflows", "peers", "twicc", "turns"):
         assert can_match(TimelineFilter(view="waits_problems", families=(family, "sessions")))
     # The other groups never make a filter impossible here: only the view and the families decide.
     assert can_match(TimelineFilter(authors=("you",), providers=("codex",), session_id="s1"))
