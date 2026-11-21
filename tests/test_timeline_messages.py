@@ -1011,3 +1011,219 @@ def test_the_migration_strips_only_settled_message_decision_copies(live_session)
     payloads = {name: TimelineDecision.objects.get(pk=row.pk).payload for name, row in rows.items()}
     assert payloads['settled'] == payloads['rejected'] == {'message_refs': [{'z': 3}]}
     assert payloads['pending'] == payloads['running'] == payloads['ending'] == copy
+
+
+# -- Reads bounded to the turns of the references (TurnWindow). --------------------------------------
+
+
+def _keyed_turn(f, refs=(), *, opened_at=None, logical=True, **journal):
+    """A journal turn with its keyed boundaries; returns its id."""
+    turn_id = uuid4()
+    if logical:
+        LogicalTurn.objects.create(id=turn_id, session_id=f.session.id, provider=f.provider, run_id=uuid4(),
+            ordinal=LogicalTurn.objects.count() + 1, position=LogicalTurn.objects.count() + 1, source_floor=0,
+            opened_at=opened_at or timezone.now(), **journal)
+    _saved_turn(f, refs, ended_at=opened_at, turn_id=turn_id)
+    return str(turn_id)
+
+
+def _statements(run):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    with CaptureQueriesContext(connection) as captured:
+        result = run()
+    return result, [query['sql'] for query in captured.captured_queries]
+
+
+def test_a_turn_window_opens_at_the_earliest_start_of_its_turns(live_session):
+    from twicc.core.services.timeline_messages import turn_window
+    f = live_session
+    first, second = timezone.now() - timedelta(hours=2), timezone.now() - timedelta(hours=1)
+    old, new = _keyed_turn(f, opened_at=first), _keyed_turn(f, opened_at=second)
+    assert turn_window(f.session.id, {new}).since == second
+    window = turn_window(f.session.id, {old, new})
+    assert (window.turn_ids, window.since) == (frozenset({old, new}), first)
+    # An unknown turn, a boundary without a turn key, or no turn at all: no window.
+    assert turn_window(f.session.id, {new, str(uuid4())}) is None
+    assert turn_window(f.session.id, {new, None}) is None
+    assert turn_window(f.session.id, set()) is None
+
+
+def test_a_boundary_key_names_its_journal_turn():
+    from twicc.core.services.timeline_messages import turn_key_id
+    assert turn_key_id('turn:abc-1:turn.ended') == 'abc-1'
+    assert turn_key_id(None) is None and turn_key_id('msg:abc') is None
+
+
+def test_windowed_recovery_reads_only_its_turns_and_what_they_created(live_session):
+    from twicc.core.models import TimelineDecision
+    from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
+    f = live_session
+    kind = _late_ref(f).kind
+    ref = NativeMessageRef(kind, 'late', 'native-turn' if f.provider == 'codex' else None)
+    older = _keyed_turn(f, [NativeMessageRef(kind, 'older')], opened_at=timezone.now() - timedelta(hours=3))
+    # A turn whose source scope is still unknown: recovery always requests its refs.
+    unbound = NativeMessageRef(kind, 'unbound')
+    _keyed_turn(f, opened_at=timezone.now() - timedelta(hours=2), first_ref=unbound._asdict())
+    turn = _keyed_turn(f, [ref], opened_at=timezone.now() - timedelta(hours=1), final_refs=[ref._asdict()],
+                       storage_incarnation=f.session.storage_incarnation, history_epoch=f.session.history_epoch)
+    window = turn_window(f.session.id, {turn})
+    full = pending_referenced_sources(f.session.id, [{ref}])[1]
+    (_, bounded), statements = _statements(lambda: pending_referenced_sources(f.session.id, [{ref}], window))
+    assert sorted(map(str, bounded)) == sorted(map(str, full))
+    assert ([unbound], 0, None) in [(refs, floor, ceiling) for refs, floor, ceiling in bounded]
+    journal = [sql for sql in statements if 'FROM "core_logicalturn"' in sql]
+    assert journal and all('"core_logicalturn"."id" IN' in sql for sql in journal), journal
+    published = [sql for sql in statements if '"source_refs"' in sql]
+    assert published and all('"recorded_at" >=' in sql for sql in published), published
+    decisions = [sql for sql in statements if 'FROM "core_timelinedecision"' in sql]
+    if f.session.storage_incarnation is not None and f.session.history_epoch is not None:
+        assert decisions and all('"created_at" >=' in sql for sql in decisions), decisions
+    assert older not in ''.join(statements)
+    assert not TimelineDecision.objects.exists()
+
+
+def test_a_published_message_of_the_turn_is_not_recovered_again(live_session):
+    from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
+    f = live_session
+    kind = _late_ref(f).kind
+    ref = NativeMessageRef(kind, 'late', 'native-turn' if f.provider == 'codex' else None)
+    Session.objects.filter(pk=f.session.id).update(storage_incarnation=str(uuid4()), history_epoch=0)
+    f.session.refresh_from_db()
+    # A bound turn: an unbound one always requests its refs again.
+    turn = _keyed_turn(f, [ref], opened_at=timezone.now() - timedelta(hours=1), final_refs=[ref._asdict()],
+                       storage_incarnation=f.session.storage_incarnation, history_epoch=f.session.history_epoch)
+    window = turn_window(f.session.id, {turn})
+    assert pending_referenced_sources(f.session.id, [{ref}], window)[1] != []
+    f.append(f.message('late', 'Already published.'))
+    assert f.texts() == ['Already published.']
+    assert pending_referenced_sources(f.session.id, [{ref}], window)[1] == []
+
+
+def test_a_verified_final_reads_only_its_own_turn(live_session):
+    from twicc.core.services.timeline_messages import TurnWindow, record_verified_messages
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude assistant finals admit message decisions')
+    from twicc.core.models import TimelineDecision
+    # Indexed before its turn is saved: only the verified proof can capture this markerless final.
+    f.append(f.message('answer', 'The answer.', final=None), capture=False)
+    assert not TimelineDecision.objects.exists()
+    for number in range(3):
+        _keyed_turn(f, [NativeMessageRef('claude_uuid', f'old-{number}')], opened_at=timezone.now() - timedelta(hours=2))
+    opened = timezone.now() - timedelta(minutes=1)
+    final = NativeMessageRef('claude_uuid', 'answer')
+    turn = _keyed_turn(f, [final], opened_at=opened, final_refs=[final._asdict()], outcome='normal')
+    window = TurnWindow(frozenset({turn}), opened)
+    _, statements = _statements(lambda: record_verified_messages(
+        f.session.id, refs=verified(f, final), timeline_since=f.boundary, window=window))
+    assert TimelineDecision.objects.get(kind='message').payload['target'] == {'text': 'The answer.'}
+    journal = [sql for sql in statements if 'FROM "core_logicalturn"' in sql]
+    assert journal and all('"core_logicalturn"."id" IN' in sql for sql in journal), journal
+    boundaries = [sql for sql in statements if '"message_refs"' in sql and 'core_timelineevent' in sql]
+    assert boundaries and all('"dedupe_key" IN' in sql for sql in boundaries), boundaries
+    decisions = [sql for sql in statements if 'FROM "core_timelinedecision"' in sql and '"message_refs"' in sql]
+    assert decisions and all('"created_at" >=' in sql for sql in decisions), decisions
+    # An assistant final names no sender: the saved input origins are never read.
+    assert not [sql for sql in statements if '"input_origins"' in sql]
+
+
+def test_recovery_reads_the_saved_origin_of_a_user_message_in_its_window(live_session):
+    from twicc.core.services.timeline_messages import recover_referenced_messages, turn_window
+    from twicc.request_origin import UI_ORIGIN
+    f = live_session
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_client'
+    ref = NativeMessageRef(kind, 'saved-request')
+    # Indexed before its turn is saved: the live slice has no saved reference to capture it with.
+    f.append(f.message('saved-request', 'From the UI', user=True, clientId='saved-request'), capture=False)
+    assert f.events() == []
+    turn_id = uuid4()
+    LogicalTurn.objects.create(id=turn_id, session_id=f.session.id, provider=f.provider, run_id=uuid4(), ordinal=1,
+        position=1, source_floor=0, opened_at=timezone.now() - timedelta(hours=1), first_ref=ref._asdict())
+    _saved_turn(f, [ref], turn_id=turn_id, ended_at=timezone.now() - timedelta(hours=1), origins=[{
+        'ref': ref._asdict(), 'origin': UI_ORIGIN._asdict(), 'source_floor': 0,
+        'storage_incarnation': None, 'history_epoch': None}])
+    window = turn_window(f.session.id, {str(turn_id)})
+    _, statements = _statements(lambda: recover_referenced_messages(f.session.id, groups=[{ref}], window=window))
+    event, = f.events()
+    assert (event.actor, event.via, event.data['text']) == ('user', 'ui', 'From the UI')
+    # Its own turn's origins, never every boundary of the session.
+    origins = [sql for sql in statements if '"input_origins"' in sql]
+    assert origins and all('"dedupe_key" IN' in sql for sql in origins), origins
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_recovery_runtime_bounds_each_session_to_the_turns_of_its_groups(live_session, monkeypatch):
+    import asyncio
+
+    from twicc import timeline_decision_task
+    from twicc.core.services import timeline_messages
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+    f = live_session
+    kind = _late_ref(f).kind
+    turn = _keyed_turn(f, [NativeMessageRef(kind, 'keyed')], logical=False)
+    seen = []
+    original = timeline_messages.turn_window
+    monkeypatch.setattr(timeline_messages, 'turn_window', lambda session_id, ids: seen.append(set(ids)) or original(session_id, ids))
+
+    async def recover():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        runtime = timeline_decision_task.DecisionRuntime()
+        try:
+            await runtime.recover_sources()
+        finally:
+            await runtime.stop()
+
+    asyncio.run(recover())
+    assert seen == [{turn}]
+    # A boundary without a turn key: the session's window becomes unknown.
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef(kind, 'legacy')._asdict()]})
+    seen.clear()
+    asyncio.run(recover())
+    assert seen == [{turn, None}]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_turn_end_preparation_reads_what_its_turns_created(live_session, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from twicc.agent.base_manager import BaseAgentManager
+    from twicc.core.services import timeline_messages
+    from twicc.providers import db_writer
+
+    opened, ending_opened = timezone.now() - timedelta(minutes=5), timezone.now() - timedelta(minutes=9)
+    ref = NativeMessageRef('claude_uuid', 'final')
+    snapshot = SimpleNamespace(turn_id='current', final_refs=(ref,), first_ref=None)
+    agent = SimpleNamespace(
+        session_id=live_session.session.id, completion_controller=SimpleNamespace(snapshot=lambda: snapshot),
+        _completion_pending_publications={}, _completion_source_floor=0, _timeline_refs_for_turn=lambda s: [],
+        _completion_openings={'current': (opened, 0, 'inc', 0), 'ending': (ending_opened, 0, 'inc', 0)},
+        _completion_endings={})
+    calls = []
+    monkeypatch.setattr(timeline_messages, '_captured_message_refs', lambda session, since=None: calls.append(since) or set())
+    monkeypatch.setattr(timeline_messages, '_published_message_refs', lambda session_id, since=None: calls.append(since) or set())
+    monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+    monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+
+    async def write():
+        async def callback():
+            return 'written'
+        return await BaseAgentManager._completion_write(None, agent, callback)
+
+    assert asyncio.run(write()) == 'written' and calls == [opened, opened]
+    # An ending's turn counts too: the earliest opening bounds both reads.
+    agent._completion_endings = {'ending': SimpleNamespace(payload={'message_refs': [ref._asdict()], 'source_floor': 0})}
+    calls.clear()
+    assert asyncio.run(write()) == 'written' and calls == [ending_opened, ending_opened]
+    # One turn of the request without a known opening: the whole history.
+    agent._completion_endings = {'unknown': SimpleNamespace(payload={'message_refs': [ref._asdict()], 'source_floor': 0})}
+    calls.clear()
+    assert asyncio.run(write()) == 'written' and calls == [None, None]
+    agent._completion_openings = {}
+    agent._completion_endings = {}
+    calls.clear()
+    assert asyncio.run(write()) == 'written' and calls == [None, None]

@@ -8,6 +8,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 import orjson
+from django.db.models import Q
 from django.db.models.lookups import Exact
 from django.utils import timezone
 
@@ -80,6 +81,78 @@ def _turn_ceiling(session_id):
     """The newest turn boundary's id, 0 without any."""
     return TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS).order_by(
         '-id').values_list('id', flat=True).first() or 0
+
+
+class TurnWindow(NamedTuple):
+    """The journal turns a set of saved references belongs to, and the earliest of their openings.
+
+    A turn's references only name its own messages, and every decision or published message that
+    cites one is created after that turn opened: both times come from TwiCC's clock. On a real
+    database, no reference of 943 turns was cited by a second turn, and the 570 decisions and
+    1,763 published messages citing a turn's reference were all created after its opening. A
+    caller without a window (``None``) reads the whole history.
+    """
+
+    turn_ids: frozenset[str]
+    since: datetime
+
+
+def turn_window(session_id, turn_ids) -> TurnWindow | None:
+    """The window of ``turn_ids``, opened at their ``turn.started`` boundaries.
+
+    ``None`` in ``turn_ids`` (a boundary without a turn key), or a turn without its start
+    boundary, leaves the window unknown: ``None``.
+    """
+    turn_ids = frozenset(turn_ids)
+    if not turn_ids or None in turn_ids:
+        return None
+    openings = dict(TimelineEvent.objects.filter(
+        session_id=session_id, kind=TimelineKind.TURN_STARTED, dedupe_key__isnull=False,
+        dedupe_key__in=_turn_keys(turn_ids, kinds=(TimelineKind.TURN_STARTED,)),
+    ).values_list('dedupe_key', 'occurred_at'))
+    if len(openings) != len(turn_ids):
+        return None
+    return TurnWindow(turn_ids, min(openings.values()))
+
+
+def turn_key_id(dedupe_key):
+    """The journal turn of a boundary's ``turn:<id>:<kind>`` key; None for any other key."""
+    if not dedupe_key or not dedupe_key.startswith('turn:'):
+        return None
+    return dedupe_key.split(':')[1]
+
+
+def _turn_keys(turn_ids, *, kinds=_TURN_KINDS):
+    # ``record_logical_turn_boundary`` keys every journal boundary ``turn:<id>:<kind>``.
+    return [f'turn:{turn_id}:{kind}' for turn_id in sorted(turn_ids) for kind in kinds]
+
+
+def _window_boundaries(session_id, window):
+    """The turn boundaries of ``window``, or of the whole session without one, in recording order."""
+    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS)
+    if window is not None:
+        query = query.filter(dedupe_key__isnull=False, dedupe_key__in=_turn_keys(window.turn_ids))
+    return query.order_by('id')
+
+
+def _window_turns(session_id, window, *, unbound=False):
+    """The journal turns of ``window`` (all of the session's without one); ``unbound`` adds the
+    turns whose source scope is still unknown, which recovery always considers."""
+    query = LogicalTurn.objects.filter(session_id=session_id)
+    if window is not None:
+        scope = Q(pk__in=window.turn_ids)
+        if unbound:
+            scope |= Q(storage_incarnation__isnull=True) | Q(history_epoch__isnull=True)
+        query = query.filter(scope)
+    return list(query)
+
+
+def _published_message_refs(session_id, *, since=None):
+    """The source references of the session's published messages, recorded since ``since``."""
+    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=_MESSAGE_KINDS)
+    if since is not None:
+        query = query.filter(recorded_at__gte=since)
+    return {NativeMessageRef(**ref) for refs in query.values_list('data__source_refs', flat=True) for ref in refs or []}
 
 
 class _SavedTurn(NamedTuple):
@@ -164,12 +237,13 @@ class TurnHistory:
         self.verified = {*saved, *proof, *self.runtime_refs}
 
 
-def _saved_input_origins(session):
+def _saved_input_origins(session, window=None):
     # ``+provider``: a plain provider comparison drives ``idx_timeline_provider``, which walks every
     # event of the provider in the database; the session's turn boundaries are the rows to read.
-    return [entry for entries in TimelineEvent.objects.filter(
-        Exact(unindexed('provider'), session.provider), session_id=session.id, kind__in=_TURN_KINDS,
-    ).order_by('id').values_list('data__input_origins', flat=True) for entry in entries or []]
+    # A window's origins are its own turns': an origin names an input of the turn that saved it.
+    return [entry for entries in _window_boundaries(session.id, window).filter(
+        Exact(unindexed('provider'), session.provider),
+    ).values_list('data__input_origins', flat=True) for entry in entries or []]
 
 
 def _input_origin(session, first, aliases, origins):
@@ -594,27 +668,41 @@ def _journal_final_proof(session, turns, saved, runtime_refs):
                 or turn.outcome == 'normal' and NativeMessageRef(**ref) in saved)]
 
 
-def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, verified=None, saved=(), input_origins=()):
-    wanted = set(refs) - _captured_message_refs(session)
+def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, verified=None, saved=(), input_origins=(),
+                 window=None):
+    """Capture the groups of ``refs`` that no decision owns yet.
+
+    ``window``, the turns ``refs`` belong to, bounds the reads: the decisions created since their
+    opening, and their own saved input origins, read only for a user message group.
+    """
+    wanted = set(refs) - _captured_message_refs(session, since=window.since if window is not None else None)
     if not wanted:
         return
-    origins = [*input_origins, *_saved_input_origins(session)]
+    origins = None
     proofs = refs if verified is None else verified
     for group in _resolve_groups(session, list(wanted), floor=floor):
         if group[0][0].line_num <= floor:
             continue
+        if origins is None and any(item.kind == ItemKind.USER_MESSAGE for item, _, _ in group):
+            # Only a user message's sender and a compaction request read the saved origins.
+            origins = [*input_origins, *_saved_input_origins(session, window)]
         _capture(session, group, timeline_since=timeline_since, verified=proofs,
                  eligible=eligible or any(ref in saved for _, _, aliases in group for ref in aliases),
-                 input_origins=origins, context_origins=input_origins, context_refs=proofs)
+                 input_origins=input_origins if origins is None else origins,
+                 context_origins=input_origins, context_refs=proofs)
 
 
 def record_verified_messages(session_id: str, *, refs: Sequence[VerifiedMessageRef], timeline_since: datetime,
-                             input_origins: Sequence[dict] = ()) -> None:
-    """Resolve final proof on an already-admitted writer; never guess adjacent text."""
+                             input_origins: Sequence[dict] = (), window: TurnWindow | None = None) -> None:
+    """Resolve final proof on an already-admitted writer; never guess adjacent text.
+
+    ``window`` is the turn whose final references ``refs`` are: only its journal row, boundaries,
+    decisions and origins can hold them. Without it, the whole history is read.
+    """
     try:
         session = Session.objects.get(pk=session_id)
-        turns = list(LogicalTurn.objects.filter(session_id=session_id))
-        saved = _current_saved_refs(session, _saved_ref_groups(session_id), turns=turns)
+        turns = _window_turns(session_id, window)
+        saved = _current_saved_refs(session, _saved_ref_groups(session_id, window), turns=turns)
         invalid = {NativeMessageRef(**ref) for turn in turns if not _same_scope(turn, session)
                    for ref in ([turn.first_ref] if turn.first_ref else []) + turn.final_refs}
         by_floor = {}
@@ -622,16 +710,16 @@ def record_verified_messages(session_id: str, *, refs: Sequence[VerifiedMessageR
             if _same_scope(proof, session) and proof.ref not in invalid:
                 by_floor.setdefault(proof.source_floor, []).append(proof.ref)
         for floor, aliases in by_floor.items():
-            _record_refs(session, aliases, timeline_since=timeline_since, floor=floor, saved=saved, input_origins=input_origins)
+            _record_refs(session, aliases, timeline_since=timeline_since, floor=floor, saved=saved,
+                         input_origins=input_origins, window=window)
         _fulfill_pending(session_id)
     except Exception:
         logger.exception('Verified timeline message capture failed for %s', session_id)
 
 
-def _saved_ref_groups(session_id):
-    return [{NativeMessageRef(**ref) for ref in refs} for refs in TimelineEvent.objects.filter(
-        session_id=session_id, kind__in=[TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED],
-    ).values_list('data__message_refs', flat=True) if refs]
+def _saved_ref_groups(session_id, window=None):
+    return [{NativeMessageRef(**ref) for ref in refs}
+            for refs in _window_boundaries(session_id, window).values_list('data__message_refs', flat=True) if refs]
 
 
 def _same_scope(turn, session):
@@ -651,26 +739,32 @@ def _current_saved_refs(session, groups, *, turns=None):
     return {ref for group in groups if not group.intersection(invalid) for ref in group}
 
 
-def _captured_message_refs(session):
-    """Existing current-source decisions already own their message text."""
+def _captured_message_refs(session, *, since=None):
+    """Existing current-source decisions already own their message text; created since ``since``."""
     if session.storage_incarnation is None or session.history_epoch is None:
         return set()
     rows = TimelineDecision.objects.filter(
         session_id=session.id, provider=session.provider, kind='message',
         storage_incarnation=session.storage_incarnation, history_epoch=session.history_epoch,
         status__in=('pending', 'running', 'accepted', 'rejected'),
-    ).values_list('payload__message_refs', flat=True)
+    )
+    if since is not None:
+        rows = rows.filter(created_at__gte=since)
+    rows = rows.values_list('payload__message_refs', flat=True)
     return {NativeMessageRef(**ref) for refs in rows for ref in refs or []}
 
 
-def pending_referenced_sources(session_id, groups):
-    """Select unresolved explicit references using metadata, never source text."""
+def pending_referenced_sources(session_id, groups, window=None):
+    """Select unresolved explicit references using metadata, never source text.
+
+    ``window`` holds the turns whose boundaries saved ``groups``: their decisions and published
+    messages, and their journal rows with every still unbound one. Without it, all are read.
+    """
     session = Session.objects.get(pk=session_id)
-    resolved = {NativeMessageRef(**ref) for refs in TimelineEvent.objects.filter(
-        session_id=session_id, kind__in=_MESSAGE_KINDS,
-    ).values_list('data__source_refs', flat=True) for ref in refs or []}
-    pending = {ref for group in groups for ref in group} - resolved - _captured_message_refs(session)
-    turns = list(LogicalTurn.objects.filter(session_id=session_id))
+    since = window.since if window is not None else None
+    pending = ({ref for group in groups for ref in group} - _published_message_refs(session_id, since=since)
+               - _captured_message_refs(session, since=since))
+    turns = _window_turns(session_id, window, unbound=True)
     pending &= _current_saved_refs(session, groups, turns=turns)
     requests = []
     for turn in turns:
@@ -688,25 +782,28 @@ def pending_referenced_sources(session_id, groups):
     return session, requests
 
 
-def recover_referenced_messages(session_id: str, *, input_origins: Sequence[dict] = (), groups=None) -> None:
-    """Resolve only saved live-turn aliases, including after journal retention ends."""
+def recover_referenced_messages(session_id: str, *, input_origins: Sequence[dict] = (), groups=None,
+                                window=None) -> None:
+    """Resolve only saved live-turn aliases, including after journal retention ends.
+
+    ``window`` bounds the reads as in :func:`pending_referenced_sources`; ``groups`` must then
+    come from its turns' boundaries.
+    """
     try:
         _fulfill_pending(session_id)
-        groups = _saved_ref_groups(session_id) if groups is None else groups
+        groups = _saved_ref_groups(session_id, window) if groups is None else groups
         pending = {ref for group in groups for ref in group}
         if not pending:
             return
-        resolved = {NativeMessageRef(**ref) for refs in TimelineEvent.objects.filter(
-            session_id=session_id, kind__in=_MESSAGE_KINDS,
-        ).values_list('data__source_refs', flat=True) for ref in refs or []}
-        pending -= resolved
+        since = window.since if window is not None else None
+        pending -= _published_message_refs(session_id, since=since)
         if not pending:
             return
         session = Session.objects.get(pk=session_id)
-        pending -= _captured_message_refs(session)
+        pending -= _captured_message_refs(session, since=since)
         if not pending:
             return
-        turns = list(LogicalTurn.objects.filter(session_id=session_id))
+        turns = _window_turns(session_id, window)
         pending &= _current_saved_refs(session, groups, turns=turns)
         for turn in turns:
             turn_refs = {NativeMessageRef(**ref) for ref in ([turn.first_ref] if turn.first_ref else []) + turn.final_refs}
@@ -717,9 +814,11 @@ def recover_referenced_messages(session_id: str, *, input_origins: Sequence[dict
             if not _same_scope(turn, session):
                 continue
             _record_refs(session, refs, timeline_since=None, floor=turn.source_floor, eligible=True,
-                         verified=[NativeMessageRef(**ref) for ref in turn.final_refs], input_origins=input_origins)
+                         verified=[NativeMessageRef(**ref) for ref in turn.final_refs], input_origins=input_origins,
+                         window=window)
         if pending:
-            _record_refs(session, pending, timeline_since=None, eligible=True, input_origins=input_origins)
+            _record_refs(session, pending, timeline_since=None, eligible=True, input_origins=input_origins,
+                         window=window)
     except Exception:
         logger.exception('Referenced timeline message recovery failed for %s', session_id)
 

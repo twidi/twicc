@@ -282,24 +282,26 @@ def _source_events(after):
     # Settled decisions expire after 48h. Their old event references must not
     # resurrect deliberately hidden messages on any page of the recovery scan.
     query = query.filter(occurred_at__gte=timezone.now() - timedelta(hours=48))
-    return list(query.order_by('pk').values('pk', 'session_id', 'data')[:BATCH_SIZE])
+    return list(query.order_by('pk').values('pk', 'session_id', 'data', 'dedupe_key')[:BATCH_SIZE])
 
 
-def _prepare_referenced_sources(session_id, groups):
-    from twicc.core.services.timeline_messages import pending_referenced_sources
+def _prepare_referenced_sources(session_id, groups, turn_ids=()):
+    """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one)."""
+    from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
     from twicc.core.services.timeline_source_reads import prepare_source_reads
 
-    _, requests = pending_referenced_sources(session_id, groups)
+    window = turn_window(session_id, turn_ids)
+    _, requests = pending_referenced_sources(session_id, groups, window)
     prepared = prepare_source_reads(session_id, requests)
     wanted = {ref for refs, _, _ in requests for ref in refs}
     found = {ref for refs, floor, ceiling in requests
              for group in prepared.resolve(refs, floor=floor, ceiling=ceiling)
              for _, _, aliases in group for ref in aliases}
     remaining = [group & (wanted - found) for group in groups]
-    return prepared, [group for group in remaining if group], bool(found)
+    return prepared, [group for group in remaining if group], bool(found), window
 
 
-def _apply_referenced_sources(session_id, groups, prepared):
+def _apply_referenced_sources(session_id, groups, prepared, window=None):
     from twicc.core.services.logical_turn_answers import bind_indexed_turn_sources
     from twicc.core.services.timeline_messages import recover_referenced_messages
     from twicc.core.services.timeline_source_reads import prepared_source_reads
@@ -308,7 +310,7 @@ def _apply_referenced_sources(session_id, groups, prepared):
         return False
     with transaction.atomic(), prepared_source_reads(prepared):
         bind_indexed_turn_sources(session_id)
-        recover_referenced_messages(session_id, groups=groups)
+        recover_referenced_messages(session_id, groups=groups, window=window)
     return True
 
 
@@ -330,6 +332,8 @@ class DecisionRuntime:
         self.source_retries = {}
         self.source_event_cursor = 0
         self.pending_sources = {}
+        # The journal turns of each session's pending groups: they bound its recovery reads.
+        self.pending_source_turns = {}
         self.source_events_pending = False
         self.unbound_source_cursor = None
 
@@ -339,11 +343,14 @@ class DecisionRuntime:
 
         events = await asyncio.to_thread(_source_events, self.source_event_cursor)
         self.source_events_pending = len(events) == BATCH_SIZE
+        from twicc.core.services.timeline_messages import turn_key_id
+
         for event in events:
             self.source_event_cursor = event['pk']
             refs = {NativeMessageRef(**ref) for ref in (event['data'] or {}).get('message_refs', [])}
             if refs:
                 self.pending_sources.setdefault(event['session_id'], []).append(refs)
+                self.pending_source_turns.setdefault(event['session_id'], set()).add(turn_key_id(event['dedupe_key']))
         def unbound_page():
             query = LogicalTurn.objects.filter(
                 Q(storage_incarnation__isnull=True) | Q(history_epoch__isnull=True))
@@ -357,15 +364,20 @@ class DecisionRuntime:
             self.pending_sources.setdefault(session_id, [])
         for session_id, groups in tuple(self.pending_sources.items()):
             try:
-                prepared, remaining, ready = await asyncio.to_thread(_prepare_referenced_sources, session_id, groups)
-                if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared):
+                turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
+                prepared, remaining, ready, window = await asyncio.to_thread(
+                    _prepare_referenced_sources, session_id, groups, turn_ids)
+                if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
                     continue
                 if remaining:
+                    # The remaining groups keep their turns: a superset of them stays exact.
                     self.pending_sources[session_id] = remaining
                 else:
                     self.pending_sources.pop(session_id, None)
+                    self.pending_source_turns.pop(session_id, None)
             except Session.DoesNotExist:
                 self.pending_sources.pop(session_id, None)
+                self.pending_source_turns.pop(session_id, None)
 
     def signal(self):
         self.loop.call_soon_threadsafe(self.wake.set)

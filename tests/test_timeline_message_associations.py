@@ -125,6 +125,40 @@ def test_unused_input_does_not_backdate_an_automatic_turn(bridge, monkeypatch, u
     assert LogicalTurn.objects.get().opened_at == clock[0]
 
 
+def test_a_turn_end_bounds_its_verified_finals_to_its_own_turn(bridge, monkeypatch):
+    from twicc.core.services import timeline_messages
+
+    manager, agent = bridge
+    ProcessRun.objects.filter(pk=agent.process_run.pk).update(state="user_turn")
+    agent.process_run.state = "user_turn"
+    question, answer = NativeMessageRef("claude_uuid", "question"), NativeMessageRef("claude_uuid", "answer")
+    windows = []
+    original = timeline_messages.record_verified_messages
+    monkeypatch.setattr(timeline_messages, "record_verified_messages",
+                        lambda *args, **kwargs: windows.append(kwargs["window"]) or original(*args, **kwargs))
+    token = str(uuid4())
+
+    async def scenario():
+        agent._completion_input_pending(token)
+        agent._timeline_reserve_input(token, question)
+        agent._completion_input_settled(token, "accepted")
+        agent._completion_activity()
+        await manager._persist_process_run_transition(agent, AgentState.ASSISTANT_TURN)
+        agent._completion_provider_ended(final_ref=answer)
+        snapshot = agent.completion_controller.terminate("normal", asyncio.get_running_loop().time())
+        await asyncio.to_thread(manager._store_completion_snapshot_admitted, agent, snapshot, state=AgentState.USER_TURN)
+        agent._cancel_completion_timer()
+        return snapshot
+
+    snapshot = asyncio.run(scenario())
+    start = TimelineEvent.objects.get(kind=TimelineKind.TURN_STARTED)
+    window, = windows
+    # The turn that saved the final, opened when its start boundary says.
+    assert window.turn_ids == frozenset({str(snapshot.turn_id)})
+    assert start.dedupe_key == f"turn:{snapshot.turn_id}:turn.started"
+    assert window.since == start.occurred_at
+
+
 @pytest.mark.parametrize("provider", [Provider.CODEX, Provider.CLAUDE_CODE])
 def test_end_before_indexing_keeps_every_input_and_final(bridge, content_row_factory, provider):
     manager, agent = bridge

@@ -860,8 +860,9 @@ class BaseAgentManager:
 
         snapshots = [agent.completion_controller.snapshot(), *agent._completion_pending_publications.values()]
         openings = dict(agent._completion_openings)
-        endings = [dict(context.payload) for context in agent._completion_endings.values()]
+        endings = {turn_id: dict(context.payload) for turn_id, context in agent._completion_endings.items()}
         requests = []
+        request_turns = set()
         for snapshot in snapshots:
             opening = openings.get(snapshot.turn_id)
             floor = opening[1] if opening else agent._completion_source_floor
@@ -869,22 +870,30 @@ class BaseAgentManager:
                 *(NativeMessageRef(**ref) for ref in agent._timeline_refs_for_turn(snapshot)))))
             if refs:
                 requests.append((refs, floor, None))
-        for payload in endings:
+                request_turns.add(snapshot.turn_id)
+        for turn_id, payload in endings.items():
             refs = [NativeMessageRef(**ref) for ref in payload.get('message_refs', [])]
             if refs:
                 requests.append((refs, payload['source_floor'], payload.get('source_ceiling')))
+                request_turns.add(turn_id)
+        # Every requested reference names a message of one of these turns: a decision or a published
+        # message that owns it was created after that turn opened (TurnWindow). An unknown opening
+        # reads the whole history.
+        request_openings = [openings.get(turn_id) for turn_id in request_turns]
+        handled_since = (min(opening[0] for opening in request_openings)
+                         if request_openings and None not in request_openings else None)
         if not requests:
             # Ordinary fact/input persistence has no source text to prepare.
             return await run_under_db_write_lock(callback)
         def prepare():
-            from twicc.core.models import Session, TimelineEvent
-            from twicc.core.services.timeline_messages import _captured_message_refs, _eligible_group
+            from twicc.core.models import Session
+            from twicc.core.services.timeline_messages import (
+                _captured_message_refs, _eligible_group, _published_message_refs,
+            )
 
             session = Session.objects.filter(pk=agent.session_id).first()
-            handled = _captured_message_refs(session) if session is not None else set()
-            handled.update(NativeMessageRef(**ref) for refs in TimelineEvent.objects.filter(
-                session_id=agent.session_id, kind__in=('user_message.sent', 'assistant_message.sent'),
-            ).values_list('data__source_refs', flat=True) for ref in refs or [])
+            handled = _captured_message_refs(session, since=handled_since) if session is not None else set()
+            handled.update(_published_message_refs(agent.session_id, since=handled_since))
             needed = [([ref for ref in refs if ref not in handled], floor, ceiling)
                       for refs, floor, ceiling in requests]
             for snapshot in snapshots:
@@ -895,7 +904,7 @@ class BaseAgentManager:
                         needed.append(([proof], opening[1], None))
             # A final obligation can override a prior NO. Prepare backwards
             # only until the exact last eligible message is proven.
-            for payload in endings:
+            for payload in endings.values():
                 for raw in reversed(payload.get('snapshot', {}).get('final_refs', [])):
                     ref = NativeMessageRef(**raw)
                     request = ([ref], payload['source_floor'], payload.get('source_ceiling'))
@@ -1091,7 +1100,7 @@ class BaseAgentManager:
                 TimelineDecision.objects.filter(pk=ending.id, applied_at__isnull=True).update(applied_at=timezone.now())
             verified_refs = [ref for ref in snapshot.final_refs if ref._asdict() in message_refs]
             if verified_refs:
-                from twicc.core.services.timeline_messages import record_verified_messages
+                from twicc.core.services.timeline_messages import TurnWindow, record_verified_messages
 
                 if agent.provider.value == "codex":
                     from twicc.providers.codex.sessions_watcher import get_watcher
@@ -1102,6 +1111,8 @@ class BaseAgentManager:
                     refs=[VerifiedMessageRef(ref, agent.provider.value, source_floor, incarnation, epoch)
                           for ref in verified_refs],
                     timeline_since=get_watcher().timeline_since, input_origins=input_context,
+                    # Its final refs name messages of this turn only, opened at ``opened_at``.
+                    window=TurnWindow(frozenset({str(snapshot.turn_id)}), opened_at),
                 )
             if stored and state is not None and snapshot.turn_id not in agent._completion_published_ids:
                 # Journal events already record historical boundaries. Only the
