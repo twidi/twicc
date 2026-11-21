@@ -43,6 +43,7 @@ from twicc.core.services.attachments.types import AttachmentContent
 from twicc.paths import get_session_hybrid_dir
 from twicc.providers.claude_code.title_control import TitleControlError, canonicalize_claude_title
 from twicc.providers.live_sync import CompletionObservation
+from twicc.providers.stop_errors import PROVIDER
 from twicc.providers.claude_code.agent.permissions import (
     extract_claude_tool_paths,
     maybe_update_plan_file,
@@ -890,7 +891,10 @@ class HybridClaudeAgent(BaseAgent):
                 self._completion_final_ref = None
                 if kind != "end":
                     outcome = "ended" if kind == "interrupted" else "provider_error"
-                    snapshot = self.completion_controller.terminate(outcome, asyncio.get_running_loop().time())
+                    snapshot = self.completion_controller.terminate(
+                        outcome, asyncio.get_running_loop().time(),
+                        stop_error=(event.stop_error or PROVIDER) if outcome == "provider_error" else None,
+                    )
                     self._cancel_completion_timer()
                     if snapshot is not None and self._completion_end_callback is not None:
                         # Reserve paired publication before an earlier fact drain runs.

@@ -19,9 +19,9 @@ def make_agent():
     return agent
 
 
-def observation(kind, identity="", ref_kind="claude_uuid"):
+def observation(kind, identity="", ref_kind="claude_uuid", stop_error=""):
     from twicc.providers.live_sync import CompletionObservation
-    return CompletionObservation(kind, ref_kind if identity else "", identity)
+    return CompletionObservation(kind, ref_kind if identity else "", identity, stop_error=stop_error)
 
 
 def signals(*observations):
@@ -83,6 +83,65 @@ def test_exceptional_end_bypasses_confirmation(kind, outcome):
         assert agent.state == AgentState.USER_TURN
         assert agent.completion_controller.snapshot().outcome == outcome
         assert agent.completion_controller.candidate() is None
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("line", "category"), [
+    ({"error": "rate_limit"}, "limit"),
+    ({"error": "invalid_request", "apiError": "message_over_context_limit"}, "context"),
+    ({"error": "unknown", "apiErrorStatus": 529}, "unavailable"),
+    ({"error": "authentication_failed", "apiErrorStatus": 403}, "auth"),
+    ({}, "provider"),
+])
+def test_an_api_error_line_carries_its_category(line, category):
+    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
+    parsed = {"type": "assistant", "uuid": "e", "isApiErrorMessage": True, "isSidechain": False,
+              "message": {"content": [{"type": "text", "text": "API Error"}]}, **line}
+    (event,) = ClaudeCodeSessionCompute().extract_completion_observations(parsed, 3)
+    assert (event.kind, event.stop_error) == ("provider_error", category)
+    assert ClaudeCodeSessionCompute().extract_completion_observations({**parsed, "isSidechain": True}, 3) == ()
+
+
+def test_only_an_api_error_observation_carries_a_category():
+    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
+    parsed = {"type": "system", "subtype": "turn_duration", "uuid": "d", "error": "rate_limit"}
+    (event,) = ClaudeCodeSessionCompute().extract_completion_observations(parsed, 4)
+    assert (event.kind, event.stop_error) == ("end", "")
+
+
+def test_a_hybrid_provider_error_closes_the_turn_with_its_category():
+    async def scenario():
+        manager, agent = ClaudeCodeAgentManager(), make_agent()
+        manager._agents[agent.session_id] = agent
+        await manager.handle_hybrid_jsonl_signals(agent.session_id, signals(
+            observation("user_message", "u"), observation("final", "a"),
+            observation("provider_error", stop_error="limit")))
+        assert agent.state == AgentState.USER_TURN
+        assert agent.completion_controller.snapshot().outcome == "provider_error"
+        assert agent.completion_controller.snapshot().stop_error == "limit"
+        await manager.handle_hybrid_jsonl_signals(agent.session_id, signals(observation("user_message", "u2")))
+        assert agent.completion_controller.snapshot().outcome is None
+        assert agent.completion_controller.snapshot().stop_error is None
+        await manager.handle_hybrid_jsonl_signals(agent.session_id, signals(observation("provider_error")))
+        assert agent.completion_controller.snapshot().outcome == "provider_error"
+        assert agent.completion_controller.snapshot().stop_error == "provider"
+    asyncio.run(scenario())
+
+
+def test_a_first_paste_failure_closes_an_open_turn_as_a_crash(monkeypatch):
+    from twicc.providers.claude_code.agent.hybrid import tmux
+
+    async def scenario():
+        agent = make_agent()
+        agent.observe_jsonl_observations((observation("user_message", "u"),))
+        assert agent.completion_controller.is_open
+        agent._materialize_attachments = AsyncMock(return_value="Hello")
+        agent._wait_until_composer_ready = AsyncMock(side_effect=RuntimeError("pane gone"))
+        monkeypatch.setattr(tmux, "kill_session", lambda session_id: None)
+        await agent._first_paste("Hello", None, None)
+        assert agent.state == AgentState.DEAD
+        assert agent.completion_controller.snapshot().outcome == "provider_error"
+        assert agent.completion_controller.snapshot().stop_error == "crash"
     asyncio.run(scenario())
 
 

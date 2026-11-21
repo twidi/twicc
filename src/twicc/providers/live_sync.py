@@ -25,12 +25,16 @@ class RawLiveSlice(NamedTuple):
 
 
 class CompletionObservation(NamedTuple):
-    """Bounded native lifecycle facts; safe to import in compute workers."""
+    """Bounded native lifecycle facts; safe to import in compute workers.
+
+    ``stop_error`` is the stop category of a ``provider_error`` observation (``""`` on every other kind).
+    """
 
     kind: str
     ref_kind: str = ""
     native_id: str = ""
     line_num: int = 0
+    stop_error: str = ""
 
 
 class WorkflowTimelineSignal(NamedTuple):
