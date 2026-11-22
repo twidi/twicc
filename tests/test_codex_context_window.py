@@ -247,3 +247,35 @@ def test_cli_context_max_alias_resolution(helpers, raw, expected):
     resolved, errors = resolve_overrides({"context_max": raw}, _FakeBootstrap(helpers))
     assert errors == []
     assert resolved["context_max"] == expected
+
+
+# ─── Live slices persist the JSONL window ───────────────────────────────────
+
+@pytest.mark.django_db(transaction=True)
+def test_live_slice_persists_the_window_read_from_task_started(tmp_path):
+    import orjson
+
+    from twicc.core.enums import Provider
+    from twicc.core.models import Project, Session
+    from twicc.providers.codex.compute import CodexSessionCompute
+    from twicc.providers.live_sync import LiveSyncLimits
+
+    def task_started(window):
+        return orjson.dumps({"timestamp": "2026-11-22T10:00:00.000Z", "type": "event_msg",
+                             "payload": {"type": "task_started", "model_context_window": window}}) + b"\n"
+
+    session = Session.objects.create(id="s", project=Project.objects.create(id="p"), provider=Provider.CODEX,
+                                     context_max=272_000)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(task_started(475_000))
+    compute = CodexSessionCompute()
+    compute.sync_session_slice(session.id, path, limits=LiveSyncLimits())
+    session.refresh_from_db()
+    assert session.context_max == 500_000
+
+    # A slice without a window keeps the persisted one.
+    with path.open("ab") as stream:
+        stream.write(b'{"timestamp": "2026-11-22T10:00:01.000Z", "type": "event_msg", "payload": {"type": "other"}}\n')
+    compute.sync_session_slice(session.id, path, limits=LiveSyncLimits())
+    session.refresh_from_db()
+    assert session.context_max == 500_000

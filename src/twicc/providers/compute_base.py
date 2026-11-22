@@ -5008,7 +5008,8 @@ class BaseSessionCompute:
         # actually saw a JSONL value (Codex's task_started window). For
         # providers that don't expose it, ``last_context_max`` stays at
         # ``None`` and the user-set window survives untouched.
-        if last_context_max is not None and last_context_max != session.context_max:
+        context_max_changed = last_context_max is not None and last_context_max != session.context_max
+        if context_max_changed:
             session.context_max = last_context_max
 
         # Update resolved git directory/branch from the latest item that has one
@@ -5104,6 +5105,8 @@ class BaseSessionCompute:
         ]
         if subagent_lifecycle_changed:
             session_update_fields.append("last_stopped_at")
+        if context_max_changed:
+            session_update_fields.append("context_max")
         # A native subagent must also clear any catalog from older compute rules.
         inline_catalog = self._merge_inline_artifact_catalog(
             session.inline_artifacts, inline_publications, inline_source_messages,
