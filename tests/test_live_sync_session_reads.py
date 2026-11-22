@@ -444,10 +444,11 @@ BUDGETS: dict[tuple[str, str], int] = {
     # A newly inserted line is not rewritten with its first-pass values: the Codex line, with no
     # group, needs no second-pass write at all.
     # The promotion of hot contents reads nothing when the insertion reused no compressed row.
-    ("claude_code", "root"): 34,
-    ("codex", "root"): 36,
-    ("claude_code", "child"): 41,
-    ("codex", "child"): 33,
+    # The slice never reloads its session row after the contribution changes.
+    ("claude_code", "root"): 33,
+    ("codex", "root"): 35,
+    ("claude_code", "child"): 40,
+    ("codex", "child"): 32,
 }
 
 

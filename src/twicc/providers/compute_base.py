@@ -5166,7 +5166,10 @@ class BaseSessionCompute:
             before_sessions=[] if attribution_changed else [before_session],
             after_sessions=[session_contribution(session)],
         )
-        session.refresh_from_db()
+        # No reload: the code below reads only identity fields (id, provider, project, type, parent,
+        # storage incarnation, history epoch), which no write of this slice changes. Columns updated
+        # in place since the load (storage-state epochs, ``user_message_count``) stay stale on this
+        # object: read them from the database.
 
         # Fold subagent-detected plan docs into the top-level ancestor's
         # plan_paths. The watcher's post-sync parent broadcast (a refreshed
