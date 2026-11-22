@@ -610,6 +610,17 @@ def test_the_side_table_lookup_is_chunked(projects, monkeypatch):
     assert all(len(re.search(r"IN \(([^)]*)\)", sql).group(1).split(",")) <= 2 for sql in lookups)
 
 
+def test_the_sessions_table_reads_without_a_sort(projects):
+    for index in range(3):
+        make_session(projects[0], f"u{index}", title=f"T{index}")
+    with CaptureQueriesContext(connection) as captured:
+        sessions = timeline_feed.build_sessions_table({f"u{index}" for index in range(3)})
+    assert set(sessions) == {f"u{index}" for index in range(3)}
+    lookups = [q["sql"] for q in captured.captured_queries if 'FROM "core_session"' in q["sql"]]
+    assert lookups
+    assert not any("ORDER BY" in sql for sql in lookups), lookups
+
+
 # -- Query plans --------------------------------------------------------------------------------------------------
 
 

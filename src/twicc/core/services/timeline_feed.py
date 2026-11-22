@@ -641,7 +641,8 @@ def build_sessions_table(session_ids: set[str]) -> dict[str, dict]:
     table: dict[str, dict] = {}
     ordered = sorted(session_ids)
     for start in range(0, len(ordered), SESSION_LOOKUP_CHUNK):
-        rows = Session.objects.filter(id__in=ordered[start:start + SESSION_LOOKUP_CHUNK]).values(
+        # ``order_by()``: the table is a dict; nobody reads the ``-mtime`` sort of ``Session.Meta.ordering``.
+        rows = Session.objects.filter(id__in=ordered[start:start + SESSION_LOOKUP_CHUNK]).order_by().values(
             "id", "title", "project_id", "provider", "hidden", "archived", "mute_on_user_turn", "pinned",
         )
         for row in rows:

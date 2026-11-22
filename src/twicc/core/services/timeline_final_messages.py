@@ -10,6 +10,7 @@ from twicc.core.models import Session, TimelineEvent, TimelineKind
 from twicc.core.services.timeline_feed import (
     MAX_EVENT_ID, FeedError, _integer, _items, format_occurred_at, serialize_event, visible_sessions_q,
 )
+from twicc.core.services.timeline_filters import kind_in
 from twicc.core.ui_messages import ui_message_text
 from twicc.pending_titles import get_pending_title
 
@@ -63,13 +64,16 @@ def resolve_final_messages(ending_ids: Sequence[int], *, project_ids: Sequence[s
     ids = validate_ending_ids(ending_ids)
     if not ids:
         return {'items': [], 'sessions': {}}
+    # ``+kind`` (``kind_in``): a plain kind term lets SQLite walk a kind index over every ending of the history;
+    # the unindexed term keeps the primary-key search of the cited ids.
     rows = TimelineEvent.objects.filter(visible_sessions_q(include_muted=include_muted),
-        pk__in=ids, kind=TimelineKind.TURN_ENDED, actor='agent')
+        kind_in(TimelineKind.TURN_ENDED), pk__in=ids, actor='agent')
     if project_ids:
         rows = rows.filter(project_id__in=project_ids)
     endings = {row.pk: row for row in rows}
+    # ``order_by()``: nobody reads the ``-mtime`` sort of ``Session.Meta.ordering`` here.
     current = {row.pk: row for row in Session.objects.filter(
-        pk__in={row.session_id for row in endings.values() if row.session_id}).only(
+        pk__in={row.session_id for row in endings.values() if row.session_id}).order_by().only(
             'id', 'title', 'project_id', 'provider', 'hidden', 'archived', 'mute_on_user_turn', 'pinned',
             'storage_incarnation', 'history_epoch')}
     candidates = {}

@@ -68,6 +68,43 @@ def test_resolve_batch_reads_saved_text_only(session):
         timeline_feed.FeedRequest((), 1, None, None))['events']]
 
 
+def _plan(sql):
+    with connection.cursor() as cursor:
+        cursor.execute('EXPLAIN QUERY PLAN ' + sql)
+        return ' | '.join(str(row[-1]) for row in cursor.fetchall())
+
+
+def _endings_read_plan(session, **kwargs):
+    # A real batch (100 endings): from about 5 cited ids, a plain kind lets SQLite walk a kind index.
+    pairs = [pair(session, state=('ready', 'pending', 'none')[i % 3]) for i in range(100)]
+    with CaptureQueriesContext(connection) as queries:
+        resolve([ending.pk for ending, _ in pairs], **kwargs)
+    reads = [q['sql'] for q in queries
+             if q['sql'].startswith('SELECT') and 'core_timelineevent' in q['sql'] and 'turn.ended' in q['sql']]
+    assert len(reads) == 1
+    return _plan(reads[0])
+
+
+def test_the_endings_read_searches_by_key_without_a_project_scope(session):
+    plan = _endings_read_plan(session)
+    assert 'rowid=?' in plan and 'idx_timeline_kind' not in plan, plan
+
+
+def test_the_endings_read_with_projects_searches_by_key(session):
+    plan = _endings_read_plan(session, project_ids=[session.project_id])
+    assert 'rowid=?' in plan and 'idx_timeline_kind' not in plan, plan
+
+
+def test_the_session_read_has_no_sort(session):
+    ending, _ = pair(session)
+    with CaptureQueriesContext(connection) as queries:
+        resolve([ending.pk])
+    # The endings read carries ``core_session`` subqueries (visibility): only the main session read counts.
+    reads = [q['sql'] for q in queries if q['sql'].startswith('SELECT "core_session".')]
+    assert len(reads) == 1
+    assert 'ORDER BY' not in reads[0], reads[0]
+
+
 def test_empty_request_performs_no_queries():
     with CaptureQueriesContext(connection) as queries:
         assert resolve([]) == {'items': [], 'sessions': {}}
