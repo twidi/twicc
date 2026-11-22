@@ -2,8 +2,8 @@
 
 A family filter page reads a plain ``kind IN`` on a forced kind index: one statement in the global scope, two in a
 project scope. The rows, their order and ``has_more`` follow the pure rules of the feed: this file compares the paged
-feed with a reference built in Python from those rules, never from the queries. The range readers
-(``fetch_click_boundary``, ``native_timeline._read_range``) keep the scope-driven shapes.
+feed with a reference built in Python from those rules, never from the queries. The range reader
+(``native_timeline._read_range``) keeps the scope-driven shapes.
 """
 
 from types import SimpleNamespace
@@ -308,8 +308,6 @@ def test_the_range_readers_keep_the_scope_driven_shapes(corpus, monkeypatch, sco
     expected = [row.id for row in reversed(ordered) if row.occurred_at > boundary_at]  # oldest first
     assert expected
     request = parse_request(params)
-    clicked = timeline_feed.fetch_click_boundary(request, boundary)
-    assert [event["id"] for event in clicked["events"]] == expected
     native = native_timeline._read_range(request, boundary)
     assert [event["id"] for event in native["events"]] == expected
     main = timeline_feed._page_querysets(request)[0].filter(occurred_at__gt=T0)

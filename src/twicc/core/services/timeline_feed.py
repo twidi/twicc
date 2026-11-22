@@ -65,9 +65,9 @@ possible kinds>)`` (``timeline_filters.possible_kinds``) instead, which drives a
   whose cost does not depend on the data.
 
 The other filters that select few rows keep scope-driven shapes, the first that fits wins, in this order (after the
-session filter). They also serve the readers of a time range (``native_timeline._read_range``,
-:func:`fetch_click_boundary`), which keep every shape below, the Peers-family one included: their reads are bounded
-by ``occurred_at > boundary``, which the scope index already serves.
+session filter). They also serve the reader of a time range (``native_timeline._read_range``), which keeps every
+shape below, the Peers-family one included: its reads are bounded by ``occurred_at > boundary``, which the scope
+index already serves.
 
 * An author filter on external authors alone (``EXTERNAL_AUTHORS``): one query per checked author. Each query keeps
   the cursor, the view and the families of ``match_q``, and only that author's own author condition. Its plain
@@ -311,8 +311,8 @@ def visible_sessions_q(*, include_muted: bool = False, include_hidden_received: 
 def _page_querysets(request: FeedRequest) -> list:
     """The scope-driven queries of a request, each without the rows of the hidden sessions.
 
-    They serve the readers of a time range (``native_timeline._read_range``, :func:`fetch_click_boundary`) and the
-    pages that are not kind-driven (:func:`_page_walks`). The exclusion is the LAST term of each ``WHERE``: SQLite
+    They serve the reader of a time range (``native_timeline._read_range``) and the pages that are not
+    kind-driven (:func:`_page_walks`). The exclusion is the LAST term of each ``WHERE``: SQLite
     tests the terms in their order, so the scope, the cursor and the filters reject a row before its subquery probe.
     As the first term, it added about half to the long scan of a filter that matches few rows; as the last one,
     nothing measurable.
@@ -786,21 +786,3 @@ def fetch_feed(request: FeedRequest) -> dict:
         **visibility,
     }
 
-
-def fetch_click_boundary(request: FeedRequest, boundary: str) -> dict:
-    """Read only click-new rows through a captured high-water ID.
-
-    The boundary bounds bootstrap by message date, not display history. Capture
-    the ID before reading snapshots. Incremental refresh then covers commits
-    during bootstrap, including late dates, with the ordinary after-ID cap.
-    """
-    high_water = latest_event_id() or 0
-    page_request = request._replace(before=None, after_id=None)
-    merged = {}
-    for queryset in _page_querysets(page_request):
-        rows = queryset.filter(occurred_at__gt=datetime.fromisoformat(boundary), id__lte=high_water)
-        for event in rows.iterator(chunk_size=MAX_LIMIT):
-            merged[event.id] = event
-    events = sorted(merged.values(), key=lambda event: (event.occurred_at, event.id))
-    return {'events': [serialize_event(event, include_ui_messages=True) for event in events], 'latest_id': high_water,
-            'sessions': build_sessions_table(cited_session_ids(events)), 'truncated': False, 'has_more': False}

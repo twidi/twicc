@@ -711,7 +711,7 @@ FILTER_PARAMS = [{"view": "messages"}, {"families": "turns"}, {"families": "sess
 @pytest.mark.parametrize("scope", [None, "-tl-api-a"])
 @pytest.mark.parametrize("params", FILTER_PARAMS)
 def test_a_family_or_view_filter_keeps_the_ordered_index_for_the_range_readers(busy, params, scope):
-    # The range readers (``fetch_click_boundary``, the native bootstrap) keep these shapes; the pages of a family
+    # The range reader (the native bootstrap) keeps these shapes; the pages of a family
     # filter are kind-driven (``_page_walks``).
     scope_params = {"project_ids": scope} if scope else {}
     for before in ({}, {"before": CURSOR}):

@@ -159,13 +159,11 @@ def test_standard_runtime_error_keeps_tagged_message_when_forwarded():
 
 @pytest.mark.django_db
 def test_tagged_process_error_records_and_only_browser_timeline_exposes_metadata():
-    from django.utils import timezone
-
     from twicc.agent.states import AgentState
     from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_ended, record_process_started
     from twicc.core.enums import Provider
     from twicc.core.models import TimelineEvent, TimelineKind
-    from twicc.core.services.timeline_feed import fetch_click_boundary, fetch_feed, serialize_event
+    from twicc.core.services.timeline_feed import fetch_feed, serialize_event
     from twicc.core.services.timeline_listing import fetch_timeline_page
     from twicc.core.timeline import validate_data
 
@@ -177,7 +175,6 @@ def test_tagged_process_error_records_and_only_browser_timeline_exposes_metadata
         session_id=session.id, project_id=project.id, provider=Provider.CODEX, ephemeral=False,
         process_run=None, kill_reason='error', error=error, error_ui_message=descriptor,
     )
-    boundary = timezone.now().isoformat()
     record_process_started(agent, resume=True)
     record_process_ended(agent, ProcessSnapshot(AgentState.USER_TURN.value, False, None))
     event = TimelineEvent.objects.get(session_id=session.id, kind=TimelineKind.PROCESS_ENDED)
@@ -194,9 +191,8 @@ def test_tagged_process_error_records_and_only_browser_timeline_exposes_metadata
         'error': error, 'upper_bound': None,
     }
     request = parse_request({'session': session.id})
-    for body in (fetch_feed(request), fetch_click_boundary(request, boundary)):
-        browser = next(row for row in body['events'] if row['id'] == event.id)
-        assert browser['data'] == event.data
+    browser = next(row for row in fetch_feed(request)['events'] if row['id'] == event.id)
+    assert browser['data'] == event.data
     cli_page = fetch_timeline_page(
         project_ids=None, session_id=session.id, selected_sessions=Session.objects.all(),
         require_session_metadata=False, include_instance=False, limit=20, before=None,
