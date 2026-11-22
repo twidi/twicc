@@ -430,7 +430,7 @@ Instance choice:
   first." The share is dropped.
 - One instance: it opens directly.
 - Several instances: a native chooser lists them. It preselects the open
-  instance, else the last opened one. Cancel or Back ends the share.
+  instance, else the last opened one. Cancel, Back or Home ends the share.
 
 The web dialog offers two targets:
 
@@ -455,9 +455,9 @@ https://example.com/article
 :::
 ```
 
-Above the threshold, TwiCC attaches the same text as a `.txt` file, with no size
-limit and no `:::` wrapper. This is the native text threshold of composer
-attachments.
+Above the threshold, TwiCC attaches the same text as a `.txt` file, without the
+`:::` wrapper. TwiCC adds no size limit; the sender's intent size limit still
+applies. This is the native text threshold of composer attachments.
 
 Compatibility:
 
@@ -479,9 +479,11 @@ Limitations:
   dialog keeps the chosen target and shows the new files.
 - Activity recreation or process death drops the pending share. A toast says
   "The share was interrupted. Share again."
-- With a pending share, Back to the instance manager, a switch to another
-  instance, or removal from Recents shows "Share cancelled." Home keeps the
-  share pending.
+- After the hand-off to the browser, a pending share ends with "Share
+  cancelled." on Back to the instance manager, on a switch to another instance,
+  or on removal from Recents while TwiCC keeps running (for example during
+  native speech). Usually the process dies with the task, and no toast appears.
+  Home keeps the share pending.
 - Sessions whose provider is unavailable stay selectable, like the Attach button.
 - A same-origin HTML artifact can read the pending share id. Artifacts are
   inside the app's trust boundary.
