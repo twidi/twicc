@@ -159,6 +159,29 @@ async def test_click_boundary_order_dedup_and_stable_selected_event(harness):
     await h.registry.shutdown()
 
 
+async def test_first_ordinary_refresh_reads_its_range_without_a_discarded_feed_fetch(harness, monkeypatch):
+    """With no cursor yet, the ordinary mode reads its range at once: no ``after_id`` fetch of the oldest rows."""
+    h = harness
+    calls = []
+    real = native_timeline.fetch_feed
+
+    def spy(request, **options):
+        calls.append(request.after_id)
+        return real(request, **options)
+
+    monkeypatch.setattr(native_timeline, 'fetch_feed', spy)
+    await event(-1)
+    first = await event(1)
+    await h.listener.enable(activation())
+    assert calls == []
+    assert [e['id'] for e in h.listener.pending] == [first.id]
+    second = await event(2)
+    await h.listener.refresh()
+    assert calls and all(after_id > 0 for after_id in calls)
+    assert [e['id'] for e in h.listener.pending] == [first.id, second.id]
+    await h.registry.shutdown()
+
+
 async def test_listener_failure_keeps_its_activation_identity_after_disable(harness):
     h = harness
     current = activation()

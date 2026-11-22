@@ -612,8 +612,10 @@ class TimelineListener:
                 body = await sync_to_async(_read_range)(request, active['final_boundary'], active['ending_cursor'])
             else:
                 request = self._request()._replace(after_id=max(self.cursor, active['ordinary_after_id']))
-                body = await sync_to_async(fetch_feed)(request)
-                if self.cursor == 0 or body['truncated']:
+                # With no cursor yet the range read below replaces the feed body anyway: skip the fetch, which would
+                # read and serialize up to 500 rows for nothing.
+                body = await sync_to_async(fetch_feed)(request) if self.cursor else None
+                if body is None or body['truncated']:
                     body = await sync_to_async(_read_range)(request, min(self.boundaries.values()),
                                                            max(self.cursor, active['ordinary_after_id']))
             if self.active is not active or epoch != self._epoch:
