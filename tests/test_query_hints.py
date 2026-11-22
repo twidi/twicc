@@ -47,14 +47,9 @@ def test_with_index_keeps_subqueries_on_other_tables():
     assert [event.id for event in raw] == [shown.id]
 
 
-def test_with_index_refuses_a_query_without_the_timeline_table():
-    with pytest.raises(ValueError):
-        with_index(Session.objects.order_by()[:1], "idx_timeline_kind")
-
-
 def test_with_index_refuses_a_repeated_timeline_table():
     queryset = TimelineEvent.objects.filter(id__in=TimelineEvent.objects.values("id"))[:1]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='exactly one FROM "core_timelineevent", found 2'):
         with_index(queryset, "idx_timeline_kind")
 
 

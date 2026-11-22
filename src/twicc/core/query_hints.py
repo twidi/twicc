@@ -1,5 +1,7 @@
 """Hints for SQLite's query planner, built from Django expressions.
 
+One helper is the exception: ``with_index`` inserts raw SQL text (an ``INDEXED BY`` clause) into the compiled query.
+
 TwiCC runs no ``ANALYZE``: without statistics, SQLite picks an index from any
 plain comparison on an indexed column, which can be the wrong one.
 """
@@ -39,7 +41,8 @@ def with_index(sliced_queryset: QuerySet, index_name: str) -> RawQuerySet:
     The queryset compiles with its parameters, and the clause goes right after its top-level
     ``FROM "core_timelineevent"``. That table must appear exactly once: a query without it has no place for the
     clause, and a same-model subquery (``FROM "core_timelineevent" "U0"``) makes the place ambiguous. Both raise
-    ``ValueError``. Subqueries on other tables (the visibility subqueries on ``"core_session" "U0"``) are kept.
+    ``ValueError``. The zero-occurrence branch is defensive: a ``TimelineEvent`` queryset always compiles its
+    ``FROM``. Subqueries on other tables (the visibility subqueries on ``"core_session" "U0"``) are kept.
     The queryset must be a ``TimelineEvent`` queryset, and ``index_name`` a plain identifier (it goes into the SQL
     unbound); anything else raises ``ValueError``. An empty-result queryset (``kind__in=[]``) raises Django's
     ``EmptyResultSet`` at compile time, so callers never pass one.

@@ -87,7 +87,8 @@ by ``occurred_at > boundary``, which the scope index already serves.
 
 Hidden sessions: every read leaves out the rows of a session hidden NOW (``Session.hidden`` at read time, not at
 the time of the event). The page queries carry :func:`visible_sessions_q`, an uncorrelated subquery on the partial
-index ``idx_session_hidden`` under a ``NOT`` and as the last ``WHERE`` term, so it never drives the index choice
+index ``idx_session_hidden`` under a ``NOT`` and as the last ``WHERE`` term (the kind-driven instance walk
+excepted: its rows have no session, so they always pass the exclusion), so it never drives the index choice
 and is only probed for the rows every other term kept. The ``after_id`` fetch drops those
 rows from its range in Python and names the sessions hidden or shown again inside the range (``hidden_sessions``,
 ``shown_sessions``), so an open list drops or merges them in place. Project rows and instance rows always stay; a
