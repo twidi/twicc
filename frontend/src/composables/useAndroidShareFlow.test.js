@@ -108,7 +108,10 @@ function setup({
         storage,
         attachFile,
         store,
-        ensureTrust: async projectId => { log.push(['trust', projectId]); return trust },
+        ensureTrust: async (projectId) => {
+            log.push(['trust', projectId])
+            return trust?.promise ? trust.promise : trust
+        },
         providerFor: projectId => { log.push(['provider', projectId]); return provider },
         navigate: target => log.push(['navigate', target]),
     })
@@ -450,6 +453,38 @@ test('a previous-share failure stays until a new attempt or a close', async () =
     flow.cancel()
     assert.equal(flow.error.value, null, 'a close clears it')
     assert.deepEqual(commands('share.cancel').map(entry => entry[1]), [ID_C])
+})
+
+test('a trust back-out after a newer share arrived names the previous share', async () => {
+    const trust = deferred()
+    const { flow, input, shareRef, commands } = setup({ trust })
+    await settle()
+    flow.mode.value = 'new'
+    flow.target.projectId = 'p2'
+    flow.confirm(input)
+    input.fire('change', [file('a.png')])
+    await settle()
+    assert.equal(commands('trust').length, 1, 'the trust dialog is open')
+    shareRef.value = shareOf(ID_B)
+    await settle()
+    assert.equal(flow.displayedShare.value.id, ID_A, 'the attempt keeps its share displayed')
+    trust.resolve(false)
+    await settle()
+    assert.equal(flow.phase.value, 'idle')
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.previousShareFailed')
+    assert.equal(commands('createDraft').length, 0)
+    assert.equal(flow.open.value, true)
+})
+
+test('a success after a newer share arrived shows no error', async () => {
+    const { flow, input, shareRef } = await openOnSession()
+    flow.confirm(input)
+    input.fire('change', [file('a.png')])
+    shareRef.value = shareOf(ID_B)
+    await settle()
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.error.value, null)
 })
 
 test('a failure with no newer share keeps its own error', async () => {

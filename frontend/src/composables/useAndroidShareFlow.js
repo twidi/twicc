@@ -201,16 +201,21 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         input.addEventListener('cancel', onInputEvent)
     }
 
-    /** End `current` when it is still the running attempt, then show a newer share if any. */
-    function finish(current, errorKey = null) {
+    /**
+     * End `current` when it is still the running attempt, then show a newer
+     * share if any. `errorKey`: the failure to show (none for a trust
+     * back-out); `succeeded`: the share was attached.
+     */
+    function finish(current, errorKey = null, { succeeded = false } = {}) {
         if (attempt !== current) return
         attempt = null
         phase.value = 'idle'
         if (errorKey) error.value = localUiMessage(errorKey)
         sync()
-        // The native side already ended the old share as replaced: say so
-        // over the newer one, or the old share is lost without a word.
-        if (errorKey && currentShareId && currentShareId !== current.shareId) {
+        // Any end but a success, with a newer share shown: the native side
+        // already ended the old share as replaced. Say so over the newer one,
+        // or the old share is lost without a word (a trust back-out too).
+        if (!succeeded && currentShareId && currentShareId !== current.shareId) {
             error.value = localUiMessage(ERROR_PREVIOUS_SHARE_FAILED)
             errorSticky = true
         }
@@ -273,7 +278,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         const id = shareId()
         if (!id || id === current.shareId) fresh = true
         // Closes the dialog, or keeps it open on a newer pending share.
-        finish(current)
+        finish(current, null, { succeeded: true })
         navigate({ id: sessionId, project_id: projectId })
     }
 
