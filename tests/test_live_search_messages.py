@@ -1,5 +1,6 @@
 """A live slice hands its new chat messages to search exactly as the stored rows would give them."""
 
+import hashlib
 from datetime import UTC, datetime
 
 import orjson
@@ -198,3 +199,32 @@ def test_an_enriched_tool_result_reaches_the_capture_as_stored(tmp_path, monkeyp
     from twicc.core.content_storage.readers import effective_current
     assert seen[4] == orjson.loads(effective_current(stored))
     assert seen[4]["toolUseResult"] == {"originalFile": "enriched"}
+
+
+@pytest.mark.parametrize("reused", ["none", "plain", "compressed"])
+def test_a_live_slice_promotes_only_a_reused_compressed_content(tmp_path, content_row_factory, reused):
+    """Hot contents are inserted plain: only a reused compressed row can need the promotion's reads."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from twicc.core.models import SessionItemContent
+
+    project = Project.objects.create(id="promote-project", directory="/tmp/promote")
+    session = Session.objects.create(id="promote-session", project=project, provider=Provider.CODEX,
+                                     file_path="promote-session")
+    records = codex_records(session.id)
+    path = tmp_path / "promote-session.jsonl"
+    path.write_bytes(b"".join(orjson.dumps(record) + b"\n" for record in records))
+    # The second line, already stored for another session (plain or compressed).
+    line = orjson.dumps(records[1]).decode()
+    if reused != "none":
+        content_row_factory(line, reused == "compressed", "codex", session_ids=["elsewhere"])
+    compute = compute_for(Provider.CODEX)
+    with CaptureQueriesContext(connection) as queries:
+        compute.sync_session_slice(session.id, path, limits=LiveSyncLimits())
+    stored = SessionItemContent.objects.get(sha256=hashlib.sha256(line.encode()).digest())
+    assert stored.codec == "plain"
+    assert bytes(stored.payload) == line.encode()
+    # The promotion's own check (the stored non-plain contents of the inserted lines) runs only then.
+    checks = [q["sql"] for q in queries.captured_queries
+              if 'FROM "core_sessionitemcontent"' in q["sql"] and '"codec" = ' in q["sql"] and "NOT" in q["sql"]]
+    assert bool(checks) is (reused == "compressed"), checks

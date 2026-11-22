@@ -189,7 +189,7 @@ def prepare_ingestion_contents(session: Session, texts: Sequence[str]):
 
 def insert_ingested_items(
     session: Session, items: Sequence[tuple[SessionItem, str]], *, promote: bool = True, prepared=None,
-    metadata: Mapping[str, Mapping | None] | None = None,
+    metadata: Mapping[str, Mapping | None] | None = None, reused_compressed: set[int] | None = None,
 ) -> set[int]:
     """Persist source/current strings, bind actual inserts, and promote reused hot rows.
 
@@ -198,6 +198,7 @@ def insert_ingested_items(
     their existing references and do not authorize unused-content promotion.
     ``metadata`` holds native rows whose ancestry and cold-policy columns are still
     current; they feed each batch's cold decision and bindings, never storage state.
+    ``reused_compressed`` collects the reused non-plain rows (:func:`intern_contents`).
     """
     _require_transaction()
     with ingestion_plaintext_change(session):
@@ -230,7 +231,7 @@ def insert_ingested_items(
                 if {record.text for record in batch_prepared.values()} != wanted:
                     batch_prepared = None
             with prepared_content_guard(lambda cold=cold: cold):
-                ids = intern_contents(texts, session.provider, batch_prepared)
+                ids = intern_contents(texts, session.provider, batch_prepared, reused_compressed=reused_compressed)
             for item, original, current in candidates:
                 item.original_content_id = ids[original]
                 item.current_content_id = ids[current]
@@ -249,9 +250,17 @@ def insert_ingested_items(
         return inserted
 
 
-def promote_ingested_items(session: Session, items: Sequence[tuple[SessionItem, str]]) -> None:
-    """Place only this batch's persisted references in plaintext under final policy."""
+def promote_ingested_items(session: Session, items: Sequence[tuple[SessionItem, str]], *,
+                           reused_compressed: set[int] | None = None) -> None:
+    """Place only this batch's persisted references in plaintext under final policy.
+
+    ``reused_compressed``, the non-plain stored rows its insertion reused (see
+    :func:`intern_contents`), skips the whole check when empty: a hot insertion writes plain
+    rows, so only a reused compressed row can need a promotion.
+    """
     _require_transaction()
+    if reused_compressed is not None and not reused_compressed:
+        return
     decision = resolve_content_decisions([session.id], timezone.now(), active_session_ids.get())[session.id]
     if decision.is_cold:
         return

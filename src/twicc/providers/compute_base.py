@@ -4846,9 +4846,11 @@ class BaseSessionCompute:
         # The insert runs before the lifecycle write: the slice-start ancestry and cold-policy
         # columns are still current for each batch's cold decision and bindings, which read the
         # storage state fresh (each batch's invalidation and carry change it).
+        # The reused stored rows that are not plain: the only ones the promotion below may change.
+        reused_compressed: set[int] = set()
         inserted_line_nums = insert_ingested_items(
             session, [(item, source_texts[item.line_num]) for item in items_only], promote=False,
-            metadata=metadata,
+            metadata=metadata, reused_compressed=reused_compressed,
         )
         append_history_facts(session.id, history.facts)
         if async_question_facts:
@@ -5180,7 +5182,7 @@ class BaseSessionCompute:
         )
         promote_ingested_items(session, [
             (item, source_texts[item.line_num]) for item in items_only if item.line_num in inserted_line_nums
-        ])
+        ], reused_compressed=reused_compressed)
         # After the stop step: the tree rule then sees every link of the batch.
         agent_interaction_updates = interaction_payloads(
             session.parent_session_id or session.id, agent_run_signals.changed_interactions,

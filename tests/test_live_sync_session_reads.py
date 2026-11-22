@@ -443,10 +443,11 @@ BUDGETS: dict[tuple[str, str], int] = {
     # A single content row loads without its batch-planning size query (``load_current``).
     # A newly inserted line is not rewritten with its first-pass values: the Codex line, with no
     # group, needs no second-pass write at all.
-    ("claude_code", "root"): 37,
-    ("codex", "root"): 39,
-    ("claude_code", "child"): 44,
-    ("codex", "child"): 36,
+    # The promotion of hot contents reads nothing when the insertion reused no compressed row.
+    ("claude_code", "root"): 34,
+    ("codex", "root"): 36,
+    ("claude_code", "child"): 41,
+    ("codex", "child"): 33,
 }
 
 

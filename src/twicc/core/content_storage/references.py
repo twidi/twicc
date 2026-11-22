@@ -91,9 +91,13 @@ def prepare_intern_contents(
 
 def intern_contents(
     texts: Sequence[str], provider: str, prepared: Mapping[bytes, PreparedInternContent] | None = None,
-    *, initial_owners: Sequence[str] = (),
+    *, initial_owners: Sequence[str] = (), reused_compressed: set[int] | None = None,
 ) -> dict[str, int]:
-    """Publish retained exact identities; preserve the first stored representation."""
+    """Publish retained exact identities; preserve the first stored representation.
+
+    ``reused_compressed``, when given, receives the ids of the already stored rows reused here
+    whose representation is not plain: the only rows a hot caller may have to promote.
+    """
     from twicc.core.content_storage.dictionaries import get_dictionary, get_provider_dictionary
 
     _require_transaction()
@@ -113,8 +117,10 @@ def intern_contents(
         records[digest] = record
     if set(texts) != set(by_text):
         raise ContentIntegrityError('Prepared content differs from exact input texts')
-    existing = {bytes(digest): (row_id, size) for digest, row_id, size in
-                SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id', 'raw_size')}
+    existing = {bytes(digest): (row_id, size, codec) for digest, row_id, size, codec in
+                SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id', 'raw_size', 'codec')}
+    if reused_compressed is not None:
+        reused_compressed.update(row_id for row_id, _, codec in existing.values() if codec != 'plain')
     inserts = []
     for digest, record in records.items():
         if record.encoded is not None and (record.encoded.sha256 != digest
