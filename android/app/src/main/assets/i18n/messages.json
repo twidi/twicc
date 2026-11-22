@@ -2105,6 +2105,196 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Share to which TwiCC?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Nothing to share."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Add a TwiCC instance first."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Share cancelled."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " file could not be shared."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          },
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " files could not be shared."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Text could not be shared."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "The share was interrupted. Share again."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Update the TwiCC server to share files."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Share again."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Update the TwiCC app to share files."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "This share is no longer available."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "common.actions.save": {
         "forms": [
           {
@@ -6940,6 +7130,196 @@
               {
                 "type": "text",
                 "value": "Aktualisiere diesen TwiCC-Server, um die Oberflächensprache zu synchronisieren."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Mit welchem TwiCC teilen?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Nichts zu teilen."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Füge zuerst eine TwiCC-Instanz hinzu."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Teilen abgebrochen."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " Datei konnte nicht geteilt werden."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          },
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " Dateien konnten nicht geteilt werden."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Der Text konnte nicht geteilt werden."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Das Teilen wurde unterbrochen. Teile erneut."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Aktualisiere den TwiCC-Server, um Dateien zu teilen."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Teile erneut."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Aktualisiere die TwiCC-App, um Dateien zu teilen."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Diese geteilten Inhalte sind nicht mehr verfügbar."
               }
             ],
             "parameters": []
@@ -11799,6 +12179,204 @@
               {
                 "type": "text",
                 "value": "Actualiza este servidor TwiCC para sincronizar el idioma de la interfaz."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "¿Compartir con qué TwiCC?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "No hay nada que compartir."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Añade primero una instancia de TwiCC."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Se canceló la acción de compartir."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "No se pudo compartir "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " archivo."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          },
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "No se pudieron compartir "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " archivos."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "No se pudo compartir el texto."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Se interrumpió la acción de compartir. Vuelve a compartir."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Actualiza el servidor TwiCC para compartir archivos."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Vuelve a compartir."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Actualiza la aplicación TwiCC para compartir archivos."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Este contenido compartido ya no está disponible."
               }
             ],
             "parameters": []
@@ -16686,6 +17264,196 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Partager vers quel TwiCC ?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Rien à partager."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Ajoutez d’abord une instance TwiCC."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Partage annulé."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " fichier n’a pas pu être partagé."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          },
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " fichiers n’ont pas pu être partagés."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Le texte n’a pas pu être partagé."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Le partage a été interrompu. Partagez à nouveau."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Mettez à jour le serveur TwiCC pour partager des fichiers."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Partagez à nouveau."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Mettez à jour l’application TwiCC pour partager des fichiers."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Ce partage n’est plus disponible."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "common.actions.save": {
         "forms": [
           {
@@ -21533,6 +22301,204 @@
               {
                 "type": "text",
                 "value": "Atualize este servidor TwiCC para sincronizar o idioma da interface."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Compartilhar com qual TwiCC?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Nada para compartilhar."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Adicione primeiro uma instância do TwiCC."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Compartilhamento cancelado."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Não foi possível compartilhar "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " arquivo."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          },
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Não foi possível compartilhar "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": " arquivos."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Não foi possível compartilhar o texto."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "O compartilhamento foi interrompido. Compartilhe novamente."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Atualize o servidor TwiCC para compartilhar arquivos."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Compartilhe novamente."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Atualize o aplicativo TwiCC para compartilhar arquivos."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Este compartilhamento não está mais disponível."
               }
             ],
             "parameters": []

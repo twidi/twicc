@@ -4738,5 +4738,16 @@
     "android.language.errors.staleDocument": "Recarga esta página antes de cambiar el idioma de la aplicación.",
     "android.language.errors.updateApp": "Actualiza la aplicación Android para sincronizar el idioma de la interfaz.",
     "android.language.errors.updateServer": "Actualiza este servidor TwiCC para sincronizar el idioma de la interfaz.",
+    "android.share.chooserTitle": "¿Compartir con qué TwiCC?",
+    "android.share.nothingToShare": "No hay nada que compartir.",
+    "android.share.addInstanceFirst": "Añade primero una instancia de TwiCC.",
+    "android.share.cancelled": "Se canceló la acción de compartir.",
+    "android.share.filesRejected": "No se pudo compartir {count} archivo. | No se pudieron compartir {count} archivos.",
+    "android.share.textFailed": "No se pudo compartir el texto.",
+    "android.share.interrupted": "Se interrumpió la acción de compartir. Vuelve a compartir.",
+    "android.share.updateServer": "Actualiza el servidor TwiCC para compartir archivos.",
+    "android.share.shareAgain": "Vuelve a compartir.",
+    "android.share.errors.updateApp": "Actualiza la aplicación TwiCC para compartir archivos.",
+    "android.share.errors.unknownShare": "Este contenido compartido ya no está disponible.",
     "android.speech.errors.cookieSupport": "La lectura nativa requiere un WebView compatible con GET_COOKIE_INFO. Actualiza Android System WebView."
 }

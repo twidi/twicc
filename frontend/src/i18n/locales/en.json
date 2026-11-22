@@ -4738,5 +4738,16 @@
     "android.language.errors.staleDocument": "Reload this page before changing the app language.",
     "android.language.errors.updateApp": "Update the Android app to synchronize the interface language.",
     "android.language.errors.updateServer": "Update this TwiCC server to synchronize the interface language.",
+    "android.share.chooserTitle": "Share to which TwiCC?",
+    "android.share.nothingToShare": "Nothing to share.",
+    "android.share.addInstanceFirst": "Add a TwiCC instance first.",
+    "android.share.cancelled": "Share cancelled.",
+    "android.share.filesRejected": "{count} file could not be shared. | {count} files could not be shared.",
+    "android.share.textFailed": "Text could not be shared.",
+    "android.share.interrupted": "The share was interrupted. Share again.",
+    "android.share.updateServer": "Update the TwiCC server to share files.",
+    "android.share.shareAgain": "Share again.",
+    "android.share.errors.updateApp": "Update the TwiCC app to share files.",
+    "android.share.errors.unknownShare": "This share is no longer available.",
     "android.speech.errors.cookieSupport": "Native speech requires a WebView with GET_COOKIE_INFO support. Update Android System WebView."
 }

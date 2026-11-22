@@ -131,6 +131,21 @@
     "android.language.errors.staleDocument": {},
     "android.language.errors.updateApp": {},
     "android.language.errors.updateServer": {},
+    "android.share.chooserTitle": {},
+    "android.share.nothingToShare": {},
+    "android.share.addInstanceFirst": {},
+    "android.share.cancelled": {},
+    "android.share.filesRejected": {
+      "numberFormats": {
+        "count": "decimal"
+      }
+    },
+    "android.share.textFailed": {},
+    "android.share.interrupted": {},
+    "android.share.updateServer": {},
+    "android.share.shareAgain": {},
+    "android.share.errors.updateApp": {},
+    "android.share.errors.unknownShare": {},
     "common.actions.save": {},
     "common.actions.cancel": {},
     "common.actions.retry": {},
