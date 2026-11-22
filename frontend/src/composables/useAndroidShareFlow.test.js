@@ -59,6 +59,8 @@ function setup({
     trust = { state: true },
     provider = 'claude',
     attach = null,
+    completeFailures = 0,
+    completeHold = null,
 } = {}) {
     const log = []
     const shareRef = ref(share)
@@ -71,6 +73,11 @@ function setup({
                 if (answer instanceof Error) throw answer
                 if (answer?.promise) return { text: await answer.promise }
                 return { text: answer ?? '' }
+            }
+            if (command === 'share.complete' && completeHold) await completeHold.promise
+            if (command === 'share.complete' && completeFailures > 0) {
+                completeFailures -= 1
+                throw new Error('bridge timeout')
             }
             return null
         },
@@ -403,20 +410,66 @@ test('new share during attempt', async () => {
     assert.equal(flow.canAttach.value, true)
 })
 
-test('new share during the file wait ends the attempt with an error', async () => {
+test('new share during the file wait ends the attempt, then shows the new share', async () => {
     const { flow, input, shareRef, commands } = await openOnSession()
     flow.confirm(input)
-    shareRef.value = shareOf(ID_B)
+    shareRef.value = shareOf(ID_B, { files: [{ name: 'new.png', size: 3 }] })
     await nextTick()
+    assert.equal(flow.displayedShare.value.id, ID_A, 'the attempt keeps its own share displayed')
     // The native side answers the old token with null: a `cancel` event.
     input.fire('cancel')
     await settle()
-    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.noFiles')
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.error.value, null, "the old share's error is not shown over the new share")
     assert.equal(flow.phase.value, 'idle')
     assert.equal(flow.open.value, true)
     assert.equal(commands('share.complete').length, 0)
     flow.confirm(input)
     assert.equal(input.accept, shareAcceptToken(ID_B))
+})
+
+test('the displayed share stays the attempt share until the attempt ends', async () => {
+    const pendingAttach = deferred()
+    const { flow, input, shareRef, readyRef } = await openOnSession({
+        share: shareOf(ID_A, { hasText: true }),
+        texts: { [ID_A]: 'old text', [ID_B]: 'new text' },
+        attach: () => pendingAttach.promise,
+    })
+    const shareA = flow.displayedShare.value
+    assert.equal(shareA.id, ID_A)
+    flow.confirm(input)
+    input.fire('change', [file('a.png')])
+    shareRef.value = shareOf(ID_B, { hasText: true })
+    await settle()
+    assert.equal(flow.displayedShare.value, shareA)
+    assert.equal(flow.text.value, 'old text')
+    assert.equal(flow.phase.value, 'attaching')
+    // Readiness still applies to the frozen share.
+    readyRef.value = false
+    await nextTick()
+    assert.equal(flow.open.value, false)
+    readyRef.value = true
+    await nextTick()
+    assert.equal(flow.open.value, true)
+    assert.equal(flow.displayedShare.value, shareA)
+    pendingAttach.resolve({ record: { bucket: 'staging', id: 'r1' } })
+    await settle()
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.text.value, 'new text')
+    assert.equal(flow.open.value, true)
+})
+
+test('cancel during the file wait with a newer share cancels the displayed one and opens the newer', async () => {
+    const { flow, input, shareRef, commands } = await openOnSession()
+    flow.confirm(input)
+    shareRef.value = shareOf(ID_B)
+    await nextTick()
+    flow.cancel()
+    assert.deepEqual(commands('share.cancel').map(entry => entry[1]), [ID_A])
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.open.value, true)
+    assert.equal(flow.phase.value, 'idle')
+    assert.equal(flow.target.sessionId, null, 'the newer share opens fresh')
 })
 
 test('new share while idle', async () => {
@@ -629,7 +682,64 @@ test('an attempt that ends while hidden stays closed when it succeeded', async (
     readyRef.value = true
     await settle()
     assert.equal(flow.open.value, false)
+    // Still reported pending: its complete is sent again, nothing is attached again.
+    assert.deepEqual(commands('share.complete').map(entry => entry[1]), [ID_A, ID_A])
+    assert.equal(commands('attach').length, 1)
+})
+
+test('a failed complete is sent again while the handled id stays pending', async () => {
+    const { flow, input, readyRef, commands } = await openOnSession({ completeFailures: 1 })
+    flow.confirm(input)
+    input.fire('change', [file('a.png')])
+    await settle()
+    assert.equal(flow.open.value, false)
     assert.deepEqual(commands('share.complete').map(entry => entry[1]), [ID_A])
+    readyRef.value = false
+    await nextTick()
+    readyRef.value = true
+    await settle()
+    assert.deepEqual(commands('share.complete').map(entry => entry[1]), [ID_A, ID_A])
+    assert.equal(flow.open.value, false)
+    assert.equal(commands('attach').length, 1)
+})
+
+test('an in-flight complete is not sent twice', async () => {
+    const completeHold = deferred()
+    const { flow, input, readyRef, commands } = await openOnSession({ completeHold })
+    flow.confirm(input)
+    input.fire('change', [file('a.png')])
+    await settle()
+    assert.equal(commands('share.complete').length, 1, 'the success does not send it twice')
+    readyRef.value = false
+    await nextTick()
+    readyRef.value = true
+    await nextTick()
+    assert.equal(commands('share.complete').length, 1, 'still in flight')
+    completeHold.resolve()
+    await settle()
+    readyRef.value = false
+    await nextTick()
+    readyRef.value = true
+    await nextTick()
+    assert.equal(commands('share.complete').length, 2, 'settled: sent again while the id stays pending')
+})
+
+test('freshOpens counts only the fresh openings', async () => {
+    const { flow, readyRef, shareRef } = await openOnSession()
+    assert.equal(flow.freshOpens.value, 1)
+    readyRef.value = false
+    await nextTick()
+    readyRef.value = true
+    await nextTick()
+    assert.equal(flow.freshOpens.value, 1, 'a ready toggle is not a fresh opening')
+    shareRef.value = shareOf(ID_B)
+    await nextTick()
+    assert.equal(flow.freshOpens.value, 1, 'a new share while open keeps the pickers')
+    flow.cancel()
+    shareRef.value = shareOf('cccccccc-0000-4000-8000-000000000003')
+    await nextTick()
+    assert.equal(flow.open.value, true)
+    assert.equal(flow.freshOpens.value, 2)
 })
 
 test('a close made by the flow is not a cancel', async () => {

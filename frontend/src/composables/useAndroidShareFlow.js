@@ -11,15 +11,18 @@
  * nor closed in this page (cancelled or attached). `ready` turning false only
  * hides the dialog: the share stays pending and a running attempt goes on.
  * Everything is keyed on `share.id`: the menu re-emits a new object with the
- * same id on each refresh.
+ * same id on each refresh. A handled id still pending gets `share.complete`
+ * again each time the flow looks at it (spec 6.6).
  *
  * Attempts. Each confirm starts one attempt with its own identity, the share
  * id frozen at its start and the text loaded at that moment. Events of an
  * older attempt are ignored. `phase` is `files` while the hidden input waits
  * for the shared files (Cancel enabled), `attaching` from the files to the
- * end (Cancel and close disabled), else `idle`.
+ * end (Cancel and close disabled), else `idle`. The dialog shows the
+ * attempt's share until the attempt ends (`displayedShare`): a newer share
+ * replaces it only then.
  */
-import { computed, reactive, ref, toValue, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, toValue, watch } from 'vue'
 import { localUiMessage } from '../i18n/uiMessages.js'
 import {
     cancelShare, completeShare, isShareHandled, markShareHandled, readShareText, shareAcceptToken,
@@ -53,13 +56,19 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     const textError = ref(null)
     const phase = ref('idle')
     const error = ref(null)
+    // The share the dialog shows: the pending share, or the running attempt's.
+    const displayedShare = shallowRef(null)
+    // Counts the fresh openings (empty target): the dialog resets its pickers on each.
+    const freshOpens = ref(0)
 
-    // The share id whose text state (`text`, `textLoaded`, `textError`) is held.
+    // The id of `displayedShare`, whose text state (`text`, `textLoaded`, `textError`) is held.
     let currentShareId = null
     let textRequested = false
-    // Ids cancelled or attached in this page: the menu reports them until its
-    // next refresh, and the dialog must not reopen on them.
+    // Ids cancelled in this page: the menu reports them until its next
+    // refresh, and the dialog must not reopen on them.
     const closedIds = []
+    // Handled ids whose `share.complete` is in flight: not sent twice at once.
+    const completing = new Set()
     // The next opening starts with an empty target: true at start, after a
     // close of the flow's own (cancel, success) and when the share ends.
     let fresh = true
@@ -83,6 +92,13 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         if (closedIds.length > CLOSED_IDS_LIMIT) closedIds.shift()
     }
 
+    /** Send `share.complete`; a failed one is sent again the next time the id shows. */
+    function sendComplete(id) {
+        if (completing.has(id)) return
+        completing.add(id)
+        completeShare(client, id).catch(() => {}).finally(() => completing.delete(id))
+    }
+
     function loadText(current) {
         textRequested = true
         if (!current.hasText) {
@@ -104,12 +120,17 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         })
     }
 
-    /** Bring `open` and the text state in line with the current share and readiness. */
+    /**
+     * Bring `open`, the displayed share and its text state in line with the
+     * pending share and readiness. A running attempt keeps its own share
+     * displayed; `finish` calls this again when it ends.
+     */
     function sync() {
-        const current = toValue(share) ?? null
+        const current = attempt ? attempt.share : (toValue(share) ?? null)
         const id = current?.id ?? null
         if (id !== currentShareId) {
             currentShareId = id
+            displayedShare.value = current
             textRequested = false
             text.value = ''
             textLoaded.value = false
@@ -117,17 +138,18 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             error.value = null
             if (!id) fresh = true
         }
-        if (!id || closedIds.includes(id)) {
+        if (!id) {
             open.value = false
             return
         }
         if (isShareHandled(storage, id)) {
-            // A previous page attached it: the native side missed the complete.
-            completeShare(client, id).catch(() => {})
+            // Attached already (this page or a previous one): the native side
+            // still holds it, so its complete was missed or failed.
+            sendComplete(id)
             open.value = false
             return
         }
-        if (!toValue(ready)) {
+        if (closedIds.includes(id) || !toValue(ready)) {
             open.value = false
             return
         }
@@ -135,6 +157,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             mode.value = 'existing'
             target.sessionId = null
             target.projectId = null
+            freshOpens.value += 1
         }
         fresh = false
         open.value = true
@@ -160,12 +183,14 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         input.addEventListener('cancel', onInputEvent)
     }
 
-    /** End `current` when it is still the running attempt. */
+    /** End `current` when it is still the running attempt, then show a newer share if any. */
     function finish(current, errorKey = null) {
         if (attempt !== current) return
         attempt = null
         phase.value = 'idle'
+        // A switch to a newer share clears this error: it belongs to the old share.
         if (errorKey) error.value = localUiMessage(errorKey)
+        sync()
     }
 
     /** Put the target composer back as it was (same mapping as the peer dialog's rollbackDelivery). */
@@ -220,13 +245,11 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         // Handled first: a failed complete undoes nothing, and a later page
         // sends it again instead of attaching twice.
         markShareHandled(storage, current.shareId)
-        rememberClosed(current.shareId)
-        completeShare(client, current.shareId).catch(() => {})
-        finish(current)
+        sendComplete(current.shareId)
         const id = shareId()
         if (!id || id === current.shareId) fresh = true
         // Closes the dialog, or keeps it open on a newer pending share.
-        sync()
+        finish(current)
         navigate({ id: sessionId, project_id: projectId })
     }
 
@@ -235,9 +258,10 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
      * needs the user activation of the click that calls it.
      */
     function confirm(input) {
-        if (!canAttach.value) return
-        const current = toValue(share)
+        const current = displayedShare.value
+        if (!canAttach.value || !current) return
         const started = {
+            share: current,
             shareId: current.id,
             text: text.value,
             hasFiles: (current.files?.length ?? 0) > 0,
@@ -264,7 +288,10 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         void run(started)
     }
 
-    /** The Cancel button: end the attempt, cancel the share, close. Ignored while attaching. */
+    /**
+     * The Cancel button: end the attempt, cancel the displayed share, close.
+     * Ignored while attaching. A newer share pending behind the attempt opens next.
+     */
     function cancel() {
         if (!open.value || phase.value === 'attaching') return
         const current = attempt
@@ -275,13 +302,14 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         }
         phase.value = 'idle'
         error.value = null
-        const id = shareId()
+        const id = currentShareId
         if (id) {
             rememberClosed(id)
             cancelShare(client, id).catch(() => {})
         }
         fresh = true
         open.value = false
+        sync()
     }
 
     /**
@@ -295,5 +323,8 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         return { prevent: false }
     }
 
-    return { open, mode, target, text, textLoaded, textError, phase, error, canAttach, bindInput, confirm, cancel, onHide }
+    return {
+        open, mode, target, text, textLoaded, textError, phase, error, canAttach, displayedShare, freshOpens,
+        bindInput, confirm, cancel, onHide,
+    }
 }

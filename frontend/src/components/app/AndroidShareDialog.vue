@@ -63,7 +63,7 @@ const flow = useAndroidShareFlow({
     }),
     navigate: target => router.push(sessionRouteLocation(target, route)),
 })
-const { open, mode, target, textError, phase, error, canAttach } = flow
+const { open, mode, target, textError, phase, error, canAttach, displayedShare, freshOpens } = flow
 
 const dialogRef = ref(null)
 const inputRef = ref(null)
@@ -91,19 +91,21 @@ const attachDisabled = computed(() =>
     !canAttach.value || (mode.value === 'existing' && !selectedSession.value),
 )
 
-// An opening with no target yet (a fresh share): the pickers start on their
+// A fresh opening (the flow emptied the target): the pickers start on their
 // defaults — all projects for a session, the route's project for a new one.
-watch(open, (isOpen) => {
-    if (!isOpen || target.sessionId || target.projectId) return
+// A ready toggle or a new share while open keeps what the user chose or typed.
+function applyPickerDefaults() {
     scopeId.value = ALL_PROJECTS_ID
     sessionFilter.value = ''
     const routeProjectId = route.params.projectId
     if (typeof routeProjectId === 'string' && isSelectableProject(routeProjectId)) {
         target.projectId = routeProjectId
     }
-}, { immediate: true })
+}
+watch(freshOpens, (count) => { if (count > 0) applyPickerDefaults() }, { immediate: true })
 
-const files = computed(() => (Array.isArray(props.share?.files) ? props.share.files : []))
+// The displayed share: a running attempt keeps its own until it ends.
+const files = computed(() => (Array.isArray(displayedShare.value?.files) ? displayedShare.value.files : []))
 
 function fileSize(size) {
     return Number.isFinite(size) ? formatAttachmentSize(size) : null
@@ -131,8 +133,9 @@ function onHide(event) {
 
 function onAfterHide(event) {
     if (event.target !== event.currentTarget) return
-    // A reopen that landed during the hide animation: setting `open` was a no-op there.
-    if (open.value) dialogRef.value?.show()
+    // A reopen that landed during the hide animation: Vue's `open = true` was a
+    // no-op there. The dialog's own `open` is false now: setting it shows it.
+    if (open.value && dialogRef.value) dialogRef.value.open = true
 }
 
 onMounted(() => flow.bindInput(inputRef.value))
@@ -155,7 +158,7 @@ onMounted(() => flow.bindInput(inputRef.value))
                     <span class="asd-file__size">{{ fileSize(entry.size) ?? $t('android.shareDialog.unknownSize') }}</span>
                 </li>
             </ul>
-            <p v-if="share?.hasText" class="asd-text-note">{{ $t('android.shareDialog.textNote') }}</p>
+            <p v-if="displayedShare?.hasText" class="asd-text-note">{{ $t('android.shareDialog.textNote') }}</p>
 
             <wa-radio-group
                 size="small" orientation="horizontal"
