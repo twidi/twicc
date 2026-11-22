@@ -265,7 +265,7 @@ NULL `via` is not an origin: it means "unknown" for old rows or "automatic". The
 | `before` | Keyset cursor `<occurred_at>,<id>`: return events strictly older than `(occurred_at, id)`. The timestamp is the exact string the server returned (7.2), unchanged, URL-encoded by the client (no raw `+`). Mutually exclusive with `after_id`. |
 | `after_id` | Return events with `id` greater than this value (live fetch, 7.4). `limit` does not apply: the cap is 500 rows. |
 | `turns_below` | `1`: a page also returns `turns_below` (7.2), the turn starts below the page, for the turn rail. `0` (default): no such key. Never on `after_id`. Any other value returns 400. The Timeline panel sends `1` when it draws the turn rail. |
-| `include_muted` | `1`: also return the rows of the muted sessions (`mute_on_user_turn`). `0` (default): leave them out. The speech readers use it. Any other value returns 400. |
+| `include_muted` | `1`: also return the rows of the muted sessions (`mute_on_user_turn`). `0` (default): leave them out. The speech readers, the session event history, and the Timeline panel when its muted toggle is on send it. Any other value returns 400. |
 | `include_hidden_received` | `1`: also return the `peer_message.received` rows of the hidden sessions, and nothing else of those sessions. `0` (default): leave them out. Requires `include_muted=1`, else 400. The speech readers use it; the Timeline panel never sends it. Any other value returns 400. |
 
 Bad parameters (unparseable `before`, non-integer `after_id`, `limit`, both `before` and `after_id`, unknown provider, an `include_muted`, `include_hidden_received` or `turns_below` value other than `0` or `1`, `include_hidden_received=1` without `include_muted=1`) return 400 `{"error": "..."}`.
