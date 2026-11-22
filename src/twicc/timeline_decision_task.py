@@ -12,12 +12,12 @@ from datetime import timedelta
 from typing import NamedTuple
 
 from django.db import transaction
-from django.db.models import Min, Q
+from django.db.models import Max, Min, Q
 from django.utils import timezone
 
 from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import Provider
-from twicc.core.models import LogicalTurn, Session, TimelineDecision, TimelineEvent
+from twicc.core.models import LogicalTurn, Session, SessionItem, TimelineDecision, TimelineEvent
 from twicc.core.services import timeline_decisions as decisions
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.timeline_classification import (
@@ -285,6 +285,11 @@ def _source_events(after):
     return list(query.order_by('pk').values('pk', 'session_id', 'data', 'dedupe_key')[:BATCH_SIZE])
 
 
+def _source_watermark(session_id):
+    """The session's newest item: a reference still missing can only appear in a newer one."""
+    return SessionItem.objects.filter(session_id=session_id).aggregate(value=Max('pk'))['value'] or 0
+
+
 def _prepare_referenced_sources(session_id, groups, turn_ids=()):
     """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one)."""
     from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
@@ -334,6 +339,10 @@ class DecisionRuntime:
         self.pending_sources = {}
         # The journal turns of each session's pending groups: they bound its recovery reads.
         self.pending_source_turns = {}
+        # Per session, the items watermark and the groups of its last read that left groups missing.
+        # Some references never resolve (a message absorbed mid-turn, a client id): the session is
+        # read again only once it has newer items or more pending groups, not at every wake.
+        self.source_misses = {}
         self.source_events_pending = False
         self.unbound_source_cursor = None
 
@@ -364,6 +373,10 @@ class DecisionRuntime:
             self.pending_sources.setdefault(session_id, [])
         for session_id, groups in tuple(self.pending_sources.items()):
             try:
+                miss = self.source_misses.get(session_id)
+                if miss is not None and miss[1] == tuple(groups) and miss[0] == await asyncio.to_thread(
+                        _source_watermark, session_id):
+                    continue
                 turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
                 prepared, remaining, ready, window = await asyncio.to_thread(
                     _prepare_referenced_sources, session_id, groups, turn_ids)
@@ -372,12 +385,15 @@ class DecisionRuntime:
                 if remaining:
                     # The remaining groups keep their turns: a superset of them stays exact.
                     self.pending_sources[session_id] = remaining
+                    self.source_misses[session_id] = (prepared.watermark, tuple(remaining))
                 else:
                     self.pending_sources.pop(session_id, None)
                     self.pending_source_turns.pop(session_id, None)
+                    self.source_misses.pop(session_id, None)
             except Session.DoesNotExist:
                 self.pending_sources.pop(session_id, None)
                 self.pending_source_turns.pop(session_id, None)
+                self.source_misses.pop(session_id, None)
 
     def signal(self):
         self.loop.call_soon_threadsafe(self.wake.set)

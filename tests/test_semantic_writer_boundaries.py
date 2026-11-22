@@ -174,12 +174,60 @@ def test_recovery_retries_only_missing_references_after_new_indexing(live_sessio
             decoded.clear()
             await worker.recover_sources()
             assert worker.pending_sources == {}
+            assert worker.source_misses == {}  # A resolved session keeps no retry state.
             assert not old_ids.intersection(decoded)
             if f.provider == 'claude_code':
                 row = await asyncio.to_thread(TimelineDecision.objects.get, kind='message')
                 assert row.payload['target'] == {'text': 'The delayed answer.'}
             else:
                 assert await asyncio.to_thread(f.texts) == ['The delayed answer.']
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+
+
+def test_recovery_reads_a_missing_reference_again_only_after_new_items_or_groups(live_session, monkeypatch):
+    """A reference that never resolves costs no read while its session and its pending groups stay unchanged."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    f.append(f.message('old', 'Old source text.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+    reads = []
+    original = runtime._prepare_referenced_sources
+
+    def recorded(session_id, groups, *args, **kwargs):
+        reads.append(session_id)
+        return original(session_id, groups, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, '_prepare_referenced_sources', recorded)
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            assert reads == [f.session.id] and f.session.id in worker.pending_sources
+            await worker.recover_sources()
+            await worker.recover_sources()
+            assert reads == [f.session.id]  # Nothing changed: no read at all.
+            await asyncio.to_thread(f.append, f.message('other', 'An unrelated answer.', final=None), capture=False)
+            await worker.recover_sources()
+            assert reads == [f.session.id] * 2  # A newer item may hold the reference.
+            await worker.recover_sources()
+            assert reads == [f.session.id] * 2
+            await asyncio.to_thread(record_event_sync, 'turn.ended', session_id=f.session.id, actor='agent',
+                                    data={'message_refs': [NativeMessageRef(kind, 'other', native_turn)._asdict()]})
+            await worker.recover_sources()
+            assert reads == [f.session.id] * 3  # A new pending group is always read.
+            assert f.session.id in worker.pending_sources  # 'never' still waits.
         finally:
             await worker.stop()
 
