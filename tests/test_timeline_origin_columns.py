@@ -1,6 +1,7 @@
 """The origin columns and their plumbing through every write path (design sections 3, 4, 8)."""
 
 import pytest
+from django.db.models import Q
 from django.utils import timezone
 
 from tests.timeline_helpers import ORIGIN_MAPPING, columns
@@ -30,7 +31,14 @@ def test_widths_nullability_and_constants_are_pinned():
                         ("actor_name", ACTOR_NAME_MAX_LENGTH)):
         field = meta.get_field(name)
         assert field.max_length == width and field.null is True and field.db_index is False, name
-        assert not any(name in index.fields for index in meta.indexes), name
+        indexes = [index for index in meta.indexes if name in index.fields]
+        if name == "via":
+            # Only the partial external index leads with ``via`` (docs/plans/2026-11-21-timeline-feed-performance-spec.md, 3.4).
+            assert [(index.name, index.fields) for index in indexes] == [
+                ("idx_timeline_external", ["via", "occurred_at", "id"])]
+            assert indexes[0].condition == Q(actor="external", via__isnull=False)
+        else:
+            assert not indexes, name
     assert (VIA_MAX_LENGTH, ACTOR_REF_MAX_LENGTH, ACTOR_NAME_MAX_LENGTH) == (20, 255, 80)
     assert VIA_VALUES == {"ui", "cli", "rpc", "mcp_internal", "mcp_external", "peer"}
     assert all(len(value) <= VIA_MAX_LENGTH for value in VIA_VALUES)
