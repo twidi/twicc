@@ -1,0 +1,166 @@
+package com.twidi.twicc
+
+import com.twidi.twicc.share.EndedShareIds
+import com.twidi.twicc.share.PendingShare
+import com.twidi.twicc.share.ShareBridge
+import com.twidi.twicc.share.ShareEnd
+import com.twidi.twicc.share.ShareFile
+import com.twidi.twicc.share.ShareSession
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class ShareBridgeTest {
+    private val session = ShareSession<String>(EndedShareIds())
+    private val ends = mutableListOf<Pair<String, ShareEnd>>()
+    private val shareBridge = ShareBridge(session) { id, reason ->
+        ends += id to reason
+        session.end(id, reason)
+    }
+
+    private fun pending(id: String = "share-a", text: String = "Hello\nWorld", files: List<ShareFile> = emptyList()) =
+        session.receive(PendingShare(id, files.map { "content://$id/${it.name}" }, files, text, hasTextFile = false))
+
+    private fun request(shareId: Any?) = JSONObject().apply { if (shareId != null) put("shareId", shareId) }
+
+    private fun appBridge(heartbeats: MutableList<Boolean> = mutableListOf(), withShare: Boolean = true) = AndroidAppBridge(
+        { JSONObject().apply { shareBridge.state()?.let { put("share", it) } } },
+        { _, _ -> }, { _, _ -> null },
+        share = if (withShare) shareBridge::receive else null,
+        shareHeartbeat = { supported ->
+            heartbeats += supported
+            session.heartbeat(supported)
+        },
+    )
+
+    private fun heartbeat(bridge: AndroidAppBridge, share: Boolean): JSONObject = JSONObject(bridge.receive(JSONObject()
+        .put("protocol", 1).put("id", "heartbeat").put("command", "menuVisibility").put("owner", "menu").put("visible", true)
+        .apply { if (share) put("share", 1) }.toString()))
+
+    @Test fun `text returns the combined text`() {
+        pending(text = "Subject\nBody")
+        val reply = shareBridge.receive("share.text", request("share-a"))
+        assertNull(reply.error)
+        assertEquals("Subject\nBody", reply.state!!.getString("text"))
+        assertEquals("share-a", session.pending?.id)
+
+        val wire = JSONObject(appBridge().receive("""{"protocol":1,"id":"t","command":"share.text","shareId":"share-a"}"""))
+        assertTrue(wire.getBoolean("ok"))
+        assertEquals("Subject\nBody", wire.getJSONObject("state").getString("text"))
+    }
+
+    @Test fun `text of a share without inline text is empty`() {
+        pending(text = "", files = listOf(ShareFile("long.txt", 60_000)))
+        assertEquals("", shareBridge.receive("share.text", request("share-a")).state!!.getString("text"))
+    }
+
+    @Test fun `text of an unknown id is an error`() {
+        pending()
+        for (shareId in listOf("share-b", 42, null)) {
+            val reply = shareBridge.receive("share.text", request(shareId))
+            assertNull(reply.state)
+            assertEquals("android.share.errors.unknownShare", reply.error?.key)
+        }
+        val wire = JSONObject(appBridge().receive("""{"protocol":1,"id":"t","command":"share.text","shareId":"share-b"}"""))
+        assertFalse(wire.getBoolean("ok"))
+        assertEquals("android.share.errors.unknownShare", wire.getJSONObject("ui_message").getString("key"))
+        assertEquals("share-a", session.pending?.id)
+    }
+
+    @Test fun `complete drops the matching share`() {
+        pending()
+        val reply = shareBridge.receive("share.complete", request("share-a"))
+        assertNull(reply.error)
+        assertNull(session.pending)
+        assertEquals(listOf("share-a" to ShareEnd.COMPLETED), ends)
+        assertTrue("share-a" in session.endedIds)
+    }
+
+    @Test fun `complete of an unknown id is ok`() {
+        pending()
+        for (shareId in listOf("share-b", 42, null)) assertNull(shareBridge.receive("share.complete", request(shareId)).error)
+        assertEquals("share-a", session.pending?.id)
+        assertTrue(ends.isEmpty())
+
+        session.end("share-a", ShareEnd.COMPLETED)
+        val wire = JSONObject(appBridge().receive("""{"protocol":1,"id":"c","command":"share.complete","shareId":"share-a"}"""))
+        assertTrue(wire.getBoolean("ok"))
+        assertFalse(wire.has("ui_message"))
+    }
+
+    @Test fun `cancel ends as cancelled`() {
+        pending()
+        assertNull(shareBridge.receive("share.cancel", request("share-b")).error)
+        assertEquals("share-a", session.pending?.id)
+        val wire = JSONObject(appBridge().receive("""{"protocol":1,"id":"c","command":"share.cancel","shareId":"share-a"}"""))
+        assertTrue(wire.getBoolean("ok"))
+        assertNull(session.pending)
+        assertEquals(listOf("share-a" to ShareEnd.CANCELLED), ends)
+    }
+
+    @Test fun `state lists files with null metadata`() {
+        assertNull(shareBridge.state())
+        pending(text = "", files = listOf(ShareFile("photo.jpg", 1234), ShareFile(null, null)))
+        val state = shareBridge.state()!!
+        assertEquals(setOf("id", "files", "hasText"), state.keys().asSequence().toSet())
+        assertEquals("share-a", state.getString("id"))
+        assertFalse(state.getBoolean("hasText"))
+        val files = state.getJSONArray("files")
+        assertEquals(2, files.length())
+        assertEquals("photo.jpg", files.getJSONObject(0).getString("name"))
+        assertEquals(1234L, files.getJSONObject(0).getLong("size"))
+        assertTrue(files.getJSONObject(1).has("name"))
+        assertTrue(files.getJSONObject(1).isNull("name"))
+        assertTrue(files.getJSONObject(1).has("size"))
+        assertTrue(files.getJSONObject(1).isNull("size"))
+        // No URI and no text reach the page through the state.
+        assertFalse(state.toString().contains("content://"))
+
+        session.end("share-a", ShareEnd.COMPLETED)
+        pending(id = "share-b", text = "Hi")
+        assertTrue(shareBridge.state()!!.getBoolean("hasText"))
+        assertFalse(shareBridge.state().toString().contains("Hi\""))
+    }
+
+    @Test fun `bridge without share answers update app`() {
+        val bridge = appBridge(withShare = false)
+        for (command in listOf("share.text", "share.complete", "share.cancel")) {
+            val reply = JSONObject(bridge.receive(JSONObject().put("protocol", 1).put("id", "s")
+                .put("command", command).put("shareId", "share-a").toString()))
+            assertFalse(reply.getBoolean("ok"))
+            assertEquals("android.share.errors.updateApp", reply.getJSONObject("ui_message").getString("key"))
+        }
+        val unknown = JSONObject(bridge.receive("""{"protocol":1,"id":"s","command":"share.unknown"}"""))
+        assertEquals("common.android.errors.actionFailed", unknown.getJSONObject("ui_message").getString("key"))
+    }
+
+    @Test fun `heartbeat reply carries only the share id`() {
+        val heartbeats = mutableListOf<Boolean>()
+        val bridge = appBridge(heartbeats)
+        assertFalse(heartbeat(bridge, share = true).getJSONObject("state").has("share"))
+        pending(files = listOf(ShareFile("photo.jpg", 1234)))
+        val reply = heartbeat(bridge, share = true)
+        assertTrue(reply.getBoolean("ok"))
+        val share = reply.getJSONObject("state").getJSONObject("share")
+        assertEquals(setOf("id"), share.keys().asSequence().toSet())
+        assertEquals("share-a", share.getString("id"))
+        assertEquals("share-a", session.pending?.id)
+        assertEquals(listOf(true, true), heartbeats)
+    }
+
+    @Test fun `heartbeat without the share flag reports false before the reply is built`() {
+        val heartbeats = mutableListOf<Boolean>()
+        val bridge = appBridge(heartbeats)
+        pending()
+        val reply = heartbeat(bridge, share = false)
+        assertTrue(reply.getBoolean("ok"))
+        assertEquals(listOf(false), heartbeats)
+        assertNull(session.pending)
+        assertFalse(reply.getJSONObject("state").has("share"))
+        // Only the exact number 1 counts as the flag.
+        pending(id = "share-b")
+        bridge.receive("""{"protocol":1,"id":"h","command":"menuVisibility","owner":"menu","visible":true,"share":"1"}""")
+        assertEquals(listOf(false, false), heartbeats)
+        assertNull(session.pending)
+    }
+}

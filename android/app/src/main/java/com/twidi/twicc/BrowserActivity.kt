@@ -47,6 +47,7 @@ import com.twidi.twicc.push.AndroidPush
 import com.twidi.twicc.push.NotificationSounds
 import com.twidi.twicc.share.EndedShare
 import com.twidi.twicc.share.PendingShare
+import com.twidi.twicc.share.ShareBridge
 import com.twidi.twicc.share.ShareEnd
 import com.twidi.twicc.share.ShareIntents
 import com.twidi.twicc.share.ShareSession
@@ -96,6 +97,7 @@ class BrowserActivity : Activity() {
     private var batteryAdviceConfirmed = false
     // Assigned first in onCreate: onDestroy and disposeBrowser read it after an early finish().
     private lateinit var shares: ShareSession<Uri>
+    private lateinit var shareBridge: ShareBridge<Uri>
     private val ttsConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             ttsBinder = binder as TtsService.LocalBinder
@@ -107,6 +109,7 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shares = ShareSession(ShareStore(this).load())
+        shareBridge = ShareBridge(shares) { id, reason -> endShare(id, reason, null) }
         SharedTextFiles.cleanOncePerProcess(this)
         // The URI grants and the text are not restored: the share ended with the destroyed activity.
         savedInstanceState?.getString(STATE_SHARE_INTERRUPTED)?.let { id ->
@@ -154,7 +157,10 @@ class BrowserActivity : Activity() {
                 notificationNavigation.acknowledge(id)
                 if (notificationNavigation.pending == null) clearNotificationIntent()
             }, sessionVisibility = { id -> displayedSessionId = id; reportPushSession() }, appLanguage = languageBridge::receive,
-            terminalClipboardDiagnostic = TerminalClipboardDiagnostics.process::record)
+            terminalClipboardDiagnostic = TerminalClipboardDiagnostics.process::record, share = shareBridge::receive,
+            shareHeartbeat = { supported ->
+                shares.heartbeat(supported)?.let { onShareEnded(it, UiMessage("android.share.updateServer")) }
+            })
         languageObserver = languageStore.observe {
             // Store observers hold a shared lock. Post without waiting for the activity thread.
             ownerHandler.post {
@@ -561,9 +567,11 @@ class BrowserActivity : Activity() {
         .put("push", AndroidPush.state(this, instance))
         .put("capabilities", JSONObject().apply {
             put("androidPush", 1)
+            put("share", 1)
             if (TerminalClipboardDiagnostics.process.enabled) put("terminalClipboardDiagnostics", 1)
             if (browser?.nativeTtsSupported == true) put("nativeTts", 1)
         })
+        .apply { shareBridge.state()?.let { put("share", it) } }
         .put("instances", JSONArray().apply {
             store.all().forEach { saved -> put(JSONObject()
                 .put("id", saved.id).put("name", saved.name).put("address", saved.address)) }

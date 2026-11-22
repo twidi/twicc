@@ -7,6 +7,7 @@ import com.twidi.twicc.i18n.AppLanguage
 import com.twidi.twicc.i18n.LanguageSelection
 import com.twidi.twicc.i18n.UiMessage
 import com.twidi.twicc.i18n.UiMessageJson
+import com.twidi.twicc.share.ShareReply
 
 /** Versioned app commands. Engine transports validate the frame before entering this dispatcher. */
 class AndroidAppBridge(
@@ -19,6 +20,8 @@ class AndroidAppBridge(
     private val sessionVisibility: ((String?) -> Unit)? = null,
     private val appLanguage: ((String, JSONObject) -> LanguageSelection)? = null,
     private val terminalClipboardDiagnostic: ((JSONObject) -> Unit)? = null,
+    private val share: ((String, JSONObject) -> ShareReply)? = null,
+    private val shareHeartbeat: ((Boolean) -> Unit)? = null,
 ) {
     fun receive(text: String): String {
         var id = ""
@@ -57,6 +60,10 @@ class AndroidAppBridge(
                 acknowledgeNavigation?.invoke(navigationId)
                 return reply()
             }
+            if (wire in SHARE_COMMANDS) {
+                val result = share?.invoke(wire, request) ?: return reply(uiMessage = UiMessage("android.share.errors.updateApp"))
+                return reply(state = result.state, uiMessage = result.error)
+            }
             val command = AppCommand.fromWire(wire) ?: return invalid("Unknown Android command")
             when (command) {
                 AppCommand.GET_STATE -> return reply(state = state().apply {
@@ -75,11 +82,15 @@ class AndroidAppBridge(
                     if (sessionId != null && !sessionId.matches(Regex("[A-Za-z0-9_-]{1,255}"))) return invalid("Invalid displayed session")
                     if (request.has("sessionId")) sessionVisibility?.invoke(sessionId)
                     visibility(owner, visible)
+                    // A page without `share: 1` cannot take a share: drop it before the reply reads the state.
+                    shareHeartbeat?.invoke(request.opt("share") == 1)
                     // The existing heartbeat also delivers a pending notification tap to the SPA.
                     val current = state()
                     return reply(state = JSONObject().apply {
                         current.optJSONObject("navigation")?.let { put("navigation", it) }
                         current.optJSONObject("push")?.let { put("push", it) }
+                        // Only the id: the page reads the full share with getState when the id changes.
+                        current.optJSONObject("share")?.let { put("share", JSONObject().put("id", it.get("id"))) }
                     })
                 }
                 else -> return reply(uiMessage = action(command, request.opt("instanceId") as? String))
@@ -93,6 +104,7 @@ class AndroidAppBridge(
     companion object {
         const val MENU_MAX_BYTES = 16 * 1024
         const val TTS_MAX_BYTES = 12 * 1024 * 1024
+        val SHARE_COMMANDS = setOf("share.text", "share.complete", "share.cancel")
         val TTS_COMMANDS = setOf("tts.attach", "tts.state", "tts.acknowledge", "tts.manual", "tts.listen", "tts.set_muted", "tts.disable", "tts.skip", "tts.stop_all")
         /** Engine ingress and common dispatcher use identical UTF-8 limits and explicit rejection replies. */
         fun frameError(text: String): String? {
