@@ -371,7 +371,7 @@ class BrowserActivity : Activity() {
         canGoBack = false
         errorPanel.visibility = View.GONE
         try {
-            val nativeRequests = NativeRequests(this)
+            val nativeRequests = NativeRequests(this) { id -> shares.urisForToken(id) }
             requests = nativeRequests
             val page = EngineProvider.engine.createSession(this, instance, events(), nativeRequests)
             browser = page

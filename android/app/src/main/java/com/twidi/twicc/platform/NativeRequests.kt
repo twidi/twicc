@@ -4,6 +4,7 @@ import com.twidi.twicc.i18n.UiMessage
 import com.twidi.twicc.i18n.NativeMessages
 import com.twidi.twicc.NativeConfiguration
 import com.twidi.twicc.bindUiMessage
+import com.twidi.twicc.share.shareIdFromAccept
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -27,8 +28,11 @@ data class PromptRequest(
 )
 data class PromptAnswer(val text: String = "", val choices: List<String> = emptyList())
 
-/** Activity-owned UI. Cancellation and late picker results complete each callback at most once. */
-class NativeRequests(private val activity: Activity) {
+/**
+ * Activity-owned UI. Cancellation and late picker results complete each callback at most once.
+ * [sharedFiles] returns the URIs of the pending share for a share id, or `null` when the id is not pending.
+ */
+class NativeRequests(private val activity: Activity, private val sharedFiles: (String) -> List<Uri>? = { null }) {
     private val nativeConfiguration = NativeConfiguration()
     private val pending = mutableSetOf<Completion<*>>()
     private var closed = false
@@ -55,6 +59,15 @@ class NativeRequests(private val activity: Activity) {
         file?.cancel()
         val request = Completion(callback)
         if (closed) { request.cancel(); return request }
+        // The share token is the only key to the shared files (spec 6.4): never the system picker.
+        shareIdFromAccept(spec.mimeTypes)?.let { id ->
+            val uris = sharedFiles(id)
+            if (uris == null) {
+                request.finish(null)
+                message(UiMessage("android.share.shareAgain"))
+            } else request.finish(if (spec.multiple) uris else uris.take(1))
+            return request
+        }
         file = request
         pickerCode = nextPickerCode++
         receiveFiles = { uris -> request.finish(if (spec.multiple) uris else uris?.take(1)) }
