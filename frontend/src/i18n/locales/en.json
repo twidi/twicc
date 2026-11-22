@@ -4758,7 +4758,6 @@
     "android.shareDialog.attach": "Attach",
     "android.shareDialog.preparing": "Preparing files…",
     "android.shareDialog.unnamedFile": "Unnamed file",
-    "android.shareDialog.unknownSize": "Unknown size",
     "android.shareDialog.errors.noFiles": "The shared files did not arrive. Try again.",
     "android.shareDialog.errors.attachFailed": "The share could not be attached. Nothing was added. Try again.",
     "android.shareDialog.errors.noProvider": "No active provider is available. Activate a provider to continue.",

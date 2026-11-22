@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object SharedTextFiles {
     private const val DIRECTORY = "shared-text"
+
+    /** The type of every shared text file, as for a `.txt` picked through Attach. */
+    const val MIME_TYPE = "text/plain"
     private val SHARE_ID = Regex("[0-9a-f-]{1,64}")
 
     // Process-wide: the first ShareActivity or BrowserActivity of a process removes orphans of a dead process.

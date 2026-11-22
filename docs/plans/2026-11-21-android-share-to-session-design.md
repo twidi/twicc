@@ -380,8 +380,9 @@ Mounting and state:
 
 Content, top to bottom:
 
-1. Title "Share to a session". The shared file names and sizes. A line "Text
-   will be added to the message" when `hasText`.
+1. Title "Share to a session". The shared files as attachment tiles (name,
+   image thumbnail or kind icon, no size; section 6.11). A line "Text will be
+   added to the message" when `hasText`.
 2. A mode switch: **Existing session** / **New session**.
 3. Existing session: the extracted session picker (section 6.7), **drafts
    included** (G7). Default
@@ -558,6 +559,88 @@ https://example.com/article
   `android/README.md`, add a README section "Share to TwiCC".
 - Bridge `protocol` stays 1. The new features ride on capabilities and on
   the `share: 1` heartbeat field.
+
+### 6.11 Image previews
+
+Added after the first release (Android 0.5.37, version code 48). The dialog
+shows the shared files with the read-only `AttachmentStrip`: an image
+thumbnail, else the icon of the kind. A click on a thumbnail opens the global
+media preview (zoom).
+
+Why native makes the image: the page cannot read the shared `content://` URIs
+(only the native side holds the read grant). The token file prompt needs a
+user gesture, so it cannot feed a preview at open. The bridge caps requests
+at 16 KB, not replies, so a reply can carry a `data:` URL.
+
+Android:
+
+- `ShareFile` has `mimeType: String?`: `ContentResolver.getType` at intake
+  (`null` when unknown or when `getType` fails). The large-text file has
+  `text/plain`. `ShareIntents` carries it (`shareFileMimeTypes`); a missing
+  or inconsistent list reads as all `null` (the share is kept). `getState`
+  lists it as `files[i].mimeType` (JSON `null` when unknown).
+- Only a file whose MIME type starts with `image/` gets a preview.
+- Size: at most **2048 px** on the long edge, aspect kept, never upscaled
+  (`previewTargetSize`, policy module). `ImageDecoder` (minSdk 29) applies
+  the EXIF orientation.
+- Format: PNG only when the decoded bitmap has a pixel that is not fully
+  opaque (`hasTransparentPixel`; `Bitmap.hasAlpha()` alone is true for any
+  RGBA image, opaque screenshots included). Else JPEG quality 85.
+- Budget: at most **2 MiB** encoded (`PREVIEW_MAX_BYTES`). Above it, the
+  bitmap is halved (`halvedPreviewSize`) and encoded again until it fits.
+- Generation runs off the activity thread: `AndroidAppBridge.receive` runs on
+  it. When `BrowserActivity` makes a share pending, `SharePreviews.start`
+  starts **one thread per share**, so a provider that blocks never delays the
+  next share. The job opens each image with
+  `openAssetFileDescriptor(uri, "r", cancellationSignal)`, decodes,
+  encodes, and writes the whole data URL
+  (`cacheDir/share-previews/<shareId>/<index>.dataurl`). `share.preview` only
+  reads that string. A failure gives no preview for that file only.
+- Lifetime: `SharePreviews.end` cancels the job (and its pending provider
+  open, through the cancellation signal) and deletes the share directory at
+  every end (`onShareEnded`) and for ids recorded without being pending
+  (missing instance, interruption after a recreation). The job checks the
+  cancel and writes under the same lock, so a share that ended meanwhile
+  gets no file. Once per process, a cleanup thread deletes all of
+  `share-previews/`; every job waits for it before its first write.
+- Command `share.preview { shareId, index }` (share family):
+  - ok, `state: { status: 'ready', dataUrl: 'data:image/jpeg;base64,…' }`
+    (or `image/png`) when the file exists;
+  - ok, `{ status: 'pending' }` while the job has not reached the image;
+  - ok, `{ status: 'none' }` for a non-image, an index that is not an
+    integer in range, a failed decode, or no job;
+  - an id that is not the pending share: `ui_message`
+    `android.share.errors.unknownShare` (as `share.text`).
+
+Web:
+
+- `readSharePreview(client, shareId, index)` (`utils/androidShare.js`)
+  returns `{ status, dataUrl }`. A `ready` answer whose URL is not
+  `data:image/jpeg` or `data:image/png` reads as `none`.
+- `useAndroidShareFlow` loads the previews of the **first 20** image files of
+  the **displayed** share while the dialog is open: one request at a time, in
+  file order. A `pending` answer is asked again after 300 ms. 20 s without
+  progress (no `ready` or `none` answer) ends the loop. A bridge timeout
+  (`common.android.errors.unreachable`) skips that image. These answers end
+  the loop, silently (no callout, the dialog works as before):
+  `common.android.errors.actionFailed` (what a 0.5.36 APK answers to the
+  unknown command; such an APK sends no `mimeType`, so the page asks nothing
+  in practice), `android.share.errors.updateApp` (a bridge without the share
+  family), `android.share.errors.unknownShare` (an ended share), and
+  `common.android.errors.closed`.
+- Each ready data URL becomes a `Blob` behind an object URL, once. The
+  previews belong to one share id: a share change revokes and empties them,
+  the dialog unmount revokes them, and an answer for another id is dropped.
+  A close stops the requests; the next opening asks only the images not
+  loaded yet.
+- `shareFileStripItems` (`utils/androidShareStrip.js`) maps the files to
+  strip items `{ id: 'share-file-<index>', name, kind, mode: null,
+  canOpenArtifact: false, src? }`. `kind` comes from `getDisplayKind`;
+  `src` is the preview object URL (the global media preview uses it too). An
+  unnamed file shows `android.shareDialog.unnamedFile`. The strip shows no
+  size, so the key `android.shareDialog.unknownSize` is removed.
+- Compatibility: an old APK has no `mimeType` and no `share.preview`, so the
+  dialog shows kind icons from the file names only.
 
 ## 7. Compatibility
 

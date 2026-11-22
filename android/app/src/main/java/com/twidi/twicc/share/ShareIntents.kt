@@ -24,6 +24,9 @@ object ShareIntents {
     /** `LongArray`, one entry per URI, `-1` when the size is unknown. */
     const val EXTRA_FILE_SIZES = "shareFileSizes"
 
+    /** `ArrayList<String?>`, one entry per URI, `null` when the MIME type is unknown. */
+    const val EXTRA_FILE_MIME_TYPES = "shareFileMimeTypes"
+
     private const val EXTRA_INSTANCE = "instance"
     private const val UNKNOWN_SIZE = -1L
 
@@ -36,6 +39,7 @@ object ShareIntents {
         intent.putExtra(EXTRA_HAS_TEXT_FILE, share.hasTextFile)
         intent.putStringArrayListExtra(EXTRA_FILE_NAMES, ArrayList(share.files.map { it.name }))
         intent.putExtra(EXTRA_FILE_SIZES, share.files.map { it.size ?: UNKNOWN_SIZE }.toLongArray())
+        intent.putStringArrayListExtra(EXTRA_FILE_MIME_TYPES, ArrayList(share.files.map { it.mimeType }))
         intent.clipData = share.uris.firstOrNull()?.let { first ->
             ClipData.newRawUri(null, first).apply { share.uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         }
@@ -57,7 +61,9 @@ object ShareIntents {
         val names = intent.getStringArrayListExtra(EXTRA_FILE_NAMES) ?: arrayListOf()
         val sizes = intent.getLongArrayExtra(EXTRA_FILE_SIZES) ?: LongArray(0)
         if (names.size != uris.size || sizes.size != uris.size) return null
-        val files = uris.indices.map { ShareFile(names[it], sizes[it].takeIf { size -> size >= 0 }) }
+        // Optional metadata (spec 6.11): a missing or inconsistent list loses the previews, never the share.
+        val mimeTypes = intent.getStringArrayListExtra(EXTRA_FILE_MIME_TYPES)?.takeIf { it.size == uris.size }
+        val files = uris.indices.map { ShareFile(names[it], sizes[it].takeIf { size -> size >= 0 }, mimeTypes?.get(it)) }
         return PendingShare(
             id = id,
             uris = uris,
@@ -70,7 +76,7 @@ object ShareIntents {
     /** Removes the share from [intent], so a recreation or a task relaunch does not read it again. */
     fun clear(intent: Intent) {
         if (intent.action == ACTION_SHARE) intent.action = null
-        listOf(EXTRA_SHARE_ID, EXTRA_INLINE_TEXT, EXTRA_HAS_TEXT_FILE, EXTRA_FILE_NAMES, EXTRA_FILE_SIZES)
+        listOf(EXTRA_SHARE_ID, EXTRA_INLINE_TEXT, EXTRA_HAS_TEXT_FILE, EXTRA_FILE_NAMES, EXTRA_FILE_SIZES, EXTRA_FILE_MIME_TYPES)
             .forEach(intent::removeExtra)
         intent.clipData = null
     }

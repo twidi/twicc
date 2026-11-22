@@ -19,6 +19,19 @@
  * next look at the same share (a ready toggle, a same-id re-emit) or
  * `retryText()` asks again.
  *
+ * Previews (spec 6.11). While the dialog is open, the first 20 image files of
+ * the displayed share get their native preview (`share.preview`), one request
+ * at a time. A `pending` answer is asked again after `retryMs`; `timeoutMs`
+ * without progress (a `ready` or `none` answer) ends the loop. A bridge
+ * timeout skips that image. A bridge without the command (a 0.5.36 APK answers
+ * `actionFailed`; such an APK sends no `mimeType`, so nothing is asked in
+ * practice) or an ended share (`unknownShare`) ends the loop, silently. Each
+ * ready data URL becomes a Blob behind an object URL once: `previews` (index →
+ * object URL) belongs to the displayed share. A share change revokes and
+ * empties it, `dispose()` (the dialog unmount) too, and an answer for another
+ * share is dropped. A close stops the requests; the next opening resumes with
+ * the images not loaded yet.
+ *
  * Attempts. Each confirm starts one attempt with its own identity, the share
  * id frozen at its start and the text loaded at that moment. Events of an
  * older attempt are ignored. `phase` is `files` while the hidden input waits
@@ -27,10 +40,11 @@
  * attempt's share until the attempt ends (`displayedShare`): a newer share
  * replaces it only then.
  */
-import { computed, reactive, ref, shallowRef, toValue, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef, toValue, watch } from 'vue'
 import { localUiMessage } from '../i18n/uiMessages.js'
 import {
-    cancelShare, completeShare, isShareHandled, markShareHandled, readShareText, shareAcceptToken,
+    cancelShare, completeShare, isPreviewableShareFile, isShareHandled, markShareHandled, previewDataUrlToBlob,
+    readSharePreview, readShareText, shareAcceptToken,
 } from '../utils/androidShare.js'
 import { formatSharedTextBlock } from '../utils/sharedTextBlock.js'
 
@@ -39,6 +53,25 @@ const ERROR_NO_FILES = 'android.shareDialog.errors.noFiles'
 const ERROR_ATTACH_FAILED = 'android.shareDialog.errors.attachFailed'
 const ERROR_NO_PROVIDER = 'android.shareDialog.errors.noProvider'
 const ERROR_PREVIOUS_SHARE_FAILED = 'android.shareDialog.errors.previousShareFailed'
+// Only the first image files get a preview: each one is a Blob in memory.
+const PREVIEW_LIMIT = 20
+// The bridge answers that end the preview loop: no such command (a 0.5.36 APK
+// answers actionFailed, a bridge without the share family updateApp), an ended
+// share, a closed client. Anything else (a timeout) skips one image only.
+const PREVIEW_STOP_KEYS = new Set([
+    'common.android.errors.actionFailed', 'android.share.errors.updateApp',
+    'android.share.errors.unknownShare', 'common.android.errors.closed',
+])
+const OBJECT_URLS = {
+    create: blob => URL.createObjectURL(blob),
+    revoke: url => URL.revokeObjectURL(url),
+}
+const PREVIEW_TIMING = {
+    retryMs: 300,
+    timeoutMs: 20_000,
+    now: () => Date.now(),
+    delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
+}
 
 /**
  * @param {object} options
@@ -52,8 +85,16 @@ const ERROR_PREVIOUS_SHARE_FAILED = 'android.shareDialog.errors.previousShareFai
  * @param {(projectId: string) => Promise<{ state: (boolean|null) } | false>} options.ensureTrust
  * @param {(projectId: string) => (string|null)} options.providerFor - the active provider of a new draft.
  * @param {(target: { id: string, project_id: string }) => void} options.navigate - open the session composer.
+ * @param {{ retryMs?: number, timeoutMs?: number, now?: () => number, delay?: (ms: number) => Promise }} [options.previewTiming]
+ *   - the preview retry pace (tests replace the clock).
+ * @param {{ create: (blob: Blob) => string, revoke: (url: string) => void }} [options.objectUrls]
+ *   - the object URL functions (tests replace them).
  */
-export function useAndroidShareFlow({ share, ready, client, storage, attachFile, store, ensureTrust, providerFor, navigate }) {
+export function useAndroidShareFlow({
+    share, ready, client, storage, attachFile, store, ensureTrust, providerFor, navigate, previewTiming,
+    objectUrls = OBJECT_URLS,
+}) {
+    const timing = { ...PREVIEW_TIMING, ...previewTiming }
     const open = ref(false)
     const mode = ref('existing')
     const target = reactive({ sessionId: null, projectId: null })
@@ -66,6 +107,8 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     const displayedShare = shallowRef(null)
     // Counts the fresh openings (empty target): the dialog resets its pickers on each.
     const freshOpens = ref(0)
+    // Object URLs of the ready previews of the displayed share's image files, by file index.
+    const previews = shallowRef({})
 
     // The id of `displayedShare`, whose text state (`text`, `textLoaded`, `textError`) is held.
     let currentShareId = null
@@ -73,6 +116,10 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     let textRequested = false
     // The identity of the latest `share.text` request: an older answer is ignored.
     let textRequest = null
+    // The previews were asked (or are being asked) for `currentShareId`; a close clears it.
+    let previewsRequested = false
+    // The identity of the running preview loop: a newer loop or a share change ends it.
+    let previewRun = null
     // Ids cancelled in this page: the menu reports them until its next
     // refresh, and the dialog must not reopen on them.
     const closedIds = []
@@ -150,6 +197,73 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         })
     }
 
+    /** Revoke every preview object URL and empty `previews`. */
+    function clearPreviews() {
+        for (const url of Object.values(previews.value)) objectUrls.revoke(url)
+        previews.value = {}
+    }
+
+    /**
+     * Ask the preview of each of the first image files of `current` not loaded
+     * yet, in file order, one request at a time. Ends on a share change, a
+     * close, a stop answer, or `timeoutMs` without progress.
+     */
+    async function loadPreviews(current) {
+        const run = {}
+        previewRun = run
+        previewsRequested = true
+        const files = Array.isArray(current.files) ? current.files : []
+        const targets = [...files.keys()].filter(index => isPreviewableShareFile(files[index])).slice(0, PREVIEW_LIMIT)
+        let lastProgress = timing.now()
+        const stalled = () => timing.now() - lastProgress >= timing.timeoutMs
+        const end = () => { if (previewRun === run) previewRun = null }
+        for (const index of targets) {
+            if (previews.value[index]) continue
+            for (;;) {
+                if (previewRun !== run) return
+                if (!open.value) {
+                    // Resumed by the next opening of the same share.
+                    previewRun = null
+                    previewsRequested = false
+                    return
+                }
+                let result
+                try {
+                    result = await readSharePreview(client, current.id, index)
+                } catch (failure) {
+                    // No preview, silently. A missing command or an ended share
+                    // ends the loop; a timeout skips this image only.
+                    if (PREVIEW_STOP_KEYS.has(failure?.uiMessage?.key) || stalled()) return end()
+                    break
+                }
+                if (previewRun !== run) return
+                if (result.status === 'ready') {
+                    let url = null
+                    try { url = objectUrls.create(previewDataUrlToBlob(result.dataUrl)) }
+                    catch { /* An unreadable preview: the tile keeps its kind icon. */ }
+                    if (url) previews.value = { ...previews.value, [index]: url }
+                    lastProgress = timing.now()
+                    break
+                }
+                if (result.status !== 'pending') {
+                    lastProgress = timing.now()
+                    break
+                }
+                // The native side made no progress for too long: give up the rest.
+                if (stalled()) return end()
+                await timing.delay(timing.retryMs)
+            }
+        }
+        end()
+    }
+
+    /** The dialog unmount: revoke the previews and stop asking. */
+    function dispose() {
+        previewRun = null
+        clearPreviews()
+    }
+    if (getCurrentScope()) onScopeDispose(dispose)
+
     /**
      * Bring `open`, the displayed share and its text state in line with the
      * pending share and readiness. A running attempt keeps its own share
@@ -166,6 +280,9 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             text.value = ''
             textLoaded.value = false
             textError.value = null
+            clearPreviews()
+            previewsRequested = false
+            previewRun = null
             // The old share's error does not show over the new share; a
             // previous-share failure does, and a closed dialog drops it.
             if (!errorSticky || !id) clearError()
@@ -195,6 +312,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         fresh = false
         open.value = true
         if (!textRequested) loadText(current)
+        if (!previewsRequested) void loadPreviews(current)
     }
 
     watch([shareId, () => !!toValue(ready)], sync, { immediate: true })
@@ -396,7 +514,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     }
 
     return {
-        open, mode, target, text, textLoaded, textError, phase, error, canAttach, displayedShare, freshOpens,
-        bindInput, confirm, cancel, retryText, onHide, onAfterHide,
+        open, mode, target, text, textLoaded, textError, phase, error, canAttach, displayedShare, freshOpens, previews,
+        bindInput, dispose, confirm, cancel, retryText, onHide, onAfterHide,
     }
 }

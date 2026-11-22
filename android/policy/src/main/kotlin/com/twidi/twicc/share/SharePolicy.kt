@@ -30,8 +30,8 @@ fun shareIdFromAccept(accept: List<String>): String? {
 fun acceptsSharedUri(scheme: String?, providerPackage: String?, ownPackage: String, inGrantedClipData: Boolean): Boolean =
     scheme == "content" && inGrantedClipData && providerPackage != ownPackage
 
-/** Optional `OpenableColumns` metadata of a shared URI. */
-data class ShareFile(val name: String?, val size: Long?)
+/** Optional `OpenableColumns` metadata of a shared URI, and its `ContentResolver.getType` MIME type. */
+data class ShareFile(val name: String?, val size: Long?, val mimeType: String? = null)
 
 data class CollectedUris<U>(val accepted: List<Pair<U, ShareFile>>, val rejected: Int)
 

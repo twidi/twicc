@@ -26,7 +26,7 @@ class SharedTextProvider : ContentProvider() {
         return SharedTextFiles.file(owner, segments[0], segments[1])
     }
 
-    override fun getType(uri: Uri): String? = file(uri)?.let { "text/plain" }
+    override fun getType(uri: Uri): String? = file(uri)?.let { SharedTextFiles.MIME_TYPE }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("Read-only shared text provider")

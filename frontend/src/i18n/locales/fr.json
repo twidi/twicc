@@ -4758,7 +4758,6 @@
     "android.shareDialog.attach": "Joindre",
     "android.shareDialog.preparing": "Préparation des fichiers…",
     "android.shareDialog.unnamedFile": "Fichier sans nom",
-    "android.shareDialog.unknownSize": "Taille inconnue",
     "android.shareDialog.errors.noFiles": "Les fichiers partagés ne sont pas arrivés. Réessayez.",
     "android.shareDialog.errors.attachFailed": "Le partage n’a pas pu être joint. Rien n’a été ajouté. Réessayez.",
     "android.shareDialog.errors.noProvider": "Aucun fournisseur actif n'est disponible. Activez un fournisseur pour continuer.",

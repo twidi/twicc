@@ -196,8 +196,8 @@ uv run python -m unittest discover -s android/tests -v
 The script also works from another directory through its absolute path. It runs
 common policy tests, flavor app unit tests, flavor lint, and flavor assembly.
 Each command builds one APK for the selected profile. Native TTS is enabled in
-both engines without an extra argument. Both builds share version **0.5.36**,
-version code **47**, application ID, native preferences, and signing key.
+both engines without an extra argument. Both builds share version **0.5.37**,
+version code **48**, application ID, native preferences, and signing key.
 
 Gradle downloads its distribution and dependencies on the first build.
 The WebView build does not download the Gecko dependency.
@@ -219,9 +219,9 @@ the selected APK to the phone and permit installation from that source. Or use
 USB debugging:
 
 ```sh
-adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.36-release.apk
+adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.37-release.apk
 # Replace the same installation with WebView:
-adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.36-release.apk
+adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.37-release.apk
 ```
 
 **Preserve `android/.signing/`.** The script sets `ANDROID_USER_HOME` there to
@@ -440,6 +440,12 @@ The web dialog offers two targets:
   to the project of the current page, when selectable. For a new session in
   an untrusted project, Attach shows the trust dialog before it creates the
   session (after the file prompt).
+
+The dialog shows the shared files as attachment tiles. An image (MIME type
+`image/…`, first 20 images only) shows a thumbnail: the app decodes it in the
+background, at most 2048 px on the long edge and 2 MiB, and deletes this
+preview when the share ends. Tap the thumbnail to open the media preview,
+where you can zoom.
 
 **Attach** creates the target if needed, attaches the files, and opens the
 session composer. A local attach failure removes everything the attempt added.

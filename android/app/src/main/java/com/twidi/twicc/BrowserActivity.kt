@@ -50,6 +50,7 @@ import com.twidi.twicc.share.PendingShare
 import com.twidi.twicc.share.ShareBridge
 import com.twidi.twicc.share.ShareEnd
 import com.twidi.twicc.share.ShareIntents
+import com.twidi.twicc.share.SharePreviews
 import com.twidi.twicc.share.ShareSession
 import com.twidi.twicc.share.ShareStore
 import com.twidi.twicc.share.SharedTextFiles
@@ -109,13 +110,16 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shares = ShareSession(ShareStore(this).load())
-        shareBridge = ShareBridge(shares) { id, reason -> endShare(id, reason, null) }
+        shareBridge = ShareBridge(shares, { id, reason -> endShare(id, reason, null) }, SharePreviews::status)
         SharedTextFiles.cleanOncePerProcess(this)
+        SharePreviews.cleanOncePerProcess(this)
         // The URI grants and the text are not restored: the share ended with the destroyed activity.
         savedInstanceState?.getString(STATE_SHARE_INTERRUPTED)?.let { id ->
             shares.record(id)
             ShareStore(this).record(listOf(id))
             SharedTextFiles.delete(this, id)
+            // The destroyed activity left its preview job running: a configuration change is not an end.
+            SharePreviews.end(this, id)
             shareToast(UiMessage("android.share.interrupted"))
         }
         TerminalClipboardDiagnostics.restore(this)
@@ -237,7 +241,10 @@ class BrowserActivity : Activity() {
             switchInstance(target, share = share)
             return
         }
+        val alreadyPending = shares.pending?.id == share.id
         shares.receive(share)?.let { onShareEnded(it, null) }
+        // Off the activity thread: share.preview only reads the files this job writes.
+        if (!alreadyPending && shares.pending?.id == share.id) SharePreviews.start(this, share)
     }
 
     /** A share for an instance removed meanwhile: dropped, with the existing instance-removed message. */
@@ -249,13 +256,18 @@ class BrowserActivity : Activity() {
         shares.record(id)
         ShareStore(this).record(listOf(id))
         SharedTextFiles.delete(this, id)
+        SharePreviews.end(this, id)
         shareToast(UiMessage("android.browser.errors.instanceRemoved"))
     }
 
-    /** The single place that persists an end, deletes an undelivered text file and shows the end message. */
+    /**
+     * The single place that persists an end, deletes an undelivered text file, ends the image previews
+     * and shows the end message.
+     */
     private fun onShareEnded(ended: EndedShare<Uri>, toast: UiMessage?) {
         ShareStore(this).record(listOf(ended.share.id))
         if (ended.deleteTextFileNow) SharedTextFiles.delete(this, ended.share.id)
+        SharePreviews.end(this, ended.share.id)
         toast?.let(::shareToast)
     }
 

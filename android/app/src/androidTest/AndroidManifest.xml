@@ -6,5 +6,10 @@
             android:name="com.twidi.twicc.SlowShareProvider"
             android:authorities="${applicationId}.slow-share"
             android:exported="true" />
+        <!-- Test APK only: a foreign provider that serves the shared images of the preview tests. -->
+        <provider
+            android:name="com.twidi.twicc.ShareImageProvider"
+            android:authorities="${applicationId}.share-image"
+            android:exported="true" />
     </application>
 </manifest>

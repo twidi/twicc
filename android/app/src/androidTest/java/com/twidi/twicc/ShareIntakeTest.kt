@@ -117,6 +117,24 @@ class ShareIntakeTest {
         }
     }
 
+    @Test fun intakeRecordsTheMimeTypeOfEachFile() = withInstances(listOf("Only")) { _, forwarded ->
+        val photo = Uri.parse("content://${instrumentation.context.packageName}.share-image/photo.jpg")
+        context.startActivity(share().setType("image/jpeg")
+            .putExtra(Intent.EXTRA_STREAM, photo)
+            .putExtra(Intent.EXTRA_TEXT, "a".repeat(60_000))
+            .apply { clipData = ClipData.newRawUri(null, photo) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        val share = ShareIntents.read(forwarded.await())!!
+        try {
+            assertTrue(share.hasTextFile)
+            assertEquals(listOf("photo.jpg", "shared-text.txt"), share.files.map { it.name })
+            // The provider's getType for the image, the text file's own type for the large text.
+            assertEquals(listOf("image/jpeg", "text/plain"), share.files.map { it.mimeType })
+        } finally {
+            SharedTextFiles.delete(context, share.id)
+        }
+    }
+
     @Test fun ownProviderUriIsRejected() = withInstances(listOf("Only")) { _, forwarded ->
         val sound = Uri.parse("content://${context.packageName}.notification-sounds/beep")
         val text = Uri.parse("content://${context.packageName}.shared-text/00000000-0000-0000-0000-000000000000/x.txt")

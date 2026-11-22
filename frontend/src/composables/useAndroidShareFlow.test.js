@@ -61,7 +61,19 @@ function setup({
     attach = null,
     completeFailures = 0,
     completeHold = null,
+    previews = null,
+    previewTiming = undefined,
 } = {}) {
+    // Fake object URLs: `blob:test/<n>`, in creation order.
+    const created = []
+    const revoked = []
+    const objectUrls = {
+        create(blob) {
+            created.push(blob)
+            return `blob:test/${created.length}`
+        },
+        revoke(url) { revoked.push(url) },
+    }
     const log = []
     const shareRef = ref(share)
     const readyRef = ref(ready)
@@ -73,6 +85,12 @@ function setup({
                 if (answer instanceof Error) throw answer
                 if (answer?.promise) return { text: await answer.promise }
                 return { text: answer ?? '' }
+            }
+            if (command === 'share.preview') {
+                log.push(['preview', args.shareId, args.index])
+                const answer = previews ? previews(args.shareId, args.index) : { status: 'none' }
+                if (answer instanceof Error) throw answer
+                return answer?.promise ? await answer.promise : answer
             }
             if (command === 'share.complete' && completeHold) await completeHold.promise
             if (command === 'share.complete' && completeFailures > 0) {
@@ -114,11 +132,13 @@ function setup({
         },
         providerFor: projectId => { log.push(['provider', projectId]); return provider },
         navigate: target => log.push(['navigate', target]),
+        previewTiming,
+        objectUrls,
     })
     const input = fakeInput()
     flow.bindInput(input)
     const commands = name => log.filter(entry => entry[0] === name)
-    return { flow, shareRef, readyRef, storage, input, log, commands }
+    return { flow, shareRef, readyRef, storage, input, log, commands, created, revoked }
 }
 
 async function openOnSession(options) {
@@ -975,4 +995,221 @@ test('canAttach needs a target for the chosen mode', async () => {
     assert.equal(flow.canAttach.value, false)
     flow.target.projectId = 'p2'
     assert.equal(flow.canAttach.value, true)
+})
+
+// Previews (spec 6.11).
+
+// Three bytes, 0x00 0x01 0x02: `AAEC` in base64.
+const JPEG = 'data:image/jpeg;base64,AAEC'
+const PNG = 'data:image/png;base64,iVBO'
+const READY_JPEG = { status: 'ready', dataUrl: JPEG }
+const IMAGE_SHARE_FILES = [
+    { name: 'a.jpg', size: 1, mimeType: 'image/jpeg' },
+    { name: 'b.pdf', size: 2, mimeType: 'application/pdf' },
+    { name: 'c.png', size: 3, mimeType: 'image/png' },
+]
+
+function images(count) {
+    return Array.from({ length: count }, (_, index) => ({ name: `${index}.jpg`, size: 1, mimeType: 'image/jpeg' }))
+}
+
+/** A fake clock: `delay` records the wait and moves the clock forward; a request costs `requestMs`. */
+function fakeTiming() {
+    const timing = { time: 0, delays: [] }
+    timing.now = () => timing.time
+    timing.delay = async (ms) => {
+        timing.delays.push(ms)
+        timing.time += ms
+    }
+    return timing
+}
+
+test('previews load for the image files only, one request at a time, as object URLs', async () => {
+    const answers = { 0: deferred(), 2: deferred() }
+    const { flow, commands, created } = setup({
+        share: shareOf(ID_A, { files: IMAGE_SHARE_FILES }),
+        previews: (_id, index) => answers[index],
+    })
+    await settle()
+    assert.deepEqual(commands('preview'), [['preview', ID_A, 0]], 'the second image waits for the first answer')
+    answers[0].resolve(READY_JPEG)
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' })
+    assert.deepEqual(commands('preview'), [['preview', ID_A, 0], ['preview', ID_A, 2]], 'the pdf gets no request')
+    answers[2].resolve({ status: 'ready', dataUrl: PNG })
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1', 2: 'blob:test/2' })
+    assert.equal(commands('preview').length, 2)
+    // Each data URL is converted once to a Blob of its own type and bytes.
+    assert.deepEqual(created.map(blob => blob.type), ['image/jpeg', 'image/png'])
+    assert.deepEqual([...new Uint8Array(await created[0].arrayBuffer())], [0, 1, 2])
+})
+
+test('a share without an image file asks no preview', async () => {
+    // An older APK sends no mimeType at all: the page then asks nothing.
+    const { commands } = setup({ share: shareOf(ID_A, { files: [{ name: 'a.png', size: 1 }, { name: 'b.jpg', mimeType: null }] }) })
+    await settle()
+    assert.equal(commands('preview').length, 0)
+})
+
+test('only the first 20 image files get a preview', async () => {
+    const files = [...images(10), { name: 'doc.pdf', size: 1, mimeType: 'application/pdf' }, ...images(15)]
+    const { flow, commands } = setup({ share: shareOf(ID_A, { files }), previews: () => READY_JPEG })
+    await settle()
+    const asked = commands('preview').map(entry => entry[2])
+    assert.equal(asked.length, 20)
+    assert.deepEqual(asked, [...Array.from({ length: 10 }, (_, i) => i), ...Array.from({ length: 10 }, (_, i) => i + 11)])
+    assert.equal(Object.keys(flow.previews.value).length, 20)
+})
+
+test('a pending preview is asked again after 300 ms', async () => {
+    const timing = fakeTiming()
+    let calls = 0
+    const { flow, commands } = setup({
+        share: shareOf(ID_A, { files: [IMAGE_SHARE_FILES[0]] }),
+        previews: () => (++calls < 3 ? { status: 'pending' } : READY_JPEG),
+        previewTiming: timing,
+    })
+    await settle()
+    assert.equal(commands('preview').length, 3)
+    assert.deepEqual(timing.delays, [300, 300])
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' })
+})
+
+test('20 s without progress ends the previews', async () => {
+    const timing = fakeTiming()
+    const { flow, commands } = setup({
+        share: shareOf(ID_A, { files: images(3) }),
+        previews: (_id, index) => (index === 1 ? { status: 'pending' } : READY_JPEG),
+        previewTiming: timing,
+    })
+    await settle()
+    await settle()
+    const second = commands('preview').filter(entry => entry[2] === 1)
+    // Asked at 0, 300, …, 20 100 ms after the last progress: the first pending answer at 20 s or later ends it.
+    assert.equal(second.length, Math.ceil(20000 / 300) + 1)
+    assert.ok(timing.delays.every(ms => ms === 300))
+    assert.deepEqual(commands('preview').filter(entry => entry[2] === 2), [], 'a give-up ends the loop')
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' })
+    assert.equal(flow.error.value, null)
+})
+
+test('each answer that is not pending restarts the 20 s', async () => {
+    const timing = fakeTiming()
+    // Each image is pending for 15 s, then ready: 30 s in total, never 20 s without progress.
+    const readyAt = { 0: 15_000, 1: 30_000 }
+    const { flow } = setup({
+        share: shareOf(ID_A, { files: images(2) }),
+        previews: (_id, index) => (timing.time >= readyAt[index] ? READY_JPEG : { status: 'pending' }),
+        previewTiming: timing,
+    })
+    await settle()
+    await settle()
+    assert.deepEqual(Object.keys(flow.previews.value), ['0', '1'])
+})
+
+test('a none preview is not asked again', async () => {
+    const { flow, commands } = setup({
+        share: shareOf(ID_A, { files: [IMAGE_SHARE_FILES[0]] }),
+        previews: () => ({ status: 'none' }),
+    })
+    await settle()
+    assert.equal(commands('preview').length, 1)
+    assert.deepEqual(flow.previews.value, {})
+})
+
+test('a bridge timeout skips that image and goes on', async () => {
+    const { flow, commands } = setup({
+        share: shareOf(ID_A, { files: IMAGE_SHARE_FILES }),
+        previews: (_id, index) => (index === 0 ? localUiError('common.android.errors.unreachable') : { status: 'ready', dataUrl: PNG }),
+    })
+    await settle()
+    assert.deepEqual(commands('preview').map(entry => entry[2]), [0, 2])
+    assert.deepEqual(flow.previews.value, { 2: 'blob:test/1' })
+    assert.equal(flow.error.value, null)
+})
+
+test('a bridge without share.preview or an ended share stops the previews silently', async () => {
+    // A 0.5.36 APK answers actionFailed to the unknown command; a bridge without
+    // the share family answers updateApp; an ended share answers unknownShare.
+    for (const key of [
+        'common.android.errors.actionFailed', 'android.share.errors.updateApp',
+        'android.share.errors.unknownShare', 'common.android.errors.closed',
+    ]) {
+        const { flow, commands } = setup({
+            share: shareOf(ID_A, { files: IMAGE_SHARE_FILES, hasText: true }),
+            texts: { [ID_A]: 'hello' },
+            previews: () => localUiError(key),
+        })
+        await settle()
+        assert.equal(commands('preview').length, 1, `${key}: the other image is not asked`)
+        assert.deepEqual(flow.previews.value, {}, key)
+        assert.equal(flow.open.value, true, key)
+        assert.equal(flow.error.value, null, key)
+        assert.equal(flow.textError.value, null, key)
+        assert.equal(flow.text.value, 'hello', key)
+    }
+})
+
+test('previews belong to one share: reset and revoked on a change, late answers ignored', async () => {
+    const late = deferred()
+    const { flow, shareRef, commands, created, revoked } = setup({
+        share: shareOf(ID_A, { files: images(2) }),
+        previews: (id, index) => (id === ID_A ? (index === 0 ? READY_JPEG : late) : { status: 'ready', dataUrl: PNG }),
+    })
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' })
+    assert.deepEqual(commands('preview'), [['preview', ID_A, 0], ['preview', ID_A, 1]])
+    shareRef.value = shareOf(ID_B, { files: [IMAGE_SHARE_FILES[0]] })
+    await nextTick()
+    assert.deepEqual(flow.previews.value, {})
+    assert.deepEqual(revoked, ['blob:test/1'], 'the old share URLs are revoked')
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/2' })
+    late.resolve(READY_JPEG)
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/2' }, 'the old share answer is dropped')
+    assert.equal(created.length, 2, 'and never converted')
+    assert.deepEqual(commands('preview').map(entry => entry[1]), [ID_A, ID_A, ID_B])
+})
+
+test('dispose revokes every preview and stops the requests', async () => {
+    const hold = deferred()
+    const { flow, commands, created, revoked } = setup({
+        share: shareOf(ID_A, { files: images(3) }),
+        previews: (_id, index) => (index === 0 ? READY_JPEG : hold),
+    })
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' })
+    flow.dispose()
+    assert.deepEqual(revoked, ['blob:test/1'])
+    assert.deepEqual(flow.previews.value, {})
+    hold.resolve(READY_JPEG)
+    await settle()
+    assert.equal(created.length, 1)
+    assert.equal(commands('preview').length, 2)
+})
+
+test('previews load only while the dialog is open, and resume on reopen', async () => {
+    const hold = deferred()
+    const { flow, readyRef, commands } = setup({
+        ready: false,
+        share: shareOf(ID_A, { files: IMAGE_SHARE_FILES }),
+        previews: (_id, index) => (index === 0 ? hold : { status: 'ready', dataUrl: PNG }),
+    })
+    await settle()
+    assert.equal(commands('preview').length, 0, 'no preview while hidden')
+    readyRef.value = true
+    await settle()
+    assert.deepEqual(commands('preview'), [['preview', ID_A, 0]])
+    readyRef.value = false
+    await nextTick()
+    hold.resolve(READY_JPEG)
+    await settle()
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1' }, 'an answer for the same share is kept')
+    assert.equal(commands('preview').length, 1, 'the next image waits for the reopen')
+    readyRef.value = true
+    await settle()
+    assert.deepEqual(commands('preview').map(entry => entry[2]), [0, 2], 'a loaded preview is not asked again')
+    assert.deepEqual(flow.previews.value, { 0: 'blob:test/1', 2: 'blob:test/2' })
 })

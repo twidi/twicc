@@ -250,7 +250,7 @@ private object ShareIntake {
                 try {
                     val uri = SharedTextFiles.write(context, shareId, plan.fileName, plan.content)
                     val size = SharedTextFiles.file(context, shareId, plan.fileName)?.length()
-                    textFile = uri to ShareFile(plan.fileName, size)
+                    textFile = uri to ShareFile(plan.fileName, size, SharedTextFiles.MIME_TYPE)
                 } catch (error: Exception) {
                     textFileFailed = true
                     SharedTextFiles.delete(context, shareId)
@@ -287,8 +287,9 @@ private object ShareIntake {
         false
     }
 
-    private fun describe(context: Context, uri: Uri): ShareFile =
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+    private fun describe(context: Context, uri: Uri): ShareFile {
+        val described = context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { cursor ->
                 if (!cursor.moveToFirst()) return@use ShareFile(null, null)
                 val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -299,4 +300,8 @@ private object ShareIntake {
                 )
             }
             ?: ShareFile(null, null)
+        // Optional: a provider whose getType fails keeps the file, without a preview (spec 6.11).
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.takeIf(String::isNotBlank)
+        return described.copy(mimeType = mimeType)
+    }
 }

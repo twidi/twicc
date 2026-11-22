@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { localUiError } from '../i18n/uiMessages.js'
 import {
-    HANDLED_SHARES_KEY, SHARE_TOKEN_PREFIX, cancelShare, completeShare, isShareHandled, markShareHandled,
-    readShareText, shareAcceptToken,
+    HANDLED_SHARES_KEY, SHARE_TOKEN_PREFIX, cancelShare, completeShare, isPreviewableShareFile, isShareHandled,
+    markShareHandled, previewDataUrlToBlob, readSharePreview, readShareText, shareAcceptToken,
 } from './androidShare.js'
 
 function memoryStorage(initial = {}) {
@@ -73,4 +74,64 @@ test('share commands send the share id and read the text', async () => {
     ])
     const malformed = { async request() { return {} } }
     await assert.rejects(readShareText(malformed, 's1'), error => error.uiMessage?.key === 'common.android.errors.actionFailed')
+})
+
+test('preview request sends the share id and the index', async () => {
+    const calls = []
+    const client = { async request(command, args) {
+        calls.push([command, args])
+        return { status: 'ready', dataUrl: 'data:image/jpeg;base64,AAAA' }
+    } }
+    assert.deepEqual(await readSharePreview(client, 's1', 2), { status: 'ready', dataUrl: 'data:image/jpeg;base64,AAAA' })
+    assert.deepEqual(calls, [['share.preview', { shareId: 's1', index: 2 }]])
+})
+
+test('preview statuses', async () => {
+    const answer = state => ({ async request() { return state } })
+    assert.deepEqual(await readSharePreview(answer({ status: 'pending' }), 's1', 0), { status: 'pending', dataUrl: null })
+    assert.deepEqual(await readSharePreview(answer({ status: 'none' }), 's1', 0), { status: 'none', dataUrl: null })
+    assert.deepEqual(
+        await readSharePreview(answer({ status: 'ready', dataUrl: 'data:image/png;base64,iVBO' }), 's1', 0),
+        { status: 'ready', dataUrl: 'data:image/png;base64,iVBO' },
+    )
+})
+
+test('a malformed or foreign preview reads as none', async () => {
+    const answer = state => ({ async request() { return state } })
+    for (const state of [
+        null, {}, { status: 'unknown' }, { status: 'ready' }, { status: 'ready', dataUrl: 42 },
+        { status: 'ready', dataUrl: 'https://example.com/a.jpg' },
+        { status: 'ready', dataUrl: 'data:text/html;base64,PGI+' },
+        { status: 'ready', dataUrl: 'data:image/svg+xml;base64,PHN2Zz4=' },
+        { status: 'ready', dataUrl: 'javascript:alert(1)' },
+    ]) {
+        assert.deepEqual(await readSharePreview(answer(state), 's1', 0), { status: 'none', dataUrl: null }, JSON.stringify(state))
+    }
+})
+
+test('a preview bridge error rejects', async () => {
+    const client = { async request() { throw localUiError('android.share.errors.updateApp') } }
+    await assert.rejects(readSharePreview(client, 's1', 0), error => error.uiMessage?.key === 'android.share.errors.updateApp')
+})
+
+test('only image files are previewable', () => {
+    for (const mimeType of ['image/jpeg', 'image/png', 'IMAGE/HEIC']) {
+        assert.equal(isPreviewableShareFile({ name: 'a', mimeType }), true, mimeType)
+    }
+    for (const file of [
+        null, {}, { name: 'a.jpg' }, { name: 'a.jpg', mimeType: null }, { mimeType: 'text/plain' },
+        { mimeType: 'application/image' }, { mimeType: 42 },
+    ]) {
+        assert.equal(isPreviewableShareFile(file), false, JSON.stringify(file))
+    }
+})
+
+test('a preview data URL becomes a blob of its type and bytes', async () => {
+    const jpeg = previewDataUrlToBlob('data:image/jpeg;base64,AAEC/w==')
+    assert.equal(jpeg.type, 'image/jpeg')
+    assert.deepEqual([...new Uint8Array(await jpeg.arrayBuffer())], [0, 1, 2, 255])
+    assert.equal(previewDataUrlToBlob('data:image/png;base64,').type, 'image/png')
+    for (const url of ['data:image/svg+xml;base64,AA==', 'https://example.com/a.png', '', null]) {
+        assert.throws(() => previewDataUrlToBlob(url), String(url))
+    }
 })

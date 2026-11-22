@@ -10,6 +10,7 @@
  * input's `click()` synchronously (the file prompt needs a user activation).
  */
 import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { resolveUiMessage } from '../../i18n/uiMessages'
 import { useDataStore, ALL_PROJECTS_ID } from '../../stores/data'
@@ -17,7 +18,7 @@ import { useSettingsStore } from '../../stores/settings'
 import { getProviderOptions } from '../../providers'
 import { getAndroidAppClient } from '../../utils/androidAppClient.js'
 import { activeProviderForProject } from '../../utils/activeProvider'
-import { formatAttachmentSize } from '../../utils/composerAttachments'
+import { shareFileStripItems } from '../../utils/androidShareStrip'
 import { selectedRowSession } from '../../utils/sessionPickerRows'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
 import { ensureProjectTrust } from '../../composables/useTrustGate'
@@ -25,16 +26,18 @@ import { useAttachFile } from '../../composables/useAttachFile'
 import { useAndroidShareFlow } from '../../composables/useAndroidShareFlow'
 import { usePickerScope } from '../../composables/usePickerScope'
 import { useSessionPickerRows } from '../../composables/useSessionPickerRows'
+import AttachmentStrip from '../media/AttachmentStrip.vue'
 import ProjectTargetSelect from '../project/ProjectTargetSelect.vue'
 import SessionPicker from '../session/picker/SessionPicker.vue'
 
 const props = defineProps({
-    /** The pending share `{ id, files: [{ name, size }], hasText }` (AndroidAppMenu), or null. */
+    /** The pending share `{ id, files: [{ name, size, mimeType }], hasText }` (AndroidAppMenu), or null. */
     share: { type: Object, default: null },
     /** The app is reconnecting to the backend: the dialog hides, the share stays pending. */
     connecting: { type: Boolean, default: false },
 })
 
+const { t } = useI18n()
 const dataStore = useDataStore()
 const settingsStore = useSettingsStore()
 const route = useRoute()
@@ -63,7 +66,7 @@ const flow = useAndroidShareFlow({
     }),
     navigate: target => router.push(sessionRouteLocation(target, route)),
 })
-const { open, mode, target, textError, phase, error, canAttach, displayedShare, freshOpens } = flow
+const { open, mode, target, textError, phase, error, canAttach, displayedShare, freshOpens, previews } = flow
 
 const dialogRef = ref(null)
 const inputRef = ref(null)
@@ -104,12 +107,12 @@ function applyPickerDefaults() {
 }
 watch(freshOpens, (count) => { if (count > 0) applyPickerDefaults() }, { immediate: true })
 
-// The displayed share: a running attempt keeps its own until it ends.
-const files = computed(() => (Array.isArray(displayedShare.value?.files) ? displayedShare.value.files : []))
-
-function fileSize(size) {
-    return Number.isFinite(size) ? formatAttachmentSize(size) : null
-}
+// The displayed share (a running attempt keeps its own until it ends), as
+// read-only strip tiles: an image thumbnail once its native preview is ready,
+// which a click opens in the global media preview.
+const fileItems = computed(() =>
+    shareFileStripItems(displayedShare.value?.files, previews.value, t('android.shareDialog.unnamedFile')),
+)
 
 function onModeChange(event) {
     // A radio's own change bubbles here too: only the group's counts.
@@ -151,13 +154,7 @@ onMounted(() => flow.bindInput(inputRef.value))
         @wa-after-hide="onAfterHide"
     >
         <div class="asd-content">
-            <ul v-if="files.length" class="asd-files">
-                <li v-for="(entry, index) in files" :key="index" class="asd-file">
-                    <wa-icon name="file" class="asd-file__icon"></wa-icon>
-                    <span class="asd-file__name">{{ entry.name || $t('android.shareDialog.unnamedFile') }}</span>
-                    <span class="asd-file__size">{{ fileSize(entry.size) ?? $t('android.shareDialog.unknownSize') }}</span>
-                </li>
-            </ul>
+            <AttachmentStrip v-if="fileItems.length" :items="fileItems" />
             <p v-if="displayedShare?.hasText" class="asd-text-note">{{ $t('android.shareDialog.textNote') }}</p>
 
             <wa-radio-group
@@ -227,34 +224,16 @@ onMounted(() => flow.bindInput(inputRef.value))
 .android-share-dialog {
     --width: min(640px, calc(100vw - 2rem));
 }
+/* The footer already restores the spacing above the actions (App.vue); the
+   body's own bottom padding doubled it under the session picker. */
+.android-share-dialog::part(body) {
+    padding-block-end: 0;
+}
 .asd-content {
     display: flex;
     flex-direction: column;
     gap: var(--wa-space-s);
 }
-.asd-files {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--wa-space-2xs);
-}
-.asd-file {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    min-width: 0;
-}
-.asd-file__icon { flex: none; color: var(--wa-color-text-quiet); }
-.asd-file__name {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.asd-file__size { flex: none; color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); }
 .asd-text-note { margin: 0; color: var(--wa-color-text-quiet); }
 .asd-text-error {
     display: flex;
