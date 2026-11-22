@@ -4751,5 +4751,16 @@
     "android.share.shareAgain": "Partagez à nouveau.",
     "android.share.errors.updateApp": "Mettez à jour l’application TwiCC pour partager des fichiers.",
     "android.share.errors.unknownShare": "Ce partage n’est plus disponible.",
+    "android.shareDialog.title": "Partager vers une session",
+    "android.shareDialog.textNote": "Le texte sera ajouté au message.",
+    "android.shareDialog.existingSession": "Session existante",
+    "android.shareDialog.newSession": "Nouvelle session",
+    "android.shareDialog.attach": "Joindre",
+    "android.shareDialog.preparing": "Préparation des fichiers…",
+    "android.shareDialog.unnamedFile": "Fichier sans nom",
+    "android.shareDialog.unknownSize": "Taille inconnue",
+    "android.shareDialog.errors.noFiles": "Les fichiers partagés ne sont pas arrivés. Réessayez.",
+    "android.shareDialog.errors.attachFailed": "Le partage n’a pas pu être joint. Rien n’a été ajouté. Réessayez.",
+    "android.shareDialog.errors.noProvider": "Aucun fournisseur actif n'est disponible. Activez un fournisseur pour continuer.",
     "android.speech.errors.cookieSupport": "La lecture native nécessite un WebView avec la prise en charge de GET_COOKIE_INFO. Mettez à jour Android System WebView."
 }

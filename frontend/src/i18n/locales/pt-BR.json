@@ -4751,5 +4751,16 @@
     "android.share.shareAgain": "Compartilhe novamente.",
     "android.share.errors.updateApp": "Atualize o aplicativo TwiCC para compartilhar arquivos.",
     "android.share.errors.unknownShare": "Este compartilhamento não está mais disponível.",
+    "android.shareDialog.title": "Compartilhar em uma sessão",
+    "android.shareDialog.textNote": "O texto será adicionado à mensagem.",
+    "android.shareDialog.existingSession": "Sessão existente",
+    "android.shareDialog.newSession": "Nova sessão",
+    "android.shareDialog.attach": "Anexar",
+    "android.shareDialog.preparing": "Preparando arquivos…",
+    "android.shareDialog.unnamedFile": "Arquivo sem nome",
+    "android.shareDialog.unknownSize": "Tamanho desconhecido",
+    "android.shareDialog.errors.noFiles": "Os arquivos compartilhados não chegaram. Tente novamente.",
+    "android.shareDialog.errors.attachFailed": "Não foi possível anexar o compartilhamento. Nada foi adicionado. Tente novamente.",
+    "android.shareDialog.errors.noProvider": "Nenhum provedor ativo está disponível. Ative um provedor para continuar.",
     "android.speech.errors.cookieSupport": "A leitura nativa exige um WebView com suporte a GET_COOKIE_INFO. Atualize o Android System WebView."
 }

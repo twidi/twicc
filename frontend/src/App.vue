@@ -68,6 +68,7 @@ import { isShortcutEnabled } from './utils/shortcutGate.js'
 import { useSessionSwitcher } from './composables/useSessionSwitcher'
 import BrandLogo from './components/ui/BrandLogo.vue'
 import AndroidAppMenu from './components/sidebar/AndroidAppMenu.vue'
+import AndroidShareDialog from './components/app/AndroidShareDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -871,6 +872,8 @@ const toastTheme = computed(() => {
         :session-ready="isAppReady && !isConnecting && !!dataStore.getSession(route.params.sessionId)"
         :backend-version="(isAppReady ? dataStore.currentVersion : null) || authStore.serverVersion || ''"
         @share="androidShare = $event" />
+    <!-- Android share: attach what the share sheet sent to a session composer. -->
+    <AndroidShareDialog v-if="isAppReady" :share="androidShare" :connecting="isConnecting" />
 
     <!-- Provider activation: non-dismissible first-run / recovery dialog -->
     <ProviderActivationDialog v-if="isAppReady" />

@@ -4751,5 +4751,16 @@
     "android.share.shareAgain": "Share again.",
     "android.share.errors.updateApp": "Update the TwiCC app to share files.",
     "android.share.errors.unknownShare": "This share is no longer available.",
+    "android.shareDialog.title": "Share to a session",
+    "android.shareDialog.textNote": "Text will be added to the message.",
+    "android.shareDialog.existingSession": "Existing session",
+    "android.shareDialog.newSession": "New session",
+    "android.shareDialog.attach": "Attach",
+    "android.shareDialog.preparing": "Preparing files…",
+    "android.shareDialog.unnamedFile": "Unnamed file",
+    "android.shareDialog.unknownSize": "Unknown size",
+    "android.shareDialog.errors.noFiles": "The shared files did not arrive. Try again.",
+    "android.shareDialog.errors.attachFailed": "The share could not be attached. Nothing was added. Try again.",
+    "android.shareDialog.errors.noProvider": "No active provider is available. Activate a provider to continue.",
     "android.speech.errors.cookieSupport": "Native speech requires a WebView with GET_COOKIE_INFO support. Update Android System WebView."
 }

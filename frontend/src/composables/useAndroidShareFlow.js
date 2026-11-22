@@ -1,0 +1,299 @@
+/**
+ * useAndroidShareFlow — the state and the attempts of the Android share dialog
+ * (spec 2026-11-21-android-share-to-session, section 6.6).
+ *
+ * The dialog (`AndroidShareDialog.vue`) only renders this state. Every
+ * dependency is injected, so `node --test` drives the whole flow with stubs.
+ *
+ * Open state. `open` is a ref the flow sets: the handled set lives in
+ * `localStorage`, which is not reactive. The dialog is open while the app is
+ * ready and a pending share is neither handled (a previous page attached it)
+ * nor closed in this page (cancelled or attached). `ready` turning false only
+ * hides the dialog: the share stays pending and a running attempt goes on.
+ * Everything is keyed on `share.id`: the menu re-emits a new object with the
+ * same id on each refresh.
+ *
+ * Attempts. Each confirm starts one attempt with its own identity, the share
+ * id frozen at its start and the text loaded at that moment. Events of an
+ * older attempt are ignored. `phase` is `files` while the hidden input waits
+ * for the shared files (Cancel enabled), `attaching` from the files to the
+ * end (Cancel and close disabled), else `idle`.
+ */
+import { computed, reactive, ref, toValue, watch } from 'vue'
+import { localUiMessage } from '../i18n/uiMessages.js'
+import {
+    cancelShare, completeShare, isShareHandled, markShareHandled, readShareText, shareAcceptToken,
+} from '../utils/androidShare.js'
+import { formatSharedTextBlock } from '../utils/sharedTextBlock.js'
+
+const CLOSED_IDS_LIMIT = 20
+const ERROR_NO_FILES = 'android.shareDialog.errors.noFiles'
+const ERROR_ATTACH_FAILED = 'android.shareDialog.errors.attachFailed'
+const ERROR_NO_PROVIDER = 'android.shareDialog.errors.noProvider'
+
+/**
+ * @param {object} options
+ * @param {*} options.share - ref or getter: the pending share `{ id, files, hasText }`, or null.
+ * @param {*} options.ready - ref or getter: the app is connected and the projects are loaded.
+ * @param {{ request: Function }} options.client - the Android bridge client.
+ * @param {Storage|null} options.storage - where the handled set lives (`localStorage`).
+ * @param {(sessionId: string, file: File) => Promise<{ record: Object } | { error: Error }>} options.attachFile
+ * @param {object} options.store - the data store (`getSession`, `createDraftSession`,
+ *   `deleteDraftSession`, `releaseAttachments`, `appendDraftMessage`).
+ * @param {(projectId: string) => Promise<{ state: (boolean|null) } | false>} options.ensureTrust
+ * @param {(projectId: string) => (string|null)} options.providerFor - the active provider of a new draft.
+ * @param {(target: { id: string, project_id: string }) => void} options.navigate - open the session composer.
+ */
+export function useAndroidShareFlow({ share, ready, client, storage, attachFile, store, ensureTrust, providerFor, navigate }) {
+    const open = ref(false)
+    const mode = ref('existing')
+    const target = reactive({ sessionId: null, projectId: null })
+    const text = ref('')
+    const textLoaded = ref(false)
+    const textError = ref(null)
+    const phase = ref('idle')
+    const error = ref(null)
+
+    // The share id whose text state (`text`, `textLoaded`, `textError`) is held.
+    let currentShareId = null
+    let textRequested = false
+    // Ids cancelled or attached in this page: the menu reports them until its
+    // next refresh, and the dialog must not reopen on them.
+    const closedIds = []
+    // The next opening starts with an empty target: true at start, after a
+    // close of the flow's own (cancel, success) and when the share ends.
+    let fresh = true
+    let attempt = null
+    const boundInputs = new WeakSet()
+
+    const canAttach = computed(() =>
+        open.value
+        && phase.value === 'idle'
+        && textLoaded.value
+        && !textError.value
+        && (mode.value === 'existing' ? !!target.sessionId : !!target.projectId),
+    )
+
+    function shareId() {
+        return toValue(share)?.id ?? null
+    }
+
+    function rememberClosed(id) {
+        if (!closedIds.includes(id)) closedIds.push(id)
+        if (closedIds.length > CLOSED_IDS_LIMIT) closedIds.shift()
+    }
+
+    function loadText(current) {
+        textRequested = true
+        if (!current.hasText) {
+            textLoaded.value = true
+            return
+        }
+        const id = current.id
+        readShareText(client, id).then((value) => {
+            if (currentShareId !== id) return
+            text.value = value
+            textLoaded.value = true
+        }, (failure) => {
+            if (currentShareId !== id) return
+            // A local message keeps its identity (it follows the UI language);
+            // a plain remote text is shown as it came.
+            textError.value = failure?.uiMessage
+                || (typeof failure?.message === 'string' && failure.message)
+                || localUiMessage('common.android.errors.actionFailed')
+        })
+    }
+
+    /** Bring `open` and the text state in line with the current share and readiness. */
+    function sync() {
+        const current = toValue(share) ?? null
+        const id = current?.id ?? null
+        if (id !== currentShareId) {
+            currentShareId = id
+            textRequested = false
+            text.value = ''
+            textLoaded.value = false
+            textError.value = null
+            error.value = null
+            if (!id) fresh = true
+        }
+        if (!id || closedIds.includes(id)) {
+            open.value = false
+            return
+        }
+        if (isShareHandled(storage, id)) {
+            // A previous page attached it: the native side missed the complete.
+            completeShare(client, id).catch(() => {})
+            open.value = false
+            return
+        }
+        if (!toValue(ready)) {
+            open.value = false
+            return
+        }
+        if (fresh) {
+            mode.value = 'existing'
+            target.sessionId = null
+            target.projectId = null
+        }
+        fresh = false
+        open.value = true
+        if (!textRequested) loadText(current)
+    }
+
+    watch([shareId, () => !!toValue(ready)], sync, { immediate: true })
+
+    function onInputEvent(event) {
+        const current = attempt
+        if (!current?.waiting) return
+        current.waiting = false
+        const files = event.type === 'change' ? Array.from(event.target?.files ?? []) : []
+        if (files.length) phase.value = 'attaching'
+        current.resolveFiles(files)
+    }
+
+    /** Register the hidden input's listeners (once per input; call it on mount). */
+    function bindInput(input) {
+        if (!input || boundInputs.has(input)) return
+        boundInputs.add(input)
+        input.addEventListener('change', onInputEvent)
+        input.addEventListener('cancel', onInputEvent)
+    }
+
+    /** End `current` when it is still the running attempt. */
+    function finish(current, errorKey = null) {
+        if (attempt !== current) return
+        attempt = null
+        phase.value = 'idle'
+        if (errorKey) error.value = localUiMessage(errorKey)
+    }
+
+    /** Put the target composer back as it was (same mapping as the peer dialog's rollbackDelivery). */
+    async function rollback(sessionId, added, ownDraft) {
+        if (ownDraft) {
+            store.deleteDraftSession(sessionId, { releaseAttachments: true })
+            return
+        }
+        try {
+            await store.releaseAttachments(added.map(record => ({ bucket: record.bucket, id: record.id })))
+        } catch { /* Best effort, like the peer dialog: the attempt already failed. */ }
+    }
+
+    async function run(current) {
+        let files = []
+        if (current.hasFiles) {
+            files = await current.files
+            if (attempt !== current) return
+            if (!files?.length) return finish(current, ERROR_NO_FILES)
+        }
+        let sessionId = null
+        let projectId = null
+        let ownDraft = false
+        const added = []
+        try {
+            if (current.mode === 'new') {
+                const provider = providerFor(current.projectId)
+                if (!provider) return finish(current, ERROR_NO_PROVIDER)
+                const gate = await ensureTrust(current.projectId)
+                // Backed out of the trust dialog: the files are dropped, the dialog stays.
+                if (!gate) return finish(current)
+                sessionId = store.createDraftSession(current.projectId, gate.state, provider)
+                projectId = current.projectId
+                ownDraft = true
+            } else {
+                const session = store.getSession(current.sessionId)
+                if (!session) return finish(current, ERROR_ATTACH_FAILED)
+                sessionId = session.id
+                projectId = session.project_id
+            }
+            // All or nothing: one local failure rolls back every file added here.
+            for (const picked of files) {
+                const result = await attachFile(sessionId, picked)
+                if (!result?.record) throw result?.error ?? new Error('attach failed')
+                added.push(result.record)
+            }
+            if (current.text) await store.appendDraftMessage(sessionId, formatSharedTextBlock(current.text))
+        } catch {
+            if (sessionId != null) await rollback(sessionId, added, ownDraft)
+            return finish(current, ERROR_ATTACH_FAILED)
+        }
+        // Handled first: a failed complete undoes nothing, and a later page
+        // sends it again instead of attaching twice.
+        markShareHandled(storage, current.shareId)
+        rememberClosed(current.shareId)
+        completeShare(client, current.shareId).catch(() => {})
+        finish(current)
+        const id = shareId()
+        if (!id || id === current.shareId) fresh = true
+        // Closes the dialog, or keeps it open on a newer pending share.
+        sync()
+        navigate({ id: sessionId, project_id: projectId })
+    }
+
+    /**
+     * Start an attempt. Synchronous up to `input.click()`: the file prompt
+     * needs the user activation of the click that calls it.
+     */
+    function confirm(input) {
+        if (!canAttach.value) return
+        const current = toValue(share)
+        const started = {
+            shareId: current.id,
+            text: text.value,
+            hasFiles: (current.files?.length ?? 0) > 0,
+            mode: mode.value,
+            sessionId: target.sessionId,
+            projectId: target.projectId,
+            waiting: false,
+            files: null,
+            resolveFiles: null,
+        }
+        attempt = started
+        error.value = null
+        if (started.hasFiles) {
+            started.files = new Promise((resolve) => { started.resolveFiles = resolve })
+            started.waiting = true
+            phase.value = 'files'
+            // Chromium fires `cancel`, not `change`, when the same files come back.
+            input.value = ''
+            input.accept = shareAcceptToken(started.shareId)
+            input.click()
+        } else {
+            phase.value = 'attaching'
+        }
+        void run(started)
+    }
+
+    /** The Cancel button: end the attempt, cancel the share, close. Ignored while attaching. */
+    function cancel() {
+        if (!open.value || phase.value === 'attaching') return
+        const current = attempt
+        if (current) {
+            attempt = null
+            current.waiting = false
+            current.resolveFiles?.(null)
+        }
+        phase.value = 'idle'
+        error.value = null
+        const id = shareId()
+        if (id) {
+            rememberClosed(id)
+            cancelShare(client, id).catch(() => {})
+        }
+        fresh = true
+        open.value = false
+    }
+
+    /**
+     * The dialog's `wa-hide`: Escape, the close button, or the flow's own
+     * `open = false`. Returns whether to prevent the close.
+     */
+    function onHide() {
+        if (!open.value) return { prevent: false }
+        if (phase.value === 'attaching') return { prevent: true }
+        cancel()
+        return { prevent: false }
+    }
+
+    return { open, mode, target, text, textLoaded, textError, phase, error, canAttach, bindInput, confirm, cancel, onHide }
+}
