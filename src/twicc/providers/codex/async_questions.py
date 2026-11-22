@@ -218,7 +218,9 @@ def _reconstruct_question_history(stored: dict) -> list[dict]:
     Generated goal returns never override a runtime owner. Rebuilding this view
     on every merge avoids retaining stale inferred links after line remapping.
     """
-    ordered = _ordered(deepcopy(list(stored.values())))
+    # The view below only sets top-level ``data`` keys: one copied level keeps ``stored`` intact
+    # without a deep copy of every fact (the facts of a long session weigh megabytes).
+    ordered = _ordered([{**fact, "data": dict(fact["data"])} for fact in stored.values()])
     owned_turns = set()
     for fact in ordered:
         if fact["kind"] in {"live_owner", "settlement_decision"}:
@@ -524,6 +526,11 @@ def _submissions(facts: dict) -> list[dict]:
                 None,
             )
         if matching is not None:
+            if matching is facts[matching["key"]]:
+                # Copy on write: ``facts`` may share its fact objects with the caller's state.
+                matching = {**matching, "data": dict(matching["data"])}
+                facts[matching["key"]] = matching
+                sends[matching["data"].get("request_id", matching["key"][5:])] = matching
             matching["data"]["source_item_id"] = fact.get("item_id")
             matching["data"]["status"] = "accepted"
             linked.add(fact["key"])
@@ -590,7 +597,9 @@ def build_question_boundary(
 
 def reduce_question_state(state: dict, facts: list[QuestionFact]) -> dict:
     """Merge durable facts and derive immediately ready/sent/dismissed batches."""
-    stored = deepcopy(state.get("facts", {}))
+    # A shallow copy: ``state`` stays unchanged because a merged fact is a new object
+    # (``_merge_fact`` copies the old one) and ``_submissions`` copies a fact before its update.
+    stored = dict(state.get("facts", {}))
     for fact in facts:
         incoming = deepcopy(fact._asdict())
         old = stored.get(fact.key)

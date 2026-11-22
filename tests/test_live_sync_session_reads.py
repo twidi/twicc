@@ -445,8 +445,9 @@ BUDGETS: dict[tuple[str, str], int] = {
     # group, needs no second-pass write at all.
     # The promotion of hot contents reads nothing when the insertion reused no compressed row.
     # The slice never reloads its session row after the contribution changes.
+    # A Codex line's question facts are stored with one UPDATE, without reading the state row back.
     ("claude_code", "root"): 33,
-    ("codex", "root"): 35,
+    ("codex", "root"): 32,
     ("claude_code", "child"): 40,
     ("codex", "child"): 32,
 }

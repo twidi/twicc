@@ -74,10 +74,16 @@ def _snapshot(session: Session | None, state: dict) -> dict:
     }
 
 
+def _write_state(session: Session, state: dict) -> None:
+    """Store the state without first reading the row back: it can weigh megabytes."""
+    if not AsyncQuestionState.objects.filter(session=session).update(state=state):
+        AsyncQuestionState.objects.create(session=session, state=state)
+
+
 def _merge(session: Session, state: dict, facts: list[QuestionFact]) -> dict:
     merged = reduce_question_state(state, facts)
     if merged != state:
-        AsyncQuestionState.objects.update_or_create(session=session, defaults={"state": merged})
+        _write_state(session, merged)
         from twicc.providers.codex.question_snapshots import publish_question_snapshot_on_commit
 
         publish_question_snapshot_on_commit(session.id, _snapshot(session, merged))
@@ -172,7 +178,7 @@ def refresh_question_widget_snapshot(session_id: str, *, previous_enabled: bool)
         return
     state = _state(session_id)
     state["revision"] += 1
-    AsyncQuestionState.objects.update_or_create(session=session, defaults={"state": state})
+    _write_state(session, state)
     from twicc.providers.codex.question_snapshots import publish_question_snapshot_on_commit
 
     publish_question_snapshot_on_commit(session_id, _snapshot(session, state))

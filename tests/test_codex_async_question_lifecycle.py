@@ -979,3 +979,55 @@ def test_confirmed_stop_releases_ambiguous_question_without_inventing_owner():
     assert sum("t2" in fact["data"]["turn_ids"] for fact in returns) == 1
     assert facts["return:recovered-stop:t2"]["data"]["turn_ids"] == ["t2"]
     assert agent._async_question_pending_owners is False
+
+
+def test_reducing_and_building_a_boundary_never_change_the_given_state():
+    """The reducer copies on write: it shares the caller's facts and never changes them.
+
+    The records cover the three in-place updates of the derived views: a send linked to
+    its source line, a turn end inside an active goal, and an internal successor submission.
+    """
+    from twicc.providers.codex.agent.agent import _AUTO_REVIEW_RETRY_PROMPT
+
+    context = {
+        "timestamp": "2026-10-05T09:12:04Z",
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": '<codex_internal_context source="goal"><objective>Build</objective></codex_internal_context>',
+            }],
+        },
+    }
+    state = replay([
+        record("thread_goal_updated", second=0, goal={"id": "g1", "status": "active", "objective": "Build"}),
+        question(), record("task_complete", second=2), record("task_started", turn="t2", second=3), context,
+        user(_AUTO_REVIEW_RETRY_PROMPT, second=5), record("task_complete", turn="t2", second=6),
+        record("thread_goal_updated", turn="t2", second=7, goal={"id": "g1", "status": "complete"}),
+    ])
+    send = protocol.QuestionFact(
+        "send:s1", "user_submission", "2026-10-05T09:12:08Z", None, None, None,
+        {"request_id": "s1", "origin": "human", "origin_source": "live", "status": "uncertain",
+         "client_message_id": "s1", "boundary": {"at": "2026-10-05T09:12:08Z", "line": None, "batch_ids": []}},
+    )
+    state = protocol.reduce_question_state(state, [send])
+    source = protocol.QuestionFact(
+        "user:u9", "user_submission", "2026-10-05T09:12:09Z", "t3", "u9", 20,
+        {"source": "jsonl", "origin": "human", "client_message_id": "s1"},
+    )
+    before = orjson.dumps(state)
+    # The history view's own marks never reach the stored facts.
+    assert "goal_active" not in state["facts"]["end:t1"]["data"]
+    assert "continuation_from_turn_id" not in state["facts"]["user:u1"]["data"]
+
+    merged = protocol.reduce_question_state(state, [source])
+    assert orjson.dumps(state) == before
+    # The link update stays in the result only.
+    assert merged["facts"]["send:s1"]["data"]["source_item_id"] == "u9"
+    assert merged["facts"]["send:s1"]["data"]["status"] == "accepted"
+
+    protocol.build_question_boundary(merged, at="2026-10-05T09:12:10Z")
+    protocol.build_question_boundary(state, at="2026-10-05T09:12:10Z")
+    assert orjson.dumps(state) == before
