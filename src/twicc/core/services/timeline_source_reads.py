@@ -141,18 +141,21 @@ class _SourceReads:
             indirect = [ref for ref in refs if ref.kind != 'claude_message']
             if not indirect:
                 continue
-            previous = next((key for key in reversed(self.locator)
-                if key[0] <= floor and (key[1] is None or ceiling is not None and key[1] >= ceiling)), None)
+            def covers(key, indirect=frozenset(indirect)):
+                # A partial proof covers only its own references: it never serves (nor widens)
+                # a search for any other one, which reads from its own floor as without a proof.
+                refs = self.locator[key].refs
+                return refs is None or refs.issuperset(indirect)
+
+            previous = next((key for key in reversed(self.locator) if covers(key)
+                and key[0] <= floor and (key[1] is None or ceiling is not None and key[1] >= ceiling)), None)
             interval = previous
             if previous is None:
-                previous = next((key for key in reversed(self.locator)
-                    if key[0] <= floor and key[1] is not None and floor < key[1]
+                previous = next((key for key in reversed(self.locator) if covers(key)
+                    and key[0] <= floor and key[1] is not None and floor < key[1]
                     and (ceiling is None or ceiling >= key[1])), None)
                 interval = (previous[0], ceiling) if previous is not None else (floor, ceiling)
             cached = self.locator.get(previous, _Search(0, {}))
-            if cached.refs is not None and not cached.refs.issuperset(indirect):
-                # A partial proof covers only its own references: any other one reads the interval.
-                cached = _Search(0, {})
             partial = cached.refs
             aliases = cached.aliases
             alias_count = sum(len(pks) for pks in aliases.values())

@@ -321,6 +321,45 @@ def test_a_missing_ref_past_the_alias_limit_is_searched_again_in_newer_items_onl
     assert lines(module.prepare_source_reads(source.session.id, [([never], 0, None)]).resolve([never])) == [[5]]
 
 
+def test_a_partial_proof_never_widens_another_request_to_its_interval(source, monkeypatch):
+    """A search for another ref keeps its own floor: a turn's new ref never re-reads the session from line 0."""
+    for line, identity in enumerate(('old', 'middle', 'answer'), 1):
+        source.add(line, identity)
+    module = api()
+    monkeypatch.setattr(module, '_ALIAS_LIMIT', 2)
+    never = source.ref('never')
+    module.prepare_source_reads(source.session.id, [([never], 0, None)])
+    latest = source.add(4, 'next')
+    decoded = []
+    original = readers.decode_content
+
+    def count(row):
+        decoded.append(row.pk)
+        return original(row)
+
+    monkeypatch.setattr(readers, 'decode_content', count)
+    prepared = module.prepare_source_reads(source.session.id, [([source.ref('next')], 3, None)])
+    assert lines(prepared.resolve([source.ref('next')], floor=3)) == [[4]]
+    assert decoded == [latest.current_content_id]
+    # The partial proof still serves the missing ref: only the items added after it are read.
+    decoded.clear()
+    later = source.add(5, 'later')
+    module.prepare_source_reads(source.session.id, [([never], 0, None)])
+    assert sorted(decoded) == sorted([latest.current_content_id, later.current_content_id])
+
+
+def test_a_bounded_partial_proof_never_hides_an_older_ref_from_a_wider_request(source, monkeypatch):
+    """An advanced ceiling extends only an interval whose proof covers the request's refs."""
+    for line, identity in enumerate(('old', 'middle', 'answer'), 1):
+        source.add(line, identity)
+    module = api()
+    monkeypatch.setattr(module, '_ALIAS_LIMIT', 2)
+    module.prepare_source_reads(source.session.id, [([source.ref('never')], 0, 3)])
+    source.add(4, 'next')
+    prepared = module.prepare_source_reads(source.session.id, [([source.ref('old')], 0, 5)])
+    assert lines(prepared.resolve([source.ref('old')], ceiling=5)) == [[1]]
+
+
 def test_late_duplicate_exact_identity_invalidates_the_prepared_selection(source):
     source.add(3, 'answer')
     prepared = api().prepare_source_reads(source.session.id, [([source.ref('answer')], 0, None)])
