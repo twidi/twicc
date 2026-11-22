@@ -38,6 +38,7 @@ consumers call ``group_discard`` on disconnect.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -76,6 +77,40 @@ class TwiccChannelLayer(InMemoryChannelLayer):
         # Frames discarded for a broken channel since its last log line.
         self._discarded: dict[str, int] = {}
         self._last_log_at: dict[str, float] = {}
+
+    # ------------------------------------------------------------------
+    # Group delivery
+    # ------------------------------------------------------------------
+
+    #: Frames waiting in a channel's queue above which a group send yields once.
+    BURST_THRESHOLD = 32
+
+    async def group_send(self, group: str, message: dict) -> None:
+        """Queue ``message`` for every channel of ``group``, inline.
+
+        The base class sends through one task per channel and awaits them all:
+        the caller is suspended, so every other ready coroutine runs before it
+        resumes, often while it holds the DB write lock. Queuing in memory is
+        synchronous (``send`` never suspends), so this delivers inline instead:
+        the same frames, in the same queues, and two group sends can no longer
+        interleave. Only when a queue already holds more than
+        :attr:`BURST_THRESHOLD` frames (a burst its consumer has not drained
+        yet) does it yield once, as the base class always did, so the consumer
+        can catch up before its queue fills and breaks.
+        """
+        assert isinstance(message, dict), "Message is not a dict"
+        self.require_valid_group_name(group)
+        self._clean_expired()
+        backlog = False
+        for channel in list(self.groups.get(group, ())):
+            try:
+                await self.send(channel, message)
+            except ChannelFull:
+                pass  # Turned into a resync frame by ``send``, ignored like the base class.
+            queue = self.channels.get(channel)
+            backlog = backlog or (queue is not None and queue.qsize() > self.BURST_THRESHOLD)
+        if backlog:
+            await asyncio.sleep(0)
 
     # ------------------------------------------------------------------
     # Loss detection
