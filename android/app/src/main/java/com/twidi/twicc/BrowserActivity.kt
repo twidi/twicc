@@ -19,6 +19,7 @@ import com.twidi.twicc.i18n.UiMessage
 import com.twidi.twicc.tts.*
 import java.util.UUID
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import org.json.JSONArray
@@ -44,6 +45,13 @@ import com.twidi.twicc.platform.ExternalLinks
 import com.twidi.twicc.platform.NativeRequests
 import com.twidi.twicc.push.AndroidPush
 import com.twidi.twicc.push.NotificationSounds
+import com.twidi.twicc.share.EndedShare
+import com.twidi.twicc.share.PendingShare
+import com.twidi.twicc.share.ShareEnd
+import com.twidi.twicc.share.ShareIntents
+import com.twidi.twicc.share.ShareSession
+import com.twidi.twicc.share.ShareStore
+import com.twidi.twicc.share.SharedTextFiles
 
 /** Remote web client with a small, origin-scoped app command bridge. */
 class BrowserActivity : Activity() {
@@ -86,6 +94,8 @@ class BrowserActivity : Activity() {
     private var batteryAdviceDialog: AlertDialog? = null
     private var batteryAdviceCommand: TtsCommand.Listen? = null
     private var batteryAdviceConfirmed = false
+    // Assigned first in onCreate: onDestroy and disposeBrowser read it after an early finish().
+    private lateinit var shares: ShareSession<Uri>
     private val ttsConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             ttsBinder = binder as TtsService.LocalBinder
@@ -96,6 +106,15 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shares = ShareSession(ShareStore(this).load())
+        SharedTextFiles.cleanOncePerProcess(this)
+        // The URI grants and the text are not restored: the share ended with the destroyed activity.
+        savedInstanceState?.getString(STATE_SHARE_INTERRUPTED)?.let { id ->
+            shares.record(id)
+            ShareStore(this).record(listOf(id))
+            SharedTextFiles.delete(this, id)
+            shareToast(UiMessage("android.share.interrupted"))
+        }
         TerminalClipboardDiagnostics.restore(this)
         lastConfiguration = Configuration(resources.configuration)
         Log.i("BrowserLifecycle", "create activity=${System.identityHashCode(this)} restored=${savedInstanceState != null}")
@@ -104,7 +123,11 @@ class BrowserActivity : Activity() {
         rendererRecovery = RendererRecovery(savedInstanceState?.takeIf { it.containsKey("rendererRecoveryAt") }
             ?.getLong("rendererRecoveryAt"))
         store = InstanceStore(this)
-        instance = store.find(intent.getStringExtra("instance")) ?: run { finish(); return }
+        instance = store.find(intent.getStringExtra("instance")) ?: run {
+            dropShareForMissingInstance(intent)
+            finish()
+            return
+        }
         store.last()?.takeIf { it.id != instance.id }?.let { TtsService.stopForInstance(it.id) }
         store.select(instance)
         val session = notificationSession(intent)
@@ -113,7 +136,13 @@ class BrowserActivity : Activity() {
             ?: store.page(instance)
             ?: session?.let { "${instance.address}${it.path}" }
             ?: "${instance.address}/"
-        queueNotification(intent)
+        // A share skips queueNotification(): that call would clear a pending notification tap.
+        if (intent.action == ShareIntents.ACTION_SHARE) {
+            // A recreation must not read the share again: the saved id above already ended it.
+            if (savedInstanceState == null) receiveShare(intent) else ShareIntents.clear(intent)
+        } else {
+            queueNotification(intent)
+        }
         buildLayout()
         val ttsBridge = com.twidi.twicc.tts.NativeTtsBridge(
             { browser?.nativeTtsSupported == true },
@@ -159,7 +188,19 @@ class BrowserActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (!acceptSpeechNotification(intent)) return
-        val target = store.find(intent.getStringExtra("instance")) ?: return
+        val target = store.find(intent.getStringExtra("instance")) ?: run {
+            dropShareForMissingInstance(intent)
+            return
+        }
+        if (intent.action == ShareIntents.ACTION_SHARE) {
+            receiveShare(intent)
+            // Another instance: switchInstance() forwarded the share, or the replay guard ignored it.
+            if (target.id != instance.id) return
+            setIntent(intent)
+            if (browser == null || failed) openBrowser()
+            browser?.notifyAppStateChanged()
+            return
+        }
         if (target.id != instance.id) {
             switchInstance(target, intent.takeIf { it.action == AndroidPush.ACTION_OPEN })
             return
@@ -172,6 +213,58 @@ class BrowserActivity : Activity() {
         }
         queueNotification(intent)
     }
+
+    /**
+     * Reads a share intent, then removes the share from it. An ended id is a replay. A share for another
+     * instance goes to that instance's new activity; a share for this one becomes the pending share.
+     */
+    private fun receiveShare(intent: Intent) {
+        if (intent.action != ShareIntents.ACTION_SHARE) return
+        val target = store.find(intent.getStringExtra("instance")) ?: run {
+            dropShareForMissingInstance(intent)
+            return
+        }
+        val share = ShareIntents.read(intent)
+        ShareIntents.clear(intent)
+        if (share == null || share.id in shares.endedIds) return
+        if (target.id != instance.id) {
+            switchInstance(target, share = share)
+            return
+        }
+        shares.receive(share)?.let { onShareEnded(it, null) }
+    }
+
+    /** A share for an instance removed meanwhile: dropped, with the existing instance-removed message. */
+    private fun dropShareForMissingInstance(intent: Intent) {
+        if (intent.action != ShareIntents.ACTION_SHARE) return
+        val id = intent.getStringExtra(ShareIntents.EXTRA_SHARE_ID)?.takeIf(String::isNotEmpty)
+        ShareIntents.clear(intent)
+        if (id == null || id in shares.endedIds || id == shares.pending?.id) return
+        shares.record(id)
+        ShareStore(this).record(listOf(id))
+        SharedTextFiles.delete(this, id)
+        shareToast(UiMessage("android.browser.errors.instanceRemoved"))
+    }
+
+    /** The single place that persists an end, deletes an undelivered text file and shows the end message. */
+    private fun onShareEnded(ended: EndedShare<Uri>, toast: UiMessage?) {
+        ShareStore(this).record(listOf(ended.share.id))
+        if (ended.deleteTextFileNow) SharedTextFiles.delete(this, ended.share.id)
+        toast?.let(::shareToast)
+    }
+
+    private fun endShare(id: String, reason: ShareEnd, toast: UiMessage?) = shares.end(id, reason)?.let { onShareEnded(it, toast) }
+
+    /** Ends the pending share when this activity leaves for good, before its browser session closes. */
+    private fun endPendingShare(forwarded: Boolean) {
+        val id = shares.pending?.id ?: return
+        if (forwarded) endShare(id, ShareEnd.REPLACED, null)
+        else endShare(id, ShareEnd.CANCELLED, UiMessage("android.share.cancelled"))
+    }
+
+    // The application context keeps the message alive after this activity finishes.
+    private fun shareToast(message: UiMessage) =
+        Toast.makeText(applicationContext, NativeMessages.text(this, message), Toast.LENGTH_LONG).show()
 
     private fun queueNotification(request: Intent) {
         notificationNavigation.open(request.getStringExtra(AndroidPush.EXTRA_NAVIGATION_ID) ?: UUID.randomUUID().toString(),
@@ -540,8 +633,10 @@ class BrowserActivity : Activity() {
         }
     }
 
-    private fun switchInstance(target: Instance, notification: Intent? = null) {
+    private fun switchInstance(target: Instance, notification: Intent? = null, share: PendingShare<Uri>? = null) {
         if (target.id == instance.id) return
+        // A forwarded share replaces this activity's own share. Without one, the owner left this share.
+        endPendingShare(forwarded = share != null)
         TtsService.stopForInstance(instance.id)
         store.rememberPage(instance, safeUrl)
         store.select(target)
@@ -552,11 +647,14 @@ class BrowserActivity : Activity() {
                 listOf(AndroidPush.EXTRA_PATH, AndroidPush.EXTRA_ACTION, AndroidPush.EXTRA_DETAIL, AndroidPush.EXTRA_NAVIGATION_ID)
                     .forEach { key -> notification.getStringExtra(key)?.let { putExtra(key, it) } }
             }
+            // Before finish(): this activity still holds the URI grants it forwards. Not an end: no message.
+            if (share != null) ShareIntents.putShare(this, share)
         })
         finish()
     }
 
     private fun manageInstances() {
+        endPendingShare(forwarded = false)
         disposeBrowser()
         startActivity(Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -573,6 +671,7 @@ class BrowserActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("url", safeUrl)
+        shares.pending?.let { outState.putString(STATE_SHARE_INTERRUPTED, it.id) }
         rendererRecovery.lastAttemptMs?.let { outState.putLong("rendererRecoveryAt", it) }
         super.onSaveInstanceState(outState)
     }
@@ -640,10 +739,20 @@ class BrowserActivity : Activity() {
         requests?.close()
         requests = null
         canGoBack = false
+        // Delivered text files of ended shares: the closed page can no longer read their File.
+        shares.onBrowserSessionClosed().forEach { SharedTextFiles.delete(this, it) }
     }
 
     override fun onDestroy() {
         Log.i("BrowserLifecycle", "destroy activity=${System.identityHashCode(this)} configuration=$isChangingConfigurations finishing=$isFinishing")
+        shares.pending?.id?.let { id ->
+            when {
+                // Also a system finish: the task removed from Recents while TtsService keeps the process.
+                isFinishing -> endShare(id, ShareEnd.CANCELLED, UiMessage("android.share.cancelled"))
+                // On a configuration change, the recreated activity reports the interruption from its saved id.
+                !isChangingConfigurations -> endShare(id, ShareEnd.INTERRUPTED, null)
+            }
+        }
         nativeMenu?.dismiss()
         refreshConfirmation?.dismiss()
         speechSettingsDialog?.dismiss()
@@ -734,4 +843,7 @@ class BrowserActivity : Activity() {
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
+    private companion object {
+        const val STATE_SHARE_INTERRUPTED = "shareInterrupted"
+    }
 }
