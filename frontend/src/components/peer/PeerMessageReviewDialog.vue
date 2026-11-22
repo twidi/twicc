@@ -1098,6 +1098,7 @@ function onHide(event) {
 <template>
     <wa-dialog
         ref="dialogRef" :open="open" :label="$t('peer.review.title')"
+        class="pr-dialog"
         style="--width: min(720px, calc(100vw - 2rem))"
         @wa-hide="onHide"
     >
@@ -1593,6 +1594,11 @@ function onHide(event) {
     gap: var(--wa-space-xs);
 }
 .pr-content-state__status wa-spinner { font-size: 1rem; }
+/* The footer already restores the spacing above the actions (App.vue); the
+   body's own bottom padding doubled it under the session picker. */
+.pr-dialog::part(body) {
+    padding-block-end: 0;
+}
 .pr-dialog-loading {
     display: flex;
     align-items: center;

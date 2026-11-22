@@ -178,7 +178,8 @@ defineExpose({ scrollToSession })
     border: 1px solid var(--wa-color-surface-border);
     border-radius: var(--wa-border-radius-m);
     margin-top: var(--wa-space-xs);
-    margin-bottom: var(--wa-space-s);
+    /* No bottom margin: the list is usually the last block of its dialog, whose
+       footer already carries the spacing above the actions. */
     /* SidebarListSeparator's threshold labels expand to their full wording
        ("Older than 7 days" vs "7 days +") via an anonymous container query;
        without a container ancestor the query never matches and the compact
