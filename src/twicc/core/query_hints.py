@@ -40,10 +40,17 @@ def with_index(sliced_queryset: QuerySet, index_name: str) -> RawQuerySet:
     ``FROM "core_timelineevent"``. That table must appear exactly once: a query without it has no place for the
     clause, and a same-model subquery (``FROM "core_timelineevent" "U0"``) makes the place ambiguous. Both raise
     ``ValueError``. Subqueries on other tables (the visibility subqueries on ``"core_session" "U0"``) are kept.
+    The queryset must be a ``TimelineEvent`` queryset, and ``index_name`` a plain identifier (it goes into the SQL
+    unbound); anything else raises ``ValueError``. An empty-result queryset (``kind__in=[]``) raises Django's
+    ``EmptyResultSet`` at compile time, so callers never pass one.
     The result gives iteration and the model fields of the rows, not the queryset API.
     """
     from twicc.core.models import TimelineEvent  # timeline_filters imports this module
 
+    if sliced_queryset.model is not TimelineEvent:
+        raise ValueError(f"with_index needs a TimelineEvent queryset, got {sliced_queryset.model.__name__}")
+    if not re.fullmatch(r"\w+", index_name):
+        raise ValueError(f"with_index needs a plain index name, got {index_name!r}")
     sql, params = sliced_queryset.query.sql_with_params()
     occurrences = list(_TIMELINE_TABLE.finditer(sql))
     if len(occurrences) != 1:

@@ -62,3 +62,15 @@ def test_a_missing_index_is_an_sql_error():
     make_event(at=0)
     with pytest.raises(OperationalError):
         list(with_index(TimelineEvent.objects.order_by("-id")[:1], "idx_nope"))
+
+
+def test_with_index_refuses_another_model_with_a_timeline_subquery():
+    queryset = Session.objects.filter(id__in=TimelineEvent.objects.values("session_id"))[:1]
+    with pytest.raises(ValueError, match="TimelineEvent queryset"):
+        with_index(queryset, "idx_timeline_kind")
+
+
+@pytest.mark.parametrize("index_name", ['idx" OR 1', "idx_timeline_kind; DROP", "", "idx-kind"])
+def test_with_index_refuses_an_index_name_that_is_not_an_identifier(index_name):
+    with pytest.raises(ValueError, match="plain index name"):
+        with_index(TimelineEvent.objects.order_by("-id")[:1], index_name)
