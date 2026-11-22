@@ -5,7 +5,7 @@ import org.junit.Test
 
 class AndroidAppPolicyTest {
     @Test fun onlyExplicitAppCommandsAreAccepted() {
-        val commands = listOf("getState", "menuVisibility", "switchInstance", "manageInstances", "reload", "forceRefresh", "serverHome", "openInBrowser")
+        val commands = listOf("getState", "menuVisibility", "switchInstance", "manageInstances", "reload", "forceRefresh", "serverHome", "openInBrowser", "copyUrl")
         commands.forEach { assertNotNull(AppCommand.fromWire(it)) }
         listOf("eval", "loadUrl", "deleteProfile", "GETSTATE", "", "openInBrowser ", "locale.get", "locale.set").forEach { assertNull(AppCommand.fromWire(it)) }
     }

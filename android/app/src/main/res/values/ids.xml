@@ -29,6 +29,7 @@
     <item name="browser_menu_force_refresh" type="id" />
     <item name="browser_menu_home" type="id" />
     <item name="browser_menu_external" type="id" />
+    <item name="browser_menu_copy_url" type="id" />
     <item name="browser_menu_version" type="id" />
     <item name="browser_menu_language_limitation" type="id" />
     <item name="browser_retry" type="id" />

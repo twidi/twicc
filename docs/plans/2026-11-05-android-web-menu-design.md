@@ -14,7 +14,7 @@ A custom URL scheme could carry commands but would mix control messages with nav
 
 ## Protocol and lifecycle
 
-Requests carry protocol 1, an opaque request ID, and one allowlisted command. Commands: getState, menuVisibility, switchInstance, manageInstances, reload, forceRefresh, serverHome, openInBrowser. Only switchInstance accepts an instance UUID; native code resolves it from InstanceStore. No arbitrary URL, JavaScript, file path, or method name is dispatched. Responses repeat the request ID and protocol and return either state/success or an error.
+Requests carry protocol 1, an opaque request ID, and one allowlisted command. Commands: getState, menuVisibility, switchInstance, manageInstances, reload, forceRefresh, serverHome, openInBrowser, copyUrl. Only switchInstance accepts an instance UUID; native code resolves it from InstanceStore. No arbitrary URL, JavaScript, file path, or method name is dispatched. Responses repeat the request ID and protocol and return either state/success or an error.
 
 Native code accepts only the configured HTTPS origin in the top-level frame of the live session. Embedded artifacts, other iframes, and closed sessions cannot invoke commands. Navigation/session replacement invalidates Web-menu readiness. The Web menu reports visibility every two seconds while mounted; readiness expires after six seconds. Native UI remains usable if JavaScript stops. Visibility reports include an owner ID so unmounting an old rail cannot revoke a replacement rail's lease.
 

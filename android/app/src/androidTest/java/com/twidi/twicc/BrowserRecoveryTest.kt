@@ -232,7 +232,8 @@ class BrowserRecoveryTest {
                         assertSame(browser, field(activity, "browser"))
                         for ((id, key) in mapOf(R.id.browser_menu_manage to "navigation.android.manage",
                             R.id.browser_menu_reload to "navigation.android.reload", R.id.browser_menu_force_refresh to "navigation.android.forceRefresh",
-                            R.id.browser_menu_home to "navigation.android.serverHome", R.id.browser_menu_external to "navigation.android.browser")) {
+                            R.id.browser_menu_home to "navigation.android.serverHome", R.id.browser_menu_external to "navigation.android.browser",
+                            R.id.browser_menu_copy_url to "navigation.android.copyUrl")) {
                             assertEquals(NativeMessages.text(activity, UiMessage(key)), popup!!.menu.findItem(id).title.toString())
                         }
                     }

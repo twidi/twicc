@@ -528,6 +528,7 @@ class BrowserActivity : Activity() {
             true
         }
         item(R.id.browser_menu_external, "navigation.android.browser").setOnMenuItemClickListener { openExternal(safeUrl); true }
+        item(R.id.browser_menu_copy_url, "navigation.android.copyUrl").setOnMenuItemClickListener { copyCurrentUrl(); true }
         if (TerminalClipboardDiagnostics.process.enabled) {
             popup.menu.add(TerminalClipboardDiagnostics.MENU_LABEL).setOnMenuItemClickListener {
                 copyTerminalClipboardDiagnostics()
@@ -580,6 +581,7 @@ class BrowserActivity : Activity() {
         .put("capabilities", JSONObject().apply {
             put("androidPush", 1)
             put("share", 1)
+            put("copyUrl", 1)
             if (TerminalClipboardDiagnostics.process.enabled) put("terminalClipboardDiagnostics", 1)
             if (browser?.nativeTtsSupported == true) put("nativeTts", 1)
         })
@@ -631,11 +633,23 @@ class BrowserActivity : Activity() {
                 AppCommand.FORCE_REFRESH -> refresh(true)
                 AppCommand.SERVER_HOME -> { safeUrl = "${instance.address}/"; refresh(false) }
                 AppCommand.OPEN_IN_BROWSER -> openExternal(safeUrl)
+                AppCommand.COPY_URL -> copyCurrentUrl()
                 AppCommand.COPY_TERMINAL_CLIPBOARD_DIAGNOSTICS -> copyTerminalClipboardDiagnostics()
                 else -> Unit
             }
         }
         return null
+    }
+
+    private fun copyCurrentUrl() {
+        try {
+            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(
+                android.content.ClipData.newPlainText("TwiCC", safeUrl))
+            // Android 13+ shows its own clipboard confirmation.
+            if (android.os.Build.VERSION.SDK_INT < 33) toast(NativeMessages.text(this, UiMessage("navigation.android.urlCopied")))
+        } catch (_: Exception) {
+            toast(NativeMessages.text(this, UiMessage("common.android.errors.actionFailed")))
+        }
     }
 
     private fun copyTerminalClipboardDiagnostics() {

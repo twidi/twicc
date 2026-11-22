@@ -2567,6 +2567,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Copy current URL"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "navigation.android.forceRefresh": {
         "forms": [
           {
@@ -2694,6 +2709,21 @@
               {
                 "type": "text",
                 "value": "Unsupported Android app state."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL copied"
               }
             ],
             "parameters": []
@@ -7596,6 +7626,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Aktuelle URL kopieren"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "navigation.android.forceRefresh": {
         "forms": [
           {
@@ -7723,6 +7768,21 @@
               {
                 "type": "text",
                 "value": "Nicht unterstützter Zustand der Android-App."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL kopiert"
               }
             ],
             "parameters": []
@@ -12657,6 +12717,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Copiar URL actual"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "navigation.android.forceRefresh": {
         "forms": [
           {
@@ -12784,6 +12859,21 @@
               {
                 "type": "text",
                 "value": "Estado de la aplicación Android no compatible."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL copiada"
               }
             ],
             "parameters": []
@@ -17726,6 +17816,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Copier l'URL actuelle"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "navigation.android.forceRefresh": {
         "forms": [
           {
@@ -17853,6 +17958,21 @@
               {
                 "type": "text",
                 "value": "État de l'application Android non pris en charge."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL copiée"
               }
             ],
             "parameters": []
@@ -22779,6 +22899,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Copiar URL atual"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "navigation.android.forceRefresh": {
         "forms": [
           {
@@ -22906,6 +23041,21 @@
               {
                 "type": "text",
                 "value": "Estado do aplicativo Android não compatível."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL copiada"
               }
             ],
             "parameters": []

@@ -116,6 +116,17 @@ test('native menu renders saved instances, active marker, app details, and actio
     hooks.unmount()
 })
 
+test('Copy current URL needs the copyUrl capability and sends its command', async () => {
+    const old = await load()
+    assert.doesNotMatch(await old.html(), /Copy current URL/)
+    old.hooks.unmount()
+    const { ctx, calls, html, hooks } = await load({ ...state, capabilities: { copyUrl: 1 } })
+    assert.match(await html(), /Copy current URL/)
+    await ctx.selectAction({ detail: { item: { value: 'copyUrl' } } })
+    assert.ok(calls.some(([command]) => command === 'copyUrl'))
+    hooks.unmount()
+})
+
 test('the menu has no manual push setup action', async () => {
     const supported = await load()
     assert.doesNotMatch(await supported.html(), /Set up push test|pushProbe/)
