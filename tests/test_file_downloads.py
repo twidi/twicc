@@ -136,6 +136,18 @@ def test_standalone_route_serves_an_attachment(client, tmp_path):
     assert _body(resp) == b"# Report"
 
 
+def test_standalone_route_without_root_serves_an_attachment(client, tmp_path):
+    # Unrestricted browsing (no confinement root) uses the "_" sentinel segment.
+    target = tmp_path / "video.avi"
+    target.write_bytes(b"RIFF")
+
+    resp = _request(client, f"/api/file-raw/_{target}?download=1")
+
+    assert resp.status_code == 200
+    assert resp["Content-Disposition"] == 'attachment; filename="video.avi"'
+    assert _body(resp) == b"RIFF"
+
+
 def test_download_outside_the_confinement_root_is_refused(client, tmp_path):
     root = tmp_path / "artifacts-root"
     root.mkdir()

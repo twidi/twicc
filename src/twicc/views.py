@@ -2695,6 +2695,12 @@ async def standalone_directory_download(request):
         return JsonResponse(ui_error("Directory not found", 'backend.file_tree.directory_missing'), status=404)
 
 
+# URL segment standing for "no confinement root" (unrestricted browsing). A lone
+# "_" is never valid base64url, so it cannot collide with an encoded root.
+# Mirrors ``encodeRootSegment`` in frontend/src/utils/download.js.
+NO_ROOT_SEGMENT = "_"
+
+
 async def standalone_file_raw(request, root_b64, filepath):
     """GET raw file bytes for HTML preview (standalone / Artifacts scope).
 
@@ -2714,12 +2720,15 @@ async def standalone_file_raw(request, root_b64, filepath):
     if request.method not in ("GET", "HEAD", "PUT", "DELETE"):
         return HttpResponseNotAllowed(["GET", "HEAD", "PUT", "DELETE"])
 
-    try:
-        padding = "=" * (-len(root_b64) % 4)
-        root = base64.urlsafe_b64decode(root_b64 + padding).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        raise Http404("Invalid preview root")
-    root = os.path.normpath(root) if root else ""
+    if root_b64 == NO_ROOT_SEGMENT:
+        root = ""
+    else:
+        try:
+            padding = "=" * (-len(root_b64) % 4)
+            root = base64.urlsafe_b64decode(root_b64 + padding).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            raise Http404("Invalid preview root")
+        root = os.path.normpath(root) if root else ""
 
     normalized = _normalize_raw_filepath(filepath)
     error = validate_standalone_root(normalized, root)

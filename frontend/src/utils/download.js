@@ -55,6 +55,19 @@ export function base64UrlEncode(str) {
 }
 
 /**
+ * Root segment of the standalone raw-serving URL. An empty root (unrestricted
+ * browsing, e.g. the home tree outside any project) would encode to an empty
+ * path segment, which the route cannot match. A lone ``_`` stands for it: it is
+ * never valid base64url, so it cannot collide with an encoded root.
+ *
+ * @param {string|null|undefined} root - The confinement root, if any.
+ * @returns {string} Non-empty URL path segment.
+ */
+export function encodeRootSegment(root) {
+    return root ? base64UrlEncode(root) : '_'
+}
+
+/**
  * URL that serves a file's raw bytes as a download.
  *
  * Project scope (``apiPrefix`` carries the project/session prefix) puts the path
@@ -74,7 +87,7 @@ export function buildFileDownloadUrl({ filePath, projectId, apiPrefix, root }) {
     if (projectId) {
         return `${apiPrefix}/file-raw/${trailing}?download=1`
     }
-    return `/api/file-raw/${base64UrlEncode(root || '')}/${trailing}?download=1`
+    return `/api/file-raw/${encodeRootSegment(root)}/${trailing}?download=1`
 }
 
 /**

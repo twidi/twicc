@@ -6,7 +6,7 @@ const { t, locale } = useI18n()
 
 import { ref, watch, computed, nextTick, useId, inject, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch } from '../../utils/api'
-import { base64UrlEncode, buildFileDownloadUrl, encodeFilePathSegments, triggerDownload } from '../../utils/download'
+import { buildFileDownloadUrl, encodeRootSegment, encodeFilePathSegments, triggerDownload } from '../../utils/download'
 import { useArtifactBroker } from '../../composables/useArtifactBroker'
 import { useSettingsStore } from '../../stores/settings'
 import { useCommandRegistry } from '../../composables/useCommandRegistry'
@@ -255,7 +255,7 @@ const rawFileUrl = computed(() => {
     if (props.projectId) {
         return `${resolvedApiPrefix.value}/file-raw/${trailing}`
     }
-    return `/api/file-raw/${base64UrlEncode(props.rootRestriction || '')}/${trailing}`
+    return `/api/file-raw/${encodeRootSegment(props.rootRestriction)}/${trailing}`
 })
 
 // Download button of the "cannot be displayed" placeholders. Only offered when

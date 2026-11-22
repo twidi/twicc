@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Android app: empty space above the keyboard** — With the keyboard open, the app no longer scrolls up and leaves an empty space above it.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
 - **Peer notifications** — The sound and notification you pick for “A peer needs you” are now remembered instead of being reset when you reload the page.
+- **File downloads** — Downloading a file from the Files tab now works in some cases where it failed before.
 
 ## [1.97.1] - 2026-11-15
 

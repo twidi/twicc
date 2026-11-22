@@ -23,5 +23,7 @@ test('ordinary file download URLs retain their raw endpoints', () => {
         '/api/projects/p/file-raw/repo/a%20%23%3F.txt?download=1')
     assert.equal(downloads.buildFileDownloadUrl({ filePath: '/repo/a.txt', root: '/repo' }),
         '/api/file-raw/L3JlcG8/repo/a.txt?download=1')
+    assert.equal(downloads.buildFileDownloadUrl({ filePath: '/home/u/v.avi', root: '' }),
+        '/api/file-raw/_/home/u/v.avi?download=1')
     assert.equal(downloads.buildFileDownloadUrl({ filePath: '' }), null)
 })
