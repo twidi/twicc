@@ -294,6 +294,33 @@ def test_locator_eviction_discards_its_negative_search_proof(source, monkeypatch
     assert lines(prepared.resolve([source.ref('old')])) == [[1]]
 
 
+def test_a_missing_ref_past_the_alias_limit_is_searched_again_in_newer_items_only(source, monkeypatch):
+    """A big session keeps a proof for the searched refs: a ref that never resolves reads only new items."""
+    for line, identity in enumerate(('old', 'middle', 'answer'), 1):
+        source.add(line, identity)
+    module = api()
+    monkeypatch.setattr(module, '_ALIAS_LIMIT', 2)
+    never = source.ref('never')
+    assert lines(module.prepare_source_reads(source.session.id, [([never], 0, None)]).resolve([never])) == []
+    latest = source.add(4, 'next')
+    decoded = []
+    original = readers.decode_content
+
+    def count(row):
+        decoded.append(row.pk)
+        return original(row)
+
+    monkeypatch.setattr(readers, 'decode_content', count)
+    assert lines(module.prepare_source_reads(source.session.id, [([never], 0, None)]).resolve([never])) == []
+    assert decoded == [latest.current_content_id]
+    # The partial proof covers 'never' only: another ref, alone or with it, reads the whole interval.
+    both = module.prepare_source_reads(source.session.id, [([never, source.ref('old')], 0, None)])
+    assert lines(both.resolve([source.ref('old')])) == [[1]]
+    # A ref that appears later in a newer item is found through the partial proof.
+    source.add(5, 'never')
+    assert lines(module.prepare_source_reads(source.session.id, [([never], 0, None)]).resolve([never])) == [[5]]
+
+
 def test_late_duplicate_exact_identity_invalidates_the_prepared_selection(source):
     source.add(3, 'answer')
     prepared = api().prepare_source_reads(source.session.id, [([source.ref('answer')], 0, None)])

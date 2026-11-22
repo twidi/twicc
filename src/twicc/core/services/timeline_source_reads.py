@@ -31,6 +31,9 @@ _locator_lock = RLock()
 class _Search(NamedTuple):
     watermark: int
     aliases: dict
+    # ``None``: the aliases of every reference seen up to ``watermark``. Otherwise only these
+    # references' aliases are complete (a search past the alias limit): no proof for any other one.
+    refs: frozenset | None = None
 
 
 class _SessionLocator:
@@ -147,9 +150,13 @@ class _SourceReads:
                     and (ceiling is None or ceiling >= key[1])), None)
                 interval = (previous[0], ceiling) if previous is not None else (floor, ceiling)
             cached = self.locator.get(previous, _Search(0, {}))
+            if cached.refs is not None and not cached.refs.issuperset(indirect):
+                # A partial proof covers only its own references: any other one reads the interval.
+                cached = _Search(0, {})
+            partial = cached.refs
             aliases = cached.aliases
             alias_count = sum(len(pks) for pks in aliases.values())
-            cacheable = True
+            cacheable = partial is None
             delta = Q(pk__gt=cached.watermark)
             if previous is not None and previous != interval:
                 # An advanced source ceiling exposes old PKs outside the old
@@ -175,8 +182,8 @@ class _SourceReads:
                         locations.add(item.pk)
                         alias_count += 1
                 if cacheable and alias_count > _ALIAS_LIMIT:
-                    # Evict the whole interval, including its negative proof.
-                    # Keeping an advanced watermark after alias eviction loses refs.
+                    # Drop every other reference: an advanced watermark with evicted aliases would
+                    # lose refs. Only the searched references keep a (partial) proof below.
                     aliases = {ref: pks for ref, pks in aliases.items() if ref in wanted}
                     cacheable = False
 
@@ -188,9 +195,13 @@ class _SourceReads:
                 self.locator.pop(previous, None)
             if cacheable:
                 self.locator[interval] = _Search(self.watermark, aliases)
-                self.locator.move_to_end(interval)
             else:
-                self.locator.pop(interval, None)
+                # Past the alias limit, keep a proof for the searched references only: searching
+                # them again (a reference that never resolves) reads only newer items.
+                # ``aliases`` already holds the searched references only (see ``observe``).
+                self.locator[interval] = _Search(
+                    self.watermark, aliases, partial if partial is not None else frozenset(wanted))
+            self.locator.move_to_end(interval)
             for ref in indirect:
                 found[ref, floor, ceiling] = tuple(aliases.get(ref, ()))
             while len(self.locator) > _INTERVAL_LIMIT or sum(
