@@ -18,10 +18,10 @@ scope shows every row. A session filter shows the rows of that session only.
 
 Filters (design ``docs/plans/2026-10-26-timeline-filters-design.md`` sections 4.5, 6 and 7): the providers
 and the session filter are scope columns, the view, families and authors are one predicate
-(``timeline_filters.match_q``). A page query has ONE plain scope column, the most selective (the session,
+(``timeline_filters.match_q``). A scope-driven query has ONE plain scope column, the most selective (the session,
 else the projects, else the providers); the other scope columns carry a unary plus, because two plain ones
 make SQLite pick the wrong index (225 ms against 0.1 ms for a session and a provider on a million rows).
-Three exceptions, described at the end of this doc: the instance-family shape reads the instance rows only
+Three exceptions, described below: the instance-family shape reads the instance rows only
 (``session_id IS NULL``, no project or provider column); the external-author shape makes the plain ``actor`` and
 ``via`` of each author its scope columns; the Peers-family shape makes a plain ``kind`` its scope column.
 ``match_q`` is a plain predicate on top: every ``kind`` comparison in it carries a unary plus, so it never
@@ -35,9 +35,39 @@ index (``provider IS NULL``). The ``after_id`` fetch reads the scope range first
 range), then applies ``match_q`` to the ids of that range. Its scope keeps the instance rows with
 ``OR (+session_id IS NULL AND +project_id IS NULL)``: a project row follows the project scope.
 
-Three filters select so few rows that walking the scope index in order would read the whole scope before
-the page fills (measured by ``tests/test_timeline_filters_bench.py`` on a million rows). The first shape that fits
-wins, in this order (after the session filter):
+Kind-driven page (spec ``docs/plans/2026-11-21-timeline-feed-performance-spec.md`` section 3.3). A page with a family
+filter, no session filter, authors other than the external authors alone, families other than the instance families
+alone, and a filter that can match (:func:`_kind_driven`) does not walk its scope: a rare or absent family would read
+the whole scope before the page fills (up to 435 ms on disk on a million rows). It reads a PLAIN ``kind IN (<the
+possible kinds>)`` (``timeline_filters.possible_kinds``) instead, which drives a kind index (:func:`_page_walks`):
+
+* With ``ORDER BY occurred_at DESC, id DESC LIMIT n`` on an index whose next columns give that order, SQLite reads at
+  most ``n`` rows per value of the ``IN`` list and merges them: each kind stops early. ``EXPLAIN QUERY PLAN`` still
+  prints ``USE TEMP B-TREE FOR ORDER BY``, but the sort only merges those rows (measured, global workflows: 62-69 ms
+  with ``+kind IN``, 0.04-0.1 ms with a plain ``kind IN``).
+* The global scope is one statement on ``idx_timeline_kind`` (``kind, occurred_at``). It returns every row of these
+  kinds: session, project and instance rows.
+* A project scope is two statements on ``idx_timeline_kind_project`` (``kind, project_id, occurred_at``): ``kind IN
+  (...) AND project_id IN (<the scope>)`` for the session rows and the project rows of the scope, and ``kind IN (...)
+  AND project_id IS NULL AND +session_id IS NULL`` for the instance rows (an ``IS NULL`` is a search on the index
+  column, so each kind still stops early).
+* Both indexes are forced with ``INDEXED BY`` (``query_hints.with_index``): with one project or a ``before`` cursor,
+  the planner picks ``idx_timeline_project`` to avoid the sort and walks the whole project (workflows of a 100k-row
+  project: 48-56 ms). A missing index is then an SQL error, never a silent slow plan.
+* Every statement keeps the cursor and ``match_q``. A provider filter adds ``(+provider IN (...) OR +provider IS NULL
+  OR +session_id IS NULL)`` (design 4.5 keeps the rows without a provider; every row without a session stays), and
+  :func:`visible_sessions_q` is the last term, on every statement but the instance one: its rows have no session, so
+  they always pass both terms.
+* The project-scope statement seeks every (kind, project) pair: its cost grows with ``len(kinds) ×
+  len(project_ids)``, about 1-3 µs a pair (16.9-21.3 ms for 43 kinds over 100 projects, against 9.6-12.0 ms for the
+  scope walk). The kind index with the scope inline is faster for many pairs, but a kind with few or no rows in the
+  scope makes it walk that kind in the whole table (25 empty projects: 2,849 ms). The pair index is the only shape
+  whose cost does not depend on the data.
+
+The other filters that select few rows keep scope-driven shapes, the first that fits wins, in this order (after the
+session filter). They also serve the readers of a time range (``native_timeline._read_range``,
+:func:`fetch_click_boundary`), which keep every shape below, the Peers-family one included: their reads are bounded
+by ``occurred_at > boundary``, which the scope index already serves.
 
 * An author filter on external authors alone (``EXTERNAL_AUTHORS``): one query per checked author. Each query keeps
   the cursor, the view and the families of ``match_q``, and only that author's own author condition. Its plain
@@ -48,9 +78,10 @@ wins, in this order (after the session filter):
   NULL))`` for a project scope, ``(+provider IN (...) OR +provider IS NULL)`` for a provider filter. The inline
   scope already keeps the rows without a session and the rows without a provider: no sessionless query, no
   null-provider query.
-* A family filter on the Peers family alone (``families=peers``): one query per peer kind the view leaves possible
-  (``timeline_filters.possible_kinds``). A plain ``kind = <kind>`` drives ``idx_timeline_kind``, walked in order;
-  the scope is inline as in the external-author shape. :func:`_fetch_page` merges the walks, as for every shape.
+* A family filter on the Peers family alone (``families=peers``), for the range readers only (a page is
+  kind-driven): one query per peer kind the view leaves possible (``timeline_filters.possible_kinds``). A plain
+  ``kind = <kind>`` drives ``idx_timeline_kind``, walked in order; the scope is inline as in the external-author
+  shape. The reader merges the walks.
 * A family filter on instance families alone (``INSTANCE_FAMILIES``, ``twicc``): only instance rows carry
   those kinds, so the page is the instance query alone (session index, ``session_id IS NULL``).
 
@@ -86,12 +117,13 @@ from typing import NamedTuple
 
 from twicc.core.ui_messages import ui_message_text
 from django.db import connection
-from django.db.models import BooleanField, Q
+from django.db.models import BooleanField, Q, QuerySet
 from django.db.models.expressions import RawSQL
 from django.db.models.lookups import In, IsNull
 
 from twicc.core.enums import Provider
 from twicc.core.models import Session, TimelineActor, TimelineEvent, TimelineKind
+from twicc.core.query_hints import with_index
 from twicc.core.services.timeline_filters import (
     AUTHORS,
     EXTERNAL_AUTHORS,
@@ -276,11 +308,13 @@ def visible_sessions_q(*, include_muted: bool = False, include_hidden_received: 
 
 
 def _page_querysets(request: FeedRequest) -> list:
-    """The queries of one page, merged by :func:`_fetch_page`, each without the rows of the hidden sessions.
+    """The scope-driven queries of a request, each without the rows of the hidden sessions.
 
-    The exclusion is the LAST term of each ``WHERE``: SQLite tests the terms in their order, so the scope, the cursor
-    and the filters reject a row before its subquery probe. As the first term, it added about half to the long scan
-    of a filter that matches few rows; as the last one, nothing measurable.
+    They serve the readers of a time range (``native_timeline._read_range``, :func:`fetch_click_boundary`) and the
+    pages that are not kind-driven (:func:`_page_walks`). The exclusion is the LAST term of each ``WHERE``: SQLite
+    tests the terms in their order, so the scope, the cursor and the filters reject a row before its subquery probe.
+    As the first term, it added about half to the long scan of a filter that matches few rows; as the last one,
+    nothing measurable.
     """
     return [
         queryset.filter(visible_sessions_q(
@@ -379,6 +413,71 @@ def _scoped_querysets(request: FeedRequest) -> list:
     return queries
 
 
+#: The index of a kind-driven page in the global scope: ``(kind, occurred_at)``.
+KIND_INDEX = "idx_timeline_kind"
+#: The index of a kind-driven page in a project scope: ``(kind, project_id, occurred_at)``.
+KIND_PROJECT_INDEX = "idx_timeline_kind_project"
+
+
+class PageWalk(NamedTuple):
+    """One statement of a page: an unsliced queryset ordered ``-occurred_at, -id``, and the index to force."""
+
+    queryset: QuerySet
+    index: str | None  # the name of the index to force (``INDEXED BY``), or ``None`` for the planner's choice
+
+
+def _kind_driven(request: FeedRequest) -> bool:
+    """Whether the page of ``request`` is kind-driven (see the module doc): a family filter without a session filter,
+    other than the external authors alone and the instance families alone, that can match."""
+    flt = request.filter
+    return bool(
+        flt.families
+        and flt.session_id is None
+        and not (flt.authors and set(flt.authors) <= EXTERNAL_AUTHORS)
+        and not set(flt.families) <= INSTANCE_FAMILIES
+        and can_match(flt)
+    )
+
+
+def _kind_walks(request: FeedRequest) -> list[PageWalk]:
+    """The kind-driven walks of a page: a plain ``kind IN`` on a forced kind index (see the module doc).
+
+    Every walk has the cursor and ``match_q`` first. The walks that can hold session rows then have the provider term
+    (with a provider filter), the plain kind and scope columns, and the hidden-session exclusion as their LAST term.
+    The instance walk of a project scope reads only rows without a session: they always pass the provider term and
+    the exclusion, so it carries neither.
+    """
+    flt = request.filter
+    ordered = TimelineEvent.objects.order_by("-occurred_at", "-id")
+    common = [before_condition(request.before)] if request.before else []
+    if (match := match_q(flt)) is not None:
+        common.append(match)
+    provider_terms = []
+    if flt.providers:
+        # Design 4.5 keeps the rows without a provider; every row without a session stays, whatever its provider.
+        provider = unindexed("provider")
+        provider_terms.append(
+            Q(In(provider, flt.providers)) | Q(IsNull(provider, True)) | Q(IsNull(unindexed("session_id"), True))
+        )
+    visible = visible_sessions_q(
+        include_muted=request.include_muted, include_hidden_received=request.include_hidden_received)
+    kind = Q(kind__in=sorted(possible_kinds(flt)))
+    if not request.project_ids:
+        # The global scope shows every row of these kinds: session, project and instance rows.
+        return [PageWalk(ordered.filter(*common, *provider_terms, kind).filter(visible), KIND_INDEX)]
+    main = ordered.filter(*common, *provider_terms, kind, Q(project_id__in=request.project_ids)).filter(visible)
+    instance = ordered.filter(*common, kind, Q(project_id__isnull=True), Q(IsNull(unindexed("session_id"), True)))
+    return [PageWalk(main, KIND_PROJECT_INDEX), PageWalk(instance, KIND_PROJECT_INDEX)]
+
+
+def _page_walks(request: FeedRequest) -> list[PageWalk]:
+    """The statements of one page: the kind-driven walks when :func:`_kind_driven`, else the scope-driven queries of
+    :func:`_page_querysets` with no forced index."""
+    if _kind_driven(request):
+        return _kind_walks(request)
+    return [PageWalk(queryset, None) for queryset in _page_querysets(request)]
+
+
 def _fetch_page(request: FeedRequest) -> tuple[list[TimelineEvent], bool]:
     """Newest-first events of one page and ``has_more`` (one extra row is read, as the sessions page does).
 
@@ -388,8 +487,9 @@ def _fetch_page(request: FeedRequest) -> tuple[list[TimelineEvent], bool]:
         return [], False
     wanted = request.limit + 1
     merged: dict[int, TimelineEvent] = {}
-    for queryset in _page_querysets(request):
-        for event in queryset[:wanted]:
+    for walk in _page_walks(request):
+        sliced = walk.queryset[:wanted]
+        for event in (with_index(sliced, walk.index) if walk.index else sliced):
             merged[event.id] = event
     rows = sorted(merged.values(), key=lambda event: (event.occurred_at, event.id), reverse=True)[:wanted]
     return rows[: request.limit], len(rows) > request.limit

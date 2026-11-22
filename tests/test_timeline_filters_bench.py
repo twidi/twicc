@@ -95,6 +95,7 @@ from django.utils import timezone
 
 from twicc import settings as production_settings
 from twicc.core.models import Project, Session, TimelineEvent, TimelineKind, TimelinePrecision
+from twicc.core.query_hints import with_index
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import fetch_feed, format_occurred_at, parse_request
 from twicc.core.services.timeline_filters import AUTHORS, FAMILIES, PROBLEM_REASONS, VIEWS, author_of
@@ -638,8 +639,13 @@ def _session_near_50(session_counts, session_project, session_hidden, project_in
     return min(candidates, key=lambda sid: (abs(session_counts[sid] - 50), sid))
 
 
+def _request(params):
+    """The request of a case, as the browser sends it (``turns_below=1``): timed and planned alike."""
+    return parse_request({**params, "turns_below": "1"})
+
+
 def _timed(params):
-    request = parse_request({**params, "turns_below": "1"})
+    request = _request(params)
     durations = []
     for _ in range(RUNS):
         started = time.perf_counter()
@@ -649,13 +655,22 @@ def _timed(params):
 
 
 def _plans(params):
-    request = parse_request(params)
+    """The plan of each walk of the page, sliced as ``_fetch_page`` slices it, its index forced when named.
+
+    Each line starts with the forced index, or ``-``: EXPLAIN prints ``USING INDEX``, never ``INDEXED BY``.
+    """
+    request = _request(params)
     lines = []
-    for queryset in timeline_feed._page_querysets(request):
-        sql, sql_params = queryset[: request.limit + 1].query.sql_with_params()
+    for walk in timeline_feed._page_walks(request):
+        sliced = walk.queryset[: request.limit + 1]
+        if walk.index is None:
+            sql, sql_params = sliced.query.sql_with_params()
+        else:
+            raw = with_index(sliced, walk.index)
+            sql, sql_params = raw.raw_query, raw.params
         with connection.cursor() as cursor:
             cursor.execute("EXPLAIN QUERY PLAN " + sql, sql_params)
-            lines.append(" | ".join(str(row[-1]) for row in cursor.fetchall()))
+            lines.append(f"{walk.index or '-'}: " + " | ".join(str(row[-1]) for row in cursor.fetchall()))
     return lines
 
 

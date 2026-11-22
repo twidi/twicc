@@ -306,7 +306,7 @@ def test_a_families_filtered_page_query_walks_the_time_index_in_order():
     assert "idx_timeline_kind" not in plan and "USE TEMP B-TREE" not in plan
     # Control: without the unary plus the planner takes the kind index and sorts (what ``kind_in`` avoids).
     control = plan_of(page.filter(kind__in=FAMILIES["turns"] + FAMILIES["waits"])[:51])
-    assert "idx_timeline_kind" in control and "USE TEMP B-TREE" in control
+    assert "USING INDEX idx_timeline_kind (" in control and "USE TEMP B-TREE" in control
 
 
 @pytest.mark.django_db

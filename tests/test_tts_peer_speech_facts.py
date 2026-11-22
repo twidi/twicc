@@ -281,7 +281,8 @@ def test_the_events_query_searches_the_cited_ids_by_primary_key():
     assert "idx_timeline_kind" not in plan, plan
     # The guard can fail: the same batch with a plain kind term takes the kind index.
     plain = TimelineEvent.objects.filter(pk__in=ids, kind__in=sorted(PEER_SPEECH_KINDS)).values_list("id")
-    assert "idx_timeline_kind" in _plan(*plain.query.sql_with_params())
+    # Exact: the bare ``idx_timeline_kind`` would also match ``idx_timeline_kind_project`` (it reads only ``id``: covering).
+    assert "USING COVERING INDEX idx_timeline_kind (" in _plan(*plain.query.sql_with_params())
 
 
 def test_the_limit_error_names_the_limit():

@@ -6,14 +6,19 @@ Design: ``docs/plans/2026-10-26-timeline-filters-design.md`` sections 4.1 (views
 feed (``timeline_feed``) applies them. Providers and the session filter are not here: the feed puts them
 in the scope part of each query, where they drive an index.
 
-Every comparison on ``kind`` carries a unary plus (``+"core_timelineevent"."kind" IN (...)``, through
-:func:`kind_in`; the column keeps the alias of its query, ``U0`` in a subquery). Without it, SQLite (no
-ANALYZE, as in production) picks ``idx_timeline_kind`` for a ``kind IN (...)`` and sorts every matching row
-before it can return the first page (``USE TEMP B-TREE FOR ORDER BY``). With the plus, the planner
-cannot use that index: the page query keeps walking ``idx_timeline_occurred`` or the scope index in
-order and stops at ``limit + 1`` rows. Same technique as the ``after_id`` scope of the feed. The helper
-behind it, :func:`unindexed`, also serves the feed's secondary scope columns (``+project_id``,
+Every comparison on ``kind`` here carries a unary plus (``+"core_timelineevent"."kind" IN (...)``, through
+:func:`kind_in`; the column keeps the alias of its query, ``U0`` in a subquery). The rule holds for the
+scope-driven shapes of the feed, where the scope index must drive: without the plus, SQLite (no ANALYZE, as in
+production) picks ``idx_timeline_kind`` for a ``kind IN (...)``, and the query no longer walks
+``idx_timeline_occurred`` or the scope index in order. Same technique as the ``after_id`` scope of the feed. The
+helper behind it, :func:`unindexed`, also serves the feed's secondary scope columns (``+project_id``,
 ``+provider``) in its page queries.
+
+The rule came from the plan line ``USE TEMP B-TREE FOR ORDER BY``, not from a measure: with ``ORDER BY ...
+LIMIT n``, a plain ``kind IN (...)`` on a kind index reads at most ``n`` rows per kind (spec
+``docs/plans/2026-11-21-timeline-feed-performance-spec.md`` section 1.2). The kind-driven page of a family filter
+(``timeline_feed._page_walks``) therefore adds its own PLAIN ``kind IN (<the possible kinds>)`` to drive a forced kind
+index, and keeps :func:`match_q` as a plain filter on top: its ``+kind`` terms still filter the rows.
 """
 
 from __future__ import annotations

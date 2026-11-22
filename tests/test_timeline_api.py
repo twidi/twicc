@@ -12,6 +12,7 @@ from django.test.utils import CaptureQueriesContext
 
 from twicc.auth.middleware import _is_data_path
 from twicc.core.models import Project, Session, TimelineEvent
+from twicc.core.query_hints import with_index
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import AFTER_ID_CAP, FeedError, parse_request
 from twicc.core.services.timeline_filters import TimelineFilter
@@ -619,6 +620,21 @@ def plan_of(queryset):
         return sql, " | ".join(str(row[-1]) for row in cursor.fetchall())
 
 
+def explain(sql, params):
+    with connection.cursor() as cursor:
+        cursor.execute("EXPLAIN QUERY PLAN " + sql, params)
+        return " | ".join(str(row[-1]) for row in cursor.fetchall())
+
+
+def walk_plan(walk, limit=51):
+    """The SQL and the plan of one page walk, sliced as ``_fetch_page`` slices it, its index forced when named."""
+    sliced = walk.queryset[:limit]
+    if walk.index is None:
+        return plan_of(sliced)
+    raw = with_index(sliced, walk.index)
+    return raw.raw_query, explain(raw.raw_query, raw.params)
+
+
 @pytest.fixture
 def busy(projects):
     for index in range(30):
@@ -683,7 +699,9 @@ FILTER_PARAMS = [{"view": "messages"}, {"families": "turns"}, {"families": "sess
 
 @pytest.mark.parametrize("scope", [None, "-tl-api-a"])
 @pytest.mark.parametrize("params", FILTER_PARAMS)
-def test_a_family_or_view_filter_keeps_the_ordered_index_and_sorts_nothing(busy, params, scope):
+def test_a_family_or_view_filter_keeps_the_ordered_index_for_the_range_readers(busy, params, scope):
+    # The range readers (``fetch_click_boundary``, the native bootstrap) keep these shapes; the pages of a family
+    # filter are kind-driven (``_page_walks``).
     scope_params = {"project_ids": scope} if scope else {}
     for before in ({}, {"before": CURSOR}):
         request = parse_request({**params, **scope_params, **before})
@@ -694,12 +712,53 @@ def test_a_family_or_view_filter_keeps_the_ordered_index_and_sorts_nothing(busy,
 
 
 @pytest.mark.parametrize("params", FILTER_PARAMS)
-def test_a_family_or_view_filter_in_a_multi_project_scope_never_uses_the_kind_index(busy, params):
+def test_a_family_or_view_filter_in_a_multi_project_scope_never_uses_the_kind_index_for_the_range_readers(busy, params):
+    # The range readers keep these shapes; the pages of a family filter are kind-driven (``_page_walks``).
     # A multi-value ``IN`` sorts per value (harmless: SQLite stops at the limit per value).
     for before in ({}, {"before": CURSOR}):
         request = parse_request({**params, "project_ids": "-tl-api-a,-tl-api-b", **before})
         _, plan = plan_of(timeline_feed._page_querysets(request)[0])
         assert "idx_timeline_kind" not in plan and "MULTI-INDEX OR" not in plan, plan
+
+
+@pytest.mark.parametrize("scope", [None, "-tl-api-a"])
+@pytest.mark.parametrize("params", FILTER_PARAMS)
+def test_a_family_filter_page_uses_its_named_kind_index(busy, params, scope):
+    scope_params = {"project_ids": scope} if scope else {}
+    for before in ({}, {"before": CURSOR}):
+        walks = timeline_feed._page_walks(parse_request({**params, **scope_params, **before}))
+        if "families" in params:
+            assert {walk.index for walk in walks} == {timeline_feed.KIND_PROJECT_INDEX if scope else timeline_feed.KIND_INDEX}
+            continue
+        # A view without a family keeps the scope-driven page.
+        assert {walk.index for walk in walks} == {None}
+        _, plan = walk_plan(walks[0])
+        assert "USE TEMP B-TREE" not in plan, plan
+        assert "idx_timeline_kind" not in plan and "MULTI-INDEX OR" not in plan, plan
+        assert ("idx_timeline_project" if scope else "idx_timeline_occurred") in plan, plan
+
+
+@pytest.mark.parametrize("scope", [None, "-tl-api-a", "-tl-api-a,-tl-api-b"])
+@pytest.mark.parametrize("before", [None, CURSOR])
+def test_kind_driven_walks_use_their_named_index(busy, before, scope):
+    # No assertion on ``USE TEMP B-TREE`` (spec 1.2): the line still prints, but a plain ``kind IN`` with
+    # ``ORDER BY ... LIMIT`` stops each kind early.
+    for families in ("turns", "sessions,processes", "peers", "workflows"):
+        params = {"families": families}
+        if scope:
+            params["project_ids"] = scope
+        if before:
+            params["before"] = before
+        walks = timeline_feed._page_walks(parse_request(params))
+        if scope is None:
+            assert len(walks) == 1, params
+            _, plan = walk_plan(walks[0])
+            assert "USING INDEX idx_timeline_kind (kind=?" in plan, plan
+            continue
+        assert len(walks) == 2, params
+        for walk in walks:
+            _, plan = walk_plan(walk)
+            assert "USING INDEX idx_timeline_kind_project (kind=? AND project_id=?" in plan, plan
 
 
 @pytest.mark.parametrize("params", [{}, {"view": "messages"}, {"authors": "you"}, {"provider": "codex"}])
@@ -787,12 +846,17 @@ def test_external_authors_walk_the_partial_external_index(busy, scope, authors, 
 
 
 @pytest.mark.parametrize("scope", EXTERNAL_SCOPES)
-def test_the_peers_family_alone_walks_the_kind_index_per_kind(busy, scope):
-    queries = timeline_feed._page_querysets(parse_request({"families": "peers", **scope, "before": CURSOR}))
+def test_the_peers_family_page_is_kind_driven_for_the_range_readers_too(busy, scope):
+    request = parse_request({"families": "peers", **scope, "before": CURSOR})
+    # The page: one kind-driven walk in the global scope, two in a project scope.
+    assert len(timeline_feed._page_walks(request)) == (2 if "project_ids" in scope else 1)
+    # The range readers keep the Peers-family shape: one query per peer kind on the kind index.
+    queries = timeline_feed._page_querysets(request)
     assert len(queries) == 18
     for query in queries:
         _, plan = plan_of(query)
-        assert "idx_timeline_kind" in plan and "USE TEMP B-TREE" not in plan, plan
+        # Exact: the bare ``idx_timeline_kind`` would also match ``idx_timeline_kind_project``.
+        assert "USING INDEX idx_timeline_kind (kind=?" in plan and "USE TEMP B-TREE" not in plan, plan
 
 
 @pytest.mark.parametrize("scope", EXTERNAL_SCOPES)

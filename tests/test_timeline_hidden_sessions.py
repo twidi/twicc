@@ -9,7 +9,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from tests.test_timeline_api import call, ids, make_event, make_instance_event, make_session, plan_of
+from tests.test_timeline_api import call, ids, make_event, make_instance_event, make_session, walk_plan
 from twicc.core.models import Project, Session
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import parse_request
@@ -370,16 +370,27 @@ EXCLUSION = (
 SPEECH_EXCLUSION = '(+"core_timelineevent"."kind" IN (%s) OR ' + EXCLUSION + ")"
 
 
+#: The instance walk of a kind-driven page in a project scope (rows without a session and without a project).
+INSTANCE_WALK = ('"project_id" IS NULL', '+"core_timelineevent"."session_id" IS NULL')
+
+
 @pytest.mark.parametrize("mode", [{}, SPEECH], ids=["display", "speech"])
 @pytest.mark.parametrize("params", [
     {}, {"provider": "codex"}, {"project_ids": "-tl-hid-a"}, {"project_ids": "-tl-hid-a,-tl-hid-b", "provider": "codex"},
     {"session": "s1"}, {"families": "twicc"}, {"authors": "external_mcp"},
+    {"families": "turns"}, {"families": "peers", "project_ids": "-tl-hid-a,-tl-hid-b"},
+    {"families": "turns", "provider": "codex", "project_ids": "-tl-hid-a"},
 ])
 def test_every_page_query_carries_the_exclusion_as_one_uncorrelated_subquery(busy, params, mode):
     last_term = SPEECH_EXCLUSION if mode else EXCLUSION
     for before in ({}, {"before": "2026-10-14T10:00:15.000000Z,12"}):
-        for queryset in timeline_feed._page_querysets(parse_request({**params, **mode, **before})):
-            sql, plan = plan_of(queryset)
+        for walk in timeline_feed._page_walks(parse_request({**params, **mode, **before})):
+            sql, plan = walk_plan(walk)
+            if all(part in sql for part in INSTANCE_WALK):
+                # The stated exception: every row of the instance walk has no session, so it always passes the
+                # exclusion, and the walk does not carry it.
+                assert walk.index is not None and '"core_session"' not in sql, sql
+                continue
             # An AND under a NOT: no OR of its own (the page queries refuse one; the speech mode's OR is inside this
             # term), and never an index driver. The LAST term of the WHERE: the other terms reject a row before its
             # subquery probe.
