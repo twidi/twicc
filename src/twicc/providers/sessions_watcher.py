@@ -1247,6 +1247,13 @@ class BaseSessionsWatcher:
                     session, session.project_id, self._channel_layer or get_channel_layer(), set(),
                 )
 
+    async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
+        """The stored session of a change, read before the DB write lock (``None`` when absent).
+
+        A provider that already read it for the same event returns that read instead.
+        """
+        return await get_session_by_id(parsed.session_id)
+
     async def _process_parsed_session_change(
         self,
         path: Path,
@@ -1258,9 +1265,10 @@ class BaseSessionsWatcher:
     ) -> SessionChangeResult:
         """Run one complete callback after a provider identifies its session."""
 
+        # One read before the lock serves both checks below; the slice reads it again under the lock.
         session = None
         if change_type != Change.deleted:
-            session = await get_session_by_id(parsed.session_id)
+            session = await self._existing_session(path, parsed)
             if session is not None and session.last_offset:
                 size = (await asyncio.to_thread((read_path if read_path is not None else path).stat)).st_size
                 if path in self._replaced_paths or size < session.last_offset:
@@ -1279,7 +1287,7 @@ class BaseSessionsWatcher:
             change_type != Change.deleted
             and parsed.type == SessionType.SESSION
             and parsed.title is None
-            and await get_session_by_id(parsed.session_id) is None
+            and session is None
             and await check_file_has_content_async(read_path if read_path is not None else path)
         ):
             parsed.title = await self._fetch_initial_title(parsed)

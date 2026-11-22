@@ -139,6 +139,8 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         self._gate_wakes: dict[str, asyncio.Task] = {}
         self._gate_wake_targets: dict[str, dict[Path, _GateWakeTarget]] = {}
         self._association_sessions: dict[Path, Session] = {}
+        # The session the rewrite check read for the event in progress, reused before the lock.
+        self._checked_sessions: dict[Path, Session] = {}
         self._prepared: dict[Path, PreparedRollout] = {}
         self._active_prepared: set[Path] = set()
         self._preparations: dict[Path, asyncio.Task] = {}
@@ -488,6 +490,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         super().prepare_start()
         if reopening:
             self._association_sessions.clear()
+            self._checked_sessions.clear()
             self._physical_sources.clear()
             self._needs_resolution.clear()
 
@@ -565,6 +568,8 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                 )
                 future = asyncio.get_running_loop().create_future()
                 event_token = self._queue.event_token(path)
+                # The repair writes the session row: the next read must be fresh.
+                self._checked_sessions.pop(path, None)
                 if not await submit_async_job(ReconcileCodexSourceJob(Provider.CODEX, payload, future)):
                     # Obsolete evidence admits catch-up through the writer.
                     # A stable conflict has no new event and must settle.
@@ -590,7 +595,13 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                     await submit_async_job(ReconcileCodexSourceJob(Provider.CODEX, payload, future))
             return result
         finally:
+            self._checked_sessions.pop(path, None)
             gate.release()
+
+    async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
+        # Kept for the event in progress only: the same session, read moments ago.
+        session = self._checked_sessions.pop(path, None)
+        return session if session is not None else await super()._existing_session(path, parsed)
 
     def _wake_after_gate(
         self, session_id: str, path: Path, gate: asyncio.Lock, target: _GateWakeTarget,
@@ -656,6 +667,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         session = await get_session_by_id(parsed.session_id)
         if session is None:
             return False
+        self._checked_sessions[path] = session
         stored_path = getattr(session, 'file_path', parsed.file_path)
         if ((stored_path != parsed.file_path
              or (path in self._prepared and (session.stale or session.unavailable_reason == 'rollout_missing')))
