@@ -62,7 +62,7 @@ def compute_for(provider):
     return CodexSessionCompute()
 
 
-def run_slice(tmp_path, provider, session_type=SessionType.SESSION):
+def run_slice(tmp_path, provider, session_type=SessionType.SESSION, timeline_since=None):
     project = Project.objects.create(id="search-project", directory="/tmp/search")
     parent = None
     if session_type == SessionType.SUBAGENT:
@@ -73,7 +73,7 @@ def run_slice(tmp_path, provider, session_type=SessionType.SESSION):
     path = tmp_path / "search-session.jsonl"
     path.write_bytes(b"".join(orjson.dumps(record) + b"\n" for record in records))
     compute = compute_for(provider)
-    result = compute.sync_session_slice(session.id, path, limits=LiveSyncLimits())
+    result = compute.sync_session_slice(session.id, path, limits=LiveSyncLimits(), timeline_since=timeline_since)
     return session, result
 
 
@@ -95,6 +95,8 @@ def test_slice_messages_are_what_the_stored_rows_index(tmp_path, provider):
         # The image-only message is a user message row without text.
         assert any(row.kind == ItemKind.USER_MESSAGE and not helpers.extract_indexable_text(row) for row in rows)
     assert [tuple(message) for message in result.updates.search_messages] == expected
+    # The parsed records served the timeline capture inside the slice: they never reach the watcher.
+    assert result.updates.message_records == ()
     # Injected TwiCC context never reaches search.
     assert not any("twicc:context" in message.text for message in result.updates.search_messages)
 
@@ -103,3 +105,96 @@ def test_subagent_slices_carry_nothing_to_index(tmp_path):
     _, result = run_slice(tmp_path, Provider.CLAUDE_CODE, SessionType.SUBAGENT)
     assert result.updates.new_line_nums
     assert result.updates.search_messages == ()
+
+
+def _timeline(session):
+    from twicc.core.models import TimelineDecision, TimelineEvent
+    events = list(TimelineEvent.objects.filter(session_id=session.id).order_by("id").values_list(
+        "kind", "occurred_at", "data", "dedupe_key"))
+    decisions = list(TimelineDecision.objects.filter(session=session).order_by("created_at").values_list(
+        "kind", "identity_key", "status", "occurred_at"))
+    return events, decisions
+
+
+@pytest.mark.parametrize("provider", list(Provider))
+def test_the_timeline_capture_from_the_slice_equals_the_read_back(tmp_path, monkeypatch, provider):
+    from datetime import timedelta
+    from twicc.core.services import timeline_messages
+
+    real = timeline_messages.record_indexed_messages
+    runs = {}
+    for path_name in ("memory", "read-back"):
+        from twicc.core.models import LogicalTurn, TimelineDecision, TimelineEvent
+        for model in (TimelineDecision, TimelineEvent, LogicalTurn, Session, Project):
+            model.objects.all().delete()
+
+        def capture(session_id, *, session=None, records=None, read_back=path_name == "read-back", **kwargs):
+            if read_back:
+                session = records = None
+            return real(session_id, session=session, records=records, **kwargs)
+
+        monkeypatch.setattr(timeline_messages, "record_indexed_messages", capture)
+        project = Project.objects.create(id="search-project", directory="/tmp/search")
+        # A fixed incarnation: the events carry it, and their dedupe keys hash it.
+        session = Session.objects.create(id="search-session", project=project, provider=provider,
+                                         file_path="search-session", storage_incarnation="fixed-incarnation")
+        records = claude_records() if provider == Provider.CLAUDE_CODE else codex_records(session.id)
+        path = tmp_path / f"{path_name}.jsonl"
+        path.write_bytes(b"".join(orjson.dumps(record) + b"\n" for record in records))
+        compute = compute_for(provider)
+        since = datetime(2026, 10, 4, tzinfo=UTC) - timedelta(days=1)
+        while compute.sync_session_slice(session.id, path, limits=LiveSyncLimits(1), timeline_since=since).has_more:
+            pass
+        runs[path_name] = _timeline(session)
+    assert runs["memory"] == runs["read-back"]
+    assert runs["memory"][0] or runs["memory"][1], "the scenario captures something"
+
+
+def test_the_capture_reads_neither_the_session_nor_the_new_lines_back(tmp_path, monkeypatch):
+    from twicc.core.services import timeline_messages
+
+    # Recorded, not raised: the capture logs and swallows its own errors.
+    reads, gets, captured = [], [], []
+    real_read = timeline_messages._read
+    monkeypatch.setattr(timeline_messages, "_read", lambda *args: reads.append(args) or real_read(*args))
+    manager = timeline_messages.Session.objects
+    real_get = manager.get
+    real = timeline_messages.record_indexed_messages
+
+    def spy(*args, **kwargs):
+        monkeypatch.setattr(manager, "get", lambda *a, **k: gets.append(k) or real_get(*a, **k))
+        try:
+            captured.append(True)
+            return real(*args, **kwargs)
+        finally:
+            monkeypatch.setattr(manager, "get", real_get)
+    monkeypatch.setattr(timeline_messages, "record_indexed_messages", spy)
+    # With a timeline start, the capture goes all the way (without one it stops before reading).
+    run_slice(tmp_path, Provider.CODEX, timeline_since=datetime(2026, 10, 3, tzinfo=UTC))
+    assert captured, "the capture ran"
+    assert reads == []
+    assert gets == []
+
+
+def test_an_enriched_tool_result_reaches_the_capture_as_stored(tmp_path, monkeypatch):
+    from twicc.core.services import timeline_messages
+    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
+
+    def enrich(self, parsed, session_id, line_num):
+        return orjson.dumps({**parsed, "toolUseResult": {"originalFile": "enriched"}}).decode()
+    monkeypatch.setattr(ClaudeCodeSessionCompute, "transform_tool_result_with_cache", enrich)
+    seen = {}
+    real = timeline_messages.record_indexed_messages
+
+    def spy(session_id, *, records=None, **kwargs):
+        for item, parsed in records or ():
+            seen[item.line_num] = parsed
+        return real(session_id, records=records, **kwargs)
+    monkeypatch.setattr(timeline_messages, "record_indexed_messages", spy)
+    session, _ = run_slice(tmp_path, Provider.CLAUDE_CODE)
+    # Line 4 is the tool result: its record is its stored, enriched content.
+    stored = SessionItem.objects.get(session=session, line_num=4)
+    load_current([stored])
+    from twicc.core.content_storage.readers import effective_current
+    assert seen[4] == orjson.loads(effective_current(stored))
+    assert seen[4]["toolUseResult"] == {"originalFile": "enriched"}

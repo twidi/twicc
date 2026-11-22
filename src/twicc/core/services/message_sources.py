@@ -18,23 +18,38 @@ def _refs(helpers, parsed):
     return [ref for ref in refs if isinstance(ref.native_id, str) and ref.native_id]
 
 
+def _record(session, helpers, item, parsed):
+    """``(item, parsed, refs)`` for a native message record of ``session``, else ``None``."""
+    if not parsed:
+        return None
+    if session.provider == 'claude_code' and not isinstance(parsed.get('message'), dict):
+        return None
+    if session.provider == 'codex':
+        if not isinstance(parsed.get('payload'), dict):
+            return None
+        thread = (parsed.get('payload') or {}).get('thread_id')
+        if thread is not None and thread != session.id:
+            return None
+    refs = _refs(helpers, parsed)
+    return (item, parsed, refs) if refs else None
+
+
 def _read(session, query):
     helpers = get_provider_helpers(session.provider)
     for item in iter_current_items(query.order_by('line_num'), 128, 8 * 1024 * 1024):
-        parsed = helpers.parse_item_content(item)
-        if not parsed:
-            continue
-        if session.provider == 'claude_code' and not isinstance(parsed.get('message'), dict):
-            continue
-        if session.provider == 'codex':
-            if not isinstance(parsed.get('payload'), dict):
-                continue
-            thread = (parsed.get('payload') or {}).get('thread_id')
-            if thread is not None and thread != session.id:
-                continue
-        refs = _refs(helpers, parsed)
-        if refs:
-            yield item, parsed, refs
+        record = _record(session, helpers, item, helpers.parse_item_content(item))
+        if record is not None:
+            yield record
+
+
+def _read_parsed(session, records):
+    """:func:`_read` over ``(item, parsed)`` pairs already in memory: a live slice's own records,
+    parsed from their stored current content."""
+    helpers = get_provider_helpers(session.provider)
+    for item, parsed in sorted(records, key=lambda record: record[0].line_num):
+        record = _record(session, helpers, item, parsed)
+        if record is not None:
+            yield record
 
 
 def _canonical(session, record):

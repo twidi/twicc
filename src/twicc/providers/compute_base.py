@@ -4483,7 +4483,10 @@ class BaseSessionCompute:
                     # request origins here, after those records are indexed.
                     record_indexed_messages(session.id, new_line_nums=updates.new_line_nums,
                                             timeline_since=timeline_since, verified_final_refs=verified_final_refs,
-                                            get_input_origins=get_input_origins)
+                                            get_input_origins=get_input_origins, session=session,
+                                            records=updates.message_records)
+                    # Parsed records stay in this transaction: the watcher never needs them.
+                    updates = updates._replace(message_records=())
                     if updates.found_compact_summary:
                         # Only a slice with a compaction summary pays the lookup.
                         from twicc.core.services.timeline_compactions import record_compactions_completed
@@ -4526,6 +4529,8 @@ class BaseSessionCompute:
 
         # Create SessionItem objects for bulk insert
         items_to_create: list[tuple[SessionItem, dict]] = []
+        # Lines whose stored current content was rewritten after ``parsed`` (tool result enrichment).
+        enriched_lines: set[int] = set()
         source_texts: dict[int, str] = {}
         current_line_num = session.last_line
         async_question_facts = []
@@ -4665,6 +4670,7 @@ class BaseSessionCompute:
                     if enriched is not None:
                         item.content = enriched
                         set_current_override(item, enriched)
+                        enriched_lines.add(current_line_num)
                 except Exception:
                     logger.exception(
                         "Failed to enrich tool_result with cached data "
@@ -5200,6 +5206,12 @@ class BaseSessionCompute:
                 item.kind == ItemKind.USER_MESSAGE for item in items_only if item.line_num in new_line_nums
             ),
             search_messages=self._search_messages(session, items_to_create, new_line_nums),
+            # Its new records as stored, for the timeline capture in the same transaction: an
+            # enriched line is parsed again from its rewritten content.
+            message_records=tuple(
+                (item, orjson.loads(effective_current(item)) if item.line_num in enriched_lines else parsed)
+                for item, parsed in items_to_create if item.line_num in new_line_nums
+            ),
         )
 
     def _search_messages(self, session, items_to_create, new_line_nums) -> tuple[SearchMessage, ...]:

@@ -17,7 +17,7 @@ from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, SessionType, TimelineDecision, TimelineEvent, TimelineKind
 from twicc.core.query_hints import unindexed
-from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read
+from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read, _read_parsed
 from twicc.core.session_queries import message_items
 from twicc.core.services.session_timeline import record_event_sync
 from twicc.core.services.timeline_compactions import capture_source_compaction_request
@@ -612,8 +612,13 @@ def _fulfill_pending(session_id):
 def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
                             timeline_since: datetime | None,
                             verified_final_refs: Sequence[VerifiedMessageRef] | None = None,
-                            get_input_origins: Callable[[], list] | None = None) -> None:
-    """Capture only new live candidates and their exact Claude message groups."""
+                            get_input_origins: Callable[[], list] | None = None,
+                            session: Session | None = None, records: Sequence | None = None) -> None:
+    """Capture only new live candidates and their exact Claude message groups.
+
+    A live slice passes its own ``session`` row and the ``(item, parsed)`` ``records`` of its new
+    lines, parsed from their stored current content: nothing it just wrote is read back.
+    """
     if not new_line_nums:
         return
     try:
@@ -621,9 +626,14 @@ def record_indexed_messages(session_id: str, *, new_line_nums: Sequence[int],
         if timeline_since is None and not saved_groups:
             _fulfill_pending(session_id)
             return
-        session = Session.objects.get(pk=session_id)
-        rows = SessionItem.objects.filter(session_id=session_id, line_num__in=new_line_nums)
-        groups = list(_groups(session, _read(session, rows)))
+        if session is None:
+            session = Session.objects.get(pk=session_id)
+        if records is None:
+            new_records = _read(session, SessionItem.objects.filter(session_id=session_id, line_num__in=new_line_nums))
+        else:
+            wanted = set(new_line_nums)
+            new_records = _read_parsed(session, [record for record in records if record[0].line_num in wanted])
+        groups = list(_groups(session, new_records))
         live_origins = get_input_origins() if get_input_origins is not None else []
         origins = [*live_origins, *(entry for provider, entry in saved_origins if provider == session.provider)]
         helpers = get_provider_helpers(session.provider)

@@ -82,6 +82,9 @@ class LiveSyncUpdates(NamedTuple):
     new_user_messages: bool = False
     # The new chat messages of a main session, to index for search (taken from the slice itself).
     search_messages: tuple[SearchMessage, ...] = ()
+    # The slice's new ``(item, parsed)`` records as stored, for its own timeline capture; emptied
+    # before the result leaves the slice.
+    message_records: tuple = ()
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
