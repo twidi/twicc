@@ -133,9 +133,9 @@ function onHide(event) {
 
 function onAfterHide(event) {
     if (event.target !== event.currentTarget) return
-    // A reopen that landed during the hide animation: Vue's `open = true` was a
-    // no-op there. The dialog's own `open` is false now: setting it shows it.
-    if (open.value && dialogRef.value) dialogRef.value.open = true
+    // A reopen made during the hide: Vue's `open = true` changed nothing on the
+    // element. The flow waits for Web Awesome's update, then shows it again.
+    void flow.onAfterHide(dialogRef.value)
 }
 
 onMounted(() => flow.bindInput(inputRef.value))

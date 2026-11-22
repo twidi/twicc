@@ -4762,5 +4762,6 @@
     "android.shareDialog.errors.noFiles": "The shared files did not arrive. Try again.",
     "android.shareDialog.errors.attachFailed": "The share could not be attached. Nothing was added. Try again.",
     "android.shareDialog.errors.noProvider": "No active provider is available. Activate a provider to continue.",
+    "android.shareDialog.errors.previousShareFailed": "The previous share could not be added. Share it again.",
     "android.speech.errors.cookieSupport": "Native speech requires a WebView with GET_COOKIE_INFO support. Update Android System WebView."
 }

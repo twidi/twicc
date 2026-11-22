@@ -4762,5 +4762,6 @@
     "android.shareDialog.errors.noFiles": "Die geteilten Dateien sind nicht angekommen. Versuche es erneut.",
     "android.shareDialog.errors.attachFailed": "Die geteilten Inhalte konnten nicht angehängt werden. Es wurde nichts hinzugefügt. Versuche es erneut.",
     "android.shareDialog.errors.noProvider": "Kein aktiver Anbieter verfügbar. Aktiviere einen Anbieter, um fortzufahren.",
+    "android.shareDialog.errors.previousShareFailed": "Die zuvor geteilten Inhalte konnten nicht hinzugefügt werden. Teile sie erneut.",
     "android.speech.errors.cookieSupport": "Native Sprachausgabe benötigt eine WebView mit GET_COOKIE_INFO-Unterstützung. Aktualisiere Android System WebView."
 }

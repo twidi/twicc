@@ -420,12 +420,44 @@ test('new share during the file wait ends the attempt, then shows the new share'
     input.fire('cancel')
     await settle()
     assert.equal(flow.displayedShare.value.id, ID_B)
-    assert.equal(flow.error.value, null, "the old share's error is not shown over the new share")
+    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.previousShareFailed',
+        'the old share is not lost without a word')
     assert.equal(flow.phase.value, 'idle')
     assert.equal(flow.open.value, true)
     assert.equal(commands('share.complete').length, 0)
     flow.confirm(input)
     assert.equal(input.accept, shareAcceptToken(ID_B))
+    assert.equal(flow.error.value, null, 'a new attempt clears it')
+})
+
+test('a previous-share failure stays until a new attempt or a close', async () => {
+    const ID_C = 'cccccccc-0000-4000-8000-000000000003'
+    const { flow, input, shareRef, commands } = await openOnSession({
+        share: shareOf(ID_A, { files: [{ name: 'a', size: 1 }, { name: 'b', size: 1 }] }),
+        attach: failSecond(),
+    })
+    flow.confirm(input)
+    input.fire('change', [file('a'), file('b')])
+    shareRef.value = shareOf(ID_B)
+    await settle()
+    assert.equal(flow.displayedShare.value.id, ID_B)
+    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.previousShareFailed')
+    // A third share while idle keeps it.
+    shareRef.value = shareOf(ID_C)
+    await nextTick()
+    assert.equal(flow.displayedShare.value.id, ID_C)
+    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.previousShareFailed')
+    flow.cancel()
+    assert.equal(flow.error.value, null, 'a close clears it')
+    assert.deepEqual(commands('share.cancel').map(entry => entry[1]), [ID_C])
+})
+
+test('a failure with no newer share keeps its own error', async () => {
+    const { flow, input } = await openOnSession()
+    flow.confirm(input)
+    input.fire('cancel')
+    await settle()
+    assert.equal(flow.error.value?.key, 'android.shareDialog.errors.noFiles')
 })
 
 test('the displayed share stays the attempt share until the attempt ends', async () => {
@@ -722,6 +754,76 @@ test('an in-flight complete is not sent twice', async () => {
     readyRef.value = true
     await nextTick()
     assert.equal(commands('share.complete').length, 2, 'settled: sent again while the id stays pending')
+})
+
+test('a share attached in this page is never attached twice without storage', async (t) => {
+    const throwingStorage = {
+        getItem: () => null,
+        setItem: () => { throw new Error('QuotaExceededError') },
+    }
+    for (const [name, storage] of [['storage null', null], ['setItem throws', throwingStorage]]) {
+        await t.test(name, async () => {
+            const completeHold = deferred()
+            const { flow, input, readyRef, commands } = await openOnSession({
+                storage,
+                share: shareOf(ID_A, { hasText: true }),
+                texts: { [ID_A]: 'text' },
+                completeHold,
+            })
+            flow.confirm(input)
+            input.fire('change', [file('a.png')])
+            await settle()
+            assert.equal(flow.open.value, false)
+            assert.equal(flow.canAttach.value, false)
+            flow.confirm(input)
+            readyRef.value = false
+            await nextTick()
+            readyRef.value = true
+            await nextTick()
+            assert.equal(flow.open.value, false, 'the attached share does not reopen')
+            flow.confirm(input)
+            completeHold.resolve()
+            await settle()
+            assert.equal(commands('append').length, 1)
+            assert.equal(commands('attach').length, 1)
+            assert.equal(input.clicks, 1)
+            // Still pending natively: its complete is sent again, nothing else.
+            readyRef.value = false
+            await nextTick()
+            readyRef.value = true
+            await settle()
+            assert.equal(flow.open.value, false)
+            assert.equal(commands('share.complete').length, 2)
+        })
+    }
+})
+
+test('a close during the file wait with a newer share leaves the flow open for the after-hide reopen', async () => {
+    const { flow, input, shareRef } = await openOnSession()
+    flow.confirm(input)
+    shareRef.value = shareOf(ID_B)
+    await nextTick()
+    assert.deepEqual(flow.onHide(), { prevent: false })
+    assert.equal(flow.open.value, true, 'the newer share opens in the same tick')
+    assert.equal(flow.displayedShare.value.id, ID_B)
+})
+
+test('onAfterHide shows the dialog again only after its update completes', async () => {
+    const { flow } = await openOnSession()
+    const update = deferred()
+    const dialog = { open: false, updateComplete: update.promise }
+    const done = flow.onAfterHide(dialog)
+    await nextTick()
+    assert.equal(dialog.open, false, 'not set inside the update that closed it')
+    update.resolve(true)
+    await done
+    assert.equal(dialog.open, true)
+
+    flow.cancel()
+    const closed = { open: false, updateComplete: Promise.resolve(true) }
+    await flow.onAfterHide(closed)
+    assert.equal(closed.open, false, 'a dialog the flow closed stays closed')
+    await flow.onAfterHide(null)
 })
 
 test('freshOpens counts only the fresh openings', async () => {

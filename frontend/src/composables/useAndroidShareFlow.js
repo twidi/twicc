@@ -33,6 +33,7 @@ const CLOSED_IDS_LIMIT = 20
 const ERROR_NO_FILES = 'android.shareDialog.errors.noFiles'
 const ERROR_ATTACH_FAILED = 'android.shareDialog.errors.attachFailed'
 const ERROR_NO_PROVIDER = 'android.shareDialog.errors.noProvider'
+const ERROR_PREVIOUS_SHARE_FAILED = 'android.shareDialog.errors.previousShareFailed'
 
 /**
  * @param {object} options
@@ -67,6 +68,12 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     // Ids cancelled in this page: the menu reports them until its next
     // refresh, and the dialog must not reopen on them.
     const closedIds = []
+    // Ids attached in this page: handled even when the storage write failed
+    // (storage denied or full), so the same files are never attached twice.
+    const attachedIds = []
+    // The error names a previous share that failed after a newer one arrived:
+    // a share switch keeps it; a new attempt or a close clears it.
+    let errorSticky = false
     // Handled ids whose `share.complete` is in flight: not sent twice at once.
     const completing = new Set()
     // The next opening starts with an empty target: true at start, after a
@@ -87,9 +94,18 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         return toValue(share)?.id ?? null
     }
 
-    function rememberClosed(id) {
-        if (!closedIds.includes(id)) closedIds.push(id)
-        if (closedIds.length > CLOSED_IDS_LIMIT) closedIds.shift()
+    function remember(ids, id) {
+        if (!ids.includes(id)) ids.push(id)
+        if (ids.length > CLOSED_IDS_LIMIT) ids.shift()
+    }
+
+    function isHandled(id) {
+        return attachedIds.includes(id) || isShareHandled(storage, id)
+    }
+
+    function clearError() {
+        error.value = null
+        errorSticky = false
     }
 
     /** Send `share.complete`; a failed one is sent again the next time the id shows. */
@@ -135,14 +151,16 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             text.value = ''
             textLoaded.value = false
             textError.value = null
-            error.value = null
+            // The old share's error does not show over the new share; a
+            // previous-share failure does, and a closed dialog drops it.
+            if (!errorSticky || !id) clearError()
             if (!id) fresh = true
         }
         if (!id) {
             open.value = false
             return
         }
-        if (isShareHandled(storage, id)) {
+        if (isHandled(id)) {
             // Attached already (this page or a previous one): the native side
             // still holds it, so its complete was missed or failed.
             sendComplete(id)
@@ -188,9 +206,14 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         if (attempt !== current) return
         attempt = null
         phase.value = 'idle'
-        // A switch to a newer share clears this error: it belongs to the old share.
         if (errorKey) error.value = localUiMessage(errorKey)
         sync()
+        // The native side already ended the old share as replaced: say so
+        // over the newer one, or the old share is lost without a word.
+        if (errorKey && currentShareId && currentShareId !== current.shareId) {
+            error.value = localUiMessage(ERROR_PREVIOUS_SHARE_FAILED)
+            errorSticky = true
+        }
     }
 
     /** Put the target composer back as it was (same mapping as the peer dialog's rollbackDelivery). */
@@ -245,6 +268,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
         // Handled first: a failed complete undoes nothing, and a later page
         // sends it again instead of attaching twice.
         markShareHandled(storage, current.shareId)
+        remember(attachedIds, current.shareId)
         sendComplete(current.shareId)
         const id = shareId()
         if (!id || id === current.shareId) fresh = true
@@ -273,7 +297,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             resolveFiles: null,
         }
         attempt = started
-        error.value = null
+        clearError()
         if (started.hasFiles) {
             started.files = new Promise((resolve) => { started.resolveFiles = resolve })
             started.waiting = true
@@ -301,15 +325,32 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             current.resolveFiles?.(null)
         }
         phase.value = 'idle'
-        error.value = null
+        clearError()
         const id = currentShareId
         if (id) {
-            rememberClosed(id)
+            remember(closedIds, id)
             cancelShare(client, id).catch(() => {})
         }
         fresh = true
         open.value = false
         sync()
+    }
+
+    /**
+     * The dialog's `wa-after-hide`: reopen it when the flow opened it again
+     * during the hide (a cancel that shows a newer share, a share that came
+     * back). Web Awesome's `requestClose` sets `open = false` and fires
+     * `wa-after-hide` in the same task: an `open = true` set there lands in
+     * the same Lit update, whose change map still holds the old `true`, so
+     * the `open` watcher (old !== new) never calls `show()`. Wait for that
+     * update to complete first; then `open = true` is a real change.
+     *
+     * @param {{ open: boolean, updateComplete: Promise }} dialog - the `wa-dialog` element
+     */
+    async function onAfterHide(dialog) {
+        if (!dialog) return
+        await dialog.updateComplete
+        if (open.value) dialog.open = true
     }
 
     /**
@@ -325,6 +366,6 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
 
     return {
         open, mode, target, text, textLoaded, textError, phase, error, canAttach, displayedShare, freshOpens,
-        bindInput, confirm, cancel, onHide,
+        bindInput, confirm, cancel, onHide, onAfterHide,
     }
 }
