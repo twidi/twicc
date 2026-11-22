@@ -384,6 +384,61 @@ test('a plain text load failure keeps its text', async () => {
     assert.equal(flow.canAttach.value, false)
 })
 
+test('a text load failure then a retry that succeeds enables Attach', async () => {
+    const texts = { [ID_A]: new Error('bridge timeout') }
+    const { flow, input, commands } = await openOnSession({ share: shareOf(ID_A, { hasText: true }), texts })
+    assert.equal(flow.textError.value, 'bridge timeout')
+    assert.equal(flow.canAttach.value, false)
+    const held = deferred()
+    texts[ID_A] = held
+    flow.retryText()
+    assert.equal(flow.textError.value, null, 'the retry clears the error while it loads')
+    flow.retryText()
+    assert.equal(commands('share.text').length, 2, 'a retry in flight is not sent twice')
+    held.resolve('shared text')
+    await settle()
+    assert.equal(flow.text.value, 'shared text')
+    assert.equal(flow.textError.value, null)
+    assert.equal(flow.canAttach.value, true)
+    flow.retryText()
+    assert.equal(commands('share.text').length, 2, 'a loaded text is not asked again')
+    flow.confirm(input)
+    assert.equal(input.clicks, 1)
+})
+
+test('a text load failure is retried on the next look at the same share', async () => {
+    const texts = { [ID_A]: new Error('bridge timeout') }
+    const { flow, shareRef, readyRef, commands } = await openOnSession({ share: shareOf(ID_A, { hasText: true }), texts })
+    assert.equal(commands('share.text').length, 1)
+    shareRef.value = shareOf(ID_A, { hasText: true })
+    await settle()
+    assert.equal(commands('share.text').length, 2, 'a same-id re-emit retries')
+    assert.equal(flow.textError.value, 'bridge timeout')
+    readyRef.value = false
+    await settle()
+    texts[ID_A] = 'shared text'
+    readyRef.value = true
+    await settle()
+    assert.equal(commands('share.text').length, 3, 'a ready toggle retries')
+    assert.equal(flow.textError.value, null)
+    assert.equal(flow.canAttach.value, true)
+    assert.equal(flow.target.sessionId, 's1', 'a retry keeps the target')
+    shareRef.value = shareOf(ID_A, { hasText: true })
+    await settle()
+    assert.equal(commands('share.text').length, 3, 'a loaded text is not asked again')
+})
+
+test('a failed text load of a cancelled share is not retried', async () => {
+    const texts = { [ID_A]: new Error('bridge timeout') }
+    const { flow, shareRef, commands } = await openOnSession({ share: shareOf(ID_A, { hasText: true }), texts })
+    flow.cancel()
+    shareRef.value = shareOf(ID_A, { hasText: true })
+    await settle()
+    flow.retryText()
+    assert.equal(commands('share.text').length, 1)
+    assert.equal(flow.open.value, false)
+})
+
 test('handled id is written before complete', async () => {
     const { flow, input, commands } = await openOnSession()
     flow.confirm(input)

@@ -14,6 +14,11 @@
  * same id on each refresh. A handled id still pending gets `share.complete`
  * again each time the flow looks at it (spec 6.6).
  *
+ * Text. `share.text` is requested once per displayed share while the dialog
+ * is open. A failed request shows `textError` and keeps Attach disabled; the
+ * next look at the same share (a ready toggle, a same-id re-emit) or
+ * `retryText()` asks again.
+ *
  * Attempts. Each confirm starts one attempt with its own identity, the share
  * id frozen at its start and the text loaded at that moment. Events of an
  * older attempt are ignored. `phase` is `files` while the hidden input waits
@@ -64,7 +69,10 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
 
     // The id of `displayedShare`, whose text state (`text`, `textLoaded`, `textError`) is held.
     let currentShareId = null
+    // `share.text` was asked (or not needed) for `currentShareId`; a failure clears it.
     let textRequested = false
+    // The identity of the latest `share.text` request: an older answer is ignored.
+    let textRequest = null
     // Ids cancelled in this page: the menu reports them until its next
     // refresh, and the dialog must not reopen on them.
     const closedIds = []
@@ -117,17 +125,23 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
 
     function loadText(current) {
         textRequested = true
+        textError.value = null
         if (!current.hasText) {
             textLoaded.value = true
             return
         }
-        const id = current.id
-        readShareText(client, id).then((value) => {
-            if (currentShareId !== id) return
+        const request = {}
+        textRequest = request
+        readShareText(client, current.id).then((value) => {
+            if (textRequest !== request) return
+            textRequest = null
             text.value = value
             textLoaded.value = true
         }, (failure) => {
-            if (currentShareId !== id) return
+            if (textRequest !== request) return
+            textRequest = null
+            // Asked again on the next look at this share, or by `retryText()`.
+            textRequested = false
             // A local message keeps its identity (it follows the UI language);
             // a plain remote text is shown as it came.
             textError.value = failure?.uiMessage
@@ -148,6 +162,7 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
             currentShareId = id
             displayedShare.value = current
             textRequested = false
+            textRequest = null
             text.value = ''
             textLoaded.value = false
             textError.value = null
@@ -183,6 +198,17 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
     }
 
     watch([shareId, () => !!toValue(ready)], sync, { immediate: true })
+    // A same-id re-emit (the menu refresh) is a new look at the share: it
+    // retries a failed text load. Otherwise it changes nothing.
+    watch(() => toValue(share), (next, previous) => {
+        if (textError.value && next?.id && next.id === previous?.id) sync()
+    })
+
+    /** The "Try again" button of the text error: ask `share.text` again. */
+    function retryText() {
+        if (!open.value || attempt || textRequested || !displayedShare.value) return
+        loadText(displayedShare.value)
+    }
 
     function onInputEvent(event) {
         const current = attempt
@@ -371,6 +397,6 @@ export function useAndroidShareFlow({ share, ready, client, storage, attachFile,
 
     return {
         open, mode, target, text, textLoaded, textError, phase, error, canAttach, displayedShare, freshOpens,
-        bindInput, confirm, cancel, onHide, onAfterHide,
+        bindInput, confirm, cancel, retryText, onHide, onAfterHide,
     }
 }

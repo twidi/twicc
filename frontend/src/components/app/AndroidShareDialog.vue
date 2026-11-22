@@ -196,7 +196,14 @@ onMounted(() => flow.bindInput(inputRef.value))
                 <wa-spinner></wa-spinner>
                 <span>{{ $t('android.shareDialog.preparing') }}</span>
             </div>
-            <wa-callout v-if="textError" variant="danger" size="small">{{ resolveUiMessage(textError) }}</wa-callout>
+            <wa-callout v-if="textError" variant="danger" size="small">
+                <div class="asd-text-error">
+                    <span>{{ resolveUiMessage(textError) }}</span>
+                    <wa-button size="small" appearance="plain" @click="flow.retryText()">
+                        {{ $t('session.picker.tryAgain') }}
+                    </wa-button>
+                </div>
+            </wa-callout>
             <wa-callout v-if="error" variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
 
             <!-- The share-only file prompt: the native side answers its token
@@ -249,6 +256,13 @@ onMounted(() => flow.bindInput(inputRef.value))
 }
 .asd-file__size { flex: none; color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); }
 .asd-text-note { margin: 0; color: var(--wa-color-text-quiet); }
+.asd-text-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--wa-space-xs);
+}
 .asd-new wa-select { width: 100%; }
 .asd-busy {
     display: flex;
