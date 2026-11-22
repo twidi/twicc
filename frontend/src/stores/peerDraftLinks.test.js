@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { addPeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
+import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
 import { ephemeralFields, isLaunchedEphemeral, serializeDraftSession } from '../utils/ephemeralSessions.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -18,7 +18,7 @@ function fixture({ drafts = {} } = {}) {
     const posts = []
     const saved = new Map()
     const deps = {
-        addPeerMessageLink, restorePeerMessageIds, ephemeralFields, isLaunchedEphemeral,
+        addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds, ephemeralFields, isLaunchedEphemeral,
         apiFetch: async (url, options) => {
             posts.push({ url, body: JSON.parse(options.body) })
             return { ok: true }
@@ -32,7 +32,7 @@ function fixture({ drafts = {} } = {}) {
         // bindDraftSession: its lazy router import, stubbed.
         importRouter: async () => ({ router: { currentRoute: { value: { params: {} } } } }),
     }
-    const body = ['setDraftPeerMessage', '_tryLinkPeerDelivery', 'async bindDraftSession', 'async hydrateDraftSessions']
+    const body = ['setDraftPeerMessage', 'releasePeerMessageLinks', '_tryLinkPeerDelivery', 'async bindDraftSession', 'async hydrateDraftSessions']
         .map(action).join('')
         .replace("await import('../router')", 'await importRouter()')
     const actions = new Function(...Object.keys(deps), `return { ${body} }`)(...Object.values(deps))
@@ -126,4 +126,35 @@ test('a reload re-arms the links of a draft, a legacy scalar included', async ()
         '/api/peer-messages/3/link-session/',
         '/api/peer-messages/6/link-session/',
     ])
+})
+
+test('a redelivery to another draft moves the link: the first draft never links it', () => {
+    const { store, posts, saved } = fixture()
+    store.sessions.a = draft('a')
+    store.sessions.b = draft('b')
+    store.setDraftPeerMessage('a', 1)
+    store.setDraftPeerMessage('a', 2)
+    // Message 1 is redelivered to draft b.
+    store.setDraftPeerMessage('b', 1)
+    assert.deepEqual(store.sessions.a.peerMessageIds, [2])
+    assert.deepEqual(store.localState.pendingPeerDeliveries, { a: [2], b: [1] })
+    assert.deepEqual(saved.get('a').peerMessageIds, [2])
+
+    // Draft a is sent first: it links only what it still holds.
+    store.sessions.a.draft = false
+    store._tryLinkPeerDelivery(store.sessions.a)
+    assert.deepEqual(posts.map(post => post.url), ['/api/peer-messages/2/link-session/'])
+})
+
+test('a redelivery to an existing session drops every draft link of that message', () => {
+    const { store, posts, saved } = fixture()
+    store.sessions.a = draft('a')
+    store.setDraftPeerMessage('a', 1)
+    store.releasePeerMessageLinks(1)
+    assert.deepEqual(store.sessions.a.peerMessageIds, [])
+    assert.deepEqual(store.localState.pendingPeerDeliveries, {})
+    assert.deepEqual(saved.get('a').peerMessageIds, [])
+    store.sessions.a.draft = false
+    store._tryLinkPeerDelivery(store.sessions.a)
+    assert.equal(posts.length, 0)
 })

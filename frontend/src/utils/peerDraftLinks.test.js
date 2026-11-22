@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { addPeerMessageLink, restorePeerMessageIds } from './peerDraftLinks.js'
+import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from './peerDraftLinks.js'
 
 test('adds without duplicates', () => {
     const ids = [7]
@@ -35,4 +35,14 @@ test('restores nothing', () => {
     assert.deepEqual(restorePeerMessageIds({ peerMessageId: null }), [])
     assert.deepEqual(restorePeerMessageIds({ peerMessageId: undefined }), [])
     assert.deepEqual(restorePeerMessageIds(null), [])
+})
+
+test('removes one message', () => {
+    const ids = [7, 9]
+    const next = removePeerMessageLink(ids, '9')
+    assert.deepEqual(next, [7])
+    assert.notStrictEqual(next, ids)
+    assert.deepEqual(ids, [7, 9])
+    assert.deepEqual(removePeerMessageLink([7], 3), [7])
+    assert.deepEqual(removePeerMessageLink(undefined, 3), [])
 })

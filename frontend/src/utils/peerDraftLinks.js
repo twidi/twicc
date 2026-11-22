@@ -23,6 +23,19 @@ export function addPeerMessageLink(ids, messageId) {
 }
 
 /**
+ * The ids without `messageId`, as a new array (same string comparison as
+ * `addPeerMessageLink`). Absent ids read as empty.
+ *
+ * @param {?Array<number|string>} ids
+ * @param {number|string} messageId
+ * @returns {Array<number|string>}
+ */
+export function removePeerMessageLink(ids, messageId) {
+    const list = Array.isArray(ids) ? ids : []
+    return list.filter(id => String(id) !== String(messageId))
+}
+
+/**
  * The message ids of a stored draft record. Records written before the list
  * existed hold one scalar `peerMessageId`: it reads as a one-item list. The
  * IndexedDB draft records are schemaless, so no migration is needed.

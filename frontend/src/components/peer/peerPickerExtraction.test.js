@@ -70,6 +70,12 @@ test('a picked draft receives the message through the new-session path (design 6
     assert.match(deliver, /dataStore\.setDraftPeerMessage\(session\.id, props\.messageId\)/)
     assert.match(deliver, /dataStore\.appendDraftMessage\(session\.id, envelope\)/)
     assert.match(deliver, /navigateToComposer\(session\.id, session\.project_id\)/)
+    // The new-session order: no target first, then the link, then the text.
+    const delivered = deliver.indexOf('markDelivered(null)')
+    const linked = deliver.indexOf('setDraftPeerMessage(')
+    const appended = deliver.indexOf('appendDraftMessage(')
+    assert.ok(delivered < linked, 'markDelivered(null) before setDraftPeerMessage')
+    assert.ok(linked < appended, 'setDraftPeerMessage before appendDraftMessage')
     // The draft carries its trust state, and the rollback never drops it.
     assert.doesNotMatch(deliver, /ensureProjectTrust/)
     assert.doesNotMatch(deliver, /dropDraft: true/)
@@ -81,4 +87,25 @@ test('both pickers list drafts by default', () => {
     assert.match(composable, /import \{ isSessionPickerRowEligible \} from '\.\.\/utils\/peerReplyTarget'/)
     assert.match(composable, /isRowEligible = isSessionPickerRowEligible,/)
     assert.doesNotMatch(composable, /isReplyTargetPickerEligible/)
+})
+
+test('a delivery to an existing session drops the other drafts\' links', () => {
+    const deliver = between(dialog, 'async function deliverToSession(', '\n}\n')
+    assert.match(deliver, /dataStore\.releasePeerMessageLinks\(props\.messageId\)/)
+    assert.ok(
+        deliver.indexOf('markDelivered(session.id)') < deliver.indexOf('releasePeerMessageLinks('),
+        'released only once the delivery is recorded',
+    )
+})
+
+test('reply-target seeding keeps the strict reply-target rule (drafts excluded)', () => {
+    const init = between(dialog, 'async function initializeReplyTarget(', '\n}\n')
+    // The rows now list drafts: the candidate lookup filters them out, so a
+    // target still held as a draft goes to the by-id load, as before.
+    assert.match(init, /chooseReplyTargetSource\(\s*targetId,\s*normalRows\s*\.map\(row => row\.session\)\s*\.filter\(session => isReplyTargetPickerEligible\(session, archivedProjectIds\.value\)\),?\s*\)/)
+})
+
+test('the picker comment no longer says drafts are excluded', () => {
+    assert.doesNotMatch(dialog, /minus archived and\s+drafts/)
+    assert.match(dialog, /minus archived sessions/)
 })

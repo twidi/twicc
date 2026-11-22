@@ -631,9 +631,14 @@ async function initializeReplyTarget(loadedDetail, generation, messageId) {
     const normalRows = current
         ? buildRows(current.project_id, '')
         : []
+    // The rows list drafts, a reply target never is one: only an eligible
+    // row is a candidate. A target still held as a draft (the short window
+    // before its `session_updated`) goes to the by-id load instead.
     const source = chooseReplyTargetSource(
         targetId,
-        normalRows.map(row => row.session),
+        normalRows
+            .map(row => row.session)
+            .filter(session => isReplyTargetPickerEligible(session, archivedProjectIds.value)),
     )
     let target = null
     let candidateRows = normalRows
@@ -967,8 +972,11 @@ async function deliverToSession(session) {
             setDeliveryFailure()
             return
         }
-        // The store links the message once the real session exists.
+        // A draft: the store links the message once the real session exists.
+        // An existing session: the server holds the link now, so no draft that
+        // received this message earlier may overwrite it later.
         if (toDraft) dataStore.setDraftPeerMessage(session.id, props.messageId)
+        else dataStore.releasePeerMessageLinks(props.messageId)
     } catch {
         await rollbackDelivery(session.id, added, { dropDraft: false })
         setDeliveryFailure()
@@ -1444,8 +1452,9 @@ function onHide(event) {
                 </template>
 
                 <!-- 'Existing session' mode: the sidebar's session list (same
-                     order and blocks, compact rendering), minus archived and
-                     drafts. Click selects; the button delivers. -->
+                     order and blocks, compact rendering), minus archived sessions.
+                     Drafts are listed (design 6.7b). Click selects; the button
+                     delivers. -->
                 <div
                     v-if="deliveryActionVisibility.delivery && existingPickerMounted"
                     v-show="mode === 'existing'"

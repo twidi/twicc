@@ -19,7 +19,7 @@ import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clea
 // frontend/src/stores/data.js
 
 import { createEphemeralActions, createSendFailureActions, ephemeralFields, serializeDraftSession, isLaunchedEphemeral } from '../utils/ephemeralSessions'
-import { addPeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
+import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
 import { saveEphemeralControl, deleteEphemeralControl, loadEphemeralControls } from '../utils/ephemeralStorage'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { toRaw, watch } from 'vue'
@@ -2059,11 +2059,47 @@ export const useDataStore = defineStore('data', {
         setDraftPeerMessage(draftId, peerMessageId) {
             const session = this.sessions[draftId]
             if (!session?.draft || peerMessageId == null) return
+            // A redelivery moves the message: no other draft may link it.
+            this.releasePeerMessageLinks(peerMessageId, { exceptId: draftId })
             session.peerMessageIds = addPeerMessageLink(session.peerMessageIds, peerMessageId)
             this.localState.pendingPeerDeliveries[draftId] = addPeerMessageLink(
                 this.localState.pendingPeerDeliveries[draftId], peerMessageId,
             )
             this._saveDraftToIndexedDB(draftId)
+        },
+
+        /**
+         * Drop every waiting link of a peer message, except the one of
+         * `exceptId`. Called when the message is (re)delivered: to a draft
+         * (`setDraftPeerMessage`) or to an existing session (the review
+         * dialog). Without it, an older draft that received the same message
+         * would, once sent first, fill the backend's empty link with the
+         * wrong session.
+         *
+         * The waiting links are exactly the keys of `pendingPeerDeliveries`:
+         * a draft's `peerMessageIds` are re-armed there on hydrate, and the
+         * entry only leaves with the draft or once linked. A draft that loses
+         * a link is persisted again.
+         *
+         * @param {number|string} peerMessageId - `PeerMessage.id` (REST pk).
+         * @param {Object} [options]
+         * @param {?string} [options.exceptId] - the session that keeps its link.
+         */
+        releasePeerMessageLinks(peerMessageId, { exceptId = null } = {}) {
+            if (peerMessageId == null) return
+            const pending = this.localState.pendingPeerDeliveries
+            for (const [sessionId, messageIds] of Object.entries(pending)) {
+                if (sessionId === exceptId) continue
+                const kept = removePeerMessageLink(messageIds, peerMessageId)
+                if (kept.length === messageIds.length) continue
+                if (kept.length) pending[sessionId] = kept
+                else delete pending[sessionId]
+                const session = this.sessions[sessionId]
+                if (session?.draft) {
+                    session.peerMessageIds = removePeerMessageLink(session.peerMessageIds, peerMessageId)
+                    this._saveDraftToIndexedDB(sessionId)
+                }
+            }
         },
 
         /**
