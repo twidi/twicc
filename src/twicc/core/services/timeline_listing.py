@@ -3,8 +3,10 @@
 from datetime import datetime
 
 from django.db.models import Q, QuerySet
+from django.db.models.lookups import In
 
 from twicc.core.models import Project, Session, TimelineEvent
+from twicc.core.query_hints import unindexed, with_index
 from twicc.core.services.timeline_feed import (
     before_condition,
     cited_session_ids,
@@ -13,6 +15,9 @@ from twicc.core.services.timeline_feed import (
     sessionless_query,
 )
 from twicc.core.services.timeline_peer_redaction import redact_peer_items
+
+# Up to this many selected sessions drive the listing through their own index (``fetch_timeline_page``).
+LISTING_SESSION_IDS_MAX = 2000
 
 
 def _reference_tables(
@@ -72,21 +77,46 @@ def fetch_timeline_page(
         ordered = TimelineEvent.objects.order_by("-occurred_at", "-id")
         if before is not None:
             ordered = ordered.filter(before_condition(before))
-        targets = ordered.filter(session_id__isnull=False)
-        if project_ids is not None:
-            targets = targets.filter(project_id__in=project_ids)
-        if session_id is not None:
-            targets = targets.filter(session_id=session_id)
 
-        eligible = Q(session_id__in=selected_sessions.order_by().values("id"))
-        if not require_session_metadata:
-            eligible |= ~Q(session_id__in=Session.objects.order_by().values("id"))
-        queries = [targets.filter(eligible)]
-        if include_instance:
-            queries.append(sessionless_query(ordered, [], project_ids or ()))
+        # A narrow session filter (``--spawned-by``, ``--annotation``, ...) drives the page by its sessions.
+        # A plain ``project_id IN`` would drive, and walk the whole scope for a few sessions (3 sessions in a
+        # 20-project workspace: 261 ms). Up to ``LISTING_SESSION_IDS_MAX`` ids are read first, compared with a
+        # plain ``session_id IN``, and the scope gets a unary plus. ``INDEXED BY`` fixes the index: without
+        # ANALYZE, the plan depends on the length of the ``IN`` list and on the schema (2,000 ids once picked
+        # ``idx_timeline_session_kind``, which has no ``occurred_at`` order). 2,000 ids fit in one statement.
+        # A broader selection keeps the query below: the scope index serves it well (13,939 sessions: 7.2 ms,
+        # against 547 ms session-driven).
+        selected_ids = None
+        if require_session_metadata and session_id is None:
+            selected_ids = list(
+                selected_sessions.order_by().values_list("id", flat=True)[:LISTING_SESSION_IDS_MAX + 1]
+            )
+            if len(selected_ids) > LISTING_SESSION_IDS_MAX:
+                selected_ids = None
 
         # Each branch reads at most one page plus lookahead, as the REST feed does.
-        merged = {event.id: event for query in queries for event in query[:limit + 1]}
+        branches = []
+        if selected_ids is not None:
+            if selected_ids:
+                targets = ordered.filter(session_id__in=selected_ids)
+                if project_ids is not None:
+                    targets = targets.filter(In(unindexed("project_id"), project_ids))
+                branches.append(with_index(targets[:limit + 1], "idx_timeline_session"))
+        else:
+            targets = ordered.filter(session_id__isnull=False)
+            if project_ids is not None:
+                targets = targets.filter(project_id__in=project_ids)
+            if session_id is not None:
+                targets = targets.filter(session_id=session_id)
+
+            eligible = Q(session_id__in=selected_sessions.order_by().values("id"))
+            if not require_session_metadata:
+                eligible |= ~Q(session_id__in=Session.objects.order_by().values("id"))
+            branches.append(targets.filter(eligible)[:limit + 1])
+        if include_instance:
+            branches.append(sessionless_query(ordered, [], project_ids or ())[:limit + 1])
+
+        merged = {event.id: event for branch in branches for event in branch}
         events = sorted(merged.values(), key=lambda event: (event.occurred_at, event.id), reverse=True)[:limit + 1]
 
     has_more = len(events) > limit
