@@ -6,6 +6,7 @@ import {
     chooseReplyTargetSource,
     deliveryPickerTransition,
     isReplyTargetPickerEligible,
+    isSessionPickerRowEligible,
     PEER_MESSAGE_TITLE_MAX_CHARS,
     recoverReplyTargetPagination,
     replySubject,
@@ -67,6 +68,36 @@ test('matches the unpaged picker exclusions without a project-list rule', () => 
         session('archived-project', { project_id: 'project-archived' }),
         archivedProjectIds,
     ), false)
+})
+
+test('picker rows include drafts', () => {
+    // The row rule is the reply-target rule without the draft exclusion
+    // (design 6.7b): every other exclusion still applies.
+    assert.equal(isSessionPickerRowEligible(session('draft', { draft: true }), archivedProjectIds), true)
+    assert.equal(isSessionPickerRowEligible(session('regular'), archivedProjectIds), true)
+    assert.equal(isSessionPickerRowEligible(null, archivedProjectIds), false)
+    assert.equal(isSessionPickerRowEligible(
+        session('internal', { parent_session_id: 'parent-session' }),
+        archivedProjectIds,
+    ), false)
+    assert.equal(isSessionPickerRowEligible(session('hidden', { hidden: true, draft: true }), archivedProjectIds), false)
+    assert.equal(isSessionPickerRowEligible(session('archived', { archived: true }), archivedProjectIds), false)
+    assert.equal(isSessionPickerRowEligible(
+        session('archived-project-draft', { project_id: 'project-archived', draft: true }),
+        archivedProjectIds,
+    ), false)
+})
+
+test('reply target still excludes drafts', () => {
+    // A reply target is a server session, never a draft: neither the rule nor
+    // the pagination recovery accepts one.
+    const draft = session('draft', { draft: true })
+    assert.equal(isReplyTargetPickerEligible(draft, archivedProjectIds), false)
+    const candidates = [session('other')]
+    assert.strictEqual(
+        recoverReplyTargetPagination(candidates, draft, archivedProjectIds, () => 0),
+        candidates,
+    )
 })
 
 test('recovers one eligible page-omitted target in normal sort order', () => {

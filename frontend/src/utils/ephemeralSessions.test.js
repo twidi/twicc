@@ -151,6 +151,15 @@ test('production writer field list survives JSON and restores explicit launch st
 })
 
 
+test('the writer field list includes the peer message links', () => {
+    const { store } = fixture()
+    store.sessions.draft.peerMessageIds = [4, 5]
+    const stored = JSON.parse(JSON.stringify(serializeDraftSession(store.sessions.draft)))
+    assert.deepEqual(stored.peerMessageIds, [4, 5])
+    // The legacy scalar is no longer written: the list replaces it.
+    assert.equal('peerMessageId' in stored, false)
+})
+
 test('Stop retries on STARTING after an early binding before registration', async () => {
     const { store, stopped } = fixture()
     store.promoteEphemeralSession('draft', { text: 'hello' })

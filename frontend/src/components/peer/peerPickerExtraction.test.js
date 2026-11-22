@@ -61,3 +61,24 @@ test('the picker and the project select keep the moved texts', () => {
     assert.match(select, /'session\.picker\.workspaceProjects'/)
     assert.doesNotMatch(select, /glass-listbox-direct/)
 })
+
+test('a picked draft receives the message through the new-session path (design 6.7b)', () => {
+    const deliver = between(dialog, 'async function deliverToSession(', '\n}\n')
+    // No server row: the delivery has no target, then the draft holds the link.
+    assert.match(deliver, /session\.draft/)
+    assert.match(deliver, /markDelivered\(null\)/)
+    assert.match(deliver, /dataStore\.setDraftPeerMessage\(session\.id, props\.messageId\)/)
+    assert.match(deliver, /dataStore\.appendDraftMessage\(session\.id, envelope\)/)
+    assert.match(deliver, /navigateToComposer\(session\.id, session\.project_id\)/)
+    // The draft carries its trust state, and the rollback never drops it.
+    assert.doesNotMatch(deliver, /ensureProjectTrust/)
+    assert.doesNotMatch(deliver, /dropDraft: true/)
+    assert.match(deliver, /dropDraft: false/)
+})
+
+test('both pickers list drafts by default', () => {
+    const composable = read('../../composables/useSessionPickerRows.js')
+    assert.match(composable, /import \{ isSessionPickerRowEligible \} from '\.\.\/utils\/peerReplyTarget'/)
+    assert.match(composable, /isRowEligible = isSessionPickerRowEligible,/)
+    assert.doesNotMatch(composable, /isReplyTargetPickerEligible/)
+})

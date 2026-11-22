@@ -16,7 +16,7 @@ export function serializeDraftSession(session) {
     const record = {
         ...ephemeralFields(session), projectId: session.project_id, title: session.title,
         provider: session.provider, hybrid: session.hybrid, layout: session.layout,
-        peerMessageId: session.peerMessageId,
+        peerMessageIds: session.peerMessageIds,
     }
     for (const key of ['selected_model', 'permission_mode', 'effort', 'thinking_enabled', 'claude_in_chrome', 'fast_mode', 'context_max']) record[key] = session[key] ?? null
     return JSON.parse(JSON.stringify(record))

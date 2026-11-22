@@ -19,6 +19,7 @@ import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clea
 // frontend/src/stores/data.js
 
 import { createEphemeralActions, createSendFailureActions, ephemeralFields, serializeDraftSession, isLaunchedEphemeral } from '../utils/ephemeralSessions'
+import { addPeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
 import { saveEphemeralControl, deleteEphemeralControl, loadEphemeralControls } from '../utils/ephemeralStorage'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { toRaw, watch } from 'vue'
@@ -891,13 +892,15 @@ export const useDataStore = defineStore('data', {
             // canonical session lands in the store.
             pendingDraftBindings: {},
 
-            // Peer messages delivered to a NEW session, waiting for that
-            // session to exist. { sessionId: peerMessageId } — keyed by the
-            // draft id, rekeyed to the canonical one on bind. Drained by
-            // `_tryLinkPeerDelivery` when the real session lands in the store,
-            // which is what finally records the delivery target backend-side.
-            // Mirrored on the draft's IndexedDB record, so the link survives a
-            // reload between the delivery and the first send.
+            // Peer messages delivered to a draft (a new session, or a draft
+            // picked in the review dialog), waiting for that session to exist.
+            // { sessionId: [peerMessageId, …] } — a draft can receive several
+            // messages. Keyed by the draft id, rekeyed to the canonical one on
+            // bind. Drained by `_tryLinkPeerDelivery` when the real session
+            // lands in the store, which is what finally records each delivery
+            // target backend-side. Mirrored on the draft's IndexedDB record
+            // (`peerMessageIds`), so the links survive a reload between the
+            // delivery and the first send.
             pendingPeerDeliveries: {},
         }
     }),
@@ -2039,8 +2042,10 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * Remember that this draft was created to receive a peer message
-         * delivered "to a new session".
+         * Remember that this draft received a peer message: delivered "to a
+         * new session" (the draft was created for it), or to a draft picked in
+         * the review dialog. The message joins the draft's list: a draft can
+         * receive several messages, each linked on its own.
          *
          * The delivery is recorded backend-side with no target: the session
          * has no DB row yet — the provider creates it when the user sends the
@@ -2054,14 +2059,17 @@ export const useDataStore = defineStore('data', {
         setDraftPeerMessage(draftId, peerMessageId) {
             const session = this.sessions[draftId]
             if (!session?.draft || peerMessageId == null) return
-            session.peerMessageId = peerMessageId
-            this.localState.pendingPeerDeliveries[draftId] = peerMessageId
+            session.peerMessageIds = addPeerMessageLink(session.peerMessageIds, peerMessageId)
+            this.localState.pendingPeerDeliveries[draftId] = addPeerMessageLink(
+                this.localState.pendingPeerDeliveries[draftId], peerMessageId,
+            )
             this._saveDraftToIndexedDB(draftId)
         },
 
         /**
-         * Record the delivery target of a peer message whose session finally
-         * exists. No-op unless that exact session was awaited.
+         * Record the delivery target of the peer messages whose session
+         * finally exists: one request per message (the endpoint links one
+         * message). No-op unless that exact session was awaited.
          *
          * Fire-and-forget: the backend fills an EMPTY link only, so a failure
          * (offline, message redelivered elsewhere meanwhile) costs nothing but
@@ -2071,16 +2079,18 @@ export const useDataStore = defineStore('data', {
          */
         _tryLinkPeerDelivery(session) {
             if (!session || session.draft || isLaunchedEphemeral(session)) return
-            const messageId = this.localState.pendingPeerDeliveries[session.id]
-            if (messageId == null) return
+            const messageIds = this.localState.pendingPeerDeliveries[session.id]
+            if (!messageIds?.length) return
             delete this.localState.pendingPeerDeliveries[session.id]
-            apiFetch(`/api/peer-messages/${messageId}/link-session/`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ session_id: session.id }),
-            }).catch((err) =>
-                console.warn('[peer] could not record the delivery target:', err),
-            )
+            for (const messageId of messageIds) {
+                apiFetch(`/api/peer-messages/${messageId}/link-session/`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: session.id }),
+                }).catch((err) =>
+                    console.warn('[peer] could not record the delivery target:', err),
+                )
+            }
         },
 
         /**
@@ -2214,9 +2224,10 @@ export const useDataStore = defineStore('data', {
             // Manual draft titles keep the existing explicit-title bridge.
             this.clearPendingTitleAutoApply(draftId)
 
-            // A peer delivery waiting on this draft follows it to the canonical
-            // id. When the canonical session is ALREADY in the store, no
-            // addSession/updateSession will fire again — link it right here.
+            // The peer deliveries waiting on this draft (a list) follow it to
+            // the canonical id. When the canonical session is ALREADY in the
+            // store, no addSession/updateSession will fire again — link them
+            // right here.
             const pendingPeer = this.localState.pendingPeerDeliveries[draftId]
             if (pendingPeer != null && draftId !== sessionId) {
                 delete this.localState.pendingPeerDeliveries[draftId]
@@ -6824,7 +6835,8 @@ export const useDataStore = defineStore('data', {
                         // with the user's edits). Undefined for legacy drafts → ensureSessionLayout
                         // seeds an empty (single-pane) intention.
                         layout: draft.layout,
-                        peerMessageId: draft.peerMessageId,
+                        // A record written before the list holds one scalar.
+                        peerMessageIds: restorePeerMessageIds(draft),
                         ...settings,
                     }
                     const restored = this.sessions[sessionId]
@@ -6839,11 +6851,11 @@ export const useDataStore = defineStore('data', {
                         }
                         this.recomputeVisualItems(sessionId)
                     }
-                    // Re-arm the peer delivery this draft was created for, so a
+                    // Re-arm the peer deliveries this draft received, so a
                     // reload between the delivery and the first send does not
-                    // lose the link (see `setDraftPeerMessage`).
-                    if (draft.peerMessageId != null) {
-                        this.localState.pendingPeerDeliveries[sessionId] = draft.peerMessageId
+                    // lose the links (see `setDraftPeerMessage`).
+                    if (restored.peerMessageIds.length) {
+                        this.localState.pendingPeerDeliveries[sessionId] = [...restored.peerMessageIds]
                     }
                 }
             } catch (err) {

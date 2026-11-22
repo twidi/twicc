@@ -940,6 +940,11 @@ async function deliverToSession(session) {
     actionError.value = ''
     confirmingRefuse.value = false
     busy.value = true
+    // A picked draft (design 6.7b) has no server row yet: it follows the
+    // new-session path without the creation step and without the trust gate
+    // (the draft already carries its trust state). It is the owner's draft,
+    // so a failure only releases what this delivery added.
+    const toDraft = !!session.draft
     let envelope = null
     let added = []
     try {
@@ -954,12 +959,16 @@ async function deliverToSession(session) {
             setDeliveryFailure()
             return
         }
-        envelope = await markDelivered(session.id)
+        // A draft id is unknown server-side (`session_not_found`): record the
+        // delivery with no target, like a new session.
+        envelope = toDraft ? await markDelivered(null) : await markDelivered(session.id)
         if (envelope == null) {
             await rollbackDelivery(session.id, added, { dropDraft: false })
             setDeliveryFailure()
             return
         }
+        // The store links the message once the real session exists.
+        if (toDraft) dataStore.setDraftPeerMessage(session.id, props.messageId)
     } catch {
         await rollbackDelivery(session.id, added, { dropDraft: false })
         setDeliveryFailure()

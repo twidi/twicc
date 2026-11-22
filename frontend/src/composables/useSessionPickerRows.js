@@ -20,7 +20,7 @@ import { useI18n } from 'vue-i18n'
 import { useDataStore, ALL_PROJECTS_ID, sessionSortComparator } from '../stores/data'
 import { useWorkspacesStore } from '../stores/workspaces'
 import { computeSidebarSessionBlocks } from '../utils/sidebarSessions'
-import { isReplyTargetPickerEligible } from '../utils/peerReplyTarget'
+import { isSessionPickerRowEligible } from '../utils/peerReplyTarget'
 import { buildSessionPickerRows } from '../utils/sessionPickerRows'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
 
@@ -31,7 +31,8 @@ import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
  * @param {*} [options.recoveryTarget] - optional hydrated session to keep listed.
  * @param {*} options.enabled - false until the picker is mounted.
  * @param {*} options.activeWorkspaceId - the current sidebar frame's workspace.
- * @param {Function} [options.isRowEligible] - the row rule.
+ * @param {Function} [options.isRowEligible] - the row rule (default: drafts
+ *   included, `isSessionPickerRowEligible`).
  */
 export function useSessionPickerRows({
     scopeId,
@@ -39,7 +40,7 @@ export function useSessionPickerRows({
     recoveryTarget = null,
     enabled,
     activeWorkspaceId,
-    isRowEligible = isReplyTargetPickerEligible,
+    isRowEligible = isSessionPickerRowEligible,
 }) {
     const { t } = useI18n()
     const dataStore = useDataStore()

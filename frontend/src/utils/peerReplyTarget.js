@@ -34,17 +34,27 @@ export function chooseReplyTargetSource(sessionId, candidates) {
 }
 
 /**
- * The delivery picker's non-pagination exclusions. Project list membership and
- * project staleness are deliberately absent: the normal picker can render a
- * worktree or stale-project row when its explicit scope produces that row.
+ * The session picker's row rule (peer review dialog, Android share dialog):
+ * its non-pagination exclusions. Project list membership and project
+ * staleness are deliberately absent: the normal picker can render a worktree
+ * or stale-project row when its explicit scope produces that row. Drafts are
+ * listed (design 6.7b): the owner may fill a draft prepared in advance.
  */
-export function isReplyTargetPickerEligible(session, archivedProjectIds) {
+export function isSessionPickerRowEligible(session, archivedProjectIds) {
     return !!session
         && !session.parent_session_id
         && !session.hidden
-        && !session.draft
         && !session.archived
         && !archivedProjectIds.has(session.project_id)
+}
+
+/**
+ * Whether a session is a valid reply target: the picker row rule, without
+ * drafts. A reply target is always a server session, never a draft. Used for
+ * the reply-target warnings, seeding and pagination recovery.
+ */
+export function isReplyTargetPickerEligible(session, archivedProjectIds) {
+    return isSessionPickerRowEligible(session, archivedProjectIds) && !session.draft
 }
 
 /**
@@ -57,6 +67,8 @@ export function recoverReplyTargetPagination(
     archivedProjectIds,
     compareSessions,
 ) {
+    // Deliberately the reply-target rule, not the picker's row rule: the
+    // recovered target is a reply target, a server session, never a draft.
     if (!isReplyTargetPickerEligible(target, archivedProjectIds)) return candidates
     if (candidates.some(candidate => candidate.id === target.id)) return candidates
     return [...candidates, target].sort(compareSessions)
