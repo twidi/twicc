@@ -357,9 +357,10 @@ def _inline_scope(request: FeedRequest) -> list[Q]:
 
 
 def _scoped_querysets(request: FeedRequest) -> list:
-    """The queries of one page before the hidden-session exclusion (see the module doc).
+    """The scope-driven queries of a request before the hidden-session exclusion (see the module doc).
 
-    The first shape that fits wins, in this order. With a session filter: one query on the session index. With an
+    They serve the readers of a time range and the pages that are not kind-driven (:func:`_page_walks`). The first
+    shape that fits wins, in this order. With a session filter: one query on the session index. With an
     author filter on external authors alone: one query per checked author, on its own partial index. With a family
     filter on the Peers family alone: one query per possible peer kind, on the kind index. With a family filter on
     instance families alone: the instance query alone. Otherwise the main query, the sessionless query when the scope
@@ -387,7 +388,8 @@ def _scoped_querysets(request: FeedRequest) -> list:
             for author in AUTHORS if author in flt.authors
         ]
     if flt.families == ("peers",):
-        # A plain ``kind`` per query drives the kind index; ``_fetch_page`` merges the walks.
+        # Only the range readers reach this shape (a page is kind-driven). A plain ``kind`` per query drives the kind
+        # index; the reader merges the walks.
         scope = _inline_scope(request)
         kinds = possible_kinds(flt)
         return [ordered.filter(*common, *scope, kind=kind) for kind in FAMILIES["peers"] if kind in kinds]

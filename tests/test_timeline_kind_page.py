@@ -113,6 +113,8 @@ def corpus():
     make_instance_event(at=at(), kind="backend.ended", reason="")
     make_event("backend.ended", project=None, session_id=None, at=at(), provider=None, actor="system",
                data={"clean": False})
+    # A session row without a project: out of every project scope, in the global scope.
+    rows.session_without_project = make_event("turn.started", project=None, session_id="s-a1", at=at())
     # A session id with no ``Session`` row: no rule hides it.
     make_event("turn.started", project=a, session_id="s-ghost", at=at())
     make_event("peer_message.sent", project=a, session_id="s-ghost", at=at(), actor="user", via="ui")
@@ -227,6 +229,13 @@ def test_peer_instance_and_project_rows_appear_in_a_project_scope(corpus):
     seen = set(paged_ids({"families": "peers", "project_ids": A}))
     assert {row.id for row in corpus.project_a + corpus.instance_peers} <= seen
     assert not {row.id for row in corpus.project_b} & seen
+
+
+def test_a_session_row_without_a_project_stays_out_of_a_project_scope(corpus):
+    row_id = corpus.session_without_project.id
+    assert row_id in paged_ids({"families": "turns"})
+    for scope in ("one", "several", "many"):
+        assert row_id not in paged_ids({"families": "turns", **scope_params(scope)}), scope
 
 
 def test_a_sessionless_instance_row_of_a_non_peer_kind_appears(corpus):
