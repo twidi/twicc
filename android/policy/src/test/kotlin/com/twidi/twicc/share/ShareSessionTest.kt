@@ -81,6 +81,15 @@ class ShareSessionTest {
         assertNull(session.receive(share("a")))
     }
 
+    @Test fun `record refuses the pending id`() {
+        val session = session()
+        val pending = share("a")
+        session.receive(pending)
+        assertThrows(IllegalArgumentException::class.java) { session.record("a") }
+        assertEquals(pending, session.pending)
+        assertFalse("a" in session.endedIds)
+    }
+
     @Test fun `token lookup marks delivered`() {
         val session = session()
         assertNull(session.urisForToken("a"))
@@ -88,6 +97,24 @@ class ShareSessionTest {
         assertNull(session.urisForToken("b"))
         assertEquals(listOf("content://docs/a"), session.urisForToken("a"))
         assertFalse(session.end("a", ShareEnd.COMPLETED)!!.deleteTextFileNow)
+    }
+
+    @Test fun `token lookup of another id leaves the pending share undelivered`() {
+        val session = session()
+        session.receive(share("a", hasTextFile = true))
+        assertNull(session.urisForToken("b"))
+        assertTrue(session.end("a", ShareEnd.CANCELLED)!!.deleteTextFileNow)
+    }
+
+    @Test fun `a new share starts undelivered after a delivered one ends`() {
+        val session = session()
+        session.receive(share("a", hasTextFile = true))
+        session.urisForToken("a")
+        assertFalse(session.end("a", ShareEnd.COMPLETED)!!.deleteTextFileNow)
+
+        session.receive(share("b", hasTextFile = true))
+        assertTrue(session.end("b", ShareEnd.CANCELLED)!!.deleteTextFileNow)
+        assertEquals(listOf("a"), session.onBrowserSessionClosed())
     }
 
     @Test fun `undelivered text file is deleted at end`() {
@@ -123,6 +150,24 @@ class ShareSessionTest {
         session.urisForToken("a")
         assertEquals(emptyList<String>(), session.onBrowserSessionClosed())
         assertEquals("a", session.pending?.id)
+    }
+
+    @Test fun `session close makes a pending share undelivered`() {
+        val session = session()
+        session.receive(share("a", hasTextFile = true))
+        session.urisForToken("a")
+        assertEquals(emptyList<String>(), session.onBrowserSessionClosed())
+
+        assertTrue(session.end("a", ShareEnd.COMPLETED)!!.deleteTextFileNow)
+        assertEquals(emptyList<String>(), session.onBrowserSessionClosed())
+    }
+
+    @Test fun `a share delivered again after a session close waits for the next close`() {
+        val session = session()
+        session.receive(share("a", hasTextFile = true))
+        session.urisForToken("a")
+        session.onBrowserSessionClosed()
+        session.urisForToken("a")
 
         assertFalse(session.end("a", ShareEnd.COMPLETED)!!.deleteTextFileNow)
         assertEquals(listOf("a"), session.onBrowserSessionClosed())

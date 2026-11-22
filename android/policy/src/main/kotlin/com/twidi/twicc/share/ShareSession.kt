@@ -26,7 +26,8 @@ data class EndedShare<U>(val share: PendingShare<U>, val reason: ShareEnd, val d
  *
  * A text file that a token prompt delivered stays on disk while its share is pending (a retry after a
  * rollback reads it again). Once the share ends, the file waits for the close of the browser session,
- * because the page reads the delivered `File` lazily, long after `share.complete`.
+ * because the page reads the delivered `File` lazily, long after `share.complete`. A session close
+ * makes a still pending share undelivered: its text file then follows the share.
  */
 class ShareSession<U>(private val ended: EndedShareIds) {
     var pending: PendingShare<U>? = null
@@ -42,7 +43,6 @@ class ShareSession<U>(private val ended: EndedShareIds) {
         if (share.id in ended || share.id == pending?.id) return null
         val replaced = pending?.let { endPending(it, ShareEnd.REPLACED) }
         pending = share
-        pendingDelivered = false
         return replaced
     }
 
@@ -52,8 +52,12 @@ class ShareSession<U>(private val ended: EndedShareIds) {
         return endPending(current, reason)
     }
 
-    /** Records an id that never became pending (missing instance, interruption in another activity). */
+    /**
+     * Records an id that never became pending (missing instance, interruption in another activity).
+     * Only for such ids: end the pending share with [end].
+     */
     fun record(id: String) {
+        require(id != pending?.id) { "use end() for the pending share" }
         ended.add(id)
     }
 
@@ -71,8 +75,13 @@ class ShareSession<U>(private val ended: EndedShareIds) {
         return endPending(current, ShareEnd.DROPPED)
     }
 
-    /** Returns, once each, the ids of the delivered text files whose share is no longer pending. */
+    /**
+     * Returns, once each, the ids of the delivered text files whose share is no longer pending.
+     * A pending share becomes undelivered again: no live page holds its `File` any more, so its text
+     * file then follows the share.
+     */
     fun onBrowserSessionClosed(): List<String> {
+        pendingDelivered = false
         val ids = textFilesAwaitingClose.toList()
         textFilesAwaitingClose.clear()
         return ids
