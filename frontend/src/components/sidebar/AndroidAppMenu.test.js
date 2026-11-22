@@ -15,14 +15,17 @@ const state = { version: '0.4.0', engine: 'GeckoView 159', activeInstanceId: 'a'
 async function load(nativeState = state, forceFixed = false, backendVersion = '1.96.2') {
     const source = readFileSync(new URL('./AndroidAppMenu.vue', import.meta.url), 'utf8')
     const { descriptor } = parse(source)
-    const hooks = {}, calls = []
+    const hooks = {}, calls = [], emitted = []
+    // Like the native bridge, a visibility reply carries the pending share id only.
+    const native = { state: nativeState, visibility: nativeState?.share ? { share: { id: nativeState.share.id } } : null }
     const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
     const client = { onStateChanged(fn) { hooks.stateChanged = fn; return () => { hooks.stateChanged = null } }, async request(command, args) {
         calls.push([command, args])
         if (command === 'getState') {
-            if (!nativeState) throw new Error('Unavailable')
-            return nativeState
+            if (!native.state) throw new Error('Unavailable')
+            return native.state
         }
+        if (command === 'menuVisibility') return native.visibility
     } }
     const script = compileScript(descriptor, { id: 'menu' }).content
         .replace(/^import .*$/gm, '').replace('export default', 'const component =')
@@ -35,7 +38,7 @@ async function load(nativeState = state, forceFixed = false, backendVersion = '1
         setInterval: fn => { hooks.heartbeat = fn; return 1 }, clearInterval() {}, IntersectionObserver: undefined,
     })
     const props = Vue.reactive({ forceFixed, backendVersion, sessionId: null, sessionReady: false })
-    const ctx = component.setup(props, { expose() {} })
+    const ctx = component.setup(props, { expose() {}, emit: (event, value) => { emitted.push([event, value]) } })
     await hooks.mount()
     const compiled = compileTemplate({ source: descriptor.template.content, filename: 'AndroidAppMenu.vue', id: 'menu',
         compilerOptions: { mode: 'function', isCustomElement: tag => tag.startsWith('wa-') } })
@@ -50,8 +53,9 @@ async function load(nativeState = state, forceFixed = false, backendVersion = '1
         const output = await renderToString(app, context)
         return output + Object.values(context.teleports ?? {}).join('')
     }
-    return { ctx, calls, hooks, html, document, props }
+    return { ctx, calls, hooks, html, document, props, native, emitted }
 }
+const settle = () => new Promise(resolve => setImmediate(resolve))
 test('ordinary browser renders no Android control and starts no heartbeat', async () => {
     const { html, calls, hooks } = await load(null)
     assert.doesNotMatch(await html(), /Android app menu|wa-dropdown|wa-dialog/)
@@ -184,5 +188,66 @@ test('one menu uses fixed placement without a rail and connecting mode overrides
     assert.equal(ctx.railTarget.value.id, 'rail-anchor')
     hooks.target(null)
     assert.equal(ctx.railTarget.value, null)
+    hooks.unmount()
+})
+
+test('every menu visibility request declares share support', async () => {
+    const { calls, hooks } = await load()
+    hooks.heartbeat()
+    hooks.stateChanged()
+    hooks.unmount()
+    const requests = calls.filter(([command]) => command === 'menuVisibility')
+    assert.ok(requests.length >= 3)
+    assert.ok(requests.every(([, args]) => args.share === 1))
+    assert.equal(calls.at(-1)[0], 'menuVisibility')
+    assert.equal(calls.at(-1)[1].visible, false)
+})
+
+test('a new share id from the heartbeat re-reads the state and emits it', async () => {
+    const { calls, hooks, native, emitted } = await load()
+    await settle()
+    assert.deepEqual(emitted, [['share', null]])
+    const share = { id: 's1', files: [{ name: 'a.png', size: 3 }], hasText: false }
+    native.state = { ...state, share }
+    native.visibility = { share: { id: 's1' } }
+    calls.length = 0
+    hooks.heartbeat()
+    await settle()
+    assert.deepEqual(calls.map(([command]) => command), ['menuVisibility', 'getState'])
+    assert.deepEqual(emitted.at(-1), ['share', share])
+    // The same id again needs no new state read.
+    calls.length = 0
+    hooks.heartbeat()
+    await settle()
+    assert.deepEqual(calls.map(([command]) => command), ['menuVisibility'])
+    assert.equal(emitted.length, 2)
+    const next = { id: 's2', files: [], hasText: true }
+    native.state = { ...state, share: next }
+    native.visibility = { share: { id: 's2' } }
+    hooks.heartbeat()
+    await settle()
+    assert.deepEqual(emitted.at(-1), ['share', next])
+    hooks.unmount()
+})
+
+test('a heartbeat without share emits null', async () => {
+    const share = { id: 's1', files: [], hasText: true }
+    const { hooks, native, emitted } = await load({ ...state, share })
+    await settle()
+    assert.deepEqual(emitted, [['share', share]])
+    hooks.heartbeat()
+    await settle()
+    assert.equal(emitted.length, 1)
+    native.state = state
+    native.visibility = {}
+    hooks.heartbeat()
+    await settle()
+    assert.deepEqual(emitted.at(-1), ['share', null])
+    hooks.heartbeat()
+    await settle()
+    native.visibility = null
+    hooks.heartbeat()
+    await settle()
+    assert.equal(emitted.length, 2)
     hooks.unmount()
 })

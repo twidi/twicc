@@ -647,6 +647,10 @@ function handleWindowBlur() {
 
 const trustDialogRef = ref(null)
 
+// Pending Android share ({ id, files, hasText } or null), emitted by AndroidAppMenu,
+// the single owner of the native state reads.
+const androidShare = ref(null)
+
 // ─── Global, command-palette-driven dialogs ──────────────────────────────
 // Mounted here (not in ProjectView/HomeView) so the command palette can open
 // them from anywhere — home, a project, or a session. Driven by window events,
@@ -865,7 +869,8 @@ const toastTheme = computed(() => {
     <AndroidAppMenu :force-fixed="isConnecting"
         :session-id="typeof route.params.sessionId === 'string' ? route.params.sessionId : null"
         :session-ready="isAppReady && !isConnecting && !!dataStore.getSession(route.params.sessionId)"
-        :backend-version="(isAppReady ? dataStore.currentVersion : null) || authStore.serverVersion || ''" />
+        :backend-version="(isAppReady ? dataStore.currentVersion : null) || authStore.serverVersion || ''"
+        @share="androidShare = $event" />
 
     <!-- Provider activation: non-dismissible first-run / recovery dialog -->
     <ProviderActivationDialog v-if="isAppReady" />

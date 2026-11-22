@@ -17,6 +17,8 @@ const props = defineProps({
     sessionId: { type: String, default: null },
     sessionReady: { type: Boolean, default: false },
 })
+// The menu owns the pending Android share state: App.vue keeps the emitted value for the share dialog.
+const emit = defineEmits(['share'])
 const target = ref(null)
 const railTarget = computed(() => props.forceFixed ? null : target.value)
 const state = ref(null)
@@ -25,6 +27,7 @@ const trigger = ref(null)
 const dropdown = ref(null)
 const confirmDialog = ref(null)
 let navigationId = null
+let shareId = null, shareReading = false
 const owner = `rail-${Math.random().toString(36).slice(2)}`
 const actions = new Set(['manageInstances', 'reload', 'serverHome', 'openInBrowser', 'copyTerminalClipboardDiagnostics'])
 let client, heartbeat, observer, placement, stopSessionWatch, stopStateWatch, disposed = false, intersects = false
@@ -41,6 +44,22 @@ async function readState() {
         markAndroidApp()
         observeAndroidPush(value.push)
         handleNavigation(value)
+        const share = value.share ?? null
+        shareId = share?.id ?? null
+        emit('share', share)
+    }
+}
+
+// A visibility reply carries only the pending share id: a new id needs the full share from getState.
+function handleShare(value) {
+    const id = value?.share?.id ?? null
+    if (disposed || id === shareId) return
+    if (id === null) {
+        shareId = null
+        emit('share', null)
+    } else if (!shareReading) {
+        shareReading = true
+        readState().catch(() => {}).finally(() => { shareReading = false })
     }
 }
 
@@ -67,8 +86,8 @@ function reportVisibility() {
     const rect = button?.getBoundingClientRect()
     const visible = !!(button?.isConnected && document.visibilityState === 'visible' && intersects &&
         rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible')
-    client.request('menuVisibility', { owner, visible, sessionId: props.sessionReady ? props.sessionId : null })
-        .then(value => { observeAndroidPush(value?.push); handleNavigation(value) }).catch(() => {})
+    client.request('menuVisibility', { owner, visible, sessionId: props.sessionReady ? props.sessionId : null, share: 1 })
+        .then(value => { observeAndroidPush(value?.push); handleNavigation(value); handleShare(value) }).catch(() => {})
 }
 
 onMounted(async () => {
@@ -109,7 +128,7 @@ onBeforeUnmount(() => {
     placement?.stop()
     document.removeEventListener('visibilitychange', reportVisibility)
     window.removeEventListener('resize', reportVisibility)
-    if (state.value) client.request('menuVisibility', { owner, visible: false, sessionId: null }).catch(() => {})
+    if (state.value) client.request('menuVisibility', { owner, visible: false, sessionId: null, share: 1 }).catch(() => {})
 })
 
 async function send(command, args) {
