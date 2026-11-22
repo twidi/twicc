@@ -5,6 +5,7 @@ import { toRaw } from 'vue'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { getAllCodeComments, saveCodeComment, deleteCodeComment } from '../utils/codeCommentsStorage.js'
 import { getLanguageFromPath } from '../utils/languages.js'
+import { makeContainerMarker } from '../utils/containerMarker.js'
 
 // ─── Key helpers ────────────────────────────────────────────────────────────
 
@@ -322,25 +323,6 @@ function makeFence(text) {
 }
 
 /**
- * Return a colon fence long enough to wrap `texts` without being closed early.
- * Same principle as makeFence: scan every line that opens with a colon run and
- * use one colon more, so quoted content containing `:::` stays inside the block.
- */
-function makeContainerMarker(...texts) {
-    let max = 2
-    const re = /^ {0,3}(:{3,})/gm
-    for (const text of texts) {
-        if (!text) continue
-        re.lastIndex = 0
-        let m
-        while ((m = re.exec(text)) !== null) {
-            if (m[1].length > max) max = m[1].length
-        }
-    }
-    return ':'.repeat(max + 1)
-}
-
-/**
  * Wrap the selected text the way its source reads best: a fenced block for
  * anything verbatim (code, diffs, terminal output — shiki highlights it when a
  * language is known), a blockquote for prose taken from a conversation.
@@ -356,7 +338,7 @@ function formatQuotedSelection(text, quoteMode, lang) {
 /**
  * Format a single comment for insertion into the message textarea.
  *
- * The output is a `:::` container (see utils/markdownContainers.js): a label
+ * The output is a `:::` container (see utils/markdownColonBlocks.js): a label
  * line, the quoted selection, then the user's comment as plain markdown. The
  * rendering mode is implicit — the renderer reads it from the first child block
  * — so nothing can desync between the source and the display. A blank line
