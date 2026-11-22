@@ -26,4 +26,6 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
+
+    <style name="TwiccShare" parent="TwiccSheet" />
 </resources>

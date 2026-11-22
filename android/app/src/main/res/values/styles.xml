@@ -27,4 +27,7 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
+
+    <!-- Translucent window of the share target: it shows only the instance chooser. -->
+    <style name="TwiccShare" parent="TwiccSheet" />
 </resources>

@@ -26,6 +26,12 @@
             android:name=".push.NotificationSoundProvider"
             android:authorities="${applicationId}.notification-sounds"
             android:exported="true" />
+        <!-- Private: only TwiCC reads large shared texts. Grants let ShareActivity forward its own URI. -->
+        <provider
+            android:name=".share.SharedTextProvider"
+            android:authorities="${applicationId}.shared-text"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service android:name=".push.PushRegistrationJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".push.AndroidPushService" android:exported="false">
             <intent-filter>
@@ -45,6 +51,25 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|keyboard|navigation|touchscreen|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|mcc|mnc|grammaticalGender"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Share sheet target: its own task, no recents entry, gone once it hands the share off. -->
+        <activity
+            android:name=".share.ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/TwiccShare">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
