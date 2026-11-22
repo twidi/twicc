@@ -25,12 +25,14 @@ Design: docs/archives/plans/2026-07-17-project-icons-design.md.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
 import os
 import re
 import shutil
+import threading
 from datetime import datetime, UTC
 from pathlib import Path
 
@@ -114,6 +116,9 @@ SCAN_SKIP_DIRS = frozenset({
 # and cascade down the project chain (resolved client-side). Loaded from
 # manifests at startup by load_repo_icon_cache, updated live on discovery.
 _repo_icon_states: dict[str, str | None] = {}
+# One discovery at a time per repo bucket: discoveries run in worker threads.
+_repo_icon_locks: dict[str, threading.Lock] = {}
+_repo_icon_locks_guard = threading.Lock()
 
 
 # ===========================================================================
@@ -496,6 +501,17 @@ def _ensure_repo_icon_discovered(git_root: str) -> bool:
     bucket = _repo_bucket(git_root)
     if bucket in _repo_icon_states:
         return False  # found or scanned-empty this run
+    with _repo_icon_locks_guard:
+        lock = _repo_icon_locks.setdefault(bucket, threading.Lock())
+    with lock:
+        # A concurrent discovery of the same repo may have finished meanwhile.
+        if bucket in _repo_icon_states:
+            return False
+        return _discover_repo_icon(git_root, bucket)
+
+
+def _discover_repo_icon(git_root: str, bucket: str) -> bool:
+    """Read the manifest or scan ``git_root``, under the bucket's discovery lock."""
     bucket_dir = get_project_icons_dir() / bucket
     man = _read_manifest(bucket_dir)
     if man and man.get("icon_token"):
@@ -543,7 +559,8 @@ async def _ensure_project_icon(project) -> tuple[str | None, bool]:
         project.icon_anchor = desired
     if not anchor:
         return None, False
-    return anchor, await sync_to_async(_ensure_repo_icon_discovered)(anchor)
+    # Filesystem only: a worker thread, never the shared thread every DB call queues on.
+    return anchor, await asyncio.to_thread(_ensure_repo_icon_discovered, anchor)
 
 
 async def _broadcast_repo_icon_change(git_root: str) -> None:

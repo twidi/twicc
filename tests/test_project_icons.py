@@ -293,6 +293,37 @@ def test_load_cache_reads_found_icons(tmp_path, icons_dir):
     assert pi._repo_icon_states[pi._repo_bucket(str(repo_a))]  # token string loaded
 
 
+@pytest.mark.parametrize("has_icon", [True, False])
+def test_concurrent_discoveries_of_one_repo_scan_it_once(tmp_path, icons_dir, monkeypatch, has_icon):
+    import threading
+    import time
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if has_icon:
+        (repo / "favicon.png").write_bytes(_png_bytes())
+    scans = []
+    original = pi._discover_source
+
+    def slow(git_root):
+        scans.append(git_root)
+        time.sleep(0.05)
+        return original(git_root)
+
+    monkeypatch.setattr(pi, "_discover_source", slow)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(pi._ensure_repo_icon_discovered(str(repo))))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    # One scan, even for a repo without icon (no manifest to reuse); only the
+    # scanning caller reports a new icon, so it is announced once.
+    assert scans == [str(repo)]
+    assert sorted(results) == ([False, True] if has_icon else [False, False])
+
+
 # ---------------------------------------------------------------------------
 # _ensure_project_icon + serialize_project.icon_url (DB-backed)
 # ---------------------------------------------------------------------------
@@ -311,6 +342,36 @@ def test_ensure_git_project_discovers_and_serializes(tmp_path, icons_dir):
     assert anchor == str(repo) and changed is True
     assert p.icon_anchor is None  # anchor == own git_root -> not materialized
     assert serialize_project(p)["repo_icon_url"] is not None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_repo_icon_discovery_runs_outside_the_shared_thread(tmp_path, icons_dir, monkeypatch):
+    import threading
+
+    from asgiref.sync import sync_to_async
+
+    from twicc.core.models import Project
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "favicon.png").write_bytes(_png_bytes())
+    project = Project.objects.create(id="-i-thread", directory=str(repo), git_root=str(repo))
+    scanned_in = []
+    original = pi._discover_source
+
+    def recorded(git_root):
+        scanned_in.append(threading.current_thread())
+        return original(git_root)
+
+    monkeypatch.setattr(pi, "_discover_source", recorded)
+
+    async def run():
+        shared = await sync_to_async(threading.current_thread)()
+        return shared, await pi._ensure_project_icon(project)
+
+    shared, (anchor, changed) = asyncio.run(run())
+    assert (anchor, changed) == (str(repo), True)
+    assert scanned_in and scanned_in[0] is not shared
 
 
 @pytest.mark.django_db(transaction=True)
