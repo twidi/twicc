@@ -15,6 +15,7 @@ import { getProviderHelpers, getProviderLabel, getProviderIcon } from '../../pro
 import ProviderIcon from '../ui/ProviderIcon.vue'
 import { sendWsMessage, notifyUserDraftUpdated } from '../../composables/useWebSocket'
 import { useSessionAgentSettings } from '../../composables/useSessionAgentSettings'
+import { useAttachFile } from '../../composables/useAttachFile'
 import { ensureProjectTrust } from '../../composables/useTrustGate'
 import { useFooterBlockMotion } from '../../composables/useFooterMotion.js'
 import { resolveProjectTrust } from '../../utils/trust'
@@ -118,6 +119,7 @@ const props = defineProps({
 const router = useRouter()
 const route = useRoute()
 const store = useDataStore()
+const { attachFile } = useAttachFile()
 const settingsStore = useSettingsStore()
 const codeCommentsStore = useCodeCommentsStore()
 
@@ -1497,20 +1499,12 @@ async function onPaste(event) {
 }
 
 /**
- * Add a file as an attachment: no type nor size check; the file uploads to
- * the staging store and its chip shows the upload. Only a local failure (the
- * draft storage write) is reported here.
+ * Add a file as an attachment through the shared `attachFile` (the Android
+ * share dialog uses the same function): no type nor size check, the chip
+ * shows the upload, and a local failure shows a toast.
  */
 async function addFile(file, sessionId = props.sessionId) {
-    try {
-        await store.addAttachment(sessionId, file)
-        // Notify server that user is actively preparing a message
-        notifyUserDraftUpdated(sessionId)
-    } catch (error) {
-        toast.error(error.message || t('composer.errors.addFile'), {
-            title: t('composer.errors.attachFileTitle')
-        })
-    }
+    await attachFile(sessionId, file)
 }
 
 /**

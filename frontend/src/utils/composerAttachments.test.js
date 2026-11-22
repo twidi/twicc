@@ -1309,6 +1309,10 @@ test('entry points: every file is accepted, the paperclip always shows, screensh
     assert.doesNotMatch(input, /getAttachmentSupport|attachmentSupport|canAttachAnything|resizeMediasForSend\(\s*records/)
     assert.match(input, /sendComposerMessage\(/)
     assert.match(input, /composerAttachmentsReady\(/)
+    // The Attach button, the paste path and the Android share dialog share one attach function.
+    assert.match(input, /import \{ useAttachFile \} from '\.\.\/\.\.\/composables\/useAttachFile'/)
+    assert.match(input, /attachFile\(/)
+    assert.doesNotMatch(input, /store\.addAttachment\(/)
     const paste = input.slice(input.indexOf('async function onPaste('), input.indexOf('\n}\n', input.indexOf('async function onPaste(')))
     assert.match(paste, /item\.kind === 'file'/)
     assert.doesNotMatch(paste, /type|accepted/)
