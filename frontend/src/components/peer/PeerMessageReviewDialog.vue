@@ -22,9 +22,8 @@ const { t } = useI18n()
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { usePeersStore } from '../../stores/peers'
-import { useDataStore, ALL_PROJECTS_ID, sessionSortComparator } from '../../stores/data'
+import { useDataStore, ALL_PROJECTS_ID } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
-import { useWorkspacesStore } from '../../stores/workspaces'
 import { getProviderOptions } from '../../providers'
 import { SESSION_TIME_FORMAT } from '../../constants'
 import { formatDate } from '../../utils/date'
@@ -42,9 +41,7 @@ import {
     shouldConfirmPeerAttachments,
     shouldConfirmPeerMarkdown,
 } from '../../utils/peerMessageContent'
-import { resolveDraftProvider } from '../../utils/projectAgentDefaults'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
-import { computeSidebarSessionBlocks } from '../../utils/sidebarSessions'
 import {
     activePeerResolutionAction,
     answeredByLabel,
@@ -52,26 +49,26 @@ import {
     deliveryPickerTransition,
     isReplyTargetPickerEligible,
     peerDeliveryActionVisibility,
-    recoverReplyTargetPagination,
     shouldShowReplyTargetPreparation,
     waitForNextPaint,
 } from '../../utils/peerReplyTarget'
-import { dateBucketSeparator } from '../../utils/datePresets'
-import { matchQuery } from '../../utils/textFilter'
+import { activeProviderForProject, activeProviderTargets } from '../../utils/activeProvider'
+import { selectedRowSession } from '../../utils/sessionPickerRows'
 import {
     peerDefaultDeliveryProjectId,
     peerMessageRouting,
     peerRoutingSessionTitle,
 } from '../../utils/peerMessageRouting'
-import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds'
 import { ensureProjectTrust } from '../../composables/useTrustGate'
+import { usePickerScope } from '../../composables/usePickerScope'
 import { useProjectMark } from '../../composables/useProjectMark'
+import { useSessionPickerRows } from '../../composables/useSessionPickerRows'
 import AttachmentStrip from '../media/AttachmentStrip.vue'
 import ProjectBadge from '../project/ProjectBadge.vue'
 import ProjectMark from '../project/ProjectMark.vue'
 import ProjectSelectOptions from '../project/ProjectSelectOptions.vue'
-import SessionListItem from '../session/list/SessionListItem.vue'
-import SidebarListSeparator from '../sidebar/SidebarListSeparator.vue'
+import ProjectTargetSelect from '../project/ProjectTargetSelect.vue'
+import SessionPicker from '../session/picker/SessionPicker.vue'
 
 const props = defineProps({
     open: Boolean,
@@ -124,6 +121,8 @@ const scopeId = ref(ALL_PROJECTS_ID)
 // 'existing' mode: a click only SELECTS (highlight); the explicit Deliver
 // button sends — no accidental one-click delivery.
 const selectedSessionId = ref(null)
+// The mounted SessionPicker: scrolls a seeded reply target into view.
+const sessionPickerRef = ref(null)
 const markingDone = ref(false)
 // The dialog stays mounted between openings (App.vue): a fresh action select
 // per opening guarantees it starts on the placeholder, whatever the previous
@@ -358,36 +357,11 @@ const attachmentStripItems = computed(() => {
     return entries.map(peerEntryToStripItem).filter(Boolean)
 })
 
-const workspacesStore = useWorkspacesStore()
-
 // Project pickers (both modes): the same wa-select + ProjectSelectOptions the
 // other new-session flows use (badges, named/tree split, workspace priority),
-// non-stale and non-archived. `include-worktrees` lists each repository's
-// worktrees under it, like the sidebar's "New session" picker — a worktree is
-// a delivery target of its own.
-const selectableProjects = computed(() =>
-    dataStore.getListableProjects.filter(p => !p.archived && !p.stale)
-)
-
-/** Is `projectId` offered by the scope select — a listed repository, or one of
- *  their listed worktrees? */
-function isSelectableProject(projectId) {
-    const project = dataStore.getProject(projectId)
-    if (!project || project.archived || project.stale) return false
-    if (!project.worktree_of) return selectableProjects.value.some(p => p.id === projectId)
-    return selectableProjects.value.some(p => p.id === project.worktree_of)
-}
-
-// Current sidebar frame (the dialog is global — derive it from the route,
-// exactly like SessionList does).
-const effectiveProjectId = computed(() => route.params.projectId || ALL_PROJECTS_ID)
-const activeWorkspaceId = computed(() => {
-    if (isWorkspaceProjectId(effectiveProjectId.value)) return extractWorkspaceId(effectiveProjectId.value)
-    return route.query.workspace || null
-})
-const activeWorkspace = computed(() =>
-    activeWorkspaceId.value ? workspacesStore.getWorkspaceById(activeWorkspaceId.value) : null
-)
+// non-stale and non-archived — a worktree is a delivery target of its own.
+// The current sidebar frame is derived from the route (the dialog is global).
+const { selectableProjects, isSelectableProject, activeWorkspaceId, activeWorkspace } = usePickerScope()
 
 // Both delivery modes open on the project the message already counts under —
 // its own, the one the owner attached by hand, or its conversation's (the
@@ -406,11 +380,6 @@ function defaultScopeId() {
     return defaultDeliveryProjectId.value || ALL_PROJECTS_ID
 }
 
-// Icon + dot of the picked scope, for the select's own button (a wa-select
-// shows the option's label as plain text, never its rendered content).
-const { iconUrl: scopeIconUrl, dotColor: scopeDotColor } = useProjectMark(scopeId)
-const { iconUrl: pickedIconUrl, dotColor: pickedDotColor } = useProjectMark(pickedProjectId)
-
 // The last values the dialog filled in on its own. Anything else in a picker
 // is the owner's own choice, and a later default never overwrites it — while
 // an untouched one follows the project they attach by hand.
@@ -427,78 +396,8 @@ watch(defaultDeliveryProjectId, () => {
     }
 })
 
-// `computeSidebarSessionBlocks` already applies these project exclusions to
-// normal rows. The same set lets a hydrated page-omitted row use the exact
-// non-pagination rule instead of an eligibility override.
+// The rows' project exclusions, also read by the reply-target checks below.
 const archivedProjectIds = computed(() => dataStore.archivedProjectIds)
-
-/** Whether a hydrated row belongs to the supplied picker scope before any
- *  pagination bound. This checks scope only; eligibility stays in the shared
- *  pure predicate. */
-function sessionBelongsToScope(session, projectScopeId) {
-    if (!session) return false
-    if (projectScopeId === ALL_PROJECTS_ID) return true
-    if (isWorkspaceProjectId(projectScopeId)) {
-        const workspaceId = extractWorkspaceId(projectScopeId)
-        return workspacesStore.getVisibleProjectIds(workspaceId).includes(session.project_id)
-    }
-    return dataStore.getProjectScopeIds(projectScopeId).includes(session.project_id)
-}
-
-/** Build the existing-session rows from explicit inputs. Initialization uses
- *  the target's project and an empty filter without mutating live picker state. */
-function buildSessionRows(projectScopeId, textFilter, paginationTarget = null) {
-    const blocks = computeSidebarSessionBlocks({
-        data: dataStore,
-        workspaces: workspacesStore,
-        effectiveProjectId: projectScopeId,
-        activeWorkspaceId: activeWorkspaceId.value,
-        sessionId: null,
-        showArchived: false,
-        showArchivedProjects: false,
-        showActiveAcrossFilters: false,
-    })
-    const processStates = dataStore.processStates
-    const compareSessions = sessionSortComparator(processStates)
-    const normalCandidates = blocks.natural.filter(session =>
-        isReplyTargetPickerEligible(session, archivedProjectIds.value),
-    )
-    const recoveryTarget = sessionBelongsToScope(paginationTarget, projectScopeId)
-        ? paginationTarget
-        : null
-    const candidates = recoveryTarget
-        ? recoverReplyTargetPagination(
-            normalCandidates,
-            recoveryTarget,
-            archivedProjectIds.value,
-            compareSessions,
-        )
-        : normalCandidates
-    const nowMs = Date.now()
-    const entries = candidates.map((session) => {
-        if (session.pinned) {
-            return { session, sectionKey: 'n-pinned', separator: { label: t('peer.review.pinned') } }
-        }
-        if (processStates[session.id] != null) {
-            return { session, sectionKey: 'n-active', separator: { label: t('peer.review.active') } }
-        }
-        const bucket = dateBucketSeparator(session.mtime, nowMs)
-        return { session, sectionKey: `n-${bucket.key}`, separator: bucket.entry }
-    })
-    // Same matching as the sidebar's filter: fuzzy by default, exact
-    // substring when the query is wrapped/prefixed with a quote.
-    const query = textFilter.trim()
-    const visible = query
-        ? entries.filter(e => matchQuery(query, e.session.title || e.session.id))
-        : entries
-    // A separator lands on the first VISIBLE session of each section.
-    let prevSection = null
-    return visible.map((entry) => {
-        const withSeparator = entry.sectionKey !== prevSection
-        prevSection = entry.sectionKey
-        return { ...entry, separator: withSeparator ? entry.separator : null }
-    })
-}
 
 const replyTargetSession = computed(() =>
     dataStore.getSession(detail.value?.reply_target) || null,
@@ -541,50 +440,25 @@ const showReplyTargetPreparation = computed(() =>
 // 'Existing session' picker: the sidebar's natural block, with the same
 // ordering, section labels and text matching. A hydrated target is inserted
 // only when the current page bound is the reason the normal rows omitted it.
-const sessionRows = computed(() => {
-    if (!existingPickerMounted.value) return []
-    return buildSessionRows(scopeId.value, sessionFilter.value, replyTargetSession.value)
+// Nothing loads before the picker mounts; it then loads its scope's pages
+// itself (see `useSessionPickerRows`).
+const {
+    rows: sessionRows,
+    loading: scopeSessionsLoading,
+    loadError: scopeLoadError,
+    hasMore: scopeHasMoreSessions,
+    loadNextPage: loadNextScopePage,
+    buildRows,
+} = useSessionPickerRows({
+    scopeId,
+    filter: sessionFilter,
+    recoveryTarget: replyTargetSession,
+    enabled: existingPickerMounted,
+    activeWorkspaceId,
 })
-
-// The rows read the store, which only holds what the sidebar loaded for its
-// own frame: a scope the owner never opened would show nothing. The picker
-// loads its scope's first page itself, then the next ones on demand (scroll
-// to the end, or the "Load more" button when the list does not scroll) — the
-// same paginated `loadSessions` the sidebar uses, so both share one cursor.
-const scopeLoadError = ref(false)
-const scopeSessionsLoading = computed(() => dataStore.areSessionsLoading(scopeId.value))
-const scopeHasMoreSessions = computed(() =>
-    !dataStore.areProjectSessionsFetched(scopeId.value) || dataStore.hasMoreSessions(scopeId.value),
-)
-
-async function loadScopeSessions({ nextPage = false } = {}) {
-    const id = scopeId.value
-    if (dataStore.areSessionsLoading(id)) return
-    // `loadSessions` on a fetched scope loads its NEXT page: only an explicit
-    // "more" asks for that.
-    if (dataStore.areProjectSessionsFetched(id) && (!nextPage || !dataStore.hasMoreSessions(id))) return
-    scopeLoadError.value = false
-    try {
-        await dataStore.loadSessions(id)
-    } catch {
-        if (scopeId.value === id) scopeLoadError.value = true
-    }
-}
-
-watch([scopeId, existingPickerMounted], ([, mounted]) => {
-    scopeLoadError.value = false
-    if (mounted) void loadScopeSessions()
-})
-
-function onPickerScroll(event) {
-    const el = event.target
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 100) {
-        void loadScopeSessions({ nextPage: true })
-    }
-}
 
 const selectedSession = computed(() =>
-    sessionRows.value.find(r => r.session.id === selectedSessionId.value)?.session || null
+    selectedRowSession(sessionRows.value, selectedSessionId.value),
 )
 function deliveryTargetState(provider, missingTargetError = '') {
     return peerDeliveryTargetState(
@@ -596,32 +470,28 @@ function deliveryTargetState(provider, missingTargetError = '') {
 const existingSessionDeliveryState = computed(() =>
     deliveryTargetState(selectedSession.value?.provider),
 )
-function activeProviderTargets(preferred = null) {
-    return [
-        preferred,
-        ...getProviderOptions().map(option => option.value).filter(provider => provider !== preferred),
-    ]
-        .filter(provider => provider && dataStore.isProviderAvailable(provider))
+/** What `activeProviderTargets` needs: the registered providers and which of
+ *  them run now. */
+function providerAvailability() {
+    return { providerOptions: getProviderOptions(), isProviderAvailable: dataStore.isProviderAvailable }
+}
+/** The provider of a new draft in this project: its default when active,
+ *  else the first active one. */
+function projectProvider(projectId) {
+    return activeProviderForProject(projectId, {
+        projects: dataStore.projects,
+        defaultProvider: settingsStore.defaultProvider,
+        ...providerAvailability(),
+    })
 }
 const deliveryGloballyBlocked = computed(() =>
-    detailReady.value && !activeProviderTargets().length,
+    detailReady.value && !activeProviderTargets(null, providerAvailability()).length,
 )
 const deliveryActionVisibility = computed(() => peerDeliveryActionVisibility(
     deliveryGloballyBlocked.value,
     detail.value?.status,
 ))
-/** The provider of a new draft in this project: its default when active,
- *  else the first active one. */
-function activeProviderForProject(projectId) {
-    if (!projectId) return null
-    const preferred = resolveDraftProvider(
-        projectId,
-        dataStore.projects,
-        settingsStore.defaultProvider,
-    )
-    return activeProviderTargets(preferred)[0] ?? null
-}
-const pickedProjectProvider = computed(() => activeProviderForProject(pickedProjectId.value))
+const pickedProjectProvider = computed(() => projectProvider(pickedProjectId.value))
 const newSessionDeliveryState = computed(() =>
     deliveryTargetState(
         pickedProjectProvider.value,
@@ -739,12 +609,7 @@ async function scrollSeededTarget(generation, messageId, targetId) {
     await nextTick()
     if (!isCurrentOpen(generation, messageId)) return
     if (mode.value !== 'existing' || selectedSessionId.value !== targetId) return
-    const picker = dialogRef.value?.querySelector('.pr-picker')
-    if (!picker) return
-    const expectedId = `session-button-${targetId}`
-    const row = [...picker.querySelectorAll('.session-item')]
-        .find(candidate => candidate.id === expectedId)
-    row?.scrollIntoView({ block: 'nearest' })
+    sessionPickerRef.value?.scrollToSession(targetId)
 }
 
 async function initializeReplyTarget(loadedDetail, generation, messageId) {
@@ -764,7 +629,7 @@ async function initializeReplyTarget(loadedDetail, generation, messageId) {
 
     const current = dataStore.getSession(targetId)
     const normalRows = current
-        ? buildSessionRows(current.project_id, '')
+        ? buildRows(current.project_id, '')
         : []
     const source = chooseReplyTargetSource(
         targetId,
@@ -782,7 +647,7 @@ async function initializeReplyTarget(loadedDetail, generation, messageId) {
         }
         if (!isCurrentOpen(generation, messageId)) return
         if (isReplyTargetPickerEligible(target, archivedProjectIds.value)) {
-            candidateRows = buildSessionRows(target.project_id, '', target)
+            candidateRows = buildRows(target.project_id, '', target)
         } else {
             candidateRows = []
         }
@@ -1108,7 +973,7 @@ async function deliverToSession(session) {
 
 async function deliverToNewSession(projectId) {
     actionError.value = ''
-    const provider = activeProviderForProject(projectId)
+    const provider = projectProvider(projectId)
     if (!provider) {
         actionError.value = localUiMessage(NO_ACTIVE_PROVIDER_ERROR)
         return
@@ -1547,29 +1412,11 @@ function onHide(event) {
                      new-session flow (badges, named/tree split, ws priority). -->
                 <template v-if="deliveryActionVisibility.delivery && mode === 'new'">
                     <div ref="newPanelRef" class="pr-new-session">
-                        <wa-select
+                        <ProjectTargetSelect
                             v-model="pickedProjectId"
-                            size="small" :placeholder="$t('peer.review.pickProject')"
-                        >
-                            <!-- The closed select shows the option's label as
-                                 plain text: the picked project's mark rides
-                                 the start slot, like the scope select below. -->
-                            <ProjectMark
-                                v-if="pickedProjectId"
-                                slot="start"
-                                style="--project-mark-icon-size: var(--wa-space-m); --project-mark-size: 0.75em"
-                                :icon-url="pickedIconUrl"
-                                :color="pickedDotColor"
-                            />
-                            <ProjectSelectOptions
-                                :projects="selectableProjects"
-                                :priority-project-ids="activeWorkspace?.projectIds || null"
-                                :priority-label="activeWorkspace ? $t('peer.review.workspaceProjects', { workspace: activeWorkspace.name }) : null"
-                                :priority-color="activeWorkspace?.color || null"
-                                show-process-indicator
-                                include-worktrees
-                            />
-                        </wa-select>
+                            :projects="selectableProjects"
+                            :active-workspace="activeWorkspace"
+                        />
                         <wa-button
                             size="small" variant="brand"
                             :disabled="busy || newSessionDeliveryState.disabled"
@@ -1596,117 +1443,49 @@ function onHide(event) {
                     ref="existingPanelRef"
                     class="pr-existing-session"
                 >
-                    <div class="pr-existing-action">
-                        <div class="pr-existing-action__row">
-                            <wa-button
-                                size="small" variant="brand"
-                                :disabled="busy || existingSessionDeliveryState.disabled"
-                                :aria-busy="activeResolutionAction === 'existing' ? 'true' : 'false'"
-                                @click="deliverToSession(selectedSession)"
-                            >
-                                <wa-spinner v-if="activeResolutionAction === 'existing'" slot="start"></wa-spinner>
-                                <wa-icon v-else name="pen-to-square" slot="start"></wa-icon>
-                                {{ activeResolutionAction === 'existing' ? $t('peer.review.delivering') : $t('peer.review.createMessage') }}
-                            </wa-button>
-                            <!-- Why the button is greyed: a click in the list only
-                                 selects, and nothing is selected yet. -->
-                            <span v-if="!selectedSession" class="pr-existing-action__hint">{{ $t('peer.review.pickSessionFirst') }}</span>
-                        </div>
-                        <wa-callout
-                            v-if="existingSessionDeliveryState.error"
-                            variant="warning" size="small"
-                            class="pr-target-warning"
-                        >{{ existingSessionDeliveryState.error }}</wa-callout>
-                        <wa-callout
-                            v-if="actionError"
-                            variant="danger" size="small"
-                            class="pr-action-error"
-                        >{{ resolveUiMessage(actionError) }}</wa-callout>
-                    </div>
-                    <!-- Two filters, coarse then fine: the project (the same
-                         selector as 'new session', plus the current sidebar
-                         frame's scopes) narrows the list, the text input
-                         searches inside it. -->
-                    <div class="pr-picker-filters">
-                        <wa-select v-model="scopeId" size="small" class="pr-picker-scope">
-                            <ProjectMark
-                                v-if="scopeId !== ALL_PROJECTS_ID && !isWorkspaceProjectId(scopeId)"
-                                slot="start"
-                                style="--project-mark-icon-size: var(--wa-space-m); --project-mark-size: 0.75em"
-                                :icon-url="scopeIconUrl"
-                                :color="scopeDotColor"
-                            />
-                            <wa-icon
-                                v-else-if="isWorkspaceProjectId(scopeId)" slot="start" name="layer-group"
-                                :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"
-                            ></wa-icon>
-                            <wa-option :value="ALL_PROJECTS_ID">{{ $t('peer.inbox.allProjects') }}</wa-option>
-                            <wa-option v-if="activeWorkspace" :value="`workspace:${activeWorkspace.id}`" :label="activeWorkspace.name">
-                                <span class="pr-scope-workspace">
-                                    <wa-icon name="layer-group" auto-width :style="activeWorkspace.color ? { color: activeWorkspace.color } : null"></wa-icon>
-                                    {{ activeWorkspace.name }}
-                                </span>
-                            </wa-option>
-                            <wa-divider></wa-divider>
-                            <ProjectSelectOptions
-                                :projects="selectableProjects"
-                                :priority-project-ids="activeWorkspace?.projectIds || null"
-                                :priority-label="activeWorkspace ? $t('peer.review.workspaceProjects', { workspace: activeWorkspace.name }) : null"
-                                :priority-color="activeWorkspace?.color || null"
-                                show-process-indicator
-                                include-worktrees
-                            />
-                        </wa-select>
-                        <!-- `with-clear`: the same one-click reset as the
-                             sidebar's filter, whose matching this reuses. -->
-                        <wa-input
-                            size="small" :placeholder="$t('peer.review.filterSessions')" class="pr-picker-search"
-                            with-clear
-                            :value="sessionFilter"
-                            @input="sessionFilter = $event.target.value"
-                        ></wa-input>
-                    </div>
-                    <!-- The REAL sidebar row component (compact mode): identical
-                         icons, colors, heights and active-session highlight.
-                         Its plain left click only emits `select` (no navigation);
-                         the session-actions menu is hidden via CSS below. -->
-                    <div class="pr-picker" @scroll="onPickerScroll">
-                        <template v-for="row in sessionRows" :key="row.session.id">
-                            <SidebarListSeparator v-if="row.separator" v-bind="row.separator" />
-                            <SessionListItem
-                                :session="row.session"
-                                :active="selectedSessionId === row.session.id"
-                                compact-view
-                                show-project-name
-                                :show-title-tooltip="false"
-                                :show-menu="false"
-                                @select="selectedSessionId = row.session.id"
-                            />
-                        </template>
-                        <div
-                            v-if="scopeSessionsLoading"
-                            class="pr-picker-more" role="status" aria-live="polite"
-                        >
-                            <wa-spinner></wa-spinner>
-                            {{ $t('peer.review.loadingSessions') }}
-                        </div>
-                        <div v-else-if="scopeLoadError" class="pr-picker-more">
-                            {{ $t('peer.review.sessionsFailed') }}
-                            <wa-button size="small" appearance="plain" @click="loadScopeSessions({ nextPage: true })">
-                                {{ $t('peer.review.tryAgain') }}
-                            </wa-button>
-                        </div>
-                        <template v-else>
-                            <p v-if="!sessionRows.length" class="pr-empty">{{ $t('peer.review.noMatchingSession') }}</p>
-                            <!-- Also reachable when the rows do not fill the
-                                 list, where no scroll can reach the end. -->
-                            <div v-if="scopeHasMoreSessions" class="pr-picker-more">
-                                <wa-button size="small" appearance="plain" @click="loadScopeSessions({ nextPage: true })">
-                                    {{ $t('peer.review.loadMoreSessions') }}
-                                </wa-button>
+                    <SessionPicker
+                        ref="sessionPickerRef"
+                        v-model:scope="scopeId"
+                        v-model:filter="sessionFilter"
+                        v-model:selected="selectedSessionId"
+                        :rows="sessionRows"
+                        :loading="scopeSessionsLoading"
+                        :load-error="scopeLoadError"
+                        :has-more="scopeHasMoreSessions"
+                        :projects="selectableProjects"
+                        :active-workspace="activeWorkspace"
+                        @load-more="loadNextScopePage"
+                    >
+                        <template #header>
+                            <div class="pr-existing-action">
+                                <div class="pr-existing-action__row">
+                                    <wa-button
+                                        size="small" variant="brand"
+                                        :disabled="busy || existingSessionDeliveryState.disabled"
+                                        :aria-busy="activeResolutionAction === 'existing' ? 'true' : 'false'"
+                                        @click="deliverToSession(selectedSession)"
+                                    >
+                                        <wa-spinner v-if="activeResolutionAction === 'existing'" slot="start"></wa-spinner>
+                                        <wa-icon v-else name="pen-to-square" slot="start"></wa-icon>
+                                        {{ activeResolutionAction === 'existing' ? $t('peer.review.delivering') : $t('peer.review.createMessage') }}
+                                    </wa-button>
+                                    <!-- Why the button is greyed: a click in the list only
+                                         selects, and nothing is selected yet. -->
+                                    <span v-if="!selectedSession" class="pr-existing-action__hint">{{ $t('peer.review.pickSessionFirst') }}</span>
+                                </div>
+                                <wa-callout
+                                    v-if="existingSessionDeliveryState.error"
+                                    variant="warning" size="small"
+                                    class="pr-target-warning"
+                                >{{ existingSessionDeliveryState.error }}</wa-callout>
+                                <wa-callout
+                                    v-if="actionError"
+                                    variant="danger" size="small"
+                                    class="pr-action-error"
+                                >{{ resolveUiMessage(actionError) }}</wa-callout>
                             </div>
                         </template>
-                    </div>
+                    </SessionPicker>
                 </div>
 
                 <wa-callout
@@ -1923,41 +1702,6 @@ function onHide(event) {
 }
 .pr-existing-action .pr-action-error,
 .pr-existing-action .pr-target-warning { align-self: stretch; }
-.pr-picker-filters {
-    display: flex;
-    gap: var(--wa-space-xs);
-    align-items: center;
-}
-/* The project scope stays secondary: the text search takes the free space. */
-.pr-picker-scope { flex: 0 1 40%; min-width: 0; }
-.pr-picker-search { flex: 1 1 auto; min-width: 0; }
-.pr-scope-workspace {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-}
-.pr-picker {
-    max-height: 30vh;
-    overflow: auto;
-    border: 1px solid var(--wa-color-surface-border);
-    border-radius: var(--wa-border-radius-m);
-    margin-top: var(--wa-space-xs);
-    margin-bottom: var(--wa-space-s);
-    /* SidebarListSeparator's threshold labels expand to their full wording
-       ("Older than 7 days" vs "7 days +") via an anonymous container query;
-       without a container ancestor the query never matches and the compact
-       form shows. The picker is always wide enough for the full form. */
-    container-type: inline-size;
-}
-.pr-empty { color: var(--wa-color-text-quiet); padding: var(--wa-space-s); margin: 0; }
-.pr-picker-more {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--wa-space-xs);
-    padding: var(--wa-space-xs);
-    color: var(--wa-color-text-quiet);
-}
 .pr-new-session {
     display: flex;
     gap: var(--wa-space-xs);
