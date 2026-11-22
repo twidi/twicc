@@ -196,8 +196,8 @@ uv run python -m unittest discover -s android/tests -v
 The script also works from another directory through its absolute path. It runs
 common policy tests, flavor app unit tests, flavor lint, and flavor assembly.
 Each command builds one APK for the selected profile. Native TTS is enabled in
-both engines without an extra argument. Both builds share version **0.5.35**,
-version code **46**, application ID, native preferences, and signing key.
+both engines without an extra argument. Both builds share version **0.5.36**,
+version code **47**, application ID, native preferences, and signing key.
 
 Gradle downloads its distribution and dependencies on the first build.
 The WebView build does not download the Gecko dependency.
@@ -219,9 +219,9 @@ the selected APK to the phone and permit installation from that source. Or use
 USB debugging:
 
 ```sh
-adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.35-release.apk
+adb install -r android/dist/gecko/64/release/twicc-gecko-64-v0.5.36-release.apk
 # Replace the same installation with WebView:
-adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.35-release.apk
+adb install -r android/dist/webview/64/release/twicc-webview-64-v0.5.36-release.apk
 ```
 
 **Preserve `android/.signing/`.** The script sets `ANDROID_USER_HOME` there to
@@ -270,6 +270,7 @@ android/app/src/
       NativeUi.kt                            system bars and keyboard layout
       browser/                               engine/session/event contracts
       platform/                              links, dialogs, file picker, downloads
+      share/                                 share intake activity, pending share, text file provider
       tts/                                   common service, transport, streaming player, notification
   webview/java/com/twidi/twicc/
     browser/EngineProvider.kt                flavor factory
@@ -279,7 +280,9 @@ android/app/src/
     engines/gecko/                           runtime, sessions, Gecko delegates/uploads
 android/app/src/gecko/assets/
   android-app-bridge/                        built-in top-level WebExtension transport
-android/policy/                              shared JVM URL/filename/navigation/bridge rules
+android/policy/                              shared JVM URL/filename/navigation/bridge/share rules
+frontend/src/components/app/
+  AndroidShareDialog.vue                     share dialog, mounted in App.vue
 frontend/src/components/sidebar/
   AndroidAppMenu.vue                         one app-wide Web menu
   AndroidAppMenuAnchor.vue                   rail anchor before Home
@@ -404,6 +407,93 @@ JavaScript is injected. Rendering and scrolling can differ by engine.
 - Android builds route supported TwiCC speech through the common native service.
   Ordinary browsers retain the existing Web TTS players.
 - The app does not provide native microphone access or speech recognition.
+
+## Share to TwiCC
+
+TwiCC is a target of the Android share sheet. Select files or text in another
+app, then tap **Share → TwiCC**. A dialog asks for the target session. The files
+then appear in that session's composer. The result is identical to the composer
+**Attach** button with the same files. Both engines support it.
+
+What you can share:
+
+- One file or several, of **any type** (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`).
+  Folders are not supported.
+- Text, for example a link from a browser. The subject (often the page title)
+  becomes the first line when the text does not already contain it.
+- TwiCC accepts only `content` URIs that the sending app granted for reading.
+  It rejects URIs of its own providers. A toast reports rejected files.
+
+Instance choice:
+
+- No saved instance: the instance manager opens with "Add a TwiCC instance
+  first." The share is dropped.
+- One instance: it opens directly.
+- Several instances: a native chooser lists them. It preselects the open
+  instance, else the last opened one. Cancel or Back ends the share.
+
+The web dialog offers two targets:
+
+- **Existing session**: the session picker of the peer-message dialog, drafts
+  included. The default scope is all projects.
+- **New session**: the project picker of the peer-message dialog. It defaults
+  to the project of the current page, when selectable. A new session in an
+  untrusted project shows the trust dialog first.
+
+**Attach** creates the target if needed, attaches the files, and opens the
+session composer. A local attach failure removes everything the attempt added.
+A retry therefore never duplicates files. **Cancel** ends the share.
+
+Text threshold: **50 KiB** (51 200 UTF-8 bytes), subject line included. Several
+texts are joined with blank lines. Up to the threshold, the text goes into the
+message text as a block:
+
+```text
+::: shared text
+Page title
+https://example.com/article
+:::
+```
+
+Above the threshold, TwiCC attaches the same text as a `.txt` file, with no size
+limit and no `:::` wrapper. This is the native text threshold of composer
+attachments.
+
+Compatibility:
+
+| APK | Server | Result |
+| --- | --- | --- |
+| New | New | Sharing works. |
+| New | Old, with the Android app menu | Toast "Update the TwiCC server to share files." The share is dropped. |
+| New | Older than the Android app menu | The share stays pending until you leave TwiCC, then "Share cancelled." |
+| Old | Any | TwiCC is not in the share sheet. |
+
+Only the server frontend changes for this feature. The backend is unchanged.
+Bridge `protocol` stays `1`; the page reads `capabilities.share`.
+
+Limitations:
+
+- TwiCC opens in its own task. Back follows the normal TwiCC behaviour. It does
+  not return to the sending app.
+- At most one share is pending. A second share replaces the first one. The
+  dialog keeps the chosen target and shows the new files.
+- Activity recreation or process death drops the pending share. A toast says
+  "The share was interrupted. Share again."
+- With a pending share, Back to the instance manager, a switch to another
+  instance, or removal from Recents shows "Share cancelled." Home keeps the
+  share pending.
+- Sessions whose provider is unavailable stay selectable, like the Attach button.
+- A same-origin HTML artifact can read the pending share id. Artifacts are
+  inside the app's trust boundary.
+- Ordinary browsers have no share target (no PWA Web Share Target).
+
+The shared files reach only the dialog's own file input. That input carries the
+marker `accept=".twicc-share-<shareId>"`. Every other file input still opens
+DocumentsUI. The large-text file lives in `cacheDir/shared-text/`, behind the
+non-exported `${applicationId}.shared-text` provider. It follows the lifetime
+of Gecko upload copies.
+
+Design: [Android share to a TwiCC session](../docs/plans/2026-11-21-android-share-to-session-design.md).
 
 ## Android notifications
 
@@ -683,17 +773,20 @@ and applies the short/long interruption policy. **Stop** removes that listening 
 5. Test internal/external/new-window links, embedded artifacts, Back, and rotation.
 6. Force refresh. Check login/preferences remain and unsaved-state confirmation.
 7. Upload one/multiple files. Cancel the picker, retry, and verify names/bytes.
-8. Download an authenticated attachment and verify its bytes/name in Downloads.
-9. Test foreground normal/streaming TTS, scrolling, and keyboard transitions.
-10. Stop the tunnel and retry. Check invalid certificates cannot be bypassed.
-11. Rename/change/remove an instance. Switch engines and check cleanup behavior.
-12. Enable timeline speech, lock the screen, and interrupt the network for one minute.
+8. Share two photos from a gallery app to an existing session, a browser link to a
+   draft, and a text above 50 KiB to a new session. Check each lands in the composer
+   like Attach. With several instances, check the chooser preselects the open one.
+9. Download an authenticated attachment and verify its bytes/name in Downloads.
+10. Test foreground normal/streaming TTS, scrolling, and keyboard transitions.
+11. Stop the tunnel and retry. Check invalid certificates cannot be bypassed.
+12. Rename/change/remove an instance. Switch engines and check cleanup behavior.
+13. Enable timeline speech, lock the screen, and interrupt the network for one minute.
     Send messages from another client. Restore the network and check ordered catch-up,
     a persistent notification, and no replay of an already-started reading.
-13. Repeat with ten- and thirty-minute interruptions. Check one localized recovery
+14. Repeat with ten- and thirty-minute interruptions. Check one localized recovery
     announcement, no old backlog playback, and automatic speech for fresh messages.
     Repeat while paused, then with Stop. Check neither action permits an automatic restart.
-14. In an ordinary mobile browser, hide the page during timeline speech. Restore the
+15. In an ordinary mobile browser, hide the page during timeline speech. Restore the
     page and network. Check audio stays suspended until **Resume automatic reading**.
 
 Run these checks on a physical phone to validate fluidity and TwiCC streaming TTS.
