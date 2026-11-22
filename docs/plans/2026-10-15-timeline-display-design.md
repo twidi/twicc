@@ -266,12 +266,12 @@ NULL `via` is not an origin: it means "unknown" for old rows or "automatic". The
 | `after_id` | Return events with `id` greater than this value (live fetch, 7.4). `limit` does not apply: the cap is 500 rows. |
 | `turns_below` | `1`: a page also returns `turns_below` (7.2), the turn starts below the page, for the turn rail. `0` (default): no such key. Never on `after_id`. Any other value returns 400. The Timeline panel sends `1` when it draws the turn rail. |
 
-Bad parameters (unparseable `before`, non-integer `after_id`, `limit`, both `before` and `after_id`, unknown provider) return 400 `{"error": "..."}`.
+Bad parameters (unparseable `before`, non-integer `after_id`, `limit`, both `before` and `after_id`, unknown provider, an `include_muted` or `turns_below` value other than `0` or `1`) return 400 `{"error": "..."}`.
 
 ### 7.2 Response
 
 ```
-{ "events": [...], "has_more": bool, "truncated": bool, "latest_id": int|null, "sessions": { "<session_id>": {...} } }
+{ "events": [...], "has_more": bool, "truncated": bool, "latest_id": int|null, "sessions": { "<session_id>": {...} }, "turns_below"?: { "<session_id>": "<occurred_at>" } }
 ```
 
 - `events`: ordered `occurred_at DESC, id DESC` (an `after_id` response is the exception: `id` ascending, see 7.4). Each event: `id`, `kind`, `occurred_at` (UTC ISO-8601 with microseconds and an explicit `Z`), `precision`, `actor`, `via`, `actor_ref`, `actor_name`, `reason`, `data`, `session_id`, `project_id`, `provider`. `recorded_at`, `dedupe_key` and `caused_by` are not sent.
@@ -433,7 +433,7 @@ Backend tests need the commit-hook helper to run `on_commit` callbacks. A test m
 - **Estimated times.** They are lower bounds or approximations, not facts.
 - **Volume.** The global timeline shows volume: `turn.*` rows are tens to hundreds per day per active session. Accepted until filters exist.
 - **NULL provider.** A row whose provider could not be resolved appears with the id fallback and, with a provider filter, not at all.
-- **Multi-project cost.** A multi-project scope (a workspace, a project with worktrees) plans as an index search plus a temporary sort. Each page reads every older event of those projects. Single-project, global and provider-only queries are fully index-ordered. The "uses an index" check does not bound this cost. Accepted for now.
+- **Multi-project cost.** A multi-project scope (a workspace, a project with worktrees) stops each project early: SQLite reads at most `limit + 1` rows per project, then merges them. The plan still prints a temporary sort. A common filter is therefore cheap (0.12 ms on a 20-project workspace). A rare family filter is kind-driven (`idx_timeline_kind_project`), so it no longer walks the scope. A rare non-family filter (a view, an author, a provider) still walks each project to its end. Accepted.
 - **Throttle.** A signal can arrive up to about 0.3 s after the commit.
 
 ## 13. Out of scope
