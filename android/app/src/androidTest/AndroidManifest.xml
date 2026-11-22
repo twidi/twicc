@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Test APK only: a foreign provider whose metadata query blocks, to hold a share intake open. -->
+        <provider
+            android:name="com.twidi.twicc.SlowShareProvider"
+            android:authorities="${applicationId}.slow-share"
+            android:exported="true" />
+    </application>
+</manifest>

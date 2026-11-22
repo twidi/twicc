@@ -7,9 +7,12 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.twidi.twicc.share.ShareActivity
 import com.twidi.twicc.share.ShareIntents
 import com.twidi.twicc.share.SharedTextFiles
@@ -165,6 +168,112 @@ class ShareIntakeTest {
         forwarded.await()
         assertFalse(stale.exists())
     }
+
+    @Test fun backDuringASlowIntakeHandsNothingOff() = withInstances(listOf("Only")) { _, forwarded ->
+        slowIntake(forwarded) { activity, worker ->
+            instrumentation.runOnMainSync {
+                // What Back does. The finish schedules a destroy; the intake result is posted before it runs.
+                activity.finish()
+                slow(SlowShareProvider.RELEASE)
+                worker.join(10_000)
+            }
+        }
+    }
+
+    @Test fun homeDuringASlowIntakeHandsNothingOff() = withInstances(listOf("Only")) { _, forwarded ->
+        slowIntake(forwarded) { activity, worker ->
+            context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            waitFor { stage(activity).let { it == Stage.STOPPED || it == Stage.DESTROYED } }
+            instrumentation.runOnMainSync {
+                slow(SlowShareProvider.RELEASE)
+                worker.join(10_000)
+            }
+        }
+    }
+
+    @Test fun screenOffDuringASlowIntakeDefersTheHandOffUntilVisible() = withInstances(listOf("Only")) { _, forwarded ->
+        val uri = Uri.parse("content://$slowAuthority/slow.txt")
+        slow(SlowShareProvider.ARM)
+        val monitor = instrumentation.addMonitor(ShareActivity::class.java.name, null, false)
+        var activity: ShareActivity? = null
+        try {
+            context.startActivity(share().setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
+                .apply { clipData = ClipData.newRawUri(null, uri) }
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            activity = instrumentation.waitForMonitorWithTimeout(monitor, 15_000) as ShareActivity
+            waitFor { slow(SlowShareProvider.QUERIES)?.getInt(SlowShareProvider.QUERIES) == 1 }
+            val worker = Thread.getAllStackTraces().keys.single { it.name == "twicc-share-intake" && it.isAlive }
+            // Sleep stops a noHistory activity without finishing it.
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor { stage(activity) == Stage.STOPPED }
+            slow(SlowShareProvider.RELEASE)
+            worker.join(10_000)
+            instrumentation.waitForIdleSync()
+            assertNull("No hand-off from an invisible activity", forwarded.intent)
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            val share = ShareIntents.read(forwarded.await())!!
+            assertEquals(listOf(uri), share.uris)
+        } finally {
+            slow(SlowShareProvider.RELEASE)
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            instrumentation.removeMonitor(monitor)
+            activity?.let { instrumentation.runOnMainSync { if (!it.isDestroyed) it.finish() } }
+        }
+    }
+
+    private fun stage(activity: ShareActivity): Stage? {
+        var stage: Stage? = null
+        instrumentation.runOnMainSync { stage = ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity) }
+        return stage
+    }
+
+    private fun shell(command: String) {
+        instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+        }
+    }
+
+    /**
+     * Starts a share whose file query blocks in [SlowShareProvider] and whose large text needs a file, runs
+     * [leave] while the intake waits, then checks that nothing was handed off and no text file is left.
+     */
+    private fun slowIntake(forwarded: Forwarded, leave: (ShareActivity, Thread) -> Unit) {
+        val textRoot = File(context.cacheDir, "shared-text")
+        val before = textRoot.list()?.toSet().orEmpty()
+        val uri = Uri.parse("content://$slowAuthority/slow.txt")
+        slow(SlowShareProvider.ARM)
+        val monitor = instrumentation.addMonitor(ShareActivity::class.java.name, null, false)
+        var activity: ShareActivity? = null
+        try {
+            context.startActivity(share().setType("text/plain")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_TEXT, "a".repeat(60_000))
+                .apply { clipData = ClipData.newRawUri(null, uri) }
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            activity = instrumentation.waitForMonitorWithTimeout(monitor, 15_000) as ShareActivity
+            waitFor { slow(SlowShareProvider.QUERIES)?.getInt(SlowShareProvider.QUERIES) == 1 }
+            val worker = Thread.getAllStackTraces().keys.single { it.name == "twicc-share-intake" && it.isAlive }
+            leave(activity, worker)
+            waitFor { activity.isDestroyed }
+            // A result posted after the destroy still runs: let it finish before checking the files.
+            instrumentation.waitForIdleSync()
+            assertNull(forwarded.intent)
+            assertEquals(1L, forwarded.latch.count)
+            assertEquals(before, textRoot.list()?.toSet().orEmpty())
+        } finally {
+            slow(SlowShareProvider.RELEASE)
+            instrumentation.removeMonitor(monitor)
+            activity?.let { instrumentation.runOnMainSync { if (!it.isDestroyed) it.finish() } }
+        }
+    }
+
+    private val slowAuthority get() = "${instrumentation.context.packageName}.slow-share"
+
+    private fun slow(method: String): Bundle? =
+        context.contentResolver.call(Uri.parse("content://$slowAuthority"), method, null, null)
 
     private fun chooser(activity: ShareActivity): AlertDialog? = ShareActivity::class.java.getDeclaredField("chooser")
         .apply { isAccessible = true }.get(activity) as AlertDialog?

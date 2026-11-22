@@ -40,6 +40,12 @@ class ShareActivity : Activity() {
     // Set by every exit that already ended the share (hand-off, toast, redirection).
     private var ended = false
 
+    // Between onStop and onStart. Home (noHistory) or screen off: never hand off from an invisible activity.
+    private var stopped = false
+
+    // An intake that finished while stopped. It runs at the next onStart, or onDestroy cancels it.
+    private var deferredIntake: IntakeResult? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SharedTextFiles.cleanOncePerProcess(this)
@@ -53,6 +59,20 @@ class ShareActivity : Activity() {
             val intake = ShareIntake.run(context, request)
             mainHandler.post { onIntake(intake) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopped = false
+        deferredIntake?.let { intake ->
+            deferredIntake = null
+            onIntake(intake)
+        }
+    }
+
+    override fun onStop() {
+        stopped = true
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -101,7 +121,14 @@ class ShareActivity : Activity() {
             if (share?.hasTextFile == true) SharedTextFiles.delete(applicationContext, share.id)
             return
         }
+        // Recorded first: every early return below leaves the file to onDestroy.
         if (share?.hasTextFile == true) textFileShareId = share.id
+        // Back, or a system finish, during the intake: the owner left. onDestroy deletes the file and cancels.
+        if (isFinishing) return
+        if (stopped) {
+            deferredIntake = intake
+            return
+        }
         if (intake.message != null && !intakeToastShown) {
             intakeToastShown = true
             toast(intake.message)
