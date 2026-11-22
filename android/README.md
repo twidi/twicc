@@ -437,8 +437,9 @@ The web dialog offers two targets:
 - **Existing session**: the session picker of the peer-message dialog, drafts
   included. The default scope is all projects.
 - **New session**: the project picker of the peer-message dialog. It defaults
-  to the project of the current page, when selectable. A new session in an
-  untrusted project shows the trust dialog first.
+  to the project of the current page, when selectable. For a new session in
+  an untrusted project, Attach shows the trust dialog before it creates the
+  session (after the file prompt).
 
 **Attach** creates the target if needed, attaches the files, and opens the
 session composer. A local attach failure removes everything the attempt added.
@@ -469,7 +470,9 @@ Compatibility:
 | Old | Any | TwiCC is not in the share sheet. |
 
 Only the server frontend changes for this feature. The backend is unchanged.
-Bridge `protocol` stays `1`; the page reads `capabilities.share`.
+Bridge `protocol` stays `1`. The native side advertises `capabilities.share`.
+The page sends `share: 1` on every `menuVisibility` request and keys on the
+`share` state field.
 
 Limitations:
 
