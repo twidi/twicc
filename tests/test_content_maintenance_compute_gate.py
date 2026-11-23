@@ -125,6 +125,9 @@ def test_compute_restart_pauses_prepared_publication_and_resumes_cursor(
             if restart == 'publication':
                 work.set_pending(provider, True)
             kwargs['lease'].release()
+        elif function in (maintenance.record_sweep_state, maintenance.certify_proven_sessions):
+            if 'lease' in kwargs:
+                kwargs['lease'].release()
         else:
             pytest.fail('Unexpected writer operation')
 

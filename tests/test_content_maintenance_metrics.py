@@ -80,17 +80,17 @@ def test_periodic_outcome_cache_lifetime_and_deadline(
     caplog.set_level(logging.INFO, logger=metrics.__name__)
     clock, passes, caches, recovered = [0], [], [], []
     monkeypatch.setattr(maintenance, '_maintenance_time', lambda: clock[0])
-    original_recovery = maintenance.recovery_promotion_targets
+    original_recovery = maintenance.recovery_promotion_plan
     stop = asyncio.Event()
 
     def discovery(after):
         return ['missing-owner'] if after is None else []
 
-    def recovery(ids, cache):
+    def recovery(ids, cache, **kwargs):
         recovered.append(cache)
-        return original_recovery(ids, cache)
+        return original_recovery(ids, cache, **kwargs)
 
-    def compression(cursor, *args, session_cache):
+    def compression(cursor, *args, session_cache, candidates=None):
         passes.append(clock[0])
         caches.append(session_cache)
         clock[0] += 20
@@ -109,7 +109,7 @@ def test_periodic_outcome_cache_lifetime_and_deadline(
 
     monkeypatch.setattr(maintenance, 'pending_session_page', discovery)
     monkeypatch.setattr(maintenance, 'periodic_hot_root_page', lambda after, now: discovery(after))
-    monkeypatch.setattr(maintenance, 'recovery_promotion_targets', recovery)
+    monkeypatch.setattr(maintenance, 'recovery_promotion_plan', recovery)
     monkeypatch.setattr(maintenance, 'prepare_compression_batch', compression)
     monkeypatch.setattr(maintenance, '_wait', wait)
     asyncio.run(maintenance.start_content_maintenance_task(stop, compute_work=ComputeWorkState()))
@@ -199,12 +199,12 @@ def test_conformant_hot_recovery_reports_discovery_progress(
     monkeypatch.setattr(maintenance, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(maintenance, '_maintenance_time', lambda: scheduler_clock[0])
     monkeypatch.setattr(maintenance, 'TREE_PAGE_SIZE', 1)
-    original = maintenance.recovery_promotion_targets
+    original = maintenance.recovery_promotion_plan
 
-    def recovery(ids, cache):
+    def recovery(ids, cache, **kwargs):
         with CaptureQueriesContext(connection) as queries:
-            result = original(ids, cache)
-        assert not result
+            result = original(ids, cache, **kwargs)
+        assert not result.targets
         payload_reads.extend(payload_selects(queries))
         caches.append(cache)
         clock[0] += 11
@@ -225,7 +225,7 @@ def test_conformant_hot_recovery_reports_discovery_progress(
             assert timeout == 86400
             stop.set()
 
-    monkeypatch.setattr(maintenance, 'recovery_promotion_targets', recovery)
+    monkeypatch.setattr(maintenance, 'recovery_promotion_plan', recovery)
     monkeypatch.setattr(get_write_coordinator(), 'try_background_lease', forbidden_grant)
     monkeypatch.setattr(maintenance, '_wait', wait)
     asyncio.run(maintenance.start_content_maintenance_task(stop, compute_work=ComputeWorkState()))
@@ -328,14 +328,14 @@ def test_root_inspection_failure_reports_selection_and_closes_pass_cache(
     monkeypatch.setattr(maintenance, 'pending_session_page', lambda after: [])
     monkeypatch.setattr(maintenance, 'periodic_hot_root_page', lambda after, now: ['root'])
 
-    def fail(ids, cache):
+    def fail(ids, cache, **kwargs):
         caches.append(cache)
         raise ValueError('injected root inspection failure')
 
     async def wait(stop, wake, timeout):
         stop.set()
 
-    monkeypatch.setattr(maintenance, 'recovery_promotion_targets', fail)
+    monkeypatch.setattr(maintenance, 'recovery_promotion_plan', fail)
     monkeypatch.setattr(maintenance, '_wait', wait)
     asyncio.run(maintenance.start_content_maintenance_task(asyncio.Event(), compute_work=ComputeWorkState()))
     events = [record.maintenance for record in caplog.records if hasattr(record, 'maintenance')]

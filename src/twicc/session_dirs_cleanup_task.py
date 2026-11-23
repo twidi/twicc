@@ -109,6 +109,41 @@ def _uses_folder(shared_path: Path, folder: Path) -> bool:
         return True  # An unreadable shared path must not authorize deletion.
 
 
+class _FolderUsers:
+    """``_uses_folder`` against many shared paths at once, through set lookups.
+
+    Each shared path is resolved once, not once per candidate folder. For each form (absolute, then
+    resolved), a folder is used when a shared path lies in it (the folder is that path or one of its
+    parents) or when it lies in a shared path (that path is the folder or one of its parents). An
+    unreadable shared path protects every folder, as in ``_uses_folder``.
+    """
+
+    def __init__(self, shared_paths):
+        self.unreadable = False
+        self.shared = (set(), set())
+        self.containing = (set(), set())
+        for shared_path in shared_paths:
+            try:
+                forms = (Path(os.path.abspath(shared_path)), shared_path.resolve())
+            except (OSError, RuntimeError):
+                self.unreadable = True
+                continue
+            for form, shared, containing in zip(forms, self.shared, self.containing):
+                shared.add(form)
+                containing.add(form)
+                containing.update(form.parents)
+
+    def uses(self, folder: Path) -> bool:
+        if self.unreadable:
+            return True
+        try:
+            forms = (Path(os.path.abspath(folder)), folder.resolve())
+        except (OSError, RuntimeError):
+            return True
+        return any(form in containing or any(path in shared for path in (form, *form.parents))
+                   for form, shared, containing in zip(forms, self.shared, self.containing))
+
+
 def _scratch_users(folder: Path, scratch_root: Path, now: datetime, active_ids) -> dict[str, SessionDirectoryState]:
     """Read current users immediately before removing a scratch folder."""
     from django.db.models import Q
@@ -152,23 +187,23 @@ def _prune_stale_session_dirs() -> tuple[int, int]:
 
     registry = get_agent_manager_registry()
     active_ids = {info.session_id for info in registry.get_active_agents()}
-    active_paths = [Path(path) for path in registry.get_active_work_dirs()]
+    active_paths = _FolderUsers(Path(path) for path in registry.get_active_work_dirs())
     states = dict(_session_states(
         Session.objects.values(*_SESSION_FIELDS).iterator(chunk_size=_QUERY_CHUNK), scratch_root, now, active_ids,
     ))
-    protected_shared = [
+    protected_shared = _FolderUsers(
         path
         for session_id, state in states.items()
         if not state.eligible or session_id in active_ids
         for path in state.scratch_paths
-    ]
+    )
     removed = {"artifacts": 0, "scratch": 0}
     for label, session_id, path in candidates:
-        if session_id in active_ids or any(_uses_folder(active, path) for active in active_paths):
+        if session_id in active_ids or active_paths.uses(path):
             continue
         state = states.get(session_id)
         if label == "scratch":
-            if any(_uses_folder(shared, path) for shared in protected_shared):
+            if protected_shared.uses(path):
                 continue
             if state is None or state.eligible:
                 # Re-read ownership and dates so unarchiving or new references

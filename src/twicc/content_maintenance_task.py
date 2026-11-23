@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import islice
 from typing import NamedTuple
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 
 from asgiref.sync import sync_to_async
-from django.db import connections, transaction
+from django.db import connection, connections, transaction
 from django.db.models import BinaryField, QuerySet
 from django.db.models.functions import Cast, Length
 from django.utils import timezone
@@ -30,7 +31,7 @@ from twicc.core.content_storage.state import (
 )
 from twicc.core.content_storage.transactions import immediate_content_transaction
 from twicc.core.content_storage.types import PreparedRepresentation, RootPromotionCursor, RootStorageSnapshot, SessionPromotionSnapshot
-from twicc.core.models import Session, SessionItem, SessionItemContent
+from twicc.core.models import ContentCompressionSweep, Session, SessionItem, SessionItemContent
 from twicc.core.content_storage.dictionaries import get_provider_dictionary
 from twicc.providers.compute_work import ComputeWorkState
 from twicc.providers.write_coordinator import WritePriority, WriteResources, write_priority
@@ -38,6 +39,9 @@ from twicc.providers.write_coordinator import WritePriority, WriteResources, wri
 logger = logging.getLogger(__name__)
 INITIAL_DELAY = 1800
 INTERVAL = 86400
+# A full pass reads every plaintext row; the passes in between read only newly cold sessions' rows.
+FULL_PASS_INTERVAL = timedelta(days=7)
+_CANDIDATE_CHUNK = 500
 ROW_BUDGET = 100
 BYTE_BUDGET = 8 * 1024 * 1024
 START_CURSOR = RootPromotionCursor(None, -1, 1, 0, 0, False)
@@ -467,28 +471,179 @@ def periodic_hot_root_page(after_id: str | None, now: datetime) -> list[str]:
     return list(query.order_by('id').values_list('id', flat=True)[:TREE_PAGE_SIZE])
 
 
+class RecoveryPlan(NamedTuple):
+    """The hot sessions of a page needing restoration, and those a probe proved plaintext.
+
+    ``proven`` maps a session to the ``(storage_incarnation, content_state_epoch)`` its probe read.
+    """
+
+    targets: set
+    proven: dict
+
+
 def recovery_promotion_targets(session_ids, session_cache=None):
     """Probe only hot sessions' reference metadata outside writer ownership."""
+    return recovery_promotion_plan(session_ids, session_cache).targets
+
+
+def recovery_promotion_plan(session_ids, session_cache=None, *, skip_certified=False):
+    """Probe hot sessions outside writer ownership; ``skip_certified`` trusts a current certificate.
+
+    A certificate names the epoch at which every reference of the session was plaintext, and any
+    reference change moves the epoch: a session whose certificate names its current epoch needs no
+    probe. A full pass probes every hot session regardless, to catch any inconsistency.
+    """
     owned = session_cache is None
     session_cache = MaintenanceSessionCache() if owned else session_cache
     try:
         # Fill committed cache metadata before entering the short reference snapshot.
-        decisions = session_cache.decisions(session_ids, timezone.now(), active_session_ids.get())
+        now = timezone.now()
+        decisions = session_cache.decisions(session_ids, now, active_session_ids.get())
         hot_ids = [session_id for session_id, decision in decisions.items()
                    if decision.resolved and not decision.is_cold]
-        session_cache.statistics['recovery_reference_probes'] = (
-            session_cache.statistics.get('recovery_reference_probes', 0) + len(hot_ids)
-        )
+        # A certificate only counts while persisted policy holds the session hot: runtime activity
+        # alone can revive a session compressed while cold without moving its epoch.
+        persisted = session_cache.decisions(hot_ids, now, frozenset()) if skip_certified else {}
         with transaction.atomic():
-            return {session_id for session_id in hot_ids if not session_plaintext_metadata(session_id)}
+            fields = {row['id']: row for row in Session.objects.filter(pk__in=hot_ids).values(
+                'id', 'storage_incarnation', 'content_storage_version', 'content_state_epoch',
+                'plaintext_verified_epoch')}
+            if skip_certified:
+                hot_ids = [session_id for session_id in hot_ids
+                           if not (_certified(fields.get(session_id)) and persisted[session_id].resolved
+                                   and not persisted[session_id].is_cold)]
+            session_cache.statistics['recovery_reference_probes'] = (
+                session_cache.statistics.get('recovery_reference_probes', 0) + len(hot_ids)
+            )
+            targets, proven = set(), {}
+            for session_id in hot_ids:
+                if not session_plaintext_metadata(session_id):
+                    targets.add(session_id)
+                elif (row := fields.get(session_id)) is not None and not _certified(row) and (
+                        row['content_state_epoch'] is not None):
+                    proven[session_id] = (row['storage_incarnation'], row['content_state_epoch'])
+            return RecoveryPlan(targets, proven)
     finally:
         if owned:
             session_cache.close()
 
 
-def _compression_metadata_query(after_id: int, row_budget: int) -> QuerySet:
-    """Select plaintext metadata through the partial index before applying the page limit."""
+def _certified(row):
+    return (row is not None and row['storage_incarnation'] and row['content_storage_version'] == CONTENT_STORAGE_VERSION
+            and row['content_state_epoch'] is not None
+            and row['plaintext_verified_epoch'] == row['content_state_epoch'])
+
+
+def certify_proven_sessions(proven, active):
+    """Give each session a probe proved plaintext its certificate, at the epoch the probe read."""
+    from twicc.core.content_storage.state import certify_observed_plaintext_session
+
+    if not proven:
+        return 0
+    with immediate_content_transaction():
+        return sum(certify_observed_plaintext_session(session_id, incarnation, epoch)
+                   for session_id, (incarnation, epoch) in sorted(proven.items()))
+
+
+class SweepState(NamedTuple):
+    """The persisted ``ContentCompressionSweep`` row."""
+
+    completed_at: datetime
+    full_completed_at: datetime | None
+    cold_session_ids: frozenset
+    policy_versions: dict
+
+
+def read_sweep_state() -> SweepState | None:
+    row = ContentCompressionSweep.objects.filter(pk=1).values(
+        'completed_at', 'full_completed_at', 'cold_session_ids', 'policy_versions').first()
+    if row is None:
+        return None
+    return SweepState(row['completed_at'], row['full_completed_at'], frozenset(row['cold_session_ids']),
+                      row['policy_versions'])
+
+
+def compression_policy_versions() -> dict:
+    """Each provider's current compression policy: a changed one makes every no-gain row worth a new try."""
+    from twicc.core.enums import Provider
+
+    versions = {}
+    for provider in Provider:
+        entry = get_provider_dictionary(provider.value)
+        if entry is not None:
+            versions[provider.value] = compression_policy_version(provider.value, entry.row.id, dictionary=entry.row)
+    return versions
+
+
+def first_pass_delay(state: SweepState | None, now: datetime) -> float:
+    """Seconds before a process's first pass: ``INITIAL_DELAY``, and a day after the last completed one."""
+    if state is None:
+        return INITIAL_DELAY
+    # Bounded by ``INTERVAL``: a clock moved back never postpones a pass beyond a day.
+    return max(INITIAL_DELAY, min(INTERVAL, (state.completed_at + timedelta(seconds=INTERVAL) - now).total_seconds()))
+
+
+def full_pass_due(state: SweepState | None, now: datetime, policy_versions: dict) -> bool:
+    return (state is None or state.full_completed_at is None or now - state.full_completed_at >= FULL_PASS_INTERVAL
+            or state.policy_versions != policy_versions)
+
+
+def cold_session_ids(session_cache: MaintenanceSessionCache, now: datetime) -> frozenset:
+    """Every session the owner policy holds cold now (what ``_candidate_owners_cold`` asks of each owner)."""
+    ids = list(Session.objects.order_by('id').values_list('id', flat=True))
+    cold = set()
+    active = active_session_ids.get()
+    for offset in range(0, len(ids), TREE_PAGE_SIZE):
+        decisions = session_cache.decisions(ids[offset:offset + TREE_PAGE_SIZE], now, active)
+        cold.update(session_id for session_id, decision in decisions.items() if decision.resolved and decision.is_cold)
+    return frozenset(cold)
+
+
+def compression_candidates(session_ids) -> list[int]:
+    """The plaintext rows the items of ``session_ids`` reference, read without any content column.
+
+    The partial plaintext index holds only ids: through it, a row's ``codec`` is never read, since
+    reading any column after ``payload`` walks the payload's overflow pages.
+    """
+    referenced = set()
+    session_ids = sorted(session_ids)
+    for offset in range(0, len(session_ids), TREE_PAGE_SIZE):
+        for current, original in SessionItem.objects.filter(
+            session_id__in=session_ids[offset:offset + TREE_PAGE_SIZE],
+        ).values_list('current_content_id', 'original_content_id'):
+            referenced.update(pk for pk in (current, original) if pk is not None)
+    table = connection.ops.quote_name(SessionItemContent._meta.db_table)
+    referenced = sorted(referenced)
+    plain = []
+    with connection.cursor() as cursor:
+        for offset in range(0, len(referenced), _CANDIDATE_CHUNK):
+            chunk = referenced[offset:offset + _CANDIDATE_CHUNK]
+            cursor.execute(
+                f"SELECT id FROM {table} INDEXED BY idx_content_plain_id "
+                f"WHERE codec = 'plain' AND id IN ({', '.join(['%s'] * len(chunk))})", chunk,
+            )
+            plain.extend(row[0] for row in cursor.fetchall())
+    return sorted(plain)
+
+
+def record_sweep_state(cold_ids, policy_versions, full, active):
+    """Persist a completed pass: its end, the sessions cold at its start, and a full pass's end."""
+    now = timezone.now()
+    defaults = {'completed_at': now, 'cold_session_ids': sorted(cold_ids), 'policy_versions': policy_versions}
+    if full:
+        defaults['full_completed_at'] = now
+    with immediate_content_transaction():
+        ContentCompressionSweep.objects.update_or_create(pk=1, defaults=defaults)
+
+
+def _compression_metadata_query(after_id: int, row_budget: int, ids=None) -> QuerySet:
+    """Select plaintext metadata through the partial index before applying the page limit.
+
+    ``ids``, when given, restricts the page to these rows (an incremental pass's candidates).
+    """
     query = SessionItemContent.objects.filter(codec='plain', pk__gt=after_id).order_by('id')
+    if ids is not None:
+        query = query.filter(pk__in=ids)
     return query.annotate(
         stored_size=Length('payload'), owner_size=Length(Cast('session_ids', BinaryField())),
     ).values(*(field for field in COMPRESSION_METADATA_FIELDS if field != 'session_ids'),
@@ -496,8 +651,12 @@ def _compression_metadata_query(after_id: int, row_budget: int) -> QuerySet:
 
 
 def prepare_compression_batch(after_id, row_budget=ROW_BUDGET, byte_budget=BYTE_BUDGET, *,
-                              session_cache: MaintenanceSessionCache) -> CompressionPage:
-    """Filter bounded metadata before resolving owners or loading candidate payloads."""
+                              session_cache: MaintenanceSessionCache, candidates=None) -> CompressionPage:
+    """Filter bounded metadata before resolving owners or loading candidate payloads.
+
+    ``candidates``, the sorted plaintext row ids of an incremental pass, replaces the scan of every
+    plaintext row: a page reads only the next candidates after ``after_id``.
+    """
     if row_budget <= 0 or byte_budget <= 0:
         raise ValueError('Maintenance budgets must be positive')
     entries = []
@@ -506,8 +665,18 @@ def prepare_compression_batch(after_id, row_budget=ROW_BUDGET, byte_budget=BYTE_
     dictionaries = {}
     dictionary_cache = {}
     counts = CompressionPageCounts()._asdict()
-    rows = list(_compression_metadata_query(after_id, row_budget))
+    page_ids = None
+    if candidates is not None:
+        start = bisect_right(candidates, after_id)
+        page_ids = candidates[start:start + row_budget]
+        if not page_ids:
+            return CompressionPage(after_id, (), True, CompressionPageCounts())
+    rows = list(_compression_metadata_query(after_id, row_budget, page_ids))
     if not rows:
+        if page_ids is not None:
+            # Every candidate of the page changed representation since its selection.
+            last = page_ids[-1]
+            return CompressionPage(last, (), bisect_right(candidates, last) == len(candidates), CompressionPageCounts())
         return CompressionPage(after_id, (), True, CompressionPageCounts())
     selected = []
     for metadata in rows:
@@ -577,7 +746,9 @@ def prepare_compression_batch(after_id, row_budget=ROW_BUDGET, byte_budget=BYTE_
         counts['prepared'] += 1
         counts['candidate_raw_bytes'] += candidate.encoded.raw_size
         counts['candidate_stored_bytes'] += len(candidate.encoded.payload)
-    return CompressionPage(last, tuple(entries), not SessionItemContent.objects.filter(codec='plain', pk__gt=last).exists(),
+    done = (bisect_right(candidates, last) == len(candidates) if candidates is not None
+            else not SessionItemContent.objects.filter(codec='plain', pk__gt=last).exists())
+    return CompressionPage(last, tuple(entries), done,
                            CompressionPageCounts(**counts))
 
 
@@ -765,6 +936,8 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
 
     wake = asyncio.Event()
     targets = {}
+    # Sessions a recovery probe proved plaintext, certified when a background lease is free.
+    proven_pending = {}
     closing = False
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='twicc-content-codec')
 
@@ -825,6 +998,48 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def background_write(function, *args, waiting):
+        """Run one maintenance write under a background lease; never await a grant here.
+
+        A queued background grant waits for every foreground demand, and only this dispatcher
+        releases the demands of its targets: it takes a free lease or none. ``waiting`` (inside a
+        periodic pass) retries through ``periodic_ready``, which keeps promoting meanwhile;
+        otherwise one attempt is made. Returns whether the write ran.
+        """
+        while not stop_event.is_set():
+            if waiting and not await periodic_ready():
+                return False
+            lease = None if compute_pending() else coordinator.try_background_lease()
+            if lease is None:
+                if not waiting:
+                    return False
+                await wait(0.05, retry_wakeup=False)
+                continue
+            if compute_pending():
+                lease.release()
+                if not waiting:
+                    return False
+                continue
+            await _apply(function, *args, lease=lease)
+            return True
+        return False
+
+    async def flush_certifications(*, waiting):
+        """Certify the proven sessions: the next pass, or the next start, then skips their probe."""
+        while proven_pending and not stop_event.is_set():
+            # One lease per page: a first start can prove thousands of sessions.
+            batch = dict(islice(proven_pending.items(), TREE_PAGE_SIZE))
+            try:
+                written = await background_write(certify_proven_sessions, batch, waiting=waiting)
+            except Exception:
+                logger.warning('Plaintext certification of probed sessions failed', exc_info=True)
+                written = True  # Dropped: a later probe proves them again.
+            if not written:
+                return
+            for session_id, proof in batch.items():
+                if proven_pending.get(session_id) == proof:
+                    del proven_pending[session_id]
+
     async def periodic_ready():
         while not stop_event.is_set():
             wake.clear()
@@ -837,7 +1052,8 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
             await wait(None)
         return False
 
-    async def recover(*, periodic=False, session_cache=None, metrics=None):
+    async def recover(*, periodic=False, session_cache=None, metrics=None, full=False):
+        """Restore hot sessions holding non-plain references; ``full`` also probes certified ones."""
         owned = session_cache is None
         cache = MaintenanceSessionCache() if owned else session_cache
         owns_metrics = metrics is None
@@ -847,7 +1063,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
             metrics.emit('start')
         outcome = 'cancelled'
         try:
-            await recover_pages(cache, periodic=periodic, metrics=metrics)
+            await recover_pages(cache, periodic=periodic, metrics=metrics, full=full)
             if not stop_event.is_set():
                 outcome = 'complete'
         except Exception:
@@ -861,7 +1077,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                 if owned:
                     cache.close()
 
-    async def recover_pages(cache, *, periodic=False, metrics):
+    async def recover_pages(cache, *, periodic=False, metrics, full=False):
         after = None
         selection_time = timezone.now() if periodic else None
         while not stop_event.is_set():
@@ -879,8 +1095,10 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                 return
             probes_before = cache.statistics.get('recovery_reference_probes', 0)
             started = perf_counter()
-            eligible = await prepare(recovery_promotion_targets, page, cache)
+            plan = await prepare(partial(recovery_promotion_plan, skip_certified=not full), page, cache)
+            eligible = plan.targets
             inspection_ms = (perf_counter() - started) * 1000
+            proven_pending.update(plan.proven)
             duration_ms += inspection_ms
             if periodic:
                 metrics.record_root_selection(0, len(page), 0)
@@ -1010,8 +1228,17 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                 targets[session_id] = targets.pop(session_id)
                 logger.exception('Content promotion failed for session %s', session_id)
 
-    deadline = _maintenance_time() + INITIAL_DELAY
+    async def first_delay():
+        """Wait at least ``INITIAL_DELAY``, and until a day after the last completed pass, across restarts."""
+        try:
+            state = await prepare(read_sweep_state)
+        except Exception:
+            logger.warning('Reading the last content maintenance pass failed', exc_info=True)
+            return INITIAL_DELAY
+        return first_pass_delay(state, timezone.now())
+
     try:
+        deadline = _maintenance_time() + await first_delay()
         try:
             await recover()
         except Exception:
@@ -1023,6 +1250,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
             await promote()
             if stop_event.is_set():
                 break
+            await flush_certifications(waiting=False)
             if _maintenance_time() >= deadline and not compute_pending():
                 session_cache = MaintenanceSessionCache()
                 metrics = MaintenanceMetrics(uuid4().hex, 'periodic_compression')
@@ -1032,7 +1260,15 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                 failure_deadline = None
                 metrics.emit('start')
                 try:
-                    await recover(periodic=True, session_cache=session_cache, metrics=metrics)
+                    # A full pass reads every plaintext row and probes every hot session; the others
+                    # read only the rows of sessions turned cold since the previous pass.
+                    pass_started = timezone.now()
+                    state = await prepare(read_sweep_state)
+                    policy_versions = await prepare(compression_policy_versions)
+                    full = full_pass_due(state, pass_started, policy_versions)
+                    cold_now = await prepare(cold_session_ids, session_cache, pass_started)
+                    await recover(periodic=True, session_cache=session_cache, metrics=metrics, full=full)
+                    await flush_certifications(waiting=True)
                     while pending_periodic() and not stop_event.is_set():
                         if not await periodic_ready():
                             break
@@ -1041,13 +1277,19 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                     await promote()
                     if not stop_event.is_set():
                         metrics.set_stage('plaintext_compression')
+                    candidates = None
+                    if not full and not stop_event.is_set():
+                        newly_cold = cold_now - state.cold_session_ids
+                        candidates = await prepare(compression_candidates, newly_cold)
+                        logger.info('Incremental content maintenance: %d sessions turned cold, %d plaintext rows',
+                                    len(newly_cold), len(candidates))
                     cursor, done = 0, False
                     while not done and not stop_event.is_set():
                         if not await periodic_ready():
                             break
                         preparation_started = perf_counter()
-                        page = await prepare(partial(prepare_compression_batch, session_cache=session_cache),
-                                             cursor, ROW_BUDGET, BYTE_BUDGET)
+                        page = await prepare(partial(prepare_compression_batch, session_cache=session_cache,
+                                                     candidates=candidates), cursor, ROW_BUDGET, BYTE_BUDGET)
                         metrics.record_preparation((perf_counter() - preparation_started) * 1000)
                         metrics.record_page(page)
                         metrics.emit('progress')
@@ -1072,6 +1314,13 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                         await asyncio.sleep(0)
                     if done and not stop_event.is_set():
                         outcome = 'complete'
+                        try:
+                            # One small row, written as the dispatcher's other writes (``_snapshot``):
+                            # a foreground grant never waits for a demand, and no background lease is
+                            # taken for a pass that changed nothing.
+                            await _apply(record_sweep_state, cold_now, policy_versions, full)
+                        except Exception:
+                            logger.warning('Recording the content maintenance pass failed', exc_info=True)
                 except Exception:
                     outcome = 'failure'
                     failure_deadline = _maintenance_time() + INTERVAL

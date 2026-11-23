@@ -283,6 +283,24 @@ def certify_probed_plaintext_session(session_id: str) -> bool:
     ).update(plaintext_verified_epoch=fields['content_state_epoch']))
 
 
+def certify_observed_plaintext_session(session_id: str, incarnation: str, epoch: int) -> bool:
+    """Certify a session that a ``session_plaintext_metadata`` probe proved plaintext at ``epoch``.
+
+    The probe ran in an earlier read snapshot, outside the writer: the certificate names ``epoch``
+    only while the session still has it. Any change of the session's references moves the epoch, and
+    so does leaving cold policy (lifecycle invalidation): the proof still holds at an unchanged epoch.
+    Compression changes no epoch, but it needs every owner cold, and a certificate only counts for a
+    hot session (:func:`_certificate_counts`). As for a capture, only persisted policy counts.
+    """
+    _require_writer_transaction()
+    if not _certificate_counts(session_id):
+        return False
+    return bool(Session.objects.filter(
+        pk=session_id, storage_incarnation=incarnation, content_storage_version=CONTENT_STORAGE_VERSION,
+        content_state_epoch=epoch,
+    ).update(plaintext_verified_epoch=epoch))
+
+
 def _certificate_counts(session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None) -> bool:
     """Whether persisted policy lets a certificate of this session count: resolved ancestry, hot.
 

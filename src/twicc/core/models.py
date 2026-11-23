@@ -857,6 +857,25 @@ class ContentDictionary(models.Model):
         constraints = [models.UniqueConstraint(fields=["provider", "version"], name="content_dictionary_provider_version")]
 
 
+class ContentCompressionSweep(models.Model):
+    """The last completed periodic content maintenance pass, on a single row (``id`` 1).
+
+    ``completed_at`` schedules the next pass across restarts. A plaintext row can only become
+    compressible once its last hot owner turns cold, so a pass reads only the content of the sessions
+    cold now and not in ``cold_session_ids`` (cold when the previous pass started). A full pass reads
+    every plaintext row and probes every hot session: once ``full_completed_at`` is older than the full
+    pass interval, or when a provider's compression policy changed (``policy_versions``). It catches
+    what an incremental pass cannot see: a plain row written into a session already cold, an owner
+    removed without turning cold, a session hot only between two passes.
+    """
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    completed_at = models.DateTimeField()
+    full_completed_at = models.DateTimeField(null=True)
+    cold_session_ids = models.JSONField(default=list)
+    policy_versions = models.JSONField(default=dict)
+
+
 class SessionItemContent(models.Model):
     """Exact logical bytes with mutable storage representation and ownership."""
 

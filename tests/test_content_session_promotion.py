@@ -382,7 +382,7 @@ def test_recovery_rechecks_persisted_hot_policy_across_admission_barriers(
     monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents',
                         lambda: [SimpleNamespace(session_id=child.id)])
     crossed = []
-    name = 'recovery_promotion_targets' if barrier == 'filter_to_snapshot' else 'prepare_promotion_batch'
+    name = 'recovery_promotion_plan' if barrier == 'filter_to_snapshot' else 'prepare_promotion_batch'
     original = getattr(maintenance, name)
 
     def cross_threshold(*args, **kwargs):

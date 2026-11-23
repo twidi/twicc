@@ -592,11 +592,14 @@ async def dispatcher_trial(*, failures=False):
     from twicc import content_maintenance_task as maintenance
     from twicc.agent.registry import get_agent_manager_registry
     from twicc.core.content_storage.maintenance_metrics import MaintenanceMetrics
-    from twicc.core.models import Project, SessionItem, SessionItemContent
+    from twicc.core.models import ContentCompressionSweep, Project, SessionItem, SessionItemContent
     from twicc.providers import db_writer
     from twicc.providers.compute_executor import start_compute_executor, stop_compute_executor, run_compute_sync
     from twicc.providers.compute_work import ComputeWorkState
     from twicc.providers.write_coordinator import WriterCoordinator, WriteResources
+
+    # Each trial measures full passes: no earlier trial's pass makes it incremental.
+    await database_sync_to_async(lambda: ContentCompressionSweep.objects.all().delete(), thread_sensitive=False)()
 
     get_agent_manager_registry()
     from types import SimpleNamespace
