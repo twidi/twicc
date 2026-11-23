@@ -478,10 +478,12 @@ class DecisionRuntime:
                 prepared, remaining, ready, window, misses = await asyncio.to_thread(
                     _prepare_referenced_sources, session_id, groups, turn_ids,
                     self.pending_source_refs.get(session_id))
-                if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
-                    continue
+                # The absence proof does not depend on publishing the references found: persist it
+                # even when that publication must wait for a fresh read.
                 if _source_misses_changed(misses):
                     await _admitted(_record_source_misses, session_id, misses)
+                if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
+                    continue
                 if remaining and (session_id in live or not await asyncio.to_thread(_source_fully_read, session_id)):
                     # The remaining groups keep their turns: a superset of them stays exact.
                     self.pending_sources[session_id] = remaining

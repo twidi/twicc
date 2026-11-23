@@ -622,3 +622,33 @@ def test_a_reference_no_turn_names_is_searched_only_around_the_turn_that_noted_i
 
     asyncio.run(scenario())
     assert decoded == [during]  # Not the lines two hours before nor three hours after the turn.
+
+
+def test_a_miss_is_persisted_even_when_the_found_references_must_wait(live_session, monkeypatch):
+    """A failed publication of the found references does not lose the absence proof of the others."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    f.append(f.message('answer', 'An indexed answer.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent', data={'message_refs': [
+        NativeMessageRef(kind, 'answer', native_turn)._asdict(), NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+    monkeypatch.setattr(runtime, '_apply_referenced_sources', lambda *args, **kwargs: False)
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+    assert list(TimelineSourceMiss.objects.values_list('ref', flat=True)) == [
+        runtime._ref_key(NativeMessageRef(kind, 'never', native_turn))]
