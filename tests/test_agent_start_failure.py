@@ -169,7 +169,8 @@ def test_a_recorded_failure_is_raised_after_the_agent_started(tmp_path):
 def started_agent(**kwargs):
     return SimpleNamespace(
         session_id="s", start_failure=None, handoff_attempted=False, ephemeral=False,
-        interrupt_or_kill=AsyncMock(), _completion_input_settled=MagicMock(), **kwargs,
+        note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
+        _completion_input_settled=MagicMock(), **kwargs,
     )
 
 

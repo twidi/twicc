@@ -230,6 +230,9 @@ class BaseAgentManager:
                 # below makes the agent DEAD quietly, and ``interrupt_or_kill``
                 # then returns on DEAD without setting it.
                 agent.kill_reason = reason
+                # The stop counts for the pending approvals from now, before
+                # anything reaches the provider (spec 2026-11-23, section 4.1).
+                await agent.note_interrupt_requested(stop=True)
                 if agent.mark_stopping():
                     await self._broadcast_info(agent.get_info())
                 await agent.interrupt_or_kill(reason=reason)
@@ -256,6 +259,9 @@ class BaseAgentManager:
                 "Hard-killing agent for session %s (reason: %s)", session_id, reason,
             )
             agent.kill_reason = reason
+            # Sync on purpose: a hard kill must not wait on a broadcast. The
+            # broadcast after ``mark_stopping`` carries the downgraded entries.
+            agent.mark_interrupt_requested(stop=True)
             agent.request_force_kill()
             if agent.mark_stopping():
                 await self._broadcast_info(agent.get_info())
@@ -310,6 +316,9 @@ class BaseAgentManager:
                     session_id, agent.state.value,
                 )
                 return False
+            # Counts even when ``soft_interrupt`` then sends nothing (spec
+            # 2026-11-23, section 4.1).
+            await agent.note_interrupt_requested(stop=False)
             return await agent.soft_interrupt()
 
     async def resolve_pending_request(
@@ -374,9 +383,14 @@ class BaseAgentManager:
                     logger.info("Shutting down %d active agent(s)", len(self._agents))
 
                     agents_snapshot = list(self._agents.values())
+
+                    async def stop_for_shutdown(agent: BaseAgent) -> None:
+                        await agent.note_interrupt_requested(stop=True)
+                        await agent.interrupt_or_kill(reason="shutdown")
+
                     shutdown_tasks = [
                         asyncio.create_task(
-                            agent.interrupt_or_kill(reason="shutdown"),
+                            stop_for_shutdown(agent),
                             name=f"shutdown-{agent.session_id}",
                         )
                         for agent in agents_snapshot
@@ -679,6 +693,7 @@ class BaseAgentManager:
                     agent._completion_input_settled(completion_token, "rejected")
                 kill_reason = AGENT_START_FAILED_KILL_REASON if isinstance(failure, AgentStartError) else "startup-failed"
                 try:
+                    await agent.note_interrupt_requested(stop=True)
                     await agent.interrupt_or_kill(reason=kill_reason)
                 except Exception as cleanup_error:
                     if ephemeral:
