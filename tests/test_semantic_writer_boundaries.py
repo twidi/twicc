@@ -568,3 +568,57 @@ def test_a_persisted_miss_of_another_source_scope_is_ignored(live_session):
             'history_epoch': f.session.history_epoch, 'recorded_at': timezone.now()})
         *_, misses = runtime._prepare_referenced_sources(f.session.id, [{ref}])
         assert bool(misses.known) is (incarnation == f.session.storage_incarnation)
+
+
+def test_a_reference_no_turn_names_is_searched_only_around_the_turn_that_noted_it(live_session, monkeypatch):
+    """A day-old turn's missing reference reads that turn's lines (with a margin), not the whole session."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.content_storage import readers
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    old = timezone.now() - timedelta(days=1)
+    turn = '00000000-0000-4000-8000-0000000000aa'
+
+    def at(record, moment):
+        record['timestamp'] = moment.isoformat()
+        return record
+
+    f.append(*(at(f.message(f'before-{n}', f'Before {n}.'), old - timedelta(hours=2)) for n in range(3)),
+             at(f.message('during', 'During the turn.'), old), capture=False)
+    f.append(*(at(f.message(f'after-{n}', f'After {n}.'), old + timedelta(hours=3)) for n in range(3)), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.started', session_id=f.session.id, actor='agent', occurred_at=old - timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.started', data={'message_refs': []})
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent', occurred_at=old + timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.ended',
+                      data={'message_refs': [NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+    during = f.session.items.get(line_num=4).current_content_id
+    decoded = []
+    original_decode = readers.decode_content
+
+    def decode(content):
+        decoded.append(content.pk)
+        return original_decode(content)
+
+    monkeypatch.setattr(readers, 'decode_content', decode)
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            assert f.session.id in worker.pending_sources
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+    assert decoded == [during]  # Not the lines two hours before nor three hours after the turn.

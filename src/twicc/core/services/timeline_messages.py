@@ -8,7 +8,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 import orjson
-from django.db.models import Q
+from django.db.models import Max, Q
 from django.db.models.lookups import Exact
 from django.utils import timezone
 
@@ -764,7 +764,41 @@ def _captured_message_refs(session, *, since=None):
     return {NativeMessageRef(**ref) for refs in rows for ref in refs or []}
 
 
-def pending_referenced_sources(session_id, groups, window=None):
+# Source timestamps (the provider's clock) and turn boundaries (TwiCC's clock) can drift a little.
+SOURCE_TIME_MARGIN = timedelta(minutes=10)
+
+
+def _source_line_at(session_id, moment):
+    """The last line before the session's first line timestamped at or after ``moment``, or None."""
+    line = SessionItem.objects.filter(session_id=session_id, timestamp__gte=moment).order_by(
+        'line_num').values_list('line_num', flat=True).first()
+    return None if line is None else line - 1
+
+
+def _turn_source_bounds(session_id, turn_id, ended_at):
+    """The source lines turn ``turn_id`` can have written, from its opening to ``ended_at``.
+
+    Each bound keeps ``SOURCE_TIME_MARGIN``. A turn without its opening boundary reads from the
+    start; a turn not ended (``ended_at`` None), or no line written past its ending yet, leaves
+    the ceiling open.
+    """
+    opened = TimelineEvent.objects.filter(
+        session_id=session_id, kind=TimelineKind.TURN_STARTED, dedupe_key__isnull=False,
+        dedupe_key__in=_turn_keys({turn_id}, kinds=(TimelineKind.TURN_STARTED,)),
+    ).values_list('occurred_at', flat=True).first() if turn_id else None
+    if opened is None:
+        return 0, None
+    floor = _source_line_at(session_id, opened - SOURCE_TIME_MARGIN)
+    if floor is None:
+        # Nothing written since the opening: any later line counts.
+        floor = SessionItem.objects.filter(session_id=session_id).aggregate(value=Max('line_num'))['value'] or 0
+    ceiling = _source_line_at(session_id, ended_at + SOURCE_TIME_MARGIN) if ended_at is not None else None
+    if ceiling is not None and ceiling <= floor:
+        ceiling = None
+    return max(floor, 0), ceiling
+
+
+def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
     """Select unresolved explicit references using metadata, never source text.
 
     ``window`` holds the turns whose boundaries saved ``groups``: their decisions and published
@@ -788,7 +822,15 @@ def pending_referenced_sources(session_id, groups, window=None):
             if turn_refs:
                 requests.append((list(turn_refs), turn.source_floor, None))
     if pending:
-        requests.append((list(pending), 0, None))
+        # References no turn names as its first or final message (one sent mid-turn, a lost
+        # steer) are searched only where the turn that noted them can have written them
+        # (``noted``: reference -> (turn id, ending time)), else in the whole session.
+        by_turn = {}
+        for ref in pending:
+            by_turn.setdefault((noted or {}).get(ref), []).append(ref)
+        for where, refs in by_turn.items():
+            floor, ceiling = _turn_source_bounds(session_id, *where) if where is not None else (0, None)
+            requests.append((refs, floor, ceiling))
     return session, requests
 
 

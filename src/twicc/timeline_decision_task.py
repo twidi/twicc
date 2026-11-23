@@ -284,7 +284,7 @@ def _source_events(after):
     # Settled decisions expire after 48h. Their old event references must not
     # resurrect deliberately hidden messages on any page of the recovery scan.
     query = query.filter(occurred_at__gte=timezone.now() - timedelta(hours=48))
-    return list(query.order_by('pk').values('pk', 'session_id', 'data', 'dedupe_key')[:BATCH_SIZE])
+    return list(query.order_by('pk').values('pk', 'session_id', 'data', 'dedupe_key', 'kind', 'occurred_at')[:BATCH_SIZE])
 
 
 def _source_watermark(session_id):
@@ -328,7 +328,7 @@ def _ref_key(ref):
     return f'{ref.kind}:{ref.native_id}:{ref.turn_id or ""}'
 
 
-def _prepare_referenced_sources(session_id, groups, turn_ids=()):
+def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
     """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one).
 
     Persisted misses seed the read: a reference already searched in vain is only searched in newer items.
@@ -337,7 +337,7 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=()):
     from twicc.core.services.timeline_source_reads import prepare_source_reads
 
     window = turn_window(session_id, turn_ids)
-    session, requests = pending_referenced_sources(session_id, groups, window)
+    session, requests = pending_referenced_sources(session_id, groups, window, noted=noted)
     scope = (session.storage_incarnation, session.history_epoch)
     known = {row[0]: row[1:] for row in TimelineSourceMiss.objects.filter(
         session_id=session_id, storage_incarnation=scope[0], history_epoch=scope[1],
@@ -415,6 +415,8 @@ class DecisionRuntime:
         self.pending_sources = {}
         # The journal turns of each session's pending groups: they bound its recovery reads.
         self.pending_source_turns = {}
+        # Per session, each pending reference's turn and the ending that noted it: its search bounds.
+        self.pending_source_refs = {}
         # Per session, the items watermark and the groups of its last read that left groups missing.
         # Some references never resolve (a message absorbed mid-turn, a client id): the session is
         # read again only once it has newer items or more pending groups, not at every wake.
@@ -436,8 +438,14 @@ class DecisionRuntime:
             self.source_event_cursor = event['pk']
             refs = {NativeMessageRef(**ref) for ref in (event['data'] or {}).get('message_refs', [])}
             if refs:
+                turn_id = turn_key_id(event['dedupe_key'])
                 self.pending_sources.setdefault(event['session_id'], []).append(refs)
-                self.pending_source_turns.setdefault(event['session_id'], set()).add(turn_key_id(event['dedupe_key']))
+                self.pending_source_turns.setdefault(event['session_id'], set()).add(turn_id)
+                # Where each reference was noted: its turn, and the ending that cited it (None for a start).
+                ended = event['occurred_at'] if event['kind'] == 'turn.ended' else None
+                noted = self.pending_source_refs.setdefault(event['session_id'], {})
+                for ref in refs:
+                    noted[ref] = (turn_id, ended)
         def unbound_page():
             query = LogicalTurn.objects.filter(
                 Q(storage_incarnation__isnull=True) | Q(history_epoch__isnull=True))
@@ -468,7 +476,8 @@ class DecisionRuntime:
                     continue
                 turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
                 prepared, remaining, ready, window, misses = await asyncio.to_thread(
-                    _prepare_referenced_sources, session_id, groups, turn_ids)
+                    _prepare_referenced_sources, session_id, groups, turn_ids,
+                    self.pending_source_refs.get(session_id))
                 if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
                     continue
                 if _source_misses_changed(misses):
@@ -486,6 +495,7 @@ class DecisionRuntime:
         """Forget a session's pending references: all resolved, or never to come."""
         self.pending_sources.pop(session_id, None)
         self.pending_source_turns.pop(session_id, None)
+        self.pending_source_refs.pop(session_id, None)
         self.source_misses.pop(session_id, None)
 
     def signal(self):
