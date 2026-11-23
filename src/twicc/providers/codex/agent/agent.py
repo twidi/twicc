@@ -78,6 +78,7 @@ from twicc.agent.states import AGENT_START_FAILED_KILL_REASON, build_background_
 from twicc.context_injection import apply_pending_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import UiMessageError, ui_message, ui_message_text
+from twicc.logging_context import provider_log_context
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
@@ -4215,7 +4216,18 @@ class CodexAgent(BaseAgent):
         The WS layer is responsible for shape-validating the response into
         a Codex-compliant dict (``CodexWSHandler._build_codex_response``)
         — at this point we just pass it through.
+
+        Runs in a context copied from the SDK reader thread, which carries no
+        provider tag: set it here, so every log line of the bridge — and of
+        the tasks it starts (the auto-deny reason) — reads ``codex``.
         """
+        with provider_log_context(self.provider):
+            return await self._async_approval_handler_impl(method, params)
+
+    async def _async_approval_handler_impl(
+        self, method: str, params: dict | None,
+    ) -> dict:
+        """Body of :meth:`_async_approval_handler`, inside the provider log context."""
         item_id_for_log = params.get("itemId") if params else None
         self._logger.debug(
             "Codex approval request: session=%s method=%s itemId=%s",

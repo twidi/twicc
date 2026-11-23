@@ -352,3 +352,20 @@ def test_dead_agent_sends_no_reason(monkeypatch):
     agent.state = AgentState.DEAD
     asyncio.run(agent._send_auto_deny_reason(MAIN))
     agent._thread.inject_message.assert_not_awaited()
+
+
+def test_approval_bridge_logs_carry_the_codex_provider_tag(monkeypatch):
+    # The bridge runs in a context copied from the SDK reader thread, which
+    # carries no provider tag; the handler and the inject task it starts must
+    # tag their log lines ``codex``, not ``global``.
+    from twicc.logging_context import current_provider
+
+    agent = _agent(monkeypatch)
+    seen = []
+
+    async def record_tag(*args, **kwargs):
+        seen.append(current_provider.get())
+
+    agent._thread.inject_message = AsyncMock(side_effect=record_tag)
+    _auto_deny(agent, _params())
+    assert seen == ["codex"]
