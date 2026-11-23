@@ -11,7 +11,10 @@ elicitations, requestUserInput) through the shared
 ``BaseAgent._await_pending_request`` plumbing. Whether approvals actually
 reach that bridge depends on the resolved ``permission_mode`` for the session:
 the default ``auto`` mode routes them to the user, ``auto_review`` routes them
-to Codex's reviewer agent, and ``yolo`` keeps command approvals dormant.
+to Codex's reviewer agent. Since Codex ``0.168.0``, ``yolo`` asks before
+dangerous commands (``rm -f`` …); TwiCC denies such a request automatically
+when nobody answers in time, and tells the model why
+(``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md``).
 """
 
 from __future__ import annotations
@@ -135,6 +138,13 @@ _AUTO_REVIEW_RETRY_PROMPT = "Retry the exact action I just approved."
 # prompt — the exact text the official Codex TUI submits for "Yes, implement
 # this plan" (codex-rs/tui/src/chatwidget/plan_implementation.rs).
 _PLAN_IMPLEMENTATION_MESSAGE = "Implement the plan."
+
+# The Codex actions that ``decline`` refuses while the turn continues: the only
+# requests auto-denied in ``yolo`` (spec 2026-11-23 codex-yolo auto-deny §3).
+_AUTO_DENY_METHODS = frozenset({
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
+})
 
 
 def _content_kwargs(content: AttachmentContent | None) -> dict[str, AttachmentContent]:
@@ -476,6 +486,15 @@ class CodexAgent(BaseAgent):
 
     provider: ClassVar[Provider] = Provider.CODEX
 
+    # The session's Codex mode: the last permission mode (after the trust clamp)
+    # that TwiCC sent to Codex for the main thread — at thread/start or
+    # thread/resume (``__init__``), then at each turn/start (``_open_turn``).
+    # Codex keeps that policy for later turns, its own goal continuations
+    # included, and the auto-deny arms on it. Never the settings bundle: a
+    # settings change during a turn updates the bundle at once while Codex keeps
+    # the running turn's policy.
+    _codex_policy_mode: str | None = None
+
     # Bounded patience for an interrupted turn to unwind on its own — the
     # app-server emits ``turn/completed`` and finalizes its rollout — before we
     # tear the transport down. Mirrors Claude Code's ``wait_for_dead`` window so
@@ -502,6 +521,9 @@ class CodexAgent(BaseAgent):
         self._ephemeral_cost_unavailable = False
         self._codex = codex
         self._thread = thread
+        # The manager passes the trust-clamped settings it also sent to
+        # thread/start or thread/resume.
+        self._codex_policy_mode = settings.permission_mode
         # The committed composer attachments of a brand-new session's first
         # message: finished by the manager's ``_create_agent`` for the canonical
         # id, after the start kwargs were fixed. ``start`` consumes and clears
@@ -1533,6 +1555,10 @@ class CodexAgent(BaseAgent):
             **({"client_user_message_id": submission["client_message_id"]} if submission else (
                 {"client_user_message_id": completion_token} if completion_token else {})),
         )
+        # Only once Codex accepted it: a rejected turn/start leaves Codex on its
+        # previous policy, and ``_deliver_after_rejected_steer`` then steers the
+        # turn that still runs it.
+        self._codex_policy_mode = turn_mode
         await self._finish_question_submission(submission, "accepted", turn_id=handle.id)
         await self._link_async_question_turn(handle.id)
         return handle
@@ -4201,7 +4227,8 @@ class CodexAgent(BaseAgent):
             )
             return auto_approve_response_for(method)
         request = make_pending_request(method, enriched_params)
-        response = await self._await_pending_request(request)
+        auto_deny_response = await self._auto_deny_response_for(method)
+        response = await self._await_pending_request(request, auto_deny_response=auto_deny_response)
         # Record refusals in _user_terminated_tool_ids so the Codex compute
         # can surface them as ToolResultLink.error when the matching
         # function_call_output lands in the JSONL.
@@ -4264,9 +4291,29 @@ class CodexAgent(BaseAgent):
         paths, fully_known = extract_codex_approval_paths(method, enriched_params)
         if not self._targets_only_work_dirs(paths, fully_known):
             return False
+        return not await self._project_untrusted_now()
+
+    async def _project_untrusted_now(self) -> bool:
+        """Live trust read of the project (the approval gates never trust a cached value)."""
+        # Imported here: tests patch ``trust.project_is_untrusted``.
         from twicc.core.services.trust import project_is_untrusted
 
-        return not await sync_to_async(project_is_untrusted)(self.project_id)
+        return await sync_to_async(project_is_untrusted)(self.project_id)
+
+    async def _auto_deny_response_for(self, method: str) -> dict | None:
+        """The deny value that arms the auto-deny of this request, else ``None``.
+
+        Armed for the two action methods when the session's Codex mode is
+        ``yolo`` in a trusted project (spec 2026-11-23 codex-yolo auto-deny §3).
+        Read once, when the request reaches TwiCC. A NEW dict per request: the
+        handler recognizes its own auto-deny by identity, a user answer being
+        another object. The trust read runs only for a candidate.
+        """
+        if method not in _AUTO_DENY_METHODS or self._codex_policy_mode != "yolo":
+            return None
+        if await self._project_untrusted_now():
+            return None
+        return {"decision": "decline"}
 
     # Item types from ``_items_by_id`` that produce a ``function_call_output``
     # in the JSONL (and therefore can be matched by ``_user_terminated_tool_ids``).
