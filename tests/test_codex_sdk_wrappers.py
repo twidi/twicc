@@ -377,3 +377,33 @@ def test_goal_steer_forwards_native_client_message_id():
     assert call.args[0] == "turn/steer"
     assert call.args[1]["clientUserMessageId"] == "submission-1"
     assert call.args[1]["expectedTurnId"] == "goal-turn"
+
+
+def test_inject_message_sends_developer_role_to_target_thread() -> None:
+    async def scenario() -> TwiccAsyncCodex:
+        codex = _mock_codex()
+        thread = TwiccAsyncThread(codex, "main-thread")
+        await thread.inject_message("why", role="developer", thread_id="child-thread")
+        return codex
+
+    codex = asyncio.run(scenario())
+    method, params = codex._client.request.await_args.args
+    assert method == "thread/inject_items"
+    assert params == {
+        "threadId": "child-thread",
+        "items": [{"type": "message", "role": "developer",
+                   "content": [{"type": "input_text", "text": "why"}]}],
+    }
+
+
+def test_inject_user_message_keeps_user_role_on_own_thread() -> None:
+    async def scenario() -> TwiccAsyncCodex:
+        codex = _mock_codex()
+        await TwiccAsyncThread(codex, "main-thread").inject_user_message("/plan")
+        return codex
+
+    codex = asyncio.run(scenario())
+    _, params = codex._client.request.await_args.args
+    assert params["threadId"] == "main-thread"
+    assert params["items"][0]["role"] == "user"
+    assert params["items"][0]["content"] == [{"type": "input_text", "text": "/plan"}]

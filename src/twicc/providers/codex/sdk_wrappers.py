@@ -28,7 +28,7 @@ upgrade checklist (these attribute paths must hold).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, RunInput
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
@@ -286,18 +286,37 @@ class TwiccAsyncThread(AsyncThread):
         - ``/goal clear`` and ``/compact`` write no "the user asked" rollout
           line, so their injected item is relabelled as a real ``user_message``;
         See ``CodexSessionCompute._transform_inline_provider`` for the
-        rewrite. Like the goal RPCs, ``thread/inject_items`` has no generated
-        SDK wrapper.
+        rewrite.
+        """
+        await self.inject_message(text)
+
+    async def inject_message(
+        self,
+        text: str,
+        *,
+        role: Literal["user", "developer"] = "user",
+        thread_id: str | None = None,
+    ) -> None:
+        """Append one text ``message`` item to a thread via ``thread/inject_items``.
+
+        Starts or steers no turn: during an active turn Codex queues the item
+        as pending input for the next model request, otherwise it records it
+        in the history. ``role="developer"`` carries TwiCC's auto-deny reason
+        (``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md`` §4).
+        ``thread_id`` targets another thread of the same app-server (a
+        sub-agent's); ``None`` means this thread. Like the goal RPCs,
+        ``thread/inject_items`` has no generated SDK wrapper; errors (an
+        ``openai_codex.errors.JsonRpcError``) propagate unchanged.
         """
         await self._codex._ensure_initialized()
         await self._codex._client.request(
             "thread/inject_items",
             {
-                "threadId": self.id,
+                "threadId": thread_id or self.id,
                 "items": [
                     {
                         "type": "message",
-                        "role": "user",
+                        "role": role,
                         "content": [{"type": "input_text", "text": text}],
                     }
                 ],
