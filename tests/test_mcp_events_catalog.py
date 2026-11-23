@@ -36,6 +36,10 @@ AUTO_DENY_AT_SCHEMA = {
     "type": "string",
     "description": "ISO 8601 deadline; present only for an auto-deniable awaiting_user_input.",
 }
+AUTO_DENY_AT_DESCRIPTION = (
+    "ISO 8601 deadline at which TwiCC resolves the request by itself (see auto_action); "
+    "present only for an armed awaiting_user_input."
+)
 AUTO_ACTION_SCHEMA = {
     "type": "string",
     "enum": ["deny", "approve"],
@@ -270,9 +274,11 @@ def test_complete_catalog_matches_authoritative_spec_json():
     expected["payloadSchema"] = orjson.loads(payload)
     # Added after that spec by docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md
     # (§6.3); the historical spec is never edited, so the addition is declared here.
-    expected["payloadSchema"]["properties"]["auto_deny_at"] = AUTO_DENY_AT_SCHEMA
+    expected["payloadSchema"]["properties"]["auto_deny_at"] = dict(AUTO_DENY_AT_SCHEMA)
     # Added by docs/plans/2026-11-23-approval-timeout-setting-spec.md (§5.6).
     expected["payloadSchema"]["properties"]["auto_action"] = AUTO_ACTION_SCHEMA
+    # The same spec supersedes the auto_deny_at description: the deadline can approve too.
+    expected["payloadSchema"]["properties"]["auto_deny_at"]["description"] = AUTO_DENY_AT_DESCRIPTION
     # The confirmed completion specification (2026-11-02) supersedes only these descriptions.
     expected["description"] += (
         " Managed sessions require confirmed logical completion, "
