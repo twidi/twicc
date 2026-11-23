@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **GPT-6.2 Astra and Sol** — support for OpenAI's new Astra and Sol models, now the latest Astra and Sol (GPT-6 Astra and GPT-6.1 Sol remain selectable).
+- **Unanswered approvals** — In Claude Code bypass permissions (and now also in Codex YOLO mode), TwiCC answers a dangerous-action approval by itself when nobody does. In Settings → Providers, choose whether, after a configurable delay, it denies the request (default) or approves it, or whether it keeps waiting for you.
 - **Question answers in the timeline** — When you answer an agent's question, the timeline and the chat now keep what you chose or typed for each question.
 - **Peer messaging in the timeline** — Pairing requests and messages exchanged with your peers now appear in the timeline.
 - **Timeline auto TTS** — Automatic reading of the timeline now also tells you when a session waits for you (a question, an approval…), when a compaction you asked for is done, and announces the events of the messaging system between peers.
