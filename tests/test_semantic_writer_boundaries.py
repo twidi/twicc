@@ -770,6 +770,61 @@ def test_a_reference_of_a_closed_turn_is_not_read_past_its_closing(live_session,
     assert decoded and not set(decoded) & set(after)  # The lines written hours after its closing stay unread.
 
 
+@pytest.mark.parametrize('journal', [True, False], ids=['named-by-its-turn', 'noted-at-its-opening'])
+def test_a_restart_reuses_the_closed_bounds_of_a_persisted_miss(live_session, monkeypatch, journal):
+    """A closed turn's lines never change: the next process does not compute its bounds again."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services import timeline_messages
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    never = NativeMessageRef(kind, 'never', native_turn)
+    _old_turn(f, '00000000-0000-4000-8000-0000000000dd', timezone.now() - timedelta(days=1), [never],
+              journal_ref=never if journal else None)
+    _recover_in_new_process(monkeypatch)
+    bounds = list(TimelineSourceMiss.objects.values_list('floor', 'ceiling'))
+    assert len(bounds) == 1 and bounds[0][1] is not None
+    computed = []
+    original = timeline_messages._source_line_at
+    monkeypatch.setattr(timeline_messages, '_source_line_at', lambda *args: computed.append(args) or original(*args))
+    worker = _recover_in_new_process(monkeypatch)
+    assert computed == []
+    assert f.session.id in worker.pending_sources
+    assert list(TimelineSourceMiss.objects.values_list('floor', 'ceiling')) == bounds
+
+
+def test_a_settled_reference_computes_no_bound_after_a_restart(live_session, monkeypatch):
+    """A reference settled as never published is dropped before its turn's bounds are computed."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services import timeline_messages
+
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Only a Claude user echo names a line that is not a message (a compaction summary).')
+    _live_agents(monkeypatch, f.session.id)
+    old = timezone.now() - timedelta(days=1)
+    f.append({'type': 'user', 'uuid': 'summary', 'timestamp': old.isoformat(), 'isCompactSummary': True,
+              'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'Summary.'}]}}, capture=False)
+    _old_turn(f, '00000000-0000-4000-8000-0000000000ee', old, [NativeMessageRef('claude_uuid', 'summary', None)])
+    _recover_in_new_process(monkeypatch)
+    assert list(TimelineSourceMiss.objects.values_list('found_line', flat=True)) == [1]
+    computed = []
+    original = timeline_messages._source_line_at
+    monkeypatch.setattr(timeline_messages, '_source_line_at', lambda *args: computed.append(args) or original(*args))
+    _recover_in_new_process(monkeypatch)
+    assert computed == []
+
+
 def test_a_session_spanning_several_pages_is_prepared_once(live_session, monkeypatch):
     from twicc import timeline_decision_task as runtime
     from twicc.core.services.session_timeline import record_event_sync

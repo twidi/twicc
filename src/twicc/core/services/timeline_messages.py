@@ -827,15 +827,21 @@ class SourceRequest(NamedTuple):
     bind_only: bool = False
 
 
-def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
+def pending_referenced_sources(session_id, groups, window=None, *, noted=None, bounds=None):
     """Select unresolved explicit references using metadata, never source text.
 
     ``window`` holds the turns whose boundaries saved ``groups``: their decisions and published
     messages, and their journal rows with every still unbound one. Without it, all are read.
 
     Every request is bounded to its turn: a journal turn's references from its source floor to its
-    closing, and a reference no turn names around the turn that noted it.
+    closing, and a reference no turn names around the turn that noted it. ``bounds`` maps a
+    reference to the closed ``(floor, ceiling)`` an earlier search computed: a closed turn's lines
+    never change (sources are append-only), so they are reused rather than computed again.
     """
+    def known(refs):
+        found = {(bounds or {}).get(ref) for ref in refs}
+        return found.pop() if len(found) == 1 and None not in found else None
+
     session = Session.objects.get(pk=session_id)
     since = window.since if window is not None else None
     pending = ({ref for group in groups for ref in group} - _published_message_refs(session_id, since=since)
@@ -849,8 +855,10 @@ def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
         refs = pending & turn_refs
         pending -= refs
         if refs and _same_scope(turn, session):
-            requests.append(SourceRequest(list(refs), turn.source_floor,
-                                          _closing_line(session_id, turn.closed_at, turn.source_floor),
+            bound = known(refs)
+            ceiling = bound[1] if bound is not None and bound[0] == turn.source_floor else _closing_line(
+                session_id, turn.closed_at, turn.source_floor)
+            requests.append(SourceRequest(list(refs), turn.source_floor, ceiling,
                                           [NativeMessageRef(**ref) for ref in turn.final_refs]))
         if (turn.storage_incarnation is None or turn.history_epoch is None) and _same_scope(turn, session):
             if turn_refs:
@@ -864,7 +872,9 @@ def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
         for ref in pending:
             by_turn.setdefault((noted or {}).get(ref), []).append(ref)
         for where, refs in by_turn.items():
-            floor, ceiling = _turn_source_bounds(session_id, *where) if where is not None else (0, None)
+            bound = known(refs)
+            floor, ceiling = (bound if bound is not None else _turn_source_bounds(session_id, *where)
+                              if where is not None else (0, None))
             requests.append(SourceRequest(refs, floor, ceiling, None))
     return session, requests
 

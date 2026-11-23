@@ -360,8 +360,9 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
     from twicc.core.services.timeline_source_reads import prepare_source_reads
 
     window = turn_window(session_id, turn_ids)
-    session, requests = pending_referenced_sources(session_id, groups, window, noted=noted)
-    scope = (session.storage_incarnation, session.history_epoch)
+    scope = Session.objects.filter(pk=session_id).values_list('storage_incarnation', 'history_epoch').first()
+    if scope is None:
+        raise Session.DoesNotExist(session_id)
     known, settled_known = {}, set()
     for ref, floor, ceiling, watermark, found_line in TimelineSourceMiss.objects.filter(
             session_id=session_id, storage_incarnation=scope[0], history_epoch=scope[1],
@@ -370,8 +371,20 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
             known[ref] = (floor, ceiling, watermark)
         else:
             settled_known.add(ref)
+    asked_groups = groups
     if settled_known:
+        # Removed before selecting the requests: no bound is computed for a reference never searched.
         groups = [{ref for ref in group if _ref_key(ref) not in settled_known} for group in groups]
+    # A closed bound of an earlier search is reused (see ``pending_referenced_sources``).
+    bounds = {key: (floor, ceiling) for key, (floor, ceiling, _) in known.items() if ceiling is not None}
+    session, requests = pending_referenced_sources(
+        session_id, groups, window, noted=noted,
+        bounds={ref: bounds[_ref_key(ref)] for group in groups for ref in group if _ref_key(ref) in bounds})
+    if (session.storage_incarnation, session.history_epoch) != scope:
+        # The history was rewritten in between: no persisted proof applies, start again.
+        return _prepare_referenced_sources(session_id, asked_groups, turn_ids, noted)
+    if settled_known:
+        # A binding request names every reference of its turn, also the settled ones.
         requests = [request._replace(refs=kept) for request in requests
                     if (kept := [ref for ref in request.refs if _ref_key(ref) not in settled_known])]
     misses = {ref: known[_ref_key(ref)] for request in requests for ref in request.refs if _ref_key(ref) in known}
