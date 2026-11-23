@@ -488,12 +488,17 @@ class HybridClaudeAgent(BaseAgent):
         content: AttachmentContent | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
+        keep_approve_block: bool = False,
     ) -> bool:
         """Paste a follow-up message into the TUI composer.
 
         ``content`` (committed composer attachments) replaces ``text`` /
         ``images`` / ``documents`` (see :meth:`_materialize_content`). A
         command with content is refused before anything is written or pasted.
+
+        ``keep_approve_block`` mirrors the SDK agent's ``send`` for the cron
+        renewal, and is ignored: a hybrid session never arms an approval
+        timeout (spec 2026-11-23, rule 1b).
         """
         completion_token = completion_token or str(uuid4())
         if completion_cursor is not None:

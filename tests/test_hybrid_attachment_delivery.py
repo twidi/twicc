@@ -255,6 +255,12 @@ def test_legacy_slash_text_without_content_is_still_pasted(hybrid_dir, tmux):
     assert tmux.pastes == ["/model sonnet"]
 
 
+def test_the_cron_renewal_keyword_is_accepted_and_ignored(hybrid_dir, tmux):
+    """The cron renewal sends with ``keep_approve_block=True``; hybrid never arms, so it only pastes."""
+    assert asyncio.run(_agent().send("renew the crons", keep_approve_block=True)) is True
+    assert tmux.pastes == ["renew the crons"]
+
+
 # ----------------------------------------------------------------------
 # Command refusal (synchronous)
 # ----------------------------------------------------------------------
