@@ -213,6 +213,7 @@ Manual validation confirms it on a new session (section 8.2).
 | Backend restart | A Codex agent dies with the backend. No pending request survives. |
 | No browser connected | The backend timer fires. |
 | Mode change during the wait | No effect (section 3.1). |
+| Mode change while a sub-agent approval blocks the SDK reader | The new turn's `turn/start` response cannot be read before that approval is answered. The first request of the new turn can then reach TwiCC before the session's Codex mode is updated, and is armed on the previous mode: one request auto-denied after a `yolo` → other mode switch (with its visible countdown), or one request waiting for the human after a switch to `yolo`. Accepted limitation: it needs a pending sub-agent approval, a mode change and a new message at the same time. |
 | Codex later adds `decline` to `availableDecisions`, or a reason field | No effect on this rule. A reason field would make the inject unnecessary; that change is a separate decision. |
 
 ## 7. Files touched

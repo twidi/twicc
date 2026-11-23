@@ -172,7 +172,7 @@ const headerTitle = computed(() => requestType.value === 'ask_user_question'
     ? t('session.pending.needsInput', { provider: providerLabel.value })
     : t('session.pending.approvalRequested'))
 
-// ── Auto-deny countdown (bypassPermissions) ──────────────────────────────────
+// ── Auto-deny countdown (Claude bypassPermissions, Codex yolo) ───────────────
 // The store gives an armed request a local `autoDenyDeadlineMs` (utils/autoDeny.js).
 // A one-second tick drives the label; it runs only while the shown request has
 // a deadline. The lock (less than 1 s left, label "Auto-denying…") reuses the

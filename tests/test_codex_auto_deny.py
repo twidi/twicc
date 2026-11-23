@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from openai_codex.errors import InvalidRequestError
 
+from twicc.agent import AgentState
 from twicc.agent import base_agent as base_agent_module
 from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
 from twicc.providers.codex.agent.agent import CodexAgent
@@ -160,10 +161,18 @@ def _auto_deny(agent, params, method=COMMAND):
     asyncio.run(run())
 
 
+AGENT_LOGGER = "twicc.providers.codex.agent.agent"
+
+
+def _agent_records(caplog, level, text):
+    return [r for r in caplog.records
+            if r.name == AGENT_LOGGER and r.levelname == level and text in r.getMessage()]
+
+
 def _capture_agent_warnings(monkeypatch):
     """Re-enable the agent logger: a logging reconfiguration in an earlier test
     (``disable_existing_loggers`` in ``settings_test``) can leave it disabled."""
-    monkeypatch.setattr(logging.getLogger("twicc.providers.codex.agent.agent"), "disabled", False)
+    monkeypatch.setattr(logging.getLogger(AGENT_LOGGER), "disabled", False)
 
 
 async def _never_returns(*args, **kwargs):
@@ -253,11 +262,14 @@ def test_missing_started_at_with_older_interrupt_still_injects(monkeypatch):
 
 def test_v2_sub_agent_refusal_is_not_a_warning(monkeypatch, caplog):
     _capture_agent_warnings(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=AGENT_LOGGER)
     agent = _agent(monkeypatch)
     agent._thread.inject_message = AsyncMock(side_effect=InvalidRequestError(
         -32600, "direct app-server input is not allowed for multi-agent v2 sub-agents"))
     _auto_deny(agent, _params(thread_id="child-thread"))
-    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    agent._thread.inject_message.assert_awaited_once()
+    assert _agent_records(caplog, "DEBUG", "v2 sub-agent thread child-thread")
+    assert not _agent_records(caplog, "WARNING", "Auto-deny reason not sent")
 
 
 def test_other_inject_failure_is_a_warning(monkeypatch, caplog):
@@ -265,7 +277,27 @@ def test_other_inject_failure_is_a_warning(monkeypatch, caplog):
     agent = _agent(monkeypatch)
     agent._thread.inject_message = AsyncMock(side_effect=RuntimeError("transport closed"))
     _auto_deny(agent, _params())
-    assert [r for r in caplog.records if r.levelname == "WARNING"]
+    assert _agent_records(caplog, "WARNING", "Auto-deny reason not sent to thread main-thread")
+
+
+def test_inject_failure_after_the_agent_died_is_not_a_warning(monkeypatch, caplog):
+    _capture_agent_warnings(monkeypatch)
+    agent = _agent(monkeypatch)
+
+    async def die_then_fail(*args, **kwargs):
+        agent.state = AgentState.DEAD  # killed while the inject waited
+        raise RuntimeError("transport closed")
+
+    agent._thread.inject_message = AsyncMock(side_effect=die_then_fail)
+    _auto_deny(agent, _params())
+    assert not _agent_records(caplog, "WARNING", "Auto-deny reason not sent")
+
+
+def test_interrupt_at_the_request_creation_instant_skips_inject(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = 1_000
+    _auto_deny(agent, _params(started_at_ms=1_000))
+    agent._thread.inject_message.assert_not_awaited()
 
 
 def test_kill_during_wait_sends_nothing(monkeypatch):
@@ -313,3 +345,10 @@ def test_failed_soft_interrupt_restores_the_previous_stamp(monkeypatch):
     agent._current_turn = SimpleNamespace(interrupt=AsyncMock(side_effect=RuntimeError("boom")))
     assert asyncio.run(agent.soft_interrupt()) is False
     assert agent._soft_interrupt_requested_at_ms == 5.0
+
+
+def test_dead_agent_sends_no_reason(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent.state = AgentState.DEAD
+    asyncio.run(agent._send_auto_deny_reason(MAIN))
+    agent._thread.inject_message.assert_not_awaited()

@@ -1,6 +1,7 @@
 // frontend/src/utils/autoDeny.js
 // Countdown of an auto-deniable pending request (design
-// docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md §5).
+// docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md §5; Codex `yolo`:
+// docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md).
 //
 // The backend sends `auto_deny_in_seconds`, the time left when it serialized
 // the payload, not a deadline: the browser may run on another machine whose

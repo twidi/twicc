@@ -4306,8 +4306,13 @@ class CodexAgent(BaseAgent):
 
         The ``decline`` alone already keeps the agent working, so a failure is
         only logged. A multi-agent v2 sub-agent refuses any direct input: that
-        refusal is expected, not a warning.
+        refusal is expected, not a warning. So is a failure once the agent is
+        dead (killed while the send waited): the transport closed on purpose.
+        A dead agent sends nothing: its closed client would start a new
+        app-server on first use.
         """
+        if self.state == AgentState.DEAD:
+            return
         try:
             await self._thread.inject_message(AUTO_DENY_MESSAGE, role="developer", thread_id=thread_id)
         except Exception as exc:
@@ -4315,6 +4320,12 @@ class CodexAgent(BaseAgent):
                 self._logger.debug(
                     "[session %s] Auto-deny reason not sent to v2 sub-agent thread %s: %s",
                     self.session_id, thread_id, exc.message,
+                )
+                return
+            if self.state == AgentState.DEAD:
+                self._logger.debug(
+                    "[session %s] Auto-deny reason not sent to thread %s: agent stopped (%s)",
+                    self.session_id, thread_id, exc,
                 )
                 return
             self._logger.warning(

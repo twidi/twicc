@@ -1,11 +1,13 @@
 """Auto-deny of unanswered approval requests.
 
-Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md``. In Claude
-``bypassPermissions`` the CLI still prompts for some dangerous actions, and
-nobody is expected to watch. TwiCC denies such a prompt after
-``AUTO_DENY_DELAY_SECONDS`` without an answer, so the agent continues, like the
-Claude Code CLI does. The timer lives in ``BaseAgent._await_pending_request``;
-the provider decides what is armed and with which deny value.
+Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md`` (Claude) and
+``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md`` (Codex). In
+Claude ``bypassPermissions`` and Codex ``yolo`` the provider still prompts for
+some dangerous actions, and nobody is expected to watch. TwiCC denies such a
+prompt after ``AUTO_DENY_DELAY_SECONDS`` without an answer, so the agent
+continues, like the Claude Code CLI does. The timer lives in
+``BaseAgent._await_pending_request``; the provider decides what is armed and
+with which deny value.
 """
 
 from __future__ import annotations
