@@ -94,22 +94,20 @@ class StatisticsConsumer:
 
     async def run_batch(self, batch: QueueBatch) -> None:
         roots = tuple(dict.fromkeys(batch.root_ids))
+        # Two writer transactions per batch, not one per value: the tree costs with the daily
+        # rows (they read item costs only), then what reads them back: project and workflow
+        # costs (from the session costs) and weekly rows (from the daily rows).
         tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids)
-        await publication.publish_tree_costs(tree)
-        for project in dict.fromkeys(tree.project_ids):
-            value = await self._read(prepare.prepare_project_cost, project)
-            await publication.publish_project_cost(project, value)
-        for workflow in dict.fromkeys(tree.workflow_ids):
-            cost, phases = await self._read(prepare.prepare_workflow_cost, workflow)
-            await publication.publish_workflow_cost(workflow, cost, phases)
         days = tuple(dict.fromkeys(await self._read(prepare.prepare_affected_days, roots)))
-        for day in days:
-            value = await self._read(prepare.prepare_daily, day)
-            await publication.publish_daily(day, value)
+        dailies = [(day, await self._read(prepare.prepare_daily, day)) for day in days]
+        await publication.publish_tree_costs(tree, dailies=tuple(dailies))
+        projects = [(project, await self._read(prepare.prepare_project_cost, project))
+                    for project in dict.fromkeys(tree.project_ids)]
+        workflows = [(workflow, *await self._read(prepare.prepare_workflow_cost, workflow))
+                     for workflow in dict.fromkeys(tree.workflow_ids)]
         weeks = dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days)
-        for week in weeks:
-            value = await self._read(prepare.prepare_weekly, week)
-            await publication.publish_weekly(week, value)
+        weeklies = [(week, await self._read(prepare.prepare_weekly, week)) for week in weeks]
+        await publication.publish_derived(projects=tuple(projects), workflows=tuple(workflows), weeklies=tuple(weeklies))
         owners = await self._read(_workflow_owners, tree.workflow_ids)
         await publication.notify_statistics_published(roots, tree.project_ids, owners)
         from twicc.providers.db_writer import publish_statistics_sync

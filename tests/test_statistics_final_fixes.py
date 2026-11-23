@@ -9,7 +9,7 @@ from channels.layers import get_channel_layer
 
 from tests.statistics_helpers import drain_statistics
 from twicc.core.models import DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, Workflow
-from twicc.providers import db_writer, statistics_publication, statistics_runtime
+from twicc.providers import db_writer, statistics_prepare, statistics_runtime
 from twicc.providers.statistics_queue import capture_queue
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -60,16 +60,16 @@ def test_absent_root_keeps_boundary_and_surviving_failure(monkeypatch):
     queued_roots()
     batch = capture_queue()
     later = StatisticsQueueEntry.objects.create(root_session_id='healthy')
-    original = statistics_publication.publish_daily
+    original = statistics_prepare.prepare_daily
 
-    async def fail(*args):
+    def fail(*args):
         raise RuntimeError('surviving daily failure')
 
-    monkeypatch.setattr(statistics_publication, 'publish_daily', fail)
+    monkeypatch.setattr(statistics_prepare, 'prepare_daily', fail)
     with pytest.raises(RuntimeError, match='surviving daily failure'):
         drain_statistics(monkeypatch)
     assert StatisticsQueueEntry.objects.count() == 3
-    monkeypatch.setattr(statistics_publication, 'publish_daily', original)
+    monkeypatch.setattr(statistics_prepare, 'prepare_daily', original)
 
     async def scenario():
         consumer = statistics_runtime.StatisticsConsumer()

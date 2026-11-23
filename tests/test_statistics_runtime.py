@@ -177,8 +177,8 @@ def test_real_batch_partial_trees_and_same_root_arrival(monkeypatch):
     batch = capture_queue()
     original = statistics_publication.publish_tree_costs
 
-    async def publish(tree):
-        await original(tree)
+    async def publish(tree, **kwargs):
+        await original(tree, **kwargs)
         def arrival():
             with transaction.atomic():
                 append_roots(('claude',))
@@ -217,7 +217,7 @@ def test_batch_failure_keeps_every_captured_entry(monkeypatch):
     entries = StatisticsQueueEntry.objects.bulk_create([
         StatisticsQueueEntry(root_session_id='missing-one'), StatisticsQueueEntry(root_session_id='missing-two')])
 
-    async def fail(tree):
+    async def fail(tree, **kwargs):
         raise RuntimeError('publication fails')
     monkeypatch.setattr(statistics_publication, 'publish_tree_costs', fail)
 
@@ -345,7 +345,7 @@ def test_overlapping_background_costs_finish_batch_then_forced_batch_refreshes(m
     original = statistics_publication.publish_tree_costs
     overlapped = False
 
-    async def publish(prepared):
+    async def publish(prepared, **kwargs):
         nonlocal overlapped
         if not overlapped:
             overlapped = True
@@ -356,7 +356,7 @@ def test_overlapping_background_costs_finish_batch_then_forced_batch_refreshes(m
                 with transaction.atomic():
                     append_roots([root.id], force_cost_session_ids=[root.id])
             await asyncio.to_thread(background)
-        await original(prepared)
+        await original(prepared, **kwargs)
 
     async def admitted(function, *args):
         return await asyncio.to_thread(function, *args)
@@ -390,4 +390,65 @@ def test_overlapping_background_costs_finish_batch_then_forced_batch_refreshes(m
     assert root.self_cost == Decimal(9)
     assert root.total_cost == Decimal(11)
     assert child.self_cost == Decimal(2)
+    assert not StatisticsQueueEntry.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_batch_publishes_in_three_writer_transactions(monkeypatch):
+    """Tree costs with daily rows, then project and workflow costs with weekly rows, then the acknowledgement."""
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    import orjson
+    from django.db import transaction
+
+    from twicc.core.models import (
+        DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, WeeklyActivity, Workflow,
+    )
+    from twicc.providers import db_writer
+    from twicc.providers.statistics_queue import append_roots, capture_queue
+
+    project = Project.objects.create(id='grouped')
+    monday = datetime(2026, 10, 12, 10, tzinfo=UTC)
+    root = Session.objects.create(id='root', project=project, provider='claude_code', file_path='root',
+        storage_incarnation='root', last_updated_at=monday, created_at=monday, user_message_count=3)
+    agent = Session.objects.create(id='run:agent', project=project, provider='claude_code', file_path='agent',
+        parent_session=root, type='subagent', storage_incarnation='agent', last_updated_at=monday)
+    for line, day in enumerate((0, 1, 8), 1):  # Two weeks, three days.
+        SessionItem.objects.create(session=root, line_num=line, cost=Decimal('1.5'), kind='user_message',
+                                   timestamp=monday + timedelta(days=day))
+    SessionItem.objects.create(session=agent, line_num=1, cost=Decimal(2), timestamp=monday)
+    workflow = Workflow.objects.create(session=root, run_id='run', raw_json=orjson.dumps({
+        'runId': 'run', 'status': 'completed', 'phases': [{'title': 'Phase'}],
+        'workflowProgress': [{'type': 'workflow_agent', 'agentId': 'agent', 'phaseIndex': 1}]}).decode())
+    with transaction.atomic():
+        append_roots([root.id])
+    batch = capture_queue()
+    publications = []
+
+    async def admitted(function, *args):
+        publications.append(function.__name__)
+        return await asyncio.to_thread(function, *args)
+
+    monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+
+    async def scenario():
+        consumer = runtime().StatisticsConsumer()
+        try:
+            await consumer.run_batch(batch)
+        finally:
+            await consumer.close()
+
+    asyncio.run(scenario())
+    assert publications == ['_session_slice', '_derived', '_acknowledge']
+    root.refresh_from_db()
+    project.refresh_from_db()
+    workflow.refresh_from_db()
+    assert root.total_cost == Decimal('6.5') and project.total_cost == Decimal('6.5')
+    assert workflow.cost == Decimal(2)
+    assert DailyActivity.objects.count() == 6  # Three days, each for the project and for all projects.
+    assert sorted(row.cost for row in DailyActivity.objects.filter(project=project)) == [
+        Decimal('1.5'), Decimal('1.5'), Decimal('3.5')]
+    assert sorted(row.cost for row in WeeklyActivity.objects.filter(project=project)) == [
+        Decimal('1.5'), Decimal(5)]
     assert not StatisticsQueueEntry.objects.exists()

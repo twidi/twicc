@@ -99,18 +99,18 @@ def test_interrupted_partial_publication_retains_new_arrival_and_self_recovers(m
     StatisticsQueueEntry.objects.create(root_session_id=root.id)
     monkeypatch.setattr(statistics_runtime, 'COLLECTION_SECONDS', .001)
     monkeypatch.setattr(statistics_runtime, 'RETRY_SECONDS', .001)
-    original = statistics_publication.publish_project_cost
+    original = statistics_publication.publish_derived
     attempts = []
 
-    async def fail_once(*args):
+    async def fail_once(**kwargs):
         attempts.append(1)
         if len(attempts) == 1:
             # A source transaction arrives after tree publication. No wakeup is
             # sent here; the retained queue itself must drive the retry.
             await asyncio.to_thread(StatisticsQueueEntry.objects.create, root_session_id=root.id)
             raise RuntimeError('interrupt after session publication')
-        return await original(*args)
-    monkeypatch.setattr(statistics_publication, 'publish_project_cost', fail_once)
+        return await original(**kwargs)
+    monkeypatch.setattr(statistics_publication, 'publish_derived', fail_once)
 
     async def scenario():
         db_writer.start_db_writer()

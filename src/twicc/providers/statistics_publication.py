@@ -29,46 +29,65 @@ def _validate(prepared, costs, own):
         raise BackgroundInvalidated('Statistics source identity changed during preparation')
 
 
+def _write_costs(prepared, costs, own):
+    _validate(prepared, costs, own)
+    quote = connection.ops.quote_name
+    table = quote(Session._meta.db_table)
+    def parameters(fields, rows):
+        return [[Session._meta.get_field(field).get_db_prep_save(value, connection)
+                 for field, value in zip(fields, row)] for row in rows]
+    with connection.cursor() as cursor:
+        if costs:
+            fields = ('self_cost', 'subagents_cost', 'total_cost', 'id')
+            cursor.executemany(
+                f'UPDATE {table} SET self_cost=%s, subagents_cost=%s, total_cost=%s WHERE id=%s',
+                parameters(fields, [(row.self_cost, row.subagents_cost, row.total_cost, row.session_id)
+                                    for row in costs]),
+            )
+        if own:
+            fields = ('self_cost', 'items_cost_computed_through_at', 'id')
+            cursor.executemany(
+                f'UPDATE {table} SET self_cost=%s, items_cost_computed_through_at=%s WHERE id=%s',
+                parameters(fields, [(row.self_cost, row.observed_at, row.session_id) for row in own]),
+            )
 
-def _session_slice(prepared, costs, own):
+
+def _session_slice(prepared, costs, own, dailies=()):
+    """One writer transaction: a slice of the tree costs, then the daily rows."""
     with transaction.atomic():
-        _validate(prepared, costs, own)
-        quote = connection.ops.quote_name
-        table = quote(Session._meta.db_table)
-        def parameters(fields, rows):
-            return [[Session._meta.get_field(field).get_db_prep_save(value, connection)
-                     for field, value in zip(fields, row)] for row in rows]
-        with connection.cursor() as cursor:
-            if costs:
-                fields = ('self_cost', 'subagents_cost', 'total_cost', 'id')
-                cursor.executemany(
-                    f'UPDATE {table} SET self_cost=%s, subagents_cost=%s, total_cost=%s WHERE id=%s',
-                    parameters(fields, [(row.self_cost, row.subagents_cost, row.total_cost, row.session_id)
-                                        for row in costs]),
-                )
-            if own:
-                fields = ('self_cost', 'items_cost_computed_through_at', 'id')
-                cursor.executemany(
-                    f'UPDATE {table} SET self_cost=%s, items_cost_computed_through_at=%s WHERE id=%s',
-                    parameters(fields, [(row.self_cost, row.observed_at, row.session_id) for row in own]),
-                )
+        if costs or own:
+            _write_costs(prepared, costs, own)
+        for key, values in dailies:
+            _write_activity(DailyActivity, key, values)
 
 
-async def publish_tree_costs(prepared: PreparedTreeCosts) -> None:
+async def publish_tree_costs(prepared: PreparedTreeCosts, *, dailies=()) -> None:
+    """Publish the tree costs, with the batch's daily rows in the last transaction.
+
+    The daily rows read item costs, never session costs: they share its writer transaction.
+    """
     own = {row.session_id: row for row in prepared.own_updates}
     costs = {row.session_id: row for row in prepared.session_costs}
     ids = tuple(dict.fromkeys((*costs, *own)))
-    for start in range(0, len(ids), SESSION_PUBLICATION_LIMIT):
+    starts = range(0, len(ids), SESSION_PUBLICATION_LIMIT)
+    if not starts and dailies:
+        starts = range(1)  # No tree cost to write: one transaction for the others.
+    for start in starts:
         batch = ids[start:start + SESSION_PUBLICATION_LIMIT]
+        last = start + SESSION_PUBLICATION_LIMIT >= len(ids)
         await _publish(_session_slice, prepared, tuple(costs[sid] for sid in batch if sid in costs),
-                       tuple(own[sid] for sid in batch if sid in own))
+                       tuple(own[sid] for sid in batch if sid in own), tuple(dailies) if last else ())
         await asyncio.sleep(0)
+
+
+def _write_activity(model, key, values):
+    model.objects.update_or_create(project_id=key.project_id, provider=key.provider, date=key.day,
+        defaults=values._asdict())
 
 
 def _activity(model, key, values):
     with transaction.atomic():
-        model.objects.update_or_create(project_id=key.project_id, provider=key.provider, date=key.day,
-            defaults=values._asdict())
+        _write_activity(model, key, values)
 
 
 async def publish_daily(key: DailyKey, values: ActivityValues) -> None:
@@ -77,15 +96,43 @@ async def publish_daily(key: DailyKey, values: ActivityValues) -> None:
 
 
 async def publish_weekly(key: DailyKey, values: ActivityValues) -> None:
-    if key.day.weekday() != 0:
-        raise ValueError('Weekly activity date must be Monday')
+    _require_monday(key)
     await _publish(_activity, WeeklyActivity, key, values)
     await asyncio.sleep(0)
 
 
+def _require_monday(key: DailyKey) -> None:
+    if key.day.weekday() != 0:
+        raise ValueError('Weekly activity date must be Monday')
+
+
+def _write_project(project_id, value):
+    Project.objects.filter(pk=project_id).update(total_cost=value)
+
+
 def _project(project_id, value):
     with transaction.atomic():
-        Project.objects.filter(pk=project_id).update(total_cost=value)
+        _write_project(project_id, value)
+
+
+def _derived(projects, workflows, weeklies):
+    """One writer transaction: the values read back after the first publication."""
+    with transaction.atomic():
+        for project_id, value in projects:
+            _write_project(project_id, value)
+        for workflow_id, cost, phases_cost in workflows:
+            _write_workflow(workflow_id, cost, phases_cost)
+        for key, values in weeklies:
+            _write_activity(WeeklyActivity, key, values)
+
+
+async def publish_derived(*, projects=(), workflows=(), weeklies=()) -> None:
+    """Publish together the project and workflow costs (from the session costs) and weekly rows (from the daily rows)."""
+    for key, _ in weeklies:
+        _require_monday(key)
+    if projects or workflows or weeklies:
+        await _publish(_derived, tuple(projects), tuple(workflows), tuple(weeklies))
+        await asyncio.sleep(0)
 
 
 async def publish_project_cost(project_id: str, value: Decimal | None) -> None:
@@ -93,9 +140,13 @@ async def publish_project_cost(project_id: str, value: Decimal | None) -> None:
     await asyncio.sleep(0)
 
 
+def _write_workflow(workflow_id, cost, phases_cost):
+    Workflow.objects.filter(pk=workflow_id).update(cost=cost, phases_cost=phases_cost)
+
+
 def _workflow(workflow_id, cost, phases_cost):
     with transaction.atomic():
-        Workflow.objects.filter(pk=workflow_id).update(cost=cost, phases_cost=phases_cost)
+        _write_workflow(workflow_id, cost, phases_cost)
 
 
 async def publish_workflow_cost(workflow_id: int, cost: Decimal, phases_cost: dict[str, float]) -> None:
