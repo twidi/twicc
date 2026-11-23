@@ -108,6 +108,9 @@ def build_data(session_id: str, session_title: str | None, reply: dict, *, pendi
         # (docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md §6.3).
         if pending_request.auto_deny_at is not None:
             data["auto_deny_at"] = created_at_iso(pending_request.auto_deny_at)
+            # What TwiCC does at that instant: "deny" or "approve"
+            # (docs/plans/2026-11-23-approval-timeout-setting-spec.md §5.6).
+            data["auto_action"] = pending_request.auto_action
     return data
 
 

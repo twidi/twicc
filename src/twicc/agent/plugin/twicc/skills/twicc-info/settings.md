@@ -18,6 +18,7 @@ The `settings` key carries `__description` + `groups`. Entries are grouped by ow
 - `provider` — per-provider defaults; `$TWICC settings provider <provider>`.
 - `notifications` — `$TWICC settings notifications`.
 - `excluded` — UI-only, no CLI path. Listed so you can tell "not settable here" from "does not exist".
+- `human_only` — human-only settings (`approvalTimeoutAction`, `approvalTimeoutSeconds`). Only a human changes them, in the TwiCC settings UI. The CLI refuses them.
 
 Do not confuse it with `agent-settings`, which describes what a **session** accepts; this one describes the instance. Read it before `$TWICC settings set` to learn a key's type and owner.
 
@@ -35,6 +36,6 @@ $TWICC info settings agent-settings   # the instance settings and what a session
 
 ## How to present results
 
-1. Group by owner (`generic`, `provider`, `notifications`, `excluded`).
+1. Group by owner (`generic`, `provider`, `notifications`, `excluded`, `human_only`).
 2. Per key, give `key`, `type` and `default`, and name the command its `hint` points at.
-3. Say plainly that `excluded` is UI-only.
+3. Say plainly that `excluded` is UI-only and that `human_only` is changed only by a human, in the settings UI.

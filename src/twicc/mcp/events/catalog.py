@@ -102,6 +102,11 @@ EVENT_DEFINITION = {
                 "type": "string",
                 "description": "ISO 8601 deadline; present only for an auto-deniable awaiting_user_input.",
             },
+            "auto_action": {
+                "type": "string",
+                "enum": ["deny", "approve"],
+                "description": "Only with auto_deny_at: what TwiCC does at that instant.",
+            },
             "reply": {
                 "type": "object",
                 "properties": {

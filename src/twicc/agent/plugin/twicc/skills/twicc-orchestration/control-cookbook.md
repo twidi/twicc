@@ -60,8 +60,10 @@ $TWICC sessions stop <LOSER_ID>... --timeout 30
 `outcome == "replied"`. When the first conclusion is `awaiting_user_input`,
 answer that session and wait again, or wait again naming only the other ids —
 the same call returns the blocked session at once. A blocked session whose
-`pending-requests` entry has `auto_deny_at` clears itself then: wait on the
-other ids meanwhile, and include it again once `auto_deny_in_seconds` has
+`pending-requests` entry has `auto_deny_at` clears itself then: TwiCC denies
+the request (`auto_action: "deny"`) or approves it and the action runs
+(`auto_action: "approve"`). The delay depends on the user's settings. Wait on
+the other ids meanwhile, and include it again once `auto_deny_in_seconds` has
 passed. The default cursor returns
 a winner that finished before the call (except while a session's compute is not current — e.g. right after a TwiCC restart: then pass `--since` an instant before the spawn or the send).
 

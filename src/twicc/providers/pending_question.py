@@ -156,8 +156,8 @@ def out_of_scope_entry(pending, *, raw: bool = False) -> dict:
 
     It exists to say *"something is waiting and it is not mine"*, so it stops at
     what that sentence needs. No ``age_seconds``, no questions, no payload — but
-    an auto-deniable request (``twicc.agent.auto_deny``) also says when it
-    clears itself, so a waiting agent does not ask a human for nothing.
+    an armed request (``twicc.agent.auto_deny``) also says when it clears
+    itself and how, so a waiting agent does not ask a human for nothing.
     """
     entry = {
         "request_id": pending.request_id,
@@ -173,6 +173,9 @@ def out_of_scope_entry(pending, *, raw: bool = False) -> dict:
 
         entry["auto_deny_at"] = created_at_iso(pending.auto_deny_at)
         entry["auto_deny_in_seconds"] = auto_deny_remaining(pending, time.time())
+        # What happens at that instant: "deny" or "approve" (the effective
+        # action, already downgraded to "deny" after an interrupt).
+        entry["auto_action"] = pending.auto_action
     entry["actions"] = []
     return _with_raw(entry, pending, raw=raw)
 
