@@ -62,7 +62,8 @@ answer that session and wait again, or wait again naming only the other ids —
 the same call returns the blocked session at once. A blocked session whose
 `pending-requests` entry has `auto_deny_at` clears itself then: TwiCC denies
 the request (`auto_action: "deny"`) or approves it and the action runs
-(`auto_action: "approve"`). The delay depends on the user's settings. Wait on
+(`auto_action: "approve"`). The delay depends on the user's settings.
+`auto_action` can change once, from `approve` to `deny`, after an interrupt or a stop: re-read `pending-requests` instead of trusting a `session.concluded` event read earlier. Wait on
 the other ids meanwhile, and include it again once `auto_deny_in_seconds` has
 passed. The default cursor returns
 a winner that finished before the call (except while a session's compute is not current — e.g. right after a TwiCC restart: then pass `--since` an instant before the spawn or the send).
