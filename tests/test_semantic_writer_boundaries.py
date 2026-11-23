@@ -523,6 +523,46 @@ def test_a_restart_reads_only_items_added_after_a_persisted_miss(live_session, m
     assert not TimelineSourceMiss.objects.filter(session_id=f.session.id).exists()  # Found: forgotten.
 
 
+def test_a_persisted_miss_survives_a_later_read_of_other_references(live_session, monkeypatch):
+    """Startup reads turn boundaries in batches: a batch that does not ask for a missed reference keeps it."""
+    from twicc import provider_homes
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    for name in ('claude_projects_dir', 'codex_sessions_dir'):
+        monkeypatch.setattr(provider_homes, name, lambda: f.path.parent)
+    _live_agents(monkeypatch)  # A stopped session, read to the end: its missed search is abandoned.
+    f.append(f.message('answer', 'An indexed answer.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    never, answer = NativeMessageRef(kind, 'never', native_turn), NativeMessageRef(kind, 'answer', native_turn)
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent', data={'message_refs': [never._asdict()]})
+
+    def persisted():
+        return list(TimelineSourceMiss.objects.values_list('ref', flat=True))
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            assert worker.pending_sources == {}  # Abandoned, its proof persisted.
+            assert await asyncio.to_thread(persisted) == [runtime._ref_key(never)]
+            # The next batch of boundaries names only a reference that exists.
+            await asyncio.to_thread(record_event_sync, 'turn.ended', session_id=f.session.id, actor='agent',
+                                    data={'message_refs': [answer._asdict()]})
+            await worker.recover_sources()
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+    assert persisted() == [runtime._ref_key(never)]
+
+
 def test_old_persisted_misses_are_dropped_once_per_process(live_session, monkeypatch):
     from datetime import timedelta
 

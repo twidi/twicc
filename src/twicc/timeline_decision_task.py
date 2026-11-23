@@ -316,12 +316,20 @@ SOURCE_MISS_RETENTION = timedelta(hours=72)
 
 
 class SourceMisses(NamedTuple):
-    """The persisted misses a read started from, and the ones it leaves (``ref key -> (floor, ceiling)``)."""
+    """The persisted misses a read started from, the ones it leaves (``ref key -> (floor, ceiling)``),
+    and the persisted ones it resolved.
+
+    ``known`` holds every persisted miss of the session, also those of references this read was not
+    asked for (another batch of turn boundaries): only ``resolved`` may be forgotten. A reference is
+    resolved when its group was asked and it is no longer missing: found by this read, or published
+    since (then no longer requested at all).
+    """
 
     scope: tuple
     known: dict
     missing: dict
     watermark: int
+    resolved: frozenset
 
 
 def _ref_key(ref):
@@ -351,17 +359,18 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
     remaining = [group & (wanted - found) for group in groups]
     missing = {_ref_key(ref): (floor, ceiling) for refs, floor, ceiling in requests for ref in refs
                if ref in wanted - found}
+    asked = {_ref_key(ref) for group in groups for ref in group}
+    resolved = frozenset(key for key in known if key in asked and key not in missing)
     return (prepared, [group for group in remaining if group], bool(found), window,
-            SourceMisses(scope, known, missing, prepared.watermark))
+            SourceMisses(scope, known, missing, prepared.watermark, resolved))
 
 
 def _record_source_misses(session_id, misses):
-    """Persist the references this read left missing, and forget the ones now found."""
+    """Persist the references this read left missing, and forget the ones it resolved."""
     now = timezone.now()
     with transaction.atomic():
-        stale = [key for key in misses.known if key not in misses.missing]
-        if stale:
-            TimelineSourceMiss.objects.filter(session_id=session_id, ref__in=stale).delete()
+        if misses.resolved:
+            TimelineSourceMiss.objects.filter(session_id=session_id, ref__in=sorted(misses.resolved)).delete()
         for key, (floor, ceiling) in misses.missing.items():
             if misses.known.get(key) == (floor, ceiling, misses.watermark):
                 continue
@@ -372,9 +381,8 @@ def _record_source_misses(session_id, misses):
 
 
 def _source_misses_changed(misses):
-    stale = any(key not in misses.missing for key in misses.known)
-    return stale or any(misses.known.get(key) != (floor, ceiling, misses.watermark)
-                        for key, (floor, ceiling) in misses.missing.items())
+    return bool(misses.resolved) or any(misses.known.get(key) != (floor, ceiling, misses.watermark)
+                                        for key, (floor, ceiling) in misses.missing.items())
 
 
 def _drop_old_source_misses():
