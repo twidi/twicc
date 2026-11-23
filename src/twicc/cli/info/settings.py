@@ -8,6 +8,7 @@ _OWNER_HINTS: dict[str, str] = {
     "provider": "use `twicc settings provider <provider>`",
     "notifications": "use `twicc settings notifications`",
     "excluded": "UI-only, not settable via CLI",
+    "human_only": "human-only, change it in the TwiCC settings UI",
     "unknown": "unrecognised key",
 }
 
@@ -22,7 +23,7 @@ def build() -> dict:
       ``"int"``, ``"str"``, ``"list"``, ``"dict"``).
     - ``default``: the current default value.
     - ``owner``: one of ``generic``, ``provider``, ``notifications``,
-      ``excluded``.
+      ``excluded``, ``human_only``.
     - ``hint``: a short message pointing callers to the right command.
 
     ``disabledProviders`` is included explicitly (it is intentionally
@@ -41,6 +42,7 @@ def build() -> dict:
         "provider": [],
         "notifications": [],
         "excluded": [],
+        "human_only": [],
     }
 
     for key, default in SYNCED_SETTINGS_DEFAULTS.items():

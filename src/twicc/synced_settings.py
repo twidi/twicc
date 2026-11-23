@@ -26,6 +26,12 @@ from typing import NamedTuple
 
 import orjson
 
+from twicc.approval_timeout import (
+    ACTION_KEY as APPROVAL_TIMEOUT_ACTION_KEY,
+    DEFAULT_APPROVAL_TIMEOUT_ACTION,
+    DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+    SECONDS_KEY as APPROVAL_TIMEOUT_SECONDS_KEY,
+)
 from twicc.core.enums import Provider
 from twicc.paths import get_synced_settings_path
 from twicc.providers.helpers import get_provider_helpers_registry
@@ -43,7 +49,8 @@ logger = logging.getLogger(__name__)
 #     (a consistency test in ``tests/test_settings_cli.py`` enforces it, and it
 #     drives the `set`/`unset`/`get` --help listing);
 #   • a key meant for a dedicated command instead belongs to the provider /
-#     notifications classification in the same ``_keys.py``.
+#     notifications classification in the same ``_keys.py``;
+#   • a key no agent may change belongs to ``HUMAN_ONLY_KEYS`` there.
 _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     "summaryModel": "auto",
     "timelineSummaryEnabled": True,
@@ -159,6 +166,12 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     # notice has been acknowledged (drives whether it is shown again).
     "telemetryEnabled": True,
     "telemetryNoticeSeen": False,
+    # What TwiCC does with an armed approval request nobody answers (Claude
+    # ``bypassPermissions``, Codex ``yolo``), and after how long. Human-only:
+    # the settings CLI refuses both keys. Allowed values and tolerant reading:
+    # ``twicc.approval_timeout``.
+    APPROVAL_TIMEOUT_ACTION_KEY: DEFAULT_APPROVAL_TIMEOUT_ACTION,
+    APPROVAL_TIMEOUT_SECONDS_KEY: DEFAULT_APPROVAL_TIMEOUT_SECONDS,
 }
 
 # Note: `disabledProviders` (list[str]) is intentionally NOT listed here.

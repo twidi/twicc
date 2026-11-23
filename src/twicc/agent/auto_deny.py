@@ -4,28 +4,33 @@ Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md`` (Claude) and
 ``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md`` (Codex). In
 Claude ``bypassPermissions`` and Codex ``yolo`` the provider still prompts for
 some dangerous actions, and nobody is expected to watch. TwiCC denies such a
-prompt after ``AUTO_DENY_DELAY_SECONDS`` without an answer, so the agent
-continues, like the Claude Code CLI does. The timer lives in
-``BaseAgent._await_pending_request``; the provider decides what is armed and
-with which deny value.
+prompt after a delay without an answer, so the agent continues, like the
+Claude Code CLI does. ``docs/plans/2026-11-23-approval-timeout-setting-spec.md``
+makes the action and the delay configurable (``twicc.approval_timeout``). The
+timer lives in ``BaseAgent._await_pending_request``; the provider decides what
+is armed and with which deny value.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from twicc.approval_timeout import DEFAULT_APPROVAL_TIMEOUT_SECONDS
+
 if TYPE_CHECKING:
     from .states import PendingRequest
 
-AUTO_DENY_DELAY_SECONDS = 120
+# Default delay only: the delay in force comes from the synced settings.
+AUTO_DENY_DELAY_SECONDS = DEFAULT_APPROVAL_TIMEOUT_SECONDS
 
 # ``loop.call_later`` runs on the monotonic clock, which does not advance
 # during a machine suspend. The timer therefore re-checks the wall-clock
 # deadline at most this far apart, bounding the delay after a resume.
 AUTO_DENY_CHECK_INTERVAL_SECONDS = 5.0
 
+# Names no delay: the delay is a user setting and can change between requests.
 AUTO_DENY_MESSAGE = (
-    f"The user did not answer this permission request within {AUTO_DENY_DELAY_SECONDS // 60} minutes, "
+    "The user did not answer this permission request in time, "
     "so TwiCC denied it automatically. The action looked potentially dangerous "
     "(for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). "
     "Do not retry it as is: find another way to reach your goal, or explain to the user what you need."

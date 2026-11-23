@@ -67,11 +67,11 @@ def build_settings_dump() -> dict:
     """Return the generic synced settings (``_version`` + non-generic keys stripped).
 
     Pure, unit-testable core for the read commands. Only the keys that classify
-    as ``generic`` survive — provider, notification and UI-only ``excluded``
-    keys are dropped (they are read through their own commands). Requires Django
-    to be set up before calling (``classify_key`` / ``SYNCED_SETTINGS_DEFAULTS``
-    need the app registry). Command bodies call ``django.setup()`` first;
-    pytest-django handles it in the test suite.
+    as ``generic`` survive — provider, notification, UI-only ``excluded`` and
+    ``human_only`` keys are dropped (the first two are read through their own
+    commands). Requires Django to be set up before calling (``classify_key`` /
+    ``SYNCED_SETTINGS_DEFAULTS`` need the app registry). Command bodies call
+    ``django.setup()`` first; pytest-django handles it in the test suite.
     """
     from twicc.cli.settings._keys import classify_key
     from twicc.synced_settings import prepare_settings_for_client, read_synced_settings
@@ -121,12 +121,13 @@ def _reject_key(key: str) -> None:
     """Emit a validation error and exit 1 unless the key is a generic backbone key.
 
     Shared gate for ``set`` / ``unset`` (write) and ``get`` (read): all three
-    restrict to the generic keys and route the rest identically. Checks the four
+    restrict to the generic keys and route the rest identically. Checks the five
     rejection categories:
 
     - ``excluded``      — UI-only visual preference; not settable via CLI.
     - ``provider``      — use ``twicc settings provider …``.
     - ``notifications`` — use ``twicc settings notifications …``.
+    - ``human_only``    — only a human changes it, in the settings UI.
     - ``unknown``       — no such setting.
 
     Returns silently when the key classifies as ``generic`` (accepted).
@@ -152,6 +153,12 @@ def _reject_key(key: str) -> None:
         emit_validation_errors([ValidationError(
             "KEY", "notifications_key",
             f"{key!r} is a notification setting; use `twicc settings notifications …`.",
+        )])
+        raise typer.Exit(1)
+    if category == "human_only":
+        emit_validation_errors([ValidationError(
+            "KEY", "human_only",
+            f"{key!r} is a human-only setting; change it in the TwiCC settings UI.",
         )])
         raise typer.Exit(1)
     if category == "unknown":

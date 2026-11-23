@@ -1,3 +1,4 @@
+import orjson
 import pytest
 import twicc.synced_settings as ss
 
@@ -140,6 +141,9 @@ def _validate_settable_key(key: str):
     if category == "notifications":
         return ("KEY", "notifications_key",
                 f"{key!r} is a notification setting; use `twicc settings notifications …`.")
+    if category == "human_only":
+        return ("KEY", "human_only",
+                f"{key!r} is a human-only setting; change it in the TwiCC settings UI.")
     if category == "unknown":
         return ("KEY", "unknown_key", f"No such setting {key!r}.")
     # generic → accepted
@@ -179,6 +183,24 @@ def test_set_rejects_unknown_key():
 def test_set_accepts_generic_key():
     result = _validate_settable_key("autoUnpinOnArchive")
     assert result is None
+
+
+@pytest.mark.parametrize("key", ["approvalTimeoutAction", "approvalTimeoutSeconds"])
+def test_approval_timeout_keys_are_refused_by_the_real_gate(key, capsys):
+    import typer
+    from twicc.cli.settings._keys import classify_key
+    from twicc.cli.settings.command import _reject_key
+    assert classify_key(key) == "human_only"
+    with pytest.raises(typer.Exit):
+        _reject_key(key)
+    captured = capsys.readouterr()
+    assert "human_only" in captured.out + captured.err
+    assert "human-only" in captured.out + captured.err
+
+
+def test_settings_dump_hides_approval_timeout_keys():
+    from twicc.cli.settings.command import build_settings_dump
+    assert "approvalTimeoutAction" not in orjson.dumps(build_settings_dump()).decode()
 
 
 # ---------------------------------------------------------------------------
@@ -741,6 +763,14 @@ def _get_schema_entries(build_result: dict) -> list[dict]:
     for group in build_result["groups"].values():
         entries.extend(group)
     return entries
+
+
+def test_info_settings_marks_approval_timeout_keys_human_only():
+    from twicc.cli.info.settings import build
+    entries = {e["key"]: e for e in _get_schema_entries(build())}
+    for key in ("approvalTimeoutAction", "approvalTimeoutSeconds"):
+        assert entries[key]["owner"] == "human_only"
+        assert "UI-only" not in entries[key]["hint"]
 
 
 def test_info_settings_generic_key_has_correct_type_and_default():

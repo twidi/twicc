@@ -1,8 +1,13 @@
 """Pure helpers for the generic `twicc settings set/unset/get` backbone."""
 from __future__ import annotations
 
+from twicc.approval_timeout import ACTION_KEY, SECONDS_KEY
+
 # Keys excluded from CLI mutation (visual-only or internal).
 EXCLUDED_KEYS = frozenset({"defaultLayoutId", "_version"})
+# Keys only a human may change, in the settings UI: an agent must not change
+# the rule applied to its own approval requests. Refused by `get`/`set`/`unset`.
+HUMAN_ONLY_KEYS = frozenset({ACTION_KEY, SECONDS_KEY})
 # Keys owned by dedicated sub-commands.
 PROVIDER_KEYS = frozenset({"defaultProvider", "disabledProviders",
                            "orchestrationDisabledProviders"})
@@ -16,9 +21,9 @@ NOTIFICATION_KEYS = frozenset({"externalNotificationTargets"})
 #
 # INVARIANT: the key set here must equal the set of keys that classify as
 # "generic" (every cross-provider key in ``SYNCED_SETTINGS_DEFAULTS`` that is
-# not excluded / provider / notifications). A new generic synced setting MUST
-# get an entry here — ``tests/test_settings_cli.py`` enforces this so the help
-# never drifts out of sync.
+# not excluded / provider / notifications / human-only). A new generic synced
+# setting MUST get an entry here — ``tests/test_settings_cli.py`` enforces this
+# so the help never drifts out of sync.
 GENERIC_KEY_DESCRIPTIONS: dict[str, str] = {
     "summaryModel": "Model used for message summaries: auto, haiku, luna, or openrouter. Invalid values use auto.",
     "timelineSpeechFinalOnly": "Read only end-of-turn messages automatically in timeline speech; manual reading remains available.",
@@ -60,7 +65,7 @@ def _provider_prefixed(key: str) -> bool:
 
 
 def classify_key(key: str) -> str:
-    """One of: generic | provider | notifications | excluded | unknown."""
+    """One of: generic | provider | notifications | excluded | human_only | unknown."""
     from twicc.synced_settings import SYNCED_SETTINGS_DEFAULTS
     if key in EXCLUDED_KEYS:
         return "excluded"
@@ -68,6 +73,8 @@ def classify_key(key: str) -> str:
         return "provider"
     if key in NOTIFICATION_KEYS:
         return "notifications"
+    if key in HUMAN_ONLY_KEYS:
+        return "human_only"
     if key in SYNCED_SETTINGS_DEFAULTS:
         return "generic"
     return "unknown"

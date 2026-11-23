@@ -65,9 +65,10 @@ def fast_timer(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_the_message_names_the_delay_in_minutes():
+def test_the_message_names_no_delay():
     assert AUTO_DENY_DELAY_SECONDS == 120
-    assert "within 2 minutes" in AUTO_DENY_MESSAGE
+    assert "in time" in AUTO_DENY_MESSAGE
+    assert "minute" not in AUTO_DENY_MESSAGE and "second" not in AUTO_DENY_MESSAGE
     assert "find another way" in AUTO_DENY_MESSAGE
 
 
