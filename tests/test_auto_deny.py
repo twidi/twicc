@@ -421,8 +421,12 @@ def test_request_created_before_an_interrupt_is_armed_deny(timeout):
     timeout("approve")
     agent = _make_agent()
     asyncio.run(agent.note_interrupt_requested(stop=False))
+    # Lift the approve block (rule 1b): only the "covered" rule (rule 1) can deny now.
+    agent._note_external_send()
+    assert agent._approve_blocked is False
     outcome = asyncio.run(agent._await_armable_request(_request(), _values(origin_at=time.time() - 60)))
     assert outcome.response is DENY
+    assert outcome.resolution is AutoResolution.TIMER_DENY
 
 
 def test_request_created_after_an_interrupt_is_blocked_until_the_next_message(timeout):
