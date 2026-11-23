@@ -3986,6 +3986,7 @@
     "backend.claude.final_title_drain_incomplete": "El vaciado final del título de Claude está incompleto",
     "backend.claude.native_manifest_mismatch": "Las partes nativas no coinciden con las entradas del manifiesto inline",
     "backend.codex.actionDenied": "El usuario denegó esta acción",
+    "backend.codex.actionAutoDenied": "TwiCC denegó esta acción automáticamente: nadie respondió a tiempo",
     "backend.codex.agentDead": "No se puede enviar el mensaje: el agente está detenido",
     "backend.codex.agentStateCannotSend": "No se puede enviar el mensaje: el agente está en el estado {state}",
     "backend.codex.appServerClosed": "El app-server de Codex se detuvo de forma inesperada.",

@@ -4,12 +4,16 @@ Design: ``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md``.
 """
 
 import asyncio
+import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from openai_codex.errors import InvalidRequestError
 
 from twicc.agent import base_agent as base_agent_module
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
 
@@ -138,3 +142,174 @@ def test_rejected_turn_start_keeps_the_previous_mode(monkeypatch):
         asyncio.run(agent._open_turn([]))
 
     assert agent._codex_policy_mode == "auto"
+
+
+# --- Follow-up: label, inject, interrupt rule (spec §4 step 5, §5.3, §6) -----
+
+def _label_key(agent, item_id="exec-1"):
+    return agent._user_terminated_tool_ids[item_id].ui_message["key"]
+
+
+def _auto_deny(agent, params, method=COMMAND):
+    """Run one request to its auto-deny, then let every inject task finish."""
+    async def run():
+        task, _ = await _ask(agent, method, params)
+        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+
+    asyncio.run(run())
+
+
+def _capture_agent_warnings(monkeypatch):
+    """Re-enable the agent logger: a logging reconfiguration in an earlier test
+    (``disable_existing_loggers`` in ``settings_test``) can leave it disabled."""
+    monkeypatch.setattr(logging.getLogger("twicc.providers.codex.agent.agent"), "disabled", False)
+
+
+async def _never_returns(*args, **kwargs):
+    await asyncio.Event().wait()
+
+
+def test_auto_deny_labels_and_injects_on_request_thread(monkeypatch):
+    agent = _agent(monkeypatch)
+    _auto_deny(agent, _params(thread_id="child-thread"))
+    agent._thread.inject_message.assert_awaited_once_with(
+        AUTO_DENY_MESSAGE, role="developer", thread_id="child-thread")
+    assert _label_key(agent) == "backend.codex.actionAutoDenied"
+
+
+def test_handler_returns_without_waiting_for_inject(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._thread.inject_message = AsyncMock(side_effect=_never_returns)
+
+    async def run():
+        task, _ = await _ask(agent)
+        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert len(agent._auto_deny_inject_tasks) == 1
+        for pending_task in agent._auto_deny_inject_tasks:
+            pending_task.cancel()
+
+    asyncio.run(run())
+
+
+def test_user_decline_is_not_an_auto_deny(monkeypatch):
+    agent = _agent(monkeypatch, delay=100)
+
+    async def run():
+        task, pending = await _ask(agent)
+        agent.resolve_pending_request(pending.request_id, {"decision": "decline"})
+        assert await task == {"decision": "decline"}
+
+    asyncio.run(run())
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.actionDenied"
+
+
+def test_main_thread_interrupt_skips_inject_and_keeps_label(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._user_terminated_tool_ids["exec-1"] = "existing interrupt label"
+    agent._soft_interrupt_requested_at_ms = 2_000
+    _auto_deny(agent, _params(started_at_ms=1_000))
+    agent._thread.inject_message.assert_not_awaited()
+    assert agent._user_terminated_tool_ids["exec-1"] == "existing interrupt label"
+
+
+def test_queued_request_created_before_interrupt_gets_interrupt_label(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = 2_000
+    _auto_deny(agent, _params(started_at_ms=1_000))
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+def test_interrupt_before_request_creation_does_not_skip_inject(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = 1_000
+    _auto_deny(agent, _params(started_at_ms=2_000))
+    agent._thread.inject_message.assert_awaited_once()
+
+
+def test_sub_agent_request_gets_inject_despite_main_interrupt(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = 2_000
+    _auto_deny(agent, _params(thread_id="child-thread", started_at_ms=1_000))
+    agent._thread.inject_message.assert_awaited_once()
+    assert _label_key(agent) == "backend.codex.actionAutoDenied"
+
+
+def test_missing_started_at_falls_back_to_arrival_time(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = float("inf")  # after any arrival
+    _auto_deny(agent, _params())  # no startedAtMs
+    agent._thread.inject_message.assert_not_awaited()
+
+
+def test_missing_started_at_with_older_interrupt_still_injects(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = (time.time() - 60) * 1000  # before the arrival
+    _auto_deny(agent, _params())  # no startedAtMs
+    agent._thread.inject_message.assert_awaited_once()
+
+
+def test_v2_sub_agent_refusal_is_not_a_warning(monkeypatch, caplog):
+    _capture_agent_warnings(monkeypatch)
+    agent = _agent(monkeypatch)
+    agent._thread.inject_message = AsyncMock(side_effect=InvalidRequestError(
+        -32600, "direct app-server input is not allowed for multi-agent v2 sub-agents"))
+    _auto_deny(agent, _params(thread_id="child-thread"))
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_other_inject_failure_is_a_warning(monkeypatch, caplog):
+    _capture_agent_warnings(monkeypatch)
+    agent = _agent(monkeypatch)
+    agent._thread.inject_message = AsyncMock(side_effect=RuntimeError("transport closed"))
+    _auto_deny(agent, _params())
+    assert [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_kill_during_wait_sends_nothing(monkeypatch):
+    agent = _agent(monkeypatch, delay=100)
+
+    async def run():
+        task, _ = await _ask(agent)
+        agent._cancel_all_pending_futures()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    agent._thread.inject_message.assert_not_awaited()
+    assert "exec-1" not in agent._user_terminated_tool_ids
+
+
+def test_soft_interrupt_stamps_before_its_rpc_returns(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._completion_interrupt_candidate = AsyncMock(return_value=False)
+
+    async def run():
+        release = asyncio.Event()
+
+        async def blocked_interrupt():
+            await release.wait()
+
+        agent._current_turn = SimpleNamespace(interrupt=AsyncMock(side_effect=blocked_interrupt))
+        task = asyncio.create_task(agent.soft_interrupt())
+        for _ in range(50):
+            if agent._soft_interrupt_requested_at_ms is not None:
+                break
+            await asyncio.sleep(0)
+        assert agent._soft_interrupt_requested_at_ms is not None
+        assert not task.done()
+        release.set()
+        assert await task is True
+
+    asyncio.run(run())
+
+
+def test_failed_soft_interrupt_restores_the_previous_stamp(monkeypatch):
+    agent = _agent(monkeypatch)
+    agent._soft_interrupt_requested_at_ms = 5.0
+    agent._completion_interrupt_candidate = AsyncMock(return_value=False)
+    agent._current_turn = SimpleNamespace(interrupt=AsyncMock(side_effect=RuntimeError("boom")))
+    assert asyncio.run(agent.soft_interrupt()) is False
+    assert agent._soft_interrupt_requested_at_ms == 5.0

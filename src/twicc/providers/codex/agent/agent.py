@@ -61,6 +61,7 @@ from asgiref.sync import sync_to_async
 
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, SendDeliveryError, StateChangeCallback
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import ShellExitEvidence
 from twicc.agent.shell_notice import (
@@ -145,6 +146,11 @@ _AUTO_DENY_METHODS = frozenset({
     "item/commandExecution/requestApproval",
     "item/fileChange/requestApproval",
 })
+
+# Codex refuses ``thread/inject_items`` on a multi-agent v2 sub-agent thread with
+# this message (``DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR`` in
+# ``codex-rs/app-server/src/request_processors/thread_input.rs``).
+_V2_SUBAGENT_DIRECT_INPUT_ERROR = "direct app-server input is not allowed for multi-agent v2 sub-agents"
 
 
 def _content_kwargs(content: AttachmentContent | None) -> dict[str, AttachmentContent]:
@@ -495,6 +501,11 @@ class CodexAgent(BaseAgent):
     # the running turn's policy.
     _codex_policy_mode: str | None = None
 
+    # Epoch milliseconds of the last soft interrupt TwiCC REQUESTED (set before
+    # its ``turn/interrupt`` RPC, which cannot return while an approval waits).
+    # The auto-deny compares it with a request's ``startedAtMs``.
+    _soft_interrupt_requested_at_ms: float | None = None
+
     # Bounded patience for an interrupted turn to unwind on its own — the
     # app-server emits ``turn/completed`` and finalizes its rollout — before we
     # tear the transport down. Mirrors Claude Code's ``wait_for_dead`` window so
@@ -524,6 +535,9 @@ class CodexAgent(BaseAgent):
         # The manager passes the trust-clamped settings it also sent to
         # thread/start or thread/resume.
         self._codex_policy_mode = settings.permission_mode
+        # Running sends of the auto-deny reason (``_handle_auto_deny``); each
+        # task removes itself when done.
+        self._auto_deny_inject_tasks: set[asyncio.Task] = set()
         # The committed composer attachments of a brand-new session's first
         # message: finished by the manager's ``_create_agent`` for the canonical
         # id, after the start kwargs were fixed. ``start`` consumes and clears
@@ -3103,6 +3117,10 @@ class CodexAgent(BaseAgent):
         # user" outputs may be written and picked up by the watcher during
         # the interrupt round-trip's await, so the termination signal must
         # already be in place. Rolled back below if the interrupt fails.
+        # Stamped before the RPC too: while an approval waits, the interrupt RPC
+        # cannot return, and the auto-deny of that approval reads this stamp.
+        previous_interrupt_ms = self._soft_interrupt_requested_at_ms
+        self._soft_interrupt_requested_at_ms = time.time() * 1000
         marked = self._mark_inflight_tools_user_terminated(
             ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"))
         try:
@@ -3113,6 +3131,7 @@ class CodexAgent(BaseAgent):
             # Interrupt failed → the turn keeps running and those tools may
             # still complete normally; undo the marks so a later genuine
             # completion isn't mislabelled as interrupted.
+            self._soft_interrupt_requested_at_ms = previous_interrupt_ms
             for item_id in marked:
                 self._user_terminated_tool_ids.pop(item_id, None)
             self._logger.warning(
@@ -4229,11 +4248,80 @@ class CodexAgent(BaseAgent):
         request = make_pending_request(method, enriched_params)
         auto_deny_response = await self._auto_deny_response_for(method)
         response = await self._await_pending_request(request, auto_deny_response=auto_deny_response)
-        # Record refusals in _user_terminated_tool_ids so the Codex compute
-        # can surface them as ToolResultLink.error when the matching
-        # function_call_output lands in the JSONL.
-        self._record_decision_outcome(method, params, response)
+        # The timer resolves the Future with this very object; a user answer is
+        # a new dict, so a user's own Deny at the deadline stays a user refusal.
+        if auto_deny_response is not None and response is auto_deny_response:
+            self._handle_auto_deny(params, request)
+        else:
+            # Record refusals in _user_terminated_tool_ids so the Codex compute
+            # can surface them as ToolResultLink.error when the matching
+            # function_call_output lands in the JSONL.
+            self._record_decision_outcome(method, params, response)
         return response
+
+    def _handle_auto_deny(self, params: dict | None, request: PendingRequest) -> None:
+        """Label the auto-denied item and start telling the model why (never awaits).
+
+        Runs while the SDK reader thread still waits for this handler, so the
+        reason is sent from a separate task: an RPC awaited here could never
+        read its response (spec 2026-11-23 codex-yolo auto-deny §2.5, §4).
+
+        After a soft interrupt of the main thread, requested after Codex created
+        this request (``startedAtMs``; the request can reach TwiCC later, queued
+        behind another one), the turn was aborted: no reason is sent (it would
+        tell the model, at the next turn, that nobody answered), and the item
+        keeps or gets the interrupt label. Sub-agent turns survive that
+        interrupt (Codex does not cascade it), so their requests get the reason.
+        """
+        params = params or {}
+        item_id = params.get("itemId")
+        thread_id = params.get("threadId")
+        started_at = params.get("startedAtMs")
+        started_ms = started_at if isinstance(started_at, int) else request.created_at * 1000
+        is_main_thread = self._thread is not None and thread_id == self._thread.id
+        interrupt_ms = self._soft_interrupt_requested_at_ms
+        if is_main_thread and interrupt_ms is not None and interrupt_ms >= started_ms:
+            if isinstance(item_id, str) and item_id:
+                self._user_terminated_tool_ids.setdefault(
+                    item_id, ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"),
+                )
+            self._logger.info(
+                "[session %s] Auto-denied %s after a soft interrupt: no reason sent",
+                self.session_id, request.request_id,
+            )
+            return
+        if isinstance(item_id, str) and item_id:
+            self._user_terminated_tool_ids[item_id] = ui_message_text(
+                "TwiCC denied this action automatically: nobody answered in time",
+                "backend.codex.actionAutoDenied",
+            )
+        if not isinstance(thread_id, str) or not thread_id or self._thread is None:
+            return
+        task = asyncio.get_running_loop().create_task(self._send_auto_deny_reason(thread_id))
+        self._auto_deny_inject_tasks.add(task)
+        task.add_done_callback(self._auto_deny_inject_tasks.discard)
+
+    async def _send_auto_deny_reason(self, thread_id: str) -> None:
+        """Tell the model on ``thread_id`` why its action was denied (spec §4.2).
+
+        The ``decline`` alone already keeps the agent working, so a failure is
+        only logged. A multi-agent v2 sub-agent refuses any direct input: that
+        refusal is expected, not a warning.
+        """
+        try:
+            await self._thread.inject_message(AUTO_DENY_MESSAGE, role="developer", thread_id=thread_id)
+        except Exception as exc:
+            if isinstance(exc, JsonRpcError) and _V2_SUBAGENT_DIRECT_INPUT_ERROR in (exc.message or ""):
+                self._logger.debug(
+                    "[session %s] Auto-deny reason not sent to v2 sub-agent thread %s: %s",
+                    self.session_id, thread_id, exc.message,
+                )
+                return
+            self._logger.warning(
+                "[session %s] Auto-deny reason not sent to thread %s: %s", self.session_id, thread_id, exc,
+            )
+        else:
+            self._logger.info("[session %s] Auto-deny reason sent to thread %s", self.session_id, thread_id)
 
     def _enrich_params_with_item_payload(
         self, method: str, params: dict | None,

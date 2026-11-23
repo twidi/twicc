@@ -3986,6 +3986,7 @@
     "backend.claude.final_title_drain_incomplete": "Le drainage final du titre Claude est incomplet",
     "backend.claude.native_manifest_mismatch": "Les parties natives ne correspondent pas aux entrées du manifeste inline",
     "backend.codex.actionDenied": "L'utilisateur a refusé cette action",
+    "backend.codex.actionAutoDenied": "TwiCC a refusé cette action automatiquement : personne n'a répondu à temps",
     "backend.codex.agentDead": "Impossible d'envoyer le message : l'agent est arrêté",
     "backend.codex.agentStateCannotSend": "Impossible d'envoyer le message : l'agent est à l'état {state}",
     "backend.codex.appServerClosed": "L'app-server Codex s'est arrêté de manière inattendue.",
