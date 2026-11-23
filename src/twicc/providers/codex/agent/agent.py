@@ -61,7 +61,7 @@ from asgiref.sync import sync_to_async
 
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, SendDeliveryError, StateChangeCallback
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, ArmableValues, AutoResolution
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import ShellExitEvidence
 from twicc.agent.shell_notice import (
@@ -3122,6 +3122,7 @@ class CodexAgent(BaseAgent):
         # cannot return, and the auto-deny of that approval reads this stamp.
         previous_interrupt_ms = self._soft_interrupt_requested_at_ms
         self._soft_interrupt_requested_at_ms = time.time() * 1000
+        self._release_main_thread_approvals()
         marked = self._mark_inflight_tools_user_terminated(
             ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"))
         try:
@@ -3144,6 +3145,27 @@ class CodexAgent(BaseAgent):
             self.session_id, len(marked),
         )
         return True
+
+    def _release_main_thread_approvals(self) -> None:
+        """Rule 2: decline at once the main-thread action approvals pending at a soft interrupt.
+
+        Spec 2026-11-23 setting §4.1. Codex drops them with the aborted main
+        turn, so a late answer runs nothing, but each open wait blocks the SDK
+        reader thread: the interrupt and the turn end could not be read. Only in
+        the session's Codex mode ``yolo``; sub-agent requests keep waiting
+        (Codex does not cascade the interrupt). The handler labels each one.
+        Requests still queued in the SDK pipe meet ``_is_released_on_arrival``.
+        """
+        if self._codex_policy_mode != "yolo" or self._thread is None:
+            return
+        main_thread_id = self._thread.id
+        # The release changes ``_pending_requests``: iterate over a copy.
+        for pending in list(self._pending_requests.values()):
+            if (
+                pending.tool_name in ("commandExecution", "fileChange")
+                and pending.tool_input.get("threadId") == main_thread_id
+            ):
+                self._release_pending_request(pending.request_id, {"decision": "decline"})
 
     def _mark_inflight_tools_user_terminated(self, reason: str) -> list[str]:
         """Mark every in-flight cancellable tool as user-terminated.
@@ -4258,18 +4280,38 @@ class CodexAgent(BaseAgent):
             )
             return auto_approve_response_for(method)
         request = make_pending_request(method, enriched_params)
-        auto_deny_response = await self._auto_deny_response_for(method)
-        response = await self._await_pending_request(request, auto_deny_response=auto_deny_response)
-        # The timer resolves the Future with this very object; a user answer is
-        # a new dict, so a user's own Deny at the deadline stays a user refusal.
-        if auto_deny_response is not None and response is auto_deny_response:
-            self._handle_auto_deny(params, request)
-        else:
+        # The trust read inside is the only ``await`` before the registration. It
+        # runs first: a soft interrupt that lands during it is seen by the sync
+        # check below, and nothing awaits between that check and the
+        # registration in ``_await_armable_request`` (spec 2026-11-23 setting §4.1).
+        values = await self._armable_values_for(method, params, request)
+        if values is None:
+            response = await self._await_pending_request(request)
             # Record refusals in _user_terminated_tool_ids so the Codex compute
             # can surface them as ToolResultLink.error when the matching
             # function_call_output lands in the JSONL.
             self._record_decision_outcome(method, params, response)
-        return response
+            return response
+        if self._is_released_on_arrival(method, params, request):
+            # Rule 2: Codex already dropped this approval with the aborted main
+            # turn. Release it without registering it, so the reader thread
+            # can read the interrupt and the turn end.
+            self._label_interrupted(params)
+            self._logger.info(
+                "[session %s] Declining %s request %s at once: queued before a soft interrupt",
+                self.session_id, request.tool_name, request.request_id,
+            )
+            return {"decision": "decline"}
+        outcome = await self._await_armable_request(request, values)
+        if outcome.resolution is AutoResolution.TIMER_DENY:
+            self._handle_auto_deny(params, request)
+        elif outcome.resolution is AutoResolution.RELEASED:
+            # Rule 2 or rule 3: like an interrupt or a kill, no reason is sent.
+            self._label_interrupted(params)
+        else:
+            # A human answer, or an automatic approve, which records nothing.
+            self._record_decision_outcome(method, params, outcome.response)
+        return outcome.response
 
     def _handle_auto_deny(self, params: dict | None, request: PendingRequest) -> None:
         """Label the auto-denied item and start telling the model why (never awaits).
@@ -4288,15 +4330,8 @@ class CodexAgent(BaseAgent):
         params = params or {}
         item_id = params.get("itemId")
         thread_id = params.get("threadId")
-        started_at = params.get("startedAtMs")
-        started_ms = started_at if isinstance(started_at, int) else request.created_at * 1000
-        is_main_thread = self._thread is not None and thread_id == self._thread.id
-        interrupt_ms = self._soft_interrupt_requested_at_ms
-        if is_main_thread and interrupt_ms is not None and interrupt_ms >= started_ms:
-            if isinstance(item_id, str) and item_id:
-                self._user_terminated_tool_ids.setdefault(
-                    item_id, ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"),
-                )
+        if self._is_main_thread_request_before_soft_interrupt(params, request):
+            self._label_interrupted(params)
             self._logger.info(
                 "[session %s] Auto-denied %s after a soft interrupt: no reason sent",
                 self.session_id, request.request_id,
@@ -4312,6 +4347,43 @@ class CodexAgent(BaseAgent):
         task = asyncio.get_running_loop().create_task(self._send_auto_deny_reason(thread_id))
         self._auto_deny_inject_tasks.add(task)
         task.add_done_callback(self._auto_deny_inject_tasks.discard)
+
+    def _is_main_thread_request_before_soft_interrupt(self, params: dict, request: PendingRequest) -> bool:
+        """Whether ``params`` belong to the main thread and a soft interrupt came after Codex created them.
+
+        Codex's ``startedAtMs`` dates the creation; without it, the arrival in
+        TwiCC (``request.created_at``) stands for it. An interrupt at the same
+        instant counts.
+        """
+        if self._thread is None or params.get("threadId") != self._thread.id:
+            return False
+        interrupt_ms = self._soft_interrupt_requested_at_ms
+        if interrupt_ms is None:
+            return False
+        started_at = params.get("startedAtMs")
+        started_ms = started_at if isinstance(started_at, int) else request.created_at * 1000
+        return interrupt_ms >= started_ms
+
+    def _is_released_on_arrival(self, method: str, params: dict | None, request: PendingRequest) -> bool:
+        """Rule 2 for a queued request: a main-thread action request created before a soft interrupt.
+
+        Spec 2026-11-23 setting §4.1. Codex dropped it with the aborted main
+        turn, so it resolves at once with ``decline``, whatever the action
+        setting. Only in the session's Codex mode ``yolo``: other modes are
+        outside this feature. Sync, so no interrupt can land between this
+        check and the registration that follows it.
+        """
+        if self._codex_policy_mode != "yolo" or method not in _AUTO_DENY_METHODS:
+            return False
+        return self._is_main_thread_request_before_soft_interrupt(params or {}, request)
+
+    def _label_interrupted(self, params: dict | None) -> None:
+        """Give the request's item the interrupt label, unless it has a label already."""
+        item_id = (params or {}).get("itemId")
+        if isinstance(item_id, str) and item_id:
+            self._user_terminated_tool_ids.setdefault(
+                item_id, ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"),
+            )
 
     async def _send_auto_deny_reason(self, thread_id: str) -> None:
         """Tell the model on ``thread_id`` why its action was denied (spec §4.2).
@@ -4411,20 +4483,26 @@ class CodexAgent(BaseAgent):
 
         return await sync_to_async(project_is_untrusted)(self.project_id)
 
-    async def _auto_deny_response_for(self, method: str) -> dict | None:
-        """The deny value that arms the auto-deny of this request, else ``None``.
+    async def _armable_values_for(
+        self, method: str, params: dict | None, request: PendingRequest,
+    ) -> ArmableValues | None:
+        """The deny and approve values that make this request armable, else ``None``.
 
-        Armed for the two action methods when the session's Codex mode is
+        Armable for the two action methods when the session's Codex mode is
         ``yolo`` in a trusted project (spec 2026-11-23 codex-yolo auto-deny §3).
-        Read once, when the request reaches TwiCC. A NEW dict per request: the
-        handler recognizes its own auto-deny by identity, a user answer being
-        another object. The trust read runs only for a candidate.
+        Read once, when the request reaches TwiCC. The trust read runs only for
+        a candidate. The approve value accepts this request only, never "for
+        session" (spec 2026-11-23 setting §4). ``origin_at`` is when Codex created
+        the request (``startedAtMs``), else its arrival in TwiCC: an interrupt
+        compares with it.
         """
         if method not in _AUTO_DENY_METHODS or self._codex_policy_mode != "yolo":
             return None
         if await self._project_untrusted_now():
             return None
-        return {"decision": "decline"}
+        started_at = (params or {}).get("startedAtMs")
+        origin_at = started_at / 1000 if isinstance(started_at, int) else request.created_at
+        return ArmableValues({"decision": "decline"}, {"decision": "accept"}, origin_at)
 
     # Item types from ``_items_by_id`` that produce a ``function_call_output``
     # in the JSONL (and therefore can be matched by ``_user_terminated_tool_ids``).
@@ -4447,7 +4525,8 @@ class CodexAgent(BaseAgent):
         """If the user refused the request, mark the matching itemId(s).
 
         Called from ``_async_approval_handler`` immediately after
-        ``_await_pending_request`` returns. Three refusal shapes:
+        ``_await_pending_request`` or ``_await_armable_request`` returns (never
+        after an automatic deny or a release). Three refusal shapes:
 
         - ``commandExecution`` / ``fileChange`` with ``decision == "decline"``:
           mark just the current itemId.

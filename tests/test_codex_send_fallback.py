@@ -301,3 +301,32 @@ def test_shutdown_during_old_stream_drain_does_not_resurrect_agent():
         finally:
             await cleanup(agent)
     asyncio.run(run())
+
+
+# Approval timeout setting, rule 1b (spec 2026-11-23 setting §4.1): only an external send lifts the block.
+
+
+def test_send_lifts_the_approve_block():
+    async def run():
+        agent, _, _ = fixture()
+        agent._approve_blocked = True
+        try:
+            with patch("twicc.providers.codex.agent.agent.apply_pending_context", side_effect=lambda _, text: text):
+                assert await agent.send("Follow-up") is True
+            assert agent._approve_blocked is False
+        finally:
+            await cleanup(agent)
+    asyncio.run(run())
+
+
+def test_shell_notice_keeps_the_approve_block():
+    async def run():
+        agent, _, _ = fixture()
+        agent._approve_blocked = True
+        try:
+            with patch("twicc.providers.codex.agent.agent.apply_pending_context", side_effect=lambda _, text: text):
+                assert await agent.send("notice", shell_notice=True) is True
+            assert agent._approve_blocked is True
+        finally:
+            await cleanup(agent)
+    asyncio.run(run())

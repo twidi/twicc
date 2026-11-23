@@ -29,7 +29,6 @@ from twicc.agent.completion_types import CompletionCandidate, CompletionInput, C
 from twicc.agent.semantic_types import EndingContext, EndingResolution, SourceScope
 from twicc.agent.auto_deny import (
     AUTO_DENY_CHECK_INTERVAL_SECONDS,
-    AUTO_DENY_DELAY_SECONDS,
     ArmableValues,
     ArmedOutcome,
     AutoResolution,
@@ -1216,10 +1215,8 @@ class BaseAgent(StopOriginMixin):
             sorted(self._pending_requests.values(), key=lambda r: r.created_at)
         )
 
-    async def _await_pending_request(
-        self, request: PendingRequest, *, auto_deny_response: Any = None,
-    ) -> Any:
-        """Register a pending request, broadcast, wait for resolution, return raw response.
+    async def _await_pending_request(self, request: PendingRequest) -> Any:
+        """Register an unarmed pending request, broadcast, wait for resolution, return raw response.
 
         Provider subclasses construct the ``PendingRequest`` (which knows the
         provider-specific ``tool_name`` / ``tool_input`` / suggestions) and
@@ -1227,27 +1224,15 @@ class BaseAgent(StopOriginMixin):
         by ``resolve_pending_request`` when the WS layer routes a user decision
         back, or via ``_cancel_all_pending_futures`` on kill.
 
-        ``auto_deny_response`` arms the auto-deny (``twicc.agent.auto_deny``):
-        the request gets ``auto_deny_at = created_at + AUTO_DENY_DELAY_SECONDS``
-        and the Future resolves with this provider-specific deny value when
-        nobody answers by then. ``None`` (the default) leaves it unarmed.
-        An armable request whose action and delay follow the user's setting
-        goes through ``_await_armable_request`` instead.
+        The request waits for the human with no deadline. An armable request,
+        whose action and delay follow the user's setting, goes through
+        ``_await_armable_request`` instead.
 
         The return type is ``Any`` because each provider's wire decision is its
         own type — the caller in the subclass casts.
         """
-        values = None
-        if auto_deny_response is not None:
-            request = replace(
-                request,
-                auto_deny_at=request.created_at + AUTO_DENY_DELAY_SECONDS,
-                auto_action="deny",
-                auto_deny_delay=AUTO_DENY_DELAY_SECONDS,
-            )
-            values = ArmableValues(auto_deny_response, None, request.created_at)
         try:
-            return await self._wait_for_pending_request(request, values)
+            return await self._wait_for_pending_request(request, None)
         finally:
             # This path does not report how the wait ended: drop the record, if any.
             self._pending_resolutions.pop(request.request_id, None)

@@ -15,6 +15,7 @@ from openai_codex.errors import InvalidRequestError
 from twicc.agent import AgentState
 from twicc.agent import base_agent as base_agent_module
 from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
+from twicc.approval_timeout import ApprovalTimeout
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
 
@@ -32,8 +33,8 @@ def _params(method=COMMAND, *, thread_id=MAIN, item_id="exec-1", started_at_ms=N
     return params
 
 
-def _agent(monkeypatch, mode="yolo", *, untrusted=False, delay=0.2) -> CodexAgent:
-    monkeypatch.setattr(base_agent_module, "AUTO_DENY_DELAY_SECONDS", delay)
+def _agent(monkeypatch, mode="yolo", *, untrusted=False, delay=0.2, action="deny") -> CodexAgent:
+    monkeypatch.setattr(base_agent_module, "read_approval_timeout", lambda: ApprovalTimeout(action, delay))
     agent = CodexAgent(MAIN, "project", "/tmp", AgentSettings(permission_mode=mode),
                        AsyncMock(), SimpleNamespace(id=MAIN, inject_message=AsyncMock()), work_dirs=[])
     agent._notify_state_change = AsyncMock()
@@ -214,11 +215,21 @@ def test_user_decline_is_not_an_auto_deny(monkeypatch):
     assert _label_key(agent) == "backend.codex.actionDenied"
 
 
+def _released_on_arrival(agent, params):
+    """Run one request that rule 2 releases on arrival: it never registers."""
+    result = asyncio.run(asyncio.wait_for(agent._async_approval_handler(COMMAND, params), 1))
+    assert result == {"decision": "decline"}
+    assert agent.pending_requests == ()
+    # A registration broadcasts the process state: none happened.
+    agent._notify_state_change.assert_not_awaited()
+    assert agent._auto_deny_inject_tasks == set()
+
+
 def test_main_thread_interrupt_skips_inject_and_keeps_label(monkeypatch):
     agent = _agent(monkeypatch)
     agent._user_terminated_tool_ids["exec-1"] = "existing interrupt label"
     agent._soft_interrupt_requested_at_ms = 2_000
-    _auto_deny(agent, _params(started_at_ms=1_000))
+    _released_on_arrival(agent, _params(started_at_ms=1_000))
     agent._thread.inject_message.assert_not_awaited()
     assert agent._user_terminated_tool_ids["exec-1"] == "existing interrupt label"
 
@@ -226,7 +237,7 @@ def test_main_thread_interrupt_skips_inject_and_keeps_label(monkeypatch):
 def test_queued_request_created_before_interrupt_gets_interrupt_label(monkeypatch):
     agent = _agent(monkeypatch)
     agent._soft_interrupt_requested_at_ms = 2_000
-    _auto_deny(agent, _params(started_at_ms=1_000))
+    _released_on_arrival(agent, _params(started_at_ms=1_000))
     agent._thread.inject_message.assert_not_awaited()
     assert _label_key(agent) == "backend.codex.turnInterrupted"
 
@@ -249,7 +260,7 @@ def test_sub_agent_request_gets_inject_despite_main_interrupt(monkeypatch):
 def test_missing_started_at_falls_back_to_arrival_time(monkeypatch):
     agent = _agent(monkeypatch)
     agent._soft_interrupt_requested_at_ms = float("inf")  # after any arrival
-    _auto_deny(agent, _params())  # no startedAtMs
+    _released_on_arrival(agent, _params())  # no startedAtMs
     agent._thread.inject_message.assert_not_awaited()
 
 
@@ -296,7 +307,7 @@ def test_inject_failure_after_the_agent_died_is_not_a_warning(monkeypatch, caplo
 def test_interrupt_at_the_request_creation_instant_skips_inject(monkeypatch):
     agent = _agent(monkeypatch)
     agent._soft_interrupt_requested_at_ms = 1_000
-    _auto_deny(agent, _params(started_at_ms=1_000))
+    _released_on_arrival(agent, _params(started_at_ms=1_000))
     agent._thread.inject_message.assert_not_awaited()
 
 
@@ -369,3 +380,87 @@ def test_approval_bridge_logs_carry_the_codex_provider_tag(monkeypatch):
     agent._thread.inject_message = AsyncMock(side_effect=record_tag)
     _auto_deny(agent, _params())
     assert seen == ["codex"]
+
+
+# --- Approval timeout setting: approve, and rule 2 (spec 2026-11-23 setting §4, §4.1, §5.2)
+
+
+def test_approve_accepts_without_label_or_inject(monkeypatch):
+    agent = _agent(monkeypatch, action="approve")
+
+    async def run():
+        task, _ = await _ask(agent)
+        return await asyncio.wait_for(task, 5)
+
+    assert asyncio.run(run()) == {"decision": "accept"}
+    agent._thread.inject_message.assert_not_awaited()
+    assert "exec-1" not in agent._user_terminated_tool_ids
+
+
+def test_sub_agent_approve_after_main_interrupt_is_denied_with_reason(monkeypatch):
+    agent = _agent(monkeypatch, action="approve")
+
+    async def run():
+        task, _ = await _ask(agent, params=_params(thread_id="child-thread", started_at_ms=1_000))
+        await agent.note_interrupt_requested(stop=False)
+        agent._soft_interrupt_requested_at_ms = 2_000
+        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+
+    asyncio.run(run())
+    agent._thread.inject_message.assert_awaited_once()
+
+
+@pytest.mark.parametrize("action", ["deny", "approve", "wait"])
+def test_soft_interrupt_releases_main_thread_requests_at_once(monkeypatch, action):
+    agent = _agent(monkeypatch, action=action, delay=100)
+    agent._completion_interrupt_candidate = AsyncMock(return_value=False)
+    agent._current_turn = SimpleNamespace(interrupt=AsyncMock())
+
+    async def run():
+        task, _ = await _ask(agent)
+        await agent.soft_interrupt()
+        return await asyncio.wait_for(task, 1)
+
+    assert asyncio.run(run()) == {"decision": "decline"}
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+def test_soft_interrupt_keeps_sub_agent_requests_waiting(monkeypatch):
+    agent = _agent(monkeypatch, action="wait")
+    agent._completion_interrupt_candidate = AsyncMock(return_value=False)
+    agent._current_turn = SimpleNamespace(interrupt=AsyncMock())
+
+    async def run():
+        task, pending = await _ask(agent, params=_params(thread_id="child-thread"))
+        await agent.soft_interrupt()
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        agent.resolve_pending_request(pending.request_id, {"decision": "accept"})
+        await task
+
+    asyncio.run(run())
+
+
+def test_sub_agent_request_after_interrupt_is_denied_until_next_message(monkeypatch):
+    agent = _agent(monkeypatch, action="approve")
+
+    async def run():
+        await agent.note_interrupt_requested(stop=False)
+        result = await asyncio.wait_for(agent._async_approval_handler(
+            COMMAND, _params(thread_id="child-thread", started_at_ms=int(time.time() * 1000) + 1_000)), 5)
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+        return result
+
+    assert asyncio.run(run()) == {"decision": "decline"}
+
+
+def test_queued_main_thread_request_after_interrupt_is_released(monkeypatch):
+    agent = _agent(monkeypatch, action="wait")
+    agent._soft_interrupt_requested_at_ms = 2_000
+    result = asyncio.run(asyncio.wait_for(
+        agent._async_approval_handler(COMMAND, _params(started_at_ms=1_000)), 1))
+    assert result == {"decision": "decline"}
+    assert agent.pending_requests == ()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
