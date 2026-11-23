@@ -533,7 +533,7 @@ test('ownership matrix: every cleanup caller uses its required operation', () =>
 
     const input = read('../components/message/MessageInput.vue')
     assert.match(between(input, 'function handleCancel(', '\n}\n'), /deleteDraftSession\(props\.sessionId, \{ releaseAttachments: true \}\)/)
-    assert.match(between(input, 'async function handleReset(', '\n}\n'), /releaseComposerAttachments\(props\.sessionId\)/)
+    assert.match(between(input, 'function clearAttachments(', '\n}\n'), /releaseComposerAttachments\(props\.sessionId\)/)
     assert.match(between(input, 'function removeAllAttachments(', '\n}\n'), /releaseComposerAttachments\(props\.sessionId\)/)
     const send = between(input, 'async function handleSend(', '\n}\n')
     assert.match(send, /deleteDraftSession\(props\.sessionId, \{ keepInStore: true \}\)/)

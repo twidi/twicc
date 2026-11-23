@@ -1851,40 +1851,82 @@ function handleCancel() {
     }
 }
 
+/** Clear the textarea text and its stored draft message. */
+async function clearText() {
+    if (!messageText.value) return
+    messageText.value = ''
+    store.clearDraftMessage(props.sessionId)
+    if (textareaRef.value) {
+        textareaRef.value.value = ''
+        const inner = textareaRef.value.shadowRoot?.querySelector('textarea')
+        if (inner) inner.value = ''
+        await nextTick()
+        adjustTextareaHeight()
+    }
+}
+
+/** Clear the attachments: the composer's staged refs are released. */
+function clearAttachments() {
+    if (attachmentCount.value > 0) {
+        store.releaseComposerAttachments(props.sessionId)
+    }
+}
+
+/** Restore dropdowns to their reference values (active process or DB, including null). */
+function resetSettings() {
+    if (hasDropdownsChanged.value) {
+        settings.restoreSettings()
+    }
+}
+
+/**
+ * On a touch device the tap leaves focus on the button and the keyboard stays
+ * closed, so the user has to tap the textarea again to keep writing. Put the
+ * caret back in the emptied textarea. Callers use it only when text or
+ * attachments were actually cleared: a settings-only reset must not pop the
+ * keyboard. Pointer devices keep the current focus (the caret is one click away).
+ */
+function refocusAfterClear() {
+    if (settingsStore.isTouchDevice) {
+        requestFocus()
+    }
+}
+
 /**
  * Reset the form to its initial state: clear textarea text and attachments,
  * and restore dropdowns to their active (server-side) values.
  */
 async function handleReset() {
     const hadComposerContent = Boolean(messageText.value) || attachmentCount.value > 0
-    // Clear text if any
-    if (messageText.value) {
-        messageText.value = ''
-        store.clearDraftMessage(props.sessionId)
-        if (textareaRef.value) {
-            textareaRef.value.value = ''
-            const inner = textareaRef.value.shadowRoot?.querySelector('textarea')
-            if (inner) inner.value = ''
-            await nextTick()
-            adjustTextareaHeight()
-        }
-    }
-    // Clear attachments if any: the composer's staged refs are released.
-    if (attachmentCount.value > 0) {
-        store.releaseComposerAttachments(props.sessionId)
-    }
-    // Reset dropdowns to their reference values (active process or DB, including null)
-    if (hasDropdownsChanged.value) {
-        settings.restoreSettings()
-    }
-    // On a touch device the tap leaves focus on the button and the keyboard stays
-    // closed, so the user has to tap the textarea again to keep writing. Put the
-    // caret back in the emptied textarea. Only when something was actually cleared:
-    // a dropdowns-only reset must not pop the keyboard. Pointer devices keep the
-    // current focus (the caret is one click away).
-    if (hadComposerContent && settingsStore.isTouchDevice) {
-        requestFocus()
-    }
+    await clearText()
+    clearAttachments()
+    resetSettings()
+    if (hadComposerContent) refocusAfterClear()
+}
+
+// Entries of the clear menu (the arrow next to the Cancel/Clear/Reset button).
+// Each entry exists only when it has an effect.
+const canClearText = computed(() => Boolean(messageText.value))
+const canClearAttachments = computed(() => attachmentCount.value > 0)
+const canResetSettings = computed(() => hasDropdownsChanged.value)
+const clearMenuEntryCount = computed(() =>
+    Number(canClearText.value) + Number(canClearAttachments.value) + Number(canResetSettings.value)
+)
+// A draft's main button leaves the draft, so a single entry is already a
+// different action. Otherwise one entry would duplicate the main button.
+const showClearMenu = computed(() => clearMenuEntryCount.value >= (isDraft.value ? 1 : 2))
+const showClearButtons = computed(() =>
+    isDraft.value || Boolean(messageText.value.trim()) || attachmentCount.value > 0 || hasDropdownsChanged.value
+)
+
+async function handleClearTextFromMenu() {
+    await clearText()
+    refocusAfterClear()
+}
+
+function handleClearAttachmentsFromMenu() {
+    clearAttachments()
+    refocusAfterClear()
 }
 
 /**
@@ -2370,33 +2412,57 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                 </wa-button>
                 <AppTooltip v-if="isHybridAvailable" :for="hybridButtonId">{{ hybridTooltipLabel }}</AppTooltip>
 
-                <!-- Cancel button for draft sessions -->
-                <wa-button
-                    v-if="isDraft"
-                    variant="neutral"
-                    appearance="outlined"
-                    @click="handleCancel"
-                    size="small"
-                    class="cancel-button"
-                >
-                    <wa-icon name="xmark" variant="classic"></wa-icon>
-                    <span>{{ $t('common.actions.cancel') }}</span>
-                </wa-button>
-                <!-- Reset/Clear button for existing sessions: "Reset" when agent
-                     settings changed (with or without message/attachments), "Clear"
-                     when only the message (text and/or attachments) is set. Both clear
-                     text + attachments and/or restore dropdowns. -->
-                <wa-button
-                    v-else-if="messageText.trim() || attachmentCount > 0 || hasDropdownsChanged"
-                    variant="neutral"
-                    appearance="outlined"
-                    @click="handleReset"
-                    size="small"
-                    class="reset-button"
-                >
-                    <wa-icon name="xmark" variant="classic"></wa-icon>
-                    <span>{{ hasDropdownsChanged ? $t('composer.actions.reset') : $t('composer.actions.clear') }}</span>
-                </wa-button>
+                <!-- Cancel (draft) / Reset / Clear button, with an arrow menu to clear
+                     only the text, only the attachments or only the settings. The main
+                     button keeps its action: Cancel leaves the draft; "Reset" (settings
+                     changed) or "Clear" (only text/attachments) clears everything. -->
+                <wa-button-group v-if="showClearButtons" :label="$t('composer.actions.clear')" class="clear-group">
+                    <wa-button
+                        v-if="isDraft"
+                        variant="neutral"
+                        appearance="outlined"
+                        @click="handleCancel"
+                        size="small"
+                        class="cancel-button"
+                    >
+                        <wa-icon name="xmark" variant="classic"></wa-icon>
+                        <span>{{ $t('common.actions.cancel') }}</span>
+                    </wa-button>
+                    <wa-button
+                        v-else
+                        variant="neutral"
+                        appearance="outlined"
+                        @click="handleReset"
+                        size="small"
+                        class="reset-button"
+                    >
+                        <wa-icon name="xmark" variant="classic"></wa-icon>
+                        <span>{{ hasDropdownsChanged ? $t('composer.actions.reset') : $t('composer.actions.clear') }}</span>
+                    </wa-button>
+                    <wa-dropdown v-if="showClearMenu" placement="top-end">
+                        <wa-button
+                            slot="trigger"
+                            variant="neutral"
+                            appearance="outlined"
+                            size="small"
+                            class="clear-menu-button"
+                        >
+                            <wa-icon name="chevron-up" :label="$t('composer.actions.clearMenu')" variant="classic"></wa-icon>
+                        </wa-button>
+                        <wa-dropdown-item v-if="canClearText" @click="handleClearTextFromMenu">
+                            <wa-icon slot="icon" name="xmark" variant="classic"></wa-icon>
+                            {{ $t('composer.actions.clearText') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item v-if="canClearAttachments" @click="handleClearAttachmentsFromMenu">
+                            <wa-icon slot="icon" name="xmark" variant="classic"></wa-icon>
+                            {{ $t('composer.actions.clearAttachments') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item v-if="canResetSettings" @click="resetSettings">
+                            <wa-icon slot="icon" name="arrow-rotate-left" variant="classic"></wa-icon>
+                            {{ $t('composer.actions.resetSettings') }}
+                        </wa-dropdown-item>
+                    </wa-dropdown>
+                </wa-button-group>
                 <!-- Send / Update button: dynamically labeled based on state.
                      A pending request replaces it with the paused indicator. Session
                      preparation keeps it visible but disabled. -->
@@ -2713,6 +2779,13 @@ body.sidebar-toggle-floating .message-input-toolbar {
         & > span {
             display: inline-block;
         }
+    }
+
+    /* The group must not shrink below its content: wa-button-group wraps its
+       buttons (flex-wrap) and would split the arrow from the main button. The
+       arrow button always shows its icon (it has no label). */
+    .clear-group {
+        flex-shrink: 0;
     }
 }
 
