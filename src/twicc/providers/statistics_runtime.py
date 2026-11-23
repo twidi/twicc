@@ -98,7 +98,13 @@ class StatisticsConsumer:
         # rows (they read item costs only), then what reads them back: project and workflow
         # costs (from the session costs) and weekly rows (from the daily rows).
         tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids)
-        days = tuple(dict.fromkeys(await self._read(prepare.prepare_affected_days, roots)))
+        # A root whose entries all named their changed days recalculates only those days.
+        hinted = dict(batch.root_daily_keys)
+        full = tuple(root for root in roots if root not in hinted)
+        days = tuple(dict.fromkeys((
+            *(await self._read(prepare.prepare_affected_days, full) if full else ()),
+            *(key for root in roots for key in hinted.get(root, ())),
+        )))
         dailies = [(day, await self._read(prepare.prepare_daily, day)) for day in days]
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
         projects = [(project, await self._read(prepare.prepare_project_cost, project))

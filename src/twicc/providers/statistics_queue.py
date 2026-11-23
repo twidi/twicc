@@ -1,11 +1,14 @@
 """Durable root invalidations owned by the source writer transaction."""
 
 import asyncio
+from datetime import date
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 from django.db import connection, transaction
 from django.db.models import Max
+
+from twicc.providers.contribution_revisions import DailyKey
 
 from twicc.core.models import StatisticsQueueEntry
 
@@ -14,6 +17,9 @@ class QueueBatch(NamedTuple):
     max_id: int
     root_ids: tuple[str, ...]
     force_cost_session_ids: tuple[str, ...] = ()
+    # ``(root_id, daily keys)`` for each root whose every entry named the days it changed;
+    # any other root recalculates every day of its tree.
+    root_daily_keys: tuple = ()
 
 
 _wakeup: tuple[asyncio.AbstractEventLoop, Callable[[], None]] | None = None
@@ -33,16 +39,24 @@ def _notify_consumer() -> None:
             loop.call_soon_threadsafe(callback)
 
 
-def append_roots(root_ids: Iterable[str], *, force_cost_session_ids: Iterable[str] = ()) -> None:
-    """Append once per root in this call, atomically with the source writes."""
+def append_roots(root_ids: Iterable[str], *, force_cost_session_ids: Iterable[str] = (), daily_keys=None) -> None:
+    """Append once per root in this call, atomically with the source writes.
+
+    ``daily_keys``: the daily activity keys this change can affect, when the caller knows
+    them; ``None`` recalculates every day of each root's tree.
+    """
     if not connection.in_atomic_block:
         raise RuntimeError('Statistics queue append requires the source writer transaction')
     roots = tuple(dict.fromkeys(root_ids))
     if not roots:
         return
     forced = sorted(set(force_cost_session_ids))
+    keys = None if daily_keys is None else [
+        [key.project_id, key.provider, key.day.isoformat()]
+        for key in sorted(set(daily_keys), key=lambda key: (key.provider, key.day, key.project_id or ''))]
     StatisticsQueueEntry.objects.bulk_create(
-        [StatisticsQueueEntry(root_session_id=root_id, force_cost_session_ids=forced) for root_id in roots], batch_size=500,
+        [StatisticsQueueEntry(root_session_id=root_id, force_cost_session_ids=forced, daily_keys=keys)
+         for root_id in roots], batch_size=500,
     )
     transaction.on_commit(_notify_consumer)
 
@@ -54,13 +68,20 @@ def capture_queue() -> QueueBatch | None:
         if max_id is None:
             return None
         rows = StatisticsQueueEntry.objects.filter(id__lte=max_id).order_by('id').values_list(
-            'root_session_id', 'force_cost_session_ids',
+            'root_session_id', 'force_cost_session_ids', 'daily_keys',
         )
-        roots, forced = {}, set()
-        for root, session_ids in rows.iterator():
+        roots, forced, keys = {}, set(), {}
+        for root, session_ids, daily_keys in rows.iterator():
             roots[root] = None
             forced.update(session_ids or ())
-        return QueueBatch(max_id, tuple(roots), tuple(sorted(forced)))
+            if daily_keys is None:
+                keys[root] = None  # One entry without days: every day of the root's tree.
+            elif keys.get(root, ()) is not None:
+                keys[root] = {*keys.get(root, ()), *(DailyKey(project, provider, date.fromisoformat(day))
+                                                     for project, provider, day in daily_keys)}
+        hinted = tuple((root, tuple(sorted(days, key=lambda key: (key.provider, key.day, key.project_id or ''))))
+                       for root, days in keys.items() if days is not None)
+        return QueueBatch(max_id, tuple(roots), tuple(sorted(forced)), hinted)
 
 
 def acknowledge_queue(max_id: int) -> None:

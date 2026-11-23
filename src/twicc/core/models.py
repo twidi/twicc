@@ -2396,6 +2396,9 @@ class StatisticsQueueEntry(models.Model):
     id = models.BigAutoField(primary_key=True)
     root_session_id = models.CharField(max_length=255)
     force_cost_session_ids = models.JSONField(default=list, null=True)
+    # The daily activity keys ``[project_id, provider, "YYYY-MM-DD"]`` this change can affect,
+    # or null: every day of the root's tree is recalculated.
+    daily_keys = models.JSONField(null=True)
 
 
 class TimelineKind(models.TextChoices):

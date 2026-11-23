@@ -1,7 +1,7 @@
 """Bounded source counts and native-root statistics invalidations."""
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -94,6 +94,43 @@ def apply_message_count_changes(before_items, after_items) -> None:
                 Session.objects.filter(pk=sid).update(user_message_count=max(0, current + delta))
 
 
+def changed_daily_keys(before_items, after_items, before_sessions, after_sessions):
+    """The daily activity keys these changes can affect, or ``None`` when any day may change.
+
+    A daily row counts user messages and sums item costs by item day, and counts a session on
+    its creation day once it has a user message. So the keys are the days of the changed items
+    and, for a changed user message, its session's creation day (the message count, applied
+    from these items, may cross zero). Any other session change (a new or gone session,
+    visibility, type, parent, creation date) may move every day.
+    """
+    from twicc.providers.contribution_revisions import DailyKey
+
+    def both(project_id, provider, moment):
+        day = moment.astimezone(UTC).date()
+        return DailyKey(project_id, provider, day), DailyKey(None, provider, day)
+
+    before = {s.session_id: s for s in before_sessions}
+    after = {s.session_id: s for s in after_sessions}
+    for sid in before.keys() | after.keys():
+        old, new = before.get(sid), after.get(sid)
+        if old is None or new is None or old._replace(user_message_count=0) != new._replace(user_message_count=0):
+            return None
+    keys = set()
+    def relevant(items):
+        return Counter(i for i in items if i.cost is not None or i.kind == ItemKind.USER_MESSAGE)
+    old_items, new_items = relevant(before_items), relevant(after_items)
+    for item in (old_items - new_items) | (new_items - old_items):
+        if item.timestamp is not None:
+            keys.update(both(item.project_id, item.provider, item.timestamp))
+        if item.kind == ItemKind.USER_MESSAGE:
+            session = after.get(item.session_id) or before.get(item.session_id)
+            if session is None:
+                return None
+            if session.created_at is not None:
+                keys.update(both(session.project_id, session.provider, session.created_at))
+    return keys
+
+
 def apply_contribution_changes(
     before_items, after_items, *, before_sessions, after_sessions,
 ) -> None:
@@ -105,7 +142,8 @@ def apply_contribution_changes(
     apply_message_count_changes(before_items, after_items)
     roots = changed_roots(before_items, after_items, before_sessions, after_sessions)
     # Deleted roots cannot be calculated. Historical removal is a separate path.
-    append_roots(sorted(Session.objects.filter(pk__in=roots).values_list('id', flat=True)))
+    append_roots(sorted(Session.objects.filter(pk__in=roots).values_list('id', flat=True)),
+                 daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions))
 
 
 def enqueue_sessions(session_ids) -> None:
