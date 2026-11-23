@@ -60,7 +60,7 @@ The block goes at the end of the **Providers** section (`frontend/src/components
   - `approve`: the action runs (the provider judged it potentially dangerous);
   - `wait`: the request waits for an answer, with no time limit.
 - A delay select with the nine values, labelled in the user's language ("30 seconds", "2 minutes", "1 hour").
-- With `wait`, the delay select is **disabled** and keeps its value, ready for a return to `deny` or `approve`.
+- With `wait`, the "After" label and the delay select are **hidden**; the stored delay is kept, ready for a return to `deny` or `approve`.
 - A short help line says that the rule applies to dangerous actions in Claude `bypassPermissions` and Codex `yolo`, and never to questions.
 
 All texts go through i18n, in the five catalogs.
@@ -213,7 +213,7 @@ No database model change and no migration.
 - Codex: no label and no inject after an automatic approve; today's deny follow-up unchanged.
 - Payload, `pending-requests` and `session.concluded`: `auto_action` and the delay for an armed request; no key for `wait`.
 - Timeline: `auto_deny_after` equals the request's delay; an automatic approve has no `auto_denied` reason.
-- Frontend: countdown label and tooltip for each action; the delay select disabled with `wait`.
+- Frontend: countdown label and tooltip for each action; the "After" label and the delay select hidden with `wait`.
 
 ### 8.2 Manual validation
 

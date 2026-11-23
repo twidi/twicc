@@ -1656,11 +1656,12 @@ function onChangelogClose() {
                                         <span class="option-description">{{ option.description }}</span>
                                     </wa-option>
                                 </wa-select>
-                                <span class="approval-timeout-delay-label" :class="{ 'is-disabled': approvalTimeoutAction === 'wait' }">{{ $t('settings.providers.approvalTimeout.delay.label') }}</span>
+                                <!-- No delay with `wait`: hidden, its stored value kept for a return to deny/approve. -->
+                                <span v-if="approvalTimeoutAction !== 'wait'" class="approval-timeout-delay-label">{{ $t('settings.providers.approvalTimeout.delay.label') }}</span>
                                 <wa-select
+                                    v-if="approvalTimeoutAction !== 'wait'"
                                     :value.prop="String(approvalTimeoutSeconds)"
                                     @change="onApprovalTimeoutSecondsChange"
-                                    :disabled="approvalTimeoutAction === 'wait'"
                                     size="small"
                                 >
                                     <wa-option
@@ -3214,10 +3215,6 @@ wa-popover > wa-divider {
     wa-select {
         flex: 1 1 10rem;
     }
-}
-
-.approval-timeout-delay-label.is-disabled {
-    color: var(--wa-color-text-quiet);
 }
 
 .wakeup-time-row {
