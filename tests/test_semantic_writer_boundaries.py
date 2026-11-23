@@ -470,3 +470,101 @@ def test_a_gone_source_file_counts_as_fully_read(live_session, monkeypatch, tmp_
         monkeypatch.setattr(provider_homes, name, lambda: f.path.parent)
     f.path.write_bytes(b'{}\n')
     assert not runtime._source_fully_read(f.session.id)  # Three bytes the watcher has not read.
+
+
+def test_a_restart_reads_only_items_added_after_a_persisted_miss(live_session, monkeypatch):
+    """A miss survives the process: a new runtime with an empty locator reads nothing, then only new items."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.content_storage import readers
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services import timeline_source_reads
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    for line in range(3):
+        f.append(f.message(f'old-{line}', f'Old source text {line}.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+    decoded = []
+    original_decode = readers.decode_content
+
+    def decode(content):
+        decoded.append(content.pk)
+        return original_decode(content)
+
+    async def recover():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        timeline_source_reads._locators.clear()  # A new process: nothing remembered in memory.
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            return worker
+        finally:
+            await worker.stop()
+
+    asyncio.run(recover())
+    assert TimelineSourceMiss.objects.filter(session_id=f.session.id).count() == 1
+    monkeypatch.setattr(readers, 'decode_content', decode)
+    worker = asyncio.run(recover())
+    assert decoded == []  # Nothing newer than the persisted search: no source read at all.
+    assert f.session.id in worker.pending_sources
+    f.append(f.message('newer', 'A newer line.', final=None), capture=False)
+    newest = f.session.items.order_by('-line_num').first().current_content_id
+    decoded.clear()  # The slice itself reads its previous line.
+    asyncio.run(recover())
+    assert decoded == [newest]
+    f.append(f.message('never', 'It came after all.', final=None), capture=False)
+    asyncio.run(recover())
+    assert not TimelineSourceMiss.objects.filter(session_id=f.session.id).exists()  # Found: forgotten.
+
+
+def test_old_persisted_misses_are_dropped_once_per_process(live_session, monkeypatch):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.providers import db_writer
+
+    old = timezone.now() - runtime.SOURCE_MISS_RETENTION - timedelta(minutes=1)
+    TimelineSourceMiss.objects.create(session_id='gone', ref='claude_uuid:x:', floor=0, watermark=1, recorded_at=old)
+    TimelineSourceMiss.objects.create(session_id='kept', ref='claude_uuid:y:', floor=0, watermark=1,
+                                      recorded_at=timezone.now())
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+    assert list(TimelineSourceMiss.objects.values_list('session_id', flat=True)) == ['kept']
+
+
+def test_a_persisted_miss_of_another_source_scope_is_ignored(live_session):
+    from django.utils import timezone
+
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineSourceMiss
+
+    f = live_session
+    f.append(f.message('old', 'Old source text.'), capture=False)
+    f.session.refresh_from_db()
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    ref = NativeMessageRef(kind, 'never', native_turn)
+    for incarnation in ('rewritten-history', f.session.storage_incarnation):
+        TimelineSourceMiss.objects.update_or_create(session_id=f.session.id, ref=runtime._ref_key(ref), defaults={
+            'floor': 0, 'watermark': 10 ** 9, 'storage_incarnation': incarnation,
+            'history_epoch': f.session.history_epoch, 'recorded_at': timezone.now()})
+        *_, misses = runtime._prepare_referenced_sources(f.session.id, [{ref}])
+        assert bool(misses.known) is (incarnation == f.session.storage_incarnation)

@@ -2390,6 +2390,27 @@ class McpEventSubscription(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class TimelineSourceMiss(models.Model):
+    """A message reference the timeline decision task searched for and did not find.
+
+    ``watermark`` is the newest ``SessionItem`` id the search covered, between ``floor`` and
+    ``ceiling`` (source lines), in the session's source scope. A later search, even after a
+    restart, reads only newer items: a reference absent up to ``watermark`` stays absent there.
+    """
+
+    session_id = models.CharField(max_length=255)
+    ref = models.CharField(max_length=600)  # ``kind:native_id:turn_id``
+    floor = models.PositiveIntegerField()
+    ceiling = models.PositiveIntegerField(null=True)
+    watermark = models.BigIntegerField()
+    storage_incarnation = models.CharField(max_length=36, null=True)
+    history_epoch = models.PositiveIntegerField(null=True)
+    recorded_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["session_id", "ref"], name="uniq_timeline_source_miss")]
+
+
 class StatisticsQueueEntry(models.Model):
     """Durable root invalidation; repeated roots retain distinct commit boundaries."""
 

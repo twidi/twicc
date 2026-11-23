@@ -360,6 +360,32 @@ def test_a_bounded_partial_proof_never_hides_an_older_ref_from_a_wider_request(s
     assert lines(prepared.resolve([source.ref('old')], ceiling=5)) == [[1]]
 
 
+def test_a_persisted_miss_seeds_only_a_request_it_covers(source, monkeypatch):
+    """A persisted miss proves absence over its own floor and ceiling only."""
+    for line, identity in enumerate(('old', 'middle', 'answer'), 1):
+        source.add(line, identity)
+    module = api()
+    never = source.ref('never')
+    watermark = SessionItem.objects.filter(session=source.session).order_by('-pk').values_list('pk', flat=True)[0]
+    decoded = []
+    original = readers.decode_content
+
+    def count(row):
+        decoded.append(row.pk)
+        return original(row)
+
+    monkeypatch.setattr(readers, 'decode_content', count)
+    module.prepare_source_reads(source.session.id, [([never], 1, None)], misses={never: (1, None, watermark)})
+    assert decoded == []  # Covered: searched over lines > 1 up to the watermark already.
+    module._locators.clear()
+    module.prepare_source_reads(source.session.id, [([never], 0, None)], misses={never: (1, None, watermark)})
+    assert len(decoded) == 3  # A wider floor than the persisted search: everything is read.
+    decoded.clear()
+    module._locators.clear()
+    module.prepare_source_reads(source.session.id, [([never], 1, 2)], misses={never: (1, None, watermark)})
+    assert decoded  # Another ceiling: no proof reused.
+
+
 def test_late_duplicate_exact_identity_invalidates_the_prepared_selection(source):
     source.add(3, 'answer')
     prepared = api().prepare_source_reads(source.session.id, [([source.ref('answer')], 0, None)])

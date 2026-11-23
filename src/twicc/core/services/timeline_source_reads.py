@@ -320,8 +320,14 @@ class _SourceReads:
         return True
 
 
-def prepare_source_reads(session_id, requests):
-    """Read requested native groups outside the writer and freeze their proofs."""
+def prepare_source_reads(session_id, requests, *, misses=None):
+    """Read requested native groups outside the writer and freeze their proofs.
+
+    ``misses`` maps a reference to ``(floor, ceiling, watermark)``: a persisted earlier search that
+    did not find it (``TimelineSourceMiss``). A request whose every reference was searched that way,
+    over a floor at most its own and the same ceiling, starts from a partial proof: only newer items
+    are read, even after a restart cleared the process-local locator.
+    """
     session = Session.objects.only('id', 'provider', 'storage_incarnation', 'history_epoch').get(pk=session_id)
     requests = [(tuple(refs), floor, ceiling) for refs, floor, ceiling in requests]
     with _locator_lock:
@@ -337,6 +343,11 @@ def prepare_source_reads(session_id, requests):
         while len(_locators) > _SESSION_LIMIT:
             _locators.popitem(last=False)
     with locator.lock:
+        for refs, floor, ceiling in requests:
+            known = [misses.get(ref) for ref in refs] if misses else []
+            if (known and (floor, ceiling) not in locator.intervals
+                    and all(miss is not None and miss[0] <= floor and miss[1] == ceiling for miss in known)):
+                locator.intervals[(floor, ceiling)] = _Search(min(miss[2] for miss in known), {}, frozenset(refs))
         watermark = SessionItem.objects.filter(session_id=session.id).aggregate(value=Max('pk'))['value'] or 0
         prepared = _SourceReads(session, locator.intervals, watermark)
         prepared.prepare(requests)

@@ -17,7 +17,9 @@ from django.utils import timezone
 
 from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import Provider
-from twicc.core.models import LogicalTurn, Session, SessionItem, TimelineDecision, TimelineEvent
+from twicc.core.models import (
+    LogicalTurn, Session, SessionItem, TimelineDecision, TimelineEvent, TimelineSourceMiss,
+)
 from twicc.core.services import timeline_decisions as decisions
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.timeline_classification import (
@@ -309,20 +311,75 @@ def _source_fully_read(session_id):
     return (last_offset or 0) >= size
 
 
+# A miss older than this belongs to a turn already out of the 48 h recovery window.
+SOURCE_MISS_RETENTION = timedelta(hours=72)
+
+
+class SourceMisses(NamedTuple):
+    """The persisted misses a read started from, and the ones it leaves (``ref key -> (floor, ceiling)``)."""
+
+    scope: tuple
+    known: dict
+    missing: dict
+    watermark: int
+
+
+def _ref_key(ref):
+    return f'{ref.kind}:{ref.native_id}:{ref.turn_id or ""}'
+
+
 def _prepare_referenced_sources(session_id, groups, turn_ids=()):
-    """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one)."""
+    """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one).
+
+    Persisted misses seed the read: a reference already searched in vain is only searched in newer items.
+    """
     from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
     from twicc.core.services.timeline_source_reads import prepare_source_reads
 
     window = turn_window(session_id, turn_ids)
-    _, requests = pending_referenced_sources(session_id, groups, window)
-    prepared = prepare_source_reads(session_id, requests)
+    session, requests = pending_referenced_sources(session_id, groups, window)
+    scope = (session.storage_incarnation, session.history_epoch)
+    known = {row[0]: row[1:] for row in TimelineSourceMiss.objects.filter(
+        session_id=session_id, storage_incarnation=scope[0], history_epoch=scope[1],
+    ).values_list('ref', 'floor', 'ceiling', 'watermark')}
+    misses = {ref: known[_ref_key(ref)] for refs, _, _ in requests for ref in refs if _ref_key(ref) in known}
+    prepared = prepare_source_reads(session_id, requests, misses=misses)
     wanted = {ref for refs, _, _ in requests for ref in refs}
     found = {ref for refs, floor, ceiling in requests
              for group in prepared.resolve(refs, floor=floor, ceiling=ceiling)
              for _, _, aliases in group for ref in aliases}
     remaining = [group & (wanted - found) for group in groups]
-    return prepared, [group for group in remaining if group], bool(found), window
+    missing = {_ref_key(ref): (floor, ceiling) for refs, floor, ceiling in requests for ref in refs
+               if ref in wanted - found}
+    return (prepared, [group for group in remaining if group], bool(found), window,
+            SourceMisses(scope, known, missing, prepared.watermark))
+
+
+def _record_source_misses(session_id, misses):
+    """Persist the references this read left missing, and forget the ones now found."""
+    now = timezone.now()
+    with transaction.atomic():
+        stale = [key for key in misses.known if key not in misses.missing]
+        if stale:
+            TimelineSourceMiss.objects.filter(session_id=session_id, ref__in=stale).delete()
+        for key, (floor, ceiling) in misses.missing.items():
+            if misses.known.get(key) == (floor, ceiling, misses.watermark):
+                continue
+            TimelineSourceMiss.objects.update_or_create(session_id=session_id, ref=key, defaults={
+                'floor': floor, 'ceiling': ceiling, 'watermark': misses.watermark,
+                'storage_incarnation': misses.scope[0], 'history_epoch': misses.scope[1], 'recorded_at': now,
+            })
+
+
+def _source_misses_changed(misses):
+    stale = any(key not in misses.missing for key in misses.known)
+    return stale or any(misses.known.get(key) != (floor, ceiling, misses.watermark)
+                        for key, (floor, ceiling) in misses.missing.items())
+
+
+def _drop_old_source_misses():
+    with transaction.atomic():
+        TimelineSourceMiss.objects.filter(recorded_at__lt=timezone.now() - SOURCE_MISS_RETENTION).delete()
 
 
 def _apply_referenced_sources(session_id, groups, prepared, window=None):
@@ -362,6 +419,8 @@ class DecisionRuntime:
         # Some references never resolve (a message absorbed mid-turn, a client id): the session is
         # read again only once it has newer items or more pending groups, not at every wake.
         self.source_misses = {}
+        # Persisted misses older than the recovery window are dropped once per process.
+        self.source_misses_pruned = False
         self.source_events_pending = False
         self.unbound_source_cursor = None
 
@@ -395,6 +454,9 @@ class DecisionRuntime:
         # absorbed, a steer resent under another id). Its search is then abandoned.
         from twicc.agent.registry import get_agent_manager_registry
 
+        if not self.source_misses_pruned:
+            self.source_misses_pruned = True
+            await _admitted(_drop_old_source_misses)
         live = {info.session_id for info in get_agent_manager_registry().get_active_agents()}
         for session_id, groups in tuple(self.pending_sources.items()):
             try:
@@ -405,10 +467,12 @@ class DecisionRuntime:
                         self._abandon_sources(session_id)
                     continue
                 turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
-                prepared, remaining, ready, window = await asyncio.to_thread(
+                prepared, remaining, ready, window, misses = await asyncio.to_thread(
                     _prepare_referenced_sources, session_id, groups, turn_ids)
                 if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
                     continue
+                if _source_misses_changed(misses):
+                    await _admitted(_record_source_misses, session_id, misses)
                 if remaining and (session_id in live or not await asyncio.to_thread(_source_fully_read, session_id)):
                     # The remaining groups keep their turns: a superset of them stays exact.
                     self.pending_sources[session_id] = remaining
