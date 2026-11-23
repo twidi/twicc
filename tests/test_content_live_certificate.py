@@ -196,7 +196,8 @@ def test_a_subagent_certificate_does_not_survive_its_cold_period(tmp_path, conte
         assert state.capture_plaintext_certificate(child.id) is None
 
 
-def test_a_hot_subagent_of_a_cold_root_is_never_certified():
+def test_a_hot_subagent_of_a_cold_root_is_certified_by_its_own_lifecycle():
+    """A hot child keeps its rows plain under a cold root: only its own lifecycle lets them be compressed."""
     old = datetime(2026, 8, 1, tzinfo=UTC)
     owner = _create()
     Session.objects.filter(pk=owner.id).update(
@@ -207,7 +208,15 @@ def test_a_hot_subagent_of_a_cold_root_is_never_certified():
     with transaction.atomic(), ingestion.ingestion_plaintext_change(child):
         ingestion.record_plaintext_probe(child.id)
     child.refresh_from_db()
-    assert child.plaintext_verified_epoch is None
+    assert child.plaintext_verified_epoch == 7
+    with transaction.atomic():
+        assert state.capture_plaintext_certificate(child.id) is not None
+    # The child turning cold by its own lifecycle still voids it, whatever its root's state.
+    Session.objects.filter(pk=child.id).update(
+        created_at=old, last_started_at=old, last_updated_at=old, last_stopped_at=old,
+    )
+    with transaction.atomic():
+        assert state.capture_plaintext_certificate(child.id) is None
 
 
 def test_a_parent_side_lifecycle_change_keeps_a_subagent_certificate_without_probe(tmp_path, probes):

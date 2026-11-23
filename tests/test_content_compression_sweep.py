@@ -379,3 +379,19 @@ def test_certifications_are_written_one_page_per_lease(writer_state, compute_exe
     asyncio.run(maintenance.start_content_maintenance_task(asyncio.Event(), compute_work=ComputeWorkState()))
     assert batches == [2, 1]
     assert all(Session.objects.get(pk=root.id).plaintext_verified_epoch == 0 for root in roots)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_hot_subagent_under_a_cold_root_is_probed_once(writer_state, session_cache):
+    from twicc.providers.helpers import get_provider_helpers
+
+    root = owner('root', cold=True)
+    child = session('child', type='subagent', parent_session=root, created_at=timezone.now() - timedelta(days=1),
+                    content_storage_version=1, storage_incarnation='inc-child',
+                    compute_version=get_provider_helpers('codex').current_compute_version)
+    first = maintenance.recovery_promotion_plan([root.id, child.id], session_cache, skip_certified=True)
+    assert first.targets == set() and set(first.proven) == {child.id}  # The cold root is not probed.
+    assert maintenance.certify_proven_sessions(first.proven, frozenset()) == 1
+    probes = session_cache.statistics['recovery_reference_probes']
+    again = maintenance.recovery_promotion_plan([root.id, child.id], session_cache, skip_certified=True)
+    assert again.proven == {} and session_cache.statistics['recovery_reference_probes'] == probes

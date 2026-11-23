@@ -308,17 +308,18 @@ def certify_observed_plaintext_session(session_id: str, incarnation: str, epoch:
 def _certificate_counts(session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None) -> bool:
     """Whether persisted policy lets a certificate of this session count: resolved ancestry, hot.
 
-    Compression places each session by its own lifecycle (``resolve_content_decisions``):
-    a native child can turn cold, and be compressed, while its root stays hot. A child's
-    certificate therefore needs both its root and itself hot. A root's own lifecycle is
-    its root decision. Runtime activity never counts.
+    Compression places each session by its own lifecycle (``resolve_content_decisions``), and a
+    shared row only once every owner is cold: a native child can turn cold, and be compressed,
+    while its root stays hot, and a hot child keeps its rows plain under a cold root. A child's
+    certificate therefore needs its ancestry resolved and itself hot, whatever its root's state.
+    A root's own lifecycle is its root decision. Runtime activity never counts.
     """
     now = timezone.now()
     decision = _resolve_root_decisions([session_id], now, frozenset(), cold_from_fields, metadata=metadata)[session_id]
-    if not decision.resolved or decision.is_cold:
+    if not decision.resolved:
         return False
     if decision.root_id == session_id:
-        return True
+        return not decision.is_cold
     return not resolve_content_decisions([session_id], now, frozenset(), metadata=metadata)[session_id].is_cold
 
 
