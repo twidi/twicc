@@ -355,9 +355,8 @@ def test_recovery_does_not_resurrect_expired_decisions_on_later_pages(live_sessi
         monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
         worker = runtime.DecisionRuntime()
         try:
-            await worker.recover_sources()
-            assert worker.source_events_pending
-            await worker.recover_sources()
+            await worker.recover_sources()  # Reads every page of boundaries in one cycle.
+            assert not worker.source_events_pending
             assert worker.pending_sources == {}
         finally:
             await worker.stop()
@@ -680,6 +679,116 @@ def test_a_persisted_miss_of_another_source_scope_is_ignored(live_session):
             'history_epoch': f.session.history_epoch, 'recorded_at': timezone.now()})
         *_, misses = runtime._prepare_referenced_sources(f.session.id, [{ref}])
         assert bool(misses.known) is (incarnation == f.session.storage_incarnation)
+
+
+def test_a_message_sent_mid_turn_is_published_by_a_bounded_recovery(live_session, monkeypatch):
+    """A reference no turn names is read within its turn's bounds, and published from that same read."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from twicc.core.services.session_timeline import record_event_sync
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    old = timezone.now() - timedelta(days=1)
+    turn = '00000000-0000-4000-8000-0000000000bb'
+
+    def at(record, moment):
+        record['timestamp'] = moment.isoformat()
+        return record
+
+    f.append(*(at(f.message(f'before-{n}', f'Before {n}.'), old - timedelta(hours=2)) for n in range(3)),
+             at(f.message('mid', 'Sent while working.', user=True), old), capture=False)
+    f.append(at(f.message('after', 'After.'), old + timedelta(hours=3)), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.started', session_id=f.session.id, actor='agent', occurred_at=old - timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.started', data={'message_refs': []})
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent', occurred_at=old + timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.ended',
+                      data={'message_refs': [NativeMessageRef(kind, 'mid', native_turn)._asdict()]})
+    worker = _recover_in_new_process(monkeypatch)
+    assert f.texts() == ['Sent while working.']
+    assert worker.pending_sources == {}
+
+
+def _old_turn(f, turn, old, refs, *, journal_ref=None):
+    """Lines before, during and long after a day-old turn, its two boundaries, and its journal row."""
+    from datetime import timedelta
+    from uuid import UUID, uuid4
+
+    from twicc.core.models import LogicalTurn
+    from twicc.core.services.session_timeline import record_event_sync
+
+    def at(record, moment):
+        record['timestamp'] = moment.isoformat()
+        return record
+
+    f.append(at(f.message('during', 'During the turn.'), old), capture=False)
+    f.append(*(at(f.message(f'after-{n}', f'After {n}.'), old + timedelta(hours=3)) for n in range(3)), capture=False)
+    f.session.refresh_from_db()
+    record_event_sync('turn.started', session_id=f.session.id, actor='agent', occurred_at=old - timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.started', data={'message_refs': [ref._asdict() for ref in refs]})
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent', occurred_at=old + timedelta(minutes=1),
+                      dedupe_key=f'turn:{turn}:turn.ended', data={'message_refs': []})
+    if journal_ref is not None:
+        LogicalTurn.objects.create(
+            id=UUID(turn), session_id=f.session.id, provider=f.provider, run_id=uuid4(), ordinal=1, position=1,
+            source_floor=0, opened_at=old - timedelta(minutes=1), closed_at=old + timedelta(minutes=1),
+            storage_incarnation=f.session.storage_incarnation, history_epoch=f.session.history_epoch,
+            first_ref=journal_ref._asdict())
+    return [f.session.items.get(line_num=line).current_content_id for line in (2, 3, 4)]
+
+
+def _decoded(monkeypatch):
+    from twicc.core.content_storage import readers
+
+    decoded = []
+    original = readers.decode_content
+    monkeypatch.setattr(readers, 'decode_content', lambda content: decoded.append(content.pk) or original(content))
+    return decoded
+
+
+@pytest.mark.parametrize('journal', [True, False], ids=['named-by-its-turn', 'noted-at-its-opening'])
+def test_a_reference_of_a_closed_turn_is_not_read_past_its_closing(live_session, monkeypatch, journal):
+    """A closed turn's reference, named by its journal row or noted by its opening, stops at its closing."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    never = NativeMessageRef(kind, 'never', native_turn)
+    after = _old_turn(f, '00000000-0000-4000-8000-0000000000cc', timezone.now() - timedelta(days=1), [never],
+                      journal_ref=never if journal else None)
+    decoded = _decoded(monkeypatch)
+    worker = _recover_in_new_process(monkeypatch)
+    assert f.session.id in worker.pending_sources
+    assert decoded and not set(decoded) & set(after)  # The lines written hours after its closing stay unread.
+
+
+def test_a_session_spanning_several_pages_is_prepared_once(live_session, monkeypatch):
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.session_timeline import record_event_sync
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    f.append(f.message('old', 'Old source text.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    for index in range(5):
+        record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                          data={'message_refs': [NativeMessageRef(kind, f'never-{index}', native_turn)._asdict()]})
+    monkeypatch.setattr(runtime, 'BATCH_SIZE', 2)
+    prepared = []
+    original = runtime._prepare_referenced_sources
+    monkeypatch.setattr(runtime, '_prepare_referenced_sources',
+                        lambda session_id, groups, *args: prepared.append(len(groups)) or original(session_id, groups, *args))
+    _recover_in_new_process(monkeypatch)
+    assert prepared == [5]
 
 
 def test_a_reference_no_turn_names_is_searched_only_around_the_turn_that_noted_it(live_session, monkeypatch):

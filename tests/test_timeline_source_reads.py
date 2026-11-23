@@ -361,7 +361,7 @@ def test_a_bounded_partial_proof_never_hides_an_older_ref_from_a_wider_request(s
 
 
 def test_a_persisted_miss_seeds_only_a_request_it_covers(source, monkeypatch):
-    """A persisted miss proves absence over its own floor and ceiling only."""
+    """A persisted miss proves absence over its own interval, so over any interval inside it."""
     for line, identity in enumerate(('old', 'middle', 'answer'), 1):
         source.add(line, identity)
     module = api()
@@ -383,7 +383,12 @@ def test_a_persisted_miss_seeds_only_a_request_it_covers(source, monkeypatch):
     decoded.clear()
     module._locators.clear()
     module.prepare_source_reads(source.session.id, [([never], 1, 2)], misses={never: (1, None, watermark)})
-    assert decoded  # Another ceiling: no proof reused.
+    assert decoded == []  # A lower ceiling lies inside the open-ended search.
+    for ceiling in (None, 3):
+        module._locators.clear()
+        module.prepare_source_reads(source.session.id, [([never], 1, ceiling)], misses={never: (1, 2, watermark)})
+        assert decoded  # Past the persisted ceiling: not covered, read.
+        decoded.clear()
 
 
 def test_late_duplicate_exact_identity_invalidates_the_prepared_selection(source):

@@ -1071,7 +1071,7 @@ def test_windowed_recovery_reads_only_its_turns_and_what_they_created(live_sessi
     full = pending_referenced_sources(f.session.id, [{ref}])[1]
     (_, bounded), statements = _statements(lambda: pending_referenced_sources(f.session.id, [{ref}], window))
     assert sorted(map(str, bounded)) == sorted(map(str, full))
-    assert ([unbound], 0, None) in [(refs, floor, ceiling) for refs, floor, ceiling in bounded]
+    assert ([unbound], 0, None) in [request[:3] for request in bounded]
     journal = [sql for sql in statements if 'FROM "core_logicalturn"' in sql]
     assert journal and all('"core_logicalturn"."id" IN' in sql for sql in journal), journal
     published = [sql for sql in statements if '"source_refs"' in sql]

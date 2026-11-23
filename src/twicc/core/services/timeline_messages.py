@@ -678,9 +678,9 @@ def _journal_final_proof(session, turns, saved, runtime_refs):
                 or turn.outcome == 'normal' and NativeMessageRef(**ref) in saved)]
 
 
-def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, verified=None, saved=(), input_origins=(),
-                 window=None):
-    """Capture the groups of ``refs`` that no decision owns yet.
+def _record_refs(session, refs, *, timeline_since, floor=0, ceiling=None, eligible=False, verified=None, saved=(),
+                 input_origins=(), window=None):
+    """Capture the groups of ``refs`` that no decision owns yet, between source lines ``floor`` and ``ceiling``.
 
     ``window``, the turns ``refs`` belong to, bounds the reads: the decisions created since their
     opening, and their own saved input origins, read only for a user message group.
@@ -690,7 +690,7 @@ def _record_refs(session, refs, *, timeline_since, floor=0, eligible=False, veri
         return
     origins = None
     proofs = refs if verified is None else verified
-    for group in _resolve_groups(session, list(wanted), floor=floor):
+    for group in _resolve_groups(session, list(wanted), floor=floor, ceiling=ceiling):
         if group[0][0].line_num <= floor:
             continue
         if origins is None and any(item.kind == ItemKind.USER_MESSAGE for item, _, _ in group):
@@ -775,27 +775,56 @@ def _source_line_at(session_id, moment):
     return None if line is None else line - 1
 
 
-def _turn_source_bounds(session_id, turn_id, ended_at):
-    """The source lines turn ``turn_id`` can have written, from its opening to ``ended_at``.
+def _closing_line(session_id, closed_at, floor):
+    """The last source line a turn closed at ``closed_at`` can have written, with ``SOURCE_TIME_MARGIN``.
 
-    Each bound keeps ``SOURCE_TIME_MARGIN``. A turn without its opening boundary reads from the
-    start; a turn not ended (``ended_at`` None), or no line written past its ending yet, leaves
-    the ceiling open.
+    None (an open ceiling) for a turn still open, or when no line is written past its closing yet.
     """
-    opened = TimelineEvent.objects.filter(
-        session_id=session_id, kind=TimelineKind.TURN_STARTED, dedupe_key__isnull=False,
-        dedupe_key__in=_turn_keys({turn_id}, kinds=(TimelineKind.TURN_STARTED,)),
-    ).values_list('occurred_at', flat=True).first() if turn_id else None
+    if closed_at is None:
+        return None
+    ceiling = _source_line_at(session_id, closed_at + SOURCE_TIME_MARGIN)
+    return None if ceiling is None or ceiling <= floor else ceiling
+
+
+def _turn_source_bounds(session_id, turn_id, ended_at):
+    """The source lines turn ``turn_id`` can have written, from its opening to its ending.
+
+    ``ended_at`` is the ending that noted the reference; a reference noted by the opening takes the
+    turn's own ending boundary once recorded. Each bound keeps ``SOURCE_TIME_MARGIN``. A turn
+    without its opening boundary reads from the start; a turn not ended, or no line written past
+    its ending yet, leaves the ceiling open.
+    """
+    if not turn_id:
+        return 0, None
+    boundaries = dict(TimelineEvent.objects.filter(
+        session_id=session_id, dedupe_key__isnull=False, dedupe_key__in=_turn_keys({turn_id}),
+    ).values_list('kind', 'occurred_at'))
+    opened = boundaries.get(TimelineKind.TURN_STARTED)
     if opened is None:
         return 0, None
     floor = _source_line_at(session_id, opened - SOURCE_TIME_MARGIN)
     if floor is None:
         # Nothing written since the opening: any later line counts.
         floor = SessionItem.objects.filter(session_id=session_id).aggregate(value=Max('line_num'))['value'] or 0
-    ceiling = _source_line_at(session_id, ended_at + SOURCE_TIME_MARGIN) if ended_at is not None else None
-    if ceiling is not None and ceiling <= floor:
-        ceiling = None
-    return max(floor, 0), ceiling
+    floor = max(floor, 0)
+    ended = ended_at if ended_at is not None else boundaries.get(TimelineKind.TURN_ENDED)
+    return floor, _closing_line(session_id, ended, floor)
+
+
+class SourceRequest(NamedTuple):
+    """One recovery search: ``refs`` between source lines ``floor`` and ``ceiling`` (None: open).
+
+    ``verified`` holds the final references of the journal turn that names ``refs`` (None for a
+    reference no turn names). Publication resolves each request with these same bounds: a group
+    prepared within a turn's lines only serves that request. ``bind_only``: read for
+    ``bind_indexed_turn_sources`` alone; its references to publish have their own request.
+    """
+
+    refs: list
+    floor: int
+    ceiling: int | None
+    verified: list | None
+    bind_only: bool = False
 
 
 def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
@@ -803,6 +832,9 @@ def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
 
     ``window`` holds the turns whose boundaries saved ``groups``: their decisions and published
     messages, and their journal rows with every still unbound one. Without it, all are read.
+
+    Every request is bounded to its turn: a journal turn's references from its source floor to its
+    closing, and a reference no turn names around the turn that noted it.
     """
     session = Session.objects.get(pk=session_id)
     since = window.since if window is not None else None
@@ -817,10 +849,13 @@ def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
         refs = pending & turn_refs
         pending -= refs
         if refs and _same_scope(turn, session):
-            requests.append((list(refs), turn.source_floor, None))
+            requests.append(SourceRequest(list(refs), turn.source_floor,
+                                          _closing_line(session_id, turn.closed_at, turn.source_floor),
+                                          [NativeMessageRef(**ref) for ref in turn.final_refs]))
         if (turn.storage_incarnation is None or turn.history_epoch is None) and _same_scope(turn, session):
             if turn_refs:
-                requests.append((list(turn_refs), turn.source_floor, None))
+                # Read as ``bind_indexed_turn_sources`` resolves them, once per unbound turn.
+                requests.append(SourceRequest(list(turn_refs), turn.source_floor, None, None, bind_only=True))
     if pending:
         # References no turn names as its first or final message (one sent mid-turn, a lost
         # steer) are searched only where the turn that noted them can have written them
@@ -830,19 +865,29 @@ def pending_referenced_sources(session_id, groups, window=None, *, noted=None):
             by_turn.setdefault((noted or {}).get(ref), []).append(ref)
         for where, refs in by_turn.items():
             floor, ceiling = _turn_source_bounds(session_id, *where) if where is not None else (0, None)
-            requests.append((refs, floor, ceiling))
+            requests.append(SourceRequest(refs, floor, ceiling, None))
     return session, requests
 
 
 def recover_referenced_messages(session_id: str, *, input_origins: Sequence[dict] = (), groups=None,
-                                window=None) -> None:
+                                window=None, requests=None) -> None:
     """Resolve only saved live-turn aliases, including after journal retention ends.
 
     ``window`` bounds the reads as in :func:`pending_referenced_sources`; ``groups`` must then
-    come from its turns' boundaries.
+    come from its turns' boundaries. ``requests``, the :class:`SourceRequest` list prepared for
+    them, is published with its own bounds, without selecting the references again.
     """
     try:
         _fulfill_pending(session_id)
+        if requests is not None:
+            session = Session.objects.get(pk=session_id)
+            for request in requests:
+                if request.bind_only:
+                    continue
+                _record_refs(session, request.refs, timeline_since=None, floor=request.floor,
+                             ceiling=request.ceiling, eligible=True, verified=request.verified,
+                             input_origins=input_origins, window=window)
+            return
         groups = _saved_ref_groups(session_id, window) if groups is None else groups
         pending = {ref for group in groups for ref in group}
         if not pending:

@@ -372,13 +372,13 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
             settled_known.add(ref)
     if settled_known:
         groups = [{ref for ref in group if _ref_key(ref) not in settled_known} for group in groups]
-        requests = [(kept, floor, ceiling) for refs, floor, ceiling in requests
-                    if (kept := [ref for ref in refs if _ref_key(ref) not in settled_known])]
-    misses = {ref: known[_ref_key(ref)] for refs, _, _ in requests for ref in refs if _ref_key(ref) in known}
-    prepared = prepare_source_reads(session_id, requests, misses=misses)
-    wanted = {ref for refs, _, _ in requests for ref in refs}
+        requests = [request._replace(refs=kept) for request in requests
+                    if (kept := [ref for ref in request.refs if _ref_key(ref) not in settled_known])]
+    misses = {ref: known[_ref_key(ref)] for request in requests for ref in request.refs if _ref_key(ref) in known}
+    prepared = prepare_source_reads(session_id, [request[:3] for request in requests], misses=misses)
+    wanted = {ref for request in requests for ref in request.refs}
     found, settled, publishable = set(), {}, False
-    for refs, floor, ceiling in requests:
+    for refs, floor, ceiling, *_ in requests:
         resolved_groups = prepared.resolve(refs, floor=floor, ceiling=ceiling)
         for group in resolved_groups:
             found.update(ref for _, _, aliases in group for ref in aliases)
@@ -388,11 +388,11 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
             if holding and all(_never_published(group) for group in holding):
                 settled[_ref_key(ref)] = (floor, ceiling, holding[0][0][0].line_num)
     remaining = [group & (wanted - found) for group in groups]
-    missing = {_ref_key(ref): (floor, ceiling) for refs, floor, ceiling in requests for ref in refs
+    missing = {_ref_key(ref): (floor, ceiling) for refs, floor, ceiling, *_ in requests for ref in refs
                if ref in wanted - found}
     asked = {_ref_key(ref) for group in groups for ref in group}
     resolved = frozenset(key for key in known if key in asked and key not in missing and key not in settled)
-    return (prepared, [group for group in remaining if group], publishable, window,
+    return (prepared, [group for group in remaining if group], publishable, window, requests,
             SourceMisses(scope, known, missing, prepared.watermark, resolved, settled))
 
 
@@ -423,7 +423,8 @@ def _drop_old_source_misses():
         TimelineSourceMiss.objects.filter(recorded_at__lt=timezone.now() - SOURCE_MISS_RETENTION).delete()
 
 
-def _apply_referenced_sources(session_id, groups, prepared, window=None):
+def _apply_referenced_sources(session_id, groups, prepared, window=None, requests=None):
+    """Publish what ``prepared`` found, resolving each of its ``requests`` with its own bounds."""
     from twicc.core.services.logical_turn_answers import bind_indexed_turn_sources
     from twicc.core.services.timeline_messages import recover_referenced_messages
     from twicc.core.services.timeline_source_reads import prepared_source_reads
@@ -432,7 +433,7 @@ def _apply_referenced_sources(session_id, groups, prepared, window=None):
         return False
     with transaction.atomic(), prepared_source_reads(prepared):
         bind_indexed_turn_sources(session_id)
-        recover_referenced_messages(session_id, groups=groups, window=window)
+        recover_referenced_messages(session_id, groups=groups, window=window, requests=requests)
     return True
 
 
@@ -471,8 +472,16 @@ class DecisionRuntime:
         """Read each boundary once; retry only exact identities still missing."""
         from twicc.agent.completion_types import NativeMessageRef
 
-        events = await asyncio.to_thread(_source_events, self.source_event_cursor)
-        self.source_events_pending = len(events) == BATCH_SIZE
+        # Every new boundary is read before any session is prepared: a session whose boundaries span
+        # several pages (all of them at startup) is prepared once, with all its groups.
+        events, cursor = [], self.source_event_cursor
+        while True:
+            page = await asyncio.to_thread(_source_events, cursor)
+            events += page
+            if len(page) < BATCH_SIZE:
+                break
+            cursor = page[-1]['pk']
+        self.source_events_pending = False
         from twicc.core.services.timeline_messages import turn_key_id
 
         for event in events:
@@ -516,14 +525,15 @@ class DecisionRuntime:
                         self._abandon_sources(session_id)
                     continue
                 turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
-                prepared, remaining, ready, window, misses = await asyncio.to_thread(
+                prepared, remaining, ready, window, requests, misses = await asyncio.to_thread(
                     _prepare_referenced_sources, session_id, groups, turn_ids,
                     self.pending_source_refs.get(session_id))
                 # The absence proof does not depend on publishing the references found: persist it
                 # even when that publication must wait for a fresh read.
                 if _source_misses_changed(misses):
                     await _admitted(_record_source_misses, session_id, misses)
-                if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
+                if ready and not await _admitted(
+                        _apply_referenced_sources, session_id, groups, prepared, window, requests):
                     continue
                 if remaining and (session_id in live or not await asyncio.to_thread(_source_fully_read, session_id)):
                     # The remaining groups keep their turns: a superset of them stays exact.
