@@ -3009,7 +3009,17 @@ wa-popover > wa-divider {
 
 /* Horizontal dividers between groups within a section. */
 .settings-sections .settings-section wa-divider {
-    margin-block: var(--wa-space-s);
+    margin-block: 0;
+}
+
+/* Balance the space around a divider: the last child of a group carries a bottom
+   margin (handed to every post-label sibling, or the switch row's own), which
+   would add to the divider margin on the "before" side only. */
+.settings-sections .settings-section :is(.setting-group, .settings-switches):has(+ wa-divider) {
+    margin-bottom: 0;
+    > :last-child {
+        margin-bottom: 0;
+    }
 }
 
 /* The switch row closing the matrix + task-controls stack (provider sections): a
