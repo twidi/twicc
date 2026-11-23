@@ -2295,6 +2295,7 @@
     "session.peers.unknown": "unbekannter Peer",
     "session.pending.approvalRequested": "Tool-Genehmigung angefordert",
     "session.pending.autoDenyHint": "Modus „Berechtigungen umgehen“: Diese Anfrage wird automatisch abgelehnt, wenn niemand innerhalb von {count} Minute antwortet. | Modus „Berechtigungen umgehen“: Diese Anfrage wird automatisch abgelehnt, wenn niemand innerhalb von {count} Minuten antwortet.",
+    "session.pending.autoDenyHintCodex": "Modus „YOLO“: Diese Anfrage wird automatisch abgelehnt, wenn niemand innerhalb von {count} Minute antwortet. | Modus „YOLO“: Diese Anfrage wird automatisch abgelehnt, wenn niemand innerhalb von {count} Minuten antwortet.",
     "session.pending.autoDenyIn": "Automatische Ablehnung in {remaining}",
     "session.pending.autoDenying": "Wird automatisch abgelehnt…",
     "session.pending.expand": "Die Anfrage ausklappen",

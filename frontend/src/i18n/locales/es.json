@@ -2295,6 +2295,7 @@
     "session.peers.unknown": "par desconocido",
     "session.pending.approvalRequested": "Se solicitó aprobación de una herramienta",
     "session.pending.autoDenyHint": "Modo Omitir permisos: esta solicitud se deniega automáticamente si nadie responde en {count} minuto. | Modo Omitir permisos: esta solicitud se deniega automáticamente si nadie responde en {count} minutos.",
+    "session.pending.autoDenyHintCodex": "Modo YOLO: esta solicitud se deniega automáticamente si nadie responde en {count} minuto. | Modo YOLO: esta solicitud se deniega automáticamente si nadie responde en {count} minutos.",
     "session.pending.autoDenyIn": "Denegación automática en {remaining}",
     "session.pending.autoDenying": "Denegando automáticamente…",
     "session.pending.expand": "Expandir la solicitud",

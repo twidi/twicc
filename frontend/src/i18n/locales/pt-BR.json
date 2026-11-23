@@ -2295,6 +2295,7 @@
     "session.peers.unknown": "instância parceira desconhecida",
     "session.pending.approvalRequested": "Aprovação de ferramenta solicitada",
     "session.pending.autoDenyHint": "Modo de ignorar permissões: esta solicitação é negada automaticamente se ninguém responder em {count} minuto. | Modo de ignorar permissões: esta solicitação é negada automaticamente se ninguém responder em {count} minutos.",
+    "session.pending.autoDenyHintCodex": "Modo YOLO: esta solicitação é negada automaticamente se ninguém responder em {count} minuto. | Modo YOLO: esta solicitação é negada automaticamente se ninguém responder em {count} minutos.",
     "session.pending.autoDenyIn": "Negação automática em {remaining}",
     "session.pending.autoDenying": "Negando automaticamente…",
     "session.pending.expand": "Expandir a solicitação",

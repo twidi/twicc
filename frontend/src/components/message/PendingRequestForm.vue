@@ -209,7 +209,12 @@ const autoDenyLabel = computed(() => {
     return t('session.pending.autoDenyIn', { remaining: formatAutoDenyRemaining(autoDenyDeadlineMs.value, autoDenyNowMs.value) })
 })
 
-const autoDenyTooltip = computed(() => t('session.pending.autoDenyHint', { count: AUTO_DENY_DELAY_SECONDS / 60 }, AUTO_DENY_DELAY_SECONDS / 60))
+// The tooltip names the session provider's mode: Claude `bypassPermissions`, Codex `yolo`.
+const autoDenyTooltip = computed(() => t(
+    provider.value === PROVIDER.CODEX ? 'session.pending.autoDenyHintCodex' : 'session.pending.autoDenyHint',
+    { count: AUTO_DENY_DELAY_SECONDS / 60 },
+    AUTO_DENY_DELAY_SECONDS / 60,
+))
 
 // Route to the appropriate body component based on provider
 const bodyComponent = computed(() => {
