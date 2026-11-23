@@ -647,6 +647,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             #   also send pending text after success)
                             # - cleans up agent from _agents
                             provider_admission = has_content
+                            # A stop for the pending approvals (spec 2026-11-23, section 4.1).
+                            await agent.note_interrupt_requested(stop=True)
                             await agent.interrupt_or_kill(reason="apply-settings")
                             if will_restart:
                                 # Broadcast "starting" so the frontend blocks interaction
@@ -1961,6 +1963,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     self._pending_after_restart.pop(agent.session_id, None)
                     logger.info("Pending startup settings for session %s not applied: %s", agent.session_id, error)
                     return
+            # A stop for the pending approvals (spec 2026-11-23, section 4.1).
+            await agent.note_interrupt_requested(stop=True)
             await agent.interrupt_or_kill(reason="apply-settings")
             if will_restart:
                 await self._broadcast_agent_state(

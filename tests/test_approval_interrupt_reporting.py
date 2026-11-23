@@ -156,3 +156,60 @@ def test_start_failure_cleanup_reports_a_stop_before_interrupt_or_kill(tmp_path)
     names = call_names(parent)
     assert names.index("note_interrupt_requested") < names.index("interrupt_or_kill")
     parent.note_interrupt_requested.assert_awaited_once_with(stop=True)
+
+
+# --- Claude apply-settings kills -----------------------------------------------------------------------------
+
+
+def _claude_agent_for_settings(settings):
+    """An idle Claude agent mock, its calls recorded in order, for an apply-settings kill."""
+    agent, parent = make_agent(state=AgentState.USER_TURN)
+    agent.agent_settings = settings
+    agent.background_shell_count = lambda: 0
+    agent.process_run = None
+    agent.is_hybrid = False
+    agent.project_id = "-p"
+    agent.cwd = "/tmp"
+    return agent, parent
+
+
+def test_inline_apply_settings_kill_reports_a_stop_first():
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    agent, parent = _claude_agent_for_settings(AgentSettings(effort="low"))
+    manager = ClaudeCodeAgentManager()
+    manager._agents = {agent.session_id: agent}
+    manager._lock = asyncio.Lock()
+    manager._pending_after_restart = {}
+    manager._cron_restart_tasks = {}
+    manager._check_ephemeral_readonly = lambda *a, **k: None
+    manager._check_session_writable = AsyncMock()
+    manager._cancel_cron_restart_task = lambda session_id: None
+    # A settings-only change in USER_TURN: the kill restarts nothing.
+    assert asyncio.run(manager.send_to_session(agent.session_id, "-p", "/tmp", "", AgentSettings(effort="high"))) is False
+    names = call_names(parent)
+    assert names.index("note_interrupt_requested") < names.index("interrupt_or_kill")
+    parent.note_interrupt_requested.assert_awaited_once_with(stop=True)
+    parent.interrupt_or_kill.assert_awaited_once_with(reason="apply-settings")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_pending_apply_settings_kill_reports_a_stop_first():
+    from twicc.core.models import Project, Session
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+    from twicc.providers.helpers import get_provider_helpers
+
+    project = Project.objects.create(id="-p")
+    session = Session.objects.create(id="s1", file_path="s1.jsonl", project=project, provider=Provider.CLAUDE_CODE)
+    helpers = get_provider_helpers(Provider.CLAUDE_CODE)
+    current = helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(AgentSettings.from_session(session)))
+    Session.objects.filter(id="s1").update(effort="max" if current.effort != "max" else "low")  # a startup change
+    agent, parent = _claude_agent_for_settings(current)
+    manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
+    manager._pending_after_restart = {}
+    manager._agents = {agent.session_id: agent}
+    asyncio.run(manager._apply_pending_settings(agent))
+    names = call_names(parent)
+    assert names.index("note_interrupt_requested") < names.index("interrupt_or_kill")
+    parent.note_interrupt_requested.assert_awaited_once_with(stop=True)
+    parent.interrupt_or_kill.assert_awaited_once_with(reason="apply-settings")

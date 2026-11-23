@@ -95,7 +95,7 @@ def _idle_manager(seen, *, start_raises=False, between=None, after=None):
     manager = ClaudeCodeAgentManager()
     agent = SimpleNamespace(
         session_id="s1", state=AgentState.USER_TURN, agent_settings=LOW, background_shell_count=lambda: 0,
-        process_run=None, interrupt_or_kill=AsyncMock(), is_hybrid=False,
+        process_run=None, note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(), is_hybrid=False,
     )
     manager._agents = {"s1": agent}
     manager._lock = asyncio.Lock()
@@ -180,7 +180,8 @@ def test_the_pending_settings_restart_that_re_sends_a_parked_text_is_system(proj
     Session.objects.filter(id="s1").update(effort="max" if current.effort != "max" else "low")  # a startup change
     agent = SimpleNamespace(
         session_id="s1", project_id=project.id, cwd="/tmp", state=AgentState.USER_TURN, agent_settings=current,
-        background_shell_count=lambda: 0, process_run=None, interrupt_or_kill=AsyncMock(), is_hybrid=False,
+        background_shell_count=lambda: 0, process_run=None, note_interrupt_requested=AsyncMock(),
+        interrupt_or_kill=AsyncMock(), is_hybrid=False,
     )
     manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
     manager._pending_after_restart = {"s1": {"text": "parked", "images": None, "documents": None}}

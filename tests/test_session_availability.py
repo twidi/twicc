@@ -341,7 +341,8 @@ def _idle_claude_manager(session_id, agent_settings):
     agent = SimpleNamespace(
         session_id=session_id, project_id=PROJECT_ID, cwd="/tmp", state=AgentState.USER_TURN,
         agent_settings=agent_settings, background_shell_count=lambda: 0, is_hybrid=False,
-        interrupt_or_kill=AsyncMock(), apply_live_settings=AsyncMock(), send=AsyncMock(),
+        note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(), apply_live_settings=AsyncMock(),
+        send=AsyncMock(),
     )
     manager._agents[session_id] = agent
     manager._broadcast_agent_state = AsyncMock()

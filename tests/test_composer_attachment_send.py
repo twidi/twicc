@@ -816,6 +816,9 @@ class FakeAgent:
         self.sent.append((text, kwargs))
         return True
 
+    async def note_interrupt_requested(self, *, stop):
+        pass
+
     async def interrupt_or_kill(self, reason):
         self.state = AgentState.DEAD
 
