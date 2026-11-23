@@ -2396,6 +2396,10 @@ class TimelineSourceMiss(models.Model):
     ``watermark`` is the newest ``SessionItem`` id the search covered, between ``floor`` and
     ``ceiling`` (source lines), in the session's source scope. A later search, even after a
     restart, reads only newer items: a reference absent up to ``watermark`` stays absent there.
+
+    ``found_line`` set: the reference was found at that line, in a group the timeline can never
+    publish (no user or assistant message, no API message id a later line could extend). It is
+    not searched again.
     """
 
     session_id = models.CharField(max_length=255)
@@ -2403,6 +2407,7 @@ class TimelineSourceMiss(models.Model):
     floor = models.PositiveIntegerField()
     ceiling = models.PositiveIntegerField(null=True)
     watermark = models.BigIntegerField()
+    found_line = models.PositiveIntegerField(null=True)
     storage_incarnation = models.CharField(max_length=36, null=True)
     history_epoch = models.PositiveIntegerField(null=True)
     recorded_at = models.DateTimeField()

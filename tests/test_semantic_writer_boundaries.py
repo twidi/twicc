@@ -563,6 +563,78 @@ def test_a_persisted_miss_survives_a_later_read_of_other_references(live_session
     assert persisted() == [runtime._ref_key(never)]
 
 
+def _recover_in_new_process(monkeypatch):
+    """One recovery pass of a fresh runtime with an empty locator, as after a restart."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services import timeline_source_reads
+    from twicc.providers import db_writer
+
+    async def recover():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        timeline_source_reads._locators.clear()
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            return worker
+        finally:
+            await worker.stop()
+
+    return asyncio.run(recover())
+
+
+def test_a_reference_to_a_line_never_published_is_not_read_again_after_a_restart(live_session, monkeypatch):
+    """A compaction summary named as a turn's message is found once, then never searched again."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.content_storage import readers
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services.session_timeline import record_event_sync
+
+    f = live_session
+    from django.utils import timezone
+
+    if f.provider != 'claude_code':
+        pytest.skip('Only a Claude user echo names a line that is not a message (a compaction summary).')
+    _live_agents(monkeypatch, f.session.id)
+    summary = {'type': 'user', 'uuid': 'summary', 'timestamp': timezone.now().isoformat(), 'isCompactSummary': True,
+               'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'Summary of the conversation.'}]}}
+    f.append(f.message('old', 'Old source text.'), summary, capture=False)
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef('claude_uuid', 'summary', None)._asdict()]})
+    applied = []
+    original_apply = runtime._apply_referenced_sources
+    monkeypatch.setattr(runtime, '_apply_referenced_sources', lambda *args: applied.append(args) or original_apply(*args))
+
+    worker = _recover_in_new_process(monkeypatch)
+    assert worker.pending_sources == {}
+    assert applied == []  # Nothing in it can be published.
+    assert list(TimelineSourceMiss.objects.values_list('ref', 'found_line')) == [('claude_uuid:summary:', 2)]
+    decoded = []
+    original_decode = readers.decode_content
+    monkeypatch.setattr(readers, 'decode_content', lambda content: decoded.append(content.pk) or original_decode(content))
+    _recover_in_new_process(monkeypatch)
+    assert decoded == []
+    assert list(TimelineSourceMiss.objects.values_list('ref', 'found_line')) == [('claude_uuid:summary:', 2)]
+
+
+def test_a_found_line_of_an_api_message_is_not_settled(live_session, monkeypatch):
+    """An API message id can gain lines later: its group stays searched, even when nothing in it is a message."""
+    from twicc.core.enums import ItemKind
+    from twicc.core.models import TimelineSourceMiss
+    from twicc.core.services.session_timeline import record_event_sync
+
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Only Claude lines carry an API message id.')
+    _live_agents(monkeypatch, f.session.id)
+    f.append(f.message('quiet', 'No response requested.', message_id='msg-1'), capture=False)
+    assert f.session.items.get(line_num=1).kind == ItemKind.SYSTEM
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef('claude_uuid', 'quiet', None)._asdict()]})
+    _recover_in_new_process(monkeypatch)
+    assert not TimelineSourceMiss.objects.filter(found_line__isnull=False).exists()
+
+
 def test_old_persisted_misses_are_dropped_once_per_process(live_session, monkeypatch):
     from datetime import timedelta
 

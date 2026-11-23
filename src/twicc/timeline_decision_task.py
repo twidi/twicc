@@ -317,12 +317,13 @@ SOURCE_MISS_RETENTION = timedelta(hours=72)
 
 class SourceMisses(NamedTuple):
     """The persisted misses a read started from, the ones it leaves (``ref key -> (floor, ceiling)``),
-    and the persisted ones it resolved.
+    the persisted ones it resolved, and the ones it settled (``ref key -> (floor, ceiling, line)``).
 
     ``known`` holds every persisted miss of the session, also those of references this read was not
     asked for (another batch of turn boundaries): only ``resolved`` may be forgotten. A reference is
     resolved when its group was asked and it is no longer missing: found by this read, or published
-    since (then no longer requested at all).
+    since (then no longer requested at all). A settled reference was found in a group the timeline
+    can never publish (:func:`_never_published`): it is kept with its line and not searched again.
     """
 
     scope: tuple
@@ -330,16 +331,30 @@ class SourceMisses(NamedTuple):
     missing: dict
     watermark: int
     resolved: frozenset
+    settled: dict
 
 
 def _ref_key(ref):
     return f'{ref.kind}:{ref.native_id}:{ref.turn_id or ""}'
 
 
+def _never_published(group):
+    """A source group no recovery can ever publish: neither a user nor an assistant message.
+
+    Sources are append-only: only a group sharing an API message id can gain lines later, so a
+    group holding one stays open.
+    """
+    from twicc.core.enums import ItemKind
+
+    return not any(item.kind in (ItemKind.USER_MESSAGE, ItemKind.ASSISTANT_MESSAGE) or item.message_id
+                   for item, _, _ in group)
+
+
 def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
     """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one).
 
     Persisted misses seed the read: a reference already searched in vain is only searched in newer items.
+    A persisted settled reference is not searched at all.
     """
     from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
     from twicc.core.services.timeline_source_reads import prepare_source_reads
@@ -347,27 +362,44 @@ def _prepare_referenced_sources(session_id, groups, turn_ids=(), noted=None):
     window = turn_window(session_id, turn_ids)
     session, requests = pending_referenced_sources(session_id, groups, window, noted=noted)
     scope = (session.storage_incarnation, session.history_epoch)
-    known = {row[0]: row[1:] for row in TimelineSourceMiss.objects.filter(
-        session_id=session_id, storage_incarnation=scope[0], history_epoch=scope[1],
-    ).values_list('ref', 'floor', 'ceiling', 'watermark')}
+    known, settled_known = {}, set()
+    for ref, floor, ceiling, watermark, found_line in TimelineSourceMiss.objects.filter(
+            session_id=session_id, storage_incarnation=scope[0], history_epoch=scope[1],
+    ).values_list('ref', 'floor', 'ceiling', 'watermark', 'found_line'):
+        if found_line is None:
+            known[ref] = (floor, ceiling, watermark)
+        else:
+            settled_known.add(ref)
+    if settled_known:
+        groups = [{ref for ref in group if _ref_key(ref) not in settled_known} for group in groups]
+        requests = [(kept, floor, ceiling) for refs, floor, ceiling in requests
+                    if (kept := [ref for ref in refs if _ref_key(ref) not in settled_known])]
     misses = {ref: known[_ref_key(ref)] for refs, _, _ in requests for ref in refs if _ref_key(ref) in known}
     prepared = prepare_source_reads(session_id, requests, misses=misses)
     wanted = {ref for refs, _, _ in requests for ref in refs}
-    found = {ref for refs, floor, ceiling in requests
-             for group in prepared.resolve(refs, floor=floor, ceiling=ceiling)
-             for _, _, aliases in group for ref in aliases}
+    found, settled, publishable = set(), {}, False
+    for refs, floor, ceiling in requests:
+        resolved_groups = prepared.resolve(refs, floor=floor, ceiling=ceiling)
+        for group in resolved_groups:
+            found.update(ref for _, _, aliases in group for ref in aliases)
+            publishable = publishable or not _never_published(group)
+        for ref in refs:
+            holding = [group for group in resolved_groups if any(ref in aliases for _, _, aliases in group)]
+            if holding and all(_never_published(group) for group in holding):
+                settled[_ref_key(ref)] = (floor, ceiling, holding[0][0][0].line_num)
     remaining = [group & (wanted - found) for group in groups]
     missing = {_ref_key(ref): (floor, ceiling) for refs, floor, ceiling in requests for ref in refs
                if ref in wanted - found}
     asked = {_ref_key(ref) for group in groups for ref in group}
-    resolved = frozenset(key for key in known if key in asked and key not in missing)
-    return (prepared, [group for group in remaining if group], bool(found), window,
-            SourceMisses(scope, known, missing, prepared.watermark, resolved))
+    resolved = frozenset(key for key in known if key in asked and key not in missing and key not in settled)
+    return (prepared, [group for group in remaining if group], publishable, window,
+            SourceMisses(scope, known, missing, prepared.watermark, resolved, settled))
 
 
 def _record_source_misses(session_id, misses):
-    """Persist the references this read left missing, and forget the ones it resolved."""
+    """Persist the references this read left missing or settled, and forget the ones it resolved."""
     now = timezone.now()
+    scope = {'storage_incarnation': misses.scope[0], 'history_epoch': misses.scope[1], 'recorded_at': now}
     with transaction.atomic():
         if misses.resolved:
             TimelineSourceMiss.objects.filter(session_id=session_id, ref__in=sorted(misses.resolved)).delete()
@@ -375,14 +407,15 @@ def _record_source_misses(session_id, misses):
             if misses.known.get(key) == (floor, ceiling, misses.watermark):
                 continue
             TimelineSourceMiss.objects.update_or_create(session_id=session_id, ref=key, defaults={
-                'floor': floor, 'ceiling': ceiling, 'watermark': misses.watermark,
-                'storage_incarnation': misses.scope[0], 'history_epoch': misses.scope[1], 'recorded_at': now,
-            })
+                'floor': floor, 'ceiling': ceiling, 'watermark': misses.watermark, 'found_line': None, **scope})
+        for key, (floor, ceiling, line) in misses.settled.items():
+            TimelineSourceMiss.objects.update_or_create(session_id=session_id, ref=key, defaults={
+                'floor': floor, 'ceiling': ceiling, 'watermark': misses.watermark, 'found_line': line, **scope})
 
 
 def _source_misses_changed(misses):
-    return bool(misses.resolved) or any(misses.known.get(key) != (floor, ceiling, misses.watermark)
-                                        for key, (floor, ceiling) in misses.missing.items())
+    return bool(misses.resolved or misses.settled) or any(
+        misses.known.get(key) != (floor, ceiling, misses.watermark) for key, (floor, ceiling) in misses.missing.items())
 
 
 def _drop_old_source_misses():
