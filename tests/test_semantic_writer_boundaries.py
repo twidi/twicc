@@ -2,6 +2,8 @@
 
 import asyncio
 
+import orjson
+
 import pytest
 
 from tests.test_completion_publication import bridge, open_candidate
@@ -138,6 +140,16 @@ def test_new_candidate_does_not_read_previous_context_under_ingestion_lock(live_
     assert old_reads_under_lock == []
 
 
+def _live_agents(monkeypatch, *session_ids):
+    """Sessions whose agent still runs: their missing references may still arrive."""
+    from types import SimpleNamespace
+
+    from twicc.agent import registry
+
+    agents = SimpleNamespace(get_active_agents=lambda: [SimpleNamespace(session_id=sid) for sid in session_ids])
+    monkeypatch.setattr(registry, 'get_agent_manager_registry', lambda: agents)
+
+
 def test_recovery_retries_only_missing_references_after_new_indexing(live_session, monkeypatch):
     from twicc import timeline_decision_task as runtime
     from twicc.core.content_storage import readers
@@ -146,6 +158,7 @@ def test_recovery_retries_only_missing_references_after_new_indexing(live_sessio
     from twicc.providers import db_writer
 
     f = live_session
+    _live_agents(monkeypatch, f.session.id)
     f.append(f.message('old', 'Old source text.'), capture=False)
     old_ids = set(f.session.items.values_list('current_content_id', flat=True))
     native = NativeMessageRef('claude_uuid' if f.provider == 'claude_code' else 'codex_item',
@@ -194,6 +207,7 @@ def test_recovery_reads_a_missing_reference_again_only_after_new_items_or_groups
     from twicc.providers import db_writer
 
     f = live_session
+    _live_agents(monkeypatch, f.session.id)
     f.append(f.message('old', 'Old source text.'), capture=False)
     kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
     native_turn = None if f.provider == 'claude_code' else 'native-turn'
@@ -228,6 +242,90 @@ def test_recovery_reads_a_missing_reference_again_only_after_new_items_or_groups
             await worker.recover_sources()
             assert reads == [f.session.id] * 3  # A new pending group is always read.
             assert f.session.id in worker.pending_sources  # 'never' still waits.
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_missing_reference_is_abandoned_once_its_session_stopped_and_was_read(live_session, monkeypatch):
+    """Only a live agent writes the awaited message: a stopped, fully read session stops the search."""
+    from twicc import provider_homes
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    for name in ('claude_projects_dir', 'codex_sessions_dir'):
+        monkeypatch.setattr(provider_homes, name, lambda: f.path.parent)
+    f.append(f.message('old', 'Old source text.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+    reads = []
+    original = runtime._prepare_referenced_sources
+
+    def recorded(session_id, groups, *args, **kwargs):
+        reads.append(session_id)
+        return original(session_id, groups, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, '_prepare_referenced_sources', recorded)
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            _live_agents(monkeypatch, f.session.id)
+            await worker.recover_sources()
+            assert f.session.id in worker.pending_sources  # The agent may still write it.
+            _live_agents(monkeypatch)  # The agent stops, its last line not read yet.
+            with f.path.open('ab') as stream:
+                stream.write(orjson.dumps(f.message('tail', 'An unread tail.', final=None)) + b'\n')
+            await worker.recover_sources()
+            assert f.session.id in worker.pending_sources
+            await asyncio.to_thread(f.append, capture=False)  # The watcher reads the tail.
+            await worker.recover_sources()
+            assert worker.pending_sources == {} and worker.source_misses == {}
+            reads.clear()
+            await worker.recover_sources()
+            assert reads == []
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_missing_reference_of_a_session_stopping_later_is_abandoned_without_a_new_read(
+        live_session, monkeypatch):
+    """A session skipped as unchanged is abandoned as soon as its agent is gone."""
+    from twicc import provider_homes
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    for name in ('claude_projects_dir', 'codex_sessions_dir'):
+        monkeypatch.setattr(provider_homes, name, lambda: f.path.parent)
+    f.append(f.message('old', 'Old source text.'), capture=False)
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native_turn = None if f.provider == 'claude_code' else 'native-turn'
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef(kind, 'never', native_turn)._asdict()]})
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            _live_agents(monkeypatch, f.session.id)
+            await worker.recover_sources()
+            await worker.recover_sources()
+            assert f.session.id in worker.pending_sources
+            _live_agents(monkeypatch)
+            await worker.recover_sources()
+            assert worker.pending_sources == {} and worker.source_misses == {}
         finally:
             await worker.stop()
 
@@ -358,3 +456,17 @@ def test_the_decision_task_resolves_a_claude_message_sent_mid_turn(live_session,
             await worker.stop()
 
     asyncio.run(scenario())
+
+
+def test_a_gone_source_file_counts_as_fully_read(live_session, monkeypatch, tmp_path):
+    from twicc import provider_homes
+    from twicc import timeline_decision_task as runtime
+
+    f = live_session
+    for name in ('claude_projects_dir', 'codex_sessions_dir'):
+        monkeypatch.setattr(provider_homes, name, lambda: tmp_path / 'elsewhere')
+    assert runtime._source_fully_read(f.session.id)  # No file can receive another line.
+    for name in ('claude_projects_dir', 'codex_sessions_dir'):
+        monkeypatch.setattr(provider_homes, name, lambda: f.path.parent)
+    f.path.write_bytes(b'{}\n')
+    assert not runtime._source_fully_read(f.session.id)  # Three bytes the watcher has not read.

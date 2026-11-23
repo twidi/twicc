@@ -290,6 +290,25 @@ def _source_watermark(session_id):
     return SessionItem.objects.filter(session_id=session_id).aggregate(value=Max('pk'))['value'] or 0
 
 
+def _source_fully_read(session_id):
+    """Whether the watcher has read the session's source file to its end.
+
+    A file that is gone (or compressed away) can never receive another line: read too.
+    """
+    from twicc import provider_homes
+
+    row = Session.objects.filter(pk=session_id).values_list('provider', 'file_path', 'last_offset').first()
+    if row is None or not row[1]:
+        return True
+    provider, file_path, last_offset = row
+    root = provider_homes.claude_projects_dir() if provider == Provider.CLAUDE_CODE else provider_homes.codex_sessions_dir()
+    try:
+        size = (root / file_path).stat().st_size
+    except OSError:
+        return True
+    return (last_offset or 0) >= size
+
+
 def _prepare_referenced_sources(session_id, groups, turn_ids=()):
     """``turn_ids``: the journal turns whose boundaries saved ``groups`` (None for a boundary without one)."""
     from twicc.core.services.timeline_messages import pending_referenced_sources, turn_window
@@ -371,29 +390,39 @@ class DecisionRuntime:
         self.source_events_pending |= self.unbound_source_cursor is not None
         for session_id in unbound:
             self.pending_sources.setdefault(session_id, [])
+        # Only TwiCC's own agents produce these references: once a session has no live agent and
+        # its file is read to the end, a reference still missing never comes (a message the CLI
+        # absorbed, a steer resent under another id). Its search is then abandoned.
+        from twicc.agent.registry import get_agent_manager_registry
+
+        live = {info.session_id for info in get_agent_manager_registry().get_active_agents()}
         for session_id, groups in tuple(self.pending_sources.items()):
             try:
                 miss = self.source_misses.get(session_id)
                 if miss is not None and miss[1] == tuple(groups) and miss[0] == await asyncio.to_thread(
                         _source_watermark, session_id):
+                    if session_id not in live and await asyncio.to_thread(_source_fully_read, session_id):
+                        self._abandon_sources(session_id)
                     continue
                 turn_ids = frozenset(self.pending_source_turns.get(session_id, ()))
                 prepared, remaining, ready, window = await asyncio.to_thread(
                     _prepare_referenced_sources, session_id, groups, turn_ids)
                 if ready and not await _admitted(_apply_referenced_sources, session_id, groups, prepared, window):
                     continue
-                if remaining:
+                if remaining and (session_id in live or not await asyncio.to_thread(_source_fully_read, session_id)):
                     # The remaining groups keep their turns: a superset of them stays exact.
                     self.pending_sources[session_id] = remaining
                     self.source_misses[session_id] = (prepared.watermark, tuple(remaining))
                 else:
-                    self.pending_sources.pop(session_id, None)
-                    self.pending_source_turns.pop(session_id, None)
-                    self.source_misses.pop(session_id, None)
+                    self._abandon_sources(session_id)
             except Session.DoesNotExist:
-                self.pending_sources.pop(session_id, None)
-                self.pending_source_turns.pop(session_id, None)
-                self.source_misses.pop(session_id, None)
+                self._abandon_sources(session_id)
+
+    def _abandon_sources(self, session_id):
+        """Forget a session's pending references: all resolved, or never to come."""
+        self.pending_sources.pop(session_id, None)
+        self.pending_source_turns.pop(session_id, None)
+        self.source_misses.pop(session_id, None)
 
     def signal(self):
         self.loop.call_soon_threadsafe(self.wake.set)
