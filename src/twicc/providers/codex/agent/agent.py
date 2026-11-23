@@ -507,6 +507,12 @@ class CodexAgent(BaseAgent):
     # The auto-deny compares it with a request's ``startedAtMs``.
     _soft_interrupt_requested_at_ms: float | None = None
 
+    # The base ``_interrupt_requested_at`` (epoch seconds) of the last soft
+    # interrupt that never reached Codex (no turn, or a failed RPC). That stamp
+    # stays for the approval rules of the base agent, but the reason rule
+    # ignores it, like the rollback of ``_soft_interrupt_requested_at_ms``.
+    _unsent_interrupt_requested_at: float | None = None
+
     # Bounded patience for an interrupted turn to unwind on its own — the
     # app-server emits ``turn/completed`` and finalizes its rollout — before we
     # tear the transport down. Mirrors Claude Code's ``wait_for_dead`` window so
@@ -3113,6 +3119,7 @@ class CodexAgent(BaseAgent):
             return True
         turn_handle = self._current_turn
         if turn_handle is None:
+            self._unsent_interrupt_requested_at = self._interrupt_requested_at
             return False
         # Mark in-flight tools BEFORE firing the interrupt: the "aborted by
         # user" outputs may be written and picked up by the watcher during
@@ -3134,6 +3141,7 @@ class CodexAgent(BaseAgent):
             # still complete normally; undo the marks so a later genuine
             # completion isn't mislabelled as interrupted.
             self._soft_interrupt_requested_at_ms = previous_interrupt_ms
+            self._unsent_interrupt_requested_at = self._interrupt_requested_at
             for item_id in marked:
                 self._user_terminated_tool_ids.pop(item_id, None)
             self._logger.warning(
@@ -4354,10 +4362,20 @@ class CodexAgent(BaseAgent):
         Codex's ``startedAtMs`` dates the creation; without it, the arrival in
         TwiCC (``request.created_at``) stands for it. An interrupt at the same
         instant counts.
+
+        The interrupt instant is the later of the Codex stamp and the base
+        ``_interrupt_requested_at``: ``interrupt_agent`` sets the base one, then
+        awaits a broadcast before ``soft_interrupt`` sets the Codex one, and a
+        deadline in that window must not tell the model that nobody answered.
+        A base stamp whose soft interrupt never reached Codex does not count.
         """
         if self._thread is None or params.get("threadId") != self._thread.id:
             return False
         interrupt_ms = self._soft_interrupt_requested_at_ms
+        base_at = self._interrupt_requested_at
+        if base_at is not None and base_at != self._unsent_interrupt_requested_at:
+            base_ms = base_at * 1000
+            interrupt_ms = base_ms if interrupt_ms is None else max(interrupt_ms, base_ms)
         if interrupt_ms is None:
             return False
         started_at = params.get("startedAtMs")

@@ -464,3 +464,42 @@ def test_queued_main_thread_request_after_interrupt_is_released(monkeypatch):
     assert result == {"decision": "decline"}
     assert agent.pending_requests == ()
     assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+def test_main_thread_deadline_before_the_codex_stamp_skips_inject(monkeypatch):
+    # ``interrupt_agent`` stamps the base agent, then awaits a broadcast before
+    # ``soft_interrupt`` stamps Codex: a deadline in that window is an interrupt.
+    agent = _agent(monkeypatch)
+
+    async def run():
+        task, _ = await _ask(agent, params=_params(started_at_ms=int(time.time() * 1000) - 1_000))
+        agent.mark_interrupt_requested(stop=False)
+        assert agent._soft_interrupt_requested_at_ms is None
+        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+
+    asyncio.run(run())
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+@pytest.mark.parametrize("turn", ["failing", "absent"])
+def test_an_interrupt_that_never_reached_codex_does_not_count_as_one(monkeypatch, turn):
+    # The base stamp stays (rule 1), but the turn was not interrupted: a main-thread
+    # request created before it still gets the reason, like the Codex stamp rollback.
+    agent = _agent(monkeypatch)
+    agent._completion_interrupt_candidate = AsyncMock(return_value=False)
+    agent._current_turn = (
+        SimpleNamespace(interrupt=AsyncMock(side_effect=RuntimeError("boom"))) if turn == "failing" else None
+    )
+
+    async def run():
+        await agent.note_interrupt_requested(stop=False)
+        assert await agent.soft_interrupt() is False
+        task, _ = await _ask(agent, params=_params(started_at_ms=1_000))
+        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+
+    asyncio.run(run())
+    agent._thread.inject_message.assert_awaited_once()
+    assert _label_key(agent) == "backend.codex.actionAutoDenied"
