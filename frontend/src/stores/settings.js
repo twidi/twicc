@@ -23,6 +23,7 @@ import { getProviderHelpers, getRegisteredProviders } from '../providers'
 import { setColorScheme as setColorSchemeOnDom, setSystemSchemeChangeHandler } from '../utils/theme'
 import { effectiveSchemeFor, runSchemeTransition, takeNextSchemeOrigin } from '../utils/colorSchemeTransition'
 import { validateWorktreeTemplate } from '../utils/worktreePath'
+import { isApprovalTimeoutAction, isApprovalTimeoutSeconds } from '../utils/autoDeny'
 import { usablePublicOrigin } from '../utils/publicOrigin'
 import { ORIGIN_SETTING_KEYS } from '../utils/originSettingsForm'
 import { updateCompactHeight, watchCompactHeight } from '../utils/compactHeight'
@@ -108,6 +109,8 @@ export const SETTINGS_SCHEMA = {
     timelineSpeechFinalOnly: null,
     titleSystemPrompt: null,
     autoUnpinOnArchive: null,
+    approvalTimeoutAction: null,
+    approvalTimeoutSeconds: null,
     worktreeDirectoryTemplate: null,
     terminalUseTmux: null,
     terminalTmuxConfigPath: null,
@@ -179,6 +182,8 @@ const SETTINGS_VALIDATORS = {
     allowAgentArtifactShares: (v) => typeof v === 'boolean',
     maxCachedSessions: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 50,
     autoUnpinOnArchive: (v) => typeof v === 'boolean',
+    approvalTimeoutAction: isApprovalTimeoutAction,
+    approvalTimeoutSeconds: isApprovalTimeoutSeconds,
     claudeHybridExplainerSeen: (v) => typeof v === 'boolean',
     ephemeralExplainerSeen: (v) => typeof v === 'boolean',
     claudeHybridDefault: (v) => typeof v === 'boolean',
@@ -394,6 +399,8 @@ export const useSettingsStore = defineStore('settings', {
         isFiveHourUsageHidden: (state) => state.hideFiveHourUsage === true,
         getMaxCachedSessions: (state) => state.maxCachedSessions,
         isAutoUnpinOnArchive: (state) => state.autoUnpinOnArchive,
+        getApprovalTimeoutAction: (state) => state.approvalTimeoutAction,
+        getApprovalTimeoutSeconds: (state) => state.approvalTimeoutSeconds,
         isAllowAgentSessionShares: (state) => state.allowAgentSessionShares === true,
         isAllowAgentArtifactShares: (state) => state.allowAgentArtifactShares === true,
         // null (not yet loaded / never set) reads as "not seen".
@@ -668,6 +675,26 @@ export const useSettingsStore = defineStore('settings', {
         setAutoUnpinOnArchive(enabled) {
             if (SETTINGS_VALIDATORS.autoUnpinOnArchive(enabled)) {
                 this.autoUnpinOnArchive = enabled
+            }
+        },
+
+        /**
+         * Set what TwiCC does with an unanswered approval request.
+         * @param {'deny'|'approve'|'wait'} value - Invalid values are ignored
+         */
+        setApprovalTimeoutAction(value) {
+            if (SETTINGS_VALIDATORS.approvalTimeoutAction(value)) {
+                this.approvalTimeoutAction = value
+            }
+        },
+
+        /**
+         * Set the delay before the approval timeout action runs.
+         * @param {number} value - One of APPROVAL_TIMEOUT_SECONDS; invalid values are ignored
+         */
+        setApprovalTimeoutSeconds(value) {
+            if (SETTINGS_VALIDATORS.approvalTimeoutSeconds(value)) {
+                this.approvalTimeoutSeconds = value
             }
         },
 
@@ -1341,6 +1368,8 @@ export function initSettings() {
             extraUsageOnlyWhenNeeded: store.extraUsageOnlyWhenNeeded,
             maxCachedSessions: store.maxCachedSessions,
             autoUnpinOnArchive: store.autoUnpinOnArchive,
+            approvalTimeoutAction: store.approvalTimeoutAction,
+            approvalTimeoutSeconds: store.approvalTimeoutSeconds,
             claudeHybridExplainerSeen: store.claudeHybridExplainerSeen,
             ephemeralExplainerSeen: store.ephemeralExplainerSeen,
             claudeHybridDefault: store.claudeHybridDefault,

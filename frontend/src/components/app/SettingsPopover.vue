@@ -20,6 +20,12 @@ import ProviderIcon from '../ui/ProviderIcon.vue'
 import { getActivationCharMetadata } from '../../utils/commandActivation'
 import { buildShortcutGroups, commandActivationShortcutId, SHORTCUT } from '../../utils/shortcutRegistry'
 import { validateWorktreeTemplate } from '../../utils/worktreePath'
+import {
+    APPROVAL_TIMEOUT_SECONDS,
+    DEFAULT_APPROVAL_TIMEOUT_ACTION,
+    DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+    approvalDelayLabel,
+} from '../../utils/autoDeny'
 import { useOriginSettingsForm } from '../../composables/useOriginSettingsForm'
 import { usePeerSystemConfigured } from '../../composables/usePeerSystemConfigured'
 import {
@@ -426,6 +432,18 @@ const notifyOnExtraUsageStart = computed(() => store.shouldNotifyOnExtraUsageSta
 const hideFiveHourUsage = computed(() => store.isFiveHourUsageHidden)
 const maxCachedSessions = computed(() => store.getMaxCachedSessions)
 const autoUnpinOnArchive = computed(() => store.isAutoUnpinOnArchive)
+// Approval timeout rule (spec docs/plans/2026-11-23-approval-timeout-setting-spec.md §3.3).
+// The backend sends both keys with its defaults; the fallback covers the instant before.
+const approvalTimeoutAction = computed(() => store.getApprovalTimeoutAction ?? DEFAULT_APPROVAL_TIMEOUT_ACTION)
+const approvalTimeoutSeconds = computed(() => store.getApprovalTimeoutSeconds ?? DEFAULT_APPROVAL_TIMEOUT_SECONDS)
+const approvalTimeoutActionOptions = computed(() => [
+    { value: 'deny', label: t('settings.providers.approvalTimeout.action.deny'), description: t('settings.providers.approvalTimeout.action.denyDescription') },
+    { value: 'approve', label: t('settings.providers.approvalTimeout.action.approve'), description: t('settings.providers.approvalTimeout.action.approveDescription') },
+    { value: 'wait', label: t('settings.providers.approvalTimeout.action.wait'), description: t('settings.providers.approvalTimeout.action.waitDescription') },
+])
+const approvalTimeoutSecondsOptions = computed(() =>
+    APPROVAL_TIMEOUT_SECONDS.map(value => ({ value, label: approvalDelayLabel(value, t) }))
+)
 const allowAgentSessionShares = computed(() => store.isAllowAgentSessionShares)
 const allowAgentArtifactShares = computed(() => store.isAllowAgentArtifactShares)
 const titleGenerationEnabled = computed(() => store.isTitleGenerationEnabled)
@@ -986,6 +1004,15 @@ function onMaxCachedSessionsChange(event) {
  */
 function onAutoUnpinOnArchiveChange(event) {
     store.setAutoUnpinOnArchive(event.target.checked)
+}
+
+function onApprovalTimeoutActionChange(event) {
+    store.setApprovalTimeoutAction(event.target.value)
+}
+
+// A wa-select value is a string; the setting holds a number.
+function onApprovalTimeoutSecondsChange(event) {
+    store.setApprovalTimeoutSeconds(Number(event.target.value))
 }
 
 function onAllowAgentSessionSharesChange(event) {
@@ -1609,6 +1636,41 @@ function onChangelogClose() {
                                     {{ option.label }}
                                 </wa-option>
                             </wa-select>
+                        </div>
+                        <wa-divider></wa-divider>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.providers.approvalTimeout.label') }}</label>
+                            <div class="approval-timeout-row">
+                                <wa-select
+                                    :value.prop="approvalTimeoutAction"
+                                    @change="onApprovalTimeoutActionChange"
+                                    size="small"
+                                >
+                                    <wa-option
+                                        v-for="option in approvalTimeoutActionOptions"
+                                        :key="option.value"
+                                        :value="option.value"
+                                        :label="option.label"
+                                    >
+                                        <span>{{ option.label }}</span>
+                                        <span class="option-description">{{ option.description }}</span>
+                                    </wa-option>
+                                </wa-select>
+                                <span class="approval-timeout-delay-label" :class="{ 'is-disabled': approvalTimeoutAction === 'wait' }">{{ $t('settings.providers.approvalTimeout.delay.label') }}</span>
+                                <wa-select
+                                    :value.prop="String(approvalTimeoutSeconds)"
+                                    @change="onApprovalTimeoutSecondsChange"
+                                    :disabled="approvalTimeoutAction === 'wait'"
+                                    size="small"
+                                >
+                                    <wa-option
+                                        v-for="option in approvalTimeoutSecondsOptions"
+                                        :key="option.value"
+                                        :value="String(option.value)"
+                                    >{{ option.label }}</wa-option>
+                                </wa-select>
+                            </div>
+                            <span class="setting-group-hint">{{ $t('settings.providers.approvalTimeout.help') }}</span>
                         </div>
                     </section>
 
@@ -3141,6 +3203,21 @@ wa-popover > wa-divider {
 
 .usage-file-validation {
     margin-top: var(--wa-space-2xs);
+}
+
+.approval-timeout-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-xs);
+
+    wa-select {
+        flex: 1 1 10rem;
+    }
+}
+
+.approval-timeout-delay-label.is-disabled {
+    color: var(--wa-color-text-quiet);
 }
 
 .wakeup-time-row {

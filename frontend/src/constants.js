@@ -171,6 +171,7 @@ export const SYNCED_SETTINGS_KEYS = new Set([
     'titleGenerationEnabled', 'titleAutoApply',
     'summaryModel', 'timelineSummaryEnabled', 'timelineSpeechFinalOnly',
     'titleSuggestionModel', 'titleSystemPrompt', 'autoUnpinOnArchive',
+    'approvalTimeoutAction', 'approvalTimeoutSeconds',
     'worktreeDirectoryTemplate',
     'terminalUseTmux', 'terminalTmuxConfigPath',
     'externalNotificationTargets', 'publicBaseUrl', 'shareBaseUrl', 'peerBaseUrl', 'peerDisplayName',

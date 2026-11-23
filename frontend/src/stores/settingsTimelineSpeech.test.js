@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createPinia, defineStore, setActivePinia } from 'pinia'
 import * as Vue from 'vue'
 import * as constants from '../constants.js'
+import * as autoDeny from '../utils/autoDeny.js'
 
 const source = readFileSync(new URL('./settings.js', import.meta.url), 'utf8')
 
@@ -18,7 +19,7 @@ function settingsModule(t, saved = {}) {
         '../utils/notificationSounds': { NOTIFICATION_SOUNDS: { NONE: 'none' } },
         './textToSpeech': {}, '../providers': { getRegisteredProviders: () => [], getProviderHelpers: noop },
         '../utils/theme': { setColorScheme: noop, setSystemSchemeChangeHandler: noop },
-        '../utils/colorSchemeTransition': {}, '../utils/worktreePath': {}, '../utils/publicOrigin': {},
+        '../utils/colorSchemeTransition': {}, '../utils/worktreePath': {}, '../utils/autoDeny': autoDeny, '../utils/publicOrigin': {},
         '../utils/originSettingsForm': {}, '../utils/compactHeight': { watchCompactHeight: noop },
         '../utils/reducedMotion': { applyReduceEffects: noop },
         '../i18n': { DEFAULT_LOCALE: 'en', isSupportedLocale: value => value === 'en', setLocale: noop },

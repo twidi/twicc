@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+    APPROVAL_TIMEOUT_ACTIONS,
+    APPROVAL_TIMEOUT_SECONDS,
     AUTO_DENY_DELAY_SECONDS,
+    approvalDelayLabel,
     formatAutoDenyRemaining,
+    isApprovalTimeoutAction,
+    isApprovalTimeoutSeconds,
     isAutoDenyLocked,
     withAutoDenyDeadlines,
     withoutAutoDenyKeys,
@@ -72,4 +77,32 @@ test('the draft hash input drops both deadline keys', () => {
     assert.deepEqual(withoutAutoDenyKeys({ ...base, autoDenyDeadlineMs: 5 }), base)
     assert.deepEqual(withoutAutoDenyKeys({ ...base, auto_deny_in_seconds: 5 }), base)
     assert.equal(withoutAutoDenyKeys(base), base)
+})
+
+// Stand-in for vue-i18n's `t`: returns the last key segment and the plural count.
+const t = (key, params, count) => `${key.split('.').pop()}:${count}`
+
+test('approval timeout lists mirror the spec', () => {
+    assert.deepEqual(APPROVAL_TIMEOUT_ACTIONS, ['deny', 'approve', 'wait'])
+    assert.deepEqual(APPROVAL_TIMEOUT_SECONDS, [30, 60, 120, 180, 300, 600, 900, 1800, 3600])
+})
+
+test('approval timeout values accept only the spec lists', () => {
+    for (const v of ['deny', 'approve', 'wait']) assert.equal(isApprovalTimeoutAction(v), true)
+    for (const v of ['approuve', '', null, true]) assert.equal(isApprovalTimeoutAction(v), false)
+    for (const v of [30, 120, 3600]) assert.equal(isApprovalTimeoutSeconds(v), true)
+    for (const v of [45, '120', null, true, 0]) assert.equal(isApprovalTimeoutSeconds(v), false)
+})
+
+test('approvalDelayLabel picks seconds, minutes or hours', () => {
+    assert.equal(approvalDelayLabel(30, t), 'delaySeconds:30')
+    assert.equal(approvalDelayLabel(120, t), 'delayMinutes:2')
+    assert.equal(approvalDelayLabel(1800, t), 'delayMinutes:30')
+    assert.equal(approvalDelayLabel(3600, t), 'delayHours:1')
+})
+
+test('approvalDelayLabel passes the count as a named parameter too', () => {
+    const calls = []
+    approvalDelayLabel(600, (key, params, count) => { calls.push([key, params, count]); return '' })
+    assert.deepEqual(calls, [['settings.providers.approvalTimeout.delayMinutes', { count: 10 }, 10]])
 })
