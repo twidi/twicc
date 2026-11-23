@@ -464,6 +464,40 @@ def test_reserved_sdk_uuids_link_inputs_without_user_echoes():
     asyncio.run(scenario())
 
 
+async def _blocked_sendable_agent():
+    """A Claude agent ready to send, with the approve block (spec 2026-11-23, rule 1b) set."""
+    from types import SimpleNamespace
+    agent = make_agent()
+    agent._set_state(AgentState.USER_TURN)
+    agent._notify_state_change = AsyncMock()
+    agent._reconcile_context = AsyncMock()
+
+    async def query(stream):
+        _ = [message async for message in stream]
+    agent._client = SimpleNamespace(query=query)
+    agent._approve_blocked = True
+    return agent
+
+
+def test_send_lifts_the_approve_block():
+    async def scenario():
+        agent = await _blocked_sendable_agent()
+        assert await agent.send("A", completion_token="exact-A")
+        assert agent._approve_blocked is False
+        agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("flag", ["shell_notice", "keep_approve_block"])
+def test_an_internal_send_keeps_the_approve_block(flag):
+    async def scenario():
+        agent = await _blocked_sendable_agent()
+        await agent.send("A", completion_token="exact-A", **{flag: True})
+        assert agent._approve_blocked is True
+        agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
 def test_internal_sdk_user_messages_do_not_become_turn_message_refs():
     from claude_agent_sdk import ToolResultBlock
     async def scenario():

@@ -16,10 +16,23 @@ import pytest
 
 from twicc.agent import base_agent as base_agent_module
 from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
+from twicc.approval_timeout import ApprovalTimeout
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings
 
 DANGEROUS = {"command": "rm -rf /tmp/auto-deny-test"}
+
+
+@pytest.fixture(autouse=True)
+def timeout(monkeypatch):
+    """Set the approval timeout setting the base agent reads (``deny`` in 0.1 s unless a test changes it)."""
+
+    def set_(action, seconds=0.1):
+        monkeypatch.setattr(base_agent_module, "read_approval_timeout", lambda: ApprovalTimeout(action, seconds))
+        monkeypatch.setattr(base_agent_module, "AUTO_DENY_CHECK_INTERVAL_SECONDS", 0.02)
+
+    set_("deny")
+    return set_
 
 
 def _make_agent(monkeypatch, mode="bypassPermissions", *, untrusted=False) -> ClaudeCodeAgent:
@@ -88,9 +101,8 @@ def test_everything_else_is_never_armed(monkeypatch, mode, tool_name, tool_input
     asyncio.run(run())
 
 
-def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch):
-    monkeypatch.setattr(base_agent_module, "AUTO_DENY_DELAY_SECONDS", 0.1)
-    monkeypatch.setattr(base_agent_module, "AUTO_DENY_CHECK_INTERVAL_SECONDS", 0.02)
+def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch, timeout):
+    timeout("deny", 0.1)
     agent = _make_agent(monkeypatch)
 
     # wait_for: without the arming, nothing ever answers and the test must
@@ -103,6 +115,42 @@ def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch):
     assert result.message == AUTO_DENY_MESSAGE
     assert result.interrupt is False
     assert agent.pending_requests == ()
+
+
+def test_an_unanswered_action_tool_is_approved_with_approve(monkeypatch, timeout):
+    timeout("approve", 0.1)
+    agent = _make_agent(monkeypatch)
+    result = asyncio.run(asyncio.wait_for(
+        agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2,
+    ))
+    assert isinstance(result, PermissionResultAllow)
+    assert agent.pending_requests == ()
+
+
+def test_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout):
+    timeout("approve", 0.2)
+    agent = _make_agent(monkeypatch)
+
+    async def run():
+        task, _ = await _ask(agent, "Bash", DANGEROUS)
+        await agent.note_interrupt_requested(stop=False)
+        return await asyncio.wait_for(task, 2)
+
+    result = asyncio.run(run())
+    assert isinstance(result, PermissionResultDeny) and result.message == AUTO_DENY_MESSAGE
+
+
+def test_wait_leaves_an_action_tool_unarmed(monkeypatch, timeout):
+    timeout("wait")
+    agent = _make_agent(monkeypatch)
+
+    async def run():
+        task, pending = await _ask(agent, "Bash", DANGEROUS)
+        assert pending.auto_deny_at is None
+        agent.resolve_pending_request(pending.request_id, PermissionResultAllow())
+        await task
+
+    asyncio.run(run())
 
 
 def _allow_with_mode(mode, destination="session"):

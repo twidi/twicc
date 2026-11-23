@@ -1581,9 +1581,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     len(expired_ids), agent.session_id,
                 )
 
-                # Send message to Claude Code asking to recreate the crons
+                # Send message to Claude Code asking to recreate the crons.
+                # A TwiCC-internal prompt: it never lifts the approve block of
+                # the approval timeout (spec 2026-11-23, rule 1b).
                 try:
-                    await agent.send(message)
+                    await agent.send(message, keep_approve_block=True)
                     logger.info(
                         "Sent cron renewal message to session %s for %d cron(s)",
                         agent.session_id, len(crons_data),

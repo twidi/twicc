@@ -39,7 +39,7 @@ import orjson
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, StateChangeCallback
 from twicc.agent.completion_types import NativeMessageRef
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS, ArmableValues
 from twicc.agent.plugin import get_plugin_dir
 from twicc.agent.shell_notice import (
     ClaudeLiveOwners,
@@ -918,24 +918,32 @@ class ClaudeCodeAgent(BaseAgent):
             permission_suggestions=permission_suggestions,
         )
 
-        # Auto-deny (design docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md):
-        # in bypassPermissions the CLI still prompts for some dangerous actions
-        # and nobody is expected to watch, so an unanswered prompt is denied
-        # after AUTO_DENY_DELAY_SECONDS, like the Claude Code CLI does. Only
-        # the action tools are armed: questions, plan reviews and any other tool
-        # keep waiting. The mode is the one TwiCC last applied, kept exact by
-        # ``_mirror_session_set_mode``; an untrusted project never arms.
-        auto_deny_response = None
-        if (
+        # Arming (designs docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md
+        # and docs/plans/2026-11-23-approval-timeout-setting-spec.md): in
+        # bypassPermissions the CLI still prompts for some dangerous actions and
+        # nobody is expected to watch, so an unanswered prompt is denied or
+        # approved after the delay of the user's approval timeout setting
+        # (``wait`` leaves it unarmed). Only the action tools are armed:
+        # questions, plan reviews and any other tool keep waiting. The mode is
+        # the one TwiCC last applied, kept exact by ``_mirror_session_set_mode``;
+        # an untrusted project never arms.
+        armed = (
             request_type == "tool_approval"
             and tool_name in AUTO_DENY_TOOLS
             and not untrusted
             and self.agent_settings.permission_mode == "bypassPermissions"
-        ):
-            auto_deny_response = PermissionResultDeny(message=AUTO_DENY_MESSAGE, interrupt=False)
+        )
 
         try:
-            response = await self._await_pending_request(request, auto_deny_response=auto_deny_response)
+            if armed:
+                values = ArmableValues(
+                    PermissionResultDeny(message=AUTO_DENY_MESSAGE, interrupt=False),
+                    PermissionResultAllow(),
+                    request.created_at,
+                )
+                response = (await self._await_armable_request(request, values)).response
+            else:
+                response = await self._await_pending_request(request)
         except asyncio.CancelledError:
             self._logger.warning(
                 "[session %s] [permission %s] Future cancelled while awaiting (tool=%r)",
@@ -2442,6 +2450,7 @@ class ClaudeCodeAgent(BaseAgent):
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
         shell_notice: bool = False,
+        keep_approve_block: bool = False,
         content: AttachmentContent | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
@@ -2456,6 +2465,9 @@ class ClaudeCodeAgent(BaseAgent):
                 ``text``/``images``/``documents`` (see ``_build_query_prompt``)
             shell_notice: ``True`` for TwiCC's background shell notice: the
                 notice does not start a new notice episode
+            keep_approve_block: ``True`` for a TwiCC-internal prompt (the cron
+                renewal): the send does not lift the approve block of the
+                approval timeout (spec 2026-11-23, rule 1b)
 
         Returns:
             ``True`` once the message was handed to the SDK (accepted for
@@ -2484,7 +2496,7 @@ class ClaudeCodeAgent(BaseAgent):
             self._completion_input_pending(completion_token)
             self._timeline_reserve_input(completion_token, NativeMessageRef("claude_uuid", completion_token))
         if not shell_notice:
-            self._note_external_send()
+            self._note_external_send(lift_approve_block=not keep_approve_block)
         self._open_main_turn()
 
         self._logger.debug("Sending message to session %s", self.session_id)
