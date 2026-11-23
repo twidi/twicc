@@ -4,8 +4,8 @@ import test from 'node:test'
 import {
     APPROVAL_TIMEOUT_ACTIONS,
     APPROVAL_TIMEOUT_SECONDS,
-    AUTO_DENY_DELAY_SECONDS,
     approvalDelayLabel,
+    autoDenyTextKeys,
     formatAutoDenyRemaining,
     isApprovalTimeoutAction,
     isApprovalTimeoutSeconds,
@@ -15,10 +15,6 @@ import {
 } from './autoDeny.js'
 
 const armed = (id, seconds) => ({ request_id: id, tool_name: 'Bash', auto_deny_in_seconds: seconds })
-
-test('the delay mirrors the backend constant', () => {
-    assert.equal(AUTO_DENY_DELAY_SECONDS, 120)
-})
 
 test('an armed entry gets a local deadline and loses the wire key', () => {
     const [entry] = withAutoDenyDeadlines([armed('r-1', 42.5)], 10_000)
@@ -77,6 +73,19 @@ test('the draft hash input drops both deadline keys', () => {
     assert.deepEqual(withoutAutoDenyKeys({ ...base, autoDenyDeadlineMs: 5 }), base)
     assert.deepEqual(withoutAutoDenyKeys({ ...base, auto_deny_in_seconds: 5 }), base)
     assert.equal(withoutAutoDenyKeys(base), base)
+})
+
+test('autoDenyTextKeys picks the texts by provider and action', () => {
+    assert.deepEqual(autoDenyTextKeys(false, 'deny'), {
+        countdown: 'session.pending.autoDenyIn', pending: 'session.pending.autoDenying', hint: 'session.pending.autoDenyHint' })
+    assert.deepEqual(autoDenyTextKeys(true, 'approve'), {
+        countdown: 'session.pending.autoApproveIn', pending: 'session.pending.autoApproving', hint: 'session.pending.autoApproveHintCodex' })
+    assert.equal(autoDenyTextKeys(true, undefined).hint, 'session.pending.autoDenyHintCodex')
+})
+
+test('withoutAutoDenyKeys drops auto_action but keeps the delay', () => {
+    const request = { request_id: 'r', auto_deny_in_seconds: 3, autoDenyDeadlineMs: 9, auto_action: 'approve', auto_deny_delay_seconds: 30 }
+    assert.deepEqual(withoutAutoDenyKeys(request), { request_id: 'r', auto_deny_delay_seconds: 30 })
 })
 
 // Stand-in for vue-i18n's `t`: returns the last key segment and the plural count.

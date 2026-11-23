@@ -15,7 +15,7 @@ import { getProviderLabel, respondToPendingRequest } from '../../providers'
 import { useDataStore } from '../../stores/data'
 import { PROVIDER } from '../../constants'
 import { useFooterBlockMotion } from '../../composables/useFooterMotion.js'
-import { AUTO_DENY_DELAY_SECONDS, formatAutoDenyRemaining, isAutoDenyLocked } from '../../utils/autoDeny'
+import { approvalDelayLabel, autoDenyTextKeys, formatAutoDenyRemaining, isAutoDenyLocked } from '../../utils/autoDeny'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CollapsedBar from './CollapsedBar.vue'
 import ClaudePendingRequestBody from '../session/detail/items/claude_code/PendingRequestBody.vue'
@@ -172,10 +172,12 @@ const headerTitle = computed(() => requestType.value === 'ask_user_question'
     ? t('session.pending.needsInput', { provider: providerLabel.value })
     : t('session.pending.approvalRequested'))
 
-// ── Auto-deny countdown (Claude bypassPermissions, Codex yolo) ───────────────
+// ── Auto-deny/approve countdown (Claude bypassPermissions, Codex yolo) ──────
 // The store gives an armed request a local `autoDenyDeadlineMs` (utils/autoDeny.js).
 // A one-second tick drives the label; it runs only while the shown request has
-// a deadline. The lock (less than 1 s left, label "Auto-denying…") reuses the
+// a deadline. The texts follow the request's effective `auto_action` (spec
+// docs/plans/2026-11-23-approval-timeout-setting-spec.md §5.4). The lock (less
+// than 1 s left, label "Auto-denying…" or "Auto-approving…") reuses the
 // `is-responding` guard of the bodies; onBodySubmit re-checks with Date.now(),
 // never the tick, so the margin holds exactly. Accepted side effects of that
 // reuse (spec §5.2): the draft is discarded, the buttons show their spinner.
@@ -203,17 +205,21 @@ onBeforeUnmount(stopAutoDenyTicker)
 const autoDenyLocked = computed(() => autoDenyDeadlineMs.value !== null
     && isAutoDenyLocked(autoDenyDeadlineMs.value, autoDenyNowMs.value))
 
+const autoDenyTexts = computed(() => autoDenyTextKeys(
+    provider.value === PROVIDER.CODEX,
+    props.pendingRequest.auto_action,
+))
+
 const autoDenyLabel = computed(() => {
     if (autoDenyDeadlineMs.value === null) return null
-    if (autoDenyLocked.value) return t('session.pending.autoDenying')
-    return t('session.pending.autoDenyIn', { remaining: formatAutoDenyRemaining(autoDenyDeadlineMs.value, autoDenyNowMs.value) })
+    if (autoDenyLocked.value) return t(autoDenyTexts.value.pending)
+    return t(autoDenyTexts.value.countdown, { remaining: formatAutoDenyRemaining(autoDenyDeadlineMs.value, autoDenyNowMs.value) })
 })
 
-// The tooltip names the session provider's mode: Claude `bypassPermissions`, Codex `yolo`.
+// The tooltip names the session provider's mode, the action and the request's own delay.
 const autoDenyTooltip = computed(() => t(
-    provider.value === PROVIDER.CODEX ? 'session.pending.autoDenyHintCodex' : 'session.pending.autoDenyHint',
-    { count: AUTO_DENY_DELAY_SECONDS / 60 },
-    AUTO_DENY_DELAY_SECONDS / 60,
+    autoDenyTexts.value.hint,
+    { delay: approvalDelayLabel(props.pendingRequest.auto_deny_delay_seconds, t) },
 ))
 
 // Route to the appropriate body component based on provider

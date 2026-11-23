@@ -8,10 +8,6 @@
 // clock differs. The store turns it into a local deadline at reception and
 // drops the wire key, so an unchanged request keeps comparing equal.
 
-// Mirror of AUTO_DENY_DELAY_SECONDS in src/twicc/agent/auto_deny.py (the
-// source of truth). Used only in the tooltip text.
-export const AUTO_DENY_DELAY_SECONDS = 120
-
 // The form refuses answers when less than this is left (the display then
 // reads 0:00): the local deadline lags the backend one by the delivery delay,
 // and the answer needs its own trip back.
@@ -64,8 +60,35 @@ export function approvalDelayLabel(seconds, t) {
     return t('settings.providers.approvalTimeout.delayMinutes', { count }, count)
 }
 
+/**
+ * The i18n keys of the countdown texts of an armed request (spec
+ * docs/plans/2026-11-23-approval-timeout-setting-spec.md §5.4): the label
+ * "… in {remaining}", the `0:00` label and the tooltip. The tooltip names the
+ * session provider's mode: Claude `bypassPermissions`, Codex `yolo`.
+ * @param {boolean} isCodex - True for a Codex session
+ * @param {string} [action] - The request's effective `auto_action`; anything but `approve` reads as deny
+ * @returns {{countdown: string, pending: string, hint: string}}
+ */
+export function autoDenyTextKeys(isCodex, action) {
+    if (action === 'approve') {
+        return {
+            countdown: 'session.pending.autoApproveIn',
+            pending: 'session.pending.autoApproving',
+            hint: isCodex ? 'session.pending.autoApproveHintCodex' : 'session.pending.autoApproveHint',
+        }
+    }
+    return {
+        countdown: 'session.pending.autoDenyIn',
+        pending: 'session.pending.autoDenying',
+        hint: isCodex ? 'session.pending.autoDenyHintCodex' : 'session.pending.autoDenyHint',
+    }
+}
+
 const WIRE_KEY = 'auto_deny_in_seconds'
 const DEADLINE_KEY = 'autoDenyDeadlineMs'
+// The effective action changes at most once (approve -> deny, after an
+// interrupt): a draft saved before must still restore after it.
+const ACTION_KEY = 'auto_action'
 
 /**
  * Turn the wire's relative auto-deny time into a local deadline.
@@ -117,15 +140,17 @@ export function formatAutoDenyRemaining(deadlineMs, nowMs) {
 }
 
 /**
- * The request without its deadline keys, for a hash that must not change
- * between two page loads (the local deadline differs on each load).
+ * The request without its deadline keys and its effective action, for a hash
+ * that must not change between two page loads (the local deadline differs on
+ * each load) nor when an interrupt turns the action to deny. The delay
+ * (`auto_deny_delay_seconds`) stays: it is fixed for the request's life.
  * @param {Object} pendingRequest
  * @returns {Object}
  */
 export function withoutAutoDenyKeys(pendingRequest) {
-    if (!pendingRequest || (!Object.hasOwn(pendingRequest, WIRE_KEY) && !Object.hasOwn(pendingRequest, DEADLINE_KEY))) {
+    if (!pendingRequest || ![WIRE_KEY, DEADLINE_KEY, ACTION_KEY].some(key => Object.hasOwn(pendingRequest, key))) {
         return pendingRequest
     }
-    const { [WIRE_KEY]: _wire, [DEADLINE_KEY]: _deadline, ...rest } = pendingRequest
+    const { [WIRE_KEY]: _wire, [DEADLINE_KEY]: _deadline, [ACTION_KEY]: _action, ...rest } = pendingRequest
     return rest
 }
