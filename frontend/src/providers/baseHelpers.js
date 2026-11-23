@@ -105,10 +105,9 @@ export class BaseProviderHelpers {
 
     /**
      * Catalog key for the complete ``assistant_turn`` placeholder. Returns
-     * null to use the generic message. Claude Code needs a history warning:
-     * its SDK queues the message as an in-band signal without persisting it.
-     * Providers that persist mid-turn messages (Codex via ``turn/steer``)
-     * use the generic message.
+     * null to use the generic message, which every provider uses today: a
+     * message sent mid-turn shows in the conversation (Codex via
+     * ``turn/steer``, Claude Code through its ``queued_command`` record).
      */
     getPlaceholderAssistantTurnMessageKey() {
         return null

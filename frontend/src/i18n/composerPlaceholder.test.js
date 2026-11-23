@@ -31,9 +31,10 @@ test('touch and draft hints omit unavailable shortcuts without leaving punctuati
 test('starting and working states use complete messages including the provider note', () => {
     assert.equal(placeholder('pt-BR', { state: 'starting', provider: 'Codex' }), 'Iniciando processo do Codex...')
     assert.equal(placeholder('pt-BR', { state: 'assistant_turn', provider: 'Codex' }), 'Você pode enviar uma mensagem agora. Codex a receberá assim que possível (durante ou após o trabalho).')
+    // A provider can replace the working message with its own catalog key.
     assert.equal(placeholder('pt-BR', {
-        state: 'assistant_turn', workingMessageKey: 'composer.shortcuts.sendWhileWorkingWithoutHistory',
-    }), 'Você pode enviar uma mensagem agora. Claude Code a receberá assim que possível (durante ou após o trabalho). Observação: ela não aparecerá no histórico da conversa.')
+        state: 'assistant_turn', workingMessageKey: 'composer.status.startingProvider', provider: 'Codex',
+    }), 'Iniciando processo do Codex...')
 })
 
 test('the composer calculation follows the current locale', () => {

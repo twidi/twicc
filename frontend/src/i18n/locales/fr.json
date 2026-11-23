@@ -685,7 +685,6 @@
     "composer.shortcuts.keyboardStartOnlyWithSend": "Raccourcis : au début : {startHints} ; {keys} pour envoyer",
     "composer.shortcuts.keyboardWithStart": "Raccourcis : au début : {startHints} ; partout : {'@'} = chemins de fichiers ; {keys} pour envoyer",
     "composer.shortcuts.sendWhileWorking": "Vous pouvez envoyer un message maintenant. {provider} le recevra dès que possible (pendant son travail ou après).",
-    "composer.shortcuts.sendWhileWorkingWithoutHistory": "Vous pouvez envoyer un message maintenant. {provider} le recevra dès que possible (pendant son travail ou après). Remarque : il n'apparaîtra pas dans l'historique de la conversation.",
     "composer.shortcuts.touch": "Raccourcis : partout : {'@'} = chemins de fichiers",
     "composer.shortcuts.touchStartOnly": "Raccourcis : au début : {startHints}",
     "composer.shortcuts.touchWithStart": "Raccourcis : au début : {startHints} ; partout : {'@'} = chemins de fichiers",

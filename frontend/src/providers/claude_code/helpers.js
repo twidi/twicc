@@ -206,10 +206,6 @@ export class ClaudeCodeHelpers extends BaseProviderHelpers {
         return ['/']
     }
 
-    getPlaceholderAssistantTurnMessageKey() {
-        return 'composer.shortcuts.sendWhileWorkingWithoutHistory'
-    }
-
     getBuiltInCommands(activationChar) {
         return activationChar === '/' ? BUILTIN_COMMANDS() : []
     }

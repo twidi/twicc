@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Messages sent while Claude works** — A message you send to Claude Code while it is working now appears in the chat, like any other message.
 - **Codex background shells** — Shells that have ended no longer show as still running in sessions using subagents.
 - **Android app: empty space above the keyboard** — With the keyboard open, the app no longer scrolls up and leaves an empty space above it.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.

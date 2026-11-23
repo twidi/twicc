@@ -20,7 +20,7 @@ from typing import ClassVar, NamedTuple
 
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_matching_items, iter_current_items
-from twicc.context_injection import ATTACHMENTS_KEY, GOAL_CLEAR_ARGS, INSTRUCTION_BLOCK_MARKER
+from twicc.context_injection import ATTACHMENTS_KEY, GOAL_CLEAR_ARGS, INSTRUCTION_BLOCK_MARKER, strip_context_blocks
 from twicc.core.services.attachments.types import UserTextSlot
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.ui_messages import ui_message_text
@@ -1677,6 +1677,40 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             # Fall through — no rewrite applied (an unresolved
                             # notification still classifies as SYSTEM via its
                             # origin.kind, see compute_item_kind).
+
+        # --- attachment queued_command prompt: a message sent mid-turn ---
+        # A user message sent while the agent works never gets a ``user`` line: the CLI
+        # absorbs it into the running turn and records it only as this attachment, its
+        # ``source_uuid`` holding the sent message's uuid. Rewrite it into a regular user
+        # line so it shows in the chat and the timeline, and resolves as the message sent.
+        # The line keeps its own uuid (the next line's ``parentUuid``); ``twiccSourceUuid``
+        # carries the sent message's. Commands stay as they are: the goal lifecycle reads
+        # a queued ``/goal`` from the attachment.
+        if entry_type == 'attachment':
+            attachment = parsed_json.get('attachment')
+            if (
+                isinstance(attachment, dict)
+                and attachment.get('type') == 'queued_command'
+                and attachment.get('commandMode') == 'prompt'
+            ):
+                prompt = attachment.get('prompt')
+                if isinstance(prompt, list):
+                    prompt_text = ''.join(
+                        block.get('text', '') for block in prompt
+                        if isinstance(block, dict) and block.get('type') == 'text'
+                    )
+                else:
+                    prompt_text = prompt if isinstance(prompt, str) else ''
+                visible = strip_context_blocks(prompt_text).strip()
+                if (visible or isinstance(prompt, list) and prompt) and not visible.startswith('/'):
+                    original_entry = orjson.dumps(parsed_json).decode('utf-8')
+                    parsed_json['type'] = 'user'
+                    parsed_json['message'] = {'role': 'user', 'content': prompt}
+                    if attachment.get('source_uuid'):
+                        parsed_json['twiccSourceUuid'] = attachment['source_uuid']
+                    parsed_json['twiccOriginalEntry'] = original_entry
+                    parsed_json.pop('attachment', None)
+                    return orjson.dumps(parsed_json).decode('utf-8')
 
         # --- attachment queued_command task-notification ---
         # Same notifications as the user_message variant above (a given

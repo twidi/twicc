@@ -685,7 +685,6 @@
     "composer.shortcuts.keyboardStartOnlyWithSend": "Shortcuts: At start: {startHints}; {keys} to send",
     "composer.shortcuts.keyboardWithStart": "Shortcuts: At start: {startHints}; Anywhere: {'@'} = file paths; {keys} to send",
     "composer.shortcuts.sendWhileWorking": "You can send a message now. {provider} will receive it as soon as possible (while working or after).",
-    "composer.shortcuts.sendWhileWorkingWithoutHistory": "You can send a message now. {provider} will receive it as soon as possible (while working or after). Note: it will not appear in the conversation history.",
     "composer.shortcuts.touch": "Shortcuts: Anywhere: {'@'} = file paths",
     "composer.shortcuts.touchStartOnly": "Shortcuts: At start: {startHints}",
     "composer.shortcuts.touchWithStart": "Shortcuts: At start: {startHints}; Anywhere: {'@'} = file paths",

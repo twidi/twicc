@@ -454,11 +454,15 @@ def test_claude_queued_command_prompt_array_is_extracted():
     record = claude_queued([IMAGE_BLOCK, DOCUMENT_BLOCK, text(sdk_block(CLAUDE_SID, *MIXED)), text("also this")])
     rendered = copy.deepcopy(record["rendered"])
 
-    assert transform(compute, record, session_id=CLAUDE_SID) is not None
+    converted = transform(compute, record, session_id=CLAUDE_SID)
 
-    assert record["attachment"]["prompt"] == [IMAGE_BLOCK, DOCUMENT_BLOCK, text("also this")]
-    assert record["twicc_attachments"]["entries"] == expected_entries(*MIXED)
-    assert record["rendered"] == rendered
+    assert converted is not None
+    # A message sent mid-turn becomes a user line carrying the extracted prompt.
+    stored = orjson.loads(converted)
+    assert stored["type"] == "user" and "attachment" not in stored
+    assert stored["message"]["content"] == [IMAGE_BLOCK, DOCUMENT_BLOCK, text("also this")]
+    assert stored["twicc_attachments"]["entries"] == expected_entries(*MIXED)
+    assert stored["rendered"] == rendered
 
 
 def test_claude_queued_command_in_another_mode_is_untouched():

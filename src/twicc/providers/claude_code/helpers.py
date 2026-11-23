@@ -770,6 +770,10 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
         refs = []
         if identity := parsed.get("uuid"):
             refs.append(NativeMessageRef("claude_uuid", identity))
+        # A message sent mid-turn, rewritten from its ``queued_command`` attachment by the
+        # compute: the uuid of the message TwiCC sent.
+        if identity := parsed.get("twiccSourceUuid"):
+            refs.append(NativeMessageRef("claude_uuid", identity))
         message = parsed.get("message") or {}
         if identity := message.get("id") or parsed.get("message_id"):
             refs.append(NativeMessageRef("claude_message", identity))

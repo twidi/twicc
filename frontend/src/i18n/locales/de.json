@@ -685,7 +685,6 @@
     "composer.shortcuts.keyboardStartOnlyWithSend": "Tastenkürzel: Am Anfang: {startHints}; {keys} zum Senden",
     "composer.shortcuts.keyboardWithStart": "Tastenkürzel: Am Anfang: {startHints}; Überall: {'@'} = Dateipfade; {keys} zum Senden",
     "composer.shortcuts.sendWhileWorking": "Du kannst jetzt eine Nachricht senden. {provider} erhält sie so bald wie möglich (während der Arbeit oder danach).",
-    "composer.shortcuts.sendWhileWorkingWithoutHistory": "Du kannst jetzt eine Nachricht senden. {provider} erhält sie so bald wie möglich (während der Arbeit oder danach). Hinweis: Sie erscheint nicht im Unterhaltungsverlauf.",
     "composer.shortcuts.touch": "Tastenkürzel: Überall: {'@'} = Dateipfade",
     "composer.shortcuts.touchStartOnly": "Tastenkürzel: Am Anfang: {startHints}",
     "composer.shortcuts.touchWithStart": "Tastenkürzel: Am Anfang: {startHints}; Überall: {'@'} = Dateipfade",

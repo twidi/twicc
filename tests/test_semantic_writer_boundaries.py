@@ -308,3 +308,53 @@ def test_unbound_source_recovery_rotates_past_missing_sessions(live_session, mon
             await worker.stop()
 
     asyncio.run(scenario())
+
+
+def _mid_turn_message(f, line_uuid, source_uuid, text):
+    """The attachment the Claude CLI writes for a message sent while the agent works."""
+    return {'type': 'attachment', 'uuid': line_uuid, 'parentUuid': 'previous', 'isSidechain': False,
+            'timestamp': f.message('x', '')['timestamp'], 'sessionId': f.session.id,
+            'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'source_uuid': source_uuid,
+                           'prompt': [{'type': 'text', 'text': text}]}}
+
+
+def test_a_claude_message_sent_mid_turn_is_a_user_message_in_the_chat_and_the_timeline(live_session):
+    from twicc.core.enums import ItemKind
+
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude only: the CLI records a mid-turn message as a queued_command attachment')
+    f.append(_mid_turn_message(f, 'attachment-line', 'sent-message', 'Also check the logs.'))
+    item = f.session.items.get(line_num=1)
+    assert item.kind == ItemKind.USER_MESSAGE
+    assert f.texts() == ['Also check the logs.']
+    # A queued command stays an attachment: the goal lifecycle reads it there.
+    command = _mid_turn_message(f, 'command-line', 'sent-command', '/goal ship it')
+    f.append(command)
+    assert f.session.items.get(line_num=2).kind == ItemKind.SYSTEM
+
+
+def test_the_decision_task_resolves_a_claude_message_sent_mid_turn(live_session, monkeypatch):
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude only: the CLI records a mid-turn message as a queued_command attachment')
+    f.append(_mid_turn_message(f, 'attachment-line', 'sent-message', 'Also check the logs.'), capture=False)
+    record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                      data={'message_refs': [NativeMessageRef('claude_uuid', 'sent-message')._asdict()]})
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            assert worker.pending_sources == {}
+            assert worker.source_misses == {}
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
