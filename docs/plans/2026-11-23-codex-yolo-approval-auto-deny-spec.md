@@ -148,7 +148,7 @@ The MCP tool-call auto-approval keeps reading the settings bundle, not the sessi
 The same text as Claude: `AUTO_DENY_MESSAGE` in `src/twicc/agent/auto_deny.py`.
 
 ```text
-The user did not answer this permission request within 2 minutes, so TwiCC denied it automatically. The action looked potentially dangerous. Do not retry it as is: find another way to reach your goal, or explain to the user what you need.
+The user did not answer this permission request within 2 minutes, so TwiCC denied it automatically. The action looked potentially dangerous (for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). Do not retry it as is: find another way to reach your goal, or explain to the user what you need.
 ```
 
 ### 4.2 When the message cannot be sent

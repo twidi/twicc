@@ -26,7 +26,8 @@ AUTO_DENY_CHECK_INTERVAL_SECONDS = 5.0
 
 AUTO_DENY_MESSAGE = (
     f"The user did not answer this permission request within {AUTO_DENY_DELAY_SECONDS // 60} minutes, "
-    "so TwiCC denied it automatically. The action looked potentially dangerous. "
+    "so TwiCC denied it automatically. The action looked potentially dangerous "
+    "(for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). "
     "Do not retry it as is: find another way to reach your goal, or explain to the user what you need."
 )
 
