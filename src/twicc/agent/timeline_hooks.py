@@ -215,9 +215,11 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
     )
     if auto_denied:
         agent.auto_denied_request_ids.clear()
-        # The delay is stored with the event: a later change of the constant leaves old rows right.
+        # The request's real delay is stored with the event: a later change of the
+        # setting leaves old rows right. Parallel requests: the last auto-denied one.
+        auto_deny_after = getattr(agent, "last_auto_deny_delay", None) or AUTO_DENY_DELAY_SECONDS
         specs = [
-            spec._replace(data={**spec.data, "auto_deny_after": AUTO_DENY_DELAY_SECONDS})
+            spec._replace(data={**spec.data, "auto_deny_after": auto_deny_after})
             if spec.kind == TimelineKind.AWAITING_INPUT_ENDED else spec
             for spec in specs
         ]

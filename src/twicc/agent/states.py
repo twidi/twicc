@@ -69,7 +69,8 @@ class PendingRequest:
     clarifying questions (the agent needs the user to choose between options).
     Provider-specific metadata such as ``permission_suggestions`` stays
     optional so other providers can populate the common fields and ignore the
-    rest. ``auto_deny_at`` is set only by the base agent's auto-deny timer.
+    rest. ``auto_deny_at``, ``auto_action`` and ``auto_deny_delay`` are set
+    only by the base agent when it arms the request.
     """
 
     request_id: str
@@ -80,8 +81,13 @@ class PendingRequest:
     permission_suggestions: list[dict] | None = None
     # Wall-clock instant (same clock as ``created_at``) at which the backend
     # denies the request by itself; ``None`` when it is not armed. Set only by
-    # ``BaseAgent._await_pending_request`` (see ``twicc.agent.auto_deny``).
+    # ``BaseAgent`` (see ``twicc.agent.auto_deny``).
     auto_deny_at: float | None = None
+    # The effective action at the deadline (``"deny"`` or ``"approve"``), set
+    # only when armed. An interrupt downgrades ``"approve"`` to ``"deny"``.
+    auto_action: str | None = None
+    # The delay, in seconds, the request was armed with. Fixed for its life.
+    auto_deny_delay: float | None = None
 
 
 class AgentState(StrEnum):
@@ -205,6 +211,8 @@ def serialize_agent_info(info: AgentInfo) -> dict:
             # ``0.0`` (deadline passed, deny imminent) must reach the client.
             if pr.auto_deny_at is not None:
                 entry["auto_deny_in_seconds"] = auto_deny_remaining(pr, now)
+                entry["auto_action"] = pr.auto_action
+                entry["auto_deny_delay_seconds"] = pr.auto_deny_delay
             serialized.append(entry)
         data["pending_requests"] = serialized
     if info.active_tools:

@@ -27,11 +27,18 @@ from channels.layers import get_channel_layer
 from twicc.agent.completion import CompletionController
 from twicc.agent.completion_types import CompletionCandidate, CompletionInput, CompletionSnapshot, NativeMessageRef
 from twicc.agent.semantic_types import EndingContext, EndingResolution, SourceScope
-from twicc.agent.auto_deny import AUTO_DENY_CHECK_INTERVAL_SECONDS, AUTO_DENY_DELAY_SECONDS
+from twicc.agent.auto_deny import (
+    AUTO_DENY_CHECK_INTERVAL_SECONDS,
+    AUTO_DENY_DELAY_SECONDS,
+    ArmableValues,
+    ArmedOutcome,
+    AutoResolution,
+)
 from twicc.agent.shell_notice import OwnerFacts, ShellLookup, ShellNoticeState, ShellResolution
 from twicc.agent.stop_origin import StopOriginMixin
 from twicc.agent.work_dir_autoapprove import all_targets_within_work_dirs
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
+from twicc.approval_timeout import read_approval_timeout
 from twicc.backend_stop import backend_stop_requested, is_external_exit_status
 from twicc.context_injection import clear_context, reconcile, reset_baseline
 from twicc.core.enums import Provider
@@ -125,7 +132,7 @@ class BaseAgent(StopOriginMixin):
         # until one ever resolves). The ASSISTANT_TURN timeout policy floors
         # both its inactivity and absolute baselines on this so the time the
         # user spent before validating a tool approval / question does not
-        # count against the caps. Stamped in ``_await_pending_request``'s
+        # count against the caps. Stamped in ``_wait_for_pending_request``'s
         # ``finally`` when ``_pending_requests`` empties; consumed by
         # ``BaseAgentManager._state_based_timeout``.
         self.last_pending_resolved_at: float = 0.0
@@ -185,7 +192,7 @@ class BaseAgent(StopOriginMixin):
 
         # Pending requests waiting on a user click (tool approval, ask user
         # question, …). Keyed by request_id (UUID). Provider subclasses populate
-        # these via ``_await_pending_request``; the WS layer consumes them via
+        # these via ``_await_pending_request`` / ``_await_armable_request``; the WS layer consumes them via
         # ``resolve_pending_request`` and the manager-level
         # ``BaseAgentManager.resolve_pending_request``.
         # ``_pending_futures`` is typed ``Any`` because each provider's SDK
@@ -195,11 +202,26 @@ class BaseAgent(StopOriginMixin):
         self._pending_futures: dict[str, asyncio.Future[Any]] = {}
         # Auto-deny checks of armed pending requests, keyed by request_id: the
         # next scheduled wall-clock check (see ``_check_auto_deny``). Empty when
-        # nothing is armed. Cancelled in ``_await_pending_request``'s finally.
+        # nothing is armed. Cancelled in ``_wait_for_pending_request``'s finally.
         self._auto_deny_timers: dict[str, asyncio.TimerHandle] = {}
         # Ids of the requests TwiCC auto-denied, until the timeline records the end of the wait
         # (``timeline_hooks.record_process_changes``). Lets the ``awaiting_input.ended`` event say why.
         self.auto_denied_request_ids: set[str] = set()
+        # The delay of the last request the timer auto-denied: the timeline stores it
+        # as ``auto_deny_after``. ``None`` until a first auto-deny.
+        self.last_auto_deny_delay: float | None = None
+        # How the wait of a request ended when TwiCC (not a human) resolved it, keyed by
+        # request_id, until its awaiter reads it. A missing entry means "answered".
+        self._pending_resolutions: dict[str, AutoResolution] = {}
+        # Interrupt and stop rules of the approval timeout (spec 2026-11-23, section 4.1).
+        # ``_interrupt_requested_at``: wall-clock instant of the last interrupt or stop
+        # request; a request created before it is "covered" and never auto-approved.
+        # ``_approvals_stop_requested``: a stop runs; an armable request that arrives now
+        # is denied at once. Never reset: the agent only proceeds from here to DEAD.
+        # ``_approve_blocked``: no auto-approve until the next external input (rule 1b).
+        self._interrupt_requested_at: float | None = None
+        self._approvals_stop_requested = False
+        self._approve_blocked = False
         # Answer records of the question widgets (``twicc.providers.question_answers``), until the
         # timeline writes them on the ``awaiting_input.ended`` row (``drain_question_answer_records``).
         # ``_open_questions``: the recorded questions not answered yet, keyed by request_id; one still
@@ -1209,14 +1231,81 @@ class BaseAgent(StopOriginMixin):
         the request gets ``auto_deny_at = created_at + AUTO_DENY_DELAY_SECONDS``
         and the Future resolves with this provider-specific deny value when
         nobody answers by then. ``None`` (the default) leaves it unarmed.
+        An armable request whose action and delay follow the user's setting
+        goes through ``_await_armable_request`` instead.
 
         The return type is ``Any`` because each provider's wire decision is its
         own type — the caller in the subclass casts.
         """
+        values = None
+        if auto_deny_response is not None:
+            request = replace(
+                request,
+                auto_deny_at=request.created_at + AUTO_DENY_DELAY_SECONDS,
+                auto_action="deny",
+                auto_deny_delay=AUTO_DENY_DELAY_SECONDS,
+            )
+            values = ArmableValues(auto_deny_response, None, request.created_at)
+        try:
+            return await self._wait_for_pending_request(request, values)
+        finally:
+            # This path does not report how the wait ended: drop the record, if any.
+            self._pending_resolutions.pop(request.request_id, None)
+
+    async def _await_armable_request(self, request: PendingRequest, values: ArmableValues) -> ArmedOutcome:
+        """Wait for an armable request with the action and the delay of the user's setting.
+
+        Design: ``docs/plans/2026-11-23-approval-timeout-setting-spec.md`` (§4, §4.1, §5.1).
+        The setting is read once, at arrival: a later change leaves this request as armed.
+
+        - A stop runs (rule 3): resolve at once with ``values.deny``, nothing registered.
+        - ``wait``: register unarmed, no deadline.
+        - ``deny`` / ``approve``: arm with ``created_at + seconds``. The action is
+          ``deny`` when an interrupt covers the request (rule 1) or the approve block
+          holds (rule 1b), whatever the setting.
+
+        Everything up to the registration runs without an ``await``, so a caller that
+        checks a condition right before this call cannot race an interrupt.
+
+        Returns the response and how the wait ended (``AutoResolution``).
+        """
+        timeout = read_approval_timeout()
+        if self._approvals_stop_requested:
+            with provider_log_context(self.provider):
+                self._logger.info(
+                    "[session %s] Denying %s request %s at once: the session is stopping",
+                    self.session_id, request.tool_name, request.request_id,
+                )
+            return ArmedOutcome(values.deny, AutoResolution.RELEASED)
+        armed_values: ArmableValues | None = None
+        if timeout.action != "wait":
+            covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
+            action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
+            request = replace(
+                request,
+                auto_deny_at=request.created_at + timeout.seconds,
+                auto_action=action,
+                auto_deny_delay=timeout.seconds,
+            )
+            armed_values = values
+        try:
+            response = await self._wait_for_pending_request(request, armed_values)
+            # Read after the Future resolved: the timer or a release recorded it first.
+            resolution = self._pending_resolutions.pop(request.request_id, AutoResolution.ANSWERED)
+            return ArmedOutcome(response, resolution)
+        finally:
+            # Also on a cancellation (kill / interrupt), so no entry leaks.
+            self._pending_resolutions.pop(request.request_id, None)
+
+    async def _wait_for_pending_request(self, request: PendingRequest, values: ArmableValues | None) -> Any:
+        """Shared body: register ``request``, broadcast, wait for its Future, clean up.
+
+        ``values`` starts the timer of an armed request (``request.auto_deny_at`` set);
+        ``None`` leaves it unarmed. Never touches ``_pending_resolutions``: each caller
+        reads or drops it in its own ``finally``.
+        """
         from twicc.providers.question_answers import is_recorded_question
 
-        if auto_deny_response is not None:
-            request = replace(request, auto_deny_at=request.created_at + AUTO_DENY_DELAY_SECONDS)
         self._pending_requests[request.request_id] = request
         # A question stays open until a resolution captures its record (``_capture_question_answer``)
         # or a drain turns it into ``interrupted``. The ``finally`` below leaves it to them.
@@ -1232,8 +1321,8 @@ class BaseAgent(StopOriginMixin):
         try:
             # Started inside the ``try`` so that its ``finally`` always cancels
             # the scheduled check, whatever ends the wait.
-            if auto_deny_response is not None:
-                self._check_auto_deny(request, future, auto_deny_response)
+            if values is not None:
+                self._check_auto_deny(request, future, values)
             return await future
         finally:
             # Stop the auto-deny checks whatever ended the wait: an answer,
@@ -1270,34 +1359,98 @@ class BaseAgent(StopOriginMixin):
                 await self._notify_state_change()
 
     def _check_auto_deny(
-        self, request: PendingRequest, future: asyncio.Future[Any], response: Any,
+        self, request: PendingRequest, future: asyncio.Future[Any], values: ArmableValues,
     ) -> None:
-        """Deny ``request`` once its wall-clock deadline has passed, else check again later.
+        """Resolve ``request`` once its wall-clock deadline has passed, else check again later.
 
         The deadline is wall-clock (``time.time()``), the value the frontend
         counts down. ``loop.call_later`` runs on the monotonic clock, which does
         not advance during a machine suspend, so one long delay could fire long
         after the deadline: the check re-runs at most
         ``AUTO_DENY_CHECK_INTERVAL_SECONDS`` apart instead. A Future already
-        done (answered, cancelled) ends the checks without touching it.
+        done (answered, cancelled, released) ends the checks without touching it.
+
+        At the deadline the action is the one of the CURRENT entry: an interrupt
+        can have downgraded ``approve`` to ``deny`` (``mark_interrupt_requested``).
+        Only a deny marks the request as auto-denied for the timeline.
         """
         self._auto_deny_timers.pop(request.request_id, None)
         if future.done():
             return
-        remaining = request.auto_deny_at - time.time()
+        entry = self._pending_requests.get(request.request_id, request)
+        remaining = entry.auto_deny_at - time.time()
         if remaining <= 0:
+            if entry.auto_action == "approve":
+                with provider_log_context(self.provider):
+                    self._logger.info(
+                        "[session %s] Auto-approving unanswered %s request %s",
+                        self.session_id, entry.tool_name, entry.request_id,
+                    )
+                self._pending_resolutions[entry.request_id] = AutoResolution.TIMER_APPROVE
+                future.set_result(values.approve)
+                return
             with provider_log_context(self.provider):
                 self._logger.info(
                     "[session %s] Auto-denying unanswered %s request %s",
-                    self.session_id, request.tool_name, request.request_id,
+                    self.session_id, entry.tool_name, entry.request_id,
                 )
-            self.auto_denied_request_ids.add(request.request_id)
-            future.set_result(response)
+            self._pending_resolutions[entry.request_id] = AutoResolution.TIMER_DENY
+            self.auto_denied_request_ids.add(entry.request_id)
+            self.last_auto_deny_delay = entry.auto_deny_delay
+            future.set_result(values.deny)
             return
         self._auto_deny_timers[request.request_id] = asyncio.get_running_loop().call_later(
             min(AUTO_DENY_CHECK_INTERVAL_SECONDS, remaining),
-            self._check_auto_deny, request, future, response,
+            self._check_auto_deny, request, future, values,
         )
+
+    def _release_pending_request(self, request_id: str, response: Any) -> bool:
+        """Resolve the pending request ``request_id`` now, as TwiCC, with ``response``.
+
+        For the interrupt and stop rules (spec 2026-11-23, section 4.1): the wait
+        ends like an interrupt or a kill ends it, so the request is not marked
+        as auto-denied. Returns ``False`` when the request is unknown or already done.
+        """
+        future = self._pending_futures.get(request_id)
+        if future is None or future.done():
+            return False
+        self._pending_resolutions[request_id] = AutoResolution.RELEASED
+        future.set_result(response)
+        return True
+
+    def mark_interrupt_requested(self, *, stop: bool) -> bool:
+        """Record that an interrupt (or, with ``stop``, a stop) of the session is requested.
+
+        Spec 2026-11-23, section 4.1. Sync, so a caller that must not wait (hard
+        kill) can use it and broadcast later. It counts even when the interrupt
+        then fails: denying is the safe side.
+
+        - Every request created before now is covered: never auto-approved (rule 1).
+        - Every request armed later gets ``deny`` until the next external input (rule 1b).
+        - ``stop``: every armable request that arrives later is denied at once (rule 3).
+
+        Downgrades each pending ``approve`` entry to ``deny``. Returns ``True``
+        when an entry changed, so the caller knows the process state must be broadcast.
+        """
+        self._interrupt_requested_at = time.time()
+        self._approve_blocked = True
+        if stop:
+            self._approvals_stop_requested = True
+        changed = False
+        for request_id, pending in list(self._pending_requests.items()):
+            if pending.auto_action == "approve":
+                self._pending_requests[request_id] = replace(pending, auto_action="deny")
+                changed = True
+        return changed
+
+    async def note_interrupt_requested(self, *, stop: bool) -> None:
+        """``mark_interrupt_requested``, then broadcast when a pending request changed its action."""
+        if self.mark_interrupt_requested(stop=stop) and self.state != AgentState.DEAD:
+            await self._notify_state_change()
+
+    def clear_approve_block(self) -> None:
+        """Allow auto-approve again for the requests armed from now on (rule 1b)."""
+        self._approve_blocked = False
 
     def _cancel_all_pending_futures(self) -> None:
         """Cancel every in-flight pending Future.
@@ -1681,10 +1834,17 @@ class BaseAgent(StopOriginMixin):
         """A main turn opens, whatever its source (spec §3.1): restart the delay."""
         self._shell_notice_idle_since = None
 
-    def _note_external_send(self) -> None:
-        """An external send reached the agent (spec §3.2): new notice episode."""
+    def _note_external_send(self, *, lift_approve_block: bool = True) -> None:
+        """An external send reached the agent (spec §3.2): new notice episode.
+
+        It also lifts the approve block of the approval timeout (spec 2026-11-23,
+        rule 1b), unless ``lift_approve_block`` is false. This is the only place
+        that lifts it.
+        """
         self._shell_notice_notified.clear()
         self._shell_notice_notified_reminder.clear()
+        if lift_approve_block:
+            self.clear_approve_block()
 
     def _drop_shell_notice_key(self, key: str) -> None:
         """Forget a shell that ended (spec §5.3)."""

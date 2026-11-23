@@ -7,18 +7,51 @@ some dangerous actions, and nobody is expected to watch. TwiCC denies such a
 prompt after a delay without an answer, so the agent continues, like the
 Claude Code CLI does. ``docs/plans/2026-11-23-approval-timeout-setting-spec.md``
 makes the action and the delay configurable (``twicc.approval_timeout``). The
-timer lives in ``BaseAgent._await_pending_request``; the provider decides what
-is armed and with which deny value.
+timer lives in ``BaseAgent._await_armable_request``; the provider decides what
+is armed, with which deny value and which approve value.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from twicc.approval_timeout import DEFAULT_APPROVAL_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from .states import PendingRequest
+
+class AutoResolution(StrEnum):
+    """How the wait for an armable request ended."""
+
+    # A human (or an agent through the CLI) answered.
+    ANSWERED = "answered"
+    # The timer resolved it with the deny value: an auto-deny for the timeline.
+    TIMER_DENY = "timer_deny"
+    # The timer resolved it with the approve value.
+    TIMER_APPROVE = "timer_approve"
+    # TwiCC resolved it before its deadline (interrupt or stop rules): not an auto-deny.
+    RELEASED = "released"
+
+
+class ArmableValues(NamedTuple):
+    """What the provider gives the base agent for an armable request."""
+
+    # The provider's deny value.
+    deny: Any
+    # The provider's allow value, for this request only.
+    approve: Any
+    # Epoch seconds when the provider created the request (Codex ``startedAtMs / 1000``,
+    # Claude arrival): compared with the instant of an interrupt or a stop.
+    origin_at: float
+
+
+class ArmedOutcome(NamedTuple):
+    """The response of an armable request, and how its wait ended."""
+
+    response: Any
+    resolution: AutoResolution
+
 
 # Default delay only: the delay in force comes from the synced settings.
 AUTO_DENY_DELAY_SECONDS = DEFAULT_APPROVAL_TIMEOUT_SECONDS
