@@ -283,7 +283,7 @@ def certify_probed_plaintext_session(session_id: str) -> bool:
     ).update(plaintext_verified_epoch=fields['content_state_epoch']))
 
 
-def certify_observed_plaintext_session(session_id: str, incarnation: str, epoch: int) -> bool:
+def certify_observed_plaintext_session(session_id: str, incarnation: str, epoch: int | None) -> bool:
     """Certify a session that a ``session_plaintext_metadata`` probe proved plaintext at ``epoch``.
 
     The probe ran in an earlier read snapshot, outside the writer: the certificate names ``epoch``
@@ -295,10 +295,14 @@ def certify_observed_plaintext_session(session_id: str, incarnation: str, epoch:
     _require_writer_transaction()
     if not _certificate_counts(session_id):
         return False
-    return bool(Session.objects.filter(
-        pk=session_id, storage_incarnation=incarnation, content_storage_version=CONTENT_STORAGE_VERSION,
-        content_state_epoch=epoch,
-    ).update(plaintext_verified_epoch=epoch))
+    rows = Session.objects.filter(pk=session_id, storage_incarnation=incarnation,
+                                  content_storage_version=CONTENT_STORAGE_VERSION)
+    if epoch is None:
+        # No reference change yet: the first one sets the epoch (``invalidate_roots``), so an epoch
+        # still unset proves the probe current; the certificate names epoch 0 from now on.
+        return bool(rows.filter(content_state_epoch__isnull=True).update(
+            content_state_epoch=0, plaintext_verified_epoch=0))
+    return bool(rows.filter(content_state_epoch=epoch).update(plaintext_verified_epoch=epoch))
 
 
 def _certificate_counts(session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None) -> bool:

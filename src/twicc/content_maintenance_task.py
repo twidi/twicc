@@ -474,7 +474,8 @@ def periodic_hot_root_page(after_id: str | None, now: datetime) -> list[str]:
 class RecoveryPlan(NamedTuple):
     """The hot sessions of a page needing restoration, and those a probe proved plaintext.
 
-    ``proven`` maps a session to the ``(storage_incarnation, content_state_epoch)`` its probe read.
+    ``proven`` maps a session to the ``(storage_incarnation, content_state_epoch)`` its probe read
+    (an epoch still unset is ``None``).
     """
 
     targets: set
@@ -519,8 +520,8 @@ def recovery_promotion_plan(session_ids, session_cache=None, *, skip_certified=F
             for session_id in hot_ids:
                 if not session_plaintext_metadata(session_id):
                     targets.add(session_id)
-                elif (row := fields.get(session_id)) is not None and not _certified(row) and (
-                        row['content_state_epoch'] is not None):
+                elif (row := fields.get(session_id)) is not None and not _certified(row):
+                    # An unset epoch is proven too: certification then sets it (no change since).
                     proven[session_id] = (row['storage_incarnation'], row['content_state_epoch'])
             return RecoveryPlan(targets, proven)
     finally:

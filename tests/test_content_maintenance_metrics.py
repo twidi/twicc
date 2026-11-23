@@ -214,7 +214,15 @@ def test_conformant_hot_recovery_reports_discovery_progress(
             stop.set()
         return result
 
+    real_grant = get_write_coordinator().try_background_lease
+
     def forbidden_grant():
+        # Discovery itself never writes: the only grant is the one certifying the sessions it proved
+        # plaintext (their epoch was never set), taken by ``background_write`` for that function.
+        import sys
+
+        if sys._getframe(1).f_locals.get('function') is maintenance.certify_proven_sessions:
+            return real_grant()
         pytest.fail('Conformant discovery must not request a writer grant')
 
     async def wait(stop, wake, timeout):
@@ -252,6 +260,11 @@ def test_conformant_hot_recovery_reports_discovery_progress(
     assert not payload_reads
     assert all(cache._closed and not cache._metadata for cache in caches)
     assert not get_write_coordinator()._foreground_wait_observers
+    if cancel_during is None:
+        from twicc.core.models import Session
+
+        assert set(Session.objects.filter(pk__in=[owner.id for owner in owners]).values_list(
+            'content_state_epoch', 'plaintext_verified_epoch')) == {(0, 0)}
 
 
 def test_periodic_stages_have_distinct_populations(monkeypatch, caplog):

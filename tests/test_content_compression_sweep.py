@@ -221,6 +221,23 @@ def test_a_certificate_skips_the_probe_only_while_persisted_policy_holds_the_ses
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_session_whose_epoch_was_never_set_gets_certified_at_epoch_zero(writer_state, session_cache):
+    """Most hot subagents never had a reference change: their epoch is still unset."""
+    child = owner('child', cold=False)
+    Session.objects.filter(pk=child.id).update(content_state_epoch=None)
+    plan = maintenance.recovery_promotion_plan([child.id], session_cache, skip_certified=True)
+    assert plan.proven == {child.id: (f'inc-{child.id}', None)}
+    assert maintenance.certify_proven_sessions(plan.proven, frozenset()) == 1
+    assert Session.objects.filter(pk=child.id).values_list('content_state_epoch', 'plaintext_verified_epoch').get() == (0, 0)
+    probed = maintenance.recovery_promotion_plan([child.id], session_cache, skip_certified=True)
+    assert probed.proven == {} and session_cache.statistics['recovery_reference_probes'] == 1
+    # A reference change after the probe sets the epoch: the unset-epoch proof certifies nothing.
+    Session.objects.filter(pk=child.id).update(content_state_epoch=1, plaintext_verified_epoch=None)
+    assert maintenance.certify_proven_sessions({child.id: (f'inc-{child.id}', None)}, frozenset()) == 0
+    assert Session.objects.filter(pk=child.id).values_list('content_state_epoch', 'plaintext_verified_epoch').get() == (1, None)
+
+
+@pytest.mark.django_db(transaction=True)
 def test_a_cold_session_proven_at_the_probe_gets_no_certificate(writer_state, session_cache):
     from twicc.core.content_storage.transactions import immediate_content_transaction
     from twicc.core.content_storage.state import certify_observed_plaintext_session
