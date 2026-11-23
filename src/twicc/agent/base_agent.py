@@ -1357,12 +1357,16 @@ class BaseAgent(StopOriginMixin):
 
         At the deadline the action is the one of the CURRENT entry: an interrupt
         can have downgraded ``approve`` to ``deny`` (``mark_interrupt_requested``).
-        Only a deny marks the request as auto-denied for the timeline.
+        Without a current entry, nothing proves that no interrupt downgraded the
+        action: the check falls back to ``deny``, never to the action of the
+        request as first registered. Only a deny marks the request as
+        auto-denied for the timeline.
         """
         self._auto_deny_timers.pop(request.request_id, None)
         if future.done():
             return
-        entry = self._pending_requests.get(request.request_id, request)
+        live_entry = self._pending_requests.get(request.request_id)
+        entry = live_entry if live_entry is not None else replace(request, auto_action="deny")
         remaining = entry.auto_deny_at - time.time()
         if remaining <= 0:
             if entry.auto_action == "approve":

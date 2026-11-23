@@ -220,6 +220,23 @@ def test_a_check_after_an_answer_is_a_no_op():
     asyncio.run(run())
 
 
+def test_a_check_without_the_live_entry_denies_never_approves():
+    # The request as first registered can say approve; without the live entry,
+    # nothing proves that no interrupt downgraded it, so the timer denies.
+    agent = _make_agent()
+
+    async def run():
+        future = asyncio.get_running_loop().create_future()
+        armed = replace(_request(), auto_deny_at=time.time() - 1, auto_action="approve", auto_deny_delay=30)
+        assert agent._pending_requests == {}
+        agent._check_auto_deny(armed, future, _values())
+        assert future.result() is DENY
+        assert agent._pending_resolutions == {"r-1": AutoResolution.TIMER_DENY}
+        assert agent.auto_denied_request_ids == {"r-1"} and agent.last_auto_deny_delay == 30
+
+    asyncio.run(run())
+
+
 def test_parallel_requests_keep_their_own_timers(timeout):
     timeout("deny")
     agent = _make_agent()
