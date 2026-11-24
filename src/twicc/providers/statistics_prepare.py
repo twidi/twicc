@@ -67,7 +67,7 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=()) -> 
         members = tuple(dict.fromkeys(sid for tree in trees for sid in tree.member_ids))
         rows = {row['id']: row for row in Session.objects.filter(pk__in=members).values(
             'id', 'project_id', 'storage_incarnation', 'last_updated_at',
-            'items_cost_computed_through_at', 'self_cost',
+            'items_cost_computed_through_at', 'self_cost', 'subagents_cost', 'total_cost',
         )}
         changed = tuple(sid for sid in members if (
             sid in forced
@@ -91,8 +91,11 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=()) -> 
             for sid in tree.ordered_source_ids:
                 subagents = descendants[sid]
                 total = (own[sid] or Decimal(0)) + (subagents or Decimal(0))
-                costs.append(SessionCosts(sid, own[sid], persisted_cost(subagents),
-                                          persisted_cost(total) if total > 0 else None, rows[sid]['storage_incarnation']))
+                values = (own[sid], persisted_cost(subagents), persisted_cost(total) if total > 0 else None)
+                # Only this consumer writes these columns: a session whose stored costs already
+                # match needs no write (most of a large tree, at each batch).
+                if values != (rows[sid]['self_cost'], rows[sid]['subagents_cost'], rows[sid]['total_cost']):
+                    costs.append(SessionCosts(sid, *values, rows[sid]['storage_incarnation']))
                 if sid != tree.root_id:
                     # Unlinked components attach once to the native root. Known
                     # launcher descendants accumulate into their direct parent.

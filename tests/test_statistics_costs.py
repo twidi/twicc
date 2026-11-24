@@ -158,7 +158,10 @@ def test_own_cost_null_zero_and_precision(source, own, expected):
     source('root', own=own)
     result, _ = prepare('root')
     assert result.own_updates[0].self_cost == expected
-    assert result.session_costs[0].total_cost == (expected if expected else None)
+    if expected is None:
+        assert result.session_costs == ()  # Already stored as NULL: nothing to write.
+    else:
+        assert result.session_costs[0].total_cost == (expected if expected else None)
 
 
 @pytest.mark.parametrize('own,expected', [(None, None), ('0', Decimal(0))])
@@ -182,3 +185,30 @@ def test_forced_member_sums_even_with_current_marker(source, updated):
     assert len(sums) == 1
     assert "'child'" not in sums[0]
     assert {row.session_id: row.total_cost for row in result.session_costs}['root'] == Decimal(10)
+
+
+def test_a_published_tree_writes_only_the_sessions_whose_costs_move(source):
+    """A batch for one moved subagent writes it and its ancestors, never its unchanged siblings."""
+    from datetime import timedelta
+
+    from twicc.providers.statistics_prepare import SessionCosts
+
+    source('root')
+    for name in ('a', 'b', 'c'):
+        source(name, parent='root')
+    first, _ = prepare('root')
+    assert {row.session_id for row in first.session_costs} == {'root', 'a', 'b', 'c'}
+    for row in first.session_costs:  # Published as the consumer does.
+        Session.objects.filter(pk=row.session_id).update(
+            self_cost=row.self_cost, subagents_cost=row.subagents_cost, total_cost=row.total_cost)
+    for row in first.own_updates:
+        Session.objects.filter(pk=row.session_id).update(items_cost_computed_through_at=row.observed_at)
+    assert prepare('root')[0].session_costs == ()  # Nothing moved: nothing to write.
+    moved = Session.objects.get(pk='b')
+    SessionItem.objects.create(session=moved, line_num=2, content='{}', cost=Decimal('2.5'))
+    Session.objects.filter(pk='b').update(last_updated_at=NOW + timedelta(minutes=1))
+    second, _ = prepare('root')
+    costs = {row.session_id: row for row in second.session_costs}
+    assert set(costs) == {'root', 'b'}
+    assert costs['b'] == SessionCosts('b', Decimal('3.5'), None, Decimal('3.5'), 'inc-b')
+    assert costs['root'].subagents_cost == Decimal('5.5') and costs['root'].total_cost == Decimal('6.5')
