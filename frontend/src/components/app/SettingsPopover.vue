@@ -1492,15 +1492,6 @@ function onChangelogClose() {
                             ></wa-slider>
                         </div>
                         <div class="setting-group">
-                            <label class="setting-group-label">{{ $t('settings.general.sortProjectsAlphabetically.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <wa-switch
-                                :checked="sortProjectsAlphabetically"
-                                @change="onSortProjectsAlphabeticallyChange"
-                                size="small"
-                            >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
-                        </div>
-                        <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.keepRailVisible.label') }}</label>
                             <wa-switch
                                 :checked="sidebarRailVisibleWhenClosed"
@@ -1533,6 +1524,15 @@ function onChangelogClose() {
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <wa-divider></wa-divider>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.sortProjectsAlphabetically.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <wa-switch
+                                :checked="sortProjectsAlphabetically"
+                                @change="onSortProjectsAlphabeticallyChange"
+                                size="small"
+                            >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
+                            <span class="setting-group-hint">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
+                        </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.worktreeDirectory.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon><HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
                             <div class="setting-input-apply-row">
