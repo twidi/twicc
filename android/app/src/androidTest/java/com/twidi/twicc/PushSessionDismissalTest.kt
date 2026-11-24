@@ -77,6 +77,23 @@ class PushSessionDismissalTest {
             receive(service, one.id, dismissal)
             assertNotNull("A delayed dismissal must preserve newer work", notification(fresh))
 
+            // A resolved request clears only its own kind: the session's other notifications stay,
+            // and a later "finished" push for the same session still appears.
+            val finished = post(service, one.id, "b", "user_turn", Instant.now())
+            val request = post(service, one.id, "b", "pending_request", Instant.now())
+            waitFor { notification(finished) != null && notification(request) != null }
+            val resolved = JSONObject().put("type", "twicc.dismiss_sessions").put("id", UUID.randomUUID().toString())
+                .put("sent_at", Instant.now().toString()).put("session_ids", JSONArray(listOf("b")))
+                .put("kinds", JSONArray(listOf("pending_request")))
+            receive(service, one.id, resolved)
+            waitFor { notification(request) == null }
+            assertNotNull(notification(finished))
+            val lateRequest = post(service, one.id, "b", "pending_request", Instant.now().minusSeconds(2))
+            SystemClock.sleep(200)
+            assertNull("An older request push must not come back after its resolution", notification(lateRequest))
+            val laterTurn = post(service, one.id, "b", "user_turn", Instant.now())
+            waitFor { notification(laterTurn) != null }
+
             val preferences = context.getSharedPreferences("android-push-dismissals", Context.MODE_PRIVATE)
             preferences.edit().putLong("${one.id}:expired", Instant.now().minusSeconds(601).toEpochMilli()).commit()
             post(service, one.id, "b", "user_turn", Instant.now())

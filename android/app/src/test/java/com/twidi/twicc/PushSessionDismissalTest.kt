@@ -30,4 +30,13 @@ class PushSessionDismissalTest {
             .put("title_ui_message", JSONObject().put("key", "android.push.genericTitle"))
             .put("body_ui_message", JSONObject().put("key", "android.push.genericBody"))))
     }
+
+    @Test fun limitsTheDismissalToTheRequestedKinds() {
+        assertEquals(setOf("user_turn", "pending_request", "extra_usage", "peer"), parse(message())?.kinds)
+        assertEquals(setOf("pending_request"), parse(message().put("kinds", JSONArray(listOf("pending_request"))))?.kinds)
+        assertNull(parse(message().put("kinds", JSONArray())))
+        assertNull(parse(message().put("kinds", JSONArray(listOf("unknown")))))
+        assertNull(parse(message().put("kinds", JSONArray(listOf(42)))))
+        assertNull(parse(message().put("kinds", "pending_request")))
+    }
 }

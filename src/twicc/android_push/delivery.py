@@ -16,28 +16,41 @@ _tasks: set[asyncio.Task] = set()
 _session_path = re.compile(r"/projects?/[A-Za-z0-9_-]{1,255}/session/([A-Za-z0-9_-]{1,255})/?")
 
 
-def dismiss_sessions(session_ids, *, sent_at=None):
-    """Clear these sessions on enrolled phones, including while a browser is active."""
+def dismiss_sessions(session_ids, *, sent_at=None, kinds=None):
+    """Clear these sessions on enrolled phones, including while a browser is active.
+
+    ``kinds`` limits the removal to these notification kinds (e.g. only the
+    ``pending_request`` notification once the request is resolved). ``None``
+    clears every kind of the sessions.
+    """
     ids = tuple(dict.fromkeys(session_ids))
     if not ids:
         return
     try:
-        task = asyncio.get_running_loop().create_task(send_dismissals(ids, sent_at=sent_at or datetime.now(UTC).isoformat()))
+        task = asyncio.get_running_loop().create_task(send_dismissals(
+            ids, sent_at=sent_at or datetime.now(UTC).isoformat(), kinds=kinds,
+        ))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     except RuntimeError:
         return
 
 
-async def send_dismissals(session_ids, *, sent_at=None):
+async def send_dismissals(session_ids, *, sent_at=None, kinds=None):
     try:
         ids = list(dict.fromkeys(session_ids))
+        if kinds is not None:
+            kinds = list(dict.fromkeys(kinds))
+            if not kinds or any(kind not in storage.KINDS for kind in kinds):
+                raise ValueError("unknown notification kind")
         sent_at = sent_at or datetime.now(UTC).isoformat()
         devices = await asyncio.to_thread(storage.devices)
         # Twelve maximum-length session IDs fit within one encrypted push record.
         for offset in range(0, len(ids), 12):
             payload = {"type": "twicc.dismiss_sessions", "id": str(uuid4()), "sent_at": sent_at,
                        "session_ids": ids[offset:offset + 12]}
+            if kinds is not None:
+                payload["kinds"] = kinds
             for device in devices:
                 await _send_one(device, payload)
     except Exception as error:

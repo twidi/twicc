@@ -59,8 +59,9 @@ object AndroidPush {
     @Synchronized fun postNotification(context: Context, instance: String, payload: PushPayload, notification: Notification) {
         if (screenAvailable(context) && visibleSession.suppresses(instance, payload.sessionId)) return
         val cutoffs = dismissalPreferences(context)
-        if (payload.sessionId != null && payload.sentAt.toEpochMilli() <=
-            cutoffs.getLong("$instance:${payload.sessionId}", Long.MIN_VALUE)) return
+        val sessionId = payload.sessionId
+        if (sessionId != null && payload.sentAt.toEpochMilli() <=
+            cutoffs.getLong(cutoffKey(instance, sessionId, payload.kind), Long.MIN_VALUE)) return
         notification.extras.putLong(SENT_AT, payload.sentAt.toEpochMilli())
         manager(context).notify(PushNotificationPolicy.tag(instance, payload.kind, payload.sessionId), 1, notification)
     }
@@ -73,15 +74,17 @@ object AndroidPush {
             if (expired.isNotEmpty()) preferences.edit().apply { expired.forEach { remove(it) } }.commit()
         }
 
+    /** One cutoff per session and kind: clearing a resolved request must not block a later "finished" push. */
+    private fun cutoffKey(instance: String, session: String, kind: String) = "$instance:$session:$kind"
+
     @Synchronized fun dismissSessionNotifications(context: Context, instance: String, payload: PushSessionDismissal) {
         val preferences = dismissalPreferences(context)
-        val cutoffs = payload.sessionIds.associateWith { session ->
-            maxOf(payload.sentAt.toEpochMilli(), preferences.getLong("$instance:$session", Long.MIN_VALUE))
-        }
-        preferences.edit().apply { cutoffs.forEach { (session, cutoff) -> putLong("$instance:$session", cutoff) } }.commit()
-        val tags = cutoffs.flatMap { (session, cutoff) ->
-            PushPayload.kinds.map { kind -> PushNotificationPolicy.tag(instance, kind, session) to cutoff }
-        }.toMap()
+        val cutoffs = payload.sessionIds.flatMap { session -> payload.kinds.map { kind ->
+            val key = cutoffKey(instance, session, kind)
+            Triple(session, kind, maxOf(payload.sentAt.toEpochMilli(), preferences.getLong(key, Long.MIN_VALUE)))
+        } }
+        preferences.edit().apply { cutoffs.forEach { (session, kind, cutoff) -> putLong(cutoffKey(instance, session, kind), cutoff) } }.commit()
+        val tags = cutoffs.associate { (session, kind, cutoff) -> PushNotificationPolicy.tag(instance, kind, session) to cutoff }
         manager(context).let { notifications -> notifications.activeNotifications.forEach { active ->
             val cutoff = tags[active.tag] ?: return@forEach
             // A delayed dismissal must not erase newer work after a session becomes visible again.

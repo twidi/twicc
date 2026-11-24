@@ -355,6 +355,22 @@ def test_session_dismissals_ignore_browser_presence_and_notification_choices(pus
     assert all('title' not in payload and 'body' not in payload for payload in sent)
 
 
+def test_session_dismissals_can_target_only_some_notification_kinds(monkeypatch):
+    from twicc.android_push import delivery
+
+    monkeypatch.setattr(delivery.storage, 'devices', lambda **_: [{'preferences': choices()}])
+    sent = []
+
+    async def capture(device, payload):
+        sent.append(payload)
+
+    monkeypatch.setattr(delivery, '_send_one', capture)
+    asyncio.run(delivery.send_dismissals(['s'], kinds=['pending_request', 'pending_request']))
+    asyncio.run(delivery.send_dismissals(['s']))
+    asyncio.run(delivery.send_dismissals(['s'], kinds=['unknown']))
+    assert [payload.get('kinds') for payload in sent] == [['pending_request'], None]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('flag', ['archived', 'hidden'])
 def test_notification_delivery_drops_sessions_that_are_no_longer_visible(push_server, monkeypatch, flag):

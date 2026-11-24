@@ -24,8 +24,11 @@ private fun envelope(bytes: ByteArray, type: String, now: Instant): JSONObject {
     return value
 }
 
-/** Silent removal command. It cannot create a notification or navigate the app. */
-data class PushSessionDismissal(val sessionIds: List<String>, val sentAt: Instant) {
+/**
+ * Silent removal command. It cannot create a notification or navigate the app.
+ * [kinds] limits the removal to these notification kinds; an absent `kinds` field means every kind.
+ */
+data class PushSessionDismissal(val sessionIds: List<String>, val sentAt: Instant, val kinds: Set<String> = PushPayload.kinds) {
     companion object {
         fun parse(bytes: ByteArray, now: Instant = Instant.now()): PushSessionDismissal? = runCatching {
             val value = envelope(bytes, "twicc.dismiss_sessions", now)
@@ -36,7 +39,16 @@ data class PushSessionDismissal(val sessionIds: List<String>, val sentAt: Instan
                 require(id is String && id.matches(Regex("[A-Za-z0-9_-]{1,255}")))
                 id
             }.distinct()
-            PushSessionDismissal(sessions, Instant.parse(value.requiredString("sent_at")))
+            val kinds = if (value.has("kinds")) {
+                val names = value.getJSONArray("kinds")
+                require(names.length() in 1..PushPayload.kinds.size)
+                (0 until names.length()).map { index ->
+                    val kind = names.get(index)
+                    require(kind is String && kind in PushPayload.kinds)
+                    kind
+                }.toSet()
+            } else PushPayload.kinds
+            PushSessionDismissal(sessions, Instant.parse(value.requiredString("sent_at")), kinds)
         }.getOrNull()
     }
 }

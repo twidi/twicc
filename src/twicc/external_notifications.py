@@ -138,6 +138,12 @@ def _detect_and_send(
     # targets later starts from fresh state instead of replaying old events.
     note_agent_state(info)
 
+    # The session no longer waits on the user (request answered, auto-denied,
+    # cancelled, or the agent died): its "needs your attention" notification
+    # is stale on the phone, whatever the agent does next. Other kinds stay.
+    if previous is not None and previous[1] > 0 and (pending_count == 0 or info.state == AgentState.DEAD):
+        android_push.dismiss_sessions([info.session_id], kinds=("pending_request",))
+
     # Sync call on the async broadcast path: fine in practice — the settings
     # cache is warmed long before any agent broadcast (bootstrap / WS connect
     # both read it), so this never does file I/O here.

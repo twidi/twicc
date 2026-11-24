@@ -885,3 +885,39 @@ class TestCronSerialization:
     def test_an_unparsable_expression_keeps_the_stored_first_run(self):
         cron = self._cron(cron_expr="not a cron")
         assert cron.serialize()["next_fire"] == cron.next_fire.timestamp()
+
+
+@pytest.mark.parametrize(("pending_after", "state_after", "dismissed"), [
+    (0, AgentState.ASSISTANT_TURN, True),   # auto-denied: the agent works on
+    (0, AgentState.USER_TURN, True),        # answered, then the turn ended
+    (1, AgentState.DEAD, True),             # the agent died while it waited
+    (1, AgentState.ASSISTANT_TURN, False),  # one of two requests is still open
+])
+def test_a_resolved_pending_request_clears_only_its_phone_notification(pending_after, state_after, dismissed):
+    from unittest.mock import patch
+
+    from twicc import external_notifications
+    from twicc.agent.states import PendingRequest
+
+    def request(index):
+        return PendingRequest(request_id=f"r{index}", request_type="tool_approval", tool_name="Bash",
+                              tool_input={}, created_at=1.0)
+
+    def snapshot(state, pending):
+        return AgentInfo(
+            session_id="pending-notify", project_id="p", provider=Provider.CODEX,
+            state=state, previous_state=None, started_at=1.0, state_changed_at=2.0, last_activity=2.0,
+            pending_requests=tuple(request(index) for index in range(pending)),
+        )
+
+    calls = []
+    external_notifications._last_seen.clear()
+    with patch.object(external_notifications, "read_synced_settings", return_value={}), \
+            patch.object(external_notifications.android_push, "dispatch"), \
+            patch.object(external_notifications.android_push, "dismiss_sessions",
+                         new=lambda ids, **kwargs: calls.append((ids, kwargs))):
+        external_notifications.notify_agent_event(snapshot(AgentState.ASSISTANT_TURN, 2), "S", "P", None, False)
+        external_notifications.notify_agent_event(snapshot(state_after, pending_after), "S", "P", None, False)
+    external_notifications._last_seen.clear()
+
+    assert calls == ([(["pending-notify"], {"kinds": ("pending_request",)})] if dismissed else [])
