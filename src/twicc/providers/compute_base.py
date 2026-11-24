@@ -5163,8 +5163,8 @@ class BaseSessionCompute:
         attribution_changed = bool(agent_link_updates or workflow_link_updates)
         apply_contribution_changes(
             before_existing_live, [*inserted_contributions, *after_existing_live],
-            before_sessions=[] if attribution_changed else [before_session],
-            after_sessions=[session_contribution(session)],
+            before_sessions=[before_session], after_sessions=[session_contribution(session)],
+            attribution_changed=attribution_changed,
         )
         # No reload: the code below reads only identity fields (id, provider, project, type, parent,
         # storage incarnation, history epoch), which no write of this slice changes. Columns updated

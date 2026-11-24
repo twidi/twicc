@@ -619,3 +619,18 @@ def test_a_root_call_fact_without_agent_field_never_shortcuts(tree, monkeypatch)
     reads = _count_resolver_reads(monkeypatch)
     assert get_compute().apply_queue_completion(root.id, _completion("bshell2", "toolu_unknown")) is None
     assert set(reads) == {root.id, owner.id, child.id}
+
+
+def test_a_live_link_queues_its_root_with_the_days_of_its_items(tree):
+    """A slice that links an agent invalidates the root's tree costs, not every day of the tree."""
+    from twicc.core.models import StatisticsQueueEntry
+
+    root, owner, child, home = tree
+    meta(tree)
+    live(owner, home, spawn())
+    StatisticsQueueEntry.objects.all().delete()
+    live(child, home, entry("user", "nested work", agentId=child.id))
+    assert AgentLink.objects.get(agent_id=child.id).session_id == owner.id
+    entries = list(StatisticsQueueEntry.objects.values_list("root_session_id", "daily_keys"))
+    assert entries and all(root_id == root.id for root_id, _ in entries)
+    assert all(keys is not None for _, keys in entries), entries

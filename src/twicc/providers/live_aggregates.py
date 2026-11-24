@@ -100,8 +100,11 @@ def changed_daily_keys(before_items, after_items, before_sessions, after_session
     A daily row counts user messages and sums item costs by item day, and counts a session on
     its creation day once it has a user message. So the keys are the days of the changed items
     and, for a changed user message, its session's creation day (the message count, applied
-    from these items, may cross zero). Any other session change (a new or gone session,
-    visibility, type, parent, creation date) may move every day.
+    from these items, may cross zero). A new session adds only its creation day, once it has a
+    user message: its items count through their own changes. A creation date set or moved (a
+    session's first slice sets it) moves that session count only: its old and new creation days.
+    Any other session change (a gone session, visibility, type, parent, project) may move every
+    day. Attribution (agent and workflow links) never moves a day: no daily row reads it.
     """
     from twicc.providers.contribution_revisions import DailyKey
 
@@ -111,11 +114,20 @@ def changed_daily_keys(before_items, after_items, before_sessions, after_session
 
     before = {s.session_id: s for s in before_sessions}
     after = {s.session_id: s for s in after_sessions}
+    keys = set()
     for sid in before.keys() | after.keys():
         old, new = before.get(sid), after.get(sid)
-        if old is None or new is None or old._replace(user_message_count=0) != new._replace(user_message_count=0):
+        if old is None and new is not None:
+            if new.user_message_count > 0 and new.created_at is not None:
+                keys.update(both(new.project_id, new.provider, new.created_at))
+            continue
+        if old is None or new is None or (old._replace(user_message_count=0, created_at=None)
+                                          != new._replace(user_message_count=0, created_at=None)):
             return None
-    keys = set()
+        if old.created_at != new.created_at:
+            for state in (old, new):
+                if state.created_at is not None and state.user_message_count > 0:
+                    keys.update(both(state.project_id, state.provider, state.created_at))
     def relevant(items):
         return Counter(i for i in items if i.cost is not None or i.kind == ItemKind.USER_MESSAGE)
     old_items, new_items = relevant(before_items), relevant(after_items)
@@ -132,15 +144,19 @@ def changed_daily_keys(before_items, after_items, before_sessions, after_session
 
 
 def apply_contribution_changes(
-    before_items, after_items, *, before_sessions, after_sessions,
+    before_items, after_items, *, before_sessions, after_sessions, attribution_changed=False,
 ) -> None:
-    """Commit source counts and one durable invalidation per affected native root."""
+    """Commit source counts and one durable invalidation per affected native root.
+
+    ``attribution_changed`` (agent or workflow links) invalidates the session's root even without a
+    cost or activity change; it moves no daily row, whose days still come from the changed items.
+    """
     if not connection.in_atomic_block:
         raise RuntimeError('Contribution changes require a caller-owned transaction')
     from twicc.providers.statistics_queue import append_roots
 
     apply_message_count_changes(before_items, after_items)
-    roots = changed_roots(before_items, after_items, before_sessions, after_sessions)
+    roots = changed_roots(before_items, after_items, () if attribution_changed else before_sessions, after_sessions)
     # Deleted roots cannot be calculated. Historical removal is a separate path.
     append_roots(sorted(Session.objects.filter(pk__in=roots).values_list('id', flat=True)),
                  daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions))
