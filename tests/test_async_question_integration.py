@@ -12,6 +12,7 @@ import pytest
 
 from tests.content_storage_helpers import read_current
 from asgiref.sync import sync_to_async
+from django.db import transaction
 from django.test import Client
 from openai_codex.errors import JsonRpcError
 from openai_codex.generated.v2_all import ItemCompletedNotification, ItemStartedNotification, TurnSteerResponse
@@ -343,7 +344,7 @@ def test_late_canonical_question_after_accepted_reply_does_not_reappear_on_recom
     assert harness.run(lambda: harness.send("A natural answer"))
     submission = AsyncQuestionState.objects.get(session=harness.session).state["facts"]["send:send-1"]["data"]
     assert submission["boundary"]["batch_ids"] == []
-    assert submission["boundary"]["settled_turn_ids"] == ["t1"]
+    assert "settled_turn_ids" not in submission["boundary"] and "group_ids" not in submission["boundary"]
     harness.run(lambda: harness.agent._handle_stream_event(sdk_question()))
     assert harness.hydrate()["resolutions"] == {OBSERVED[0][0]: {"status": "sent", "request_id": "send-1"}}
     SessionItem.objects.create(session=harness.session, line_num=3,
@@ -595,3 +596,33 @@ def test_sdk_async_completion_keeps_question_identity_and_native_stream_end(harn
     content = orjson.loads(read_current(SessionItem.objects.get(session=harness.session, line_num=1)))
     assert content["payload"]["item"]["id"] == events[-1]["uuid"]
     assert content["payload"]["item"]["delivery"] == "async"
+
+
+def test_a_legacy_state_slims_down_at_its_next_write_with_the_same_batches():
+    """Boundaries stored before the change keep their turn lists until the state is next written."""
+    from twicc.core.services.async_questions import merge_question_facts, read_question_snapshot
+    from twicc.providers.codex.async_questions import QuestionFact, reduce_question_state
+
+    project = Project.objects.create(id="legacy-questions")
+    session = Session.objects.create(id="legacy-questions", project=project, provider=Provider.CODEX,
+                                     file_path="/legacy.jsonl", type="session")
+    at = "2026-10-05T09:12:0{}Z".format
+    question = QuestionFact("question:q1", "question", at(2), "t1", "q1", None,
+                            {"source": "live", "questions": [{"index": 0, "title": "Which?", "options": []}]})
+    send = QuestionFact("send:r1", "user_submission", at(3), None, None, None, {
+        "request_id": "r1", "origin": "human", "status": "accepted",
+        "boundary": {"at": at(3), "line": None, "batch_ids": ["q1"], "excluded_batch_ids": [],
+                     "settled_turn_ids": ["t0"] * 500, "group_ids": ["g0"] * 500},
+    })
+    legacy = reduce_question_state({}, [question, send])
+    AsyncQuestionState.objects.create(session=session, state=legacy)
+    before = read_question_snapshot(session.id)
+    with transaction.atomic():
+        merge_question_facts(session.id, [QuestionFact("end:t1", "turn_end", at(4), "t1", None, None,
+                                                       {"source": "live"})])
+    stored = AsyncQuestionState.objects.get(session=session).state
+    assert stored["facts"]["send:r1"]["data"]["boundary"] == {
+        "at": at(3), "line": None, "batch_ids": ["q1"], "excluded_batch_ids": []}
+    after = read_question_snapshot(session.id)
+    assert after["resolutions"] == before["resolutions"] == {"q1": {"status": "sent", "request_id": "r1"}}
+    assert len(orjson.dumps(stored)) < len(orjson.dumps(legacy)) // 5

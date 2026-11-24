@@ -18,25 +18,41 @@ from twicc.providers.codex.async_questions import (
 )
 
 
-def test_boundary_captures_settled_turn_without_known_question():
+def test_boundary_holds_batches_and_admission_chronology_only():
     state = reduce_question_state({}, [end()])
     assert build_question_boundary(state, at=at(4)) == {
         "at": at(4),
         "line": None,
         "batch_ids": [],
         "excluded_batch_ids": [],
-        "settled_turn_ids": ["t1"],
-        "group_ids": [],
     }
 
 
-def test_boundary_keeps_continuation_collecting_until_interruption():
-    state = reduce_question_state({}, [owner(), end(), decision("t1", "continuation", "t2")])
-    assert build_question_boundary(state, at=at(4))["settled_turn_ids"] == []
-    state = reduce_question_state(state, [control_return(turn_ids=["t1", "t2"], outcome="interrupted", second=5)])
-    boundary = build_question_boundary(state, at=at(6))
-    assert boundary["settled_turn_ids"] == ["t1", "t2"]
-    assert boundary["group_ids"] == ["g1"]
+def test_a_boundary_does_not_grow_with_the_session_history():
+    """Each boundary once listed every settled turn: the state grew with turns x submissions."""
+    short = reduce_question_state({}, [owner(), end()])
+    long = reduce_question_state({}, [fact for index in range(1, 40) for fact in (
+        owner()._replace(key=f"owner:g{index}", turn_id=f"t{index}",
+                         data={"group_id": f"g{index}", "root_turn_id": f"t{index}", "state": "pending"}),
+        end(f"t{index}", 2),
+    )])
+    assert build_question_boundary(long, at=at(9)) == build_question_boundary(short, at=at(9))
+
+
+def test_retired_boundary_keys_are_dropped_without_touching_the_given_state():
+    from twicc.providers.codex.async_questions import without_retired_boundary_keys
+
+    legacy = human_submit(second=7, settled_turn_ids=["t1", "t2"])
+    legacy.data["boundary"]["group_ids"] = ["g1"]
+    state = reduce_question_state({}, [owner(), end(), legacy, question()])
+    before = deepcopy(state)
+    slim = without_retired_boundary_keys(state)
+    assert state == before  # copy on write
+    boundary = slim["facts"]["send:r1"]["data"]["boundary"]
+    assert boundary == {"at": at(7), "line": None, "batch_ids": []}
+    assert slim["facts"]["end:t1"] is state["facts"]["end:t1"]  # untouched facts stay shared
+    assert reduce_question_state(slim, [])["batches"] == reduce_question_state(state, [])["batches"]
+    assert without_retired_boundary_keys(slim) is slim  # nothing left to drop
 
 
 def at(second):

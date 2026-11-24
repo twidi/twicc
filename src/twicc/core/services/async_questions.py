@@ -21,6 +21,7 @@ from twicc.providers.codex.async_questions import (
     format_question_answers,
     reduce_question_state,
     validate_question_answers,
+    without_retired_boundary_keys,
 )
 
 
@@ -75,7 +76,12 @@ def _snapshot(session: Session | None, state: dict) -> dict:
 
 
 def _write_state(session: Session, state: dict) -> None:
-    """Store the state without first reading the row back: it can weigh megabytes."""
+    """Store the state without first reading the row back: it can weigh megabytes.
+
+    Older boundaries lose their retired turn and group lists here: a state slims
+    down at its next write, with no migration.
+    """
+    state = without_retired_boundary_keys(state)
     if not AsyncQuestionState.objects.filter(session=session).update(state=state):
         AsyncQuestionState.objects.create(session=session, state=state)
 

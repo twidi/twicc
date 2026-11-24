@@ -1,8 +1,8 @@
 """Pure async-question protocol and durable source-timeline projection.
 
-A submission boundary contains ``at``, optional canonical ``line``, immutable
-``batch_ids`` and ``settled_turn_ids``, and optional ``group_ids``. Runtime
-ownership overrides historical turn-end inference. Facts remain JSON-compatible
+A submission boundary contains ``at``, optional canonical ``line``, and immutable
+``batch_ids`` / ``excluded_batch_ids``. Runtime ownership overrides historical
+turn-end inference. Facts remain JSON-compatible
 so compute processes can return them without writing session state.
 """
 
@@ -393,115 +393,6 @@ def _merge_fact(old: dict, new: dict) -> dict:
     return merged
 
 
-def _group_evidence(facts: list[dict]):
-    """Build turn groups before projecting any batch; never publish half a replay."""
-    parents = {}
-    explicit_groups = {}
-
-    def root(turn):
-        parents.setdefault(turn, turn)
-        while parents[turn] != turn:
-            turn = parents[turn]
-        return turn
-
-    def join(left, right):
-        if left and right:
-            left_root, right_root = root(left), root(right)
-            parents[right_root] = left_root
-
-    for fact in facts:
-        data, turn = fact["data"], fact.get("turn_id")
-        if turn:
-            root(turn)
-        if fact["kind"] == "live_owner":
-            owner_turn = data.get("root_turn_id") or turn
-            if owner_turn:
-                explicit_groups[data["group_id"]] = owner_turn
-        if fact["kind"] == "settlement_decision":
-            decision_turn = data.get("turn_id") or turn
-            group_turn = explicit_groups.setdefault(data["group_id"], decision_turn)
-            join(group_turn, decision_turn)
-            join(decision_turn, data.get("successor_turn_id"))
-        if fact["kind"] == "turn_end":
-            join(turn, data.get("continuation_turn_id"))
-        if fact["kind"] == "user_submission" and data.get("origin") == "internal":
-            join(data.get("continuation_from_turn_id"), turn)
-        if fact["kind"] == "control_return":
-            turns = data.get("turn_ids", [])
-            group_turn = explicit_groups.get(data.get("group_id")) or (turns[0] if turns else turn)
-            if data.get("group_id") and group_turn:
-                explicit_groups[data["group_id"]] = group_turn
-            for member in turns:
-                join(group_turn, member)
-            join(group_turn, turn)
-    # Owners can arrive after their decisions. Join their roots after every link exists.
-    for fact in facts:
-        if fact["kind"] in {"live_owner", "settlement_decision"}:
-            data = fact["data"]
-            join(explicit_groups.get(data.get("group_id")), data.get("root_turn_id") or fact.get("turn_id"))
-    groups = {turn: root(turn) for turn in parents}
-    names = {group: root(turn) for group, turn in explicit_groups.items() if turn}
-    return groups, names
-
-
-def _ready_boundaries(facts: list[dict], groups: dict, names: dict) -> dict:
-    ends = {fact["turn_id"]: fact for fact in facts if fact["kind"] == "turn_end" and fact["turn_id"]}
-    owned = {
-        names[fact["data"]["group_id"]]
-        for fact in facts
-        if fact["kind"] in {"live_owner", "settlement_decision"} and fact["data"].get("group_id") in names
-    }
-    admissions = [
-        fact
-        for fact in facts
-        if (
-            fact["kind"] == "live_owner"
-            or (
-                fact["kind"] == "settlement_decision"
-                and fact["data"].get("decision") == "continuation"
-                and not fact["data"].get("successor_turn_id")
-            )
-        )
-        and not any(
-            other["kind"] == "control_return" and other["data"].get("group_id") == fact["data"].get("group_id")
-            for other in facts
-        )
-    ]
-    ready = {}
-    for fact in facts:
-        if fact["kind"] != "control_return":
-            continue
-        data = fact["data"]
-        group = names.get(data.get("group_id")) or groups.get(fact.get("turn_id"))
-        if group is None:
-            continue
-        linked_ends = [ended for turn, ended in ends.items() if groups.get(turn) == group]
-        terminal_completion = all(turn in ends for turn, member_group in groups.items() if member_group == group)
-        # Only terminal source completion can replace runtime return chronology.
-        # An interrupted/failed successor can return control without completing.
-        boundary = (
-            _ordered(linked_ends)[-1]
-            if linked_ends and terminal_completion and not data.get("source_boundary")
-            else fact
-        )
-        if group not in ready or _compare(boundary, ready[group]) < 0:
-            ready[group] = boundary
-    members = {}
-    for turn, group in groups.items():
-        members.setdefault(group, []).append(turn)
-    for group, turns in members.items():
-        if group in ready or group in owned or any(turn not in ends for turn in turns):
-            continue
-        group_ends = [ends[turn] for turn in turns]
-        if any(ended["data"].get("goal_active") for ended in group_ends):
-            continue
-        boundary = _ordered(group_ends)[-1]
-        if any(_compare(boundary, admission) >= 0 for admission in admissions):
-            continue
-        ready[group] = boundary
-    return ready
-
-
 def _submissions(facts: dict) -> list[dict]:
     """Native client IDs prove delivery and prevent a second source boundary."""
     sends = {
@@ -576,23 +467,39 @@ def build_question_boundary(
 ) -> dict:
     """Capture completed batches and source chronology at human admission.
 
-    Turn/group metadata remains compatible with stored boundaries, but no longer
-    gates eligibility. Unknown older source questions use admission chronology.
+    Unknown older source questions use admission chronology. The boundary holds
+    no turn or group list: none gates eligibility, and each one held every
+    settled turn of the session, so every submission grew with the history.
     """
-    facts = _reconstruct_question_history(state.get("facts", {}))
-    groups, names = _group_evidence(facts)
-    readiness = _ready_boundaries(facts, groups, names)
-    boundary = {"at": at, "line": line}
-    settled = {group for group, ready in readiness.items() if _compare(ready, boundary) <= 0}
     ready_ids = [item_id for item_id, batch in state.get("batches", {}).items() if batch["status"] == "ready"]
     selected = ready_ids if batch_ids is None else list(batch_ids)
     return {
-        **boundary,
+        "at": at,
+        "line": line,
         "batch_ids": selected,
         "excluded_batch_ids": [item_id for item_id in ready_ids if item_id not in selected],
-        "settled_turn_ids": sorted(turn for turn, group in groups.items() if group in settled),
-        "group_ids": sorted(name for name, group in names.items() if group in settled),
     }
+
+
+# Keys older boundaries carry: unread, removed when their state is next written.
+RETIRED_BOUNDARY_KEYS = ("settled_turn_ids", "group_ids")
+
+
+def without_retired_boundary_keys(state: dict) -> dict:
+    """``state`` without the retired boundary keys; untouched facts stay shared, ``state`` unchanged."""
+    facts = state.get("facts")
+    if not isinstance(facts, dict):
+        return state
+    slim = None
+    for key, fact in facts.items():
+        data = fact.get("data") if isinstance(fact, dict) else None
+        boundary = data.get("boundary") if isinstance(data, dict) else None
+        if isinstance(boundary, dict) and any(name in boundary for name in RETIRED_BOUNDARY_KEYS):
+            if slim is None:
+                slim = dict(facts)
+            kept = {name: value for name, value in boundary.items() if name not in RETIRED_BOUNDARY_KEYS}
+            slim[key] = {**fact, "data": {**data, "boundary": kept}}
+    return state if slim is None else {**state, "facts": slim}
 
 
 def reduce_question_state(state: dict, facts: list[QuestionFact]) -> dict:
