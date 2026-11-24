@@ -126,6 +126,10 @@ logger = logging.getLogger(__name__)
 CODEX_MAX_OUTSTANDING = 2
 
 _EXTERNAL_WRITER_RETRY_SECONDS = 30.0
+# With nothing deferred, blocked or waiting for a retry, the timer wake would re-run a selection
+# known to find nothing (sources and rebuild requests wake the coordinator themselves). A rarer
+# wake stays as a backstop for a reset that sends no wake.
+_IDLE_WAKE_BACKSTOP_SECONDS = 300.0
 _UNAVAILABLE_RECOVERY_PAGE_SIZE = 200
 # A progress summary line is logged every N outcomes or every N seconds,
 # whichever comes first, while sessions are being processed.
@@ -665,12 +669,26 @@ class CodexComputeCoordinator:
             await self.events.put(("applied", signal))
 
     async def _wake_pump(self) -> None:
+        last_wake = time.monotonic()
         while not self.ctx.stop_event.is_set():
-            await wait_for_migration_wake(
+            woken = await wait_for_migration_wake(
                 self.ctx.stop_event,
                 _EXTERNAL_WRITER_RETRY_SECONDS,
             )
-            await self.events.put(("wake", None))
+            now = time.monotonic()
+            # The stop still wakes the run loop, as before: it may be waiting for an event.
+            if (woken or self.ctx.stop_event.is_set() or self._has_timed_retries(now)
+                    or now - last_wake >= _IDLE_WAKE_BACKSTOP_SECONDS):
+                last_wake = now
+                await self.events.put(("wake", None))
+
+    def _has_timed_retries(self, now: float) -> bool:
+        """Whether a timer wake can find new work: a deferred session, a blocked root or a pending retry."""
+        return bool(
+            self.deferred
+            or any(isfinite(deadline) for deadline in self._blocked_roots.values())
+            or any(isfinite(deadline) and deadline > now for deadline in self._retry_at.values())
+        )
 
     # ------------------------------------------------------------------
     # Bookkeeping

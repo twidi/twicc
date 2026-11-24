@@ -233,3 +233,67 @@ def test_codex_send_uses_gate_before_manager_lock(monkeypatch):
         assert send_entered.is_set()
 
     asyncio.run(scenario())
+
+
+def test_the_scheduler_wait_tells_an_explicit_wake_from_a_timeout():
+    async def scenario():
+        stop_event = asyncio.Event()
+        await wait_for_migration_wake(stop_event, timeout=0)  # consume a wake left by another test
+        assert await wait_for_migration_wake(stop_event, timeout=0.01) is False
+        wake_migration_scheduler()
+        assert await wait_for_migration_wake(stop_event, timeout=1) is True
+        waiter = asyncio.create_task(wait_for_migration_wake(stop_event, timeout=60))
+        await asyncio.sleep(0)
+        wake_migration_scheduler()
+        assert await asyncio.wait_for(waiter, timeout=1) is True
+
+    asyncio.run(scenario())
+
+
+def test_the_timer_wakes_the_coordinator_only_when_a_retry_can_find_work(monkeypatch):
+    """A timer wake re-runs the whole candidate selection: with nothing deferred, blocked or retrying, it is skipped."""
+    import functools
+    import time
+    from math import inf
+    from types import SimpleNamespace
+
+    from twicc.providers.codex import background_compute as codex
+
+    monkeypatch.setattr(codex, "_EXTERNAL_WRITER_RETRY_SECONDS", .02)
+    monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", 60)
+
+    async def scenario():
+        stop_event = asyncio.Event()
+        await wait_for_migration_wake(stop_event, timeout=0)  # consume a wake left by another test
+        owner = SimpleNamespace(ctx=SimpleNamespace(stop_event=stop_event), events=asyncio.Queue(),
+                                deferred=set(), _blocked_roots={}, _retry_at={})
+        owner._has_timed_retries = functools.partial(codex.CodexComputeCoordinator._has_timed_retries, owner)
+        pump = asyncio.create_task(codex.CodexComputeCoordinator._wake_pump(owner))
+
+        async def wakes(seconds=.15):
+            await asyncio.sleep(seconds)
+            count = owner.events.qsize()
+            while not owner.events.empty():
+                assert owner.events.get_nowait() == ("wake", None)
+            return count
+
+        assert await wakes() == 0  # about 7 timer periods, nothing pending
+        wake_migration_scheduler()
+        assert await wakes() == 1  # an explicit wake always passes
+        for state, value in (("deferred", {"busy"}), ("_blocked_roots", {"root": time.monotonic() + 5}),
+                             ("_retry_at", {"failed": time.monotonic() + 5})):
+            setattr(owner, state, value)
+            assert await wakes() >= 2, state  # the timer retries, as before
+            setattr(owner, state, type(value)())
+        # Parked work waits for a source change, never for the timer; an elapsed retry is no work.
+        owner._blocked_roots, owner._retry_at = {"root": inf}, {"paused": inf, "elapsed": time.monotonic() - 1}
+        assert await wakes() == 0
+        monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", .1)
+        assert 1 <= await wakes(.25) <= 3  # the backstop, about every .1 s
+        monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", 60)
+        await wakes(.05)
+        stop_event.set()
+        await asyncio.wait_for(pump, 1)
+        assert await wakes(0) == 1  # the stop still wakes the run loop
+
+    asyncio.run(scenario())

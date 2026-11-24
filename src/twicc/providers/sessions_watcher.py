@@ -924,6 +924,7 @@ class BaseSessionsWatcher:
         # appears in the JSONL, so the frontend can drop the draft flag immediately.
         pending_agent_settings: AgentSettings | None = None
 
+        created = session is None
         if session is None:
             # ``parsed.title`` was resolved by the caller before entering
             # the lock (see ``start_watcher``) — out-of-band title fetches
@@ -947,10 +948,18 @@ class BaseSessionsWatcher:
         manager = get_agent_manager_registry().get(compute.provider)
         verified_final_refs = manager.timeline_verified_message_refs(session.id)
         with sync_timing_context(compute.provider, session.id):
-            result = await run_compute_sync(_sync_live_session_items, compute, session.id, path, LiveSyncLimits(limit),
-                                            self.timeline_since, verified_final_refs,
-                                            lambda: manager.timeline_input_origins(session.id),
-                                            **({"read_path": read_path} if read_path is not None else {}))
+            try:
+                result = await run_compute_sync(_sync_live_session_items, compute, session.id, path,
+                                                LiveSyncLimits(limit), self.timeline_since, verified_final_refs,
+                                                lambda: manager.timeline_input_origins(session.id),
+                                                **({"read_path": read_path} if read_path is not None else {}))
+            except Exception:
+                if created and session.compute_version is None:
+                    # The notification below never comes, and a file that never changes again would
+                    # leave this new row to the background compute's idle backstop (minutes).
+                    from twicc.providers.compute_work import notify_committed_source_changed
+                    notify_committed_source_changed(compute.provider, session.id)
+                raise
             self._after_live_slice_committed(session, result)
             log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
                      bytes=result.bytes_consumed, backlog=result.has_more)

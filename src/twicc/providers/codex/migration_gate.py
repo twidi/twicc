@@ -130,8 +130,8 @@ def wake_migration_scheduler() -> None:
         _migration_wake_event.set()
 
 
-async def wait_for_migration_wake(stop_event: asyncio.Event, timeout: float) -> None:
-    """Wait until shutdown, an explicit wake, or the retry timeout."""
+async def wait_for_migration_wake(stop_event: asyncio.Event, timeout: float) -> bool:
+    """Wait until shutdown, an explicit wake, or the retry timeout; ``True`` for an explicit wake."""
 
     global _migration_wake_event, _migration_wake_loop, _migration_wake_consumed
 
@@ -142,9 +142,10 @@ async def wait_for_migration_wake(stop_event: asyncio.Event, timeout: float) -> 
     if _migration_wake_consumed < _migration_wake_generation:
         _migration_wake_consumed = _migration_wake_generation
         _migration_wake_event.clear()
-        return
+        return True
 
     _migration_wake_event.clear()
+    woken = False
     wake_task = asyncio.create_task(_migration_wake_event.wait())
     stop_task = asyncio.create_task(stop_event.wait())
     try:
@@ -154,6 +155,7 @@ async def wait_for_migration_wake(stop_event: asyncio.Event, timeout: float) -> 
             return_when=asyncio.FIRST_COMPLETED,
         )
         if wake_task.done() and not wake_task.cancelled():
+            woken = True
             observed_generation = _migration_wake_generation
             _migration_wake_event.clear()
             _migration_wake_consumed = observed_generation
@@ -163,3 +165,4 @@ async def wait_for_migration_wake(stop_event: asyncio.Event, timeout: float) -> 
         for task in (wake_task, stop_task):
             task.cancel()
         await asyncio.gather(wake_task, stop_task, return_exceptions=True)
+    return woken
