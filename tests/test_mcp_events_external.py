@@ -446,3 +446,31 @@ def test_real_subscription_cleanup_after_each_revocation_path(wire_session, monk
             assert await McpOperation.objects.filter(tool="events/subscribe").acount() == 1
             assert not await McpOperation.objects.filter(tool="events/unsubscribe").aexists()
     asyncio.run(run())
+
+
+def test_minute_cleanups_take_the_writer_only_when_something_is_stale(env, monkeypatch):  # noqa: F811
+    """They run every minute and usually find nothing: a read decides, without the DB writer lock."""
+    from twicc.core.models import McpOAuthCredential
+
+    monkeypatch.setattr(events, "_runtime", env.runtime)
+    writes = []
+    original_write = storage.write
+
+    async def counted(fn):
+        writes.append(fn)
+        return await original_write(fn)
+
+    monkeypatch.setattr(storage, "write", counted)
+
+    async def run():
+        assert await storage.cleanup_event_subscriptions() == 0
+        assert await storage.cleanup() == 0
+        assert writes == []
+        await sync_to_async(McpEventSubscription.objects.update)(
+            refresh_before=env.clock.utcnow() - timedelta(seconds=61))
+        assert await storage.cleanup_event_subscriptions() == 1
+        expired = await sync_to_async(storage.issue)(env.row.connection, "access", -1)
+        assert await storage.cleanup() == 0  # the count is the expired consent requests'
+        assert len(writes) == 2
+        assert not await McpOAuthCredential.objects.filter(digest=storage.digest(expired)).aexists()
+    asyncio.run(run())

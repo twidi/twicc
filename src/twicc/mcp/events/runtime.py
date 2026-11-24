@@ -293,9 +293,16 @@ class EventsRuntime:
         try:
             close_old_connections()
             self._load_monitors()
-            while self._drain_commands():
+            command = None
+            while self._drain_commands(command):
                 self._tick()
-                self.stop_requested.wait(POLL_INTERVAL_SECONDS)
+                if any(not monitor.dormant for monitor in self.monitors.values()):
+                    command = None
+                    self.stop_requested.wait(POLL_INTERVAL_SECONDS)
+                else:
+                    # No live monitor: nothing can change before a command (an add, an update that
+                    # revives a dormant monitor, the stop). Wait for it instead of polling 4 times a second.
+                    command = self.commands.get()
         except Exception:
             logger.exception("MCP events worker terminated")
         finally:
@@ -343,12 +350,16 @@ class EventsRuntime:
             self._read_monitor_session(monitor)
             monitor.dormant = False
 
-    def _drain_commands(self):
+    def _drain_commands(self, first=None):
+        """Apply ``first`` (a command already taken from the queue), then every queued command."""
         while True:
-            try:
-                command = self.commands.get_nowait()
-            except queue.Empty:
-                return True
+            if first is not None:
+                command, first = first, None
+            else:
+                try:
+                    command = self.commands.get_nowait()
+                except queue.Empty:
+                    return True
             try:
                 if isinstance(command, StopCommand):
                     return False

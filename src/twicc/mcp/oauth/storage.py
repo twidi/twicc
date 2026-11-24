@@ -180,19 +180,29 @@ async def enforce_password_requirement():
 
 async def cleanup():
     """Bound expired consent data and remove unused registrations."""
+    from twicc.core.models import McpOAuthClient
+
+    def stale(now):
+        return (
+            McpOAuthRequest.objects.filter(expires_at__lte=now),
+            McpOAuthCredential.objects.filter(expires_at__lte=now),
+            McpOAuthClient.objects.filter(
+                created_at__lt=now - timedelta(days=1), mcpconnection__isnull=True, mcpoauthrequest__isnull=True
+            ),
+        )
 
     def sweep():
         now = timezone.now()
         with transaction.atomic():
-            expired, _ = McpOAuthRequest.objects.filter(expires_at__lte=now).delete()
-            McpOAuthCredential.objects.filter(expires_at__lte=now).delete()
-            from twicc.core.models import McpOAuthClient
-
-            McpOAuthClient.objects.filter(
-                created_at__lt=now - timedelta(days=1), mcpconnection__isnull=True, mcpoauthrequest__isnull=True
-            ).delete()
+            requests, credentials, clients = stale(now)
+            expired, _ = requests.delete()
+            credentials.delete()
+            clients.delete()
             return expired
 
+    # Runs every minute and usually finds nothing: read first, take the writer only to delete.
+    if not await sync_to_async(lambda: any(rows.exists() for rows in stale(timezone.now())))():
+        return 0
     return await write(sweep)
 
 
@@ -205,12 +215,15 @@ async def cleanup_event_subscriptions():
         return 0
     loop = asyncio.get_running_loop()
 
+    def stale():
+        return McpEventSubscription.objects.filter(data_dir=runtime.data_dir).filter(
+            Q(refresh_before__lt=runtime.clock.utcnow() - timedelta(seconds=60))
+            | Q(connection__revoked_at__isnull=False)
+        )
+
     def sweep():
         with transaction.atomic():
-            rows = McpEventSubscription.objects.filter(data_dir=runtime.data_dir).filter(
-                Q(refresh_before__lt=runtime.clock.utcnow() - timedelta(seconds=60))
-                | Q(connection__revoked_at__isnull=False)
-            )
+            rows = stale()
             generations = list(rows.values_list("id", "created_at"))
             rows.delete()
             for identity, created_at in generations:
@@ -219,4 +232,7 @@ async def cleanup_event_subscriptions():
                 ))
             return len(generations)
 
+    # Runs every minute and usually finds nothing: read first, take the writer only to delete.
+    if not await sync_to_async(lambda: stale().exists())():
+        return 0
     return await write(sweep)
