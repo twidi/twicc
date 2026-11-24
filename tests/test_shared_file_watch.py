@@ -436,3 +436,23 @@ def test_startup_declares_the_small_directories_before_the_trees(settings, monke
         get_drop_requests_dir(), get_hybrid_hooks_dir(), claude_plans_dir(),
         claude_projects_dir(), codex_sessions_dir(), get_artifacts_dir(),
     )]
+
+
+def test_the_shared_watch_never_comes_back_to_the_loop_without_a_change(tmp_path, monkeypatch):
+    """watchfiles' default timeout (5 s) would wake the event loop 12 times a minute for nothing."""
+    root, = dirs(tmp_path, 'a')
+    original = module.awatch
+    options = []
+
+    def spy(*paths, **kwargs):
+        options.append(kwargs)
+        return original(*paths, **kwargs)
+
+    monkeypatch.setattr(module, 'awatch', spy)
+
+    async def scenario():
+        await start_shared_watch([root])
+        await stop_shared_watch()
+
+    run(scenario())
+    assert options[0]['rust_timeout'] == 0

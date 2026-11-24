@@ -102,7 +102,9 @@ class SharedWatch:
 
     async def start(self) -> None:
         """Start the watch; return once the Rust watcher records changes."""
-        changes = awatch(*self.roots, watch_filter=None, stop_event=self._stop)
+        # No timeout (0): without a change, the thread never comes back to the event loop. The stop
+        # needs none, the Rust loop checks the stop event at each step.
+        changes = awatch(*self.roots, watch_filter=None, stop_event=self._stop, rust_timeout=0)
         # ``awatch`` creates its Rust watcher before its first ``await``: once this first
         # step has run, every later change is recorded.
         first = asyncio.ensure_future(anext(changes))

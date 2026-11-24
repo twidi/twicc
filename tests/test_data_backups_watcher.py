@@ -19,7 +19,7 @@ from twicc.data_backups_watcher import run_data_backups_watcher
 
 pytestmark = pytest.mark.usefixtures("fresh_data_dir")
 
-FAST = {"step_ms": 10, "debounce_ms": 100, "rust_timeout_ms": 20}
+FAST = {"step_ms": 10, "debounce_ms": 100}
 
 
 def _root():
@@ -140,3 +140,150 @@ def test_events_reported_under_the_canonical_path_are_watched(tmp_path):
     assert is_watched(str(link / "settings.json"), link)
     assert not is_watched(str(real / "sub" / "settings.json"), link)
     assert not is_watched(str(real / "telemetry.json"), link)
+
+
+def test_without_a_covered_change_nothing_reaches_the_event_loop(monkeypatch):
+    """No timeout round trip: it once woke the loop every second. (A write to an uncovered file, the
+    heartbeat, still does: watchfiles filters in Python, after the round trip.)"""
+    import anyio.to_thread
+
+    original = anyio.to_thread.run_sync
+    watch_calls = []
+
+    async def counted(function, *args, **kwargs):
+        if getattr(function, "__name__", "") == "watch":
+            watch_calls.append(args)
+        return await original(function, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", counted)
+
+    async def scenario():
+        task = await _start_synced()
+        await asyncio.sleep(0.3)  # the sentinel's backup (its folder in the root) is a change too
+        calls = len(watch_calls)
+        await asyncio.sleep(0.5)  # 50 steps of 10 ms without any change
+        assert len(watch_calls) == calls  # the Rust watch never came back to the loop
+        (_root() / "settings.json").write_bytes(b'{"publicBaseUrl": "https://x"}')
+        await _wait_for(lambda: len(_versions("settings.json")) == 1)
+        assert len(watch_calls) == calls + 1
+        await _stop(task)
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def stop_logs(monkeypatch):
+    """The watcher's "stopped" records, from its own logger. An earlier test can re-apply the test
+    LOGGING (``disable_existing_loggers``), which disables it and stops caplog from seeing it."""
+    import logging
+
+    records = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            if record.getMessage() == "Data backups watcher stopped":
+                records.append(record.exc_info[1].args)
+
+    handler = Collect(level=logging.ERROR)
+    logger = logging.getLogger("twicc.data_backups_watcher")
+    monkeypatch.setattr(logger, "disabled", False)
+    logger.addHandler(handler)
+    yield records
+    logger.removeHandler(handler)
+
+
+def test_a_watch_that_cannot_start_is_logged_once(monkeypatch, stop_logs):
+    from twicc import data_backups_watcher
+
+    async def unwatchable(*args, **kwargs):
+        raise OSError("OS file watch limit reached")
+        yield  # makes this function an async generator
+
+    monkeypatch.setattr(data_backups_watcher, "awatch", unwatchable)
+    asyncio.run(run_data_backups_watcher(**FAST))  # logged, never raised
+    assert stop_logs == [("OS file watch limit reached",)]
+
+
+def test_a_watch_that_failed_during_a_cancelled_catch_up_scan_is_still_logged(monkeypatch, stop_logs):
+    import threading
+
+    from twicc import data_backups_watcher
+
+    async def unwatchable(*args, **kwargs):
+        raise OSError("OS file watch limit reached")
+        yield  # makes this function an async generator
+
+    scanning, release = threading.Event(), threading.Event()
+    original = data_backups_watcher.scan_all
+
+    def slow_scan(*, reason):
+        if reason == "watch start":
+            scanning.set()
+            release.wait(5)
+        original(reason=reason)
+
+    monkeypatch.setattr(data_backups_watcher, "awatch", unwatchable)
+    monkeypatch.setattr(data_backups_watcher, "scan_all", slow_scan)
+
+    async def scenario():
+        task = asyncio.create_task(run_data_backups_watcher(**FAST))
+        await asyncio.to_thread(scanning.wait, 5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    assert stop_logs == [("OS file watch limit reached",)]
+
+
+def test_a_write_made_during_the_catch_up_scan_is_backed_up_by_the_watch(monkeypatch):
+    """The watch is armed before the catch-up scan: a write right after the scan is seen."""
+    from twicc import data_backups_watcher
+
+    original = data_backups_watcher.scan_all
+
+    def scan_then_write(*, reason):
+        original(reason=reason)
+        if reason == "watch start":
+            (_root() / "workspaces.json").write_bytes(b'{"workspaces": ["after the scan"]}')
+
+    monkeypatch.setattr(data_backups_watcher, "scan_all", scan_then_write)
+
+    async def scenario():
+        task = asyncio.create_task(run_data_backups_watcher(**FAST))
+        await _wait_for(lambda: len(_versions("workspaces.json")) == 1)
+        [version] = _versions("workspaces.json")
+        assert orjson.loads(version.read_bytes()) == {"workspaces": ["after the scan"]}
+        await _stop(task)
+
+    asyncio.run(scenario())
+
+
+def test_a_cancel_during_the_catch_up_scan_stops_cleanly(monkeypatch):
+    import threading
+
+    from twicc import data_backups_watcher
+
+    original = data_backups_watcher.scan_all
+    scanning, release, reasons = threading.Event(), threading.Event(), []
+
+    def slow_scan(*, reason):
+        reasons.append(reason)
+        if reason == "watch start":
+            scanning.set()
+            release.wait(5)
+        original(reason=reason)
+
+    monkeypatch.setattr(data_backups_watcher, "scan_all", slow_scan)
+
+    async def scenario():
+        task = asyncio.create_task(run_data_backups_watcher(**FAST))
+        await asyncio.to_thread(scanning.wait, 5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert reasons == ["watch start", "shutdown"]
+
+    asyncio.run(scenario())
