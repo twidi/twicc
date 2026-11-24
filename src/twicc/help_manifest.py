@@ -73,8 +73,12 @@ async def start_help_watcher_task(stop_event: asyncio.Event) -> None:
 
     from channels.layers import get_channel_layer
     channel_layer = get_channel_layer()
+    from twicc.paths import get_help_assets_dir
+    from twicc.tips_manifest import markdown_signature
 
     last_snapshot = manifest_to_dict()
+    # None: the first tick always re-scans (a page may have changed since the boot scan).
+    last_signature = None
     logger.info(
         "Help watcher: polling every %ds (TWICC_DEBUG enabled)",
         HELP_WATCH_INTERVAL_S,
@@ -91,6 +95,10 @@ async def start_help_watcher_task(stop_event: asyncio.Event) -> None:
             break
 
         try:
+            signature = await asyncio.to_thread(markdown_signature, get_help_assets_dir())
+            if signature == last_signature:
+                continue  # no help page added, removed or rewritten: the manifest is the same
+            last_signature = signature
             await asyncio.to_thread(init_manifest, True)
             current = manifest_to_dict()
             if current != last_snapshot:

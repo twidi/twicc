@@ -87,7 +87,11 @@ async def start_tips_watcher_task(stop_event: asyncio.Event) -> None:
     from channels.layers import get_channel_layer
     channel_layer = get_channel_layer()
 
+    from twicc.paths import get_tips_assets_dir
+
     last_snapshot = manifest_to_dict()
+    # None: the first tick always re-scans (a tip may have changed since the boot scan).
+    last_signature = None
     logger.info(
         "Tips watcher: polling every %ds (TWICC_DEBUG enabled)",
         TIPS_WATCH_INTERVAL_S,
@@ -104,6 +108,11 @@ async def start_tips_watcher_task(stop_event: asyncio.Event) -> None:
             break
 
         try:
+            # The directory listing does file I/O too — run off the event loop.
+            signature = await asyncio.to_thread(markdown_signature, get_tips_assets_dir())
+            if signature == last_signature:
+                continue  # no tip file added, removed or rewritten: the manifest is the same
+            last_signature = signature
             # scan_tips_dir does file I/O — run off the event loop.
             await asyncio.to_thread(init_manifest, True)
             current = manifest_to_dict()
@@ -125,6 +134,29 @@ async def start_tips_watcher_task(stop_event: asyncio.Event) -> None:
                 )
         except Exception:  # noqa: BLE001 — keep the loop alive across transient errors
             logger.exception("Tips watcher: scan/broadcast failed")
+
+
+def markdown_signature(directory: Path) -> tuple:
+    """Name, size and modification time of each ``.md`` file of ``directory``; ``()`` when unreadable.
+
+    A dev watcher re-parses its front-matters only when this changes: parsing every file every
+    10 seconds cost ~15-30 ms of CPU for nothing. An entry that cannot be read (a dangling
+    symlink) counts by its name only, as the scan skips it and keeps the others.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries if entry.name.endswith(".md")]
+    except OSError:
+        return ()
+    signature = []
+    for name in sorted(names):
+        try:
+            stat = os.stat(os.path.join(directory, name))
+        except OSError:
+            signature.append((name, None, None))
+        else:
+            signature.append((name, stat.st_size, stat.st_mtime_ns))
+    return tuple(signature)
 
 
 def get_manifest() -> dict[str, TipMeta]:
