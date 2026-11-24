@@ -160,6 +160,10 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     "notifyOnExtraUsageStart": True,
     # Hide the 5-hour quota bar: some plans have no 5-hour usage window.
     "hideFiveHourUsage": False,
+    # Sort the project lists (home page, project selectors, pickers) by name
+    # instead of by most recent activity. The sidebar rail's recent projects
+    # always stay ordered by activity.
+    "sortProjectsAlphabetically": False,
     # Anonymous usage telemetry (no content, ever) — see
     # docs/archives/plans/2026-07-18-telemetry-design.md. `telemetryEnabled` is the
     # user-facing opt-out; `telemetryNoticeSeen` tracks whether the one-time

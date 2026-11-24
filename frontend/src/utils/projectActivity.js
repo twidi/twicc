@@ -62,9 +62,9 @@ export function createProjectNameComparator() {
     }
 }
 
-/** The comparator for the configured project order (see PROJECT_SORT_ORDER). */
-export function createProjectListComparator(order, activityById) {
-    return order === 'alphabetical'
+/** The comparator for the project lists: by name when `alphabetical`, else by activity. */
+export function createProjectListComparator(alphabetical, activityById) {
+    return alphabetical
         ? createProjectNameComparator()
         : createProjectActivityComparator(activityById)
 }

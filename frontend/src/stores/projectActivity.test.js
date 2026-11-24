@@ -17,7 +17,7 @@ const start = source.indexOf('        // Data getters')
 const end = source.indexOf('        // Session scope of a project:', start)
 assert.ok(start >= 0 && end > start)
 // The project order setting, read by the getters through useSettingsStore().
-const sortSetting = { getProjectSortOrder: 'activity' }
+const sortSetting = { isSortProjectsAlphabetically: false }
 const getters = new Function(
     'buildProjectActivityIndex', 'createProjectActivityComparator', 'createProjectListComparator', 'useSettingsStore',
     `return { ${source.slice(start, end)} }`,
@@ -119,7 +119,7 @@ test('reactive child updates recalculate parent activity and global order', () =
 
 
 test('alphabetical order uses display names, case-insensitive and natural', () => {
-    sortSetting.getProjectSortOrder = 'alphabetical'
+    sortSetting.isSortProjectsAlphabetically = true
     try {
         const store = makeStore([
             { id: '-a', name: 'seer10', mtime: 50 },
@@ -133,12 +133,12 @@ test('alphabetical order uses display names, case-insensitive and natural', () =
         assert.deepEqual([...store.getListableProjects].sort(store.projectActivityComparator).map(p => p.id),
             ['-a', '-b', '-c', '-d', '-e'])
     } finally {
-        sortSetting.getProjectSortOrder = 'activity'
+        sortSetting.isSortProjectsAlphabetically = false
     }
 })
 
 test('alphabetical order applies to worktrees, ties broken by id', () => {
-    sortSetting.getProjectSortOrder = 'alphabetical'
+    sortSetting.isSortProjectsAlphabetically = true
     try {
         const store = makeStore([
             { id: 'parent', name: 'Main', mtime: 1 },
@@ -148,7 +148,7 @@ test('alphabetical order applies to worktrees, ties broken by id', () => {
         ])
         assert.deepEqual(ids(store.getWorktreesOf('parent')), ['wt-0', 'wt-1', 'wt-2'])
     } finally {
-        sortSetting.getProjectSortOrder = 'activity'
+        sortSetting.isSortProjectsAlphabetically = false
     }
 })
 

@@ -24,7 +24,7 @@ const getters = new Function('buildProjectActivityIndex', 'createProjectActivity
     'createProjectListComparator', 'useSettingsStore', 'getArchivedProjectIds', 'getWorktreeIdsByParent',
     `return { ${dataSource.slice(dataSource.indexOf('        // Data getters'), dataSource.indexOf('        // Session scope of a project:'))} }`,
 )(buildProjectActivityIndex, createProjectActivityComparator, createProjectListComparator,
-    () => ({ getProjectSortOrder: 'activity' }), getArchivedProjectIds, getWorktreeIdsByParent)
+    () => ({ isSortProjectsAlphabetically: false }), getArchivedProjectIds, getWorktreeIdsByParent)
 const useProjects = defineStore('activity-ui-test', { state: () => ({ projects: {}, weeklyActivity: {} }), getters })
 const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, mtime: 10, archived: false, stale: false, ...fields })
 function fixture() {

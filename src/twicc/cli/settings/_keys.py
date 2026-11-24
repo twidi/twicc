@@ -49,6 +49,7 @@ GENERIC_KEY_DESCRIPTIONS: dict[str, str] = {
     "externalMcpEnabled": "Open the MCP server to external clients; also needs mcpBaseUrl and a password set.",
     "notifyOnExtraUsageStart": "Master switch for the 'extra usage started' alert (in-app + external push).",
     "hideFiveHourUsage": "Hide the 5-hour usage quota (some plans have no 5-hour window).",
+    "sortProjectsAlphabetically": "Sort the project lists alphabetically by name instead of by most recent activity (the sidebar rail keeps activity order).",
     "telemetryEnabled": "Send anonymous usage statistics (no content, ever).",
     "telemetryNoticeSeen": "One-time telemetry notice acknowledged.",
     "allowAgentSessionShares": "Let agents create session shares in their own spawn subtree, revoke any session share, and read every session share URL.",

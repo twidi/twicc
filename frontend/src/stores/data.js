@@ -968,9 +968,9 @@ export const useDataStore = defineStore('data', {
         projectActivityComparator() {
             return createProjectActivityComparator(this.projectActivityById)
         },
-        // Order of every project list: the user's choice (activity, or alphabetical).
+        // Order of every project list: by activity, or alphabetical when the setting is on.
         projectListComparator() {
-            return createProjectListComparator(useSettingsStore().getProjectSortOrder, this.projectActivityById)
+            return createProjectListComparator(useSettingsStore().isSortProjectsAlphabetically, this.projectActivityById)
         },
         // Includes every raw project object for aggregates and uniqueness checks.
         getProjects(state) {

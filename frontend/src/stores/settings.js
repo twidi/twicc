@@ -7,8 +7,6 @@ import {
     DEFAULT_DISPLAY_MODE,
     DEFAULT_COLOR_SCHEME,
     DEFAULT_SESSION_TIME_FORMAT,
-    DEFAULT_PROJECT_SORT_ORDER,
-    PROJECT_SORT_ORDER,
     DEFAULT_MAX_CACHED_SESSIONS,
     DISPLAY_MODE,
     COLOR_SCHEME,
@@ -71,8 +69,6 @@ export const SETTINGS_SCHEMA = {
     showMessageTimestamps: true,
     showArchivedSessions: false,
     showArchivedProjects: false,
-    // Local: order of the project lists (see PROJECT_SORT_ORDER).
-    projectSortOrder: DEFAULT_PROJECT_SORT_ORDER,
     showArchivedWorkspaces: false,
     showActiveAcrossFilters: true,
     showSessionsAsTree: true,
@@ -125,6 +121,8 @@ export const SETTINGS_SCHEMA = {
     peerDisplayName: null,
     notifyOnExtraUsageStart: null,
     hideFiveHourUsage: null,
+    // Synced: sort the project lists by name instead of by activity (backend default: false).
+    sortProjectsAlphabetically: null,
     // Agent-created shares (design 2026-08-10): opt-in gates, default off.
     allowAgentSessionShares: null,
     allowAgentArtifactShares: null,
@@ -211,7 +209,7 @@ const SETTINGS_VALIDATORS = {
     showMessageTimestamps: (v) => typeof v === 'boolean',
     showArchivedSessions: (v) => typeof v === 'boolean',
     showArchivedProjects: (v) => typeof v === 'boolean',
-    projectSortOrder: (v) => Object.values(PROJECT_SORT_ORDER).includes(v),
+    sortProjectsAlphabetically: (v) => typeof v === 'boolean',
     showArchivedWorkspaces: (v) => typeof v === 'boolean',
     showActiveAcrossFilters: (v) => typeof v === 'boolean',
     showSessionsAsTree: (v) => typeof v === 'boolean',
@@ -435,7 +433,8 @@ export const useSettingsStore = defineStore('settings', {
         areMessageTimestampsShown: (state) => state.showMessageTimestamps,
         isShowArchivedSessions: (state) => state.showArchivedSessions,
         isShowArchivedProjects: (state) => state.showArchivedProjects,
-        getProjectSortOrder: (state) => state.projectSortOrder,
+        // Null (backend defaults not received yet) resolves as false.
+        isSortProjectsAlphabetically: (state) => state.sortProjectsAlphabetically === true,
         isShowArchivedWorkspaces: (state) => state.showArchivedWorkspaces,
         isShowActiveAcrossFilters: (state) => state.showActiveAcrossFilters,
         isShowSessionsAsTree: (state) => state.showSessionsAsTree,
@@ -990,12 +989,12 @@ export const useSettingsStore = defineStore('settings', {
         },
 
         /**
-         * Set the order of the project lists.
-         * @param {string} order - one of PROJECT_SORT_ORDER
+         * Sort the project lists alphabetically instead of by activity.
+         * @param {boolean} enabled
          */
-        setProjectSortOrder(order) {
-            if (SETTINGS_VALIDATORS.projectSortOrder(order)) {
-                this.projectSortOrder = order
+        setSortProjectsAlphabetically(enabled) {
+            if (SETTINGS_VALIDATORS.sortProjectsAlphabetically(enabled)) {
+                this.sortProjectsAlphabetically = enabled
             }
         },
 
@@ -1409,7 +1408,7 @@ export function initSettings() {
             showMessageTimestamps: store.showMessageTimestamps,
             showArchivedSessions: store.showArchivedSessions,
             showArchivedProjects: store.showArchivedProjects,
-            projectSortOrder: store.projectSortOrder,
+            sortProjectsAlphabetically: store.sortProjectsAlphabetically,
             showArchivedWorkspaces: store.showArchivedWorkspaces,
             showActiveAcrossFilters: store.showActiveAcrossFilters,
             showSessionsAsTree: store.showSessionsAsTree,
