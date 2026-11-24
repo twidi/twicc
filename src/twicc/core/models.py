@@ -743,6 +743,11 @@ class Session(models.Model):
             ),
             # Lists the few hidden sessions (WebSocket connect, `--only-hidden`).
             models.Index(fields=["hidden"], name="idx_session_hidden", condition=models.Q(hidden=True)),
+            # The sessions a daily activity row counts: created that day (statistics ``prepare_daily``).
+            models.Index(
+                fields=["provider", "created_at"], name="idx_session_daily_created",
+                condition=models.Q(type="session", hidden=False, user_message_count__gt=0),
+            ),
             # Lists the few muted sessions (the visibility subquery of every timeline feed query).
             models.Index(
                 fields=["mute_on_user_turn"], name="idx_session_muted", condition=models.Q(mute_on_user_turn=True),

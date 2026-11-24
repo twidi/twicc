@@ -95,3 +95,65 @@ def test_daily_cost_sum_uses_partial_cost_index(project):
         cursor.execute('EXPLAIN QUERY PLAN ' + cost_sql)
         plan = ' '.join(row[3] for row in cursor.fetchall())
     assert 'idx_item_cost_' in plan
+
+
+@pytest.mark.parametrize('project', ['p', None])
+def test_daily_reads_start_from_the_day_not_from_every_session(project):
+    """Each daily read drives through a day index: its cost follows the day's activity, not the history."""
+    from twicc.providers.contribution_revisions import DailyKey
+    for index in range(30):  # Many sessions, few active that day: the plan must not start from them.
+        root(f'old-{index}')
+    a = root('a')
+    item(a, 12, Decimal('1.25'))
+    _, queries = read('prepare_daily', DailyKey(project, a.provider, date(2026, 10, 12)))
+    plans = []
+    with connection.cursor() as cursor:
+        for sql in queries:
+            if sql.startswith('SELECT'):
+                cursor.execute('EXPLAIN QUERY PLAN ' + sql)
+                plans.append(' / '.join(row[3] for row in cursor.fetchall()))
+    assert len(plans) == 3, plans
+    messages, sessions, cost = plans
+    assert messages.startswith('SEARCH core_sessionitem USING INDEX idx_item_user_all'), messages
+    assert 'idx_session_daily_created' in sessions, sessions
+    assert cost.startswith('SEARCH core_sessionitem USING INDEX idx_item_cost_all'), cost
+
+
+def test_daily_values_match_a_plain_reading_of_the_day():
+    """Same values as reading the day without any planner hint, over projects, providers and visibility."""
+    from django.db.models import Sum
+
+    from twicc.core.models import SessionType
+    from twicc.providers.contribution_revisions import DailyKey
+
+    sessions = [root('a'), root('b', project='q'), root('hidden', hidden=True), root('codex', provider='codex'),
+                root('quiet')]
+    Session.objects.filter(pk='quiet').update(user_message_count=0)
+    child = Session.objects.create(id='child', project=sessions[0].project, provider='claude_code', file_path='/c',
+                                   type='subagent', parent_session=sessions[0], user_message_count=1,
+                                   created_at=datetime(2026, 10, 12, 5, tzinfo=UTC))
+    line = 0
+    for owner in (*sessions, child):
+        for day, kind, cost in ((11, 'user_message', None), (12, 'user_message', Decimal('0.5')),
+                                (12, 'assistant_message', Decimal('2.25')), (12, 'assistant_message', None),
+                                (13, 'assistant_message', Decimal(4))):
+            line += 1
+            SessionItem.objects.create(session=owner, line_num=line, content='{}', kind=kind, cost=cost,
+                                       timestamp=datetime(2026, 10, day, 12, tzinfo=UTC))
+
+    def plain(key):
+        start, end = DailyActivity.date_range(key.day)
+        items = SessionItem.objects.filter(session__provider=key.provider, timestamp__gte=start, timestamp__lt=end)
+        counted = Session.objects.filter(provider=key.provider, created_at__gte=start, created_at__lt=end,
+                                         type=SessionType.SESSION, hidden=False, user_message_count__gt=0)
+        if key.project_id is not None:
+            items = items.filter(session__project_id=key.project_id)
+            counted = counted.filter(project_id=key.project_id)
+        return (items.filter(kind='user_message', session__type=SessionType.SESSION, session__hidden=False).count(),
+                counted.count(), items.filter(cost__isnull=False).aggregate(cost=Sum('cost'))['cost'] or Decimal(0))
+
+    for project in ('p', 'q', None):
+        for provider in ('claude_code', 'codex'):
+            for day in (11, 12, 13):
+                key = DailyKey(project, provider, date(2026, 10, day))
+                assert tuple(read('prepare_daily', key)[0]) == plain(key), key

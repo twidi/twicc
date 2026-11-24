@@ -10,6 +10,7 @@ from django.db.models import Sum, Q
 from django.db.models.functions import TruncDate
 
 from twicc.core.models import AgentLink, DailyActivity, Session, SessionItem, SessionType, Workflow
+from twicc.core.query_hints import unindexed
 from twicc.providers.compute_tree import load_native_tree
 from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.live_aggregates import persisted_cost
@@ -147,14 +148,23 @@ def prepare_affected_days(root_ids: tuple[str, ...]) -> tuple[DailyKey, ...]:
 
 @_reader_snapshot
 def prepare_daily(key: DailyKey) -> ActivityValues:
+    """One day's activity, read from that day's items only.
+
+    The partial day indexes (``idx_item_cost_all``, ``idx_item_user_all``) drive the item reads:
+    the session columns are kept out of the planner's choice, otherwise SQLite (no ANALYZE) starts
+    from every session of the provider, and the read grows with the whole history.
+    """
     start, end = DailyActivity.date_range(key.day)
-    items = SessionItem.objects.filter(session__provider=key.provider, timestamp__gte=start, timestamp__lt=end)
+    items = SessionItem.objects.filter(timestamp__gte=start, timestamp__lt=end).alias(
+        day_provider=unindexed('session__provider')).filter(day_provider=key.provider)
+    # Same condition as ``idx_session_daily_created``: SQLite uses a partial index only then.
     sessions = Session.objects.filter(provider=key.provider, created_at__gte=start, created_at__lt=end,
                                       type=SessionType.SESSION, hidden=False, user_message_count__gt=0)
     if key.project_id is not None:
-        items = items.filter(session__project_id=key.project_id)
+        items = items.alias(day_project=unindexed('session__project_id')).filter(day_project=key.project_id)
         sessions = sessions.filter(project_id=key.project_id)
-    messages = items.filter(kind='user_message', session__type=SessionType.SESSION, session__hidden=False).count()
+    messages = items.filter(kind='user_message', session__hidden=False).alias(
+        day_type=unindexed('session__type')).filter(day_type=SessionType.SESSION).count()
     # Match the partial cost indexes. SUM already ignores NULL costs.
     costs = items.filter(cost__isnull=False)
     return ActivityValues(messages, sessions.count(), costs.aggregate(cost=Sum('cost'))['cost'] or Decimal(0))
