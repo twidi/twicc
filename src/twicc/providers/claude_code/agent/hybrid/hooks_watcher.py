@@ -23,10 +23,11 @@ import logging
 from pathlib import Path
 
 import orjson
-from watchfiles import Change, awatch
+from watchfiles import Change
 
 from twicc.paths import get_hybrid_hooks_dir
 from twicc.providers.claude_code.agent.hybrid.signals import HybridHookOutcome
+from twicc.shared_file_watch import watch_directory
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class HybridHooksWatcher:
     # ------------------------------------------------------------------
 
     async def _watch_loop(self) -> None:
-        async for changes in awatch(self.directory, stop_event=self._stop):
+        async for changes in watch_directory(self.directory, stop_event=self._stop):
             # Filename order within a burst: the nanosecond nonce makes it
             # chronological enough across a single session's events.
             paths = sorted(

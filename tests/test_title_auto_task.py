@@ -539,6 +539,10 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
         monkeypatch.setattr(run, "start_logical_turn_cleanup_task", cleanup)
 
         async def providers_start(shutdown, search_ready):
+            from twicc import shared_file_watch
+
+            # Armed before the providers start their watchers (the Claude plans watcher is one).
+            assert shared_file_watch._shared is not None and shared_file_watch._shared.running
             effects.append("providers-start")
             runner.request_title_check("live-trigger")
             await wait(entered)

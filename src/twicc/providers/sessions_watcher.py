@@ -30,7 +30,7 @@ from django.conf import settings
 from channels.layers import get_channel_layer
 from django.db import transaction
 from django.utils import timezone
-from watchfiles import Change, awatch
+from watchfiles import Change
 
 from twicc import search
 from twicc.core.content_storage.readers import load_current
@@ -59,6 +59,7 @@ from twicc.providers.compute_executor import run_compute_sync
 from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage
 from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarget, SessionChangeQueue
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.shared_file_watch import watch_directory
 from twicc.sync_diagnostics import log_slow, sync_timing_context
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.subagent_roots import resolve_flat_parent_id
@@ -1463,7 +1464,7 @@ class BaseSessionsWatcher:
                 self._ensure_consumer()
             if catch_up:
                 await self._catch_up_existing_files(channel_layer)
-            async for changes in awatch(projects_dir, stop_event=stop_event):
+            async for changes in watch_directory(projects_dir, stop_event=stop_event):
                 # Deletions invalidate the previous source before recreation.
                 for change_type, path_str in sorted(changes, key=lambda change: change[0] != Change.deleted):
                     self._enqueue(Path(path_str), change_type)

@@ -31,9 +31,9 @@ import os
 from pathlib import Path
 
 from channels.layers import get_channel_layer
-from watchfiles import awatch
 
 from twicc.paths import get_artifacts_dir, get_session_artifacts_dir
+from twicc.shared_file_watch import watch_directory
 from twicc.uploads.store import is_upload_temp_name
 
 logger = logging.getLogger(__name__)
@@ -111,7 +111,7 @@ class ArtifactsWatcher:
     # Watch loop
     # ------------------------------------------------------------------
     async def _watch_loop(self) -> None:
-        async for changes in awatch(self.directory, stop_event=self._stop):
+        async for changes in watch_directory(self.directory, stop_event=self._stop):
             # Group the tick's changes by session id, collecting the POSIX
             # relative path (within the session dir) of each touched entry.
             touched: dict[str, set[str]] = {}

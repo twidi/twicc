@@ -38,9 +38,9 @@ from datetime import datetime, UTC
 from pathlib import Path
 
 from channels.layers import get_channel_layer
-from watchfiles import awatch
 
 from twicc.provider_homes import claude_plans_dir
+from twicc.shared_file_watch import watch_directory
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ class ClaudeCodePlansWatcher:
     # Watch loop
     # ------------------------------------------------------------------
     async def _watch_loop(self) -> None:
-        async for changes in awatch(self.directory, stop_event=self._stop):
+        async for changes in watch_directory(self.directory, stop_event=self._stop):
             # Collect the plan slugs touched this tick (only ``*.md`` files
             # directly under the watched dir — the plans dir is flat).
             touched: set[str] = set()

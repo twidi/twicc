@@ -1046,11 +1046,11 @@ def _run_watcher(monkeypatch, root, batches, known=()):
     monkeypatch.setattr(artifacts_watcher, "get_channel_layer", lambda: watch_layer)
     monkeypatch.setattr(artifacts_watcher, "get_artifacts_dir", lambda: root)
 
-    async def fake_awatch(directory, stop_event=None):
+    async def fake_watch_directory(directory, stop_event=None):
         for batch in batches:
             yield batch
 
-    monkeypatch.setattr(artifacts_watcher, "awatch", fake_awatch)
+    monkeypatch.setattr(artifacts_watcher, "watch_directory", fake_watch_directory)
 
     async def go():
         watcher = artifacts_watcher.ArtifactsWatcher()

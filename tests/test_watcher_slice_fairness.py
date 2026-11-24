@@ -362,7 +362,7 @@ def test_queued_release_activates_at_start_without_filesystem_event(tmp_path, mo
             await stop_event.wait()
             if False:
                 yield set()
-        monkeypatch.setattr(module, 'awatch', watch)
+        monkeypatch.setattr(module, 'watch_directory', watch)
         watcher.notify_migration_released(MigrationRelease('s', tmp_path / 's.jsonl', 'ready', True, None, 1001))
         assert watcher._consumer_task is None
         task = asyncio.create_task(watcher.start_watcher())
@@ -414,7 +414,7 @@ def test_codex_restart_prepares_releases_before_watcher_start(
         monkeypatch.setattr(module, 'run_under_db_write_lock', lambda fn, **kwargs: fn())
         monkeypatch.setattr(module, 'load_project_directories', lambda: None)
         monkeypatch.setattr(module, 'load_project_git_roots', lambda: None)
-        monkeypatch.setattr(module, 'awatch', watch)
+        monkeypatch.setattr(module, 'watch_directory', watch)
         first = asyncio.create_task(watcher.start_watcher())
         try:
             await asyncio.wait_for(watching.wait(), 1)
@@ -590,7 +590,7 @@ def test_producer_repeated_cancellation_drains_callback_and_waiters(tmp_path, mo
             yield {(Change.modified, str(path))}
             watching.set()
             await stop_event.wait()
-        monkeypatch.setattr(module, 'awatch', watch)
+        monkeypatch.setattr(module, 'watch_directory', watch)
         admitted = asyncio.Event()
         wait_drained = watcher._queue.wait_drained
         async def wait_target(*args, **kwargs):

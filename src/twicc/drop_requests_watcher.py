@@ -22,10 +22,11 @@ from typing import NamedTuple
 from datetime import datetime, UTC
 
 import orjson
-from watchfiles import Change, awatch
+from watchfiles import Change
 
 from twicc.paths import get_drop_requests_dir
 from twicc.request_origin import ORIGIN_PAYLOAD_KEY, origin_from_payload, origin_scope
+from twicc.shared_file_watch import watch_directory
 
 
 def _iso_now() -> str:
@@ -320,7 +321,7 @@ class DropRequestsWatcher:
     # Watch loop
     # ------------------------------------------------------------------
     async def _watch_loop(self) -> None:
-        async for changes in awatch(self.directory, stop_event=self._stop):
+        async for changes in watch_directory(self.directory, stop_event=self._stop):
             for change_type, raw_path in changes:
                 p = Path(raw_path)
                 if change_type != Change.added:

@@ -125,6 +125,45 @@ from twicc.title_auto_task import start_title_auto_task  # noqa: E402
 from twicc.core.services.timeline_signal import start_timeline_signal, stop_timeline_signal  # noqa: E402
 
 
+def _shared_watch_directories() -> list:
+    """The directories watched for the whole run, as each watcher names its own.
+
+    Creates, as their watchers would a moment later, the directories they create themselves
+    (otherwise a first run would leave them out); one that cannot be created is left to its
+    watcher, as before. A directory missing here, or still missing at startup, still gets its
+    watcher: its own ``awatch``.
+
+    Small directories first: after a failure of the shared watch, the watchers rebuild their own
+    watch in this order, so the one-directory watchers get their inotify watches before the trees.
+    """
+    from pathlib import Path
+
+    from django.conf import settings
+
+    from twicc.core.enums import Provider
+    from twicc.paths import get_artifacts_dir, get_drop_requests_dir, get_hybrid_hooks_dir
+    from twicc.provider_homes import claude_plans_dir, claude_projects_dir, codex_sessions_dir
+    from twicc.providers.state import get_enabled_providers
+
+    enabled = get_enabled_providers()
+    claude = Provider.CLAUDE_CODE in enabled
+    # Created by their watchers' start() otherwise.
+    created = [get_drop_requests_dir(), *([claude_plans_dir()] if claude else []), Path(get_artifacts_dir())]
+    directories = [
+        get_drop_requests_dir(),
+        *([get_hybrid_hooks_dir()] if settings.CLAUDE_HYBRID_ENABLED else []),
+        *([claude_plans_dir(), claude_projects_dir()] if claude else []),
+        *([codex_sessions_dir()] if Provider.CODEX in enabled else []),
+        Path(get_artifacts_dir()),  # one subdirectory per session: the largest tree
+    ]
+    for directory in created:
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            logger.warning("Cannot create %s before the shared file watch", directory, exc_info=True)
+    return directories
+
+
 async def _cancel_task(task: asyncio.Task | None, name: str) -> None:
     """Cancel an asyncio task and wait for it to finish."""
     if task is None:
@@ -337,6 +376,16 @@ async def run_server(port: int):
         from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
         inline_exports = get_inline_export_coordinator()
         await inline_exports.start()
+        # One file watch for every directory watched all the time (twicc.shared_file_watch):
+        # started before the first of those watchers (the Claude plans watcher starts with its
+        # orchestrator), so each one finds it armed. The outer ``finally`` stops it.
+        from twicc.shared_file_watch import start_shared_watch
+        try:
+            shared_directories = _shared_watch_directories()
+        except Exception:
+            logger.exception("No shared file watch: each watcher uses its own")
+            shared_directories = []
+        await start_shared_watch(shared_directories)
         await orchestrators.start_all(shutdown_event, search_index_ready)
 
         # Configure uvicorn
@@ -578,6 +627,9 @@ async def run_server(port: int):
             # Then let every provider tear down its own tasks (in parallel).
             await _cancel_task(timeline_decision_task, "Semantic decision task")
             await orchestrators.shutdown_all()
+            # Every watcher on it has stopped: the providers' ones just above, the others before.
+            from twicc.shared_file_watch import stop_shared_watch
+            await stop_shared_watch()
 
             from twicc.core.services.timeline_boot import record_backend_ended_clean
             try:
@@ -609,6 +661,10 @@ async def run_server(port: int):
                 await _cancel_task(logical_turn_cleanup_task, "Logical turn cleanup task")
             if not data_backups_task.done():
                 await _cancel_task(data_backups_task, "Data backups watcher")
+            # A startup that failed after it started (hybrid adoption, ...) never reached the
+            # normal shutdown above; after a normal shutdown this is a no-op.
+            from twicc.shared_file_watch import stop_shared_watch
+            await stop_shared_watch()
         finally:
             try:
                 if not title_auto_task.done():

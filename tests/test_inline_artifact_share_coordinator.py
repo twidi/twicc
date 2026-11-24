@@ -368,7 +368,7 @@ def test_artifact_watcher_enqueues_first_tick_without_orm(tmp_path, monkeypatch)
         owner.append(('available', sid))
     async def changed(sid, paths):
         owner.append(('changed', sid, paths))
-    monkeypatch.setattr(artifacts_watcher, 'awatch', watch)
+    monkeypatch.setattr(artifacts_watcher, 'watch_directory', watch)
     monkeypatch.setattr(watcher, '_broadcast_available', available)
     monkeypatch.setattr(watcher, '_broadcast_files_changed', changed)
     asyncio.run(watcher._watch_loop())
