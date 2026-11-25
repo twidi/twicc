@@ -12,6 +12,7 @@ import threading
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 
+import orjson
 import pytest
 from django.db.backends.utils import CursorWrapper
 
@@ -153,6 +154,144 @@ def make_rows(ids, *, state: dict | None = None) -> None:
             file_path=f"{session_id}.jsonl",
         )
         AsyncQuestionState.objects.create(session=session, state=state_with(ready("q1", line=1)) if state is None else state)
+
+
+def store_row(session_id: str, state: dict) -> None:
+    """Write the question row of ``session_id`` directly: the live set does not see it."""
+    from twicc.core.models import AsyncQuestionState
+
+    AsyncQuestionState.objects.update_or_create(session_id=session_id, defaults={"state": state})
+
+
+def user_row(line: int, text: str, *, client_id: str | None = None, timestamp: datetime | None = None) -> dict:
+    """The fields of a stored Codex ``UserMessage`` line (its record is the stored form)."""
+    from twicc.core.enums import ItemKind
+
+    at = AT if timestamp is None else timestamp
+    item = {"type": "UserMessage", "id": f"u{line}", "content": [{"type": "text", "text": text}]}
+    if client_id is not None:
+        item["client_id"] = client_id
+    record = {
+        "timestamp": at.isoformat(),
+        "type": "event_msg",
+        "payload": {"type": "item_completed", "turn_id": "t-reply", "item": item},
+    }
+    return {"line_num": line, "kind": ItemKind.USER_MESSAGE, "content": orjson.dumps(record).decode(), "timestamp": at}
+
+
+def store_rows(session_id: str, rows: list[dict]) -> None:
+    """Store ``user_row`` lines as ``SessionItem`` rows of ``session_id``."""
+    from twicc.core.models import SessionItem
+
+    SessionItem.objects.bulk_create(SessionItem(session_id=session_id, **row) for row in rows)
+
+
+def set_widget(session_id: str, enabled: bool) -> None:
+    from twicc.core.models import Session
+
+    Session.objects.filter(id=session_id).update(question_widget=enabled)
+
+
+# -- Service builders (each write runs its commit callbacks, in any test transaction mode) -------
+
+
+@contextmanager
+def _committed():
+    from django.test import TestCase
+
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        yield
+
+
+def open_question(session_id: str, item_id: str, *, line: int, at: datetime = Q_AT) -> None:
+    """Open the batch ``item_id`` from its source line, as a live slice of that one line does."""
+    from twicc.core.services.async_questions import apply_source_facts
+
+    with _committed():
+        apply_source_facts(session_id, [question(item_id, line=line, at=at)], group_lines=(line, line), last_line=line)
+
+
+def resolve(session_id: str, item_id: str, *, request_id: str | None = None) -> None:
+    """Resolve the ready batch ``item_id`` by a human line after it, outside the TwiCC send path.
+
+    With ``request_id``, the line carries the human ``tw1-`` client id of a send admitted after the batch.
+    """
+    from twicc.core.services.async_questions import apply_source_facts
+
+    batch = question_live_set.committed_state(session_id)["batches"][item_id]
+    after = datetime.fromisoformat(batch["at"]) + SEC
+    line = batch["line"] + 1
+    client_id = None if request_id is None else build_client_id("human", after, request_id)
+    fact = user(f"u-{item_id}", line=line, at=after, client_id=client_id)
+    with _committed():
+        apply_source_facts(session_id, [fact], group_lines=(line, line), last_line=line)
+
+
+def dismiss(session_id: str, item_id: str) -> dict:
+    from twicc.core.services.async_questions import dismiss_question_batch
+
+    with _committed():
+        return dismiss_question_batch(session_id, item_id, request_id=f"dismiss-{item_id}")
+
+
+def prepare_structured(
+    session_id: str, request_id: str, *, batch_ids, answers=None, attachments_only: bool = False
+):
+    """Prepare a structured send at ``FIXED_AT``; by default it answers the first question of each batch.
+
+    ``attachments_only``: no text and no answer, as a send of attachments alone (only ``skipped`` records).
+    """
+    from twicc.core.services.async_questions import prepare_question_send
+
+    if answers is None:
+        answers = [] if attachments_only else [answer(item_id) for item_id in batch_ids]
+    revision = question_live_set.memory_snapshot(session_id)["revision"]
+    response = {"revision": revision, "batch_ids": list(batch_ids), "answers": list(answers)}
+    with _committed():
+        return prepare_question_send(
+            session_id,
+            "" if attachments_only else "Hello",
+            response,
+            request_id=request_id,
+            client_id=cid(request_id),
+            at=FIXED_AT.isoformat(),
+        )
+
+
+def answer(item_id: str, value: str = "Yes") -> dict:
+    """An option answer to the first question of ``item_id``."""
+    return {"item_id": item_id, "index": 0, "kind": "option", "value": value}
+
+
+def structured_submission(request_id: str) -> dict:
+    """The submission dict the manager builds for a stored structured send."""
+    return {
+        "request_id": request_id,
+        "client_message_id": cid(request_id),
+        "origin": "human",
+        "status": "prepared",
+        "recorded": True,
+    }
+
+
+def plain_submission(request_id: str, *, origin: str, admitted: datetime = AT) -> dict:
+    """The submission dict the manager builds for a plain send admitted at ``admitted``."""
+    return {
+        "request_id": request_id,
+        "client_message_id": build_client_id(origin, admitted, request_id),
+        "origin": origin,
+        "boundary": boundary(admitted),
+        "status": "prepared",
+        "recorded": False,
+    }
+
+
+def accept(session_id: str, request_id: str) -> None:
+    """The ``accepted`` outcome of the structured send ``request_id``."""
+    from twicc.core.services.async_questions import record_send_outcome
+
+    with _committed():
+        record_send_outcome(session_id, structured_submission(request_id), "accepted")
 
 
 # -- Queries -------------------------------------------------------------------------------------

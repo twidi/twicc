@@ -1,33 +1,79 @@
-"""Synchronous durable async-question mutations.
+"""Codex async-question services on the small schema-2 row.
 
-Runtime callers must use ``run_under_db_write_lock``. Compute apply callers
-already own the DB writer. These short transactions never call the provider.
+Each service decides in memory first (the live set, ``question_live_set``), and reads the row only when a
+write can follow. The rules are pure (``providers/codex/question_rules.py``); this module loads, writes and
+publishes. Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.5-§5.9.
+
+- A mutation runs under ``run_under_db_write_lock``, or inside a compute apply or a live slice that already
+  holds the DB writer. It never calls the provider.
+- A mutation checks the session (Codex, ``SessionType.SESSION``, no parent) only when a write follows: a
+  group, an outcome or a publication that the memory gate drops makes no query at all.
+- A changed row is written once, then the live set takes it at the commit (``replace_on_commit``), and a
+  snapshot change is broadcast at the commit with the resolutions that the write created or changed.
+- Inside ``question_slice`` (one live slice), the row is loaded at most once, every change stays in the
+  slice scope, and the scope writes once at its normal exit. Outside a slice, each mutation writes at once.
+- The memory gate reads the committed state: outside a slice, do not chain two mutations of one session in
+  one transaction (the second gate would not see the first write).
 """
 
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import NamedTuple
 
-from twicc.core.ui_messages import UiMessageError
+import orjson
 from django.db import transaction
-from django.db.models.fields.json import KeyTransform
 
-from twicc.core.enums import Provider
-from twicc.core.models import AsyncQuestionState, Session, SessionType
+from twicc.core.content_storage.readers import (
+    DEFAULT_BYTE_BUDGET,
+    DEFAULT_ROW_BUDGET,
+    effective_current,
+    iter_current_items,
+)
+from twicc.core.enums import ItemKind, Provider
+from twicc.core.models import AsyncQuestionState, Session, SessionItem, SessionType
+from twicc.core.services import question_live_set
+from twicc.core.ui_messages import UiMessageError
 from twicc.providers.codex.async_questions import (
     QuestionFact,
+    _compare,
     async_answer_records,
     build_question_boundary,
+    extract_async_question_facts,
     format_question_answers,
-    reduce_question_state,
     validate_question_answers,
-    without_retired_boundary_keys,
 )
+from twicc.providers.codex.question_rules import (
+    _LINKABLE,
+    GroupResult,
+    SourceScan,
+    Submission,
+    _resolution,
+    apply_dismissal,
+    apply_group,
+    apply_submission,
+    new_state,
+    ready_batches,
+    relevant_facts,
+    send_by_client_id,
+    snapshot_of,
+)
+
+# The fields of a structured send that only its timeline publication reads.
+_PUBLICATION_FIELDS = ("answer_records", "typed_text")
+_OUTCOMES = frozenset({"prepared", "accepted", "rejected", "uncertain"})
 
 
 class PreparedQuestionSend(NamedTuple):
     text: str
-    submission: dict | None
+    submission: dict
+
+
+def _invalid() -> UiMessageError:
+    return UiMessageError("async_questions_invalid", "backend.questions.invalid")
 
 
 def _session(session_id: str, *, mutation: bool = False) -> Session | None:
@@ -48,279 +94,449 @@ def _session(session_id: str, *, mutation: bool = False) -> Session | None:
         or session.parent_session_id
     ):
         if mutation:
-            raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
+            raise _invalid()
         return None
     return session
 
 
-def _state(session_id: str) -> dict:
+def _widget_enabled(session: Session) -> bool:
+    return session.question_widget is not False
+
+
+def _publish(session_id: str, snapshot: dict) -> None:
+    from twicc.providers.codex.question_snapshots import publish_question_snapshot_on_commit
+
+    publish_question_snapshot_on_commit(session_id, snapshot)
+
+
+# -- Loaded row and slice scope ------------------------------------------------------------------
+
+
+class _Row:
+    """One loaded row and what its write must carry; its state is replaced, never changed in place."""
+
+    __slots__ = ("changed", "exists", "resolutions", "session", "snapshot_changed", "state")
+
+    def __init__(self, session: Session, state: dict, *, exists: bool) -> None:
+        self.session = session
+        self.state = state
+        self.exists = exists
+        self.changed = False
+        self.snapshot_changed = False
+        self.resolutions: dict[str, dict] = {}
+
+    def take(self, state: dict, *, snapshot_changed: bool = False, resolutions: dict | None = None) -> None:
+        self.state = state
+        self.changed = True
+        self.snapshot_changed |= snapshot_changed
+        if resolutions:
+            self.resolutions.update(resolutions)
+
+    def take_group(self, result: GroupResult) -> None:
+        if result.changed:
+            self.take(result.state, snapshot_changed=result.snapshot_changed, resolutions=result.resolutions)
+
+
+class _SliceScope:
+    __slots__ = ("row", "session_id")
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.row: _Row | None = None
+
+
+_slice: ContextVar[_SliceScope | None] = ContextVar("question_slice", default=None)
+
+
+def _scope_for(session_id: str) -> _SliceScope | None:
+    scope = _slice.get()
+    return scope if scope is not None and scope.session_id == session_id else None
+
+
+def _scoped_row(session_id: str) -> _Row | None:
+    """The row the current slice already loaded for ``session_id``, else ``None``."""
+    scope = _scope_for(session_id)
+    return scope.row if scope is not None else None
+
+
+def _gate_state(session_id: str) -> dict | None:
+    """The state a memory gate reads: the slice state once loaded, else the committed one."""
+    row = _scoped_row(session_id)
+    return row.state if row is not None else question_live_set.committed_state(session_id)
+
+
+def _gate_send_status(session_id: str, request_id: str) -> str | None:
+    row = _scoped_row(session_id)
+    if row is None:
+        return question_live_set.send_status(session_id, request_id)
+    send = row.state["sends"].get(request_id)
+    return send["status"] if send is not None else None
+
+
+def _gate_ready_not_after(session_id: str, at: str) -> bool:
+    row = _scoped_row(session_id)
+    if row is None:
+        return question_live_set.has_ready_batch_not_after(session_id, at)
+    admission = {"at": at}
+    return any(_compare(batch, admission) <= 0 for batch in ready_batches(row.state))
+
+
+def _load(session_id: str, session: Session | None = None) -> _Row:
+    """Check the session, then read the row; a missing row starts at the current Unix second."""
+    if session is None:
+        session = _session(session_id, mutation=True)
     stored = AsyncQuestionState.objects.filter(session_id=session_id).values_list("state", flat=True).first()
-    # Reproject old collecting batches without writing during reads. Mutations
-    # use the same view, so validation agrees with hydration after an upgrade.
-    return reduce_question_state(stored, []) if stored else {"schema": 1, "revision": 0, "facts": {}, "batches": {}}
+    if stored is None:
+        return _Row(session, new_state(int(time.time())), exists=False)
+    return _Row(session, stored, exists=True)
 
 
-def _snapshot(session: Session | None, state: dict) -> dict:
-    batches, resolutions = [], {}
-    for item_id, batch in state.get("batches", {}).items():
-        if batch["status"] in {"sent", "dismissed"}:
-            resolutions[item_id] = {"status": batch["status"], "request_id": batch["resolved_request_id"]}
-        else:
-            batches.append(deepcopy(batch))
-    return {
-        "revision": state.get("revision", 0),
-        "batches": batches,
-        "resolutions": resolutions,
-        "widget_enabled": session is not None and session.question_widget is not False,
-    }
+def _commit(session_id: str, row: _Row) -> None:
+    """Write a changed row once, then register the live-set update and the broadcast for the commit."""
+    if not row.changed:
+        return
+    if row.exists:
+        AsyncQuestionState.objects.filter(session_id=session_id).update(state=row.state)
+    else:
+        AsyncQuestionState.objects.create(session_id=session_id, state=row.state)
+        row.exists = True
+    question_live_set.replace_on_commit(session_id, row.state)
+    if row.snapshot_changed:
+        _publish(
+            session_id,
+            snapshot_of(row.state, widget_enabled=_widget_enabled(row.session), resolutions=row.resolutions),
+        )
 
 
-def _write_state(session: Session, state: dict) -> None:
-    """Store the state without first reading the row back: it can weigh megabytes.
+@contextmanager
+def _mutation(session_id: str, session: Session | None = None) -> Iterator[_Row]:
+    """The row to change: the slice row (loaded once, written at the slice exit), or a row written at once."""
+    scope = _scope_for(session_id)
+    if scope is not None:
+        if scope.row is None:
+            scope.row = _load(session_id, session)
+        yield scope.row
+        return
+    with transaction.atomic():
+        row = _load(session_id, session)
+        yield row
+        _commit(session_id, row)
 
-    Older boundaries lose their retired turn and group lists here: a state slims
-    down at its next write, with no migration.
+
+@contextmanager
+def question_slice(session_id: str) -> Iterator[None]:
+    """One live slice of ``session_id``: one row load at most, one write at its normal exit.
+
+    Inside it, ``apply_source_facts``, ``record_publication`` and ``submission_answers`` share the slice
+    state. On a normal exit, a changed state is written once, with one broadcast that carries every new
+    resolution of the slice. An exception discards every change of the slice.
     """
-    state = without_retired_boundary_keys(state)
-    if not AsyncQuestionState.objects.filter(session=session).update(state=state):
-        AsyncQuestionState.objects.create(session=session, state=state)
+    if _slice.get() is not None:
+        raise RuntimeError("question slices do not nest")
+    scope = _SliceScope(session_id)
+    token = _slice.set(scope)
+    try:
+        yield
+    finally:
+        _slice.reset(token)
+    if scope.row is not None and scope.row.changed:
+        with transaction.atomic():
+            _commit(session_id, scope.row)
 
 
-def _merge(session: Session, state: dict, facts: list[QuestionFact]) -> dict:
-    merged = reduce_question_state(state, facts)
-    if merged != state:
-        _write_state(session, merged)
-        from twicc.providers.codex.question_snapshots import publish_question_snapshot_on_commit
-
-        publish_question_snapshot_on_commit(session.id, _snapshot(session, merged))
-    return _snapshot(session, merged)
+# -- Source facts (live slice, compute apply) ----------------------------------------------------
 
 
-def read_question_snapshot(session_id: str) -> dict:
-    """Read settings and lifecycle in one coherent, read-only DB snapshot."""
-    session = (
-        Session.objects.filter(
-            id=session_id, provider=Provider.CODEX, type=SessionType.SESSION, parent_session_id__isnull=True,
-        )
-        .select_related("async_question_state")
-        .only("question_widget", "async_question_state__state")
-        .first()
+def _source_rows(
+    session_id: str,
+    *,
+    gt: int,
+    lt: int | None = None,
+    lte: int | None = None,
+    stop: Callable[[int, datetime | None], bool],
+) -> Iterator[QuestionFact]:
+    """The facts of the stored user lines after line ``gt`` (and before ``lt`` / up to ``lte``), in line order.
+
+    ``stop(line_num, timestamp)`` ends the read before the row is decoded.
+    """
+    rows = SessionItem.objects.filter(session_id=session_id, kind=ItemKind.USER_MESSAGE, line_num__gt=gt)
+    if lt is not None:
+        rows = rows.filter(line_num__lt=lt)
+    if lte is not None:
+        rows = rows.filter(line_num__lte=lte)
+    rows = rows.only("id", "line_num", "timestamp", "current_content_id").order_by("line_num")
+    for row in iter_current_items(rows, DEFAULT_ROW_BUDGET, DEFAULT_BYTE_BUDGET):
+        if stop(row.line_num, row.timestamp):
+            return
+        yield from extract_async_question_facts(orjson.loads(effective_current(row)), line=row.line_num)
+
+
+def _source_scan(session_id: str, group_lines: tuple[int, int], last_line: int) -> SourceScan:
+    """R1 (b): the stored user lines outside the group, in two line ranges, each read only when not empty."""
+    first, last = group_lines
+
+    def scan(question_line: int, stop: Callable[[int, datetime | None], bool]) -> Iterator[QuestionFact]:
+        stopped = False
+
+        def tracked(line_num: int, timestamp: datetime | None) -> bool:
+            nonlocal stopped
+            stopped = stop(line_num, timestamp)
+            return stopped
+
+        if question_line + 1 < first:
+            yield from _source_rows(session_id, gt=question_line, lt=first, stop=tracked)
+        # A stop in the first range also stops the second one: its rows are all later.
+        if not stopped and last < last_line:
+            yield from _source_rows(session_id, gt=last, lte=last_line, stop=tracked)
+
+    return scan
+
+
+def apply_source_facts(
+    session_id: str, facts: list[QuestionFact], *, group_lines: tuple[int, int], last_line: int
+) -> None:
+    """Apply one group of source facts (R1, R3, R5, R7); ``group_lines`` are its first and last lines.
+
+    The group reads the row only when a fact can change it (``relevant_facts``, in memory). A new question
+    then reads the stored user lines outside the group, up to ``last_line``.
+    """
+    if not relevant_facts(_gate_state(session_id), facts):
+        return
+    with _mutation(session_id) as row:
+        row.take_group(apply_group(row.state, facts, scan=_source_scan(session_id, group_lines, last_line)))
+
+
+# -- Structured send (prepare, outcome) ----------------------------------------------------------
+
+
+def _with_send(state: dict, request_id: str, send: dict | None) -> dict:
+    """``state`` with the send ``request_id`` replaced, or removed when ``send`` is ``None``."""
+    sends = dict(state["sends"])
+    if send is None:
+        sends.pop(request_id, None)
+    else:
+        sends[request_id] = send
+    return {**state, "sends": sends}
+
+
+def _accept(row: _Row, send: dict, *, published: bool = False) -> None:
+    """Make ``send`` accepted and apply it (R5); with ``published``, also drop its publication fields."""
+    accepted = {**send, "status": "accepted"}
+    result = apply_submission(_with_send(row.state, send["request_id"], accepted), Submission(
+        send["request_id"], send["boundary"], True,
+    ))
+    if published:
+        accepted = {key: value for key, value in accepted.items() if key not in _PUBLICATION_FIELDS}
+        accepted["published"] = True
+    row.take(
+        _with_send(result.state, send["request_id"], accepted),
+        snapshot_changed=result.snapshot_changed,
+        resolutions=result.resolutions,
     )
-    state = {}
-    if session is not None:
-        try:
-            state = session.async_question_state.state
-        except AsyncQuestionState.DoesNotExist:
-            pass
-    return _snapshot(session, reduce_question_state(state, []) if state else state)
 
 
-def read_question_send_statuses(session_id: str, request_ids: list[str]) -> dict:
-    """Read native delivery bookkeeping; absence alone is not safe to retry."""
-    facts = _state(session_id).get("facts", {})
-    result = {}
-    for request_id in request_ids:
-        data = facts.get(f"send:{request_id}", {}).get("data")
-        result[request_id] = (
-            "missing" if data is None else "not_admitted" if data.get("not_admitted") else
-            data["status"] if data.get("status") in {"accepted", "rejected"} else "uncertain"
-        )
-    return result
+def prepare_question_send(
+    session_id: str, text: str, response: dict, *, request_id: str, client_id: str, at: str
+) -> PreparedQuestionSend:
+    """Store a structured send before its delivery; its batches stay ready until its outcome or its line.
+
+    ``response`` is the UI's ``async_questions``. The stored send keeps no text: its answer records and
+    typed text wait for the timeline publication of its line; a send without records is published now.
+    """
+    if not isinstance(request_id, str) or not request_id.strip() or not isinstance(client_id, str) or not client_id:
+        raise _invalid()
+    if not isinstance(response, dict):
+        raise _invalid()
+    if question_live_set.is_fenced(session_id, request_id):
+        raise UiMessageError("async_questions_not_admitted", "backend.questions.not_admitted")
+    with _mutation(session_id) as row:
+        # The caller holds the writer and the session gate: the memory snapshot is the row's.
+        snapshot = question_live_set.memory_snapshot(session_id)
+        answers = validate_question_answers(snapshot, response)
+        # A structured send needs a question session; a stored one is never prepared again.
+        if not row.exists or request_id in row.state["sends"]:
+            raise _invalid()
+        batch_ids = response["batch_ids"]
+        final_text = format_question_answers(snapshot["batches"], answers, text)
+        records = async_answer_records(snapshot["batches"], answers, at=at, batch_ids=batch_ids)
+        send = {
+            "request_id": request_id,
+            "client_message_id": client_id,
+            "boundary": build_question_boundary(row.state, at=at, line=None, batch_ids=batch_ids),
+            "status": "prepared",
+        }
+        if records:
+            send["answer_records"] = records
+            send["typed_text"] = text
+        else:
+            send["published"] = True
+        row.take(_with_send(row.state, request_id, send))
+    return PreparedQuestionSend(final_text, deepcopy(send))
+
+
+def send_outcome_needs_write(session_id: str, submission: dict, status: str) -> bool:
+    """Whether ``record_send_outcome`` must run for this delivery outcome; memory only.
+
+    ``submission`` is the caller's original dict (``outcome_applied`` is set on it).
+    """
+    if submission.get("recorded"):
+        return True
+    return (
+        status == "accepted"
+        and submission.get("origin") == "human"
+        and not submission.get("outcome_applied")
+        and _gate_ready_not_after(session_id, submission["boundary"]["at"])
+    )
+
+
+def _structured_outcome(session_id: str, request_id: str, status: str) -> None:
+    gated = _gate_send_status(session_id, request_id)
+    if gated is None or gated == "accepted" or (status == "rejected" and gated == "uncertain"):
+        return
+    with _mutation(session_id) as row:
+        send = row.state["sends"].get(request_id)
+        if send is None or send["status"] == "accepted":
+            return  # A removed send, or a final acceptance.
+        if status == "rejected":
+            if send["status"] == "prepared":
+                row.take(_with_send(row.state, request_id, None))  # Its input never left.
+        elif status == "uncertain":
+            if send["status"] == "prepared":
+                row.take(_with_send(row.state, request_id, {**send, "status": "uncertain"}))
+        else:
+            _accept(row, send)
+
+
+def _plain_outcome(session_id: str, submission: dict) -> None:
+    """R5 for a plain human send accepted while a ready batch is not after its admission."""
+    boundary = submission["boundary"]
+    if _gate_ready_not_after(session_id, boundary["at"]):
+        with _mutation(session_id) as row:
+            if row.exists:
+                row.take_group(apply_submission(row.state, Submission(submission["request_id"], boundary)))
+    submission["outcome_applied"] = True
+
+
+def record_send_outcome(session_id: str, submission: dict, status: str) -> None:
+    """Record the delivery outcome of a send; ``submission`` is the caller's original dict.
+
+    Structured: ``rejected`` removes a ``prepared`` send, ``uncertain`` marks it, ``accepted`` (or
+    ``prepared``) accepts and applies it; an accepted or absent send stays as it is. Plain: an accepted human
+    send resolves the ready batches not after its admission, once.
+    """
+    if not isinstance(submission, dict) or not isinstance(submission.get("request_id"), str) or status not in _OUTCOMES:
+        raise _invalid()
+    if submission.get("recorded"):
+        _structured_outcome(session_id, submission["request_id"], "accepted" if status == "prepared" else status)
+    elif status in {"accepted", "prepared"} and submission.get("origin") == "human" and not submission.get(
+        "outcome_applied"
+    ):
+        _plain_outcome(session_id, submission)
+
+
+# -- Timeline publication ------------------------------------------------------------------------
+
+
+def _unpublished_send(session_id: str, client_id: str) -> bool:
+    """A structured send with ``client_id`` waits for its publication; memory only."""
+    row = _scoped_row(session_id)
+    if row is None:
+        return question_live_set.unpublished_send_for_client(session_id, client_id) is not None
+    send = send_by_client_id(row.state, client_id)
+    return send is not None and not send.get("published")
+
+
+def record_publication(session_id: str, client_id: str) -> None:
+    """The timeline recorded the line of ``client_id`` (or will never record it): consume its send.
+
+    A ``prepared``/``uncertain`` send is linked first (its line exists), in the same write.
+    """
+    if not _unpublished_send(session_id, client_id):
+        return
+    with _mutation(session_id) as row:
+        send = send_by_client_id(row.state, client_id)
+        if send is None or send.get("published"):
+            return
+        if send["status"] in _LINKABLE:
+            _accept(row, send, published=True)
+            return
+        published = {key: value for key, value in send.items() if key not in _PUBLICATION_FIELDS}
+        published["published"] = True
+        row.take(_with_send(row.state, send["request_id"], published))
 
 
 def submission_answers(session_id: str, client_id: str) -> tuple[list[dict], str] | None:
-    """The answer records and typed text of the send ``client_id``, or ``None``.
-
-    Reads the stored state as is: no reduce, no write. ``None`` unless that exact
-    send carried a structured answer payload. SQLite extracts the one fact, so
-    the cost does not grow with the session's other facts. Explicit key
-    transforms keep the arbitrary id (and the ``:``) a literal key.
-    """
-    fact = (
-        AsyncQuestionState.objects.filter(session_id=session_id)
-        .annotate(fact=KeyTransform(f"send:{client_id}", KeyTransform("facts", "state")))
-        .values_list("fact", flat=True)
-        .first()
-    )
-    data = fact.get("data") if isinstance(fact, dict) else None
-    if not isinstance(data, dict) or data.get("client_message_id") != client_id:
+    """The answer records and typed text of the unpublished structured send ``client_id``, else ``None``."""
+    if not _unpublished_send(session_id, client_id):
         return None
-    records = data.get("answer_records")
-    if not isinstance(records, list) or not records:
+    scope = _scope_for(session_id)
+    if scope is not None:
+        if scope.row is None:
+            scope.row = _load(session_id)
+        state = scope.row.state
+    else:
+        state = AsyncQuestionState.objects.filter(session_id=session_id).values_list("state", flat=True).first()
+        if state is None:
+            return None
+    send = send_by_client_id(state, client_id)
+    if send is None or send.get("published") or not send.get("answer_records"):
         return None
-    return deepcopy(records), data.get("typed_text") or ""
+    return deepcopy(send["answer_records"]), send.get("typed_text") or ""
 
 
-@transaction.atomic
-def retire_unadmitted_question_sends(session_id: str, request_ids: list[str]) -> dict:
-    """Fence absent identities under the manager gate before permitting recovery.
+# -- UI actions ----------------------------------------------------------------------------------
 
-    A delayed original frame must not deliver after the browser edits or retries
-    its recovered draft. These rejected facts survive recompute with other sends.
-    """
-    session = _session(session_id, mutation=True)
-    state = _state(session_id)
-    at = datetime.now(UTC).isoformat()
-    facts = [QuestionFact(
-        f"send:{request_id}", "user_submission", at, None, None, None,
-        {"request_id": request_id, "client_message_id": request_id, "origin": "human",
-         "origin_source": "live", "status": "rejected", "not_admitted": True,
-         "boundary": {}, "text": ""},
-    ) for request_id in request_ids if f"send:{request_id}" not in state.get("facts", {})]
-    _merge(session, state, facts)
-    return {"requests": read_question_send_statuses(session_id, request_ids),
-            "snapshot": read_question_snapshot(session_id)}
+
+def dismiss_question_batch(session_id: str, item_id: str, *, request_id: str) -> dict:
+    """R2: dismiss a ready batch; the ack carries that batch's resolution, even when already resolved."""
+    if not isinstance(request_id, str) or not request_id.strip() or not isinstance(item_id, str) or not item_id.strip():
+        raise _invalid()
+    with _mutation(session_id) as row:
+        row.take_group(apply_dismissal(row.state, item_id, request_id))
+    return snapshot_of(row.state, widget_enabled=_widget_enabled(row.session), item_ids=[item_id])
 
 
 @transaction.atomic
 def refresh_question_widget_snapshot(session_id: str, *, previous_enabled: bool) -> None:
-    """Order an effective widget change after every older hydration snapshot.
+    """Order an effective widget change after every older snapshot.
 
-    The settings writer calls this inside its transaction and writer lease.
-    Question facts remain unchanged. Reads never increment the revision.
+    The settings writer calls this inside its transaction and writer lease. A question session moves its
+    ``revision``; a session without row broadcasts the flag with ``revision`` 0, as its loads answer.
     """
     session = _session(session_id)
-    if session is None or (session.question_widget is not False) == previous_enabled:
+    if session is None or _widget_enabled(session) == previous_enabled:
         return
-    state = _state(session_id)
-    state["revision"] += 1
-    _write_state(session, state)
-    from twicc.providers.codex.question_snapshots import publish_question_snapshot_on_commit
-
-    publish_question_snapshot_on_commit(session_id, _snapshot(session, state))
-
-
-@transaction.atomic
-def merge_question_facts(session_id: str, facts: list[QuestionFact]) -> dict:
-    """Merge SDK/source/recompute evidence without dropping durable decisions."""
-    session = _session(session_id, mutation=True)
-    return _merge(session, _state(session_id), facts)
+    if question_live_set.committed_state(session_id) is not None:
+        with _mutation(session_id, session) as row:
+            if row.exists:
+                row.take({**row.state, "revision": row.state["revision"] + 1}, snapshot_changed=True)
+        if row.exists:
+            return
+    _publish(session_id, snapshot_of(None, widget_enabled=_widget_enabled(session)))
 
 
-@transaction.atomic
-def prepare_question_send(
-    session_id: str,
-    text: str,
-    response: dict | None,
-    *,
-    request_id: str,
-    origin: str,
-    at: str,
-) -> PreparedQuestionSend:
-    """Persist immutable admission before delivery; keep questions unresolved."""
-    session = _session(session_id, mutation=True)
-    if not isinstance(request_id, str) or not request_id.strip() or origin not in ("human", "agent", "internal"):
-        raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
-    current = _state(session_id)
-    stored = current["facts"].get(f"send:{request_id}")
-    if stored is not None:
-        # Retry returns stored final text. Never format it a second time.
-        data = deepcopy(stored["data"])
-        if data.get("not_admitted"):
-            raise UiMessageError("async_questions_not_admitted", "backend.questions.not_admitted")
-        return PreparedQuestionSend(data["text"], data)
-    snapshot = _snapshot(session, current)
-    answers = validate_question_answers(snapshot, response)
-    if response is not None and origin != "human":
-        raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
-    final_text = format_question_answers(snapshot["batches"], answers, text)
-    boundary = build_question_boundary(
-        current,
-        at=at,
-        # The ingestion cursor does not identify the source submission item.
-        line=None,
-        batch_ids=response["batch_ids"] if response is not None else None,
-    )
-    submission = {
-        "request_id": request_id,
-        "origin": origin,
-        "origin_source": "live",
-        "boundary": boundary,
-        "status": "prepared",
-        "client_message_id": request_id,
-        "source_item_id": None,
-        "target_turn_id": None,
-        "delivery_route": None,
-        "text": final_text,
-    }
-    if response is not None:
-        # The timeline records how the batches were answered, never by
-        # re-parsing the agent-visible text. A plain send carries no record.
-        submission["answer_records"] = async_answer_records(
-            snapshot["batches"], answers, at=at, batch_ids=response["batch_ids"],
-        )
-        submission["typed_text"] = text
-    _merge(
-        session,
-        current,
-        [
-            QuestionFact(
-                f"send:{request_id}",
-                "user_submission",
-                at,
-                None,
-                None,
-                None,
-                submission,
-            )
-        ],
-    )
-    return PreparedQuestionSend(final_text, deepcopy(submission))
+def reconcile_from_memory(session_id: str, request_ids: list[str]) -> dict:
+    """The delivery status of each UI send, and the resolutions of the batches its sends name; memory only.
 
-
-@transaction.atomic
-def accept_question_send(session_id: str, submission: dict) -> dict:
-    """Record accepted, rejected, or uncertain delivery against prepared intent.
-
-    A prepared submission passed unchanged means accepted. Explicit delivery
-    statuses override that default. Original origin and boundary always win.
+    An id that is neither stored nor fenced is fenced now: a delayed frame of it is never admitted.
     """
-    session = _session(session_id, mutation=True)
-    current = _state(session_id)
-    if not isinstance(submission, dict) or not isinstance(submission.get("request_id"), str):
-        raise UiMessageError("async_questions_invalid", "backend.questions.invalid")  # noqa: TRY004 - Public API requires ValueError.
-    stored = current["facts"].get(f"send:{submission['request_id']}")
-    status = submission.get("status", "accepted")
-    if status == "prepared":
-        status = "accepted"
-    if stored is None or status not in ("accepted", "rejected", "uncertain"):
-        raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
-    if stored["data"].get("status") == "accepted" and status != "accepted":
-        # Late failure evidence cannot undo delivered identity or its route.
-        return _snapshot(session, current)
-    data = deepcopy(stored["data"])
-    data["status"] = status
-    for field in ("source_item_id", "target_turn_id", "delivery_route"):
-        if submission.get(field) is not None:
-            data[field] = submission[field]
-    fact = QuestionFact(**{**stored, "data": data})
-    return _merge(session, current, [fact])
-
-
-@transaction.atomic
-def dismiss_question_batch(session_id: str, item_id: str, *, request_id: str) -> dict:
-    """Resolve a ready batch locally, retaining the request ID for recovery."""
-    session = _session(session_id, mutation=True)
-    current = _state(session_id)
-    if not isinstance(request_id, str) or not request_id.strip() or not isinstance(item_id, str) or not item_id.strip():
-        raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
-    prior = current["facts"].get(f"dismiss:{request_id}")
-    if prior is not None:
-        if prior["data"]["batch_ids"] != [item_id]:
-            raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
-        return _snapshot(session, current)
-    batch = current["batches"].get(item_id)
-    if batch is not None and batch["status"] in {"sent", "dismissed"}:
-        return _snapshot(session, current)
-    if batch is None or batch["status"] != "ready":
-        raise UiMessageError("async_questions_stale", "backend.questions.stale")
-    fact = QuestionFact(
-        f"dismiss:{request_id}",
-        "dismiss",
-        datetime.now(UTC).isoformat(),
-        None,
-        None,
-        None,
-        {"request_id": request_id, "batch_ids": [item_id]},
-    )
-    return _merge(session, current, [fact])
+    state = question_live_set.committed_state(session_id)
+    sends = state["sends"] if state is not None else {}
+    requests: dict[str, str] = {}
+    named: list[str] = []
+    for request_id in request_ids:
+        send = sends.get(request_id)
+        if send is not None:
+            status = send["status"]
+            requests[request_id] = status if status in {"accepted", "rejected"} else "uncertain"
+            named.extend(send["boundary"]["batch_ids"])
+            continue
+        if not question_live_set.is_fenced(session_id, request_id):
+            question_live_set.fence(session_id, [request_id])
+        requests[request_id] = "not_admitted"
+    resolutions = {}
+    for item_id in named:
+        batch = state["batches"].get(item_id)
+        if batch is not None and batch["status"] != "ready":
+            resolutions[item_id] = _resolution(batch)
+    return {"requests": requests, "snapshot": {"resolutions": resolutions}}
