@@ -435,6 +435,7 @@ def compute_worker_main(
                 try:
                     # This function reads DB and sends batches via result_queue
                     compute._tree_completion = command.get("tree_completion")
+                    compute._async_question_hint = command.get("async_question_hint")
                     compute.compute_session_metadata(session_id, result_queue, run_id)
                     if status_queue is not None:
                         status_queue.put({"type": "computed", "session_id": session_id, "_run_id": run_id})
@@ -962,7 +963,13 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
                     pending.add(sid)
                     awaiting_status[sid] = None
                     context = await query(lambda sid=sid: tree_completion_context(sid, ctx.compute_version))
-                    ctx.command_queue.put_nowait({"session_id": sid, "tree_completion": context})
+                    from twicc.core.services import question_live_set
+
+                    # The hint is read in memory here (main process): the worker has no live set.
+                    ctx.command_queue.put_nowait({
+                        "session_id": sid, "tree_completion": context,
+                        "async_question_hint": question_live_set.compute_hint(sid),
+                    })
                     continue
                 parked = parked_roots()
 

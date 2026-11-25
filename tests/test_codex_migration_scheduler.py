@@ -295,8 +295,9 @@ def test_worker_dispatches_next_root_only_after_writer_ack(monkeypatch):
 
         task = asyncio.create_task(coordinator.run())
         await _wait_until(lambda: len(command_queue.commands) == 1)
+        # A session without question row carries no question hint.
         assert command_queue.commands == [{"session_id": "newest", "tree_completion": {
-            "root_id": "newest", "member_ids": ("newest",), "compute_version": 2}}]
+            "root_id": "newest", "member_ids": ("newest",), "compute_version": 2}, "async_question_hint": None}]
 
         status_queue.put({"type": "computed", "session_id": "newest"})
         await _wait_until(lambda: "newest" in coordinator.computed_not_applied)
@@ -304,7 +305,7 @@ def test_worker_dispatches_next_root_only_after_writer_ack(monkeypatch):
         await coordinator.applied_queue.put(ComputeApplied("newest", "applied"))
         await _wait_until(lambda: len(command_queue.commands) == 2)
         assert command_queue.commands[1] == {"session_id": "older", "tree_completion": {
-            "root_id": "older", "member_ids": ("older",), "compute_version": 2}}
+            "root_id": "older", "member_ids": ("older",), "compute_version": 2}, "async_question_hint": None}
 
         status_queue.put({"type": "computed", "session_id": "older"})
         await coordinator.applied_queue.put(ComputeApplied("older", "applied"))
@@ -775,7 +776,8 @@ def test_forced_rebuild_is_discovered_after_older_compute_restores_current_versi
             task = asyncio.create_task(coordinator.run())
             await _wait_until(lambda: not ctx.command_queue.empty(), timeout=5)
             assert ctx.command_queue.get_nowait() == {'session_id': sid, 'tree_completion': {
-                'root_id': sid, 'member_ids': (sid,), 'compute_version': compute.compute_version}}
+                'root_id': sid, 'member_ids': (sid,), 'compute_version': compute.compute_version},
+                'async_question_hint': None}
             assert coordinator._prepared[sid].kind == 'compute'
             assert not gate_for(sid).locked()
             result_queue = queue.Queue()
@@ -815,7 +817,8 @@ def test_forced_rebuild_is_discovered_after_older_compute_restores_current_versi
 
             await _wait_until(lambda: not ctx.command_queue.empty(), timeout=5)
             assert ctx.command_queue.get_nowait() == {'session_id': sid, 'tree_completion': {
-                'root_id': sid, 'member_ids': (sid,), 'compute_version': compute.compute_version}}
+                'root_id': sid, 'member_ids': (sid,), 'compute_version': compute.compute_version},
+                'async_question_hint': None}
             assert coordinator._prepared[sid].kind == 'replaced'
             assert sid in coordinator._forced_rebuild
             assert gate_for(sid).locked()

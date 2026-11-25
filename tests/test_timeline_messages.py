@@ -180,12 +180,14 @@ RECORD = {'request_id': 'batch-1', 'tool_name': 'request_user_input_async', 'out
 
 
 def _send_state(session, *, records):
-    data = {'request_id': 'client', 'client_message_id': 'client', 'typed_text': 'and also this'}
+    """A stored structured send with the client id ``client``; without records it is published at once."""
+    from tests.async_question_helpers import put_state, send, state_with
+    entry = send('client', status='accepted', client_message_id='client', published=records is None)
     if records is not None:
-        data['answer_records'] = records
-    AsyncQuestionState.objects.create(session=session, state={'schema': 1, 'revision': 1, 'batches': {}, 'facts': {
-        'send:client': {'key': 'send:client', 'kind': 'user_submission', 'at': '2026-11-18T12:00:00Z',
-                        'turn_id': None, 'item_id': None, 'line': None, 'data': data}}})
+        entry.update(answer_records=records, typed_text='and also this')
+    state = state_with(entry)
+    AsyncQuestionState.objects.create(session=session, state=state)
+    put_state(session.id, state)
 
 
 def test_codex_async_answers_attach_to_their_message(live_session):
@@ -197,27 +199,26 @@ def test_codex_async_answers_attach_to_their_message(live_session):
     data = f.events()[0].data
     assert data['answers'] == [RECORD] and data['answers_typed_text'] == 'and also this'
     assert data['text'] == 'formatted answers\n\nand also this'
+    assert AsyncQuestionState.objects.get(session_id=f.session.id).state['sends']['client']['published'] is True
 
 
 def test_a_prepared_structured_send_attaches_its_answers(live_session):
-    from twicc.core.services.async_questions import merge_question_facts, prepare_question_send
-    from twicc.providers.codex.async_questions import QuestionFact
     f = live_session
     if f.provider != 'codex':
         pytest.skip('Codex protocol')
-    merge_question_facts(f.session.id, [
-        QuestionFact('question:q1', 'question', '2026-11-18T12:00:01Z', 't1', 'q1', None,
-                     {'source': 'sdk', 'questions': [{'index': 0, 'title': 'Keep the menu?', 'options': ['Yes', 'No']}]}),
-        QuestionFact('end:t1', 'turn_end', '2026-11-18T12:00:02Z', 't1', None, None, {})])
-    prepared = prepare_question_send(f.session.id, 'and also this', {
-        'revision': 1, 'batch_ids': ['q1'], 'answers': [{'item_id': 'q1', 'index': 0, 'kind': 'option', 'value': 'No'}]},
-        request_id='client', origin='human', at='2026-11-18T12:00:04Z')
-    f.append(f.message('u', prepared.text, user=True, clientId='client'))
+    from tests.async_question_helpers import answer, cid, open_question, prepare_structured
+    from twicc.core.models import AsyncQuestionState
+    open_question(f.session.id, 'q1', line=1)
+    prepared = prepare_structured(f.session.id, 'client', batch_ids=['q1'], answers=[answer('q1', 'No')])
+    f.append(f.message('u', prepared.text, user=True, clientId=cid('client')))
     data = f.events()[0].data
     entry = data['answers'][0]['questions'][0]
     assert (entry['question'], entry['status'], entry['options']) == ('Keep the menu?', 'answered', ['No'])
-    assert data['answers_typed_text'] == 'and also this'
+    assert data['answers_typed_text'] == 'Hello'
     assert data['text'] == prepared.text
+    # The line linked the send and its publication consumed the records, in the slice's one write.
+    send = AsyncQuestionState.objects.get(session_id=f.session.id).state['sends']['client']
+    assert send['status'] == 'accepted' and send['published'] is True and 'answer_records' not in send
 
 
 def test_a_message_without_an_exact_send_has_no_answers(live_session):

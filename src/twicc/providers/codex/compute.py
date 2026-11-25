@@ -1782,6 +1782,25 @@ def _turn_context_collaboration_mode(parsed_json: dict) -> str | None:
     return "default"
 
 
+class _BatchQuestionScan:
+    """Batch-compute state of the question extraction of one session, from its compute hint.
+
+    The hint (``question_live_set.compute_hint``, read in the main process when the job is queued) carries
+    the known batch item ids, whether the session wants its user lines (a ready batch or a
+    ``legacy_origins`` entry), and the client ids of its ``prepared``/``uncertain`` structured sends.
+    ``None`` (no row) gives no known id, no user line and no client id. Mutable on purpose: ``user_lines``
+    turns on at the first question whose item id the hint does not know.
+    """
+
+    __slots__ = ("client_ids", "known_ids", "user_lines")
+
+    def __init__(self, hint: dict | None) -> None:
+        hint = hint or {}
+        self.known_ids = frozenset(hint.get("known_ids", ()))
+        self.client_ids = frozenset(hint.get("client_ids", ()))
+        self.user_lines = bool(hint.get("live", False))
+
+
 class _PlanPrefixState:
     """Per-session scan state for the ``/plan <prompt>`` display restoration.
 
@@ -2577,6 +2596,11 @@ class CodexSessionCompute(BaseSessionCompute):
         # boundary or a hidden autonomous continuation prompt. Batch mode
         # starts clean; live mode lazily seeds from prior persisted goal lines.
         self._goal_context_states: dict[str, _GoalContextState] = {}
+        # The question extraction state of the batch compute in progress (one session at a time):
+        # set by :meth:`begin_session_compute` from ``_async_question_hint`` (the job's compute
+        # hint, set by the compute worker), freed by :meth:`end_session_compute`.
+        self._async_question_hint: dict | None = None
+        self._batch_question_scan: _BatchQuestionScan | None = None
 
     def _proc_map(self, session_id: str) -> dict[int, str]:
         """Return the per-session ``{exec_command_id: call_id}`` map.
@@ -2646,6 +2670,7 @@ class CodexSessionCompute(BaseSessionCompute):
         self._prev_total_tokens[session_id] = 0
         self._plan_prefix_states[session_id] = _PlanPrefixState(last_mode="default")
         self._goal_context_states[session_id] = _GoalContextState(initialized=True)
+        self._batch_question_scan = _BatchQuestionScan(self._async_question_hint)
 
     def end_session_compute(self, session_id: str) -> None:
         # Free the per-session caches after a batch compute finishes.
@@ -2665,6 +2690,7 @@ class CodexSessionCompute(BaseSessionCompute):
         self._prev_total_tokens.pop(session_id, None)
         self._plan_prefix_states.pop(session_id, None)
         self._goal_context_states.pop(session_id, None)
+        self._batch_question_scan = None
 
     # ------------------------------------------------------------------
     # Attachments manifest ingestion (design §10.1)
@@ -4959,10 +4985,47 @@ class CodexSessionCompute(BaseSessionCompute):
             return canonical_result_item(parsed_json) is not None
         return False
 
-    def extract_async_question_facts(self, parsed: dict, *, line: int) -> list:
-        from .async_questions import extract_async_question_facts
+    def extract_live_question_facts(self, parsed: dict, *, line: int, session_id: str, scope: dict) -> list:
+        """The question facts of a live-slice line that can change the session's question row.
 
-        return extract_async_question_facts(parsed, line=line)
+        User lines are extracted when the session wants them at slice start (a ready batch or a
+        ``legacy_origins`` entry, in memory) or after a question line of the slice; else only the line
+        of a ``prepared``/``uncertain`` structured send, found by its client id in memory.
+        """
+        from twicc.core.services import question_live_set
+
+        from .async_questions import extract_async_question_facts, user_client_id
+
+        if "user_lines" not in scope:
+            # The writer lease of the slice keeps the committed state stable until its merge point.
+            scope["user_lines"] = question_live_set.wants_user_lines(session_id)
+            scope["has_state"] = question_live_set.has_state(session_id)
+        user_lines = scope["user_lines"] or (
+            scope["has_state"] and question_live_set.is_pending_client_id(session_id, user_client_id(parsed))
+        )
+        facts = extract_async_question_facts(parsed, line=line, user_lines=user_lines)
+        # A question fact, not a question-shaped record: one without valid questions opens nothing.
+        if facts and facts[0].kind == "question":
+            scope["user_lines"] = True
+        return facts
+
+    def extract_batch_question_facts(self, parsed: dict, *, line: int) -> list:
+        """The question facts of a batch-compute line that can change the session's question row.
+
+        User lines are extracted when the hint says the session wants them, from the first question whose
+        item id the hint does not know, or for the line of a carried client id (a structured send to link).
+        """
+        from .async_questions import extract_async_question_facts, user_client_id
+
+        scan = self._batch_question_scan
+        if scan is None:
+            scan = self._batch_question_scan = _BatchQuestionScan(None)
+        user_lines = scan.user_lines or (bool(scan.client_ids) and user_client_id(parsed) in scan.client_ids)
+        facts = extract_async_question_facts(parsed, line=line, user_lines=user_lines)
+        # A question fact, not a question-shaped record: one without valid questions opens nothing.
+        if facts and facts[0].kind == "question" and facts[0].item_id not in scan.known_ids:
+            scan.user_lines = True
+        return facts
 
     def extract_history_facts(
         self, parsed: dict, *, line_num: int, history: HistoryFactContext,

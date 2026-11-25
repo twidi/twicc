@@ -445,9 +445,10 @@ BUDGETS: dict[tuple[str, str], int] = {
     # group, needs no second-pass write at all.
     # The promotion of hot contents reads nothing when the insertion reused no compressed row.
     # The slice never reloads its session row after the contribution changes.
-    # A Codex line's question facts are stored with one UPDATE, without reading the state row back.
+    # A Codex root line of a session without question row makes no question query: the old merge's five
+    # statements (its Session read, the state read, the state UPDATE and its savepoint pair) are gone.
     ("claude_code", "root"): 33,
-    ("codex", "root"): 32,
+    ("codex", "root"): 27,
     ("claude_code", "child"): 40,
     ("codex", "child"): 32,
 }
@@ -504,6 +505,7 @@ BUDGET_CASES = [pytest.param(provider, kind, id=f"{provider}-{kind}")
 def test_one_line_slice_query_budget(provider, kind, tmp_path):
     count, statements = slice_query_count(provider, kind, tmp_path)
     assert count == BUDGETS[(provider, kind)], "\n".join(statements)
+    assert not [sql for sql in statements if "core_asyncquestionstate" in sql]
 
 
 @pytest.mark.parametrize("provider", ["claude_code", "codex"])

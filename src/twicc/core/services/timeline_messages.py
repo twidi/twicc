@@ -19,7 +19,7 @@ from twicc.core.models import LogicalTurn, Session, SessionItem, SessionType, Ti
 from twicc.core.query_hints import unindexed
 from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read, _read_parsed
 from twicc.core.session_queries import message_items
-from twicc.core.services.session_timeline import record_event_sync
+from twicc.core.services.session_timeline import record_event_sync, record_event_sync_outcome
 from twicc.core.services.timeline_compactions import capture_source_compaction_request
 from twicc.providers.helpers import get_provider_helpers
 from twicc.providers.message_text import parse_compaction_request
@@ -278,6 +278,9 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
     if not eligible and (timeline_since is None or first.timestamp is None or first.timestamp < timeline_since):
         return
     user = first.kind == ItemKind.USER_MESSAGE
+    # A Codex TwiCC send carries its client id: the exact link to its stored structured send.
+    client = next((ref for _, _, refs in records for ref in refs if ref.kind == 'codex_client'), None) if (
+        user and session.provider == 'codex') else None
     if not user:
         if not any(item.kind == ItemKind.ASSISTANT_MESSAGE for item, _, _ in records):
             return
@@ -295,13 +298,16 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
     parts = [helpers.extract_timeline_text_from_parsed(parsed) for _, parsed, _ in selected]
     text = '\n'.join(part for part in parts if part)
     if not text.strip():
+        _never_published(session, client)
         return
     if user:
         from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER
         if text.lstrip().startswith(SHELL_NOTICE_HEADER):
+            _never_published(session, client)
             return
     identity = _canonical(session, records[0])
     if identity is None:
+        _never_published(session, client)
         return
     aliases = list(dict.fromkeys(ref for _, _, refs in records for ref in refs))
     if user and parse_compaction_request(text, session.provider) is not None:
@@ -309,6 +315,7 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
         origin = _input_origin(session, first, aliases, input_origins) or origin_from_payload(selected[0][1].get('_origin'))
         capture_source_compaction_request(session, text=text, occurred_at=first.timestamp, identity=identity,
                                           origin=origin)
+        _never_published(session, client)
         return
     kind = TimelineKind.USER_MESSAGE_SENT if user else TimelineKind.ASSISTANT_MESSAGE_SENT
     digest = hashlib.sha256(orjson.dumps([session.provider, kind, identity.kind, identity.native_id])).hexdigest()
@@ -350,20 +357,28 @@ def _capture(session, records, *, timeline_since, verified=(), eligible=False, i
             decision_id = str(row.pk)
         publish_message_if_ready(decision_id=decision_id)
     else:
-        if user and session.provider == 'codex':
-            # A TwiCC send carries its client id: the exact link to the structured
-            # async answers stored with that send. No client id, no lookup.
-            client = next((ref for ref in aliases if ref.kind == 'codex_client'), None)
-            if client is not None:
-                from twicc.core.services.async_questions import submission_answers
-                submitted = submission_answers(session.id, client.native_id)
-                if submitted is not None:
-                    data['answers'], data['answers_typed_text'] = submitted
-        record_event_sync(kind, session_id=session.id, project_id=session.project_id, provider=session.provider,
-                          occurred_at=first.timestamp, origin=origin or RequestOrigin('external' if user else 'agent'),
-                          dedupe_key=dedupe_key, data=data)
+        if client is not None:
+            # The answers of a structured send wait for its line; the gate is in memory.
+            from twicc.core.services.async_questions import submission_answers
+            submitted = submission_answers(session.id, client.native_id)
+            if submitted is not None:
+                data['answers'], data['answers_typed_text'] = submitted
+        written = record_event_sync_outcome(
+            kind, session_id=session.id, project_id=session.project_id, provider=session.provider,
+            occurred_at=first.timestamp, origin=origin or RequestOrigin('external' if user else 'agent'),
+            dedupe_key=dedupe_key, data=data)
+        if client is not None and written.outcome in ('created', 'found'):
+            from twicc.core.services.async_questions import record_publication
+            record_publication(session.id, client.native_id)
     if fulfill and not user:
         _fulfill_pending(session.id)
+
+
+def _never_published(session, client):
+    """A definitive early return of :func:`_capture` for the line of ``client``: no path will publish it."""
+    if client is not None:
+        from twicc.core.services.async_questions import record_publication
+        record_publication(session.id, client.native_id)
 
 
 def _canonical_decision(session, *, identity_key, observed_ref):

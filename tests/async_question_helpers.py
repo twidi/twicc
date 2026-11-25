@@ -7,11 +7,15 @@ Facts are ``QuestionFact`` tuples and states are schema-2 dicts, with ISO 8601 `
 import functools
 import hashlib
 import inspect
+import itertools
+import queue
 import re
 import sys
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest import mock
 
 import orjson
 import pytest
@@ -37,6 +41,12 @@ AT = Q_AT + 20 * SEC
 AT2 = AT + 60 * SEC
 # Older than any timeline start, so the timeline capture skips a line with this timestamp.
 BEFORE_TIMELINE_SINCE = datetime(2000, 1, 1, tzinfo=UTC)
+# The timeline start of the ``codex_slice`` fixture: before every line dated with the constants above.
+TIMELINE_SINCE = T0 - timedelta(days=1)
+# The ``frozen_now_at`` instant of the tests that store lines dated with the constants above.
+FROZEN_AT = datetime(2026, 10, 6, 9, 12, tzinfo=UTC)
+# The Codex session of the ``codex_slice`` and ``codex_compute`` fixtures.
+SID = "019f0000-0000-7000-8000-0000000000a8"
 
 QUESTION_TURN_ID = "t1"
 
@@ -348,10 +358,8 @@ class QueryLog:
             self.sql.clear()
 
 
-@pytest.fixture
-def query_log(monkeypatch) -> QueryLog:
-    """Patch the cursor wrapper class, so the asgiref executor threads are seen too."""
-    log = QueryLog()
+def _patch_cursor(log: QueryLog, setattr_) -> None:
+    """Record every query of ``CursorWrapper`` (class level: every thread) into ``log``."""
     original_execute = CursorWrapper.execute
     original_executemany = CursorWrapper.executemany
 
@@ -363,9 +371,25 @@ def query_log(monkeypatch) -> QueryLog:
         log.record(sql)
         return original_executemany(self, sql, param_list)
 
-    monkeypatch.setattr(CursorWrapper, "execute", execute)
-    monkeypatch.setattr(CursorWrapper, "executemany", executemany)
+    setattr_(CursorWrapper, "execute", execute)
+    setattr_(CursorWrapper, "executemany", executemany)
+
+
+@pytest.fixture
+def query_log(monkeypatch) -> QueryLog:
+    """Patch the cursor wrapper class, so the asgiref executor threads are seen too."""
+    log = QueryLog()
+    _patch_cursor(log, monkeypatch.setattr)
     return log
+
+
+@contextmanager
+def logged_queries():
+    """``query_log`` for one block: the queries of every thread run inside it."""
+    log = QueryLog()
+    with ExitStack() as stack:
+        _patch_cursor(log, lambda owner, name, value: stack.enter_context(mock.patch.object(owner, name, value)))
+        yield log
 
 
 def table_count(ctx, verb: str, table: str) -> int:
@@ -458,3 +482,242 @@ async def writer_scope():
     finally:
         if owner:
             await db_writer.stop_db_writer()
+
+
+# -- Rollout lines (Codex canonical ``event_msg`` records, as a rollout file stores them) -------
+
+_line_ids = itertools.count(1)
+
+
+def _completed(item: dict, *, at: datetime, turn_id: str) -> dict:
+    return {
+        "timestamp": at.isoformat(),
+        "type": "event_msg",
+        "payload": {"type": "item_completed", "turn_id": turn_id, "item": item},
+    }
+
+
+def _event(kind: str, *, at: datetime = AT, turn_id: str = "t-reply", **data) -> dict:
+    return {"timestamp": at.isoformat(), "type": "event_msg", "payload": {"type": kind, "turn_id": turn_id, **data}}
+
+
+def question_line(item_id: str, *, at: datetime = Q_AT) -> dict:
+    """An async question of the agent: the helper question (``Keep the menu?``) with the item id ``item_id``."""
+    item = {
+        "type": "AgentMessage",
+        "id": item_id,
+        "delivery": "async",
+        "phase": "final_answer",
+        "content": [],
+        "questions": [{"title": "Keep the menu?", "options": ["Yes", "No"]}],
+    }
+    return _completed(item, at=at, turn_id=QUESTION_TURN_ID)
+
+
+def user_line(text: str, *, client_id: str | None = None, at: datetime = AT, timestamp: datetime | None = None) -> dict:
+    """A user line; ``timestamp`` (default ``at``) dates the line.
+
+    Its item id is ``u-<client_id>`` with a client id (so ``precreate_user_message_event`` can name it),
+    else a new ``u<n>``.
+    """
+    item = {
+        "type": "UserMessage",
+        "id": f"u-{client_id}" if client_id is not None else f"u{next(_line_ids)}",
+        "content": [{"type": "text", "text": text}],
+    }
+    if client_id is not None:
+        # Codex rollout files write ``client_id``.
+        item["client_id"] = client_id
+    return _completed(item, at=at if timestamp is None else timestamp, turn_id="t-reply")
+
+
+def assistant_line(text: str, *, at: datetime = AT) -> dict:
+    """A final agent answer."""
+    item = {"type": "AgentMessage", "id": f"a{next(_line_ids)}", "phase": "final_answer",
+            "content": [{"type": "Text", "text": text}]}
+    return _completed(item, at=at, turn_id="t-reply")
+
+
+def turn_end_line(*, at: datetime = AT) -> dict:
+    return _event("task_complete", at=at)
+
+
+def goal_line(*, at: datetime = AT) -> dict:
+    return _event("thread_goal_updated", at=at, goal={"id": "g1", "objective": "fix it", "status": "active"})
+
+
+# -- Timeline ------------------------------------------------------------------------------------
+
+
+def timeline_event_answers(session_id: str) -> list[list[dict]]:
+    """The ``answers`` of the session's ``user_message.sent`` events (only the events that carry some)."""
+    from twicc.core.models import TimelineEvent, TimelineKind
+
+    events = TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.USER_MESSAGE_SENT).order_by("id")
+    return [event.data["answers"] for event in events if "answers" in event.data]
+
+
+def user_dedupe_key(session, records: list[dict]) -> str:
+    """The ``msg:`` dedupe key ``_capture`` computes for the user group ``records`` (``timeline_messages.py``)."""
+    from twicc.core.models import TimelineKind
+    from twicc.core.services.message_sources import _canonical, _record
+    from twicc.providers.helpers import get_provider_helpers
+
+    identity = _canonical(session, _record(session, get_provider_helpers(session.provider), None, records[0]))
+    key = [session.provider, TimelineKind.USER_MESSAGE_SENT, identity.kind, identity.native_id]
+    return "msg:" + hashlib.sha256(orjson.dumps(key)).hexdigest()
+
+
+def precreate_user_message_event(session_id: str, *, client_id: str) -> None:
+    """The ``user_message.sent`` event of the ``user_line`` with ``client_id``, written before its line."""
+    from twicc.core.models import Session, TimelineKind
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.request_origin import RequestOrigin
+
+    session = Session.objects.get(pk=session_id)
+    key = user_dedupe_key(session, [user_line("…", client_id=client_id)])
+    data = {"text": "…", "source_refs": [], "source_line": 1, "storage_incarnation": session.storage_incarnation,
+            "history_epoch": session.history_epoch}
+    assert record_event_sync(TimelineKind.USER_MESSAGE_SENT, session_id=session_id, project_id=session.project_id,
+                             provider=session.provider, occurred_at=AT, origin=RequestOrigin("external"),
+                             dedupe_key=key, data=data) is not None
+
+
+# -- Session state built from service calls ------------------------------------------------------
+
+
+def tombstone_session(session_id: str, item_ids) -> None:
+    """Open then resolve each batch of ``item_ids`` (by a human line outside the TwiCC send path)."""
+    for index, item_id in enumerate(item_ids):
+        open_question(session_id, item_id, line=2 * index + 1)
+        resolve(session_id, item_id)
+
+
+def resolve_by_outside_line(session_id: str, item_id: str) -> None:
+    """Resolve the ready batch ``item_id`` by a human line without client id, after it."""
+    resolve(session_id, item_id)
+
+
+# -- Live slice and batch compute of the Codex session ``SID`` ----------------------------------
+
+
+@pytest.fixture
+def codex_question_session(tmp_path):
+    """The Codex root session ``SID``, with an empty rollout file in ``tmp_path``."""
+    from twicc.core.enums import Provider
+    from twicc.core.models import Project, Session, SessionType
+
+    path = tmp_path / f"{SID}.jsonl"
+    path.touch()
+    project = Project.objects.get_or_create(id="question-paths-project", defaults={"directory": str(tmp_path)})[0]
+    session = Session.objects.create(id=SID, project=project, provider=Provider.CODEX, type=SessionType.SESSION,
+                                     file_path=str(path))
+    return SimpleNamespace(session=session, path=path)
+
+
+class CodexSlice:
+    """Append rollout lines to the file of ``SID``, then sync them as the watcher does (``sync_session_slice``)."""
+
+    def __init__(self, path) -> None:
+        from twicc.providers.codex.compute import CodexSessionCompute
+
+        self.compute = CodexSessionCompute()
+        self.path = path
+        self.lines: list[dict] = []
+
+    def ingest(self, records: list[dict], *, timeline_since: datetime | None = TIMELINE_SINCE) -> None:
+        from twicc.providers.live_sync import LiveSyncLimits
+
+        with self.path.open("ab") as stream:
+            for record in records:
+                stream.write(orjson.dumps(record) + b"\n")
+        self.lines.extend(records)
+        while self.compute.sync_session_slice(
+            SID, self.path, limits=LiveSyncLimits(500), timeline_since=timeline_since
+        ).has_more:
+            pass
+
+
+@pytest.fixture
+def codex_slice(codex_question_session) -> CodexSlice:
+    return CodexSlice(codex_question_session.path)
+
+
+_FROM_MEMORY = object()
+
+
+class CodexCompute:
+    """A batch compute of ``SID`` in this process, with the compute hint the main process would send."""
+
+    def __init__(self) -> None:
+        from twicc.providers.codex.compute import CodexSessionCompute
+
+        self.compute = CodexSessionCompute()
+
+    @staticmethod
+    def store(session_id: str, lines: list[dict]) -> None:
+        """Store ``lines`` as the rows 1..n of the session; a line already stored stays as it is."""
+        from twicc.core.models import SessionItem
+
+        stored = set(SessionItem.objects.filter(session_id=session_id).values_list("line_num", flat=True))
+        SessionItem.objects.bulk_create([
+            SessionItem(session_id=session_id, line_num=line, content=orjson.dumps(record).decode())
+            for line, record in enumerate(lines, 1)
+            if line not in stored
+        ])
+
+    def run(self, session_id: str, *, lines: list[dict] = (), hint=_FROM_MEMORY) -> dict:
+        """The ``session_complete`` message of a compute of the stored rows (``lines`` stored first).
+
+        ``hint`` defaults to ``compute_hint(session_id)`` read now, as the main process reads it at enqueue.
+        """
+        self.store(session_id, list(lines))
+        self.compute._async_question_hint = question_live_set.compute_hint(session_id) if hint is _FROM_MEMORY else hint
+        results = queue.Queue()
+        self.compute.compute_session_metadata(session_id, results, run_id=0)
+        messages = [orjson.loads(results.get_nowait()) for _ in range(results.qsize())]
+        return next(message for message in messages if message["type"] == "session_complete")
+
+    def apply(self, msg: dict):
+        result = self.compute.apply_session_complete(msg)
+        assert result.outcome == "applied", result
+        return result
+
+    def apply_queries(self, msg: dict, fragment: str) -> int:
+        """Apply ``msg`` and count its queries that hold ``fragment`` (``QueryLog.count``), from every thread."""
+        with logged_queries() as log:
+            self.apply(msg)
+        return log.count(fragment)
+
+
+@pytest.fixture
+def codex_compute(codex_question_session) -> CodexCompute:
+    return CodexCompute()
+
+
+class ExtractSpy:
+    """The facts the Codex question extraction hooks return, in call order."""
+
+    def __init__(self) -> None:
+        self.facts: list[QuestionFact] = []
+
+    @property
+    def user_facts(self) -> list[QuestionFact]:
+        return [fact for fact in self.facts if fact.kind == "user_submission"]
+
+
+@pytest.fixture
+def extract_spy(monkeypatch) -> ExtractSpy:
+    from twicc.providers.codex.compute import CodexSessionCompute
+
+    recorded = ExtractSpy()
+    for name in ("extract_live_question_facts", "extract_batch_question_facts"):
+        original = getattr(CodexSessionCompute, name)
+
+        def wrapper(self, *args, _original=original, **kwargs):
+            facts = _original(self, *args, **kwargs)
+            recorded.facts.extend(facts)
+            return facts
+
+        monkeypatch.setattr(CodexSessionCompute, name, wrapper)
+    return recorded

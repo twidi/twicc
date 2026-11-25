@@ -1248,8 +1248,20 @@ class BaseSessionCompute:
         """
         raise NotImplementedError
 
-    def extract_async_question_facts(self, parsed: dict, *, line: int) -> list:
-        """Return source evidence only; the serialized writer owns persistence."""
+    def extract_live_question_facts(self, parsed: dict, *, line: int, session_id: str, scope: dict) -> list:
+        """The question facts of one live-slice line, from its stored form (after ``transform_inline``).
+
+        ``scope`` is a fresh ``{}`` per slice that only the provider reads. Default: none. The facts go to
+        ``apply_source_facts`` once per slice; the provider decides which lines can matter.
+        """
+        return []
+
+    def extract_batch_question_facts(self, parsed: dict, *, line: int) -> list:
+        """The question facts of one batch-compute line, from its stored form (after ``transform_inline``).
+
+        Runs in the compute worker, between :meth:`begin_session_compute` and :meth:`end_session_compute`.
+        Default: none. The compute apply sends the facts to ``apply_source_facts``.
+        """
         return []
 
     def extract_history_facts(
@@ -3303,12 +3315,13 @@ class BaseSessionCompute:
             # Provider rewrites + the generic context-tag strip, both applied
             # in place; see :meth:`transform_inline`. Returns the new content
             # when either fired, else ``None``.
-            if session.type == SessionType.SESSION and not session.parent_session_id:
-                async_question_facts.extend(self.extract_async_question_facts(parsed, line=item.line_num))
             original_current = effective_current(item)
             new_content = self.transform_inline(
                 parsed, session_id=session_id, line_num=item.line_num,
             )
+            # The question facts read the stored form: after the in-place transform.
+            if session.type == SessionType.SESSION and not session.parent_session_id:
+                async_question_facts.extend(self.extract_batch_question_facts(parsed, line=item.line_num))
             if new_content is not None and new_content != effective_current(item):
                 item.content = new_content
                 set_current_override(item, new_content)
@@ -4216,10 +4229,14 @@ class BaseSessionCompute:
                 replace_history_facts(session_id, [HistoryFact(**fact) for fact in msg['history_facts']])
 
             if msg.get("async_question_facts"):
-                from twicc.core.services.async_questions import merge_question_facts
+                from twicc.core.services.async_questions import apply_source_facts
                 from twicc.providers.codex.async_questions import QuestionFact
 
-                merge_question_facts(session_id, [QuestionFact(**fact) for fact in msg["async_question_facts"]])
+                # One group per apply: its read range is lines 1 to the observed upper line (a newer
+                # line supersedes the apply, ``guard_compute_revision``), so R1 never scans here.
+                upper = msg["observed_upper_line"]
+                apply_source_facts(session_id, [QuestionFact(**fact) for fact in msg["async_question_facts"]],
+                                   group_lines=(1, upper), last_line=upper)
 
         # Root readiness and its queue entry share this final source transaction.
         # This reload catches members discovered after coordinator admission.
@@ -4453,8 +4470,11 @@ class BaseSessionCompute:
     ) -> LiveSyncResult:
         """Reload and commit one complete slice, including provider state protection."""
         started = perf_counter()
+        from twicc.core.services.async_questions import question_slice
         from twicc.providers.history_facts import slice_readiness
-        with self.live_state_transaction(session_id), slice_readiness():
+        # The question slice spans the source facts and the timeline capture: one row load at most,
+        # one write at its exit, inside the slice transaction.
+        with self.live_state_transaction(session_id), slice_readiness(), question_slice(session_id):
             session = Session.objects.get(id=session_id)
             if not file_path.exists():
                 raw = RawLiveSlice([], session.last_offset, False, 0)
@@ -4533,7 +4553,11 @@ class BaseSessionCompute:
         enriched_lines: set[int] = set()
         source_texts: dict[int, str] = {}
         current_line_num = session.last_line
+        # The ingestion high-water mark at slice start: the upper bound of the stored lines (R1 range 2).
+        start_last_line = session.last_line
         async_question_facts = []
+        is_question_root = session.type == SessionType.SESSION and not session.parent_session_id
+        question_scope: dict = {}
         completion_observations = []
 
         # Track title updates (session_id -> title)
@@ -4648,8 +4672,6 @@ class BaseSessionCompute:
 
             # Provider rewrites + the generic context-tag strip, both applied
             # in place; see :meth:`transform_inline`.
-            if session.type == SessionType.SESSION and not session.parent_session_id:
-                async_question_facts.extend(self.extract_async_question_facts(parsed, line=current_line_num))
             new_content = self.transform_inline(
                 parsed,
                 session_id=session.id,
@@ -4659,6 +4681,11 @@ class BaseSessionCompute:
             if new_content is not None:
                 item.content = new_content
                 set_current_override(item, new_content)
+            # The question facts read the stored form: after the in-place transform.
+            if is_question_root:
+                async_question_facts.extend(self.extract_live_question_facts(
+                    parsed, line=current_line_num, session_id=session.id, scope=question_scope,
+                ))
 
             # Provider-specific tool_result enrichment from out-of-band caches
             # (e.g. Claude Code injects originalFile from the PreToolUse hook).
@@ -4854,9 +4881,11 @@ class BaseSessionCompute:
         )
         append_history_facts(session.id, history.facts)
         if async_question_facts:
-            from twicc.core.services.async_questions import merge_question_facts
+            from twicc.core.services.async_questions import apply_source_facts
 
-            merge_question_facts(session.id, async_question_facts)
+            # The slice is the group: its lines follow the slice-start high-water mark.
+            apply_source_facts(session.id, async_question_facts, group_lines=(start_last_line + 1, current_line_num),
+                               last_line=max(current_line_num, start_last_line))
 
         # Track line_nums of new and updated items
         new_line_nums: set[int] = inserted_line_nums

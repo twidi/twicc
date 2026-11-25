@@ -170,7 +170,8 @@ def extract_async_question_facts(record: dict, *, line: int, user_lines: bool = 
 
     A question gives a ``question`` fact. With ``user_lines``, a ``UserMessage`` gives a
     ``user_submission`` fact with its R0 origin and its client id. ``record`` is the stored
-    form (after ``transform_inline``); no other line gives a fact.
+    form (after ``transform_inline``): the live and batch compute hooks call this after the
+    in-place transform, and the R1 scan reads stored rows. No other line gives a fact.
     """
     at = record.get("timestamp")
     if not isinstance(at, str):

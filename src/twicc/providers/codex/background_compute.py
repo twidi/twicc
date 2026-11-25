@@ -1539,8 +1539,12 @@ class CodexComputeCoordinator:
                         forced_source_ids=forced,
                         outstanding=(self.submitted | self.computed_not_applied) - {prepared.session_id},
                     ))()
+                    from twicc.core.services import question_live_set
+
+                    # The hint is read in memory here (main process): the worker has no live set.
                     self.ctx.command_queue.put_nowait({
                         "session_id": prepared.session_id, "tree_completion": context,
+                        "async_question_hint": question_live_set.compute_hint(prepared.session_id),
                     })
                     continue
 
