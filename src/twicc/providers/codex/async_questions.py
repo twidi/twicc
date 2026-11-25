@@ -1,17 +1,16 @@
-"""Pure async-question protocol and durable source-timeline projection.
+"""Pure async-question protocol: source facts, chronology, answer validation and formatting.
 
-A submission boundary contains ``at``, optional canonical ``line``, and immutable
-``batch_ids`` / ``excluded_batch_ids``. Runtime ownership overrides historical
-turn-end inference. Facts remain JSON-compatible
-so compute processes can return them without writing session state.
+A stored rollout line gives at most one ``QuestionFact`` (a question, or a user line with its
+origin and client id). Facts remain JSON-compatible so compute processes can return them without
+writing session state. A submission boundary contains ``at``, optional canonical ``line``, and
+immutable ``batch_ids`` / ``excluded_batch_ids``. The rules that turn facts into the schema-2
+state live in ``question_rules.py``.
 """
 
 from __future__ import annotations
 
 import re
-from copy import deepcopy
 from datetime import datetime
-from functools import cmp_to_key
 from typing import NamedTuple
 
 from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER, has_sender_header
@@ -194,96 +193,6 @@ def extract_async_question_facts(record: dict, *, line: int, user_lines: bool = 
     return [QuestionFact(f"user:{item_id}", "user_submission", at, turn_id, item_id, line, data)]
 
 
-def _reconstruct_question_history(stored: dict) -> list[dict]:
-    """Derive fallback links from all source evidence without rewriting facts.
-
-    Generated goal returns never override a runtime owner. Rebuilding this view
-    on every merge avoids retaining stale inferred links after line remapping.
-    """
-    # The view below only sets top-level ``data`` keys: one copied level keeps ``stored`` intact
-    # without a deep copy of every fact (the facts of a long session weigh megabytes).
-    ordered = _ordered([{**fact, "data": dict(fact["data"])} for fact in stored.values()])
-    owned_turns = set()
-    for fact in ordered:
-        if fact["kind"] in {"live_owner", "settlement_decision"}:
-            owned_turns.update(
-                filter(
-                    None, (fact.get("turn_id"), fact["data"].get("root_turn_id"), fact["data"].get("successor_turn_id"))
-                )
-            )
-    goal_turns, goal_active, last_end = [], False, None
-    goal_terminal = None
-    current_turn = None
-    derived = []
-
-    def finish_goal():
-        if not goal_turns or goal_terminal is None or any(turn in owned_turns for turn in goal_turns):
-            return
-        if any(
-            fact["kind"] == "live_owner"
-            and f"return:{fact['data']['group_id']}" not in stored
-            and _compare(goal_terminal, fact) >= 0
-            for fact in ordered
-        ):
-            return
-        ends = {fact["turn_id"]: fact for fact in ordered if fact["kind"] == "turn_end"}
-        if any(turn not in ends for turn in goal_turns):
-            return
-        terminal = _ordered([goal_terminal, *(ends[turn] for turn in goal_turns)])[-1]
-        group = f"history-goal:{goal_turns[0]}"
-        derived.append(
-            {
-                **terminal,
-                "key": f"return:{group}",
-                "kind": "control_return",
-                "data": {"group_id": group, "turn_ids": list(goal_turns), "source": "history", "source_boundary": True},
-            }
-        )
-
-    for fact in ordered:
-        data, turn = fact["data"], fact.get("turn_id")
-        if fact["kind"] == "history_context" and data["event"] == "turn_start":
-            current_turn = turn
-        if fact["kind"] == "history_context" and data["event"] == "goal":
-            if data["status"] == "active":
-                was_active = goal_active
-                if not goal_active:
-                    finish_goal()
-                    goal_turns, goal_terminal = [], None
-                goal_active = True
-                if data.get("internal_successor"):
-                    turn = turn or current_turn
-                    preceding = last_end if not was_active else None
-                    for member in (preceding, turn):
-                        if member and member not in goal_turns:
-                            goal_turns.append(member)
-                    for previous in ordered:
-                        if previous["kind"] == "turn_end" and previous["turn_id"] == preceding:
-                            previous["data"]["goal_active"] = True
-            else:
-                goal_active = False
-                goal_terminal = fact
-        if turn and (goal_active or (goal_terminal is not None and turn in goal_turns)):
-            if turn not in goal_turns:
-                goal_turns.append(turn)
-            if fact["kind"] == "turn_end":
-                data["goal_active"] = True
-                if data.get("outcome") == "interrupted":
-                    goal_active, goal_terminal = False, fact
-        if (
-            fact["kind"] == "user_submission"
-            and data.get("internal_successor")
-            and last_end
-            and turn not in owned_turns
-            and last_end not in owned_turns
-        ):
-            data["continuation_from_turn_id"] = last_end
-        if fact["kind"] == "turn_end":
-            last_end = turn
-    finish_goal()
-    return _ordered([*ordered, *derived])
-
-
 def _time(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
@@ -327,117 +236,6 @@ def _ordered(values: list[dict]) -> list[dict]:
     return ordered + unlined[index:]
 
 
-def _merge_fact(old: dict, new: dict) -> dict:
-    """Enrich source metadata without replacing immutable send boundaries."""
-    merged = deepcopy(old)
-    old_data, new_data = old["data"], new["data"]
-    live_old = old_data.get("origin_source") == "live" or old_data.get("source") not in {"jsonl", "history"}
-    live_new = new_data.get("source") not in {"jsonl", "history"}
-    merged["data"].update(deepcopy(new_data))
-    for field in ("turn_id", "item_id"):
-        if new.get(field) is not None:
-            merged[field] = new[field]
-    if new.get("line") is not None:
-        merged["line"] = new["line"]
-        merged["at"] = new["at"]
-    elif old.get("line") is None and _time(new["at"]) < _time(old["at"]):
-        merged["at"] = new["at"]
-    if old["kind"] == "question":
-        merged["data"]["questions"] = deepcopy(old_data["questions"])
-        if old.get("line") is not None and new.get("line") is None:
-            merged["data"]["source"] = old_data.get("source")
-    if old["kind"] == "user_submission":
-        # Accepted evidence is monotonic; a repeated prepared fact cannot undo it.
-        rank = {"prepared": 0, "rejected": 1, "uncertain": 2, "accepted": 3}
-        old_status, new_status = old_data.get("status"), new_data.get("status")
-        if rank.get(old_status, -1) >= rank.get(new_status, -1) and old_status is not None:
-            merged["data"]["status"] = old_status
-        if live_old and not live_new:
-            merged["data"]["origin_source"] = "live"
-            for field in ("origin", "boundary", "request_id", "client_message_id", "target_turn_id", "delivery_route"):
-                if field in old_data:
-                    merged["data"][field] = deepcopy(old_data[field])
-        elif "boundary" in old_data and "boundary" in new_data:
-            earlier = (
-                old_data["boundary"]
-                if _compare(old_data["boundary"], new_data["boundary"]) <= 0
-                else new_data["boundary"]
-            )
-            merged["data"]["boundary"] = deepcopy(earlier)
-    if old["kind"] == "settlement_decision":
-        rank = {"pending": 0, "continuation": 1, "return": 2}
-        if rank.get(old_data.get("decision"), -1) > rank.get(new_data.get("decision"), -1):
-            merged["data"]["decision"] = old_data["decision"]
-        if old_data.get("successor_turn_id") and not new_data.get("successor_turn_id"):
-            merged["data"]["successor_turn_id"] = old_data["successor_turn_id"]
-    return merged
-
-
-def _submissions(facts: dict) -> list[dict]:
-    """Native client IDs prove delivery and prevent a second source boundary."""
-    sends = {
-        fact["data"].get("request_id", fact["key"][5:]): fact
-        for fact in facts.values()
-        if fact["kind"] == "user_submission" and fact["key"].startswith("send:")
-    }
-    linked = set()
-    for fact in facts.values():
-        if fact["kind"] != "user_submission" or not fact["key"].startswith("user:"):
-            continue
-        data = fact["data"]
-        client_id = data.get("client_message_id") or data.get("request_id")
-        matching = sends.get(client_id)
-        if matching is None:
-            matching = next(
-                (
-                    send
-                    for send in sends.values()
-                    if send["data"].get("source_item_id") == fact.get("item_id") and fact.get("item_id")
-                ),
-                None,
-            )
-        if matching is not None:
-            if matching is facts[matching["key"]]:
-                # Copy on write: ``facts`` may share its fact objects with the caller's state.
-                matching = {**matching, "data": dict(matching["data"])}
-                facts[matching["key"]] = matching
-                sends[matching["data"].get("request_id", matching["key"][5:])] = matching
-            matching["data"]["source_item_id"] = fact.get("item_id")
-            matching["data"]["status"] = "accepted"
-            linked.add(fact["key"])
-    submissions = []
-    uncertain = [send for send in sends.values() if send["data"].get("status") in {"prepared", "uncertain"}]
-    for fact in facts.values():
-        if fact["kind"] != "user_submission" or fact["key"] in linked:
-            continue
-        data = fact["data"]
-        if data.get("origin") != "human" or data.get("status", "accepted") != "accepted":
-            continue
-        if fact["key"].startswith("user:") and any(
-            (send["data"].get("target_turn_id") in {None, fact.get("turn_id")})
-            and _compare(fact, send["data"].get("boundary", send)) >= 0
-            for send in uncertain
-        ):
-            continue
-        submissions.append(fact)
-    return _ordered(submissions)
-
-
-def _eligible(question: dict, submission: dict) -> bool:
-    """Retire completed questions at the immutable human admission boundary.
-
-    Explicit membership preserves selected batches across source enrichment.
-    Excluded known batches stay available. Late older source facts are eligible
-    without waiting for turn completion; facts after admission remain available.
-    """
-    boundary = submission["data"].get("boundary")
-    if boundary is not None and question["item_id"] in boundary.get("excluded_batch_ids", []):
-        return False
-    if boundary is not None and question["item_id"] in boundary.get("batch_ids", []):
-        return True
-    return _compare(question, boundary if boundary is not None else submission) <= 0
-
-
 def build_question_boundary(
     state: dict,
     *,
@@ -458,75 +256,6 @@ def build_question_boundary(
         "line": line,
         "batch_ids": selected,
         "excluded_batch_ids": [item_id for item_id in ready_ids if item_id not in selected],
-    }
-
-
-# Keys older boundaries carry: unread, removed when their state is next written.
-RETIRED_BOUNDARY_KEYS = ("settled_turn_ids", "group_ids")
-
-
-def without_retired_boundary_keys(state: dict) -> dict:
-    """``state`` without the retired boundary keys; untouched facts stay shared, ``state`` unchanged."""
-    facts = state.get("facts")
-    if not isinstance(facts, dict):
-        return state
-    slim = None
-    for key, fact in facts.items():
-        data = fact.get("data") if isinstance(fact, dict) else None
-        boundary = data.get("boundary") if isinstance(data, dict) else None
-        if isinstance(boundary, dict) and any(name in boundary for name in RETIRED_BOUNDARY_KEYS):
-            if slim is None:
-                slim = dict(facts)
-            kept = {name: value for name, value in boundary.items() if name not in RETIRED_BOUNDARY_KEYS}
-            slim[key] = {**fact, "data": {**data, "boundary": kept}}
-    return state if slim is None else {**state, "facts": slim}
-
-
-def reduce_question_state(state: dict, facts: list[QuestionFact]) -> dict:
-    """Merge durable facts and derive immediately ready/sent/dismissed batches."""
-    # A shallow copy: ``state`` stays unchanged because a merged fact is a new object
-    # (``_merge_fact`` copies the old one) and ``_submissions`` copies a fact before its update.
-    stored = dict(state.get("facts", {}))
-    for fact in facts:
-        incoming = deepcopy(fact._asdict())
-        old = stored.get(fact.key)
-        stored[fact.key] = _merge_fact(old, incoming) if old is not None else incoming
-    submissions = _submissions(stored)
-    ordered = _reconstruct_question_history(stored)
-    dismissals = [fact for fact in ordered if fact["kind"] == "dismiss"]
-    batches = {}
-    for fact in ordered:
-        if fact["kind"] != "question":
-            continue
-        item_id = fact["item_id"]
-        status, request_id = "ready", None
-        resolutions = []
-        for submission in submissions:
-            if _eligible(fact, submission):
-                boundary = submission["data"].get("boundary", submission)
-                resolutions.append(({**submission, "at": boundary["at"], "line": boundary.get("line")}, "sent"))
-        for dismissal in dismissals:
-            if item_id in dismissal["data"].get("batch_ids", []):
-                resolutions.append((dismissal, "dismissed"))
-        if resolutions:
-            resolution, status = min(resolutions, key=cmp_to_key(lambda left, right: _compare(left[0], right[0])))
-            request_id = resolution["data"].get("request_id")
-        batches[item_id] = {
-            "item_id": item_id,
-            "turn_id": fact.get("turn_id"),
-            "at": fact["at"],
-            "line": fact.get("line"),
-            "questions": deepcopy(fact["data"]["questions"]),
-            "status": status,
-            "resolved_request_id": request_id,
-        }
-    projection = {"schema": 1, "facts": stored, "batches": batches}
-    unchanged = all(state.get(key) == value for key, value in projection.items())
-    return {
-        "schema": 1,
-        "revision": state.get("revision", 0) + (0 if unchanged else 1),
-        "facts": stored,
-        "batches": batches,
     }
 
 

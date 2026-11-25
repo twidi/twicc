@@ -1,4 +1,8 @@
-"""Pure protocol tests: normalization, source chronology, and send validation."""
+"""Protocol tests: normalization, source chronology on the schema-2 rules, and send validation.
+
+The source chronology tests run the pure rules (``question_rules``) on source facts and structured sends.
+The tests that replay source lines in every arrival order run the service on stored rows (R1 scan).
+"""
 
 from copy import deepcopy
 from itertools import permutations
@@ -6,21 +10,61 @@ from itertools import permutations
 import orjson
 import pytest
 
+from tests.async_question_helpers import (
+    AT,
+    AT2,
+    FIXED_AT,
+    Q_AT,
+    SEC,
+    cid,
+    goal_line,
+    question,
+    ready,
+    send,
+    state_with,
+    store_rows,
+    tombstone,
+    turn_end_line,
+    user,
+    user_line,
+    user_row,
+)
+from twicc.core.enums import Provider
+from twicc.core.models import Project, Session
+from twicc.core.services.async_questions import apply_source_facts
+from twicc.core.services.question_live_set import committed_state
 from twicc.providers.codex.async_questions import (
     AsyncQuestion,
     QuestionFact,
     build_question_boundary,
+    extract_async_question_facts,
     format_question_answers,
     normalize_questions,
     question_fact,
-    reduce_question_state,
     validate_question_answers,
+)
+from twicc.providers.codex.client_ids import build_client_id
+from twicc.providers.codex.question_rules import (
+    Submission,
+    apply_dismissal,
+    apply_group,
+    apply_submission,
+    new_state,
+    relevant_facts,
+    snapshot_of,
 )
 
 
+def at(second):
+    return f"2026-10-05T09:12:{second:02d}Z"
+
+
+def statuses(state: dict) -> dict[str, str]:
+    return {item_id: batch["status"] for item_id, batch in state["batches"].items()}
+
+
 def test_boundary_holds_batches_and_admission_chronology_only():
-    state = reduce_question_state({}, [end()])
-    assert build_question_boundary(state, at=at(4)) == {
+    assert build_question_boundary(new_state(1), at=at(4)) == {
         "at": at(4),
         "line": None,
         "batch_ids": [],
@@ -30,123 +74,9 @@ def test_boundary_holds_batches_and_admission_chronology_only():
 
 def test_a_boundary_does_not_grow_with_the_session_history():
     """Each boundary once listed every settled turn: the state grew with turns x submissions."""
-    short = reduce_question_state({}, [owner(), end()])
-    long = reduce_question_state({}, [fact for index in range(1, 40) for fact in (
-        owner()._replace(key=f"owner:g{index}", turn_id=f"t{index}",
-                         data={"group_id": f"g{index}", "root_turn_id": f"t{index}", "state": "pending"}),
-        end(f"t{index}", 2),
-    )])
+    short = new_state(1)
+    long = state_with(*(tombstone(f"q{index}", "sent", f"r{index}") for index in range(1, 40)))
     assert build_question_boundary(long, at=at(9)) == build_question_boundary(short, at=at(9))
-
-
-def test_retired_boundary_keys_are_dropped_without_touching_the_given_state():
-    from twicc.providers.codex.async_questions import without_retired_boundary_keys
-
-    legacy = human_submit(second=7, settled_turn_ids=["t1", "t2"])
-    legacy.data["boundary"]["group_ids"] = ["g1"]
-    state = reduce_question_state({}, [owner(), end(), legacy, question()])
-    before = deepcopy(state)
-    slim = without_retired_boundary_keys(state)
-    assert state == before  # copy on write
-    boundary = slim["facts"]["send:r1"]["data"]["boundary"]
-    assert boundary == {"at": at(7), "line": None, "batch_ids": []}
-    assert slim["facts"]["end:t1"] is state["facts"]["end:t1"]  # untouched facts stay shared
-    assert reduce_question_state(slim, [])["batches"] == reduce_question_state(state, [])["batches"]
-    assert without_retired_boundary_keys(slim) is slim  # nothing left to drop
-
-
-def at(second):
-    return f"2026-10-05T09:12:{second:02d}Z"
-
-
-def question(item_id="q1", turn_id="t1", second=1, line=None):
-    return QuestionFact(
-        f"question:{item_id}",
-        "question",
-        at(second),
-        turn_id,
-        item_id,
-        line,
-        {
-            "source": "jsonl" if line else "sdk",
-            "questions": [
-                {"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]},
-            ],
-        },
-    )
-
-
-def end(turn_id="t1", second=2, line=None, **data):
-    return QuestionFact(f"end:{turn_id}", "turn_end", at(second), turn_id, None, line, data)
-
-
-def control_return(group_id="g1", turn_ids=None, second=3, **data):
-    return QuestionFact(
-        f"return:{group_id}",
-        "control_return",
-        at(second),
-        None,
-        None,
-        None,
-        {"group_id": group_id, "turn_ids": turn_ids or ["t1"], **data},
-    )
-
-
-def owner(root_turn_id="t1", second=0):
-    return QuestionFact(
-        "owner:g1",
-        "live_owner",
-        at(second),
-        root_turn_id,
-        None,
-        None,
-        {"group_id": "g1", "root_turn_id": root_turn_id, "state": "pending"},
-    )
-
-
-def decision(turn_id, value, successor=None, second=2):
-    return QuestionFact(
-        f"decision:{turn_id}",
-        "settlement_decision",
-        at(second),
-        turn_id,
-        None,
-        None,
-        {"group_id": "g1", "turn_id": turn_id, "decision": value, "successor_turn_id": successor},
-    )
-
-
-def human_submit(
-    second=4,
-    *,
-    origin="human",
-    status="accepted",
-    batch_ids=None,
-    settled_turn_ids=None,
-    request_id="r1",
-    line=None,
-    **data,
-):
-    return QuestionFact(
-        f"send:{request_id}",
-        "user_submission",
-        at(second),
-        None,
-        None,
-        line,
-        {
-            "request_id": request_id,
-            "origin": origin,
-            "status": status,
-            "boundary": {
-                "at": at(second),
-                "line": line,
-                "batch_ids": batch_ids or [],
-                "settled_turn_ids": settled_turn_ids if settled_turn_ids is not None else ["t1"],
-            },
-            **data,
-        },
-    )
 
 
 @pytest.mark.parametrize(
@@ -185,39 +115,32 @@ def test_normalization_preserves_source_indexes_and_valid_labels(raw, expected):
         ),
     ],
 )
-def test_sdk_and_canonical_messages_share_identity(item_id, second, line, title, options):
+def test_canonical_message_opens_one_batch_keyed_by_its_item_id(item_id, second, line, title, options):
     item = {
-        "type": "agentMessage",
+        "type": "AgentMessage",
         "id": item_id,
         "delivery": "async",
         "phase": "final_answer",
         "text": title,
+        "content": [{"type": "Text", "text": title}],
         "questions": [{"title": title, "options": options}],
     }
-    sdk = question_fact(
-        {"method": "item/completed", "params": {"turnId": "t1", "item": item}}, source="sdk", at=at(second)
-    )
     canonical = question_fact(
         {
             "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "turn_id": "t1",
-                "thread_id": "session",
-                "item": {**item, "type": "AgentMessage", "content": [{"type": "Text", "text": title}]},
-            },
+            "payload": {"type": "item_completed", "turn_id": "t1", "thread_id": "session", "item": item},
         },
         source="jsonl",
         at=at(second),
         line=line,
     )
-    assert sdk.key == canonical.key == f"question:{item_id}"
-    state = reduce_question_state({}, [sdk, canonical, sdk])
+    assert canonical.key == f"question:{item_id}"
+    state = apply_group(new_state(1), [canonical, canonical]).state
     assert list(state["batches"]) == [item_id]
     assert state["batches"][item_id]["line"] == line
     assert state["batches"][item_id]["questions"] == [{"index": 0, "title": title, "options": options}]
     assert state["batches"][item_id]["status"] == "ready"
-    assert reduce_question_state(state, [sdk, canonical]) == state
+    assert apply_group(state, [canonical]).state is state
     assert orjson.loads(orjson.dumps(state)) == state
 
 
@@ -246,193 +169,209 @@ def test_started_sdk_and_non_completed_canonical_items_are_ignored():
     )
 
 
-@pytest.mark.parametrize("arrival", list(permutations(range(3))))
-def test_steering_before_control_return_retires_older_question_on_replay(arrival):
-    facts = [question(), human_submit(second=2), control_return(second=3)]
-    state = {}
-    for index in arrival:
-        state = reduce_question_state(state, [facts[index]])
+# -- Source lines in every arrival order (service on stored rows, R1 scan) -----------------------
+
+SID = "protocol-session"
+
+
+@pytest.fixture
+def codex_session():
+    project = Project.objects.create(id="protocol-project", directory="/test/protocol")
+    return Session.objects.create(id=SID, project=project, provider=Provider.CODEX, file_path="protocol.jsonl")
+
+
+def replay(arrival: list) -> dict:
+    """Apply each source line as its own group, in ``arrival`` order, and return the committed state.
+
+    A question is a ``QuestionFact``; a user line is a ``user_row``, stored before its group, as a live slice
+    stores its rows. Each group reads the stored user lines up to the last line arrived so far.
+    """
+    last_line = 0
+    for entry in arrival:
+        if isinstance(entry, QuestionFact):
+            fact = entry
+        else:
+            store_rows(SID, [entry])
+            [fact] = extract_async_question_facts(orjson.loads(entry["content"]), line=entry["line_num"])
+        last_line = max(last_line, fact.line)
+        apply_source_facts(SID, [fact], group_lines=(fact.line, fact.line), last_line=last_line)
+    return committed_state(SID)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("arrival", list(permutations(range(2))))
+def test_human_line_retires_the_older_question_in_any_arrival_order(codex_session, arrival):
+    lines = [question("q1", line=1), user_row(3, "Steer the answer")]
+    state = replay([lines[index] for index in arrival])
     assert state["batches"]["q1"]["status"] == "sent"
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("arrival", list(permutations(range(2))))
+def test_late_question_after_human_reply_stays_sent(codex_session, arrival):
+    lines = [question("q1", line=1), user_row(3, "Reply", client_id=cid("r1"))]
+    state = replay([lines[index] for index in arrival])
+    assert state["batches"]["q1"] == tombstone("q1", "sent", "r1")
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("arrival", list(permutations(range(3))))
-def test_late_question_after_human_reply_stays_sent(arrival):
-    facts = [question(), control_return(second=2), human_submit(second=3)]
-    state = {}
-    for index in arrival:
-        state = reduce_question_state(state, [facts[index]])
-    assert state["batches"]["q1"]["status"] == "sent"
-    assert state["batches"]["q1"]["resolved_request_id"] == "r1"
+def test_human_reply_retires_every_prior_question_in_any_arrival_order(codex_session, arrival):
+    lines = [
+        question("q1", line=1),
+        question("q2", line=4, at=Q_AT + SEC)._replace(turn_id="t2"),
+        user_row(5, "Reply"),
+    ]
+    state = replay([lines[index] for index in arrival])
+    assert statuses(state) == {"q1": "sent", "q2": "sent"}
+
+
+# -- Source chronology on the schema-2 rules -----------------------------------------------------
 
 
 def test_rollout_lines_override_conflicting_timestamps():
-    state = reduce_question_state(
-        {}, [question(second=8, line=10), end(second=7, line=11), human_submit(second=6, line=12)]
-    )
+    state = apply_group(new_state(1), [question("q1", line=10, at=AT2), user("u1", line=12, at=Q_AT)]).state
     assert state["batches"]["q1"]["status"] == "sent"
 
 
-@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
-def test_control_return_releases_interrupted_or_failed_turn(outcome):
-    state = reduce_question_state({}, [question(), owner(), control_return(outcome=outcome)])
-    assert state["batches"]["q1"]["status"] == "ready"
-
-
-@pytest.mark.parametrize("root_turn_id", ["t1", None])
-def test_pending_live_owner_keeps_completed_questions_ready_before_rpc_link(root_turn_id):
-    state = reduce_question_state({}, [question(), owner(root_turn_id), end()])
-    assert state["batches"]["q1"]["status"] == "ready"
-
-
-def test_continuation_group_keeps_questions_ready_before_control_return():
-    facts = [
-        owner(),
-        question(),
-        end(),
-        decision("t1", "continuation", "t2"),
-        question("q2", "t2", 4),
-        end("t2", 5),
-        decision("t2", "pending", second=5),
-    ]
-    state = reduce_question_state({}, facts)
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
-    state = reduce_question_state(
-        state, [decision("t2", "return", second=6), control_return(turn_ids=["t1", "t2"], second=6)]
-    )
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
-
-
-def test_historical_continuation_and_goal_hints_keep_questions_ready():
-    state = reduce_question_state(
-        {}, [question(), end(continuation_turn_id="t2"), question("q2", "t2", 3), end("t2", 4, goal_active=True)]
-    )
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
-    state = reduce_question_state(state, [control_return(turn_ids=["t1", "t2"], second=5)])
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
-
-
-def test_internal_continuation_user_record_groups_source_turns():
-    continuation = QuestionFact(
-        "user:internal",
-        "user_submission",
-        at(3),
-        "t2",
-        "internal",
-        13,
-        {"origin": "internal", "continuation_from_turn_id": "t1"},
-    )
-    state = reduce_question_state({}, [question(line=10), end(line=11), continuation, question("q2", "t2", 4, 14)])
-    assert state["batches"]["q1"]["status"] == "ready"
-    state = reduce_question_state(state, [end("t2", 5, 15)])
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
-
-
-def test_control_return_uses_linked_source_end_instead_of_runtime_observation_time():
-    state = reduce_question_state(
-        {},
-        [owner(), question(line=10), end(second=2, line=11), control_return(second=9), human_submit(second=3, line=12)],
-    )
+def test_a_later_human_line_resolves_the_question_in_its_own_group():
+    state = apply_group(new_state(1), [question("q1", line=10, at=AT2)]).state
+    state = apply_group(state, [user("u1", line=12, at=Q_AT)]).state
     assert state["batches"]["q1"]["status"] == "sent"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        turn_end_line(),
+        {"timestamp": AT.isoformat(), "type": "event_msg",
+         "payload": {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"}},
+        goal_line(),
+    ],
+    ids=["completed", "interrupted", "goal"],
+)
+def test_turn_lines_give_no_fact_and_leave_the_question_ready(record):
+    assert extract_async_question_facts(record, line=11) == []
+    state = apply_group(new_state(1), [question("q1", line=10)]).state
+    assert state["batches"]["q1"]["status"] == "ready"
+
+
+def test_question_stays_ready_while_no_group_brings_a_submission():
+    state = apply_group(new_state(1), [question("q1", line=10)]).state
+    result = apply_group(state, [])
+    assert result.state is state and not result.changed
+    assert state["batches"]["q1"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("one_group", [True, False])
+def test_questions_of_later_turns_leave_earlier_questions_ready(one_group):
+    facts = [question("q1", line=10), question("q2", line=14, at=AT)._replace(turn_id="t2")]
+    groups = [facts] if one_group else [[fact] for fact in facts]
+    state = new_state(1)
+    for group in groups:
+        state = apply_group(state, group).state
+    assert statuses(state) == {"q1": "ready", "q2": "ready"}
+
+
+def test_internal_continuation_line_keeps_questions_ready():
+    [continuation] = extract_async_question_facts(
+        user_line('<codex_internal_context source="goal">Continue the goal.</codex_internal_context>'), line=13
+    )
+    assert continuation.data["origin"] == "internal"
+    state = apply_group(new_state(1), [question("q1", line=10), continuation]).state
+    assert statuses(state) == {"q1": "ready"}
+    state = apply_group(state, [question("q2", line=14, at=AT)]).state
+    assert statuses(state) == {"q1": "ready", "q2": "ready"}
 
 
 @pytest.mark.parametrize("origin", ["agent", "internal"])
-def test_nonhuman_submissions_do_not_retire_questions(origin):
-    state = reduce_question_state({}, [question(), end(), human_submit(origin=origin)])
+@pytest.mark.parametrize("by_client_id", [False, True], ids=["text", "client-id"])
+def test_nonhuman_submissions_do_not_retire_questions(origin, by_client_id):
+    if by_client_id:  # The client id wins over a text that reads as human.
+        line = user("u1", line=12, origin="human", client_id=build_client_id(origin, FIXED_AT, "r1"))
+    else:
+        line = user("u1", line=12, origin=origin)
+    state = apply_group(state_with(ready("q1", line=10)), [line]).state
     assert state["batches"]["q1"]["status"] == "ready"
 
 
 @pytest.mark.parametrize("status", ["prepared", "rejected", "uncertain"])
 def test_unaccepted_submissions_do_not_retire_questions(status):
-    state = reduce_question_state({}, [question(), end(), human_submit(status=status)])
-    assert state["batches"]["q1"]["status"] == "ready"
+    """Only an accepted structured send resolves a new batch (R1 (a)); q2 is before its admission."""
+    state = state_with(ready("q1", line=10), send("r1", status=status, batch_ids=["q1"]))
+    state = apply_group(state, [question("q2", line=12)]).state
+    assert statuses(state) == {"q1": "ready", "q2": "ready"}
 
 
 def test_prepared_submission_preserves_boundary_when_delivery_is_accepted():
-    prepared = human_submit(second=3, status="prepared", batch_ids=["q1"])
-    accepted = human_submit(second=8, status="accepted", batch_ids=["q1"])
-    state = reduce_question_state({}, [question(), end(), prepared])
-    state = reduce_question_state(state, [question("q2", "t2", 4), end("t2", 5), accepted])
-    assert state["batches"]["q1"]["status"] == "sent"
+    prepared = send("r1", status="prepared", batch_ids=["q1"])
+    state = apply_group(state_with(ready("q1", line=10), prepared), [question("q2", line=15, at=AT)]).state
+    assert statuses(state) == {"q1": "ready", "q2": "ready"}
+    line = user("u-r1", line=20, at=AT2, client_id=cid("r1"))
+    state = apply_group(state, [line]).state
+    assert state["batches"]["q1"] == tombstone("q1", "sent", "r1")
     assert state["batches"]["q2"]["status"] == "ready"
-    assert state["facts"]["send:r1"]["data"]["boundary"]["at"] == at(3)
-    assert reduce_question_state(state, [prepared]) == state
+    assert state["sends"]["r1"] == {**prepared, "status": "accepted"}
+    assert apply_group(state, [line]).state is state
 
 
-def test_known_ready_batch_and_late_settled_turn_retire_but_future_question_stays():
-    state = reduce_question_state(
-        {}, [end(), human_submit(second=3, batch_ids=["q1"]), question(), question("q2", "t2", 4), end("t2", 5)]
-    )
-    assert state["batches"]["q1"]["status"] == "sent"
-    assert state["batches"]["q2"]["status"] == "ready"
+def test_known_ready_batch_retires_but_future_question_stays():
+    accepted = send("r1", status="accepted", batch_ids=["q1"])
+    state = state_with(ready("q1", line=10), accepted)
+    state = apply_submission(state, Submission("r1", accepted["boundary"], True)).state
+    state = apply_group(state, [question("q1", line=10), question("q2", line=12, at=AT)]).state
+    assert statuses(state) == {"q1": "sent", "q2": "ready"}
 
 
 def test_source_user_links_to_native_client_id_without_a_second_boundary():
-    state = reduce_question_state(
-        {}, [question(), owner(), end(second=3), human_submit(second=2, status="uncertain"), control_return(second=4)]
-    )
-    source = question_fact(
-        {
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "turn_id": "t2",
-                "item": {"type": "UserMessage", "id": "u1", "client_id": "r1", "content": []},
-            },
-        },
-        source="jsonl",
-        at=at(5),
-        line=20,
-    )
-    state = reduce_question_state(state, [source])
-    assert state["batches"]["q1"]["status"] == "sent"
-    assert state["facts"]["send:r1"]["data"]["source_item_id"] == "u1"
+    uncertain = send("r1", status="uncertain")
+    [line] = extract_async_question_facts(user_line("Reply", client_id=cid("r1")), line=20)
+    result = apply_group(state_with(ready("q1", line=10), uncertain), [line])
+    assert result.resolutions == {"q1": {"status": "sent", "request_id": "r1"}}
+    assert result.state["sends"]["r1"] == {**uncertain, "status": "accepted"}
 
 
 def test_source_proof_accepts_uncertain_send_but_preserves_live_agent_origin():
-    source = QuestionFact(
-        "user:u1",
-        "user_submission",
-        at(5),
-        "t2",
-        "u1",
-        20,
-        {"source": "jsonl", "origin": "human", "client_message_id": "r1"},
-    )
-    human = reduce_question_state({}, [question(), end(), human_submit(status="uncertain"), source])
-    agent = reduce_question_state({}, [question(), end(), human_submit(origin="agent", status="uncertain"), source])
+    human = apply_group(
+        state_with(ready("q1", line=10), send("r1", status="uncertain")),
+        [user("u1", line=20, client_id=cid("r1"))],
+    ).state
+    agent = apply_group(
+        state_with(ready("q1", line=10)),
+        [user("u1", line=20, client_id=build_client_id("agent", FIXED_AT, "r1"))],
+    ).state
     assert human["batches"]["q1"]["status"] == "sent"
     assert agent["batches"]["q1"]["status"] == "ready"
 
 
-def test_unlinked_source_user_is_not_retirement_during_uncertain_delivery():
-    source = QuestionFact("user:u1", "user_submission", at(5), "t2", "u1", 20, {"source": "jsonl", "origin": "human"})
-    state = reduce_question_state(
-        {}, [question(), end(), human_submit(status="uncertain", target_turn_id="t2", delivery_route="steer"), source]
-    )
-    assert state["batches"]["q1"]["status"] == "ready"
+def test_unlinked_outside_line_answers_during_uncertain_delivery():  # D5
+    state = state_with(ready("q1", line=10), send("r1", status="uncertain", batch_ids=["q1"]))
+    line = user("u9", line=12, origin="human")
+    assert relevant_facts(state, [line]) == [line]
+    assert apply_group(state, [line]).resolutions["q1"]["request_id"] is None
 
 
 def test_repeated_question_text_has_distinct_batches_and_dismiss_survives_merge():
-    dismissed = QuestionFact(
-        "dismiss:d1", "dismiss", at(4), None, None, None, {"request_id": "d1", "batch_ids": ["q1"]}
-    )
-    state = reduce_question_state({}, [question(), end(), question("q2", "t2", 3), dismissed])
-    state = reduce_question_state(state, [question(line=10), end("t2", 5)])
+    state = apply_group(new_state(1), [question("q1"), question("q2", at=AT)]).state
+    assert state["batches"]["q1"]["questions"] == state["batches"]["q2"]["questions"]
+    state = apply_dismissal(state, "q1", "d1").state
+    state = apply_group(state, [question("q1", line=10), question("q2", line=11, at=AT)]).state
     assert list(state["batches"]) == ["q1", "q2"]
-    assert state["batches"]["q1"]["status"] == "dismissed"
-    assert state["batches"]["q1"]["resolved_request_id"] == "d1"
+    assert state["batches"]["q1"] == tombstone("q1", "dismissed", "d1")
     assert state["batches"]["q2"]["status"] == "ready"
 
 
-def test_reducer_does_not_mutate_inputs_and_runtime_provenance_survives_recompute():
-    submit = human_submit(origin="agent")
-    state = reduce_question_state({}, [question(), end(), submit])
-    before = deepcopy(state)
-    historical = submit._replace(data={"source": "jsonl", "origin": "human", "status": "accepted"}, line=30)
-    rebuilt = reduce_question_state(state, [historical])
+def test_rules_do_not_mutate_inputs_and_the_client_id_origin_survives_recompute():
+    state = state_with(ready("q1", line=10), send("r1", status="accepted", batch_ids=["q1"]))
+    agent = user("u1", line=30, origin="human", client_id=build_client_id("agent", FIXED_AT, "r2"))
+    human = user("u2", line=31)
+    before, facts_before = deepcopy(state), deepcopy([agent, human])
+    assert apply_group(state, [agent]).state["batches"]["q1"]["status"] == "ready"
+    assert apply_group(state, [human]).state["batches"]["q1"]["status"] == "sent"
+    assert apply_submission(state, Submission("r1", state["sends"]["r1"]["boundary"], True)).changed
+    assert apply_dismissal(state, "q1", "d1").changed
     assert state == before
-    assert rebuilt["batches"]["q1"]["status"] == "ready"
-    assert rebuilt["facts"]["send:r1"]["line"] == 30
+    assert [agent, human] == facts_before
 
 
 def ready_snapshot():
@@ -575,7 +514,7 @@ def test_formatter_preserves_content_and_uses_a_safe_colon_marker(newline):
     )
 
 
-@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+@pytest.mark.parametrize("separator", [" ", " "])
 def test_formatter_does_not_treat_unicode_separators_as_markdown_line_endings(separator):
     title = f"Choose?{separator}:::::"
     value = f"First{separator}:::"
@@ -586,27 +525,29 @@ def test_formatter_does_not_treat_unicode_separators_as_markdown_line_endings(se
     )
 
 
-def test_repeated_pending_decision_does_not_erase_continuation_link():
-    state = reduce_question_state(
-        {}, [owner(), question(), end(), decision("t1", "continuation", "t2"), question("q2", "t2", 4)]
-    )
-    state = reduce_question_state(state, [decision("t1", "pending")])
-    assert state["batches"]["q1"]["status"] == "ready"
-    assert state["facts"]["decision:t1"]["data"]["successor_turn_id"] == "t2"
+def test_repeated_question_group_changes_nothing():
+    facts = [question("q1", line=10), question("q2", line=14, at=AT)._replace(turn_id="t2")]
+    first = apply_group(new_state(1), facts)
+    again = apply_group(first.state, facts)
+    assert again.state is first.state and not again.changed
+    assert statuses(first.state) == {"q1": "ready", "q2": "ready"}
 
 
 def test_repeated_historical_provenance_does_not_overwrite_live_origin():
-    state = reduce_question_state({}, [question(), end(), human_submit(origin="agent")])
-    historical = human_submit()._replace(data={"source": "jsonl", "origin": "human", "status": "accepted"}, line=30)
-    state = reduce_question_state(state, [historical])
-    state = reduce_question_state(state, [historical])
+    state = state_with(ready("q1", line=10))
+    historical = user("u1", line=30, origin="human", client_id=build_client_id("agent", FIXED_AT, "r1"))
+    for _ in range(2):
+        state = apply_group(state, [historical]).state
     assert state["batches"]["q1"]["status"] == "ready"
 
 
-def test_accepted_known_ready_membership_survives_new_owner_evidence():
-    state = reduce_question_state({}, [question(), end(), human_submit(batch_ids=["q1"])])
-    state = reduce_question_state(state, [owner()])
-    assert state["batches"]["q1"]["status"] == "sent"
+def test_accepted_known_ready_membership_survives_new_source_evidence():
+    """q1 moves after the admission (a rollout replay): its ``batch_ids`` membership still resolves it."""
+    accepted = send("r1", status="accepted", batch_ids=["q1"])
+    state = apply_group(state_with(ready("q1", line=10), accepted), [question("q1", line=10, at=AT2)]).state
+    assert state["batches"]["q1"]["at"] == AT2.isoformat()
+    state = apply_submission(state, Submission("r1", accepted["boundary"], True)).state
+    assert state["batches"]["q1"] == tombstone("q1", "sent", "r1")
 
 
 @pytest.mark.parametrize(
@@ -624,94 +565,31 @@ def test_malformed_responses_use_invalid_error_code(malformed):
         validate_question_answers(ready_snapshot(), malformed)
 
 
-def test_later_owned_turn_does_not_hide_already_ready_question():
-    next_owner = owner()._replace(
-        key="owner:g2", at=at(4), turn_id="t2", data={"group_id": "g2", "root_turn_id": "t2", "state": "pending"}
-    )
-    state = reduce_question_state({}, [question(), end(), next_owner, question("q2", "t2", 5)])
-    assert state["batches"]["q1"]["status"] == "ready"
-    assert state["batches"]["q2"]["status"] == "ready"
-
-
-def test_late_question_in_settled_group_uses_submission_group_boundary():
-    submit = human_submit(second=7, settled_turn_ids=[])
-    submit.data["boundary"]["group_ids"] = ["g1"]
-    state = reduce_question_state(
-        {},
-        [
-            owner(),
-            end(),
-            decision("t1", "continuation", "t2"),
-            end("t2", 5),
-            control_return(turn_ids=["t1", "t2"], second=6),
-            submit,
-            question("q2", "t2", 4),
-        ],
-    )
-    assert state["batches"]["q2"]["status"] == "sent"
-
-
-def test_successor_completion_before_rpc_link_keeps_questions_ready():
-    state = reduce_question_state(
-        {}, [owner(), question(), end(), decision("t1", "continuation"), question("q2", "t2", 4), end("t2", 5)]
-    )
-    assert state["batches"]["q1"]["status"] == "ready"
-    assert state["batches"]["q2"]["status"] == "ready"
-    state = reduce_question_state(
-        state, [decision("t1", "continuation", "t2"), control_return(turn_ids=["t1", "t2"], second=6)]
-    )
-    assert [batch["status"] for batch in state["batches"].values()] == ["ready", "ready"]
+def test_late_older_question_resolves_by_an_earlier_accepted_send():  # R1 (a)
+    state = apply_group(state_with(send("r1", status="accepted")), [question("q2", line=4)]).state
+    assert state["batches"]["q2"] == tombstone("q2", "sent", "r1")
 
 
 @pytest.mark.parametrize("arrival", list(permutations(range(3))))
-def test_mixed_sdk_and_rollout_batches_have_deterministic_source_order(arrival):
-    facts = [question("q1", second=8, line=10), question("q2", second=4), question("q3", second=2, line=12)]
-    state = reduce_question_state({}, [facts[index] for index in arrival])
-    assert list(state["batches"]) == ["q2", "q1", "q3"]
-
-
-@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
-@pytest.mark.parametrize("arrival", list(permutations(range(5))))
-def test_successor_without_terminal_completion_retires_prior_questions_on_human_reply(outcome, arrival):
-    facts = [
-        question()._replace(
-            line=1, data={"source": "jsonl", "questions": [{"index": 0, "title": "First?", "options": []}]}
-        ),
-        end(line=2, continuation_turn_id="t2"),
-        question("q2", "t2", 4, 4)._replace(
-            data={"source": "jsonl", "questions": [{"index": 0, "title": "Second?", "options": []}]}
-        ),
-        QuestionFact(
-            "user:u1",
-            "user_submission",
-            at(5),
-            "t2",
-            "u1",
-            5,
-            {"source": "jsonl", "origin": "human", "status": "accepted"},
-        ),
-        control_return(turn_ids=["t1", "t2"], second=6, outcome=outcome)._replace(turn_id="t2", line=6),
-    ]
-    state = {}
+def test_rollout_batches_have_deterministic_source_order(arrival):
+    facts = [question("q1", line=10, at=AT2), question("q2", line=11, at=AT), question("q3", line=12, at=Q_AT)]
+    one_group = apply_group(new_state(1), [facts[index] for index in arrival]).state
+    groups = new_state(1)
     for index in arrival:
-        state = reduce_question_state(state, [facts[index]])
-    assert state["batches"]["q1"]["status"] == "sent"
-    assert state["batches"]["q2"]["status"] == "sent"
+        groups = apply_group(groups, [facts[index]]).state
+    for state in (one_group, groups):
+        assert [batch["item_id"] for batch in snapshot_of(state, widget_enabled=None)["batches"]] == ["q1", "q2", "q3"]
 
 
-def test_completed_question_is_ready_before_any_turn_end():
-    state = reduce_question_state({}, [owner(), question()])
+def test_completed_question_is_ready_before_any_submission():
+    state = apply_group(new_state(1), [question("q1", line=1)]).state
     assert state["batches"]["q1"]["status"] == "ready"
     boundary = build_question_boundary(state, at=at(2))
     assert boundary["batch_ids"] == ["q1"]
 
 
-def test_admission_retires_late_older_active_question_but_preserves_later_question():
-    state = reduce_question_state({}, [owner()])
-    boundary = build_question_boundary(state, at=at(3))
-    submission = human_submit(second=3, settled_turn_ids=[])._replace(
-        data={"origin": "human", "status": "accepted", "request_id": "r1", "boundary": boundary}
-    )
-    state = reduce_question_state(state, [submission, question(), question("q2", "t1", 4)])
-    assert state["batches"]["q1"]["status"] == "sent"
-    assert state["batches"]["q2"]["status"] == "ready"
+def test_admission_retires_late_older_active_question_but_preserves_later_question():  # R1 (a)
+    admission = build_question_boundary(new_state(1), at=FIXED_AT.isoformat())
+    state = state_with({**send("r1", status="accepted"), "boundary": admission})
+    state = apply_group(state, [question("q1", line=1), question("q2", line=2, at=AT)]).state
+    assert statuses(state) == {"q1": "sent", "q2": "ready"}

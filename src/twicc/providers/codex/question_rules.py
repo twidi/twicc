@@ -141,7 +141,11 @@ def _working_copy(state: dict) -> dict:
 
 
 def _position(batch: dict, fact: dict) -> dict:
-    """The position fields of a ready batch that a question fact changes (``_merge_fact`` rules)."""
+    """The position fields of a ready batch that a question fact changes.
+
+    A new ``turn_id`` wins; a lined fact gives its ``line`` and ``at``; an unlined fact moves an unlined
+    batch only to an earlier ``at``.
+    """
     changes = {}
     if fact.get("turn_id") is not None and fact["turn_id"] != batch.get("turn_id"):
         changes["turn_id"] = fact["turn_id"]
