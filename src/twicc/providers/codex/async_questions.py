@@ -14,6 +14,7 @@ from datetime import datetime
 from functools import cmp_to_key
 from typing import NamedTuple
 
+from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER, has_sender_header
 from twicc.core.ui_messages import UiMessageError
 from twicc.providers.question_answers import (
     ASYNC_TOOL_NAME,
@@ -23,6 +24,8 @@ from twicc.providers.question_answers import (
     counted_outcome,
     entry_payload,
 )
+
+from .canonical import completed_item, user_message_text
 
 
 class AsyncQuestion(NamedTuple):
@@ -63,76 +66,46 @@ def normalize_questions(raw: object) -> list[AsyncQuestion]:
     return questions
 
 
-def question_fact(record: dict, *, source: str, at: str, line: int | None = None) -> QuestionFact | None:
-    """Normalize completed SDK/canonical questions and basic lifecycle evidence.
+# Text markers of the internal user lines that carry no ``twiccOriginalContent``.
+_INTERNAL_PREFIXES = ("<twicc-resume>", '<codex_internal_context source="goal">')
+_INTERNAL_TEXTS = frozenset({"/compact", "/plan", "/goal clear", "Retry the exact action I just approved."})
+_PLAN_PREFIX = "/plan"
 
-    Historical provenance and continuation reconstruction belong to the caller.
+
+def _notification_item(record: dict) -> tuple[dict | None, dict | None]:
+    """The ``(item, payload)`` of a completed item: SDK notification, rollout line, or bare item."""
+    if "method" in record:
+        payload = record.get("params")
+        if record["method"] != "item/completed" or not isinstance(payload, dict):
+            return None, None
+    elif record.get("type") == "event_msg":
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "item_completed":
+            return None, None
+    else:
+        return record, record
+    item = payload.get("item")
+    return (item, payload) if isinstance(item, dict) else (None, None)
+
+
+def question_fact(record: dict, *, source: str, at: str, line: int | None = None) -> QuestionFact | None:
+    """Normalize a completed SDK or canonical async question; anything else gives ``None``.
+
     A raw SDK item is accepted when its caller already establishes completion.
     SDK notifications must explicitly be ``item/completed``.
     """
     if not isinstance(record, dict):
         return None
-    if "method" in record:
-        payload = record.get("params")
-        if not isinstance(payload, dict):
-            return None
-        method = record["method"]
-        if method == "turn/completed":
-            turn = payload.get("turn")
-            turn_id = _identifier(turn.get("id")) if isinstance(turn, dict) else None
-            turn_id = turn_id or _identifier(payload.get("turnId"))
-            if turn_id:
-                return QuestionFact(f"end:{turn_id}", "turn_end", at, turn_id, None, line, {"source": source})
-            return None
-        if method != "item/completed":
-            return None
-        item = payload.get("item")
-    elif record.get("type") == "event_msg":
-        payload = record.get("payload")
-        if not isinstance(payload, dict):
-            return None
-        if payload.get("type") in {"task_complete", "task_completed", "turn_completed"}:
-            turn_id = _identifier(payload.get("turn_id"))
-            if turn_id:
-                return QuestionFact(f"end:{turn_id}", "turn_end", at, turn_id, None, line, {"source": source})
-            return None
-        if payload.get("type") != "item_completed":
-            return None
-        item = payload.get("item")
-    else:
-        item = record
-        payload = record
-    if not isinstance(item, dict):
+    item, payload = _notification_item(record)
+    if item is None or item.get("type") not in {"AgentMessage", "agentMessage"} or item.get("delivery") != "async":
         return None
     item_id = _identifier(item.get("id"))
     if item_id is None:
         return None
-    turn_id = _identifier(payload.get("turn_id")) or _identifier(payload.get("turnId"))
-    if item.get("type") in {"UserMessage", "userMessage"}:
-        data = {"source": source, "origin": "human", "status": "accepted", "source_item_id": item_id}
-        client_id = _identifier(item.get("clientId")) or _identifier(item.get("client_id"))
-        text = "".join(
-            entry.get("text", "")
-            for entry in item.get("content", [])
-            if isinstance(entry, dict) and isinstance(entry.get("text"), str)
-        ).strip()
-        if text.startswith(("<twicc-resume>", '<codex_internal_context source="goal">')) or text in {
-            "/compact",
-            "/plan",
-            "/goal clear",
-            "Retry the exact action I just approved.",
-        }:
-            data["origin"] = "internal"
-        elif text.startswith("Message Type:") and "\nSender:" in text:
-            data["origin"] = "agent"
-        if client_id:
-            data["client_message_id"] = client_id
-        return QuestionFact(f"user:{item_id}", "user_submission", at, turn_id, item_id, line, data)
-    if item.get("type") not in {"AgentMessage", "agentMessage"} or item.get("delivery") != "async":
-        return None
     questions = normalize_questions(item.get("questions"))
     if not questions:
         return None
+    turn_id = _identifier(payload.get("turn_id")) or _identifier(payload.get("turnId"))
     return QuestionFact(
         f"question:{item_id}",
         "question",
@@ -144,72 +117,80 @@ def question_fact(record: dict, *, source: str, at: str, line: int | None = None
     )
 
 
-def extract_async_question_facts(record: dict, *, line: int) -> list[QuestionFact]:
-    """Extract canonical evidence before display rewrites; ignore legacy copies.
+def is_question_record(record: dict) -> bool:
+    """Tell whether a stored rollout line is an async question (``AgentMessage`` with ``delivery == "async"``)."""
+    item = completed_item(record)
+    return item is not None and item.get("type") == "AgentMessage" and item.get("delivery") == "async"
 
-    ``history_context`` retains source turn starts and goal state. Its keys use
-    semantic IDs and occurrence timestamps, never the mutable rollout line.
+
+def _user_item(record: dict) -> dict | None:
+    item = completed_item(record)
+    return item if item is not None and item.get("type") == "UserMessage" else None
+
+
+def user_client_id(record: dict) -> str | None:
+    """The client id of a stored ``UserMessage`` line, else ``None``.
+
+    Codex rollout files write ``client_id``; ``clientId`` is the app-server notification spelling.
     """
-    from .canonical import user_message_text
-    from .compute import _goal_context_text, _goal_snapshot_from_tool_result
+    item = _user_item(record)
+    if item is None:
+        return None
+    client_id = item.get("client_id") or item.get("clientId")
+    return client_id if isinstance(client_id, str) and client_id else None
 
+
+def classify_user_text(record: dict) -> str:
+    """R0: the origin (``human``, ``agent`` or ``internal``) of a stored user line without TwiCC client id.
+
+    ``record`` is the stored form, after ``transform_inline``: the ``<twicc:attachments>`` manifest
+    is out of the text and the ``<twicc:context>`` blocks are gone, so a sender header is a prefix.
+    """
+    # TwiCC-built lines (``/goal <objective>``, ``/goal clear``, ``/compact``, ...) keep the native source.
+    if isinstance(record.get("twiccOriginalContent"), dict):
+        return "internal"
+    text = (user_message_text(record) or "").strip()
+    if record.get("twiccPlanCommand"):
+        # ``_restore_plan_prefix`` puts ``/plan `` in front of a human prompt, or a bare ``/plan``
+        # in front of an attachment-only prompt: the prompt keeps its own origin.
+        text = text.removeprefix(_PLAN_PREFIX).removeprefix(" ").lstrip()
+    if text.startswith(SHELL_NOTICE_HEADER):
+        return "internal"
+    if has_sender_header(text):
+        return "agent"
+    if text.startswith(_INTERNAL_PREFIXES) or text in _INTERNAL_TEXTS:
+        return "internal"
+    if text.startswith("Message Type:") and "\nSender:" in text:
+        return "agent"
+    return "human"
+
+
+def extract_async_question_facts(record: dict, *, line: int, user_lines: bool = True) -> list[QuestionFact]:
+    """Extract the question facts of one stored rollout line: at most one fact.
+
+    A question gives a ``question`` fact. With ``user_lines``, a ``UserMessage`` gives a
+    ``user_submission`` fact with its R0 origin and its client id. ``record`` is the stored
+    form (after ``transform_inline``); no other line gives a fact.
+    """
     at = record.get("timestamp")
     if not isinstance(at, str):
         return []
-    payload = record.get("payload") or {}
-    turn_id = payload.get("turn_id") or record.get("turn_id")
     fact = question_fact(record, source="jsonl", at=at, line=line)
-    facts = []
     if fact is not None:
-        if fact.kind == "user_submission":
-            text = (user_message_text(record) or "").strip()
-            original = record.get("twiccOriginalContent")
-            internal = (
-                isinstance(original, dict)
-                or text.startswith(("<twicc-resume>", '<codex_internal_context source="goal">'))
-                or text in {"/compact", "/plan", "/goal clear", "Retry the exact action I just approved."}
-            )
-            agent = text.startswith("Message Type:") and "\nSender:" in text
-            data = {**fact.data, "origin": "agent" if agent else "internal" if internal else "human"}
-            if text.startswith("<twicc-resume>") or text == "Retry the exact action I just approved.":
-                data["internal_successor"] = True
-            fact = fact._replace(data=data)
-        facts.append(fact)
-    goal = _goal_snapshot_from_tool_result(record)
-    if payload.get("type") == "thread_goal_updated":
-        goal = payload.get("goal")
-    goal_context = _goal_context_text(record)
-    context = None
-    if isinstance(goal, dict) and isinstance(goal.get("status"), str):
-        context = {"event": "goal", "status": goal["status"], "goal_id": goal.get("id")}
-    elif goal_context is not None:
-        context = {"event": "goal", "status": "active", "goal_id": None, "internal_successor": True}
-    elif payload.get("type") == "task_started" and turn_id:
-        context = {"event": "turn_start"}
-    elif (user_message_text(record) or "").strip() == "/goal clear":
-        context = {"event": "goal", "status": "cleared", "goal_id": None}
-    if context is not None:
-        identity = context.get("goal_id") or turn_id or at
-        suffix = context.get("status", "")
-        facts.append(
-            QuestionFact(
-                f"history:{context['event']}:{identity}:{suffix}:{at}",
-                "history_context",
-                at,
-                turn_id,
-                None,
-                line,
-                {"source": "jsonl", **context},
-            )
-        )
-    # Abort records are source terminal evidence, including interrupted goals.
-    if payload.get("type") == "turn_aborted" and turn_id:
-        facts.append(
-            QuestionFact(
-                f"end:{turn_id}", "turn_end", at, turn_id, None, line, {"source": "jsonl", "outcome": "interrupted"}
-            )
-        )
-    return facts
+        return [fact]
+    if not user_lines:
+        return []
+    item = _user_item(record)
+    item_id = _identifier(item.get("id")) if item is not None else None
+    if item_id is None:
+        return []
+    data = {"origin": classify_user_text(record), "source_item_id": item_id}
+    client_id = user_client_id(record)
+    if client_id is not None:
+        data["client_message_id"] = client_id
+    payload = record["payload"]
+    turn_id = _identifier(payload.get("turn_id")) or _identifier(payload.get("turnId"))
+    return [QuestionFact(f"user:{item_id}", "user_submission", at, turn_id, item_id, line, data)]
 
 
 def _reconstruct_question_history(stored: dict) -> list[dict]:
