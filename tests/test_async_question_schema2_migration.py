@@ -14,10 +14,13 @@ from types import SimpleNamespace
 import pytest
 from django.db import connection, migrations
 from django.db.migrations.loader import MigrationLoader
+from django.test.utils import CaptureQueriesContext
 
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session
 from twicc.providers.codex.question_rules import snapshot_of
+
+from tests.async_question_helpers import table_count
 
 MIGRATION = importlib.import_module("twicc.core.migrations.0183_async_question_state_schema2")
 
@@ -417,6 +420,30 @@ def test_linked_send_excluding_a_ready_batch_is_kept_without_retired_boundary_ke
     }
 
 
+def test_linked_send_with_records_kept_for_its_exclusions_keeps_no_records():
+    legacy = legacy_state(
+        question("q1", line=10),
+        question("q2", line=20),
+        send("r1", batch_ids=["q1"], excluded=["q2"], records=True, linked_line=30),
+    )
+    kept = MIGRATION.convert_legacy_state(legacy)["sends"]["r1"]
+    assert set(kept) == {"request_id", "client_message_id", "boundary", "status", "published"}
+    assert kept["published"] is True
+
+
+def test_unlinked_uncertain_send_is_kept():
+    legacy = legacy_state(question("q1", line=10), send("r1", status="uncertain", batch_ids=["q1"]))
+    converted = MIGRATION.convert_legacy_state(legacy)
+    assert converted["batches"]["q1"]["status"] == "ready"
+    assert converted["sends"]["r1"] == {
+        "request_id": "r1",
+        "client_message_id": "cid-r1",
+        "boundary": {"at": at(11), "line": None, "batch_ids": ["q1"], "excluded_batch_ids": []},
+        "status": "uncertain",
+        "published": True,
+    }
+
+
 def test_send_without_batch_ids_or_records_is_dropped():
     legacy = legacy_state(question("q1", line=10), send("r1", status="prepared"))
     assert MIGRATION.convert_legacy_state(legacy)["sends"] == {}
@@ -531,7 +558,7 @@ def test_forwards_converts_deletes_and_leaves_schema_2_rows():
     question_row = _row("with-question", legacy_state(question("q1", line=10), send("r1", batch_ids=["q1"], linked_line=12)))
     empty_row = _row("without-question", {"schema": 1, "revision": 9, "facts": {"user:u5": USER_FACT}, "batches": {}})
     schema2_row = _row("schema-2", deepcopy(SCHEMA2))
-    apps = MigrationLoader(connection).project_state([("core", "0182_session_daily_created_index")]).apps
+    apps = _historical_apps()
 
     MIGRATION.forwards(apps, SimpleNamespace(connection=connection))
 
@@ -549,6 +576,40 @@ def test_forwards_converts_deletes_and_leaves_schema_2_rows():
     # A second run changes nothing: every row is already schema 2.
     MIGRATION.forwards(apps, SimpleNamespace(connection=connection))
     assert set(AsyncQuestionState.objects.values_list("id", flat=True)) == {question_row.id, schema2_row.id}
+
+
+def _historical_apps():
+    return MigrationLoader(connection).project_state([("core", "0182_session_daily_created_index")]).apps
+
+
+@pytest.mark.django_db
+def test_forwards_writes_nothing_for_a_schema_2_row():
+    row = _row("schema-2", deepcopy(SCHEMA2))
+    apps = _historical_apps()
+    with CaptureQueriesContext(connection) as ctx:
+        MIGRATION.forwards(apps, SimpleNamespace(connection=connection))
+    assert table_count(ctx, "UPDATE", "core_asyncquestionstate") == 0
+    assert table_count(ctx, "DELETE", "core_asyncquestionstate") == 0
+    row.refresh_from_db()
+    assert row.state == SCHEMA2
+
+
+@pytest.mark.django_db
+def test_forwards_keeps_an_open_structured_send():
+    row = _row("open-send", legacy_state(question("q1", line=10), send("r1", status="prepared", batch_ids=["q1"])))
+    MIGRATION.forwards(_historical_apps(), SimpleNamespace(connection=connection))
+    row.refresh_from_db()
+    assert row.state["schema"] == 2
+    assert row.state["batches"]["q1"]["status"] == "ready"
+    assert row.state["sends"] == {
+        "r1": {
+            "request_id": "r1",
+            "client_message_id": "cid-r1",
+            "boundary": {"at": at(11), "line": None, "batch_ids": ["q1"], "excluded_batch_ids": []},
+            "status": "prepared",
+            "published": True,
+        }
+    }
 
 
 def test_migration_depends_on_0182_and_has_no_reverse():

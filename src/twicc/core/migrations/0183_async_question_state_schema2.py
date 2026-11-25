@@ -212,12 +212,13 @@ def _kept_send(data: dict, batches: dict) -> dict | None:
         "boundary": {key: deepcopy(value) for key, value in boundary.items() if key not in RETIRED_BOUNDARY_KEYS},
         "status": data["status"],
     }
-    if "answer_records" in data:
-        send["answer_records"] = deepcopy(data["answer_records"])
-    if "typed_text" in data:
-        send["typed_text"] = data["typed_text"]
     if linked or not records:
+        # Published: a send kept only for its exclusions keeps only its boundary and ids (design §5.9).
         send["published"] = True
+    else:
+        send["answer_records"] = deepcopy(records)
+        if "typed_text" in data:
+            send["typed_text"] = data["typed_text"]
     return send
 
 
