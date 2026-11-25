@@ -21,10 +21,10 @@ from twicc.providers.codex import question_snapshots
 from twicc.providers.codex.async_questions import QuestionFact
 
 SEC = timedelta(seconds=1)
-# Lines dated with these constants are stored as hot content only when the clock is near them: the
-# default `frozen_now` clock (`tests/conftest.py`) is 2026-09-28, so a test that stores such lines needs
-# `pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 0, tzinfo=UTC))`, as
-# `tests/test_codex_async_question_lifecycle.py` does.
+# A test that stores lines dated with these constants needs `pytest.mark.usefixtures("frozen_now")` plus
+# `pytest.mark.frozen_now_at(<one day after T0>)`, as `tests/test_codex_async_question_lifecycle.py` does
+# (it uses `datetime(2026, 10, 6, 9, 12)`). Without `frozen_now`, the real clock is more than 30 days after
+# T0, so the content storage sees cold sessions (`cold_from_fields`, `src/twicc/core/content_storage/policy.py`).
 T0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 # A question comes first, then the structured send admitted for it, then the user line.
 Q_AT = T0 + 10 * SEC
