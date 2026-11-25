@@ -95,16 +95,20 @@ def submission_of_line(state: dict, fact: QuestionFact) -> tuple[Submission | No
             return None, False  # Its acceptance already applied it.
         state["sends"][send["request_id"]] = {**send, "status": "accepted"}
         return Submission(send["request_id"], send["boundary"], True), True
+    return _plain_submission(state, fact), False
+
+
+def _plain_submission(state: dict, fact: QuestionFact) -> Submission | None:
+    """R3 steps 1b-3: the submission of a user line that is not a structured send, else ``None``."""
+    client_id = fact.data.get("client_message_id")
     if client_id is not None and client_id in state["legacy_origins"]:
-        return None, False  # An old non-human send.
+        return None  # An old non-human send.
     parsed = parse_client_id(client_id)
     if parsed is not None:
-        if parsed.origin != "human":
-            return None, False
-        return Submission(parsed.request_id, client_boundary(parsed)), False
+        return Submission(parsed.request_id, client_boundary(parsed)) if parsed.origin == "human" else None
     if fact.data.get("origin") != "human":
-        return None, False
-    return Submission(None, {"at": fact.at, "line": fact.line, "batch_ids": [], "excluded_batch_ids": []}), False
+        return None
+    return Submission(None, {"at": fact.at, "line": fact.line, "batch_ids": [], "excluded_batch_ids": []})
 
 
 def eligible(batch: dict, submission: Submission) -> bool:
@@ -253,6 +257,23 @@ def _result(
     return GroupResult(work, True, snapshot_changed, resolutions)
 
 
+def _scan_stored_lines(work: dict, best: dict, late: list, batch: dict, scan: SourceScan) -> bool:
+    """R1 (b): the stored user lines after a new batch, outside the group; tells whether a send linked.
+
+    A line that links a structured send applies it to every ready batch (R3 step 1, R5); any other
+    submission can only resolve the new batch: the other batches already met that line in its own group.
+    """
+    linked = False
+    for row in scan(batch["line"], _stop_after(best, batch["item_id"])):
+        submission, did_link = submission_of_line(work, row)
+        if did_link:
+            linked = True
+            _apply_to_ready(work, best, late, submission)
+        elif submission is not None:
+            _consider(best, late, batch, submission)
+    return linked
+
+
 def apply_group(state: dict, facts: list[QuestionFact], *, scan: SourceScan | None = None) -> GroupResult:
     """Apply R1, R3, R5 and R7 to one group of source facts, in ``_ordered`` order, after the pre-pass."""
     work = _working_copy(state)
@@ -260,31 +281,31 @@ def apply_group(state: dict, facts: list[QuestionFact], *, scan: SourceScan | No
     moved = _pre_pass(work, ordered)
     best: dict[str, Submission] = {}
     late: list[tuple[str, str]] = []
-    opened = linked = False
+    opened_batches: list[dict] = []
+    linked = False
     for fact in ordered:
         if fact["kind"] == "question":
-            item_id = fact["item_id"]
-            if item_id in work["batches"]:
+            if fact["item_id"] in work["batches"]:
                 continue  # R1: a known batch, ready or tombstone, never opens again.
             batch = _open(work, fact)
-            opened = True
-            for send in work["sends"].values():
+            opened_batches.append(batch)
+            for send in work["sends"].values():  # R1 (a)
                 if send["status"] == "accepted":
                     _consider(best, late, batch, Submission(send["request_id"], send["boundary"], True))
-            if scan is not None and fact.get("line") is not None:
-                for row in scan(fact["line"], _stop_after(best, item_id)):
-                    submission, did_link = submission_of_line(work, row)
-                    linked |= did_link
-                    if submission is not None:
-                        _consider(best, late, batch, submission)
         elif fact["kind"] == "user_submission":
             submission, did_link = submission_of_line(work, QuestionFact(**fact))
             linked |= did_link
             if submission is not None:
                 _apply_to_ready(work, best, late, submission)
+    if scan is not None:
+        # R1 (b), after the group: ``best`` already holds the group's replies, so a scan stops at the first
+        # stored row after the earliest one.
+        for batch in opened_batches:
+            if batch["line"] is not None:
+                linked |= _scan_stored_lines(work, best, late, batch, scan)
     resolutions = _resolve(work, best, late)
     legacy_ended = _end_legacy_origins(work)
-    snapshot_changed = moved or opened or bool(resolutions)
+    snapshot_changed = moved or bool(opened_batches) or bool(resolutions)
     return _result(
         state,
         work,
@@ -331,47 +352,37 @@ def apply_dismissal(state: dict, item_id: str, request_id: str) -> GroupResult:
 # -- Relevance gate (§5.7) -----------------------------------------------------------------------
 
 
-def _human_boundary(state: dict, fact: QuestionFact) -> dict | None:
-    """The boundary of a line that is a plain human submission (R3 steps 2-3), else ``None``."""
-    client_id = fact.data.get("client_message_id")
-    if client_id is not None and client_id in state["legacy_origins"]:
-        return None
-    parsed = parse_client_id(client_id)
-    if parsed is not None:
-        return client_boundary(parsed) if parsed.origin == "human" else None
-    if fact.data.get("origin") != "human":
-        return None
-    return {"at": fact.at, "line": fact.line}
-
-
 def relevant_facts(state: dict | None, facts: list[QuestionFact]) -> list[QuestionFact]:
     """The facts of a group that can change ``state``, decided in memory (``state`` is ``None`` without row).
 
     A question is relevant when its batch is unknown or when it moves a ready batch. A user line is relevant
     when it is not before a relevant new question, or when it links a ``prepared``/``uncertain`` structured
     send, or when it is a plain human submission with a ready batch not after its boundary.
+    The facts are read and returned in ``_ordered`` order, as ``apply_group`` reads them.
     """
+    values = [fact._asdict() for fact in facts]
+    by_value = {id(value): fact for value, fact in zip(values, facts, strict=True)}
+    ordered = [(value, by_value[id(value)]) for value in _ordered(values)]
     batches = state["batches"] if state is not None else {}
     positions = {item_id: batch for item_id, batch in batches.items() if _is_ready(batch)}
     relevant: set[int] = set()
-    new_questions: list[QuestionFact] = []
-    for index, fact in enumerate(facts):
+    new_questions: list[dict] = []
+    for index, (value, fact) in enumerate(ordered):
         if fact.kind != "question":
             continue
         batch = batches.get(fact.item_id)
         if batch is None:
             relevant.add(index)
-            new_questions.append(fact)
+            new_questions.append(value)
         elif _is_ready(batch):
-            changes = _position(positions[fact.item_id], fact._asdict())
+            changes = _position(positions[fact.item_id], value)
             if changes:
                 positions[fact.item_id] = {**positions[fact.item_id], **changes}
                 relevant.add(index)
-    for index, fact in enumerate(facts):
+    for index, (value, fact) in enumerate(ordered):
         if fact.kind != "user_submission":
             continue
-        line = fact._asdict()
-        if any(_compare(line, question._asdict()) >= 0 for question in new_questions):
+        if any(_compare(value, question) >= 0 for question in new_questions):
             relevant.add(index)
             continue
         if state is None:
@@ -381,10 +392,10 @@ def relevant_facts(state: dict | None, facts: list[QuestionFact]) -> list[Questi
             if send["status"] in _LINKABLE:
                 relevant.add(index)
             continue
-        boundary = _human_boundary(state, fact)
-        if boundary is not None and any(_compare(batch, boundary) <= 0 for batch in positions.values()):
+        submission = _plain_submission(state, fact)
+        if submission is not None and any(_compare(batch, submission.boundary) <= 0 for batch in positions.values()):
             relevant.add(index)
-    return [fact for index, fact in enumerate(facts) if index in relevant]
+    return [fact for index, (_value, fact) in enumerate(ordered) if index in relevant]
 
 
 # -- Snapshot (§5.8) -----------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 Numbers in comments are the test numbers of the design (``docs/plans/2026-11-24-codex-question-state-design.md`` §7).
 """
 
+import random
 from copy import deepcopy
 
 import pytest
@@ -128,6 +129,43 @@ def test_question_without_line_runs_no_scan():
 
     result = apply_group(new_state(1), [question("q1")], scan=scan)
     assert result.state["batches"]["q1"]["status"] == "ready"
+
+
+def test_scan_link_applies_the_send_to_every_selected_batch():  # R3 step 1, R5
+    state = state_with(
+        ready("q0", line=5, at=Q_AT),
+        tombstone("qt", "sent", "r0"),
+        send("r1", status="prepared", batch_ids=["q0", "qt"], at=Q_AT + 5 * SEC),
+    )
+
+    def scan(after_line, stop):
+        yield user("u1", line=12, client_id=cid("r1"))
+
+    result = apply_group(state, [question("q1", line=10, at=Q_AT + SEC)], scan=scan)
+    assert result.state["sends"]["r1"]["status"] == "accepted"
+    assert result.resolutions == {
+        "q0": {"status": "sent", "request_id": "r1"},
+        "q1": {"status": "sent", "request_id": "r1"},
+        "qt": {"status": "sent", "request_id": "r0", "also_sent": ["r1"]},
+    }
+    again = apply_group(result.state, [user("u1", line=12, client_id=cid("r1"))])
+    assert again.state is result.state and not again.changed
+
+
+def test_scan_runs_after_the_group_and_stops_after_its_reply():  # R1 (b)
+    seen = []
+
+    def scan(after_line, stop):
+        for row in [user("u1", line=12, origin="agent"), user("u2", line=25, origin="human")]:
+            if stop(row.line, None):
+                return
+            seen.append(row.line)
+            yield row
+
+    group = [question("q1", line=10), user("u5", line=20, origin="human")]
+    result = apply_group(new_state(1), group, scan=scan)
+    assert result.resolutions == {"q1": {"status": "sent", "request_id": None}}
+    assert seen == [12]
 
 
 def test_scan_links_a_prepared_structured_send():
@@ -448,6 +486,69 @@ def test_relevant_facts_gate():  # 1, 2, 19
     ready_at_5 = state_with(ready("q1", line=5), send("r1", status="prepared", batch_ids=["q1"]))
     mixed = [user("u1", line=20, origin="human"), user("u2", line=21, client_id=cid("r1")), question("q2", line=22)]
     assert [f.key for f in relevant_facts(ready_at_5, mixed)] == ["user:u1", "user:u2", "question:q2"]  # point 3 OR 4
+
+
+def test_relevant_facts_reads_the_group_in_source_order():
+    # The pre-pass reads the questions in line order: the batch ends at line 12, after the user line.
+    ready_state = state_with(ready("q1", line=10))
+    group = [question("q1", line=12), question("q1", line=10), user("u1", line=11, origin="human")]
+    assert [f.line for f in relevant_facts(ready_state, group)] == [12]
+
+
+def _random_state(rng: random.Random) -> dict:
+    items = []
+    for index in range(rng.randint(0, 3)):
+        line = rng.randint(1, 40)
+        if rng.random() < 0.6:
+            items.append(ready(f"q{index}", line=line, at=Q_AT + line * SEC))
+        else:
+            items.append(tombstone(f"q{index}", rng.choice(["sent", "dismissed"]), f"x{index}"))
+    item_ids = [item["item_id"] for item in items]
+    for index in range(rng.randint(0, 2)):
+        selected = [item_id for item_id in item_ids if rng.random() < 0.5]
+        excluded = [item_id for item_id in item_ids if item_id not in selected and rng.random() < 0.5]
+        status = rng.choice(["prepared", "uncertain", "accepted"])
+        at = Q_AT + rng.randint(0, 50) * SEC
+        items.append(send(f"r{index}", status=status, batch_ids=selected, excluded=excluded, at=at))
+    return state_with(*items, legacy={"cid-a": "agent"} if rng.random() < 0.3 else None)
+
+
+def _random_group(rng: random.Random, state: dict) -> list:
+    facts, lines, item_ids = [], set(), set()
+    for index in range(rng.randint(1, 5)):
+        line = rng.randint(1, 60)
+        if line in lines:
+            continue
+        lines.add(line)
+        at = Q_AT + line * SEC
+        if rng.random() < 0.3:
+            item_id = f"q{rng.randint(0, 5)}"
+            if item_id not in item_ids:  # one question fact per item in a group
+                item_ids.add(item_id)
+                facts.append(question(item_id, line=line, at=at))
+            continue
+        kind = rng.random()
+        if kind < 0.25 and state["sends"]:
+            client_id = cid(rng.choice(sorted(state["sends"])))
+        elif kind < 0.5:
+            origin = rng.choice(["human", "agent", "internal"])
+            client_id = build_client_id(origin, Q_AT + rng.randint(0, 60) * SEC, f"t{index}")
+        elif kind < 0.6 and state["legacy_origins"]:
+            client_id = "cid-a"
+        else:
+            client_id = None
+        facts.append(user(f"u{index}", line=line, at=at, origin=rng.choice(["human", "agent"]), client_id=client_id))
+    return facts
+
+
+def test_relevance_gate_never_changes_the_group_result():  # §5.7
+    for seed in range(3000):
+        rng = random.Random(seed)
+        state = _random_state(rng)
+        facts = _random_group(rng, state)
+        full = apply_group(state, facts)
+        gated = apply_group(state, relevant_facts(state, facts))
+        assert (gated.state, gated.resolutions, gated.changed) == (full.state, full.resolutions, full.changed), seed
 
 
 def test_relevant_facts_skips_unmoved_ready_question():
