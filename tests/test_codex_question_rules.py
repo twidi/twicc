@@ -35,6 +35,7 @@ from twicc.providers.codex.question_rules import (
     eligible,
     new_state,
     ready_batches,
+    ready_not_after,
     relevant_facts,
     send_by_client_id,
     snapshot_of,
@@ -627,3 +628,10 @@ def test_group_result_snapshot_uses_the_group_resolutions():
     result = apply_group(state, [user("u1", line=12, at=FIXED_AT)])
     snap = snapshot_of(result.state, widget_enabled=True, resolutions=result.resolutions)
     assert snap["batches"] == [] and snap["resolutions"] == {"q1": {"status": "sent", "request_id": None}}
+
+
+def test_ready_not_after_compares_only_ready_batches_with_the_admission():
+    state = state_with(ready("q1", line=1, at=Q_AT), tombstone("q0", "sent", "r0"))
+    assert ready_not_after(state, Q_AT.isoformat()) and ready_not_after(state, AT.isoformat())
+    assert not ready_not_after(state, (Q_AT - SEC).isoformat())
+    assert not ready_not_after(state_with(tombstone("q0", "sent", "r0")), AT.isoformat())

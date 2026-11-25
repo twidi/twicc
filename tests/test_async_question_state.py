@@ -31,9 +31,11 @@ from tests.async_question_helpers import (
     user_row,
     writer_scope,
 )
+from twicc.core.content_storage import readers
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session, SessionType
 from twicc.core.services import async_questions as service
+from twicc.core.services import question_live_set
 from twicc.core.services.async_questions import (
     apply_source_facts,
     dismiss_question_batch,
@@ -150,27 +152,72 @@ def test_question_next_to_its_group_reads_no_range(monkeypatch):  # 9: both rang
     assert ranges == [] and ready_ids() == ["q1"]
 
 
-def test_scan_stops_before_decoding_the_row_after_the_resolution(monkeypatch):  # 9
-    store_rows(SID, [user_row(3, "first reply"), user_row(4, "second reply"), user_row(5, "third reply")])
-    seen = []
+@pytest.fixture
+def decoded(monkeypatch) -> list[int]:
+    """The ids of the content rows the reads decode."""
+    calls: list[int] = []
+    original = readers.decode_content
+
+    def decode(row, *args, **kwargs):
+        calls.append(row.pk)
+        return original(row, *args, **kwargs)
+
+    monkeypatch.setattr(readers, "decode_content", decode)
+    return calls
+
+
+def test_scan_stops_before_loading_the_row_after_the_resolution(decoded, monkeypatch):  # 9
+    store_rows(SID, [user_row(line, f"reply {line}") for line in range(3, 40)])
+    stops = []
     original = service._source_rows
 
     def recording(session_id, **bounds):
         stop = bounds["stop"]
 
         def tracked(line_num, timestamp):
-            seen.append((line_num, timestamp))
+            stops.append(timestamp)
             return stop(line_num, timestamp)
 
         return original(session_id, **{**bounds, "stop": tracked})
 
     monkeypatch.setattr(service, "_source_rows", recording)
-    decoded = spy(monkeypatch, service, "extract_async_question_facts")
-    apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=5)
+    with CaptureQueriesContext(connection) as ctx:
+        apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=40)
     assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
-    assert [line for line, _ in seen] == [3, 4]  # 4 is after the reply of line 3: the scan stops there
-    assert [call["line"] for call in decoded] == [3]
-    assert all(timestamp is not None and timestamp.tzinfo is not None for _, timestamp in seen)
+    assert len(decoded) == 1  # line 3 resolves; line 4 stops the scan before its content is read
+    content_reads = [query["sql"] for query in ctx.captured_queries if 'FROM "core_sessionitemcontent"' in query["sql"]]
+    assert len(content_reads) == 1  # the metadata read only joins it for the sizes
+    assert stops and all(timestamp is not None and timestamp.tzinfo is not None for timestamp in stops)
+
+
+def test_scan_pages_double_until_the_stop(decoded):  # 9: the waste stays below what the scan needed
+    agent = [user_row(line, "self note", client_id=build_client_id("agent", AT, f"a{line}")) for line in range(3, 30)]
+    store_rows(SID, [*agent, *(user_row(line, f"reply {line}") for line in range(30, 60))])
+    apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=60)
+    assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
+    needed = 30 - 3 + 1  # lines 3 to 30
+    assert needed <= len(decoded) < 2 * needed  # pages of 1, 2, 4, 8, then 16 rows: lines 3 to 33
+
+
+def test_scan_yields_no_loaded_row_after_the_stop():  # 9: a page row past the resolution is never applied
+    open_question(SID, "q0", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q0"])
+
+    def agent(line):
+        return user_row(line, "self note", client_id=build_client_id("agent", AT, f"a{line}"))
+
+    # Pages of 1, 2, then 4 rows: lines 6 to 9 load together; line 6 resolves q1, so line 8 is past the stop.
+    store_rows(SID, [agent(3), agent(4), agent(5), user_row(6, "reply"), agent(7),
+                     user_row(8, "late", client_id=cid("r1")), agent(9)])
+    apply_source_facts(SID, [question("q1", line=2)], group_lines=(2, 2), last_line=9)
+    assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
+    assert ready_ids() == ["q0"] and committed_state(SID)["sends"]["r1"]["status"] == "prepared"
+
+
+def test_scan_reads_legacy_content_rows():  # rows written before the content storage
+    store_rows(SID, [user_row(5, "answer", client_id=build_client_id("human", AT, "r5"))], legacy=True)
+    apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=5)
+    assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": "r5"}
 
 
 def test_new_row_revision_starts_above_old_pages(monkeypatch):  # 51, Review Focus 1
@@ -614,6 +661,40 @@ def test_the_row_decides_over_a_stale_memory_gate():
         for late in ("rejected", "uncertain", "accepted"):
             outcome("r1", late)
     assert row_state() == accepted and table_count(ctx, "UPDATE", "core_asyncquestionstate") == 0
+
+
+@pytest.mark.parametrize("status", ["uncertain", "accepted"])
+def test_repeated_outcome_makes_no_query(status, django_assert_num_queries):  # 49, 52
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+    outcome("r1", status)
+    stored = row_state()
+    with django_assert_num_queries(0):
+        outcome("r1", status)
+    assert row_state() == stored
+
+
+def test_prepared_plain_outcome_resolves_nothing(django_assert_num_queries):
+    open_question(SID, "q1", line=1)
+    submission = plain_submission("r1", origin="human")
+    assert not send_outcome_needs_write(SID, submission, "prepared")
+    with django_assert_num_queries(0):
+        record_send_outcome(SID, submission, "prepared")
+    assert ready_ids() == ["q1"] and "outcome_applied" not in submission
+
+
+def test_memory_gates_copy_no_state(monkeypatch):
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+
+    def copy(_session_id):
+        raise AssertionError("a gate copies the committed state")
+
+    monkeypatch.setattr(question_live_set, "committed_state", copy)
+    apply_source_facts(SID, [user("u0", line=1, origin="agent")], group_lines=(1, 1), last_line=1)
+    assert reconcile_from_memory(SID, ["r1", "absent"])["requests"] == {"r1": "uncertain", "absent": "not_admitted"}
+    set_widget(SID, False)
+    refresh_question_widget_snapshot(SID, previous_enabled=True)
 
 
 def test_outcome_of_an_absent_send_makes_no_query(django_assert_num_queries):  # 52

@@ -69,6 +69,12 @@ def ready_batches(state: dict) -> list[dict]:
     return _ordered([batch for batch in state["batches"].values() if _is_ready(batch)])
 
 
+def ready_not_after(state: dict, at: str) -> bool:
+    """A ready batch is not after ``at`` (ISO 8601): a plain human send admitted at ``at`` can resolve it."""
+    admission = {"at": at}
+    return any(_compare(batch, admission) <= 0 for batch in state["batches"].values() if _is_ready(batch))
+
+
 def _resolution(tombstone: dict) -> dict:
     resolution = {"status": tombstone["status"], "request_id": tombstone["request_id"]}
     if tombstone.get("also_sent"):

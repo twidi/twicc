@@ -5,6 +5,7 @@ Facts are ``QuestionFact`` tuples and states are schema-2 dicts, with ISO 8601 `
 """
 
 import functools
+import hashlib
 import inspect
 import re
 import sys
@@ -179,11 +180,27 @@ def user_row(line: int, text: str, *, client_id: str | None = None, timestamp: d
     return {"line_num": line, "kind": ItemKind.USER_MESSAGE, "content": orjson.dumps(record).decode(), "timestamp": at}
 
 
-def store_rows(session_id: str, rows: list[dict]) -> None:
-    """Store ``user_row`` lines as ``SessionItem`` rows of ``session_id``."""
-    from twicc.core.models import SessionItem
+def store_rows(session_id: str, rows: list[dict], *, legacy: bool = False) -> None:
+    """Store ``user_row`` lines as ``SessionItem`` rows of ``session_id``.
 
-    SessionItem.objects.bulk_create(SessionItem(session_id=session_id, **row) for row in rows)
+    Each row points to a plain current-content row, as ingestion stores it; with ``legacy``, the text
+    stays in the legacy ``content`` column.
+    """
+    from twicc.core.models import SessionItem, SessionItemContent
+
+    items = []
+    for row in rows:
+        if legacy:
+            items.append(SessionItem(session_id=session_id, **row))
+            continue
+        raw = row["content"].encode()
+        content = SessionItemContent.objects.create(
+            sha256=hashlib.sha256(raw).digest(), payload=raw, codec="plain", raw_size=len(raw),
+            dictionary_provider="codex", session_ids=[session_id],
+        )
+        items.append(SessionItem(session_id=session_id, **{**row, "content": ""}, current_content=content,
+                                 original_content=content))
+    SessionItem.objects.bulk_create(items)
 
 
 def set_widget(session_id: str, enabled: bool) -> None:

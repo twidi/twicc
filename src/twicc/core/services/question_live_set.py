@@ -16,14 +16,13 @@ without DB access, whether a session must read or write its row. Design:
 """
 
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 from typing import NamedTuple
 
 from django.db import transaction
 
-from twicc.providers.codex.async_questions import _compare
-from twicc.providers.codex.question_rules import _LINKABLE, ready_batches, snapshot_of
+from twicc.providers.codex.question_rules import _LINKABLE, ready_batches, ready_not_after, snapshot_of
 
 
 class _Entry(NamedTuple):
@@ -126,6 +125,22 @@ def committed_state(session_id: str) -> dict | None:
     return deepcopy(entry.state) if entry is not None else None
 
 
+def has_state(session_id: str) -> bool:
+    """``session_id`` is a question session: it has a committed row."""
+    return _entry(session_id) is not None
+
+
+def read_committed[T](session_id: str, reader: Callable[[dict | None], T]) -> T:
+    """``reader(state)`` on the stored committed state (``None`` without row), with no copy.
+
+    ``reader`` must be pure: it must not change the state or keep a reference to it. Its result must
+    not hold a part of the state either (copy what it returns). It runs outside the lock: an entry is
+    replaced, never changed in place.
+    """
+    entry = _entry(session_id)
+    return reader(entry.state if entry is not None else None)
+
+
 def _wants_user_lines(state: dict) -> bool:
     return bool(state["legacy_origins"]) or bool(ready_batches(state))
 
@@ -156,10 +171,7 @@ def is_pending_client_id(session_id: str, client_id: str | None) -> bool:
 def has_ready_batch_not_after(session_id: str, at: str) -> bool:
     """A ready batch is not after ``at`` (ISO 8601): a plain human send admitted at ``at`` can resolve it."""
     entry = _entry(session_id)
-    if entry is None:
-        return False
-    admission = {"at": at}
-    return any(_compare(batch, admission) <= 0 for batch in ready_batches(entry.state))
+    return entry is not None and ready_not_after(entry.state, at)
 
 
 def fence(session_id: str, request_ids: Iterable[str]) -> None:

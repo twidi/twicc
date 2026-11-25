@@ -17,7 +17,7 @@ publishes. Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.
 """
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -26,12 +26,14 @@ from typing import NamedTuple
 
 import orjson
 from django.db import transaction
+from django.db.models import BinaryField, Case, F, IntegerField, Value, When
+from django.db.models.functions import Cast, Coalesce, Length
 
 from twicc.core.content_storage.readers import (
     DEFAULT_BYTE_BUDGET,
     DEFAULT_ROW_BUDGET,
     effective_current,
-    iter_current_items,
+    load_current,
 )
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import AsyncQuestionState, Session, SessionItem, SessionType
@@ -39,7 +41,6 @@ from twicc.core.services import question_live_set
 from twicc.core.ui_messages import UiMessageError
 from twicc.providers.codex.async_questions import (
     QuestionFact,
-    _compare,
     async_answer_records,
     build_question_boundary,
     extract_async_question_facts,
@@ -56,7 +57,7 @@ from twicc.providers.codex.question_rules import (
     apply_group,
     apply_submission,
     new_state,
-    ready_batches,
+    ready_not_after,
     relevant_facts,
     send_by_client_id,
     snapshot_of,
@@ -159,10 +160,12 @@ def _scoped_row(session_id: str) -> _Row | None:
     return scope.row if scope is not None else None
 
 
-def _gate_state(session_id: str) -> dict | None:
-    """The state a memory gate reads: the slice state once loaded, else the committed one."""
+def _gate_relevant(session_id: str, facts: list[QuestionFact]) -> bool:
+    """A fact of the group can change the state: the slice state once loaded, else the committed one."""
     row = _scoped_row(session_id)
-    return row.state if row is not None else question_live_set.committed_state(session_id)
+    if row is not None:
+        return bool(relevant_facts(row.state, facts))
+    return question_live_set.read_committed(session_id, lambda state: bool(relevant_facts(state, facts)))
 
 
 def _gate_send_status(session_id: str, request_id: str) -> str | None:
@@ -177,8 +180,7 @@ def _gate_ready_not_after(session_id: str, at: str) -> bool:
     row = _scoped_row(session_id)
     if row is None:
         return question_live_set.has_ready_batch_not_after(session_id, at)
-    admission = {"at": at}
-    return any(_compare(batch, admission) <= 0 for batch in ready_batches(row.state))
+    return ready_not_after(row.state, at)
 
 
 def _load(session_id: str, session: Session | None = None) -> _Row:
@@ -247,6 +249,18 @@ def question_slice(session_id: str) -> Iterator[None]:
 # -- Source facts (live slice, compute apply) ----------------------------------------------------
 
 
+def _logical_size() -> Coalesce:
+    """The logical size of a row's current content, read with its metadata (as ``iter_current_items`` does)."""
+    return Coalesce(
+        Case(
+            When(current_content_id__isnull=False, then=F("current_content__raw_size")),
+            default=Length(Cast("content", BinaryField())),
+            output_field=IntegerField(),
+        ),
+        Value(0),
+    )
+
+
 def _source_rows(
     session_id: str,
     *,
@@ -257,18 +271,53 @@ def _source_rows(
 ) -> Iterator[QuestionFact]:
     """The facts of the stored user lines after line ``gt`` (and before ``lt`` / up to ``lte``), in line order.
 
-    ``stop(line_num, timestamp)`` ends the read before the row is decoded.
+    The rows are read as metadata first: ``stop(line_num, timestamp)`` runs on each row before its content
+    is fetched, and ends the read. The content of the rows that pass is loaded in pages that start at one
+    row and double up to the read budgets, so a stop wastes at most about as much as it needed. ``stop``
+    only moves earlier as the yielded rows apply, so each loaded row is checked again before it is yielded.
     """
     rows = SessionItem.objects.filter(session_id=session_id, kind=ItemKind.USER_MESSAGE, line_num__gt=gt)
     if lt is not None:
         rows = rows.filter(line_num__lt=lt)
     if lte is not None:
         rows = rows.filter(line_num__lte=lte)
-    rows = rows.only("id", "line_num", "timestamp", "current_content_id").order_by("line_num")
-    for row in iter_current_items(rows, DEFAULT_ROW_BUDGET, DEFAULT_BYTE_BUDGET):
-        if stop(row.line_num, row.timestamp):
-            return
-        yield from extract_async_question_facts(orjson.loads(effective_current(row)), line=row.line_num)
+    metadata = (
+        rows.annotate(_size=_logical_size()).order_by("line_num").values_list("id", "line_num", "timestamp", "_size")
+    )
+    page: list[int] = []
+    page_size, page_limit = 0, 1
+    for row_id, line_num, timestamp, cost in metadata.iterator(chunk_size=DEFAULT_ROW_BUDGET):
+        if stop(line_num, timestamp):
+            break
+        if page and page_size + cost > DEFAULT_BYTE_BUDGET:
+            if (yield from _page_facts(page, stop)):
+                return
+            page, page_size, page_limit = [], 0, min(page_limit * 2, DEFAULT_ROW_BUDGET)
+        page.append(row_id)
+        page_size += cost
+        if len(page) >= page_limit:
+            if (yield from _page_facts(page, stop)):
+                return
+            page, page_size, page_limit = [], 0, min(page_limit * 2, DEFAULT_ROW_BUDGET)
+    if page:
+        yield from _page_facts(page, stop)
+
+
+def _page_facts(
+    row_ids: list[int], stop: Callable[[int, datetime | None], bool]
+) -> Generator[QuestionFact, None, bool]:
+    """Load one page of rows, then yield the facts of each row until ``stop``; return whether it stopped."""
+    items = list(
+        SessionItem.objects.filter(pk__in=row_ids)
+        .only("id", "line_num", "timestamp", "current_content_id")
+        .order_by("line_num")
+    )
+    load_current(items)
+    for item in items:
+        if stop(item.line_num, item.timestamp):
+            return True
+        yield from extract_async_question_facts(orjson.loads(effective_current(item)), line=item.line_num)
+    return False
 
 
 def _source_scan(session_id: str, group_lines: tuple[int, int], last_line: int) -> SourceScan:
@@ -300,7 +349,7 @@ def apply_source_facts(
     The group reads the row only when a fact can change it (``relevant_facts``, in memory). A new question
     then reads the stored user lines outside the group, up to ``last_line``.
     """
-    if not relevant_facts(_gate_state(session_id), facts):
+    if not _gate_relevant(session_id, facts):
         return
     with _mutation(session_id) as row:
         row.take_group(apply_group(row.state, facts, scan=_source_scan(session_id, group_lines, last_line)))
@@ -319,6 +368,11 @@ def _with_send(state: dict, request_id: str, send: dict | None) -> dict:
     return {**state, "sends": sends}
 
 
+def _published(send: dict) -> dict:
+    """``send`` once its line is published: ``published``, without the fields only the publication read."""
+    return {**{key: value for key, value in send.items() if key not in _PUBLICATION_FIELDS}, "published": True}
+
+
 def _accept(row: _Row, send: dict, *, published: bool = False) -> None:
     """Make ``send`` accepted and apply it (R5); with ``published``, also drop its publication fields."""
     accepted = {**send, "status": "accepted"}
@@ -326,8 +380,7 @@ def _accept(row: _Row, send: dict, *, published: bool = False) -> None:
         send["request_id"], send["boundary"], True,
     ))
     if published:
-        accepted = {key: value for key, value in accepted.items() if key not in _PUBLICATION_FIELDS}
-        accepted["published"] = True
+        accepted = _published(accepted)
     row.take(
         _with_send(result.state, send["request_id"], accepted),
         snapshot_changed=result.snapshot_changed,
@@ -391,8 +444,8 @@ def send_outcome_needs_write(session_id: str, submission: dict, status: str) -> 
 
 def _structured_outcome(session_id: str, request_id: str, status: str) -> None:
     gated = _gate_send_status(session_id, request_id)
-    if gated is None or gated == "accepted" or (status == "rejected" and gated == "uncertain"):
-        return
+    if gated is None or gated in {"accepted", status} or (status == "rejected" and gated == "uncertain"):
+        return  # Absent, final, unchanged, or a rejection that cannot override an unknown delivery.
     with _mutation(session_id) as row:
         send = row.state["sends"].get(request_id)
         if send is None or send["status"] == "accepted":
@@ -421,16 +474,14 @@ def record_send_outcome(session_id: str, submission: dict, status: str) -> None:
     """Record the delivery outcome of a send; ``submission`` is the caller's original dict.
 
     Structured: ``rejected`` removes a ``prepared`` send, ``uncertain`` marks it, ``accepted`` (or
-    ``prepared``) accepts and applies it; an accepted or absent send stays as it is. Plain: an accepted human
-    send resolves the ready batches not after its admission, once.
+    ``prepared``) accepts and applies it; an accepted or absent send stays as it is. Plain: only an
+    ``accepted`` human send resolves the ready batches not after its admission, once.
     """
     if not isinstance(submission, dict) or not isinstance(submission.get("request_id"), str) or status not in _OUTCOMES:
         raise _invalid()
     if submission.get("recorded"):
         _structured_outcome(session_id, submission["request_id"], "accepted" if status == "prepared" else status)
-    elif status in {"accepted", "prepared"} and submission.get("origin") == "human" and not submission.get(
-        "outcome_applied"
-    ):
+    elif status == "accepted" and submission.get("origin") == "human" and not submission.get("outcome_applied"):
         _plain_outcome(session_id, submission)
 
 
@@ -460,9 +511,7 @@ def record_publication(session_id: str, client_id: str) -> None:
         if send["status"] in _LINKABLE:
             _accept(row, send, published=True)
             return
-        published = {key: value for key, value in send.items() if key not in _PUBLICATION_FIELDS}
-        published["published"] = True
-        row.take(_with_send(row.state, send["request_id"], published))
+        row.take(_with_send(row.state, send["request_id"], _published(send)))
 
 
 def submission_answers(session_id: str, client_id: str) -> tuple[list[dict], str] | None:
@@ -506,7 +555,7 @@ def refresh_question_widget_snapshot(session_id: str, *, previous_enabled: bool)
     session = _session(session_id)
     if session is None or _widget_enabled(session) == previous_enabled:
         return
-    if question_live_set.committed_state(session_id) is not None:
+    if question_live_set.has_state(session_id):
         with _mutation(session_id, session) as row:
             if row.exists:
                 row.take({**row.state, "revision": row.state["revision"] + 1}, snapshot_changed=True)
@@ -515,28 +564,36 @@ def refresh_question_widget_snapshot(session_id: str, *, previous_enabled: bool)
     _publish(session_id, snapshot_of(None, widget_enabled=_widget_enabled(session)))
 
 
+def _stored_statuses(state: dict | None, request_ids: list[str]) -> tuple[dict[str, str], dict[str, dict]]:
+    """The UI status of each stored structured send of ``request_ids``, and the resolutions they name.
+
+    A pure reader of the committed state: the result holds no part of it.
+    """
+    if state is None:
+        return {}, {}
+    statuses: dict[str, str] = {}
+    resolutions: dict[str, dict] = {}
+    for request_id in request_ids:
+        send = state["sends"].get(request_id)
+        if send is None:
+            continue
+        statuses[request_id] = send["status"] if send["status"] in {"accepted", "rejected"} else "uncertain"
+        for item_id in send["boundary"]["batch_ids"]:
+            batch = state["batches"].get(item_id)
+            if batch is not None and batch["status"] != "ready":
+                resolutions[item_id] = _resolution(batch)
+    return statuses, resolutions
+
+
 def reconcile_from_memory(session_id: str, request_ids: list[str]) -> dict:
     """The delivery status of each UI send, and the resolutions of the batches its sends name; memory only.
 
     An id that is neither stored nor fenced is fenced now: a delayed frame of it is never admitted.
     """
-    state = question_live_set.committed_state(session_id)
-    sends = state["sends"] if state is not None else {}
-    requests: dict[str, str] = {}
-    named: list[str] = []
-    for request_id in request_ids:
-        send = sends.get(request_id)
-        if send is not None:
-            status = send["status"]
-            requests[request_id] = status if status in {"accepted", "rejected"} else "uncertain"
-            named.extend(send["boundary"]["batch_ids"])
-            continue
-        if not question_live_set.is_fenced(session_id, request_id):
-            question_live_set.fence(session_id, [request_id])
-        requests[request_id] = "not_admitted"
-    resolutions = {}
-    for item_id in named:
-        batch = state["batches"].get(item_id)
-        if batch is not None and batch["status"] != "ready":
-            resolutions[item_id] = _resolution(batch)
+    statuses, resolutions = question_live_set.read_committed(
+        session_id, lambda state: _stored_statuses(state, request_ids)
+    )
+    absent = [request_id for request_id in request_ids if request_id not in statuses]
+    question_live_set.fence(session_id, absent)
+    requests = {request_id: statuses.get(request_id, "not_admitted") for request_id in request_ids}
     return {"requests": requests, "snapshot": {"resolutions": resolutions}}

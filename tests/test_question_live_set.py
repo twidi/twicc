@@ -346,3 +346,14 @@ def test_fences_are_memory_only():
     fence("s1", ["r10"])
     assert is_fenced("s1", "r9") and is_fenced("s1", "r10") and not is_fenced("s1", "r8")
     assert not is_fenced("s2", "r9")
+
+
+def test_has_state_and_read_committed_read_without_copy():
+    from twicc.core.services.question_live_set import has_state, read_committed
+
+    put_state("s1", state_with(ready("q1", line=1)))
+    assert has_state("s1") and not has_state("unknown")
+    seen = []
+    assert read_committed("s1", lambda state: seen.append(state) or sorted(state["batches"])) == ["q1"]
+    assert read_committed("s1", lambda state: state) is seen[0]  # the stored state itself: no copy
+    assert read_committed("unknown", lambda state: state) is None
