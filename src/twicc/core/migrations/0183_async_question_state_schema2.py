@@ -222,12 +222,16 @@ def _kept_send(data: dict, batches: dict) -> dict | None:
 
 
 def _add_also_sent(batches: dict, data: dict) -> None:
-    """An accepted send that selected a batch another submission resolved proves itself on that tombstone."""
+    """An accepted send that selected a batch another request resolved proves itself on that tombstone.
+
+    Either status: the resolving request of a dismissed tombstone is the dismissal (as the runtime rules,
+    ``question_rules._add_late``, record a late structured send on any tombstone).
+    """
     if data.get("status") != "accepted":
         return
     for item_id in _boundary(data).get("batch_ids", ()):
         tombstone = batches.get(item_id)
-        if tombstone is None or tombstone["status"] != "sent" or tombstone["request_id"] == data["request_id"]:
+        if tombstone is None or tombstone["status"] == "ready" or tombstone["request_id"] == data["request_id"]:
             continue
         also_sent = tombstone.setdefault("also_sent", [])
         if data["request_id"] not in also_sent:

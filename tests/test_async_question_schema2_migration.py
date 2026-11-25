@@ -443,13 +443,24 @@ def test_accepted_send_of_an_already_resolved_batch_is_also_sent():
     }
 
 
-def test_also_sent_needs_a_sent_tombstone():
+def test_accepted_send_of_a_dismissed_batch_is_also_sent():
     legacy = legacy_state(question("q1", line=10), dismiss("d1", "q1", line=11), send("r1", batch_ids=["q1"], linked_line=12))
     assert MIGRATION.convert_legacy_state(legacy)["batches"]["q1"] == {
         "item_id": "q1",
         "status": "dismissed",
         "request_id": "d1",
+        "also_sent": ["r1"],
     }
+
+
+def test_also_sent_skips_a_ready_batch_and_the_resolving_send():
+    # Exclusion wins over selection (``_eligible``): q2 stays ready although r1 selects it.
+    legacy = legacy_state(
+        question("q1", line=10), question("q2", line=20), send("r1", batch_ids=["q1", "q2"], excluded=["q2"], linked_line=30)
+    )
+    converted = MIGRATION.convert_legacy_state(legacy)
+    assert converted["batches"]["q1"] == {"item_id": "q1", "status": "sent", "request_id": "r1"}
+    assert converted["batches"]["q2"]["status"] == "ready" and "also_sent" not in converted["batches"]["q2"]
 
 
 def test_unlinked_agent_send_is_not_kept_as_structured():
