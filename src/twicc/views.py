@@ -8,6 +8,7 @@ import os
 import re
 from bisect import bisect_left
 from datetime import datetime, timedelta
+from itertools import islice
 from urllib.parse import unquote
 
 from django.conf import settings
@@ -44,7 +45,7 @@ from twicc.core.session_availability import all_unavailable_session_ids, arefuse
 from twicc.core.text_filter import match_text_query
 from twicc.core.ui_messages import ui_error
 from twicc.core.services.project_mutation import clean_project_agent_defaults
-from twicc.core.services import timeline_feed, timeline_final_messages
+from twicc.core.services import question_live_set, timeline_feed, timeline_final_messages
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
 from twicc.http_streams import AsyncFileResponse, prepare_download_response
 from twicc.paths import path_to_project_id
@@ -1219,30 +1220,38 @@ async def reconcile_session_async_questions(request, project_id, session_id):
     request_ids = _question_recovery_ids(request, "request_ids")
     if request_ids is None:
         return JsonResponse(ui_error("Invalid request_ids", 'backend.questions.invalid_request_ids'), status=400)
-    from twicc.providers.helpers import AgentSettings
-
-    project = await Project.objects.aget(id=project_id)
     manager = get_agent_manager_registry().get(Provider.CODEX)
-    settings = get_provider_helpers(Provider.CODEX).resolve_agent_settings(
-        AgentSettings.from_session(session)
-    )
-    return JsonResponse(await manager.reconcile_question_sends(
-        session_id, project_id, project.directory, settings, request_ids,
-    ))
+    return JsonResponse(await manager.reconcile_question_sends(session_id, request_ids))
+
+
+# The resolutions a snapshot load asks for: the item ids of the client's drafts and pending sends.
+_MAX_LOAD_ITEM_IDS = 100
+_MAX_ITEM_ID_LENGTH = 128
+
+
+def _question_load_item_ids(request) -> list[str]:
+    """The valid ``item_ids`` query values, the first 100 at most; an invalid value is dropped, never a 400."""
+    valid = (value for value in request.GET.getlist("item_ids") if value and len(value) <= _MAX_ITEM_ID_LENGTH)
+    return list(islice(valid, _MAX_LOAD_ITEM_IDS))
 
 
 async def session_async_questions(request, project_id, session_id):
-    """Read main-session questions independently of transcript pagination."""
+    """Read main-session questions independently of transcript pagination, from the live set (no question read).
+
+    The snapshot is taken before the session row is resolved: a widget toggle that commits between the two
+    gives a newer flag with an older revision, which the UI revision guard orders (design §5.7).
+    """
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
+    memory = question_live_set.memory_snapshot(session_id, item_ids=_question_load_item_ids(request))
     session = await _resolve_session_or_404(session_id, project_id, None)
     if (refused := await arefuse_unavailable(session)) is not None:
         return refused
     if session.type != SessionType.SESSION:
         raise Http404("Session not found")
-    from twicc.core.services.async_questions import read_question_snapshot
-
-    return JsonResponse(await sync_to_async(read_question_snapshot)(session.id))
+    if session.provider != Provider.CODEX:
+        return JsonResponse({"revision": 0, "batches": [], "resolutions": {}, "widget_enabled": False})
+    return JsonResponse({**memory, "widget_enabled": session.question_widget is not False})
 
 
 async def session_detail(request, project_id, session_id, parent_session_id=None):

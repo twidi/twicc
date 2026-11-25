@@ -4,7 +4,6 @@ import asyncio
 import builtins
 import glob
 import os
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,30 +11,28 @@ import pytest
 from django.db import transaction
 from django.urls import Resolver404, resolve
 
+from tests.async_question_helpers import open_question, record_calls, spy
+from tests.async_question_helpers import resolve as resolve_by_line
+from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from twicc import views
 from twicc.auth.session_auth import bind_session
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session, SessionItem, SessionType
 from twicc.core.services import async_questions as service
+from twicc.core.services import question_live_set
 from twicc.providers.codex.agent.manager import CodexAgentManager
-from twicc.providers.codex.async_questions import QuestionFact
-from tests.db_write_helpers import run_with_direct_writes, run_with_writer
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-def question(item_id="q1", turn_id="t1"):
-    return QuestionFact(
-        f"question:{item_id}", "question", "2026-10-05T10:00:01Z", turn_id, item_id, 1,
-        {"questions": [{"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]}]},
-    )
-
-
-def end(turn_id="t1"):
-    return QuestionFact(f"end:{turn_id}", "turn_end", "2026-10-05T10:00:02Z", turn_id, None, 2, {})
-
-
 def question_url(session):
     return f"/api/projects/{session.project_id}/sessions/{session.id}/async-questions/"
+
+
+def loaded(session_id, item_ids=()):
+    """What a snapshot load answers: the live set, plus the session's widget flag."""
+    widget = Session.objects.filter(id=session_id).values_list("question_widget", flat=True).first()
+    return {**question_live_set.memory_snapshot(session_id, item_ids=item_ids), "widget_enabled": widget is not False}
 
 
 @pytest.fixture
@@ -48,7 +45,7 @@ def session():
 
 @pytest.fixture
 def ready_session(session):
-    service.merge_question_facts(session.id, [question(), end()])
+    open_question(session.id, "q1", line=1)
     return session
 
 
@@ -89,25 +86,57 @@ def test_authenticated_empty_snapshot_is_read_only(authenticated_client, session
 
 
 def test_snapshot_does_not_depend_on_loaded_message_range(authenticated_client, ready_session):
-    assert not SessionItem.objects.exists()
     result = authenticated_client.get(question_url(ready_session) + "?after=1000&before=2000").json()
     assert [batch["item_id"] for batch in result["batches"]] == ["q1"]
-    assert result == service.read_question_snapshot(ready_session.id)
+    assert result["revision"] > 0
+    assert result == loaded(ready_session.id)
 
 
-def test_snapshot_reads_widget_and_revision_in_one_query(ready_session, django_assert_num_queries):
-    with django_assert_num_queries(1):
-        snapshot = service.read_question_snapshot(ready_session.id)
-    assert snapshot["widget_enabled"] is True
-    assert snapshot["revision"] > 0
-
-
-def test_snapshot_contains_unresolved_batches_and_resolutions(authenticated_client, ready_session):
-    service.merge_question_facts(ready_session.id, [question("q2", "t2")])
+def test_snapshot_contains_ready_batches_and_only_the_asked_resolutions(authenticated_client, ready_session):
+    open_question(ready_session.id, "q2", line=2)
     service.dismiss_question_batch(ready_session.id, "q1", request_id="dismiss-1")
     result = authenticated_client.get(question_url(ready_session)).json()
     assert [(batch["item_id"], batch["status"]) for batch in result["batches"]] == [("q2", "ready")]
-    assert result["resolutions"] == {"q1": {"status": "dismissed", "request_id": "dismiss-1"}}
+    assert result["resolutions"] == {}
+    asked = authenticated_client.get(question_url(ready_session) + "?item_ids=q1&item_ids=q2&item_ids=unknown").json()
+    assert asked["resolutions"] == {"q1": {"status": "dismissed", "request_id": "dismiss-1"}}
+    assert asked["batches"] == result["batches"]
+
+
+def test_snapshot_load_makes_no_question_query(authenticated_client, ready_session, query_log):
+    query_log.clear()
+    body = authenticated_client.get(question_url(ready_session) + "?item_ids=q1").json()
+    assert [batch["item_id"] for batch in body["batches"]] == ["q1"]
+    assert query_log.count("core_asyncquestionstate") == 0
+
+
+def test_load_returns_a_resolution_resolved_long_ago(authenticated_client, ready_session):
+    resolve_by_line(ready_session.id, "q1", request_id="r1")
+    for number in range(2, 30):
+        open_question(ready_session.id, f"q{number}", line=2 * number)
+        resolve_by_line(ready_session.id, f"q{number}")
+    body = authenticated_client.get(question_url(ready_session) + "?item_ids=q1").json()
+    assert body["batches"] == []
+    assert body["resolutions"] == {"q1": {"status": "sent", "request_id": "r1"}}
+
+
+def test_load_keeps_only_valid_item_ids(authenticated_client, ready_session, monkeypatch):
+    calls = spy(monkeypatch, question_live_set, "memory_snapshot")
+    longest = "x" * 128
+    response = authenticated_client.get(
+        question_url(ready_session) + f"?item_ids=&item_ids={'x' * 129}&item_ids={longest}&item_ids=q1"
+    )
+    assert response.status_code == 200
+    assert list(calls[-1]["item_ids"]) == [longest, "q1"]
+    many = "&".join(f"item_ids=id{number}" for number in range(150))
+    assert authenticated_client.get(question_url(ready_session) + "?" + many).status_code == 200
+    assert list(calls[-1]["item_ids"]) == [f"id{number}" for number in range(100)]
+
+
+def test_load_revision_taken_before_session_row(authenticated_client, ready_session, monkeypatch):
+    order = record_calls(monkeypatch, [(question_live_set, "memory_snapshot"), (views, "_resolve_session_or_404")])
+    assert authenticated_client.get(question_url(ready_session)).status_code == 200
+    assert order == ["memory_snapshot", "_resolve_session_or_404"]
 
 
 def test_disabled_widget_retains_question_state(authenticated_client, ready_session):
@@ -126,9 +155,19 @@ def test_other_provider_returns_disabled_empty_snapshot(authenticated_client, se
     }
 
 
+def test_other_provider_answers_empty_snapshot_even_with_a_live_entry(authenticated_client, ready_session):
+    """The provider of the session row decides, not the live set (the row is read after it)."""
+    Session.objects.filter(id=ready_session.id).update(provider=Provider.CLAUDE_CODE)
+    assert authenticated_client.get(question_url(ready_session) + "?item_ids=q1").json() == {
+        "revision": 0, "batches": [], "resolutions": {}, "widget_enabled": False,
+    }
+
+
 @pytest.mark.parametrize("field,value", [("hidden", True), ("type", SessionType.SUBAGENT),
                                        ("parent_session_id", "parent")])
-def test_snapshot_rejects_hidden_sessions_and_subagents(authenticated_client, session, field, value):
+def test_snapshot_rejects_hidden_sessions_and_subagents(authenticated_client, ready_session, field, value):
+    """A live entry does not bypass the session scope: the row is still resolved."""
+    session = ready_session
     if field == "parent_session_id":
         Session.objects.create(id="parent", project=session.project, provider=Provider.CODEX)
     setattr(session, field, value)
@@ -171,7 +210,8 @@ def dismiss_ws(monkeypatch, session, *, item_id="q1", request_id="dismiss-1", ma
 
 
 def test_ws_dismiss_uses_gated_manager_and_correlated_ack(monkeypatch, ready_session):
-    snapshot = service.read_question_snapshot(ready_session.id)
+    """The ack forwards the manager's snapshot unchanged."""
+    snapshot = loaded(ready_session.id, ["q1"])
     manager = SimpleNamespace(dismiss_async_question=AsyncMock(return_value=snapshot))
     consumer = dismiss_ws(monkeypatch, ready_session, manager=manager)
     manager.dismiss_async_question.assert_awaited_once_with(ready_session.id, "q1", request_id="dismiss-1")
@@ -198,10 +238,9 @@ def test_ws_dismiss_resolved_known_batch_is_idempotent(monkeypatch, ready_sessio
     if resolution == "dismissed":
         service.dismiss_question_batch(ready_session.id, "q1", request_id="first")
     else:
-        prepared = service.prepare_question_send(ready_session.id, "Yes", None, request_id="first",
-                                                origin="human", at="2026-10-05T10:00:03Z")
-        service.accept_question_send(ready_session.id, prepared.submission)
-    prior = service.read_question_snapshot(ready_session.id)
+        resolve_by_line(ready_session.id, "q1", request_id="first")
+    prior = loaded(ready_session.id, ["q1"])
+    assert prior["resolutions"] == {"q1": {"status": resolution, "request_id": "first"}}
     layer.group_send.reset_mock()
     consumer = dismiss_ws(monkeypatch, ready_session, request_id="second")
     frame = consumer.send_json.await_args.args[0]
@@ -228,7 +267,7 @@ def test_dismiss_publication_waits_for_commit_and_discards_rollback(ready_sessio
         layer.group_send.assert_not_awaited()
         transaction.set_rollback(True)
     layer.group_send.assert_not_awaited()
-    assert service.read_question_snapshot(ready_session.id)["batches"][0]["status"] == "ready"
+    assert loaded(ready_session.id)["batches"][0]["status"] == "ready"
     with transaction.atomic():
         expected = service.dismiss_question_batch(ready_session.id, "q1", request_id="committed")
         layer.group_send.assert_not_awaited()
@@ -254,14 +293,14 @@ def settings_update(monkeypatch, session, setting):
 
 def test_widget_toggle_orders_older_hydration_response(authenticated_client, ready_session, monkeypatch, layer):
     old_hydration = authenticated_client.get(question_url(ready_session)).json()
-    facts = deepcopy(AsyncQuestionState.objects.get(session=ready_session).state["facts"])
+    batches = AsyncQuestionState.objects.get(session=ready_session).state["batches"]
     assert settings_update(monkeypatch, ready_session, False).success
     changed = updates(layer)[0]["snapshot"]
     assert changed["revision"] > old_hydration["revision"]
     assert old_hydration["widget_enabled"] is True
     assert changed["widget_enabled"] is False
     assert changed == authenticated_client.get(question_url(ready_session)).json()
-    assert AsyncQuestionState.objects.get(session=ready_session).state["facts"] == facts
+    assert AsyncQuestionState.objects.get(session=ready_session).state["batches"] == batches
     assert len(updates(layer)) == 1
     layer.group_send.reset_mock()
     assert settings_update(monkeypatch, ready_session, None).success
@@ -275,10 +314,10 @@ def test_widget_toggle_orders_older_hydration_response(authenticated_client, rea
 def test_effectively_unchanged_widget_does_not_publish_or_bump_revision(session, monkeypatch, layer, existing, setting):
     session.question_widget = existing
     session.save(update_fields=["question_widget"])
-    prior = service.read_question_snapshot(session.id)
+    prior = loaded(session.id)
     assert settings_update(monkeypatch, session, setting).success
     assert updates(layer) == []
-    assert service.read_question_snapshot(session.id) == prior
+    assert loaded(session.id) == prior
 
 
 def test_browser_settings_only_updates_publish_once(monkeypatch, ready_session, layer):
@@ -294,7 +333,7 @@ def test_browser_settings_only_updates_publish_once(monkeypatch, ready_session, 
     # Hidden frontend settings are left alone by a browser send: the stored value stays.
     ready_session.question_widget = False
     ready_session.save(update_fields=["question_widget"])
-    before = service.read_question_snapshot(ready_session.id)
+    before = loaded(ready_session.id)
     run_with_direct_writes(lambda: consumer._handle_send_message_admitted({
         "session_id": ready_session.id, "project_id": ready_session.project_id,
         "text": "", "request_id": "settings", "question_widget": False,
@@ -302,19 +341,19 @@ def test_browser_settings_only_updates_publish_once(monkeypatch, ready_session, 
     assert updates(layer) == []
     ready_session.refresh_from_db()
     assert ready_session.question_widget is False
-    assert service.read_question_snapshot(ready_session.id) == before
+    assert loaded(ready_session.id) == before
     manager.send_to_session.assert_not_awaited()
 
 
 def test_widget_settings_transaction_discards_snapshot_after_rollback(ready_session, layer):
     from twicc.core.services.session_update import persist_session_settings
 
-    prior = service.read_question_snapshot(ready_session.id)
+    prior = loaded(ready_session.id)
     with transaction.atomic():
         persist_session_settings(ready_session.id, {"question_widget": False})
         layer.group_send.assert_not_awaited()
         transaction.set_rollback(True)
-    assert service.read_question_snapshot(ready_session.id) == prior
+    assert loaded(ready_session.id) == prior
     layer.group_send.assert_not_awaited()
     with transaction.atomic():
         persist_session_settings(ready_session.id, {"question_widget": False})
@@ -339,8 +378,7 @@ def test_committed_dismissal_identity_exists_before_broadcast_and_ack(monkeypatc
         from asgiref.sync import sync_to_async
 
         stored = await sync_to_async(lambda: AsyncQuestionState.objects.get(session=ready_session).state)()
-        assert stored["facts"]["dismiss:identity"]["data"]["request_id"] == "identity"
-        assert stored["batches"]["q1"]["resolved_request_id"] == "identity"
+        assert stored["batches"]["q1"] == {"item_id": "q1", "status": "dismissed", "request_id": "identity"}
         observations.append("broadcast")
 
     async def acknowledge(frame):
@@ -403,6 +441,28 @@ def test_request_reconciliation_retains_session_scope(authenticated_client, sess
 def test_request_reconciliation_rejects_wrong_project(authenticated_client, session):
     wrong = question_url(session).replace(session.project_id, "wrong-project") + "reconcile/"
     assert authenticated_client.post(wrong, {"request_ids": ["request"]}, content_type="application/json").status_code == 404
+
+
+def test_reconcile_view_reads_no_project(authenticated_client, ready_session, monkeypatch, query_log):
+    manager = CodexAgentManager()
+    calls = []
+    original = manager.reconcile_question_sends
+
+    async def reconcile(*args, **kwargs):
+        calls.append((args, kwargs))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "reconcile_question_sends", reconcile)
+    monkeypatch.setattr(views, "get_agent_manager_registry", lambda: SimpleNamespace(get=lambda _: manager))
+    query_log.clear()
+    response = authenticated_client.post(question_url(ready_session) + "reconcile/", {"request_ids": ["r1", "r1"]},
+                                         content_type="application/json")
+    assert response.status_code == 200
+    assert response.json() == {"requests": {"r1": "not_admitted"}, "snapshot": {"resolutions": {}}}
+    assert calls == [((ready_session.id, ["r1"]), {})]
+    assert question_live_set.is_fenced(ready_session.id, "r1")
+    assert query_log.count("core_project") == 0
+    assert query_log.count("core_asyncquestionstate") == 0
 
 @pytest.mark.parametrize("producer_fails,failed_payloads,inventory_complete", [
     (False, 0, 1), (True, 0, 1), (False, 1, 1), (False, 0, 0), (False, 0, None),
