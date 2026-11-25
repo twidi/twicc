@@ -121,12 +121,30 @@ it('lower fetched revisions cannot overwrite newer WS or widget state', async ()
     state.applyAsyncQuestionSnapshot('s', { revision: 8, batches: [batch], resolutions: {}, widget_enabled: false })
     state.setAsyncQuestionDraft('s', saved())
     state.localState.draftMessages.s = { message: 'Typed during fetch' }
-    wait.resolve({ ok: true, json: async () => snapshot(2) })
+    wait.resolve({ ok: true, json: async () => ({ ...snapshot(2), resolutions: {} }) })
     await p
     assert.equal(state.localState.asyncQuestionSnapshots.s.revision, 8)
     assert.equal(state.localState.asyncQuestionSnapshots.s.widget_enabled, false)
+    assert.deepEqual(state.localState.asyncQuestionSnapshots.s.batches, [batch])
     assert.equal(state.localState.asyncQuestionDrafts.s.choices.q1[3].value, 'Old answer')
     assert.equal(state.localState.draftMessages.s.message, 'Typed during fetch')
+})
+
+it('a lower fetched revision still merges its final resolutions', async () => {
+    const wait = deferred()
+    const { state } = harness({ fetch: () => wait.promise })
+    const p = state.loadAsyncQuestions('p', 's')
+    state.applyAsyncQuestionSnapshot('s', { revision: 8, batches: [batch], resolutions: {}, widget_enabled: false })
+    state.setAsyncQuestionDraft('s', saved())
+    state.localState.draftMessages.s = { message: 'Typed during fetch' }
+    wait.resolve({ ok: true, json: async () => snapshot(2) })
+    await p
+    assert.equal(state.localState.asyncQuestionSnapshots.s.revision, 8)
+    assert.deepEqual(state.localState.asyncQuestionSnapshots.s.resolutions, snapshot(2).resolutions)
+    // An external resolution: the answers move into the draft text, typed text kept.
+    assert.equal(state.localState.asyncQuestionDrafts.s.choices.q1, undefined)
+    assert.match(state.localState.draftMessages.s.message, /\*\*Answer:\*\* Old answer/)
+    assert.ok(state.localState.draftMessages.s.message.endsWith('Typed during fetch'))
 })
 
 it('disconnected resolutions recover once with retained source', async () => {

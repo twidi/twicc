@@ -83,19 +83,23 @@ export function recoverResolvedAnswers({ draft = {}, choices = {}, snapshot, pen
     const recovered = new Set(next.recoveredIds)
     const batches = [], answers = []
     const sends = pendingSends instanceof Map ? [...pendingSends.entries()] : Object.entries(pendingSends)
+    const isOwnSend = requestId => !!requestId && (next.acceptedSendIds?.includes(requestId)
+        || sends.some(([id, send]) => id === requestId && send.status !== 'rejected'))
     for (const [itemId, selected] of Object.entries(next.choices)) {
         const resolution = snapshot?.resolutions?.[itemId]
         if (!resolution || !['sent', 'dismissed'].includes(resolution.status)) continue
         const requestId = resolution.request_id
         const ownDismiss = resolution.status === 'dismissed' && requestId
             && requestId === (pendingDismissals[itemId] ?? next.pendingDismissals?.[itemId])
-        const ownSend = resolution.status === 'sent' && requestId && (next.acceptedSendIds?.includes(requestId)
-            || sends.some(([id, send]) => id === requestId && send.status !== 'rejected'))
+        // `also_sent` lists the sends that selected this batch after it was resolved
+        // (sent or dismissed): one of them is this client's send.
+        const ownId = resolution.status === 'sent' && isOwnSend(requestId) ? requestId
+            : (resolution.also_sent || []).find(isOwnSend) ?? null
+        const ownSend = !!ownId
         const referencing = sends.filter(([, send]) => (send.async_questions ?? send.asyncQuestions)?.batch_ids?.includes(itemId))
         if (!ownDismiss && !ownSend && referencing.some(([, send]) => !['accepted', 'rejected'].includes(send.status))) continue
-        const captured = next.acceptedSendAnswers?.[requestId]
-            ?? (sends.find(([id]) => id === requestId)?.[1]?.asyncQuestions
-                ?? sends.find(([id]) => id === requestId)?.[1]?.async_questions)?.answers
+        const ownEntry = sends.find(([id]) => id === ownId)?.[1]
+        const captured = next.acceptedSendAnswers?.[ownId] ?? (ownEntry?.asyncQuestions ?? ownEntry?.async_questions)?.answers
         // Acceptance consumes only exact values carried by that request. Retry can
         // leave newer selections in the composer, including previously empty answers.
         const unsent = ownSend ? Object.entries(selected).filter(([index, answer]) =>
@@ -145,8 +149,10 @@ export function prepareAsyncQuestionSend({ snapshot, questionDraft = {}, rawText
 /** Report native acceptance before considering another client's recovery. */
 export function reconcileSend(input) {
     const entries = input.pendingSends instanceof Map ? [...input.pendingSends] : Object.entries(input.pendingSends || {})
+    // A `sent` resolution proves its `request_id`; an `also_sent` entry proves its send whatever the status.
+    const resolutions = Object.values(input.snapshot?.resolutions || {})
     const acceptedRequestIds = entries.filter(([id, send]) => send.status === 'accepted'
-        || Object.values(input.snapshot?.resolutions || {}).some(r => r.status === 'sent' && r.request_id === id))
+        || resolutions.some(r => (r.status === 'sent' && r.request_id === id) || r.also_sent?.includes(id)))
         .map(([id]) => id)
     const pendingQuestionIds = [...new Set(entries.filter(([id, send]) => !acceptedRequestIds.includes(id) && send.status !== 'rejected')
         .flatMap(([, send]) => (send.asyncQuestions ?? send.async_questions)?.batch_ids || []))]

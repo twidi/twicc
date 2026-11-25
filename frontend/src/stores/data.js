@@ -84,7 +84,7 @@ import {
     applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason, noteUnavailableReasonUpdate,
 } from '../utils/sessionAvailability.js'
 import { retainsAsyncQuestionSend } from '../utils/asyncQuestions'
-import { saveInflightSend, deleteInflightSend, getAllInflightSends } from '../utils/inflightStorage'
+import { saveInflightSend, updateInflightSend, deleteInflightSend, getAllInflightSends } from '../utils/inflightStorage'
 import { liveDraftKey, sweepPendingRequestDrafts } from '../utils/pendingRequestDraftStorage'
 import { withAutoDenyDeadlines } from '../utils/autoDeny'
 import { mediasToSdkFormat } from '../utils/fileUtils'
@@ -4273,6 +4273,8 @@ export const useDataStore = defineStore('data', {
                 sourceBatches: entry.sourceBatches,
                 questionDraft: entry.questionDraft,
                 projectId: entry.projectId,
+                // Survives the hydration paths that rebuild the bubble from the stored snapshot.
+                reconciledUncertain: !!entry.reconciledUncertain,
             }
             failedSend.item = this._materializeFailedSendItem(failedSend)
             if (!this.localState.failedSends[sessionId]) {
@@ -4283,6 +4285,24 @@ export const useDataStore = defineStore('data', {
                 console.warn('Failed to persist send failure:', err)
             )
             this.recomputeVisualItems(sessionId)
+        },
+
+        /**
+         * Mark a question send that a reconcile answered `uncertain`: it is never
+         * reconciled again, in this page or a later one. Only its line can change
+         * it, and the resolutions of a load or broadcast show that. The mark goes
+         * on the registry entry, the failed bubble and the stored snapshot, never
+         * on the copies that `pendingSends` returns.
+         * @param {string} sessionId
+         * @param {string} requestId
+         * @returns {Promise<void>} Resolves when the stored snapshot is updated.
+         */
+        markReconciledUncertain(sessionId, requestId) {
+            const entry = inflightSends.get(requestId)
+            if (entry) entry.reconciledUncertain = true
+            const failed = this.localState.failedSends[sessionId]?.[requestId]
+            if (failed) failed.reconciledUncertain = true
+            return updateInflightSend(requestId, { reconciledUncertain: true })
         },
 
         /**

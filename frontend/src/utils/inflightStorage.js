@@ -35,6 +35,30 @@ export async function saveInflightSend(requestId, snapshot) {
 }
 
 /**
+ * Merge `patch` into a persisted in-flight send snapshot: read, merge and write
+ * in one readwrite transaction. A missing record is a no-op, so a concurrent
+ * acknowledgement that deleted the snapshot is never undone.
+ * @param {string} requestId
+ * @param {Object} patch
+ * @param {Function} [openDb]
+ * @returns {Promise<void>} Resolves when the transaction commits.
+ */
+export async function updateInflightSend(requestId, patch, openDb = getDb) {
+    const db = await openDb()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(INFLIGHT_SENDS_STORE, 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
+        const store = tx.objectStore(INFLIGHT_SENDS_STORE)
+        const request = store.get(requestId)
+        request.onsuccess = () => {
+            if (request.result) store.put({ ...request.result, ...patch }, requestId)
+        }
+    })
+}
+
+/**
  * Delete a persisted in-flight send snapshot.
  * @param {string} requestId
  * @returns {Promise<void>}

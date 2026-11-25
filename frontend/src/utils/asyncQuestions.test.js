@@ -100,6 +100,39 @@ describe('async question pure transforms', () => {
         assert.deepEqual(result.choices, choices)
         assert.equal(result.draft.message, 'Keep')
     })
+    it('counts a send listed in also_sent as the own send for a sent or dismissed resolution', () => {
+        const own = [{ item_id: 'q1', index: 2, kind: 'other', value: 'My own answer' }]
+        for (const status of ['sent', 'dismissed']) {
+            const snapshot = { ...resolved(status, 'external'), resolutions: { q1: { status, request_id: 'external', also_sent: ['local'] } } }
+            // Captured answers come from the send listed in also_sent, not from the resolution's request_id.
+            const result = questions.recoverResolvedAnswers({ draft: { message: 'Keep' }, choices: record(), snapshot,
+                pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: own }, status: 'uncertain' } } })
+            assert.equal(result.draft.message, 'Keep')
+            assert.deepEqual(result.choices.choices, {})
+            const accepted = questions.recoverResolvedAnswers({ draft: { message: 'Keep' },
+                choices: { ...record(), acceptedSendIds: ['local'], acceptedSendAnswers: { local: own } }, snapshot })
+            assert.equal(accepted.draft.message, 'Keep')
+        }
+    })
+    it('recovers answers that the also_sent send did not carry', () => {
+        const snapshot = { ...resolved(), resolutions: { q1: { status: 'sent', request_id: 'external', also_sent: ['local'] } } }
+        const result = questions.recoverResolvedAnswers({ draft: { message: 'Keep' }, choices: record(), snapshot,
+            pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: [] }, status: 'dispatched' } } })
+        assert.match(result.draft.message, /\*\*Answer:\*\* My own answer/)
+    })
+    it('a foreign id in also_sent is not the own send', () => {
+        const snapshot = { ...resolved(), resolutions: { q1: { status: 'sent', request_id: 'external', also_sent: ['other'] } } }
+        const result = questions.reconcileSend({ draft: { message: 'Keep' }, choices: record(), snapshot,
+            pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: [] }, status: 'dispatched' } } })
+        assert.deepEqual(result.acceptedRequestIds, [])
+        assert.deepEqual(result.choices, record())
+    })
+    it('accepts a pending send listed in also_sent of a dismissed resolution', () => {
+        const snapshot = { ...resolved(), resolutions: { q1: { status: 'dismissed', request_id: 'dismissal', also_sent: ['local'] } } }
+        const result = questions.reconcileSend({ draft: {}, choices: record(), snapshot,
+            pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: [] }, status: 'uncertain' } } })
+        assert.deepEqual(result.acceptedRequestIds, ['local'])
+    })
     it('does not recover missing batches without resolution evidence', () => {
         const result = questions.recoverResolvedAnswers({ draft: {}, choices: record(), snapshot: { batches: [], resolutions: {} } })
         assert.deepEqual(result.choices, record())

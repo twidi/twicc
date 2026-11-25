@@ -617,7 +617,8 @@ function recoveryBrowser(status, storedStatus = 'dispatched') {
         deleteInflightSend: async id => { delete h.disk.sends[id] }, retainsAsyncQuestionSend: questions.retainsAsyncQuestionSend,
         INFLIGHT_SEND_TTL_MS: 10, isLaunchedEphemeral: () => false, PROCESS_STATE: { STARTING: 'starting' },
         saveInflightSend: async (id, entry) => { h.disk.sends[id] = structuredClone(entry) },
-    }, ['hydrateInflightSends', '_applySendFailure']))
+        updateInflightSend: async (id, patch) => { if (h.disk.sends[id]) h.disk.sends[id] = { ...h.disk.sends[id], ...patch } },
+    }, ['hydrateInflightSends', '_applySendFailure', 'markReconciledUncertain']))
     h.disk.sends.local = { ...outgoing(), sessionId: 's', status: storedStatus, sentAt: 1 }
     return { ...h, reads }
 }
@@ -639,8 +640,11 @@ for (const status of ['rejected', 'not_admitted', 'accepted', 'uncertain']) {
             if (status !== 'uncertain') assert.equal(h.state.localState.asyncQuestionDrafts.s.choices.q1[3].value, 'Original answer')
         }
         assert.deepEqual(h.state.getPendingAsyncQuestionIds('s'), status === 'uncertain' ? ['q1', 'unanswered'] : [])
+        if (status === 'uncertain') assert.equal(h.disk.sends.local.reconciledUncertain, true)
         await h.state.refreshActiveAsyncQuestions()
         assert.equal(h.frames.length, 0)
+        // An uncertain answer is final for the reconcile: the reconnect does not ask again.
+        if (status === 'uncertain') assert.equal(h.reads.filter(([url]) => url.endsWith('/reconcile/')).length, 1)
     })
 }
 

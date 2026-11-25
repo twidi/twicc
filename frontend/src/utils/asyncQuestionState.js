@@ -194,9 +194,11 @@ export function createAsyncQuestionActions({ saveMessage, getAll, getAllMessages
             if (getSessionUnavailableReason(id => this.sessions?.[id], sessionId)) return Promise.resolve()
             if (recoveryReads.has(sessionId)) return recoveryReads.get(sessionId)
             const entries = pendingSends(sessionId, this)
+            // A send answered `uncertain` once changes only when its line links it: the
+            // resolutions of a load or broadcast show that (`request_id` / `also_sent`).
             const ids = [...(entries instanceof Map ? entries : Object.entries(entries))]
                 .filter(([id, entry]) => !preparingSends.has(id) && retainsAsyncQuestionSend(entry)
-                    && ['staged', 'dispatched', 'uncertain'].includes(entry.status))
+                    && ['staged', 'dispatched', 'uncertain'].includes(entry.status) && !entry.reconciledUncertain)
                 .map(([id]) => id)
             if (!ids.length) return Promise.resolve()
             const refusal = captureRefusalTarget(id => this.sessions?.[id], sessionId)
@@ -215,7 +217,11 @@ export function createAsyncQuestionActions({ saveMessage, getAll, getAllMessages
                         const entry = getSends(sessionId, this).get(id)
                         if (!entry) continue // A newer acknowledgement already committed.
                         if (status === 'accepted') await this.acknowledgeInflightSend(sessionId, id)
-                        else if (['rejected', 'not_admitted'].includes(status) && entry.status !== 'accepted') {
+                        else if (status === 'uncertain') {
+                            // A storage failure costs one more reconcile at a later page load only.
+                            await this.markReconciledUncertain(sessionId, id)
+                                .catch(error => console.warn('Failed to persist the uncertain reconcile mark:', error))
+                        } else if (['rejected', 'not_admitted'].includes(status) && entry.status !== 'accepted') {
                             const info = { code: status === 'not_admitted' ? 'async_questions_not_admitted' : 'send_failed',
                                 messageKey: status === 'not_admitted' ? 'composer.questions.errors.notSent' : 'composer.questions.errors.rejected',
                                 message: status === 'not_admitted'
@@ -252,7 +258,12 @@ export function createAsyncQuestionActions({ saveMessage, getAll, getAllMessages
             if (inFlight) return inFlight
             const refusal = captureRefusalTarget(id => this.sessions?.[id], sessionId)
             const load = (async () => {
-                const response = await fetch(`/api/projects/${projectId}/sessions/${sessionId}/async-questions/`)
+                // The backend answers the resolutions of these items only: the drafts and the pending sends.
+                const itemIds = [...new Set([...Object.keys(this.localState.asyncQuestionDrafts[sessionId]?.choices || {}),
+                    ...[...getSends(sessionId, this).values()].flatMap(send => (send.asyncQuestions ?? send.async_questions)?.batch_ids || [])])]
+                    .slice(0, 100)
+                const query = itemIds.map(id => `item_ids=${encodeURIComponent(id)}`).join('&')
+                const response = await fetch(`/api/projects/${projectId}/sessions/${sessionId}/async-questions/${query ? `?${query}` : ''}`)
                 if (!response.ok) {
                     // Refused as unavailable: the reason is now on the session, like the guard above.
                     if (await applyUnavailableRefusal(response, refusal)) return null
@@ -270,17 +281,27 @@ export function createAsyncQuestionActions({ saveMessage, getAll, getAllMessages
 
         applyAsyncQuestionSnapshot(sessionId, snapshot) {
             if (deletedSessions.has(sessionId)) return Promise.resolve(false)
-            const current = this.localState.asyncQuestionSnapshots[sessionId]
-            if (current && snapshot.revision < current.revision) return Promise.resolve(false)
-            this.localState.asyncQuestionSnapshots[sessionId] = clone(snapshot)
+            // Field-wise merge. A resolution is final: it merges whatever the revision. The
+            // revision orders the ready batches and the widget flag only. A reconcile answer
+            // has no revision and carries resolutions only; it can be the first snapshot.
+            const base = this.localState.asyncQuestionSnapshots[sessionId]
+                || { batches: [], resolutions: {}, revision: 0, widget_enabled: true }
+            const merged = { revision: base.revision, batches: base.batches, widget_enabled: base.widget_enabled,
+                resolutions: { ...base.resolutions, ...snapshot.resolutions } }
+            if (typeof snapshot.revision === 'number' && snapshot.revision >= base.revision) {
+                merged.revision = snapshot.revision
+                if (snapshot.batches) merged.batches = snapshot.batches
+                if (snapshot.widget_enabled !== undefined) merged.widget_enabled = snapshot.widget_enabled
+            }
+            const stored = this.localState.asyncQuestionSnapshots[sessionId] = clone(merged)
             const draft = this.localState.asyncQuestionDrafts[sessionId]
             if (draft) {
-                for (const batch of snapshot.batches) {
+                for (const batch of stored.batches) {
                     if (draft.choices?.[batch.item_id]) draft.sourceBatches[batch.item_id] = clone(batch)
                 }
             }
             // Native acceptance settles before any external-resolution recovery.
-            const result = reconcileSend({ choices: draft || emptyDraft(), snapshot, pendingSends: getSends(sessionId, this) })
+            const result = reconcileSend({ choices: draft || emptyDraft(), snapshot: stored, pendingSends: getSends(sessionId, this) })
             const accepted = this.confirmInflightSend
                 ? Promise.all(result.acceptedRequestIds.map(id => this.acknowledgeInflightSend(sessionId, id)))
                 : Promise.resolve()
