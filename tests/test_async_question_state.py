@@ -371,6 +371,19 @@ def test_slice_discards_every_change_on_error(broadcasts):
     assert row_state() == before and batch("q1")["status"] == "ready" and broadcasts == []
 
 
+def test_slice_that_only_reads_its_row_writes_nothing(broadcasts):
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+    before = row_state()
+    broadcasts.clear()
+    with CaptureQueriesContext(connection) as ctx, question_slice(SID):
+        # The slice loads the row to read the answers, and changes nothing.
+        assert submission_answers(SID, cid("r1"))[0][0]["request_id"] == "q1"
+    assert table_count(ctx, "SELECT", "core_asyncquestionstate") == 1
+    assert table_count(ctx, "UPDATE", "core_asyncquestionstate") == 0
+    assert row_state() == before and broadcasts == []
+
+
 def test_slice_without_relevant_fact_makes_no_query(django_assert_num_queries):
     open_question(SID, "q1", line=10)
     with django_assert_num_queries(0), question_slice(SID):
