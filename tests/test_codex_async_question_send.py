@@ -17,6 +17,8 @@ from tests.async_question_helpers import (
     prepare_structured,
     question,
     raises_code,
+    runtime_agent,
+    stop_turn,
     structured_submission,
     user,
     writer_scope,
@@ -773,42 +775,6 @@ def test_dismissal_waits_for_send_delivery_gate(harness):
 
 
 # -- Real agent over a fake SDK ------------------------------------------------------------------
-
-
-def runtime_agent(harness):
-    from openai_codex import TextInput
-    from twicc.providers.codex.agent.agent import CodexAgent
-
-    sdk = SimpleNamespace(
-        _client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=None)), _ensure_initialized=AsyncMock()
-    )
-    turn = SimpleNamespace(id="physical-turn", thread_id=harness.session.id, _codex=sdk)
-    turn.finished = asyncio.Event()
-
-    async def stream():
-        await turn.finished.wait()
-        if False:
-            yield
-
-    turn.stream = stream
-    thread = SimpleNamespace(id=harness.session.id, turn_with_policy=AsyncMock(return_value=turn))
-    agent = CodexAgent(
-        harness.session.id, harness.session.project_id, "/tmp", AgentSettings(permission_mode="yolo"), sdk, thread
-    )
-    agent._set_state(AgentState.USER_TURN)
-    agent._notify_state_change = AsyncMock()
-    agent._broadcast_stream_event = AsyncMock()
-    agent._handle_error = AsyncMock()
-    agent._build_turn_input = AsyncMock(return_value=[TextInput("next")])
-    agent.apply_agent_settings = AsyncMock()
-    harness.manager._agents[harness.session.id] = agent
-    return agent, sdk, thread, turn
-
-
-async def stop_turn(agent):
-    if agent._turn_task:
-        agent._turn_task.cancel()
-        await asyncio.gather(agent._turn_task, return_exceptions=True)
 
 
 async def manager_send(harness, request_id, payload=None, text="next"):

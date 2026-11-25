@@ -75,6 +75,25 @@ def ready_not_after(state: dict, at: str) -> bool:
     return any(_compare(batch, admission) <= 0 for batch in state["batches"].values() if _is_ready(batch))
 
 
+def send_is_done(state: dict, send: dict) -> bool:
+    """The facts of §5.9 that end the structured send ``send`` of ``state`` all hold.
+
+    Only an ``accepted`` send leaves, except one with an empty ``batch_ids`` (it resolves nothing); and
+    (1) it is ``published``, and (2) none of its ``excluded_batch_ids`` is still ready (a replay of its
+    line, which carries no selection, must not resolve an excluded batch). End condition (0), its send
+    path ended or its status is ``accepted``, is the caller's: only the live set knows the send path.
+    """
+    boundary = send["boundary"]
+    if send["status"] != "accepted" and boundary.get("batch_ids"):
+        return False
+    if not send.get("published"):
+        return False
+    batches = state["batches"]
+    return not any(
+        item_id in batches and _is_ready(batches[item_id]) for item_id in boundary.get("excluded_batch_ids", ())
+    )
+
+
 def _resolution(tombstone: dict) -> dict:
     resolution = {"status": tombstone["status"], "request_id": tombstone["request_id"]}
     if tombstone.get("also_sent"):

@@ -10,6 +10,9 @@ publishes. Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.
   group, an outcome or a publication that the memory gate drops makes no query at all.
 - A changed row is written once, then the live set takes it at the commit (``replace_on_commit``), and a
   snapshot change is broadcast at the commit with the resolutions that the write created or changed.
+- A structured send leaves only on certain facts (§5.9): every write removes, in that same write, the
+  sends that are done (``send_is_done``) and whose end condition (0) holds. A done send that its running
+  send path kept is removed later by the live set's deferred task (``remove_done_send``).
 - Inside ``question_slice`` (one live slice), the row is loaded at most once, every change stays in the
   slice scope, and the scope writes once at its normal exit. Outside a slice, each mutation writes at once.
 - The memory gate reads the committed state: outside a slice, do not chain two mutations of one session in
@@ -59,6 +62,7 @@ from twicc.providers.codex.question_rules import (
     ready_not_after,
     relevant_facts,
     send_by_client_id,
+    send_is_done,
     snapshot_of,
 )
 
@@ -192,10 +196,28 @@ def _load(session_id: str, session: Session | None = None) -> _Row:
     return _Row(session, stored, exists=True)
 
 
+def _done(session_id: str, state: dict, request_id: str) -> bool:
+    """The structured send ``request_id`` of ``state`` can leave now: its facts and end condition (0) hold."""
+    send = state["sends"][request_id]
+    return send_is_done(state, send) and question_live_set.end_allowed(session_id, request_id, send["status"])
+
+
+def _without_done_sends(session_id: str, state: dict) -> dict:
+    """``state`` without its done structured sends; ``state`` itself when none is done."""
+    done = [request_id for request_id in state["sends"] if _done(session_id, state, request_id)]
+    if not done:
+        return state
+    return {**state, "sends": {key: send for key, send in state["sends"].items() if key not in done}}
+
+
 def _commit(session_id: str, row: _Row) -> None:
-    """Write a changed row once, then register the live-set update and the broadcast for the commit."""
+    """Write a changed row once, then register the live-set update and the broadcast for the commit.
+
+    The write removes every done structured send: the write that brings the last fact of a send removes it.
+    """
     if not row.changed:
         return
+    row.state = _without_done_sends(session_id, row.state)
     if row.exists:
         AsyncQuestionState.objects.filter(session_id=session_id).update(state=row.state)
     else:
@@ -493,6 +515,19 @@ def record_send_outcome(session_id: str, submission: dict, status: str) -> None:
         _structured_outcome(session_id, submission["request_id"], _structured_status(status))
     elif status == "accepted" and submission.get("origin") == "human" and not submission.get("outcome_applied"):
         _plain_outcome(session_id, submission)
+
+
+def remove_done_send(session_id: str, request_id: str) -> None:
+    """The deferred removal of a done structured send (``question_live_set.removal_task``).
+
+    The caller holds the writer lock, outside any transaction and any slice. The facts are checked again
+    on the row; a send that is gone, or not done, stays as it is.
+    """
+    if question_live_set.send_status(session_id, request_id) is None:
+        return  # Already removed: nothing to read.
+    with _mutation(session_id) as row:
+        if request_id in row.state["sends"] and _done(session_id, row.state, request_id):
+            row.take(_with_send(row.state, request_id, None))
 
 
 # -- Timeline publication ------------------------------------------------------------------------

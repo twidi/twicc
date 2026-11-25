@@ -332,7 +332,8 @@ def test_structured_prepare_stores_no_text_and_publishes_recordless():  # §5.2,
 
 def test_publication_links_prepared_send_then_drops_records():  # 47
     open_question(SID, "q1", line=1)
-    prepare_structured(SID, "r1", batch_ids=["q1"])
+    open_question(SID, "q2", line=2)
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # q2 excluded and still ready: the send stays
     record_publication(SID, cid("r1"))
     send = committed_state(SID)["sends"]["r1"]
     assert send["status"] == "accepted" and send["published"] is True and "answer_records" not in send
@@ -355,8 +356,8 @@ def test_slice_loads_once_and_writes_once_with_merged_resolutions(broadcasts):  
         assert committed_state(SID)["sends"]["r1"]["status"] == "prepared"  # nothing committed inside
     assert table_count(ctx, "SELECT", "core_asyncquestionstate") == 1
     assert table_count(ctx, "UPDATE", "core_asyncquestionstate") == 1
-    send = committed_state(SID)["sends"]["r1"]
-    assert send["status"] == "accepted" and send["published"] is True and "answer_records" not in send
+    # Linked, published, and its excluded q2 resolved: the slice's one write removed it (design §5.9).
+    assert "r1" not in committed_state(SID)["sends"] and "r1" not in row_state()["sends"]
     assert len(broadcasts) == 1
     assert broadcasts[0]["snapshot"]["resolutions"] == {"q1": sent("r1"), "q2": sent(None)}
 
@@ -407,7 +408,8 @@ def test_slices_do_not_nest():
 
 def test_outside_a_slice_each_mutation_writes_at_once():
     open_question(SID, "q1", line=1)
-    prepare_structured(SID, "r1", batch_ids=["q1"])
+    open_question(SID, "q2", line=2)
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # q2 excluded and still ready: the send stays
     record_publication(SID, cid("r1"))
     assert row_state()["sends"]["r1"]["published"] is True
 

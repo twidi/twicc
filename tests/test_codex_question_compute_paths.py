@@ -108,8 +108,9 @@ def test_prepared_send_links_in_live_slice_after_restart(codex_slice):  # Review
     reset_live_set()
     load_live_set()  # restart
     codex_slice.ingest([user_line("**Question:**…", client_id=cid("r1"))])
-    assert committed_state(SID)["sends"]["r1"]["status"] == "accepted"
+    # Linked (q1 resolved by r1), then published and removed in the same slice write (design §5.9).
     assert committed_state(SID)["batches"]["q1"] == {"item_id": "q1", "status": "sent", "request_id": "r1"}
+    assert "r1" not in committed_state(SID)["sends"]
 
 
 def test_pending_send_alone_extracts_no_other_user_line(codex_slice, extract_spy):  # no forever work
@@ -118,7 +119,8 @@ def test_pending_send_alone_extracts_no_other_user_line(codex_slice, extract_spy
     dismiss(SID, "q1")  # no ready batch; r1 stays prepared
     codex_slice.ingest([user_line("unrelated"), user_line("…", client_id=cid("r1"))])
     assert [fact.data.get("client_message_id") for fact in extract_spy.user_facts] == [cid("r1")]
-    assert committed_state(SID)["sends"]["r1"]["status"] == "accepted"
+    # Removed: only a linked (`accepted`) send with `batch_ids` can leave (design §5.9).
+    assert "r1" not in committed_state(SID)["sends"]
 
 
 def test_slice_extracts_the_user_lines_after_its_first_question(codex_slice, extract_spy):
@@ -162,9 +164,8 @@ def test_structured_line_and_publication_in_one_slice_write_once(codex_slice, qu
     assert timeline_event_answers(SID)
     assert query_log.count("SELECT core_asyncquestionstate.state") == 1
     assert query_log.count("UPDATE core_asyncquestionstate") == 1
-    send = committed_state(SID)["sends"]["r1"]
-    assert send["published"] is True and send["status"] == "accepted"
-    assert "answer_records" not in send and "typed_text" not in send
+    # Linked, published and removed in that one write (design §5.9).
+    assert "r1" not in committed_state(SID)["sends"]
 
 
 def test_failed_timeline_write_does_not_publish(codex_slice, monkeypatch):  # 8, 18
@@ -177,8 +178,8 @@ def test_failed_timeline_write_does_not_publish(codex_slice, monkeypatch):  # 8,
 
 
 def test_dedupe_hit_publishes(codex_slice):  # 8 (dedupe)
-    open_live(codex_slice, "q1")
-    prepare_structured(SID, "r1", batch_ids=["q1"])
+    open_live(codex_slice, "q1", "q2")
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # q2 excluded and still ready: the send stays
     precreate_user_message_event(SID, client_id=cid("r1"))  # same dedupe key: `found`
     codex_slice.ingest([user_line("…", client_id=cid("r1"))])
     assert committed_state(SID)["sends"]["r1"]["published"] is True
@@ -186,8 +187,8 @@ def test_dedupe_hit_publishes(codex_slice):  # 8 (dedupe)
 
 def test_dedupe_hit_by_the_database_keeps_the_slice_transaction_usable(codex_slice, monkeypatch):  # A6
     """The pre-check misses, the insert fails on the unique key: the slice still commits its later writes."""
-    open_live(codex_slice, "q1")
-    prepare_structured(SID, "r1", batch_ids=["q1"])
+    open_live(codex_slice, "q1", "q2")
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # q2 excluded and still ready: the send stays
     precreate_user_message_event(SID, client_id=cid("r1"))
     real_exists, missed = QuerySet.exists, []
 
@@ -205,7 +206,7 @@ def test_dedupe_hit_by_the_database_keeps_the_slice_transaction_usable(codex_sli
     assert state["batches"]["q1"]["status"] == "sent"
     # Written after the failed insert, in the same slice transaction.
     assert AsyncQuestionState.objects.get(session_id=SID).state == state
-    assert SessionItem.objects.filter(session_id=SID).count() == 2
+    assert SessionItem.objects.filter(session_id=SID).count() == 3
 
 
 def _attachments_only_line(client_id: str) -> dict:
@@ -229,7 +230,8 @@ def _attachments_only_line(client_id: str) -> dict:
     ],
 )
 def test_rejected_capture_counts_as_published(codex_slice, build):  # 36
-    open_live(codex_slice, "q1")
+    open_live(codex_slice, "q1", "q2")
+    # q2 excluded and still ready: the send stays.
     prepare_structured(SID, "r1", batch_ids=["q1"], attachments_only=True)
     assert "published" not in committed_state(SID)["sends"]["r1"]  # its skipped records wait for its line
     codex_slice.ingest([build(cid("r1"))])  # `_capture` returns for good

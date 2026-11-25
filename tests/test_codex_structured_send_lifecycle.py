@@ -1,40 +1,62 @@
-"""The lifecycle of a structured send: in-flight marks and outcome writes decided in memory.
+"""The lifecycle of a structured send: in-flight marks, outcome writes decided in memory, and its removal.
 
-Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.5 (when a send is recorded).
+Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.5 (when a send is recorded) and §5.9
+(lifetime of every kept item).
 """
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from asgiref.sync import sync_to_async
+from openai_codex.errors import JsonRpcError
+from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from tests.async_question_helpers import (
     ANSWER_Q1,
+    BEFORE_TIMELINE_SINCE,
     FIXED_AT,
+    FROZEN_AT,
     SID,
+    accept,
     agent_send_count,
+    assistant_line,
     cid,
     compute_only_apply,
+    drain_scheduled_removals,
     in_flight,
     open_question,
+    prepare_structured,
     put_state,
     raises_code,
+    ready,
+    recovery_publication,
+    removal_pending,
+    resolve_by_outside_line,
+    saved_turn_end_with_ref,
     send,
     state_with,
+    store_row,
     structured_submission,
+    table_count,
+    timeline_event_answers,
+    tombstone,
     user_line,
     writer_scope,
 )
 from twicc.agent import AgentState
+from twicc.agent.completion_types import NativeMessageRef
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session
-from twicc.core.services import question_live_set
+from twicc.core.models import AsyncQuestionState, Project, Session
+from twicc.core.services import async_questions, question_live_set
 from twicc.core.services.async_questions import record_send_outcome, send_outcome_needs_write
-from twicc.core.services.question_live_set import committed_state, has_uncertain_mark
+from twicc.core.services.question_live_set import bind_event_loop, committed_state, has_uncertain_mark, load_live_set
+from twicc.core.services.timeline_messages import recover_referenced_messages
 from twicc.providers.codex.agent import manager as manager_module
 from twicc.providers.codex.agent.manager import CodexAgentManager
+from twicc.providers.codex.question_rules import send_is_done
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.helpers import AgentSettings
 
@@ -67,6 +89,19 @@ def harness(monkeypatch):
     harness.send = send_message
     harness.agent_send_count = lambda: agent_send_count(harness)
     return harness
+
+
+def spy_end_checks(monkeypatch) -> list[tuple[str, str, bool]]:
+    """Each ``check_send_end`` call, as ``(session_id, request_id, in flight)``, then call through."""
+    calls = []
+    check = question_live_set.check_send_end
+
+    def recorded(session_id, request_id):
+        calls.append((session_id, request_id, question_live_set.in_flight(session_id, request_id)))
+        return check(session_id, request_id)
+
+    monkeypatch.setattr(question_live_set, "check_send_end", recorded)
+    return calls
 
 
 async def outcome_under_lock(submission: dict, status: str) -> None:
@@ -205,14 +240,17 @@ def test_marks_end_with_their_session():
 # -- In-flight mark ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("route", "outcome", "error"), [
-    ("scheduled", "accepted", None),
-    ("scheduled", "rejected", "rejected"),
-    ("scheduled", "uncertain", "send_uncertain"),
-    ("steer", "accepted", None),
-    ("steer", "uncertain", "send_uncertain"),
+@pytest.mark.parametrize(("route", "outcome", "error", "kept"), [
+    ("scheduled", "accepted", None, "accepted"),
+    ("scheduled", "rejected", -32602, None),  # the sender sees the explicit rejection itself
+    ("scheduled", "uncertain", "send_uncertain", "prepared"),
+    ("steer", "accepted", None, "accepted"),
+    # An explicit steer rejection falls back to a normal send (`_send_after_rejected_steer`): `_open_turn`
+    # writes `accepted`.
+    ("steer", "rejected", None, "accepted"),
+    ("steer", "uncertain", "send_uncertain", "prepared"),
 ])
-def test_in_flight_mark_covers_the_whole_send_path(harness, route, outcome, error):
+def test_in_flight_mark_covers_the_whole_send_path(harness, outcome_writes, route, outcome, error, kept):
     open_question(SID, "q1", line=1)
     seen = []
 
@@ -227,11 +265,42 @@ def test_in_flight_mark_covers_the_whole_send_path(harness, route, outcome, erro
             else:
                 with pytest.raises(Exception) as failure:
                     await in_flight(harness, "r1", payload=PAYLOAD, outcome=outcome, route=route, during=during)
-                if error == "send_uncertain":
-                    assert failure.value.code == "send_uncertain"
+                assert getattr(failure.value, "code", None) == error
 
     asyncio.run(scenario())
     assert seen == [True]
+    assert not question_live_set.in_flight(SID, "r1")
+    stored = committed_state(SID)["sends"].get("r1")
+    assert (stored["status"] if stored is not None else None) == kept
+    # One write: the agent's (`accepted`, or the `rejected` that removes the send); `uncertain` writes nothing.
+    assert len(outcome_writes) == (0 if kept == "prepared" else 1)
+
+
+def test_send_cancelled_after_its_prepare_commits_still_ends_its_mark(harness, monkeypatch):
+    """The mark is set before the prepare: a cancellation after the prepare committed still runs the end."""
+    open_question(SID, "q1", line=1)
+    prepare = async_questions.prepare_question_send
+    sending = {}
+
+    def prepare_then_cancel(*args, **kwargs):
+        prepared = prepare(*args, **kwargs)
+        sending["loop"].call_soon_threadsafe(sending["task"].cancel)  # while the send awaits the writer
+        return prepared
+
+    monkeypatch.setattr(async_questions, "prepare_question_send", prepare_then_cancel)
+    checks = spy_end_checks(monkeypatch)
+
+    async def scenario():
+        async with writer_scope():
+            sending["loop"] = asyncio.get_running_loop()
+            sending["task"] = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
+            with pytest.raises(asyncio.CancelledError):
+                await sending["task"]
+
+    asyncio.run(scenario())
+    assert committed_state(SID)["sends"]["r1"]["status"] == "prepared"  # the prepare committed
+    # The prepare commit checks it in flight, then the end of the send path checks it again.
+    assert checks == [(SID, "r1", True), (SID, "r1", False)]
     assert not question_live_set.in_flight(SID, "r1")
 
 
@@ -248,3 +317,248 @@ def test_plain_send_sets_no_in_flight_mark(harness, monkeypatch):
 
     asyncio.run(scenario())
     assert marked == []
+
+
+# -- Removal at the end of a structured send (design §5.5, §5.9; tests 8, 17, 21-23, 26, 30, 34, 41, 45) --
+
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.frozen_now_at(FROZEN_AT)
+def test_send_ends_on_publication_when_no_excluded_batch_is_ready(codex_slice):  # 8, 41
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+    accept(SID, "r1")
+    codex_slice.ingest([user_line("…", client_id=cid("r1"))])
+    assert "r1" not in committed_state(SID)["sends"]
+    assert "r1" not in AsyncQuestionState.objects.get(session_id=SID).state["sends"]
+
+
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.frozen_now_at(FROZEN_AT)
+def test_send_kept_for_excluded_batch_until_it_resolves(codex_slice):  # 17, 23
+    open_question(SID, "q1", line=1)
+    open_question(SID, "q2", line=2)
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # q2 excluded
+    accept(SID, "r1")
+    codex_slice.ingest([user_line("…", client_id=cid("r1"))])
+    assert committed_state(SID)["sends"]["r1"] == {
+        "request_id": "r1", "client_message_id": cid("r1"), "boundary": ANY, "status": "accepted", "published": True,
+    }
+    resolve_by_outside_line(SID, "q2")
+    assert "r1" not in committed_state(SID)["sends"]
+
+
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.frozen_now_at(FROZEN_AT)
+def test_text_only_send_keeps_skipped_records_until_consumed(codex_slice):  # 45
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"], answers=[])
+    accept(SID, "r1")
+    assert committed_state(SID)["sends"]["r1"]["answer_records"][0]["outcome"] == "skipped"
+    with CaptureQueriesContext(connection) as ctx:
+        codex_slice.ingest([user_line("text only", client_id=cid("r1"))])
+    assert timeline_event_answers(SID)[0][0]["outcome"] == "skipped"
+    assert "r1" not in committed_state(SID)["sends"]
+    assert table_count(ctx, "UPDATE", "core_asyncquestionstate") == 1  # removed in the consumption write
+
+
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.frozen_now_at(FROZEN_AT)
+def test_late_recovery_publication_and_no_per_slice_work(codex_slice, query_log):  # 26
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+    accept(SID, "r1")
+    codex_slice.ingest([user_line("…", client_id=cid("r1"), timestamp=BEFORE_TIMELINE_SINCE)])  # `_capture` skips
+    assert "published" not in committed_state(SID)["sends"]["r1"]
+    query_log.clear()
+    codex_slice.ingest([user_line("other"), assistant_line("ok")])
+    assert query_log.count("core_asyncquestionstate") == 0  # nothing per slice while it waits
+    saved_turn_end_with_ref(SID, NativeMessageRef("codex_client", cid("r1")))  # what `_saved_ref_groups` reads
+    with transaction.atomic():  # as the production caller `_apply_referenced_sources`
+        recover_referenced_messages(SID)
+    assert timeline_event_answers(SID)
+    assert "r1" not in committed_state(SID)["sends"]
+
+
+def test_compute_only_link_and_recovery_consumption_during_flight(harness, outcome_writes, removal_writes):  # 21, 22
+    open_question(SID, "q1", line=1)
+
+    async def during():
+        await compute_only_apply(SID, [user_line("…", client_id=cid("r1"))])  # link: `accepted`, q1 resolved
+        assert committed_state(SID)["sends"]["r1"]["status"] == "accepted"
+        await recovery_publication(SID, cid("r1"))  # consumption
+        assert "r1" not in committed_state(SID)["sends"]  # removed in the consumption write, during the flight
+
+    async def scenario():
+        async with writer_scope():
+            assert await in_flight(harness, "r1", payload=PAYLOAD, outcome="accepted", during=during) is True
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert outcome_writes == [] and removal_writes == []  # no outcome write, no deferred task
+
+
+def test_rejected_send_is_removed_at_first_rejected_write_and_sender_sees_it(harness, outcome_writes):  # 22
+    open_question(SID, "q1", line=1)
+
+    async def scenario():
+        async with writer_scope():
+            with pytest.raises(JsonRpcError) as failure:  # the sender sees the rejection
+                await in_flight(harness, "r1", payload=PAYLOAD, outcome="rejected")
+            assert failure.value.code == -32602
+
+    asyncio.run(scenario())
+    assert "r1" not in committed_state(SID)["sends"] and len(outcome_writes) == 1
+    assert committed_state(SID)["batches"]["q1"]["status"] == "ready"
+
+
+def test_deferred_removal_runs_once_outside_any_transaction(harness, removal_writes):  # 30, 34
+    # The gate holds the scheduled removal task before it takes the writer lock, so the second trigger
+    # below always runs while the first task is pending.
+    removal_writes.gate.clear()
+    open_question(SID, "q1", line=1)
+    empty = {"revision": 1, "batch_ids": [], "answers": []}  # structured: q1 excluded, published at prepare
+
+    async def during():
+        await compute_only_apply(SID, [user_line("outside reply")])  # resolves q1: facts (1), (2) now hold
+        assert committed_state(SID)["batches"]["q1"]["status"] == "sent"
+        assert "r1" in committed_state(SID)["sends"]  # (0) fails: in flight, not accepted
+        assert not removal_pending(SID, "r1")
+
+    async def scenario():
+        async with writer_scope():
+            with raises_code("send_uncertain"):
+                await in_flight(harness, "r1", payload=empty, outcome="uncertain", during=during)
+            assert removal_pending(SID, "r1")  # set at the end mark, task scheduled
+            question_live_set.check_send_end(SID, "r1")  # a second trigger while the task waits
+            removal_writes.gate.set()
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert "r1" not in committed_state(SID)["sends"]
+    assert "r1" not in AsyncQuestionState.objects.get(session_id=SID).state["sends"]
+    assert not removal_pending(SID, "r1")
+    # One task only (the `removal_pending` guard), outside any transaction.
+    assert [call["in_atomic_block"] for call in removal_writes] == [False]
+
+
+def test_done_sends_are_removed_at_load(harness, removal_writes):  # 34, Part A leftovers
+    store_row(SID, state_with(
+        tombstone("q1", "sent", "r1"),
+        send("r1", status="accepted", published=True),
+        send("r2", status="prepared", batch_ids=["q1"], published=True),  # legacy unlinked: waits for its line
+    ))
+
+    async def scenario():
+        async with writer_scope():
+            bind_event_loop(asyncio.get_running_loop())
+            await asyncio.to_thread(load_live_set)
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert list(committed_state(SID)["sends"]) == ["r2"]  # status condition of `send_is_done`
+    assert list(AsyncQuestionState.objects.get(session_id=SID).state["sends"]) == ["r2"]
+    assert len(removal_writes) == 1
+
+
+def test_closed_loop_schedules_nothing(harness):
+    put_state(SID, state_with(send("r1", status="accepted", published=True)))
+
+    async def bind():
+        bind_event_loop(asyncio.get_running_loop())
+
+    asyncio.run(bind())  # the loop closes at the end of `asyncio.run`
+    question_live_set.check_send_end(SID, "r1")
+    assert not removal_pending(SID, "r1")
+
+
+def test_failed_removal_clears_its_mark(harness, monkeypatch):
+    put_state(SID, state_with(send("r1", status="accepted", published=True)))
+
+    def fail(session_id, request_id):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(async_questions, "remove_done_send", fail)
+
+    async def scenario():
+        async with writer_scope():
+            question_live_set.check_send_end(SID, "r1")
+            assert removal_pending(SID, "r1")
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert not removal_pending(SID, "r1")
+    assert "r1" in committed_state(SID)["sends"]  # the next start-up check schedules it again
+
+
+@pytest.mark.parametrize(("entry", "batches", "done"), [
+    ({"status": "accepted", "batch_ids": ["q1"], "published": True}, {}, True),
+    ({"status": "accepted", "batch_ids": ["q1"]}, {}, False),  # (1) not published
+    ({"status": "accepted", "batch_ids": ["q1"], "excluded": ["q2"], "published": True}, {"q2": "ready"}, False),  # (2)
+    ({"status": "accepted", "batch_ids": ["q1"], "excluded": ["q2"], "published": True}, {"q2": "sent"}, True),
+    ({"status": "prepared", "batch_ids": ["q1"], "published": True}, {}, False),  # only an accepted send leaves
+    ({"status": "uncertain", "batch_ids": ["q1"], "published": True}, {}, False),
+    ({"status": "prepared", "excluded": ["q2"], "published": True}, {"q2": "sent"}, True),  # empty `batch_ids`
+    ({"status": "uncertain", "excluded": ["q2"], "published": True}, {"q2": "ready"}, False),
+])
+def test_send_is_done(entry, batches, done):
+    state = state_with(
+        *[ready(item_id, line=2) if status == "ready" else tombstone(item_id, status, "x")
+          for item_id, status in batches.items()],
+    )
+    assert send_is_done(state, send("r1", **entry)) is done
+
+
+def test_end_check_waits_for_the_end_of_a_non_accepted_send_path(harness):
+    put_state(SID, state_with(send("r1", status="prepared", excluded=["q2"], published=True)))
+    question_live_set.mark_in_flight(SID, "r1")
+
+    async def scenario():
+        async with writer_scope():
+            question_live_set.check_send_end(SID, "r1")
+            assert not removal_pending(SID, "r1")  # (0): in flight and not accepted
+            put_state(SID, state_with(send("r1", status="accepted", excluded=["q2"], published=True)))
+            assert removal_pending(SID, "r1")  # the commit of an `accepted` send checks it, even in flight
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert not removal_pending(SID, "r1")
+
+
+def test_load_drops_every_memory_mark(harness):
+    """The load runs once at the start: it replaces every session, so no mark of the memory survives it."""
+    store_row(SID, state_with(send("r1", status="prepared", batch_ids=["q1"])))
+    put_state(SID, state_with(send("r1", status="prepared", batch_ids=["q1"])))
+    question_live_set.mark_in_flight(SID, "r1")
+    question_live_set.mark_uncertain(SID, "r1")
+    load_live_set()
+    assert not question_live_set.in_flight(SID, "r1") and not has_uncertain_mark(SID, "r1")
+
+
+def test_removal_mark_ends_with_its_session(harness):
+    async def scenario():
+        async with writer_scope():
+            put_state(SID, state_with(send("r1", status="accepted", published=True)))  # done: scheduled
+            assert removal_pending(SID, "r1")
+            question_live_set._drop((SID,))
+            assert not removal_pending(SID, "r1")
+            await drain_scheduled_removals()  # the task finds no stored send: no read
+
+    asyncio.run(scenario())
+
+
+def test_deferred_removal_checks_the_facts_again_on_the_row(harness, removal_writes):
+    """The task decides on the row it writes: a row where the send is not done keeps it."""
+    removal_writes.gate.clear()
+    kept = state_with(ready("q2", line=2), send("r1", status="accepted", excluded=["q2"], published=True))
+
+    async def scenario():
+        async with writer_scope():
+            put_state(SID, state_with(send("r1", status="accepted", published=True)))  # done in memory
+            assert removal_pending(SID, "r1")
+            await sync_to_async(store_row)(SID, kept)  # the row: q2 still ready, so r1 is not done
+            removal_writes.gate.set()
+            await drain_scheduled_removals()
+
+    asyncio.run(scenario())
+    assert len(removal_writes) == 1
+    assert AsyncQuestionState.objects.get(session_id=SID).state == kept

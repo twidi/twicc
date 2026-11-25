@@ -350,8 +350,10 @@ async def run_server(port: int):
     # The in-memory question live set (design 2026-11-24-codex-question-state §5.4): built
     # before the watcher, the initial sync and the timeline tasks start, so the first source
     # line already finds every question session and pending structured send. No fallback: a
-    # load failure stops the startup.
+    # load failure stops the startup. The loop is bound first: the load schedules the removal
+    # of the structured sends that ended (§5.5).
     from twicc.core.services import question_live_set
+    question_live_set.bind_event_loop(asyncio.get_running_loop())
     await asyncio.to_thread(question_live_set.load_live_set)
 
     # Cross-provider search lifecycle event: set once ``init_search_index()``

@@ -191,6 +191,9 @@ def record_startup_calls(monkeypatch, *, load_error: Exception | None = None) ->
     def start_timeline_signal(loop):
         order.append("start_timeline_signal")
 
+    def bind_event_loop(loop):
+        order.append("bind_event_loop")
+
     async def start_all(shutdown_event, search_index_ready):
         order.append("start_all")
 
@@ -198,6 +201,7 @@ def record_startup_calls(monkeypatch, *, load_error: Exception | None = None) ->
         raise _UvicornReached
 
     monkeypatch.setattr(question_live_set, "load_live_set", load)
+    monkeypatch.setattr(question_live_set, "bind_event_loop", bind_event_loop)
     monkeypatch.setattr(run, "start_timeline_signal", start_timeline_signal)
     monkeypatch.setattr(run, "stop_timeline_signal", lambda: None)
     monkeypatch.setattr(run, "start_title_auto_task", task_starter("start_title_auto_task"))
@@ -247,6 +251,8 @@ def run_until_uvicorn() -> None:
 def test_live_set_loaded_before_orchestrators(monkeypatch):
     order = record_startup_calls(monkeypatch)
     run_until_uvicorn()
+    # The loop is bound first: the load schedules the removal of the structured sends that ended.
+    assert order.index("bind_event_loop") < order.index("load_live_set")
     assert order.index("load_live_set") < order.index("start_timeline_signal") < order.index("start_all")
     assert order.index("load_live_set") < order.index("start_title_auto_task")
     assert order.index("load_live_set") < order.index("start_timeline_decision_task")
@@ -258,7 +264,7 @@ def test_live_set_load_failure_stops_the_startup(monkeypatch):
     server = getattr(run, "_run_server", run.run_server)
     with pytest.raises(OSError, match="disk"):
         asyncio.run(asyncio.wait_for(server(0), timeout=10))
-    assert order == ["load_live_set"]
+    assert order == ["bind_event_loop", "load_live_set"]
 
 
 # -- Gates and hint ------------------------------------------------------------------------------

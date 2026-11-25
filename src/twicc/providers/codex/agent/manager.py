@@ -387,9 +387,10 @@ class CodexAgentManager(BaseAgentManager):
         Every send with input gets its TwiCC client id here, at its admission (design §5.3). Only a
         structured send (``async_questions`` with selected batches, or with ready batches) is stored
         before its delivery; a plain send builds its ``submission`` in memory and reads nothing (§5.5).
-        Fences and repeated request ids are decided from the live set. A stored structured send is marked
-        in flight from its prepare until this path ends, on every route, still under the session gate. Its
-        outcome writes are decided in memory first (``send_outcome_needs_write``).
+        Fences and repeated request ids are decided from the live set. A structured send is marked in
+        flight from just before its prepare until this path ends, on every route, still under the session
+        gate; the end of the mark runs its end check (design §5.5). Its outcome writes are decided in
+        memory first (``send_outcome_needs_write``).
 
         ``content`` (committed composer attachments) carries the raw user text;
         once the question answers are folded into the final text, the content's
@@ -464,14 +465,16 @@ class CodexAgentManager(BaseAgentManager):
                     validate_question_answers(snapshot, async_questions)
                     # An empty selection excludes every ready batch: structured only when one is ready.
                     if async_questions["batch_ids"] or snapshot["batches"]:
+                        # Marked before the prepare: a cancellation after the prepare committed still
+                        # ends the mark and runs the end check (a send that was never stored is a no-op).
+                        question_live_set.mark_in_flight(session_id, request_id)
+                        in_flight = True
                         prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
                             session_id, text, async_questions, request_id=request_id, client_id=client_id,
                             at=admitted.isoformat(),
                         ))
                         text = prepared.text
                         submission = {**prepared.submission, "recorded": True, "origin": "human"}
-                        question_live_set.mark_in_flight(session_id, request_id)
-                        in_flight = True
                         if content is not None:
                             content = content._replace(user_text=text)
                 except ValueError as exc:

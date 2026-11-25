@@ -18,8 +18,16 @@ without DB access, whether a session must read or write its row. Design:
   became unknown while it was ``prepared``. The row keeps ``prepared``: no reader of the row tells the two
   apart, and the mark keeps the rank guard (a later ``rejected`` never removes it). An ``uncertain`` mark
   ends when its send leaves ``prepared`` (linked, accepted or removed) or with its session.
+- The end of a structured send (§5.5, §5.9): every write removes the done sends in that write
+  (``send_is_done`` and ``end_allowed``). ``check_send_end`` covers the send that a write could not remove
+  because its send path still ran: it runs at the end mark of that path, at every commit, and at the load.
+  A done send still stored gets the ``removal_pending`` mark and one event-loop task that removes it under
+  the writer lock (``removal_task``). A loop that is not bound or is closed schedules nothing: the next
+  load checks it again.
 """
 
+import asyncio
+import logging
 import threading
 from collections.abc import Callable, Iterable
 from copy import deepcopy
@@ -27,7 +35,9 @@ from typing import NamedTuple
 
 from django.db import transaction
 
-from twicc.providers.codex.question_rules import _LINKABLE, ready_batches, ready_not_after, snapshot_of
+from twicc.providers.codex.question_rules import _LINKABLE, ready_batches, ready_not_after, send_is_done, snapshot_of
+
+logger = logging.getLogger(__name__)
 
 
 class _Entry(NamedTuple):
@@ -45,6 +55,11 @@ _fences: dict[str, frozenset[str]] = {}
 # delivery is unknown, by session.
 _in_flight: dict[str, frozenset[str]] = {}
 _uncertain: dict[str, frozenset[str]] = {}
+# Memory only (design §5.5): the done sends whose deferred removal is scheduled, by session; the loop that
+# runs those removals (bound at the server start, before the load), and the tasks it runs.
+_removal_pending: dict[str, frozenset[str]] = {}
+_loop: asyncio.AbstractEventLoop | None = None
+_removal_tasks: set[asyncio.Task] = set()
 
 
 def _entry_of(state: dict) -> _Entry:
@@ -69,6 +84,9 @@ def load_live_set() -> None:
     """Replace the whole set with the committed rows: one query on the whole table.
 
     A row that is not schema 2 stops the load: the set never starts from rows it cannot read.
+    It runs once, at the server start, before any send path: it replaces every session, so it drops every
+    mark of the memory too. Then it runs the end check of every stored send (``check_send_end``): a
+    removal lost with the previous process is scheduled again, on the loop ``bind_event_loop`` bound.
     """
     from twicc.core.models import AsyncQuestionState
 
@@ -82,15 +100,24 @@ def load_live_set() -> None:
     with _lock:
         _entries.clear()
         _entries.update(entries)
+        _in_flight.clear()
+        _uncertain.clear()
+        _removal_pending.clear()
+    for session_id, entry in entries.items():
+        _check_sends(session_id, entry)
 
 
 def reset_live_set() -> None:
-    """An empty, loaded set, without fences nor marks (tests)."""
+    """An empty, loaded set, without fences, marks nor bound loop (tests)."""
+    global _loop
     with _lock:
         _entries.clear()
         _fences.clear()
         _in_flight.clear()
         _uncertain.clear()
+        _removal_pending.clear()
+        _loop = None
+        _removal_tasks.clear()
 
 
 def _is_prepared(session_id: str, request_id: str) -> bool:
@@ -116,6 +143,9 @@ def _store(session_id: str, entry: _Entry) -> None:
     with _lock:
         _entries[session_id] = entry
         _keep_prepared_marks(session_id)
+    # A send path can end between the write and its commit: the write kept the send, the end mark saw the
+    # previous state.
+    _check_sends(session_id, entry)
 
 
 def _replace(session_id: str, state: dict) -> None:
@@ -130,6 +160,7 @@ def _drop(session_ids: tuple[str, ...]) -> None:
             _fences.pop(session_id, None)
             _in_flight.pop(session_id, None)
             _uncertain.pop(session_id, None)
+            _removal_pending.pop(session_id, None)
 
 
 def replace_on_commit(session_id: str, state: dict) -> None:
@@ -228,18 +259,42 @@ def mark_in_flight(session_id: str, request_id: str) -> None:
 
 
 def end_in_flight(session_id: str, request_id: str) -> None:
-    """The send path of ``request_id`` ends: it leaves the session gate, after its last outcome write."""
+    """The send path of ``request_id`` ends: it leaves the session gate, after its last outcome write.
+
+    Then the end check runs: a send whose facts completed during its flight can leave now.
+    """
     with _lock:
-        marks = _in_flight.get(session_id, frozenset()) - {request_id}
-        if marks:
-            _in_flight[session_id] = marks
-        else:
-            _in_flight.pop(session_id, None)
+        _remove_mark(_in_flight, session_id, request_id)
+    check_send_end(session_id, request_id)
 
 
 def in_flight(session_id: str, request_id: str) -> bool:
     with _lock:
         return request_id in _in_flight.get(session_id, ())
+
+
+def _remove_mark(marks: dict[str, frozenset[str]], session_id: str, request_id: str) -> None:
+    """Remove ``request_id`` from the marks of ``session_id``; the caller holds ``_lock``."""
+    kept = marks.get(session_id, frozenset()) - {request_id}
+    if kept:
+        marks[session_id] = kept
+    else:
+        marks.pop(session_id, None)
+
+
+def _path_allows_end(session_id: str, request_id: str, status: str) -> bool:
+    """End condition (0): the send path ended, or the status is ``accepted``; the caller holds ``_lock``."""
+    return status == "accepted" or request_id not in _in_flight.get(session_id, ())
+
+
+def end_allowed(session_id: str, request_id: str, status: str) -> bool:
+    """End condition (0) of the structured send ``request_id`` with the stored ``status`` (design §5.9).
+
+    Its send path ended, or its status is already ``accepted`` (final; a later outcome write on a missing
+    send is a no-op).
+    """
+    with _lock:
+        return _path_allows_end(session_id, request_id, status)
 
 
 def mark_uncertain(session_id: str, request_id: str) -> None:
@@ -252,6 +307,85 @@ def mark_uncertain(session_id: str, request_id: str) -> None:
 def has_uncertain_mark(session_id: str, request_id: str) -> bool:
     with _lock:
         return request_id in _uncertain.get(session_id, ())
+
+
+# -- End of a structured send (§5.5) --------------------------------------------------------------
+
+
+def bind_event_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """The loop that runs the deferred removals; the server binds it before ``load_live_set``."""
+    global _loop
+    with _lock:
+        _loop = loop
+
+
+def _check_sends(session_id: str, entry: _Entry) -> None:
+    for request_id in entry.state["sends"]:
+        check_send_end(session_id, request_id)
+
+
+def check_send_end(session_id: str, request_id: str) -> None:
+    """Schedule the removal of the stored send ``request_id`` when it is done; memory only.
+
+    Done: ``send_is_done`` and end condition (0). A send with a scheduled removal (``removal_pending``)
+    schedules nothing more. The task runs on the bound loop (``call_soon_threadsafe``: a commit callback
+    can run on the compute worker thread while the writer lock is still held, and the lock is not
+    reentrant). Without a loop, or with a closed one, nothing is scheduled: the next load checks again.
+    """
+    with _lock:
+        entry = _entries.get(session_id)
+        send = entry.state["sends"].get(request_id) if entry is not None else None
+        if (
+            send is None
+            or request_id in _removal_pending.get(session_id, ())
+            or not _path_allows_end(session_id, request_id, send["status"])
+            or not send_is_done(entry.state, send)
+        ):
+            return
+        loop = _loop
+        if loop is None or loop.is_closed():
+            return
+        _removal_pending[session_id] = _removal_pending.get(session_id, frozenset()) | {request_id}
+    try:
+        loop.call_soon_threadsafe(schedule_removal, session_id, request_id)
+    except RuntimeError:  # The loop closed meanwhile (shutdown).
+        _end_removal(session_id, request_id)
+
+
+def _end_removal(session_id: str, request_id: str) -> None:
+    with _lock:
+        _remove_mark(_removal_pending, session_id, request_id)
+
+
+def schedule_removal(session_id: str, request_id: str) -> None:
+    """Start the removal task of ``request_id``; runs on the bound loop."""
+    task = asyncio.get_running_loop().create_task(removal_task(session_id, request_id))
+    _removal_tasks.add(task)
+    task.add_done_callback(_removal_tasks.discard)
+
+
+async def removal_task(session_id: str, request_id: str) -> None:
+    """Remove the done send under the writer lock (``remove_done_send`` checks it again on the row).
+
+    The ``removal_pending`` mark ends with the task, on success or failure: a failed removal is checked
+    again by the next load.
+    """
+    from asgiref.sync import sync_to_async
+
+    from twicc.core.services import async_questions
+    from twicc.providers.db_writer import run_under_db_write_lock
+
+    try:
+        await run_under_db_write_lock(lambda: sync_to_async(async_questions.remove_done_send)(session_id, request_id))
+    except Exception:
+        logger.exception("Cannot remove the done structured send %s of session %s", request_id, session_id)
+    finally:
+        _end_removal(session_id, request_id)
+
+
+def removal_pending(session_id: str, request_id: str) -> bool:
+    with _lock:
+        return request_id in _removal_pending.get(session_id, ())
 
 
 def send_status(session_id: str, request_id: str) -> str | None:

@@ -281,7 +281,7 @@ def test_a_mid_turn_steer_carries_images_then_manifest_then_the_answers_folded_o
     from openai_codex.generated.v2_all import TurnSteerResponse
     from twicc.providers.codex.agent.agent import CodexAgent
 
-    from tests.test_codex_async_question_send import runtime_agent
+    from tests.async_question_helpers import runtime_agent
 
     async def commit(plan, *, session_id, text):
         harness.commits.append(text)

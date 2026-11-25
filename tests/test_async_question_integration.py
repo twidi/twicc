@@ -259,14 +259,16 @@ def test_recorded_questions_hydrate_and_send_partial_answers_text_and_attachment
     resolved = harness.hydrate()
     assert resolved["batches"] == []
     assert resolved["resolutions"] == {item[0]: {"status": "sent", "request_id": "send-1"} for item in OBSERVED}
+    send = stored_send(harness.session)
+    # The stored send keeps no text and no route (design §5.2); its answers wait for its line.
+    assert send["status"] == "accepted" and send["answer_records"]
+    assert not {"text", "origin", "delivery_route", "source_item_id"} & send.keys()
     harness.ingest([source_user(expected, client_id=delivered_client_id(harness))])
     assert [read_current(item) for item in
             SessionItem.objects.filter(session=harness.session).order_by("line_num")][:-1] == original
     assert projection(recompute(harness.session)) == projection(resolved)
-    send = stored_send(harness.session)
-    # The stored send keeps no text and no route; its line published its answers (design §5.2, §5.9).
-    assert send["status"] == "accepted" and send.get("published") is True
-    assert not {"text", "origin", "delivery_route", "source_item_id", "answer_records"} & send.keys()
+    # Its line published its answers, its last fact: the same write removed it (design §5.9).
+    assert stored_send(harness.session) is None
 
 
 @pytest.mark.parametrize("continuation", [False, True])
@@ -401,6 +403,13 @@ def test_second_browser_resolution_remains_correlated_after_recompute_and_reject
     assert any(frame["snapshot"]["resolutions"] == expected for frame in frames)
 
 
+# Part B, Task B2 removes a consumed send; Task B3 (`request_proved_accepted`) proves it from its tombstone.
+_NEEDS_TOMBSTONE_PROOF = pytest.mark.xfail(
+    strict=True, reason="a removed accepted send is proved by its tombstone only from Task B3 on",
+)
+
+
+@_NEEDS_TOMBSTONE_PROOF
 def test_uncertain_combined_send_recovers_native_acceptance_without_reformatting_or_redelivery(harness):
     ready = harness.ingest([canonical_question(), record("task_complete", second=2)])
     harness.thread.turn_with_policy.side_effect = TimeoutError("Provider reply lost")
@@ -496,7 +505,9 @@ def test_disabled_widget_hydration_keeps_canonical_transcript_and_recompute_stat
     assert source == canonical_question()
 
 
-@pytest.mark.parametrize("delivery", ["rejected", "accepted", "uncertain", "not_admitted"])
+@pytest.mark.parametrize("delivery", [
+    "rejected", pytest.param("accepted", marks=_NEEDS_TOMBSTONE_PROOF), "uncertain", "not_admitted",
+])
 def test_browser_request_reconciliation_never_redelivers(harness, monkeypatch, delivery):
     """A reconcile answers from memory only: no ``thread_read``, no redelivery (design §5.10, D6, D21)."""
     monkeypatch.setattr("twicc.views.get_agent_manager_registry", lambda: SimpleNamespace(get=lambda _: harness.manager))

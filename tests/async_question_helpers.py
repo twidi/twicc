@@ -476,7 +476,12 @@ def raises_code(code: str):
 
 @asynccontextmanager
 async def writer_scope():
-    """Own the DB writer for a scenario: start it only when stopped, stop only a writer started here."""
+    """Own the DB writer for a scenario: start it only when stopped, stop only a writer started here.
+
+    It also binds the scenario loop to the live set, as the server start does: an end check can then
+    schedule its deferred removal (``drain_scheduled_removals`` runs it).
+    """
+    question_live_set.bind_event_loop(asyncio.get_running_loop())
     owner = not db_writer.is_db_writer_started()
     if owner:
         db_writer.start_db_writer()
@@ -495,13 +500,108 @@ def outcome_writes(monkeypatch) -> list[dict]:
     return spy(monkeypatch, async_questions, "record_send_outcome")
 
 
+class RemovalWrites(list):
+    """The calls of ``remove_done_send``, each with ``connection.in_atomic_block`` at its entry.
+
+    ``gate`` (set by default) holds every scheduled removal task before it takes the writer lock: a held
+    task owns neither the writer lock nor an asgiref thread.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+
+@pytest.fixture
+def removal_writes(monkeypatch) -> RemovalWrites:
+    from django.db import connection
+
+    from twicc.core.services import async_questions
+
+    calls = RemovalWrites()
+    remove = async_questions.remove_done_send
+
+    def recorded(session_id: str, request_id: str) -> None:
+        calls.append({"session_id": session_id, "request_id": request_id, "in_atomic_block": connection.in_atomic_block})
+        return remove(session_id, request_id)
+
+    monkeypatch.setattr(async_questions, "remove_done_send", recorded)
+    task = question_live_set.removal_task
+
+    async def gated(session_id: str, request_id: str) -> None:
+        await calls.gate.wait()
+        await task(session_id, request_id)
+
+    monkeypatch.setattr(question_live_set, "removal_task", gated)
+    return calls
+
+
+async def drain_scheduled_removals() -> None:
+    """Run every deferred removal the end checks scheduled on the running loop, until none is left."""
+    await asyncio.sleep(0)  # The callbacks of ``call_soon_threadsafe`` create the tasks.
+    while tasks := set(question_live_set._removal_tasks):
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0)
+
+
+def removal_pending(session_id: str, request_id: str) -> bool:
+    """The live-set mark of a scheduled removal of ``request_id``."""
+    return question_live_set.removal_pending(session_id, request_id)
+
+
 # -- In-flight structured send (a real agent over a fake SDK) -----------------------------------
+
+
+def runtime_agent(harness):
+    """A real ``CodexAgent`` of ``harness.session`` over a fake SDK, registered on ``harness.manager``.
+
+    Returns ``(agent, sdk, thread, turn)``: ``thread.turn_with_policy`` returns ``turn``, whose stream
+    ends when ``turn.finished`` is set.
+    """
+    from unittest.mock import AsyncMock
+
+    from openai_codex import TextInput
+
+    from twicc.agent import AgentState
+    from twicc.providers.codex.agent.agent import CodexAgent
+    from twicc.providers.helpers import AgentSettings
+
+    sdk = SimpleNamespace(
+        _client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=None)), _ensure_initialized=AsyncMock()
+    )
+    turn = SimpleNamespace(id="physical-turn", thread_id=harness.session.id, _codex=sdk)
+    turn.finished = asyncio.Event()
+
+    async def stream():
+        await turn.finished.wait()
+        if False:
+            yield
+
+    turn.stream = stream
+    thread = SimpleNamespace(id=harness.session.id, turn_with_policy=AsyncMock(return_value=turn))
+    agent = CodexAgent(
+        harness.session.id, harness.session.project_id, "/tmp", AgentSettings(permission_mode="yolo"), sdk, thread
+    )
+    agent._set_state(AgentState.USER_TURN)
+    agent._notify_state_change = AsyncMock()
+    agent._broadcast_stream_event = AsyncMock()
+    agent._handle_error = AsyncMock()
+    agent._build_turn_input = AsyncMock(return_value=[TextInput("next")])
+    agent.apply_agent_settings = AsyncMock()
+    harness.manager._agents[harness.session.id] = agent
+    return agent, sdk, thread, turn
+
+
+async def stop_turn(agent) -> None:
+    """Cancel the turn task of ``agent`` and wait for its end."""
+    if agent._turn_task:
+        agent._turn_task.cancel()
+        await asyncio.gather(agent._turn_task, return_exceptions=True)
 
 
 def _runtime(harness):
     """The real agent of ``harness``, built at its first in-flight send, then kept on ``harness.runtime``."""
-    from tests.test_codex_async_question_send import runtime_agent
-
     if getattr(harness, "runtime", None) is None:
         harness.runtime = runtime_agent(harness)
         harness.steer_requests = []
@@ -527,7 +627,6 @@ async def in_flight(harness, request_id: str, *, payload: dict, outcome: str, ro
     from openai_codex.errors import JsonRpcError
     from openai_codex.generated.v2_all import TurnSteerResponse
 
-    from tests.test_codex_async_question_send import stop_turn
     from twicc.agent import AgentState
     from twicc.providers.helpers import AgentSettings
 
@@ -574,7 +673,9 @@ async def in_flight(harness, request_id: str, *, payload: dict, outcome: str, ro
             waiting = asyncio.create_task(entered.wait())
             await asyncio.wait({sending, waiting}, return_when=asyncio.FIRST_COMPLETED)
             waiting.cancel()
-            if entered.is_set() and during is not None:
+            if during is not None:
+                # A send that ends before its provider call would make ``during`` a vacuous check.
+                assert entered.is_set(), "the send ended before its provider call"
                 await during()
             release.set()
             return await sending
@@ -683,6 +784,13 @@ def timeline_event_answers(session_id: str) -> list[list[dict]]:
 
     events = TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.USER_MESSAGE_SENT).order_by("id")
     return [event.data["answers"] for event in events if "answers" in event.data]
+
+
+def saved_turn_end_with_ref(session_id: str, ref) -> None:
+    """A saved ``turn.ended`` event that names ``ref`` (a ``NativeMessageRef``), as ``_saved_ref_groups`` reads it."""
+    from twicc.core.services.session_timeline import record_event_sync
+
+    record_event_sync("turn.ended", session_id=session_id, actor="agent", data={"message_refs": [ref._asdict()]})
 
 
 def user_dedupe_key(session, records: list[dict]) -> str:

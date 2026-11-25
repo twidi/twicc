@@ -199,7 +199,8 @@ def test_codex_async_answers_attach_to_their_message(live_session):
     data = f.events()[0].data
     assert data['answers'] == [RECORD] and data['answers_typed_text'] == 'and also this'
     assert data['text'] == 'formatted answers\n\nand also this'
-    assert AsyncQuestionState.objects.get(session_id=f.session.id).state['sends']['client']['published'] is True
+    # Its publication was its last fact: the same write removed it (design §5.9).
+    assert 'client' not in AsyncQuestionState.objects.get(session_id=f.session.id).state['sends']
 
 
 def test_a_prepared_structured_send_attaches_its_answers(live_session):
@@ -216,9 +217,10 @@ def test_a_prepared_structured_send_attaches_its_answers(live_session):
     assert (entry['question'], entry['status'], entry['options']) == ('Keep the menu?', 'answered', ['No'])
     assert data['answers_typed_text'] == 'Hello'
     assert data['text'] == prepared.text
-    # The line linked the send and its publication consumed the records, in the slice's one write.
-    send = AsyncQuestionState.objects.get(session_id=f.session.id).state['sends']['client']
-    assert send['status'] == 'accepted' and send['published'] is True and 'answer_records' not in send
+    # The line linked the send (q1 resolved by it) and its publication consumed it: the slice's one write
+    # removed it (design §5.9).
+    state = AsyncQuestionState.objects.get(session_id=f.session.id).state
+    assert state['batches']['q1']['request_id'] == 'client' and 'client' not in state['sends']
 
 
 def test_a_message_without_an_exact_send_has_no_answers(live_session):
