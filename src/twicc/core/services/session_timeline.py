@@ -117,7 +117,27 @@ def resolve_provider(session_id: str | None, *, explicit=None, data: dict | None
         return None
 
 
-def record_event_sync(
+class EventWrite(NamedTuple):
+    """The result of :func:`record_event_sync_outcome`.
+
+    ``outcome`` is ``"created"`` (this call inserted ``event``), ``"found"`` (the event already exists:
+    a ``dedupe_key`` hit, ``event`` is ``None``; or a final-message resolution that returns its ending)
+    or ``"failed"`` (nothing written, ``event`` is ``None``).
+    """
+
+    event: TimelineEvent | None
+    outcome: str
+
+
+def record_event_sync(kind: str, **kwargs) -> TimelineEvent | None:
+    """Write one event. Returns the row, or ``None`` on failure or dedupe hit. Never raises.
+
+    Same arguments and rules as :func:`record_event_sync_outcome`, which tells the three results apart.
+    """
+    return record_event_sync_outcome(kind, **kwargs).event
+
+
+def record_event_sync_outcome(
     kind: str,
     *,
     session_id: str | None = None,
@@ -132,8 +152,8 @@ def record_event_sync(
     data: dict | None = None,
     dedupe_key: str | None = None,
     final_message_resolution: dict | None = None,
-) -> TimelineEvent | None:
-    """Write one event. Returns the row, or ``None`` on failure or dedupe hit.
+) -> EventWrite:
+    """Write one event. Returns an :class:`EventWrite`: created, found (dedupe hit) or failed. Never raises.
 
     Who caused the event (design section 5, *Precedence*): a captured full ``origin`` keeps its four
     fields; else an explicit ``actor`` (system and non-request writers) gives NULL origin fields; else
@@ -151,14 +171,16 @@ def record_event_sync(
     dedupe hit, not on a failure) the timeline signal is requested for when the transaction commits.
 
     ``final_message_resolution`` never inserts. It resolves only the exact existing normal ending's
-    pending final metadata. Success or identical replay returns that ending; failure returns ``None``.
-    Only a changed resolution requests the timeline signal. Call under existing writer admission.
+    pending final metadata. Success or identical replay returns that ending as ``found``; failure is
+    ``failed``. Only a changed resolution requests the timeline signal. Call under existing writer
+    admission.
     """
     try:
         if final_message_resolution is not None:
-            return _resolve_final_message(kind, session_id=session_id, project_id=project_id,
+            ending = _resolve_final_message(kind, session_id=session_id, project_id=project_id,
                 provider=provider, occurred_at=occurred_at, dedupe_key=dedupe_key,
                 resolution=final_message_resolution)
+            return EventWrite(ending, "failed" if ending is None else "found")
         resolved = resolve_event_origin(actor, origin)
         if kind in STARTED_OF:
             data = inherit_started_fields(kind, data, _open_started_data(session_id, kind))
@@ -170,7 +192,7 @@ def record_event_sync(
                 dedupe_key is not None
                 and TimelineEvent.objects.filter(session_id=session_id, dedupe_key=dedupe_key).exists()
             ):
-                return None
+                return EventWrite(None, "found")
             event = TimelineEvent.objects.create(
                 session_id=session_id,
                 project_id=project_id,
@@ -185,16 +207,31 @@ def record_event_sync(
                 **origin_columns(resolved),
             )
         timeline_signal.poke_on_commit()
-        return event
+        return EventWrite(event, "created")
     except IntegrityError:
-        if dedupe_key is not None:
+        if dedupe_key is not None and _dedupe_row_exists(session_id, dedupe_key):
             logger.debug("Timeline event %s deduplicated by the database for %s", kind, session_id)
-        else:
-            logger.exception("Timeline event %s could not be written for session %s", kind, session_id)
-        return None
+            return EventWrite(None, "found")
+        logger.exception("Timeline event %s could not be written for session %s", kind, session_id)
+        return EventWrite(None, "failed")
     except Exception:
         logger.exception("Timeline event %s could not be written for session %s", kind, session_id)
-        return None
+        return EventWrite(None, "failed")
+
+
+def _dedupe_row_exists(session_id: str | None, dedupe_key: str) -> bool:
+    """Whether the row an ``IntegrityError`` collided with holds this ``dedupe_key``. Never raises.
+
+    Runs only after a failed insert with a key (a concurrent writer won the race, or another
+    constraint failed), so it costs one query on a rare path. The failed savepoint is already rolled
+    back: the caller's transaction is usable. Another violation (NOT NULL, CHECK, FK) with no such row
+    is a failure, not a dedupe hit.
+    """
+    try:
+        return TimelineEvent.objects.filter(session_id=session_id, dedupe_key=dedupe_key).exists()
+    except Exception:
+        logger.exception("Timeline dedupe check failed for session %s", session_id)
+        return False
 
 
 def _resolve_final_message(kind, *, session_id, project_id, provider, occurred_at, dedupe_key, resolution):
