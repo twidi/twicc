@@ -67,7 +67,7 @@ def question(item_id: str, *, line: int | None = None, at: datetime = Q_AT) -> Q
         QUESTION_TURN_ID,
         item_id,
         line,
-        {"source": "jsonl", "questions": _questions()},
+        {"questions": _questions()},
     )
 
 

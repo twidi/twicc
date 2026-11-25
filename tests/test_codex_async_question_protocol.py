@@ -130,7 +130,6 @@ def test_canonical_message_opens_one_batch_keyed_by_its_item_id(item_id, second,
             "type": "event_msg",
             "payload": {"type": "item_completed", "turn_id": "t1", "thread_id": "session", "item": item},
         },
-        source="jsonl",
         at=at(second),
         line=line,
     )
@@ -144,29 +143,28 @@ def test_canonical_message_opens_one_batch_keyed_by_its_item_id(item_id, second,
     assert orjson.loads(orjson.dumps(state)) == state
 
 
+def completed(item: dict) -> dict:
+    return {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t1", "item": item}}
+
+
 @pytest.mark.parametrize(
     "item",
     [
-        {"type": "agentMessage", "id": "q", "text": "A question?"},
-        {"type": "agentMessage", "id": "q", "delivery": "sync", "questions": [{"title": "Q"}]},
-        {"type": "agentMessage", "id": "", "delivery": "async", "questions": [{"title": "Q"}]},
+        {"type": "AgentMessage", "id": "q", "text": "A question?"},
+        {"type": "AgentMessage", "id": "q", "delivery": "sync", "questions": [{"title": "Q"}]},
+        {"type": "AgentMessage", "id": "", "delivery": "async", "questions": [{"title": "Q"}]},
         {"type": "CommandExecution", "id": "q", "delivery": "async", "questions": [{"title": "Q"}]},
-        {"type": "agentMessage", "id": "q", "delivery": "async", "questions": [None]},
+        {"type": "AgentMessage", "id": "q", "delivery": "async", "questions": [None]},
     ],
 )
 def test_non_question_items_are_ignored(item):
-    assert question_fact({"method": "item/completed", "params": {"item": item}}, source="sdk", at=at(1)) is None
+    assert question_fact(completed(item), at=at(1)) is None
 
 
-def test_started_sdk_and_non_completed_canonical_items_are_ignored():
-    item = {"type": "agentMessage", "id": "q", "delivery": "async", "questions": [{"title": "Q"}]}
-    assert question_fact({"method": "item/started", "params": {"item": item}}, source="sdk", at=at(1)) is None
-    assert (
-        question_fact(
-            {"type": "event_msg", "payload": {"type": "item_started", "item": item}}, source="jsonl", at=at(1)
-        )
-        is None
-    )
+def test_non_completed_canonical_items_are_ignored():
+    item = {"type": "AgentMessage", "id": "q", "delivery": "async", "questions": [{"title": "Q"}]}
+    assert question_fact(completed(item), at=at(1)) is not None
+    assert question_fact({"type": "event_msg", "payload": {"type": "item_started", "item": item}}, at=at(1)) is None
 
 
 # -- Source lines in every arrival order (service on stored rows, R1 scan) -----------------------
@@ -280,7 +278,7 @@ def test_internal_continuation_line_keeps_questions_ready():
     assert continuation.data["origin"] == "internal"
     state = apply_group(new_state(1), [question("q1", line=10), continuation]).state
     assert statuses(state) == {"q1": "ready"}
-    state = apply_group(state, [question("q2", line=14, at=AT)]).state
+    state = apply_group(state, [question("q2", line=14, at=AT)._replace(turn_id="t2")]).state
     assert statuses(state) == {"q1": "ready", "q2": "ready"}
 
 
@@ -514,7 +512,7 @@ def test_formatter_preserves_content_and_uses_a_safe_colon_marker(newline):
     )
 
 
-@pytest.mark.parametrize("separator", [" ", " "])
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
 def test_formatter_does_not_treat_unicode_separators_as_markdown_line_endings(separator):
     title = f"Choose?{separator}:::::"
     value = f"First{separator}:::"

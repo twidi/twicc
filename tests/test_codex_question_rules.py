@@ -387,7 +387,7 @@ def test_pre_pass_keeps_batch_ready_after_renumbering():  # 14
 
 def test_pre_pass_keeps_the_first_questions():
     state = state_with(ready("q1", line=40))
-    moved = question("q1", line=30)._replace(data={"source": "jsonl", "questions": [{"index": 0, "title": "Other"}]})
+    moved = question("q1", line=30)._replace(data={"questions": [{"index": 0, "title": "Other"}]})
     result = apply_group(state, [moved])
     assert result.state["batches"]["q1"]["questions"] == state["batches"]["q1"]["questions"]
 

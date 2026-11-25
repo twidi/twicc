@@ -585,7 +585,7 @@ def test_an_unsent_ready_batch_gets_no_answer_record():
 def test_a_batch_with_some_answers_is_partial():
     two_questions = QuestionFact(
         "question:q1", "question", Q_AT.isoformat(), "t1", "q1", 1,
-        {"source": "jsonl", "questions": [
+        {"questions": [
             {"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]},
             {"index": 1, "title": "Which color?", "options": []},
         ]},

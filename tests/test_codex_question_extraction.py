@@ -204,22 +204,21 @@ def test_user_fact_has_no_successor_and_no_status():
 
 def test_question_fact_shape():
     [fact] = extract_async_question_facts(question_record("q1"), line=2)
-    assert fact == question_fact(question_record("q1"), source="jsonl", at="2026-10-05T09:12:01Z", line=2)
+    assert fact == question_fact(question_record("q1"), at="2026-10-05T09:12:01Z", line=2)
     assert fact.key == "question:q1"
     assert fact.kind == "question"
     assert fact.turn_id == "t1"
-    assert fact.data == {
-        "source": "jsonl",
-        "questions": [{"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]}],
-    }
+    assert fact.data == {"questions": [{"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]}]}
 
 
-def test_sdk_question_notification_still_reads():
-    raw = question_record("q1")
-    sdk = {"method": "item/completed", "params": {"item": raw["payload"]["item"], "turnId": "t1"}}
-    fact = question_fact(sdk, source="sdk", at="2026-10-05T09:12:01Z")
-    assert fact.key == "question:q1"
-    assert fact.data["source"] == "sdk"
+def test_sdk_question_notification_gives_no_fact():  # F10: a TwiCC agent never records a question
+    item = question_record("q1")["payload"]["item"]
+    at = "2026-10-05T09:12:01Z"
+    assert question_fact({"method": "item/completed", "params": {"item": item, "turnId": "t1"}}, at=at) is None
+    assert question_fact(item, at=at) is None  # A bare item.
+    assert question_fact({**question_record("q1"), "payload": {
+        "type": "item_completed", "turn_id": "t1", "item": {**item, "type": "agentMessage"},
+    }}, at=at) is None  # The SDK spelling.
 
 
 def test_no_journal_facts():
@@ -229,9 +228,8 @@ def test_no_journal_facts():
 
 def test_question_fact_reads_no_turn_end_and_no_user_line():
     at = "2026-10-05T09:12:01Z"
-    assert question_fact({"method": "turn/completed", "params": {"turn": {"id": "t1"}}}, source="sdk", at=at) is None
-    assert question_fact(task_complete(), source="jsonl", at=at) is None
-    assert question_fact(stored_user("hi"), source="jsonl", at=at) is None
+    assert question_fact(task_complete(), at=at) is None
+    assert question_fact(stored_user("hi"), at=at) is None
 
 
 def test_user_lines_flag_skips_user_records():

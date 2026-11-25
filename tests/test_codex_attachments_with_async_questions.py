@@ -158,7 +158,7 @@ def test_a_stale_question_rejection_keeps_the_refs_and_sends_no_ack(codex_ws):
 def _question(item_id="q1", turn="t1", at="2026-10-05T10:00:01Z"):
     return QuestionFact(
         f"question:{item_id}", "question", at, turn, item_id, 1,
-        {"source": "jsonl", "questions": [{"index": 0, "title": "Open the session?", "options": ["Yes", "Non"]}]},
+        {"questions": [{"index": 0, "title": "Open the session?", "options": ["Yes", "Non"]}]},
     )
 
 

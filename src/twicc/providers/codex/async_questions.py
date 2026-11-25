@@ -71,55 +71,35 @@ _INTERNAL_TEXTS = frozenset({"/compact", "/plan", "/goal clear", "Retry the exac
 _PLAN_PREFIX = "/plan"
 
 
-def _notification_item(record: dict) -> tuple[dict | None, dict | None]:
-    """The ``(item, payload)`` of a completed item: SDK notification, rollout line, or bare item."""
-    if "method" in record:
-        payload = record.get("params")
-        if record["method"] != "item/completed" or not isinstance(payload, dict):
-            return None, None
-    elif record.get("type") == "event_msg":
-        payload = record.get("payload")
-        if not isinstance(payload, dict) or payload.get("type") != "item_completed":
-            return None, None
-    else:
-        return record, record
-    item = payload.get("item")
-    return (item, payload) if isinstance(item, dict) else (None, None)
+def is_question_record(record: dict) -> bool:
+    """Tell whether a stored rollout line is an async question (``AgentMessage`` with ``delivery == "async"``)."""
+    item = completed_item(record)
+    return item is not None and item.get("type") == "AgentMessage" and item.get("delivery") == "async"
 
 
-def question_fact(record: dict, *, source: str, at: str, line: int | None = None) -> QuestionFact | None:
-    """Normalize a completed SDK or canonical async question; anything else gives ``None``.
+def question_fact(record: dict, *, at: str, line: int | None = None) -> QuestionFact | None:
+    """The fact of a stored rollout line that completes an async question; anything else gives ``None``.
 
-    A raw SDK item is accepted when its caller already establishes completion.
-    SDK notifications must explicitly be ``item/completed``.
+    Only the canonical ``item_completed`` line counts: a TwiCC agent never records a question (F10).
     """
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or not is_question_record(record):
         return None
-    item, payload = _notification_item(record)
-    if item is None or item.get("type") not in {"AgentMessage", "agentMessage"} or item.get("delivery") != "async":
-        return None
+    item = completed_item(record)
     item_id = _identifier(item.get("id"))
     if item_id is None:
         return None
     questions = normalize_questions(item.get("questions"))
     if not questions:
         return None
-    turn_id = _identifier(payload.get("turn_id")) or _identifier(payload.get("turnId"))
     return QuestionFact(
         f"question:{item_id}",
         "question",
         at,
-        turn_id,
+        _identifier(record["payload"].get("turn_id")),
         item_id,
         line,
-        {"source": source, "questions": [question._asdict() for question in questions]},
+        {"questions": [question._asdict() for question in questions]},
     )
-
-
-def is_question_record(record: dict) -> bool:
-    """Tell whether a stored rollout line is an async question (``AgentMessage`` with ``delivery == "async"``)."""
-    item = completed_item(record)
-    return item is not None and item.get("type") == "AgentMessage" and item.get("delivery") == "async"
 
 
 def _user_item(record: dict) -> dict | None:
@@ -175,7 +155,7 @@ def extract_async_question_facts(record: dict, *, line: int, user_lines: bool = 
     at = record.get("timestamp")
     if not isinstance(at, str):
         return []
-    fact = question_fact(record, source="jsonl", at=at, line=line)
+    fact = question_fact(record, at=at, line=line)
     if fact is not None:
         return [fact]
     if not user_lines:
@@ -207,7 +187,7 @@ def _compare(left: dict, right: dict) -> int:
 
 
 def _ordered(values: list[dict]) -> list[dict]:
-    """Anchor SDK facts to ordered source lines without a cyclic comparator.
+    """Anchor unlined facts to ordered source lines without a cyclic comparator.
 
     Source timestamps can disagree with rollout lines. Pairwise sorting then
     becomes nontransitive. Keep each rollout's line sequence intact and insert
