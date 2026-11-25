@@ -1,0 +1,415 @@
+"""Schema-2 Codex question state: rules R0-R7, the in-memory relevance gate and the snapshot shape.
+
+Pure functions on plain dicts, with no Django and no I/O. Every rule returns a new state and never
+changes its input or a dict nested in it: an unchanged result is the input object itself.
+Design: ``docs/plans/2026-11-24-codex-question-state-design.md`` §5.2 (shapes), §5.6 (rules),
+§5.7 (gate), §5.8 (snapshot).
+
+Shapes:
+
+- ready batch: ``{"item_id", "turn_id", "at", "line", "status": "ready", "questions"}``;
+- tombstone: ``{"item_id", "status": "sent" | "dismissed", "request_id"}``, plus ``"also_sent"`` only when
+  non-empty;
+- structured send, keyed by ``request_id``: ``{"request_id", "client_message_id", "boundary", "status",
+  "answer_records"?, "typed_text"?, "published"?}``, ``published`` only when true;
+- ``legacy_origins``: ``{client_id: origin}`` of old non-human sends, kept only while a batch is ready.
+"""
+
+from collections.abc import Callable, Iterable, Iterator
+from copy import deepcopy
+from datetime import datetime
+from typing import NamedTuple
+
+from twicc.core.ui_messages import UiMessageError
+
+from .async_questions import QuestionFact, _compare, _ordered, _time
+from .client_ids import client_boundary, parse_client_id
+
+SCHEMA = 2
+
+_LINKABLE = frozenset({"prepared", "uncertain"})
+
+
+class Submission(NamedTuple):
+    """A human submission at its boundary (keys ``at``, ``line``, ``batch_ids``, ``excluded_batch_ids``)."""
+
+    request_id: str | None
+    boundary: dict
+    structured: bool = False
+
+
+class GroupResult(NamedTuple):
+    """``state`` is the input object itself when nothing changed.
+
+    ``changed``: the state must be written. ``snapshot_changed``: the snapshot content changed (``revision``
+    moved). ``resolutions``: the tombstones this group created or changed, ``{item_id: resolution}``.
+    """
+
+    state: dict
+    changed: bool
+    snapshot_changed: bool
+    resolutions: dict[str, dict]
+
+
+# The question line, and a ``stop(line_num, timestamp)`` predicate; yields the stored user facts
+# outside the current group, in line order.
+SourceScan = Callable[[int, Callable[[int, datetime | None], bool]], Iterator[QuestionFact]]
+
+
+def new_state(revision: int) -> dict:
+    return {"schema": SCHEMA, "revision": revision, "batches": {}, "sends": {}, "legacy_origins": {}}
+
+
+def _is_ready(batch: dict) -> bool:
+    return batch["status"] == "ready"
+
+
+def ready_batches(state: dict) -> list[dict]:
+    """The ready batches of ``state``, in source order (``_ordered``)."""
+    return _ordered([batch for batch in state["batches"].values() if _is_ready(batch)])
+
+
+def _resolution(tombstone: dict) -> dict:
+    resolution = {"status": tombstone["status"], "request_id": tombstone["request_id"]}
+    if tombstone.get("also_sent"):
+        resolution["also_sent"] = list(tombstone["also_sent"])
+    return resolution
+
+
+def send_by_client_id(state: dict, client_id: str | None) -> dict | None:
+    """The structured send whose client id is ``client_id``, else ``None``."""
+    if client_id is None:
+        return None
+    return next((send for send in state["sends"].values() if send["client_message_id"] == client_id), None)
+
+
+def submission_of_line(state: dict, fact: QuestionFact) -> tuple[Submission | None, bool]:
+    """R3: the submission of a source user line, and whether it linked a structured send.
+
+    A link replaces the send in ``state["sends"]`` with an ``accepted`` copy: the caller owns ``state``.
+    """
+    client_id = fact.data.get("client_message_id")
+    send = send_by_client_id(state, client_id)
+    if send is not None:
+        if send["status"] not in _LINKABLE:
+            return None, False  # Its acceptance already applied it.
+        state["sends"][send["request_id"]] = {**send, "status": "accepted"}
+        return Submission(send["request_id"], send["boundary"], True), True
+    if client_id is not None and client_id in state["legacy_origins"]:
+        return None, False  # An old non-human send.
+    parsed = parse_client_id(client_id)
+    if parsed is not None:
+        if parsed.origin != "human":
+            return None, False
+        return Submission(parsed.request_id, client_boundary(parsed)), False
+    if fact.data.get("origin") != "human":
+        return None, False
+    return Submission(None, {"at": fact.at, "line": fact.line, "batch_ids": [], "excluded_batch_ids": []}), False
+
+
+def eligible(batch: dict, submission: Submission) -> bool:
+    """A submission resolves a batch it selects, or a batch not after its boundary that it does not exclude."""
+    boundary = submission.boundary
+    if batch["item_id"] in boundary.get("excluded_batch_ids", ()):
+        return False
+    if batch["item_id"] in boundary.get("batch_ids", ()):
+        return True
+    return _compare(batch, boundary) <= 0
+
+
+# -- Group processing ----------------------------------------------------------------------------
+
+
+def _working_copy(state: dict) -> dict:
+    """Copy the top-level dicts; a nested batch or send is replaced, never changed in place."""
+    return {
+        **state,
+        "batches": dict(state["batches"]),
+        "sends": dict(state["sends"]),
+        "legacy_origins": dict(state["legacy_origins"]),
+    }
+
+
+def _position(batch: dict, fact: dict) -> dict:
+    """The position fields of a ready batch that a question fact changes (``_merge_fact`` rules)."""
+    changes = {}
+    if fact.get("turn_id") is not None and fact["turn_id"] != batch.get("turn_id"):
+        changes["turn_id"] = fact["turn_id"]
+    if fact.get("line") is not None:
+        if fact["line"] != batch.get("line"):
+            changes["line"] = fact["line"]
+        if fact["at"] != batch["at"]:
+            changes["at"] = fact["at"]
+    elif batch.get("line") is None and _time(fact["at"]) < _time(batch["at"]):
+        changes["at"] = fact["at"]
+    return changes
+
+
+def _pre_pass(work: dict, ordered: list[dict]) -> bool:
+    """Move each ready batch to the position of its question fact; its first questions stay."""
+    moved = False
+    for fact in ordered:
+        if fact["kind"] != "question":
+            continue
+        batch = work["batches"].get(fact["item_id"])
+        if batch is None or not _is_ready(batch):
+            continue
+        changes = _position(batch, fact)
+        if changes:
+            work["batches"][fact["item_id"]] = {**batch, **changes}
+            moved = True
+    return moved
+
+
+def _open(work: dict, fact: dict) -> dict:
+    batch = {
+        "item_id": fact["item_id"],
+        "turn_id": fact.get("turn_id"),
+        "at": fact["at"],
+        "line": fact.get("line"),
+        "status": "ready",
+        "questions": deepcopy(fact["data"]["questions"]),
+    }
+    work["batches"][fact["item_id"]] = batch
+    return batch
+
+
+def _add_late(late: list[tuple[str, str]], item_id: str, submission: Submission) -> None:
+    """A structured submission that selects ``item_id`` but does not resolve it goes to ``also_sent``."""
+    if submission.structured and item_id in submission.boundary.get("batch_ids", ()):
+        late.append((item_id, submission.request_id))
+
+
+def _consider(best: dict[str, Submission], late: list[tuple[str, str]], batch: dict, submission: Submission) -> None:
+    """R7: keep the earliest eligible submission of the group for ``batch``."""
+    if not eligible(batch, submission):
+        return
+    item_id = batch["item_id"]
+    current = best.get(item_id)
+    if current is None:
+        best[item_id] = submission
+    elif _compare(submission.boundary, current.boundary) < 0:
+        best[item_id] = submission
+        _add_late(late, item_id, current)
+    else:
+        _add_late(late, item_id, submission)
+
+
+def _apply_to_ready(work: dict, best: dict, late: list, submission: Submission) -> None:
+    """R5: a submission applies to every ready batch; a structured one that selects a tombstone is late."""
+    for batch in work["batches"].values():
+        if _is_ready(batch):
+            _consider(best, late, batch, submission)
+        else:
+            _add_late(late, batch["item_id"], submission)
+
+
+def _stop_after(best: dict[str, Submission], item_id: str) -> Callable[[int, datetime | None], bool]:
+    """Stop a scan at the first row after the current resolution of ``item_id``."""
+
+    def stop(line_num: int, timestamp: datetime | None) -> bool:
+        candidate = best.get(item_id)
+        if candidate is None:
+            return False
+        line = candidate.boundary.get("line")
+        if line is not None:
+            return line_num > line
+        return timestamp is not None and timestamp > _time(candidate.boundary["at"])
+
+    return stop
+
+
+def _resolve(work: dict, best: dict[str, Submission], late: list[tuple[str, str]]) -> dict[str, dict]:
+    """Turn each resolved batch into a tombstone, then list each late structured send in ``also_sent``."""
+    changed = set()
+    for item_id, submission in best.items():
+        work["batches"][item_id] = {"item_id": item_id, "status": "sent", "request_id": submission.request_id}
+        changed.add(item_id)
+    for item_id, request_id in late:
+        tombstone = work["batches"][item_id]
+        also_sent = tombstone.get("also_sent", [])
+        if request_id in also_sent or (tombstone["status"] == "sent" and tombstone["request_id"] == request_id):
+            continue
+        work["batches"][item_id] = {**tombstone, "also_sent": [*also_sent, request_id]}
+        changed.add(item_id)
+    return {item_id: _resolution(work["batches"][item_id]) for item_id in changed}
+
+
+def _end_legacy_origins(work: dict) -> bool:
+    """``legacy_origins`` ends with the last ready batch."""
+    if not work["legacy_origins"] or any(_is_ready(batch) for batch in work["batches"].values()):
+        return False
+    work["legacy_origins"] = {}
+    return True
+
+
+def _result(
+    state: dict, work: dict, *, snapshot_changed: bool, changed: bool, resolutions: dict[str, dict]
+) -> GroupResult:
+    if not changed:
+        return GroupResult(state, False, False, {})
+    if snapshot_changed:
+        work["revision"] = state["revision"] + 1
+    return GroupResult(work, True, snapshot_changed, resolutions)
+
+
+def apply_group(state: dict, facts: list[QuestionFact], *, scan: SourceScan | None = None) -> GroupResult:
+    """Apply R1, R3, R5 and R7 to one group of source facts, in ``_ordered`` order, after the pre-pass."""
+    work = _working_copy(state)
+    ordered = _ordered([fact._asdict() for fact in facts])
+    moved = _pre_pass(work, ordered)
+    best: dict[str, Submission] = {}
+    late: list[tuple[str, str]] = []
+    opened = linked = False
+    for fact in ordered:
+        if fact["kind"] == "question":
+            item_id = fact["item_id"]
+            if item_id in work["batches"]:
+                continue  # R1: a known batch, ready or tombstone, never opens again.
+            batch = _open(work, fact)
+            opened = True
+            for send in work["sends"].values():
+                if send["status"] == "accepted":
+                    _consider(best, late, batch, Submission(send["request_id"], send["boundary"], True))
+            if scan is not None and fact.get("line") is not None:
+                for row in scan(fact["line"], _stop_after(best, item_id)):
+                    submission, did_link = submission_of_line(work, row)
+                    linked |= did_link
+                    if submission is not None:
+                        _consider(best, late, batch, submission)
+        elif fact["kind"] == "user_submission":
+            submission, did_link = submission_of_line(work, QuestionFact(**fact))
+            linked |= did_link
+            if submission is not None:
+                _apply_to_ready(work, best, late, submission)
+    resolutions = _resolve(work, best, late)
+    legacy_ended = _end_legacy_origins(work)
+    snapshot_changed = moved or opened or bool(resolutions)
+    return _result(
+        state,
+        work,
+        snapshot_changed=snapshot_changed,
+        changed=snapshot_changed or linked or legacy_ended,
+        resolutions=resolutions,
+    )
+
+
+def apply_submission(state: dict, submission: Submission) -> GroupResult:
+    """R5: one accepted human submission, as a one-submission group."""
+    work = _working_copy(state)
+    best: dict[str, Submission] = {}
+    late: list[tuple[str, str]] = []
+    _apply_to_ready(work, best, late, submission)
+    resolutions = _resolve(work, best, late)
+    legacy_ended = _end_legacy_origins(work)
+    return _result(
+        state,
+        work,
+        snapshot_changed=bool(resolutions),
+        changed=bool(resolutions) or legacy_ended,
+        resolutions=resolutions,
+    )
+
+
+def apply_dismissal(state: dict, item_id: str, request_id: str) -> GroupResult:
+    """R2: dismiss a ready batch; a tombstone of the same batch stays as it is."""
+    for other_id, batch in state["batches"].items():
+        if other_id != item_id and batch["status"] == "dismissed" and batch["request_id"] == request_id:
+            raise UiMessageError("async_questions_invalid", "backend.questions.invalid")
+    batch = state["batches"].get(item_id)
+    if batch is None:
+        raise UiMessageError("async_questions_stale", "backend.questions.stale")
+    if not _is_ready(batch):
+        return GroupResult(state, False, False, {})
+    work = _working_copy(state)
+    tombstone = {"item_id": item_id, "status": "dismissed", "request_id": request_id}
+    work["batches"][item_id] = tombstone
+    _end_legacy_origins(work)
+    return _result(state, work, snapshot_changed=True, changed=True, resolutions={item_id: _resolution(tombstone)})
+
+
+# -- Relevance gate (§5.7) -----------------------------------------------------------------------
+
+
+def _human_boundary(state: dict, fact: QuestionFact) -> dict | None:
+    """The boundary of a line that is a plain human submission (R3 steps 2-3), else ``None``."""
+    client_id = fact.data.get("client_message_id")
+    if client_id is not None and client_id in state["legacy_origins"]:
+        return None
+    parsed = parse_client_id(client_id)
+    if parsed is not None:
+        return client_boundary(parsed) if parsed.origin == "human" else None
+    if fact.data.get("origin") != "human":
+        return None
+    return {"at": fact.at, "line": fact.line}
+
+
+def relevant_facts(state: dict | None, facts: list[QuestionFact]) -> list[QuestionFact]:
+    """The facts of a group that can change ``state``, decided in memory (``state`` is ``None`` without row).
+
+    A question is relevant when its batch is unknown or when it moves a ready batch. A user line is relevant
+    when it is not before a relevant new question, or when it links a ``prepared``/``uncertain`` structured
+    send, or when it is a plain human submission with a ready batch not after its boundary.
+    """
+    batches = state["batches"] if state is not None else {}
+    positions = {item_id: batch for item_id, batch in batches.items() if _is_ready(batch)}
+    relevant: set[int] = set()
+    new_questions: list[QuestionFact] = []
+    for index, fact in enumerate(facts):
+        if fact.kind != "question":
+            continue
+        batch = batches.get(fact.item_id)
+        if batch is None:
+            relevant.add(index)
+            new_questions.append(fact)
+        elif _is_ready(batch):
+            changes = _position(positions[fact.item_id], fact._asdict())
+            if changes:
+                positions[fact.item_id] = {**positions[fact.item_id], **changes}
+                relevant.add(index)
+    for index, fact in enumerate(facts):
+        if fact.kind != "user_submission":
+            continue
+        line = fact._asdict()
+        if any(_compare(line, question._asdict()) >= 0 for question in new_questions):
+            relevant.add(index)
+            continue
+        if state is None:
+            continue
+        send = send_by_client_id(state, fact.data.get("client_message_id"))
+        if send is not None:
+            if send["status"] in _LINKABLE:
+                relevant.add(index)
+            continue
+        boundary = _human_boundary(state, fact)
+        if boundary is not None and any(_compare(batch, boundary) <= 0 for batch in positions.values()):
+            relevant.add(index)
+    return [fact for index, fact in enumerate(facts) if index in relevant]
+
+
+# -- Snapshot (§5.8) -----------------------------------------------------------------------------
+
+
+def snapshot_of(
+    state: dict | None,
+    *,
+    widget_enabled: bool | None,
+    item_ids: Iterable[str] | None = None,
+    resolutions: dict | None = None,
+) -> dict:
+    """The UI snapshot: the ready batches, the asked tombstones (``item_ids``) and a group's ``resolutions``."""
+    snapshot = {
+        "revision": state["revision"] if state is not None else 0,
+        "batches": deepcopy(ready_batches(state)) if state is not None else [],
+        "resolutions": {},
+    }
+    if state is not None and item_ids is not None:
+        for item_id in item_ids:
+            batch = state["batches"].get(item_id)
+            if batch is not None and not _is_ready(batch):
+                snapshot["resolutions"][item_id] = _resolution(batch)
+    if resolutions:
+        snapshot["resolutions"].update(deepcopy(resolutions))
+    if widget_enabled is not None:
+        snapshot["widget_enabled"] = widget_enabled
+    return snapshot

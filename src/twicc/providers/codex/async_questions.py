@@ -290,9 +290,7 @@ def _time(value: str) -> datetime:
 def _compare(left: dict, right: dict) -> int:
     """Canonical rollout lines win; source timestamps join facts without lines."""
     left_line, right_line = left.get("line"), right.get("line")
-    left_rollout = left.get("data", {}).get("rollout_id")
-    right_rollout = right.get("data", {}).get("rollout_id")
-    if left_line is not None and right_line is not None and left_rollout == right_rollout:
+    if left_line is not None and right_line is not None:
         return (left_line > right_line) - (left_line < right_line)
     left_at, right_at = _time(left["at"]), _time(right["at"])
     return (left_at > right_at) - (left_at < right_at)
