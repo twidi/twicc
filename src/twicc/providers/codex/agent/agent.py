@@ -28,10 +28,10 @@ import subprocess
 import time
 import uuid
 from collections.abc import Collection
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 from openai_codex import (
     AsyncTurnHandle,
@@ -107,9 +107,6 @@ from .original_files_cache import (
     clear_session as clear_original_files_for_session,
 )
 from .sdk_logger import log_approval_request, log_approval_response, log_stream_event
-
-if TYPE_CHECKING:
-    from ..async_questions import QuestionFact
 
 logger = logging.getLogger(__name__)
 
@@ -885,10 +882,8 @@ class CodexAgent(BaseAgent):
         if self._work_dirs is None:
             self._work_dirs = await self._resolve_and_create_work_dirs()
 
-        await self._ensure_async_question_session()
-        if resume:
-            await self._reconcile_question_submissions()
-            await self._reconcile_async_question_owners()
+        if not resume:
+            await self._ensure_async_question_session()
 
         if command is not None:
             # Run a hardcoded command (e.g. ``/compact`` on a cold session, or
@@ -992,9 +987,8 @@ class CodexAgent(BaseAgent):
                 turn_input = await self._build_turn_input(text, images, content=content)
                 try:
                     if submission:
-                        submission["delivery_route"] = "goal_steer"
-                        result = await monitor.steer(turn_input, client_user_message_id=submission["client_message_id"])
-                        await self._finish_question_submission(submission, "accepted", turn_id=result.turn_id)
+                        await monitor.steer(turn_input, client_user_message_id=submission["client_message_id"])
+                        await self._finish_question_submission(submission, "accepted")
                     else:
                         await monitor.steer(
                             turn_input, **({"client_user_message_id": completion_token} if completion_token else {}),
@@ -1179,28 +1173,26 @@ class CodexAgent(BaseAgent):
 
             self._turn_task.add_done_callback(done)
 
-    async def _finish_question_submission(
-        self, submission: dict | None, status: str, *, turn_id: str | None = None,
-    ) -> None:
-        """Record provider outcome without changing the original admission boundary."""
+    async def _finish_question_submission(self, submission: dict | None, status: str) -> None:
+        """Record the provider outcome of ``submission`` (the manager's original dict).
+
+        Decided in memory first (``send_outcome_needs_write``): most outcomes take no writer lock.
+        """
         if submission is None:
             return
-        from twicc.core.services.async_questions import accept_question_send
+        # Imported at call time: tests patch the service functions.
+        from twicc.core.services.async_questions import record_send_outcome, send_outcome_needs_write
         from twicc.providers.db_writer import run_under_db_write_lock
 
-        if turn_id is not None:
-            submission["target_turn_id"] = turn_id
         if status == "accepted":
             # Set before persistence: a bookkeeping failure must not permit replay.
             submission["provider_delivered"] = True
         if submission.get("provider_delivered") and status != "accepted":
             status = "uncertain"
-        submission["status"] = status
-        durable = {
-            key: value for key, value in submission.items()
-            if not key.startswith("_") and key not in {"scheduled", "provider_delivered"}
-        }
-        await run_under_db_write_lock(lambda: sync_to_async(accept_question_send)(self.session_id, durable))
+        if send_outcome_needs_write(self.session_id, submission, status):
+            await run_under_db_write_lock(lambda: sync_to_async(record_send_outcome)(
+                self.session_id, submission, status,
+            ))
 
     async def _steer_question_submission(
         self, handle, turn_input, submission, *, completion_token: str | None = None,
@@ -1211,44 +1203,8 @@ class CodexAgent(BaseAgent):
             else:
                 await handle.steer(turn_input)
             return
-        submission["delivery_route"] = "steer"
-        submission["target_turn_id"] = handle.id
-        result = await steer_with_message_id(handle, turn_input, client_user_message_id=submission["client_message_id"])
-        await self._finish_question_submission(submission, "accepted", turn_id=result.turn_id)
-
-    async def _reconcile_question_submissions(self) -> None:
-        """Native IDs in provider history recover prepared and uncertain sends."""
-        from twicc.core.models import AsyncQuestionState
-        from ..async_questions import question_fact
-
-        state = await sync_to_async(lambda: AsyncQuestionState.objects.filter(session_id=self.session_id)
-                                   .values_list("state", flat=True).first())()
-        submissions = [
-            fact for fact in (state or {}).get("facts", {}).values()
-            if fact["kind"] == "user_submission" and fact["key"].startswith("send:")
-        ]
-        if not any(fact["data"].get("status") in {"prepared", "uncertain"} for fact in submissions):
-            return
-        client_ids = {
-            fact["data"].get("client_message_id") or fact["data"].get("request_id") or fact["key"][5:]
-            for fact in submissions
-        }
-        try:
-            response = await self._codex._client.thread_read(self.session_id, include_turns=True)
-            facts = []
-            for turn in response.thread.turns or []:
-                for item in turn.items or []:
-                    raw = item.model_dump(mode="json", by_alias=True)
-                    # Recovery only enriches known sends. Historical input is not a new reply.
-                    if raw.get("clientId") in client_ids:
-                        fact = question_fact({"method": "item/completed", "params": {
-                            "item": raw, "turnId": turn.id,
-                        }}, source="sdk", at=datetime.now(UTC).isoformat())
-                        if fact is not None:
-                            facts.append(fact)
-            await self._record_async_question_facts(facts)
-        except Exception:
-            logger.warning("Cannot reconcile Codex submission identities for %s", self.session_id, exc_info=True)
+        await steer_with_message_id(handle, turn_input, client_user_message_id=submission["client_message_id"])
+        await self._finish_question_submission(submission, "accepted")
 
     async def _build_turn_input(
         self,
@@ -1313,7 +1269,7 @@ class CodexAgent(BaseAgent):
         return items
 
     async def _ensure_async_question_session(self) -> None:
-        """Use watcher creation for a new thread before the first owned turn."""
+        """Create the session row of a new thread through the watcher, before its first turn."""
         if getattr(self, "ephemeral", False):
             return
         from django.db import transaction
@@ -1337,200 +1293,6 @@ class CodexAgent(BaseAgent):
             get_watcher().create_session_sync(parsed, project, agent_settings=settings)
 
         await run_under_db_write_lock(lambda: sync_to_async(ensure)())
-
-    async def _record_async_question_facts(self, facts: list[QuestionFact]) -> None:
-        """Serialize SDK evidence with watcher writes; publication follows commit."""
-        if getattr(self, "ephemeral", False) or not facts:
-            return
-        from twicc.core.models import Session, SessionType
-        from twicc.core.services.async_questions import merge_question_facts
-        from twicc.providers.db_writer import run_under_db_write_lock
-
-        def persist():
-            session = Session.objects.only("type", "parent_session_id").get(id=self.session_id)
-            if session.type == SessionType.SESSION and session.parent_session_id is None:
-                merge_question_facts(self.session_id, facts)
-
-        await run_under_db_write_lock(lambda: sync_to_async(persist)())
-
-    async def _record_async_question_fact(self, fact: QuestionFact) -> None:
-        await self._record_async_question_facts([fact])
-
-    async def _admit_async_question_owner(self) -> None:
-        """Persist admission before an RPC can expose a completed physical turn."""
-        from ..async_questions import QuestionFact
-
-        if getattr(self, "_async_question_group", None) is not None:
-            return
-        group = str(uuid.uuid4())
-        self._async_question_group = group
-        self._async_question_turns = []
-        await self._record_async_question_fact(QuestionFact(
-            f"owner:{group}", "live_owner", datetime.now(UTC).isoformat(), None, None, None,
-            {"group_id": group, "root_turn_id": None, "state": "pending"},
-        ))
-
-    async def _link_async_question_turn(self, turn_id: str) -> None:
-        """Link a returned or goal-routed turn before consuming its completion."""
-        from ..async_questions import QuestionFact
-
-        await self._admit_async_question_owner()
-        turns = self._async_question_turns
-        if turn_id in turns:
-            return
-        group, at = self._async_question_group, datetime.now(UTC).isoformat()
-        facts = []
-        if not turns:
-            facts.append(QuestionFact(f"owner:{group}", "live_owner", at, turn_id, None, None,
-                                     {"group_id": group, "root_turn_id": turn_id, "state": "pending"}))
-        else:
-            facts.append(QuestionFact(f"decision:{turns[-1]}", "settlement_decision", at, turns[-1], None, None,
-                                     {"group_id": group, "turn_id": turns[-1], "decision": "continuation",
-                                      "successor_turn_id": turn_id}))
-        turns.append(turn_id)
-        facts.append(QuestionFact(f"decision:{turn_id}", "settlement_decision", at, turn_id, None, None,
-                                 {"group_id": group, "turn_id": turn_id, "decision": "pending",
-                                  "successor_turn_id": None}))
-        await self._record_async_question_facts(facts)
-
-    async def _continue_async_questions(self, turn_id: str) -> None:
-        from ..async_questions import QuestionFact
-
-        group = getattr(self, "_async_question_group", None)
-        if group is not None:
-            await self._record_async_question_fact(QuestionFact(
-                f"decision:{turn_id}", "settlement_decision", datetime.now(UTC).isoformat(), turn_id, None, None,
-                {"group_id": group, "turn_id": turn_id, "decision": "continuation", "successor_turn_id": None},
-            ))
-
-    async def _settle_async_questions(self, turn_id: str | None, *, outcome: str) -> None:
-        """Commit the return decision and group return together before any hold."""
-        from ..async_questions import QuestionFact
-
-        group = getattr(self, "_async_question_group", None)
-        if group is None:
-            return
-        at = datetime.now(UTC).isoformat()
-        facts = []
-        if turn_id:
-            facts.append(QuestionFact(f"decision:{turn_id}", "settlement_decision", at, turn_id, None, None,
-                                     {"group_id": group, "turn_id": turn_id, "decision": "return",
-                                      "successor_turn_id": None}))
-        facts.append(QuestionFact(f"return:{group}", "control_return", at, turn_id, None, None,
-                                 {"group_id": group, "turn_ids": list(self._async_question_turns),
-                                  "outcome": outcome}))
-        await self._record_async_question_facts(facts)
-        self._async_question_group = None
-        self._async_question_turns = []
-
-    @staticmethod
-    def _async_question_recovery_groups(facts: dict, provider_turns: list) -> dict[str, list[str]]:
-        """Associate known turns with admission intervals, preserving explicit links."""
-        owners = sorted(
-            (fact for fact in facts.values() if fact["kind"] == "live_owner"),
-            key=lambda fact: (datetime.fromisoformat(fact["at"]), fact["key"]),
-        )
-        claimed = {}
-        for fact in facts.values():
-            data = fact["data"]
-            if fact["kind"] in {"live_owner", "settlement_decision", "control_return"}:
-                for turn_id in (fact.get("turn_id"), data.get("root_turn_id"),
-                                data.get("successor_turn_id"), *data.get("turn_ids", [])):
-                    if turn_id:
-                        claimed[turn_id] = data["group_id"]
-        # Canonical starts are precise. Native starts cover one whole second.
-        # Question/completion timestamps cannot establish when a turn began.
-        starts = {}
-        for turn in provider_turns:
-            at = getattr(turn, "started_at", None)
-            if at is not None:
-                start = datetime.fromtimestamp(at, UTC)
-                starts[turn.id] = (start, start + timedelta(seconds=1))
-        for fact in facts.values():
-            if (fact["kind"] == "history_context" and fact["data"].get("event") == "turn_start"
-                    and fact.get("turn_id")):
-                starts[fact["turn_id"]] = (datetime.fromisoformat(fact["at"]), None)
-        intervals = []
-        groups = {}
-        for index, owner in enumerate(owners):
-            group = owner["data"]["group_id"]
-            start = datetime.fromisoformat(owner["at"])
-            end = datetime.fromisoformat(owners[index + 1]["at"]) if index + 1 < len(owners) else None
-            intervals.append((group, start, end))
-            if f"return:{group}" not in facts:
-                groups[group] = []
-        for turn_id, (earliest, latest) in starts.items():
-            if turn_id in claimed:
-                continue
-            for group, start, end in intervals:
-                if earliest >= start and (end is None or (latest <= end if latest is not None else earliest < end)):
-                    claimed[turn_id] = group
-                    break
-        for turn_id, group in claimed.items():
-            if group in groups:
-                groups[group].append(turn_id)
-        groups = {group: sorted(turns) for group, turns in groups.items()}
-        return groups
-
-    async def _reconcile_async_question_owners(self, *, stopped: bool = False) -> None:
-        """Recover idle ownership, or settle retained groups after confirmed stop."""
-        if getattr(self, "ephemeral", False):
-            return
-        from twicc.core.models import AsyncQuestionState
-        from ..async_questions import QuestionFact
-
-        state = await sync_to_async(lambda: AsyncQuestionState.objects.filter(session_id=self.session_id)
-                                   .values_list("state", flat=True).first())()
-        if not state:
-            return
-        facts = state.get("facts", {})
-        pending = [fact for fact in facts.values() if fact["kind"] == "live_owner"
-                   and f"return:{fact['data']['group_id']}" not in facts]
-        self._async_question_pending_owners = bool(pending)
-        if not pending:
-            return
-        status = None
-        if not stopped:
-            try:
-                response = await self._codex._client.thread_read(self.session_id, include_turns=True)
-                self._async_question_recovery_turns = list(response.thread.turns or [])
-                status = _enum_value(response.thread.status.root.type)
-                goal = await self._thread.goal_get()
-            except Exception:
-                logger.warning("Cannot reconcile async question owners for %s", self.session_id, exc_info=True)
-                return
-            if status not in {"idle", "systemError"} or (goal is not None and _enum_value(goal.status) == "active"):
-                return
-        groups = self._async_question_recovery_groups(
-            facts, getattr(self, "_async_question_recovery_turns", []),
-        )
-        if stopped:
-            # Confirmed session stop settles every admission. Unassigned turns
-            # receive independent return evidence, without invented ownership.
-            returned = {
-                turn_id for fact in facts.values() if fact["kind"] == "control_return"
-                for turn_id in fact["data"].get("turn_ids", [])
-            }
-            known = {
-                batch["turn_id"] for batch in state.get("batches", {}).values()
-                if batch["status"] == "collecting" and batch.get("turn_id")
-            }
-            known.update(turn.id for turn in getattr(self, "_async_question_recovery_turns", []))
-            assigned = {turn_id for turns in groups.values() for turn_id in turns}
-            for turn_id in sorted(known - assigned - returned):
-                groups[f"recovered-stop:{turn_id}"] = [turn_id]
-        recovered = []
-        at = datetime.now(UTC).isoformat()
-        for group, turns in groups.items():
-            # A history without timing or durable linkage cannot identify an
-            # admitted turn. Retain that owner for later source reconciliation.
-            if not turns and not stopped:
-                continue
-            recovered.append(QuestionFact(f"return:{group}", "control_return", at, None, None, None,
-                                          {"group_id": group, "turn_ids": turns,
-                                           "outcome": "failed" if status == "systemError" else "interrupted"}))
-        await self._record_async_question_facts(recovered)
-        self._async_question_pending_owners = not stopped and any(not turns for turns in groups.values())
 
     async def _open_turn(
         self, turn_input: list[InputItem], *, submission: dict | None = None, completion_token: str | None = None,
@@ -1561,9 +1323,6 @@ class CodexAgent(BaseAgent):
             self.agent_settings.selected_model,
         )
         service_tier = service_tier_from_fast_mode(self.agent_settings.fast_mode)
-        await self._admit_async_question_owner()
-        if submission is not None:
-            submission["delivery_route"] = "start"
         self.handoff_attempted = True
         handle = await self._thread.turn_with_policy(
             turn_input,
@@ -1580,8 +1339,7 @@ class CodexAgent(BaseAgent):
         # previous policy, and ``_deliver_after_rejected_steer`` then steers the
         # turn that still runs it.
         self._codex_policy_mode = turn_mode
-        await self._finish_question_submission(submission, "accepted", turn_id=handle.id)
-        await self._link_async_question_turn(handle.id)
+        await self._finish_question_submission(submission, "accepted")
         return handle
 
     async def _build_attachment_turn_input(self, content: AttachmentContent) -> list[InputItem]:
@@ -1719,8 +1477,7 @@ class CodexAgent(BaseAgent):
                                              "backend.codex.openTurnFailed", {"diagnostic": str(e)}))
                 return
 
-        await self._link_async_question_turn(turn_handle.id)
-        self._async_question_outcome = "completed"
+        self._turn_outcome = "completed"
         self._current_turn = turn_handle
         self._current_turn_ready.set()
         self._turn_stream_done.clear()
@@ -1786,10 +1543,9 @@ class CodexAgent(BaseAgent):
             if outcome == "failed":
                 self._completion_note_stop_error(stop_error)
             await self._completion_finish_immediately("ended" if outcome == "interrupted" else "provider_error")
-            await self._settle_async_questions(turn_handle.id, outcome=outcome)
             return
 
-        if self._async_question_outcome != "completed":
+        if self._turn_outcome != "completed":
             self._auto_review_retry_after_turn = False
             self._plan_item_this_turn = False
 
@@ -1802,20 +1558,17 @@ class CodexAgent(BaseAgent):
                 self.session_id,
             )
             self._completion_record_physical_end(turn_handle.id)
-            await self._continue_async_questions(turn_handle.id)
             await self._run_turn(_AUTO_REVIEW_RETRY_PROMPT, None)
             return
 
         if getattr(self, "_goal_monitor", None) is not None:
             self._completion_record_physical_end(turn_handle.id)
             self._actual_root_active = False
-            await self._continue_async_questions(turn_handle.id)
             await self._run_goal_continuation(self._goal_monitor)
             return
 
         self._completion_record_physical_end(turn_handle.id)
         self._actual_root_active = False
-        await self._settle_async_questions(turn_handle.id, outcome=self._async_question_outcome)
         if self.state == AgentState.DEAD or (
             self._turn_task is not None and self._turn_task is not asyncio.current_task()
         ):
@@ -2730,13 +2483,10 @@ class CodexAgent(BaseAgent):
             async for event in stream:
                 if event.method == "turn/started":
                     self._completion_activity()
-                    await self._link_async_question_turn(event.payload.turn.id)
                     self._current_turn = AsyncTurnHandle(self._codex, self._thread.id, event.payload.turn.id)
                     self._current_turn_ready.set()
                 elif event.method == "turn/completed":
                     terminal_outcome = _enum_value(event.payload.turn.status)
-                    await self._link_async_question_turn(event.payload.turn.id)
-                    await self._continue_async_questions(event.payload.turn.id)
                     if self._current_turn is not None and self._current_turn.id == event.payload.turn.id:
                         self._current_turn = None
                         self._current_turn_ready.clear()
@@ -2781,15 +2531,13 @@ class CodexAgent(BaseAgent):
         if exceptional:
             if terminal_outcome == "failed":
                 self._completion_note_stop_error(terminal_stop_error)
-            # Close this goal before bookkeeping can admit a newer interval.
+            # Close this goal interval at once: a later send opens its own interval.
             await self._completion_finish_immediately("ended" if terminal_outcome == "interrupted" else "provider_error")
-        turns = getattr(self, "_async_question_turns", [])
-        await self._settle_async_questions(turns[-1] if turns else None, outcome=terminal_outcome)
         if exceptional or self.state == AgentState.DEAD or self._has_actual_turn_work() or (
             self._turn_task is not None and self._turn_task is not asyncio.current_task()
         ):
             return
-        # Native ownership ends before bookkeeping. Eligibility ends after it.
+        # Native ownership ended in the ``finally`` above; the provider end makes completion eligible.
         self._completion_holds_changed(self._completion_assistant_holds())
         self._completion_provider_ended()
         await self._try_arm_subagent_hold()
@@ -2812,15 +2560,12 @@ class CodexAgent(BaseAgent):
             self._goal_monitor = GoalContinuation(self._codex, self._thread.id)
             self._goal_monitor.command_done.clear()
         self._completion_holds_changed(self._completion_assistant_holds())
-        await self._admit_async_question_owner()
         try:
             await self._thread.goal_set(objective)
         except BaseException:
             if new_monitor:
                 self._goal_monitor.close()
                 self._goal_monitor = None
-                turns = getattr(self, "_async_question_turns", [])
-                await self._settle_async_questions(turns[-1] if turns else None, outcome="failed")
             raise
 
     async def _settle_after_command(self, state: AgentState, done_event: str) -> None:
@@ -3354,15 +3099,6 @@ class CodexAgent(BaseAgent):
 
     async def _transition_to_dead(self) -> None:
         self._actual_root_active = False
-        turns = getattr(self, "_async_question_turns", [])
-        if getattr(self, "kill_reason", None) not in {"shutdown", "backend_shutdown"}:
-            await self._settle_async_questions(
-                turns[-1] if turns else None,
-                outcome="failed" if getattr(self, "kill_reason", None) in {None, "error", "auth_required"}
-                else "interrupted",
-            )
-            if getattr(self, "_async_question_pending_owners", False):
-                await self._reconcile_async_question_owners(stopped=True)
         await super()._transition_to_dead()
 
     async def _handle_error(
@@ -3747,29 +3483,9 @@ class CodexAgent(BaseAgent):
                         self._completion_finals[turn_id] = ref or NativeMessageRef("unresolved", "", turn_id)
                         self._completion_clear_tool_refs()
 
-        if method in {"item/started", "item/completed", "turn/completed"} and not getattr(self, "ephemeral", False):
-            from ..async_questions import question_fact
-
-            if method == "turn/completed" and getattr(self, "_async_question_group", None):
-                self._async_question_outcome = _enum_value(getattr(payload.turn, "status", "completed"))
-                await self._link_async_question_turn(payload.turn.id)
-            if hasattr(payload, "model_dump"):
-                raw = payload.model_dump(mode="json", by_alias=True)
-                source_time = raw.get("completedAtMs")
-                if source_time is None:
-                    source_time = raw.get("startedAtMs")
-                if source_time is not None:
-                    at = datetime.fromtimestamp(source_time / 1000, UTC).isoformat()
-                elif (raw.get("turn") or {}).get("completedAt") is not None:
-                    at = datetime.fromtimestamp(raw["turn"]["completedAt"], UTC).isoformat()
-                else:
-                    at = datetime.now(UTC).isoformat()
-                fact = None
-                if method != "item/started" or (raw.get("item") or {}).get("type") in {"userMessage", "UserMessage"}:
-                    fact = question_fact({"method": "item/completed" if method == "item/started" else method,
-                                          "params": raw}, source="sdk", at=at)
-                if fact is not None:
-                    await self._record_async_question_fact(fact)
+        if method == "turn/completed":
+            # Read by ``_run_turn``: a turn that did not complete cancels the auto-review retry and the plan prompt.
+            self._turn_outcome = _enum_value(getattr(payload.turn, "status", "completed"))
 
         self._note_command_execution(method, payload)
 

@@ -17,7 +17,6 @@ from tests.test_codex_hardcoded_commands import (
 )
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import Project, Session, SessionHistoryFact
-from twicc.providers.codex.async_questions import extract_async_question_facts
 from twicc.providers.codex.canonical import user_message_text
 from twicc.providers.codex.compute import CodexSessionCompute
 from twicc.providers.codex.history_facts import extract_history_facts
@@ -113,11 +112,6 @@ def test_objective_that_contains_goal_json_is_not_a_lifecycle_event():
     assert scan([record, new_context()])[0] == [
         '/goal {"goal":{"threadId":"fake","status":"complete"}}',
     ]
-
-
-def test_new_continuation_retains_async_question_successor_evidence():
-    facts = extract_async_question_facts(new_context(), line=10)
-    assert any(f.data.get("internal_successor") for f in facts)
 
 
 def test_new_goal_context_and_objective_have_historical_source_pointers():

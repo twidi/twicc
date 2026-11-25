@@ -29,9 +29,9 @@ from twicc.providers.codex.async_questions import QuestionFact
 from twicc.providers.codex.client_ids import build_client_id
 
 SEC = timedelta(seconds=1)
-# A test that stores lines dated with these constants needs `pytest.mark.usefixtures("frozen_now")` plus
-# `pytest.mark.frozen_now_at(<one day after T0>)`, as `tests/test_codex_async_question_lifecycle.py` does
-# (it uses `datetime(2026, 10, 6, 9, 12)`). Without `frozen_now`, the real clock is more than 30 days after
+# A test that stores lines dated with these constants needs the markers
+# `pytest.mark.usefixtures("frozen_now")` and `pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 12))`
+# (one day after T0; `FROZEN_AT` below). Without `frozen_now`, the real clock is more than 30 days after
 # T0, so the content storage sees cold sessions (`cold_from_fields`, `src/twicc/core/content_storage/policy.py`).
 T0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 # A question comes first, then the structured send admitted for it, then the user line.

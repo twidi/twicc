@@ -79,7 +79,6 @@ def fixture():
     agent._broadcast_stream_event = AsyncMock()
     agent._notify_state_change = AsyncMock()
     agent._handle_error = AsyncMock()
-    agent._record_async_question_facts = AsyncMock()
     agent._try_arm_subagent_hold = AsyncMock(return_value=False)
     return agent, thread, deliveries
 

@@ -22,11 +22,7 @@ def make_agent(*, ephemeral=True):
     agent._broadcast_stream_event = AsyncMock()
     agent._broadcast_process_label = AsyncMock()
     agent._broadcast_process_tools = AsyncMock()
-    agent._link_async_question_turn = AsyncMock()
-    agent._settle_async_questions = AsyncMock()
-    agent._continue_async_questions = AsyncMock()
     agent._prune_finished_subagents = AsyncMock()
-    agent._record_async_question_fact = AsyncMock()
     return agent
 
 
@@ -260,19 +256,6 @@ def test_plan_question_blocks_confirmation_and_stay_ends_immediately():
     asyncio.run(scenario())
 
 
-def test_cleanup_await_cannot_confirm_before_root_settlement():
-    async def scenario():
-        agent = make_agent()
-        async def settle(*args, **kwargs):
-            assert not agent._has_actual_turn_work()
-            assert agent.completion_controller.candidate() is None
-        agent._settle_async_questions = settle
-        await run(agent, [final(), event("turn/completed")])
-        assert agent.completion_controller.candidate() is not None
-        cleanup(agent)
-    asyncio.run(scenario())
-
-
 def test_manager_guards_title_hook_after_state_changes(monkeypatch):
     async def scenario():
         from twicc.agent.base_manager import BaseAgentManager
@@ -497,35 +480,6 @@ def test_goal_with_last_child_release_can_confirm(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_send_after_stream_drain_opens_fresh_and_old_cleanup_cannot_end_it():
-    async def scenario():
-        agent = make_agent()
-        entered, release = asyncio.Event(), asyncio.Event()
-        async def settle(*args, **kwargs):
-            entered.set()
-            await release.wait()
-        agent._settle_async_questions = settle
-        old = asyncio.create_task(run(agent, [final("old"), event("turn/completed")]))
-        agent._turn_task = old
-        await entered.wait()
-        agent._open_turn = AsyncMock(return_value=Turn([]))
-        agent._build_turn_input = AsyncMock(return_value=[])
-        try:
-            assert await asyncio.wait_for(agent.send("new"), .2)
-            newer = agent._turn_task
-            assert newer is not old
-            release.set()
-            await old
-            await newer
-            assert agent.state == AgentState.ASSISTANT_TURN
-            assert agent.completion_controller.candidate() is not None
-        finally:
-            release.set()
-            await asyncio.gather(old, return_exceptions=True)
-            cleanup(agent)
-    asyncio.run(scenario())
-
-
 def test_old_prune_cannot_arm_child_hold_over_new_actual_work():
     async def scenario():
         agent = make_agent()
@@ -591,59 +545,9 @@ def test_plan_stay_cleanup_cannot_close_new_actual_work():
     asyncio.run(scenario())
 
 
-def test_goal_settlement_routes_send_to_fresh_turn_before_cleanup_returns():
-    async def scenario():
-        agent = make_agent()
-        agent._codex = MagicMock()
-        monitor = SimpleNamespace(stream=lambda: Turn([event("turn/started"), final("goal"),
-                                                       event("turn/completed")]).stream(), close=MagicMock())
-        agent._goal_monitor = monitor
-        agent._goal_continuation_active = True
-        entered, release, native_opened, native_release = (asyncio.Event() for _ in range(4))
-        async def settle(*args, **kwargs):
-            entered.set()
-            await release.wait()
-        class FreshTurn:
-            id = "fresh-turn"
-            async def stream(self):
-                native_opened.set()
-                await native_release.wait()
-                yield event("turn/completed", turn_id=self.id)
-        agent._settle_async_questions = settle
-        agent._open_turn = AsyncMock(return_value=FreshTurn())
-        agent._build_turn_input = AsyncMock(return_value=[])
-        goal = asyncio.create_task(agent._run_goal_continuation(monitor))
-        agent._turn_task = goal
-        try:
-            await entered.wait()
-            assert agent._goal_monitor is None
-            assert agent._current_turn is None
-            assert not agent._has_actual_turn_work()
-            assert agent.completion_controller.candidate() is None
-            assert await asyncio.wait_for(agent.send("next"), .2)
-            await native_opened.wait()
-            fresh = agent._turn_task
-            assert fresh is not goal
-            release.set()
-            await goal
-            assert agent._current_turn.id == "fresh-turn"
-            assert agent.state == AgentState.ASSISTANT_TURN
-            assert agent.completion_controller.is_open
-            assert agent.completion_controller.candidate() is None
-            agent._open_turn.assert_awaited_once()
-            native_release.set()
-            await fresh
-        finally:
-            release.set()
-            native_release.set()
-            await asyncio.gather(goal, agent._turn_task, return_exceptions=True)
-            cleanup(agent)
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("status,outcome", [("interrupted", "ended"), ("failed", "provider_error")])
 @pytest.mark.parametrize("verify_immediate", [True, False])
-def test_exceptional_goal_closes_before_settlement_and_cannot_close_new_work(status, outcome, verify_immediate):
+def test_exceptional_goal_closes_at_once_and_cannot_close_new_work(status, outcome, verify_immediate):
     async def scenario():
         agent = make_agent()
         agent._codex = MagicMock()
@@ -653,10 +557,14 @@ def test_exceptional_goal_closes_before_settlement_and_cannot_close_new_work(sta
         agent._goal_monitor = monitor
         agent._goal_continuation_active = True
         entered, release = asyncio.Event(), asyncio.Event()
-        async def settle(*args, **kwargs):
+        close = agent._completion_finish_immediately
+        async def finish(*args, **kwargs):
+            # The end callback of a real manager is an await point after the close.
+            agent._completion_finish_immediately = close
+            await close(*args, **kwargs)
             entered.set()
             await release.wait()
-        agent._settle_async_questions = settle
+        agent._completion_finish_immediately = finish
         goal = asyncio.create_task(agent._run_goal_continuation(monitor))
         agent._turn_task = goal
         try:
@@ -704,7 +612,6 @@ def test_reserved_client_identity_reaches_start_and_steer():
     async def scenario():
         agent = make_agent()
         agent._thread = SimpleNamespace(turn_with_policy=AsyncMock(return_value=Turn([])))
-        agent._admit_async_question_owner = AsyncMock()
         agent._untrusted = False
         handle = await agent._open_turn([], completion_token="start-id")
         assert agent._thread.turn_with_policy.await_args.kwargs["client_user_message_id"] == "start-id"

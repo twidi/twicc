@@ -55,7 +55,6 @@ def agent_fixture():
     agent._notify_state_change = AsyncMock()
     agent._try_arm_subagent_hold = AsyncMock(return_value=False)
     agent._handle_stream_event = AsyncMock()
-    agent._record_async_question_facts = AsyncMock()
     return agent, router, client
 
 
@@ -408,7 +407,6 @@ def test_an_app_server_crash_during_a_goal_is_a_crash(monkeypatch):
     async def run():
         agent, router, client = agent_fixture()
         agent._codex.close = AsyncMock()
-        agent._settle_async_questions = AsyncMock()
         await agent.run_goal_command("Work")
         event(router, "turn/started", "a")
         router.fail_all(TransportClosedError("Codex process closed stdout. stderr_tail="))

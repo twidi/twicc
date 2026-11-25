@@ -123,8 +123,6 @@ def test_open_turn_records_the_mode_sent_to_codex(monkeypatch):
     agent.agent_settings = agent.agent_settings._replace(permission_mode="yolo")
     agent._thread = SimpleNamespace(id=MAIN, inject_message=AsyncMock(),
                                     turn_with_policy=AsyncMock(return_value=SimpleNamespace(id="turn-2")))
-    agent._admit_async_question_owner = AsyncMock()
-    agent._link_async_question_turn = AsyncMock()
     agent._untrusted = False
 
     asyncio.run(agent._open_turn([]))
@@ -137,7 +135,6 @@ def test_rejected_turn_start_keeps_the_previous_mode(monkeypatch):
     agent.agent_settings = agent.agent_settings._replace(permission_mode="yolo")
     agent._thread = SimpleNamespace(id=MAIN, inject_message=AsyncMock(),
                                     turn_with_policy=AsyncMock(side_effect=RuntimeError("rejected")))
-    agent._admit_async_question_owner = AsyncMock()
     agent._untrusted = False
 
     with pytest.raises(RuntimeError):

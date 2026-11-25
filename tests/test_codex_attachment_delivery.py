@@ -102,12 +102,8 @@ def _make_agent(monkeypatch: pytest.MonkeyPatch, events: list | None = None, *, 
     def no_goal(*args, **kwargs):
         raise AssertionError("Codex has no goal instruction")
 
-    # The durable async-question lifecycle is not under test here (it has its own suites).
-    for name in (
-        "_ensure_async_question_session", "_reconcile_question_submissions", "_reconcile_async_question_owners",
-        "_admit_async_question_owner", "_link_async_question_turn", "_record_async_question_facts",
-    ):
-        monkeypatch.setattr(agent, name, AsyncMock())
+    # The session creation of a new thread is not under test here.
+    monkeypatch.setattr(agent, "_ensure_async_question_session", AsyncMock())
     monkeypatch.setattr(agent, "_reconcile_context", reconcile)
     monkeypatch.setattr(agent_module, "apply_pending_context", apply_pending)
     monkeypatch.setattr("twicc.context_injection.apply_goal_instruction", no_goal)
