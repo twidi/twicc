@@ -347,6 +347,13 @@ async def run_server(port: int):
             "Boot project directory sweep failed: %s", exc, exc_info=True,
         )
 
+    # The in-memory question live set (design 2026-11-24-codex-question-state §5.4): built
+    # before the watcher, the initial sync and the timeline tasks start, so the first source
+    # line already finds every question session and pending structured send. No fallback: a
+    # load failure stops the startup.
+    from twicc.core.services import question_live_set
+    await asyncio.to_thread(question_live_set.load_live_set)
+
     # Cross-provider search lifecycle event: set once ``init_search_index()``
     # has returned, so provider watchers know they can write into the
     # index. Created here, owned by ``_orchestrate_global_search``,

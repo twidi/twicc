@@ -16,6 +16,7 @@ import pytest
 from django.db.backends.utils import CursorWrapper
 
 from twicc.agent.exceptions import SendDeliveryError
+from twicc.core.services import question_live_set
 from twicc.providers import db_writer
 from twicc.providers.codex import question_snapshots
 from twicc.providers.codex.async_questions import QuestionFact
@@ -127,6 +128,31 @@ def state_with(*items: dict, legacy: dict | None = None, revision: int = 1) -> d
         else:
             state["batches"][item["item_id"]] = item
     return state
+
+
+# -- Live set and rows ---------------------------------------------------------------------------
+
+
+def put_state(session_id: str, state: dict) -> None:
+    """Replace the live entry of ``session_id`` directly: no row, no DB access."""
+    question_live_set._replace(session_id, state)
+
+
+def make_rows(ids, *, state: dict | None = None) -> None:
+    """A Codex session with a schema-2 question row for each id (default: one ready batch ``q1``)."""
+    from twicc.core.enums import Provider
+    from twicc.core.models import AsyncQuestionState, Project, Session, SessionType
+
+    project = Project.objects.get_or_create(id="live-set-project", defaults={"directory": "/test/live-set"})[0]
+    for session_id in ids:
+        session = Session.objects.create(
+            id=session_id,
+            project=project,
+            provider=Provider.CODEX,
+            type=SessionType.SESSION,
+            file_path=f"{session_id}.jsonl",
+        )
+        AsyncQuestionState.objects.create(session=session, state=state_with(ready("q1", line=1)) if state is None else state)
 
 
 # -- Queries -------------------------------------------------------------------------------------

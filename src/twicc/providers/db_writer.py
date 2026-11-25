@@ -3271,6 +3271,9 @@ def _apply_delete_sessions_payload(payload: DeleteSessionsPayload) -> list[str]:
             remove_history_memberships(session.id)
         from twicc.core.services.timeline_decisions import invalidate_deleted_session_decisions
         invalidate_deleted_session_decisions(ids)
+        # Their question rows go by cascade: drop their live entries at the same commit.
+        from twicc.core.services.question_live_set import drop_sessions_on_commit
+        drop_sessions_on_commit(ids | missing_ids)
         Session.objects.filter(id__in=ids).delete()
         TimelineEvent.objects.filter(session_id__in=ids | missing_ids).delete()
         LogicalTurn.objects.filter(session_id__in=ids | missing_ids).delete()

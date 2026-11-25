@@ -599,6 +599,7 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
         ):
             monkeypatch.setattr(name, noop)
         monkeypatch.setattr("twicc.providers.state.apply_auto_enable_providers_bootstrap", lambda: None)
+        monkeypatch.setattr("twicc.core.services.question_live_set.load_live_set", lambda: None)
         monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry", lambda: SimpleNamespace(
             get=lambda provider: SimpleNamespace(adopt_running_hybrid_sessions=adopt)))
         monkeypatch.setattr("twicc.drop_requests_watcher.get_drop_requests_watcher", lambda: SimpleNamespace(start=noop))

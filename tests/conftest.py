@@ -270,6 +270,7 @@ def fresh_process_state(monkeypatch):
     from twicc import projects, synced_settings, title_auto_task
     from twicc.core.content_storage.cold_cache import reset_cold_cache
     from twicc.core.content_storage.dictionaries import reset_dictionary_cache
+    from twicc.core.services import question_live_set
     from twicc.core.services.session_timeline import clear_provider_cache
 
     def clear_caches():
@@ -277,6 +278,7 @@ def fresh_process_state(monkeypatch):
         clear_provider_cache()
         reset_dictionary_cache()
         reset_cold_cache()
+        question_live_set.reset_live_set()
 
     clear_caches()
     monkeypatch.setattr(title_auto_task, "_queued", deque())
