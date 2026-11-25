@@ -19,7 +19,7 @@ from twicc import provider_homes
 from tests.codex_agent_run_fixtures import T0
 from tests.orphan_watchdog import start_orphan_watchdog
 
-pytest_plugins = ["tests.content_storage_helpers", "tests.migration_templates"]
+pytest_plugins = ["tests.async_question_helpers", "tests.content_storage_helpers", "tests.migration_templates"]
 
 # The clock of ``frozen_now``: one day after the agent-run fixture lines, so
 # their sessions stay hot (the cold policy starts at 30 days).

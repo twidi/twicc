@@ -228,7 +228,7 @@ class TestRecomputePreservesToolResultLinkError:
 def test_async_questions_apply_only_after_compute_guard(codex_session, stale):
     from twicc.core.models import AsyncQuestionState
     from twicc.core.services.async_questions import read_question_snapshot
-    from tests.test_codex_async_question_lifecycle import question, record, user
+    from tests.async_question_rollout import question, record, user
 
     records = [question(), record("task_complete", second=2), user("Yes")]
     for line, value in enumerate(records, 1):
@@ -249,7 +249,7 @@ def test_async_questions_apply_only_after_compute_guard(codex_session, stale):
 def test_async_questions_recompute_remaps_lines_preserves_dismissal(codex_session):
     from twicc.core.models import AsyncQuestionState
     from twicc.core.services.async_questions import dismiss_question_batch, read_question_snapshot
-    from tests.test_codex_async_question_lifecycle import question, record
+    from tests.async_question_rollout import question, record
 
     values = [record("thread_goal_updated", second=0, goal={"id": "g1", "status": "active"}),
               question(), record("thread_goal_updated", second=2, goal={"id": "g1", "status": "complete"}),

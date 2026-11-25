@@ -1,0 +1,260 @@
+"""Shared builders, spies and fixtures for the Codex async question tests.
+
+Facts are ``QuestionFact`` tuples and states are schema-2 dicts, with ISO 8601 ``at`` strings.
+``tests/conftest.py`` loads this module as a plugin, so its fixtures (``query_log``, ``broadcasts``) are global.
+"""
+
+import functools
+import inspect
+import re
+import threading
+from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from django.db.backends.utils import CursorWrapper
+
+from twicc.agent.exceptions import SendDeliveryError
+from twicc.providers import db_writer
+from twicc.providers.codex import question_snapshots
+from twicc.providers.codex.async_questions import QuestionFact
+
+SEC = timedelta(seconds=1)
+T0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+# A question comes first, then the structured send admitted for it, then the user line.
+Q_AT = T0 + 10 * SEC
+FIXED_AT = Q_AT + 5 * SEC
+AT = Q_AT + 20 * SEC
+AT2 = AT + 60 * SEC
+# Older than any timeline start, so the timeline capture skips a line with this timestamp.
+BEFORE_TIMELINE_SINCE = datetime(2000, 1, 1, tzinfo=UTC)
+
+QUESTION_TURN_ID = "t1"
+
+
+def _questions() -> list[dict]:
+    """The normalized questions of every helper-made question (``normalize_questions`` shape)."""
+    return [{"index": 0, "title": "Keep the menu?", "options": ["Yes", "No"]}]
+
+
+# -- Facts ---------------------------------------------------------------------------------------
+
+
+def question(item_id: str, *, line: int | None = None, at: datetime = Q_AT) -> QuestionFact:
+    return QuestionFact(
+        f"question:{item_id}",
+        "question",
+        at.isoformat(),
+        QUESTION_TURN_ID,
+        item_id,
+        line,
+        {"source": "jsonl", "questions": _questions()},
+    )
+
+
+def user(
+    item_id: str, *, line: int, at: datetime = AT, origin: str = "human", client_id: str | None = None
+) -> QuestionFact:
+    data = {"origin": origin, "source_item_id": item_id}
+    if client_id is not None:
+        data["client_message_id"] = client_id
+    return QuestionFact(f"user:{item_id}", "user_submission", at.isoformat(), None, item_id, line, data)
+
+
+# -- State entries -------------------------------------------------------------------------------
+
+
+def ready(item_id: str, *, line: int, at: datetime = Q_AT) -> dict:
+    return {
+        "item_id": item_id,
+        "turn_id": QUESTION_TURN_ID,
+        "at": at.isoformat(),
+        "line": line,
+        "status": "ready",
+        "questions": _questions(),
+    }
+
+
+def tombstone(item_id: str, status: str, request_id: str | None, *, also_sent=()) -> dict:
+    entry = {"item_id": item_id, "status": status, "request_id": request_id}
+    if also_sent:
+        entry["also_sent"] = list(also_sent)
+    return entry
+
+
+def boundary(at: datetime, *, line: int | None = None, batch_ids=(), excluded=()) -> dict:
+    return {"at": at.isoformat(), "line": line, "batch_ids": list(batch_ids), "excluded_batch_ids": list(excluded)}
+
+
+# Task A1 gives `client_message_id` its default, `cid(request_id)`.
+def send(
+    request_id: str,
+    *,
+    status: str,
+    client_message_id: str,
+    batch_ids=(),
+    excluded=(),
+    at: datetime = FIXED_AT,
+    published: bool = False,
+) -> dict:
+    entry = {
+        "request_id": request_id,
+        "client_message_id": client_message_id,
+        "boundary": boundary(at, batch_ids=batch_ids, excluded=excluded),
+        "status": status,
+    }
+    if published:
+        entry["published"] = True
+    return entry
+
+
+def state_with(*items: dict, legacy: dict | None = None, revision: int = 1) -> dict:
+    """A schema-2 state: entries with a ``boundary`` are sends, the others are batches."""
+    state = {"schema": 2, "revision": revision, "batches": {}, "sends": {}, "legacy_origins": dict(legacy or {})}
+    for item in items:
+        if "boundary" in item:
+            state["sends"][item["request_id"]] = item
+        else:
+            state["batches"][item["item_id"]] = item
+    return state
+
+
+# -- Queries -------------------------------------------------------------------------------------
+
+
+def _token(substring: str) -> re.Pattern:
+    """Match ``substring`` as whole words: ``core_project`` does not match ``core_projectx``."""
+    return re.compile(rf"(?<!\w){re.escape(substring)}(?!\w)")
+
+
+def _unquoted(sql: object) -> str:
+    return str(sql).replace('"', "")
+
+
+class QueryLog:
+    """The SQL of every query run while the fixture is active, from every thread."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+        self._lock = threading.Lock()
+
+    def record(self, sql: object) -> None:
+        with self._lock:
+            self.sql.append(str(sql))
+
+    def count(self, substring: str) -> int:
+        """Queries whose SQL, without double quotes, holds ``substring`` as whole words."""
+        pattern = _token(substring)
+        with self._lock:
+            return sum(1 for sql in self.sql if pattern.search(_unquoted(sql)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self.sql.clear()
+
+
+@pytest.fixture
+def query_log(monkeypatch) -> QueryLog:
+    """Patch the cursor wrapper class, so the asgiref executor threads are seen too."""
+    log = QueryLog()
+    original_execute = CursorWrapper.execute
+    original_executemany = CursorWrapper.executemany
+
+    def execute(self, sql, params=None):
+        log.record(sql)
+        return original_execute(self, sql, params)
+
+    def executemany(self, sql, param_list):
+        log.record(sql)
+        return original_executemany(self, sql, param_list)
+
+    monkeypatch.setattr(CursorWrapper, "execute", execute)
+    monkeypatch.setattr(CursorWrapper, "executemany", executemany)
+    return log
+
+
+def table_count(ctx, verb: str, table: str) -> int:
+    """Queries of a ``CaptureQueriesContext`` (one thread) on ``table``; ``verb`` is ``"ANY"`` or a SQL verb."""
+    pattern = _token(table)
+    return sum(
+        1
+        for query in ctx.captured_queries
+        if pattern.search(_unquoted(query["sql"]))
+        and (verb == "ANY" or query["sql"].lstrip().upper().startswith(verb.upper()))
+    )
+
+
+# -- Spies ---------------------------------------------------------------------------------------
+
+
+def _wrap(original, before):
+    """Call ``before(args, kwargs)``, then the original; keep a coroutine function a coroutine function."""
+    if inspect.iscoroutinefunction(original):
+
+        @functools.wraps(original)
+        async def wrapper(*args, **kwargs):
+            before(args, kwargs)
+            return await original(*args, **kwargs)
+
+    else:
+
+        @functools.wraps(original)
+        def wrapper(*args, **kwargs):
+            before(args, kwargs)
+            return original(*args, **kwargs)
+
+    return wrapper
+
+
+def spy(monkeypatch, module, name: str) -> list[dict]:
+    """Record the keyword arguments of each call of ``module.name``, then call through."""
+    calls: list[dict] = []
+    monkeypatch.setattr(module, name, _wrap(getattr(module, name), lambda _args, kwargs: calls.append(dict(kwargs))))
+    return calls
+
+
+def record_calls(monkeypatch, targets) -> list[str]:
+    """Record the names of the calls of each ``(module, name)`` target, in call order, then call through."""
+    order: list[str] = []
+    for module, name in targets:
+        monkeypatch.setattr(
+            module, name, _wrap(getattr(module, name), lambda _args, _kwargs, name=name: order.append(name))
+        )
+    return order
+
+
+@pytest.fixture
+def broadcasts(monkeypatch) -> list[dict]:
+    """Record each question snapshot publication as ``{"session_id", "snapshot"}``, at call time."""
+    published: list[dict] = []
+
+    def publish(session_id: str, snapshot: dict) -> None:
+        published.append({"session_id": session_id, "snapshot": snapshot})
+
+    # Callers import the function inside their body, so the module attribute is the one they get.
+    monkeypatch.setattr(question_snapshots, "publish_question_snapshot_on_commit", publish)
+    return published
+
+
+# -- Send path -----------------------------------------------------------------------------------
+
+
+@contextmanager
+def raises_code(code: str):
+    """Expect a ``SendDeliveryError`` with this ``code``; its message is free text."""
+    with pytest.raises(SendDeliveryError) as error:
+        yield error
+    assert error.value.code == code
+
+
+@asynccontextmanager
+async def writer_scope():
+    """Own the DB writer for a scenario: start it only when stopped, stop only a writer started here."""
+    owner = not db_writer.is_db_writer_started()
+    if owner:
+        db_writer.start_db_writer()
+    try:
+        yield
+    finally:
+        if owner:
+            await db_writer.stop_db_writer()

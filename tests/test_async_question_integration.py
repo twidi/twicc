@@ -18,7 +18,7 @@ from openai_codex.errors import JsonRpcError
 from openai_codex.generated.v2_all import ItemCompletedNotification, ItemStartedNotification, TurnSteerResponse
 from openai_codex.models import Notification
 
-from tests.test_codex_async_question_lifecycle import record, user
+from tests.async_question_rollout import record, user
 from tests.test_codex_send_fallback import Turn, cleanup
 from twicc.agent import AgentState, SendDeliveryError
 from twicc.auth.session_auth import bind_session

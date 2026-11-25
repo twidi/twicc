@@ -102,7 +102,7 @@ def test_async_question_keeps_blocking_request_schema(env):
 @pytest.mark.usefixtures("frozen_now")
 @pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 12, tzinfo=UTC))
 def test_history_replacement_preserves_question_decisions_until_mcp_adopts_new_epoch(env, monkeypatch):
-    from tests.test_codex_async_question_lifecycle import record
+    from tests.async_question_rollout import record
 
     records = [canonical_question(), record("task_complete", second=2),
                canonical_question(1, turn="t2", second=3), record("task_complete", turn="t2", second=4)]

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 import orjson
 
+from tests.async_question_rollout import question, record, user
 from twicc.providers.codex import async_questions as protocol
 from twicc.providers.codex.agent.agent import CodexAgent
 
@@ -16,43 +17,6 @@ pytestmark = [
     pytest.mark.usefixtures("frozen_now"),
     pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 12, tzinfo=UTC)),
 ]
-
-
-def record(kind, *, turn="t1", second=1, **data):
-    return {
-        "timestamp": f"2026-10-05T09:12:{second:02d}Z",
-        "type": "event_msg",
-        "payload": {"type": kind, "turn_id": turn, **data},
-    }
-
-
-def question(*, turn="t1", item="q1", second=1):
-    return record(
-        "item_completed",
-        turn=turn,
-        second=second,
-        item={
-            "type": "AgentMessage",
-            "id": item,
-            "delivery": "async",
-            "phase": "final_answer",
-            "content": [],
-            "questions": [{"title": "Keep the menu?", "options": ["Yes", "No"]}],
-        },
-    )
-
-
-def user(text, *, turn="t2", item="u1", second=3):
-    return record(
-        "item_completed",
-        turn=turn,
-        second=second,
-        item={
-            "type": "UserMessage",
-            "id": item,
-            "content": [{"type": "text", "text": text}],
-        },
-    )
 
 
 def replay(records):
