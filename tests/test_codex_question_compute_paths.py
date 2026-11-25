@@ -6,6 +6,7 @@ when the session wants them (memory), the batch compute only from its compute hi
 TwiCC user line consumes its structured send.
 """
 
+import queue
 from pathlib import Path
 
 import pytest
@@ -343,3 +344,30 @@ def test_compute_hint_is_read_from_memory(codex_compute):
     assert question_live_set.compute_hint(SID) == {"known_ids": ["q1"], "live": True, "client_ids": [cid("r1")]}
 
 
+def test_compute_worker_passes_the_command_hint_to_the_batch_compute(codex_compute, monkeypatch):  # 8, §5.9
+    """A prepared send of a session without ready batch: only the hint's client id makes its line a fact."""
+    from types import SimpleNamespace
+
+    import orjson
+
+    from twicc.providers import background_compute_task as background
+
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])
+    dismiss(SID, "q1")  # not live: without the hint, no user line is extracted
+    codex_compute.store(SID, [user_line("x"), user_line("…", client_id=cid("r1"))])
+    commands = queue.Queue()
+    commands.put({"session_id": SID, "tree_completion": None, "async_question_hint": question_live_set.compute_hint(SID)})
+    commands.put(None)
+    messages = []
+    result_queue = SimpleNamespace(put=lambda message: messages.append(orjson.loads(message)), close=lambda: None)
+    compute = codex_compute.compute
+    monkeypatch.setattr(background, "_set_pdeathsig_linux", lambda: None)
+    monkeypatch.setattr("signal.signal", lambda *args: None)
+    monkeypatch.setattr(background, "_resolve_factory", lambda path: lambda: compute)
+    monkeypatch.setattr(background, "current_provider", SimpleNamespace(set=lambda value: None))
+    background.compute_worker_main(commands, result_queue, None, SimpleNamespace(is_set=lambda: False), "test", 1)
+    [complete] = [message for message in messages if message["type"] == "session_complete"]
+    assert [fact["data"].get("client_message_id") for fact in complete["async_question_facts"]] == [cid("r1")]
+    # The hint ends with its job.
+    assert compute._async_question_hint is None

@@ -589,6 +589,7 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
     gate; the loop stays registered so a source change resumes them.
     """
     from twicc.core.models import Session, SessionType
+    from twicc.core.services import question_live_set
     from twicc.projects import load_project_directories, load_project_git_roots
     from twicc.providers.db_writer import InitializeComputeStorageJob, arm_compute_completion, submit_async_job
 
@@ -963,8 +964,6 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
                     pending.add(sid)
                     awaiting_status[sid] = None
                     context = await query(lambda sid=sid: tree_completion_context(sid, ctx.compute_version))
-                    from twicc.core.services import question_live_set
-
                     # The hint is read in memory here (main process): the worker has no live set.
                     ctx.command_queue.put_nowait({
                         "session_id": sid, "tree_completion": context,

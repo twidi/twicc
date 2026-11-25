@@ -65,6 +65,7 @@ from twicc.agent import AgentState
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.models import Session, SessionType, Share
+from twicc.core.services import question_live_set
 from twicc.projects import load_project_directories, load_project_git_roots
 from twicc.provider_homes import codex_sessions_dir
 from twicc.providers.background_compute_task import (
@@ -1539,8 +1540,6 @@ class CodexComputeCoordinator:
                         forced_source_ids=forced,
                         outstanding=(self.submitted | self.computed_not_applied) - {prepared.session_id},
                     ))()
-                    from twicc.core.services import question_live_set
-
                     # The hint is read in memory here (main process): the worker has no live set.
                     self.ctx.command_queue.put_nowait({
                         "session_id": prepared.session_id, "tree_completion": context,

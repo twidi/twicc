@@ -2596,9 +2596,12 @@ class CodexSessionCompute(BaseSessionCompute):
         # boundary or a hidden autonomous continuation prompt. Batch mode
         # starts clean; live mode lazily seeds from prior persisted goal lines.
         self._goal_context_states: dict[str, _GoalContextState] = {}
-        # The question extraction state of the batch compute in progress (one session at a time):
-        # set by :meth:`begin_session_compute` from ``_async_question_hint`` (the job's compute
-        # hint, set by the compute worker), freed by :meth:`end_session_compute`.
+        # The question extraction state of the batch compute in progress: set by
+        # :meth:`begin_session_compute` from ``_async_question_hint`` (the job's compute hint, set by
+        # the compute worker), freed with the hint by :meth:`end_session_compute`. One slot, not a map
+        # keyed by session: the worker computes one session at a time (``compute_session_metadata``
+        # runs begin, the line loop and end before it takes the next command), and the extraction
+        # hook carries no session id.
         self._async_question_hint: dict | None = None
         self._batch_question_scan: _BatchQuestionScan | None = None
 
@@ -2690,6 +2693,8 @@ class CodexSessionCompute(BaseSessionCompute):
         self._prev_total_tokens.pop(session_id, None)
         self._plan_prefix_states.pop(session_id, None)
         self._goal_context_states.pop(session_id, None)
+        # The hint belongs to this job only: a later compute without one must not reuse it.
+        self._async_question_hint = None
         self._batch_question_scan = None
 
     # ------------------------------------------------------------------

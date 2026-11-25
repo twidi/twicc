@@ -242,6 +242,13 @@ def test_worker_dispatches_next_root_only_after_writer_ack(monkeypatch):
     project = Project.objects.create(id="dispatch-project")
     for sid in ["newest", "older"]:
         Session.objects.create(id=sid, project=project, provider=Provider.CODEX, compute_version=1, file_path=sid, mtime=2 if sid == "newest" else 1)
+    # "older" is a question session with a prepared structured send: its job carries the compute hint.
+    from tests.async_question_helpers import put_state, ready, send, state_with
+    from twicc.core.services.question_live_set import compute_hint
+    put_state("older", state_with(ready("q1", line=1), send("r1", status="prepared", batch_ids=["q1"])))
+    older_hint = compute_hint("older")
+    assert older_hint["client_ids"] and older_hint["known_ids"] == ["q1"]
+
     async def scenario():
         loop = asyncio.get_running_loop()
         done_future = loop.create_future()
@@ -305,7 +312,7 @@ def test_worker_dispatches_next_root_only_after_writer_ack(monkeypatch):
         await coordinator.applied_queue.put(ComputeApplied("newest", "applied"))
         await _wait_until(lambda: len(command_queue.commands) == 2)
         assert command_queue.commands[1] == {"session_id": "older", "tree_completion": {
-            "root_id": "older", "member_ids": ("older",), "compute_version": 2}, "async_question_hint": None}
+            "root_id": "older", "member_ids": ("older",), "compute_version": 2}, "async_question_hint": older_hint}
 
         status_queue.put({"type": "computed", "session_id": "older"})
         await coordinator.applied_queue.put(ComputeApplied("older", "applied"))
