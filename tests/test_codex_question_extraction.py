@@ -150,6 +150,8 @@ def test_plan_prefix_on_prompt_stays_human():
     [
         ("/plan :: message from session `x`\n\nhi", "agent"),
         ("/plan :: notice from TwiCC\n\nshell ended", "internal"),
+        # Two spaces: the notice check must see the text with its leading space removed.
+        ("/plan  :: notice from TwiCC\n\nx", "internal"),
         ("/plan /goal clear", "internal"),
     ],
 )
