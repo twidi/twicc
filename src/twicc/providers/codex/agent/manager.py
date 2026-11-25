@@ -19,7 +19,6 @@ import contextlib
 import logging
 import os
 import time
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
@@ -37,6 +36,7 @@ from twicc.pending_session_attributes import get_pending_session_attributes
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
 from ..bin import make_codex_config
+from ..client_ids import ORIGIN_CODES, admission_instant, build_client_id, client_boundary, parse_client_id
 from ..migration_gate import gate_for, wake_migration_scheduler
 from ..permission_modes import resolve_codex_policy, resolve_codex_turn_overrides
 from ..provider_errors import CodexUiRuntimeError
@@ -348,20 +348,17 @@ class CodexAgentManager(BaseAgentManager):
                 staged_agent._completion_input_settled(completion_token, status)
             raise
 
-    async def reconcile_question_sends(
-        self, session_id: str, project_id: str, cwd: str, settings: AgentSettings, request_ids: list[str],
-    ) -> dict:
-        """Reconcile existing identity only. Never admit an owner or send input."""
-        from twicc.core.services.async_questions import read_question_send_statuses, retire_unadmitted_question_sends
-        from twicc.providers.db_writer import run_under_db_write_lock
+    async def reconcile_question_sends(self, session_id: str, request_ids: list[str]) -> dict:
+        """The delivery status of UI sends, from memory: no read, no writer lock, no provider call.
+
+        Under the session gate: a send is prepared under the same gate and the live set changes at its
+        commit, so an id absent from memory is final (it is fenced, ``not_admitted``). Only the source
+        line settles a ``prepared``/``uncertain`` send (design §5.10, D21).
+        """
+        from twicc.core.services.async_questions import reconcile_from_memory
 
         async with gate_for(session_id):
-            statuses = await sync_to_async(read_question_send_statuses)(session_id, request_ids)
-            if "uncertain" in statuses.values():
-                await self._reconcile_question_send_under_gate(session_id, project_id, cwd, settings)
-            return await run_under_db_write_lock(lambda: sync_to_async(retire_unadmitted_question_sends)(
-                session_id, request_ids,
-            ))
+            return reconcile_from_memory(session_id, request_ids)
 
     async def dismiss_async_question(self, session_id: str, item_id: str, *, request_id: str) -> dict:
         """Dismiss under the same gate as send admission and SDK delivery."""
@@ -385,16 +382,28 @@ class CodexAgentManager(BaseAgentManager):
         completion_cursor: int | None = None,
         _completion_admission: dict | None = None,
     ) -> bool:
-        """Prepare durable intent before calling the ordinary send implementation.
+        """Admit a send under the session gate, then call the ordinary send implementation.
+
+        Every send with input gets its TwiCC client id here, at its admission (design §5.3). Only a
+        structured send (``async_questions`` with selected batches, or with ready batches) is stored
+        before its delivery; a plain send builds its ``submission`` in memory and reads nothing (§5.5).
+        Fences and repeated request ids are decided from the live set.
 
         ``content`` (committed composer attachments) carries the raw user text;
         once the question answers are folded into the final text, the content's
         ``user_text`` is replaced by that final text, so the turn input stays
         ``native parts, manifest, folded user text`` with the answers inside the
-        user text (never a second copy, even on a stored retry).
+        user text (never a second copy).
         """
-        from twicc.core.services.async_questions import accept_question_send, prepare_question_send
+        from twicc.core.services import question_live_set
+        from twicc.core.services.async_questions import (
+            prepare_question_send,
+            record_send_outcome,
+            send_outcome_needs_write,
+        )
         from twicc.providers.db_writer import run_under_db_write_lock
+
+        from ..async_questions import validate_question_answers
 
         completion_kwargs = {}
         if completion_token is not None or completion_cursor is not None:
@@ -415,50 +424,80 @@ class CodexAgentManager(BaseAgentManager):
         has_answers = isinstance(async_questions, dict) and bool(async_questions.get("answers"))
         if not text and not images and not documents and not has_answers and content is None:
             if async_questions is not None:
-                # Validate structured empty submissions without recording a boundary.
-                from twicc.core.services.async_questions import read_question_snapshot
-                from ..async_questions import validate_question_answers
+                # Validate structured empty submissions from memory, without recording a boundary.
                 try:
-                    validate_question_answers(await sync_to_async(read_question_snapshot)(session_id), async_questions)
+                    validate_question_answers(question_live_set.memory_snapshot(session_id), async_questions)
                 except ValueError as exc:
                     raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
             return await self._deliver_to_session_under_gate(
                 session_id, project_id, cwd, text, settings, images=images, documents=documents,
                 **_content_kwargs(content), **completion_kwargs,
             )
-        from twicc.core.models import AsyncQuestionState
-        previous = await sync_to_async(lambda: (
-            AsyncQuestionState.objects.filter(session_id=session_id).values_list("state", flat=True).first() or {}
-        ).get("facts", {}).get(f"send:{request_id}"))() if request_id else None
-        if previous is not None and previous["data"].get("status") in {"prepared", "uncertain"}:
-            await self._reconcile_question_send_under_gate(session_id, project_id, cwd, settings)
-        try:
-            prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
-                session_id, text, async_questions, request_id=request_id or str(uuid4()),
-                origin=send_origin, at=datetime.now(UTC).isoformat(),
-            ))
-        except ValueError as exc:
-            raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
-        submission = prepared.submission
-        if content is not None:
-            content = content._replace(user_text=prepared.text)
-        # Existing prepared intent can have reached the provider before a crash.
-        if submission["status"] == "accepted":
+        request_id = request_id or str(uuid4())
+        if not isinstance(request_id, str) or not request_id.strip() or send_origin not in ORIGIN_CODES:
+            raise SendDeliveryError("async_questions_invalid", code="async_questions_invalid",
+                                    ui_message=ui_message("backend.questions.invalid"))
+        admitted = admission_instant()
+        client_id = build_client_id(send_origin, admitted, request_id)
+        # Decided in memory (the live set): a fenced id, then a stored structured send with this id.
+        if question_live_set.is_fenced(session_id, request_id):
+            raise SendDeliveryError("async_questions_not_admitted", code="async_questions_not_admitted",
+                                    ui_message=ui_message("backend.questions.not_admitted"))
+        stored_status = question_live_set.send_status(session_id, request_id)
+        if stored_status == "accepted":
             return True
-        if previous is not None and submission["status"] in {"prepared", "uncertain"}:
+        if stored_status in {"prepared", "uncertain"}:
+            # Its input can have reached Codex: only its source line settles it.
             raise SendDeliveryError("Delivery remains unresolved", code="send_uncertain",
                                     ui_message=ui_message("backend.codex.deliveryUnresolved"))
+        submission = None
+        if async_questions is not None:
+            if send_origin != "human":
+                raise SendDeliveryError("async_questions_invalid", code="async_questions_invalid",
+                                        ui_message=ui_message("backend.questions.invalid"))
+            try:
+                snapshot = question_live_set.memory_snapshot(session_id)
+                validate_question_answers(snapshot, async_questions)
+                # An empty selection excludes every ready batch: structured only when one is ready.
+                if async_questions["batch_ids"] or snapshot["batches"]:
+                    prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
+                        session_id, text, async_questions, request_id=request_id, client_id=client_id,
+                        at=admitted.isoformat(),
+                    ))
+                    text = prepared.text
+                    submission = {**prepared.submission, "recorded": True, "origin": "human"}
+                    if content is not None:
+                        content = content._replace(user_text=text)
+            except ValueError as exc:
+                raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
+        if submission is None:
+            # A plain send: nothing stored, its line carries its origin and admission (§5.3).
+            submission = {
+                "request_id": request_id,
+                "client_message_id": client_id,
+                "origin": send_origin,
+                "boundary": client_boundary(parse_client_id(client_id)),
+                "status": "prepared",
+                "recorded": False,
+            }
+
+        async def record_outcome(status: str) -> None:
+            # Decided in memory first; ``submission`` is the original dict (``outcome_applied`` lands on it).
+            if send_outcome_needs_write(session_id, submission, status):
+                await run_under_db_write_lock(lambda: sync_to_async(record_send_outcome)(
+                    session_id, submission, status,
+                ))
+
         try:
             delivered = await self._deliver_to_session_under_gate(
-                session_id, project_id, cwd, prepared.text, settings,
+                session_id, project_id, cwd, text, settings,
                 images=images, documents=documents, submission=submission, **_content_kwargs(content), **completion_kwargs,
             )
             if submission.get("_delivery_future") is not None:
                 delivered = await submission["_delivery_future"]
+            # A scheduled delivery writes its outcome from the agent's turn task only.
             if not submission.get("scheduled"):
-                await run_under_db_write_lock(lambda: sync_to_async(accept_question_send)(
-                    session_id, {**submission, "status": "accepted" if delivered else "rejected"},
-                ))
+                await record_outcome("accepted" if delivered else "rejected")
             return delivered
         except BaseException as exc:
             from .agent import question_send_failure_status
@@ -469,9 +508,7 @@ class CodexAgentManager(BaseAgentManager):
             status = ("rejected" if _completion_admission is not None and not _completion_admission["entered"]
                       else "uncertain" if submission.get("provider_delivered") else question_send_failure_status(exc))
             try:
-                await run_under_db_write_lock(lambda: sync_to_async(accept_question_send)(
-                    session_id, {**submission, "status": status},
-                ))
+                await record_outcome(status)
             except Exception:
                 logger.exception("Cannot persist Codex delivery outcome for %s", session_id)
                 status = "uncertain"
@@ -479,33 +516,6 @@ class CodexAgentManager(BaseAgentManager):
                 raise SendDeliveryError("Message delivery remains unresolved; do not retry", code="send_uncertain",
                                         ui_message=ui_message("backend.codex.deliveryUncertain")) from exc
             raise
-
-    async def _reconcile_question_send_under_gate(
-        self, session_id: str, project_id: str, cwd: str, settings: AgentSettings,
-    ) -> None:
-        """Read native delivery identity without starting or registering a turn."""
-        temporary = None
-        try:
-            async with self._lock:
-                agent = self._agents.get(session_id)
-            if agent is None or agent.state == AgentState.DEAD:
-                # History recovery must not resume a thread, apply settings, create
-                # work directories, or arm native goal continuations.
-                temporary = TwiccAsyncCodex(config=await make_codex_config(cwd=cwd))
-                attach_stderr_logging(session_id, temporary)
-                await temporary._ensure_initialized()
-                agent = CodexAgent(session_id, project_id, cwd, settings, temporary, None)
-            reconcile = getattr(agent, "_reconcile_question_submissions", None)
-            if reconcile is not None:
-                await reconcile()
-        except Exception:
-            logger.warning("Cannot reconcile Codex send for %s", session_id, exc_info=True)
-        finally:
-            if temporary is not None:
-                try:
-                    await temporary.close()
-                except Exception:
-                    logger.warning("Cannot close Codex send reconciliation client for %s", session_id, exc_info=True)
 
     async def _deliver_to_session_under_gate(
         self,

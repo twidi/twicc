@@ -23,9 +23,13 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
 from twicc.core.services import async_questions as service
 from twicc.core.services.attachments.manifest import build_manifest
+from twicc.core.services.question_live_set import committed_state, memory_snapshot
 from twicc.providers.codex.agent.manager import CodexAgentManager
 from twicc.providers.codex.async_questions import QuestionFact
+from twicc.providers.codex.client_ids import parse_client_id
 from twicc.providers.helpers import AgentSettings
+
+from tests.async_question_helpers import writer_scope
 
 from tests.test_codex_attachment_delivery import (  # noqa: F401 - fixtures and builders
     JPEG,
@@ -153,18 +157,22 @@ def test_a_stale_question_rejection_keeps_the_refs_and_sends_no_ack(codex_ws):
 
 def _question(item_id="q1", turn="t1", at="2026-10-05T10:00:01Z"):
     return QuestionFact(
-        f"question:{item_id}", "question", at, turn, item_id, None,
-        {"questions": [{"index": 0, "title": "Open the session?", "options": ["Yes", "Non"]}]},
+        f"question:{item_id}", "question", at, turn, item_id, 1,
+        {"source": "jsonl", "questions": [{"index": 0, "title": "Open the session?", "options": ["Yes", "Non"]}]},
     )
+
+
+def _status(session_id, item_id="q1"):
+    """The resolution status of ``item_id``, from the live set (what a snapshot load answers)."""
+    return memory_snapshot(session_id, item_ids=[item_id])["resolutions"][item_id]["status"]
 
 
 @pytest.fixture
 def harness(monkeypatch):
     project = Project.objects.create(id="mix-project", directory="/tmp")
     session = Session.objects.create(id="mix-session", project=project, provider=Provider.CODEX, file_path="mix.jsonl")
-    service.merge_question_facts(session.id, [
-        _question(), QuestionFact("end:t1", "turn_end", "2026-10-05T10:00:02Z", "t1", None, None, {}),
-    ])
+    # The source line of the question opens its batch (the tests run their commit callbacks: transaction=True).
+    service.apply_source_facts(session.id, [_question()], group_lines=(1, 1), last_line=1)
     agent = SimpleNamespace(
         state=AgentState.USER_TURN, agent_settings=AgentSettings(),
         apply_agent_settings=AsyncMock(), send=AsyncMock(return_value=True),
@@ -181,17 +189,12 @@ def harness(monkeypatch):
     monkeypatch.setattr(manager, "_commit_attachment_plan", commit)
 
     async def send(text="", payload=None, request_id="send-1", plan=None):
-        from twicc.providers import db_writer
-
-        db_writer.start_db_writer()
-        try:
+        async with writer_scope():
             return await manager.send_to_session(
                 session.id, project.id, "/tmp", text, AgentSettings(),
                 attachment_plan=_plan() if plan is None else plan,
                 async_questions=payload, request_id=request_id, send_origin="human",
             )
-        finally:
-            await db_writer.stop_db_writer()
 
     return SimpleNamespace(session=session, agent=agent, manager=manager, send=send, commits=commits)
 
@@ -209,7 +212,7 @@ def test_combined_send_carries_the_answers_in_the_user_text_of_the_content(harne
     assert kwargs["content"].user_text == text
     assert kwargs["content"].manifest is not None
     assert kwargs["submission"]["request_id"] == "send-1"
-    assert service.read_question_snapshot(harness.session.id)["resolutions"]["q1"]["status"] == "sent"
+    assert _status(harness.session.id) == "sent"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -223,7 +226,7 @@ def test_a_file_only_message_without_answers_still_sends_and_retires_the_ready_q
     assert asyncio.run(harness.send("", None)) is True
     harness.agent.send.assert_awaited_once()
     assert harness.agent.send.await_args.kwargs["content"].user_text == ""
-    assert service.read_question_snapshot(harness.session.id)["resolutions"]["q1"]["status"] == "sent"
+    assert _status(harness.session.id) == "sent"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -262,7 +265,7 @@ def test_a_stale_rejection_after_the_commit_then_a_retry_under_a_new_request_id_
     assert content.user_text == text
     assert text.count("Answers to your questions") == 1
     assert harness.agent.send.await_args.kwargs["submission"]["request_id"] == "send-2"
-    assert service.read_question_snapshot(harness.session.id)["resolutions"]["q1"]["status"] == "sent"
+    assert _status(harness.session.id) == "sent"
     assert released == []
 
     # The pending context is folded exactly once into the final turn input.
@@ -275,17 +278,10 @@ def test_a_stale_rejection_after_the_commit_then_a_retry_under_a_new_request_id_
 @pytest.mark.django_db(transaction=True)
 def test_a_mid_turn_steer_carries_images_then_manifest_then_the_answers_folded_once(harness, monkeypatch):
     # Questions are ready at once: answers often reach Codex during an active turn, so via the steer.
-    from asgiref.sync import sync_to_async
     from openai_codex.generated.v2_all import TurnSteerResponse
-    from twicc.core.models import AsyncQuestionState
-    from twicc.providers import db_writer
     from twicc.providers.codex.agent.agent import CodexAgent
 
     from tests.test_codex_async_question_send import runtime_agent
-
-    # No turn_end fact: the question's turn is still the active one.
-    AsyncQuestionState.objects.filter(session=harness.session).delete()
-    service.merge_question_facts(harness.session.id, [_question()])
 
     async def commit(plan, *, session_id, text):
         harness.commits.append(text)
@@ -301,45 +297,42 @@ def test_a_mid_turn_steer_carries_images_then_manifest_then_the_answers_folded_o
     monkeypatch.setattr("twicc.providers.codex.agent.agent.apply_pending_context", apply_pending)
 
     async def run():
-        db_writer.start_db_writer()
-        agent, sdk, thread, turn = runtime_agent(harness)
-        agent._build_turn_input = CodexAgent._build_turn_input.__get__(agent, CodexAgent)
-        agent._reconcile_context = AsyncMock()
-        agent._set_state(AgentState.ASSISTANT_TURN)
-        agent._current_turn = turn
-        agent._current_turn_ready.set()
-        steers: list[dict] = []
+        async with writer_scope():
+            agent, sdk, thread, turn = runtime_agent(harness)
+            agent._build_turn_input = CodexAgent._build_turn_input.__get__(agent, CodexAgent)
+            agent._reconcile_context = AsyncMock()
+            agent._set_state(AgentState.ASSISTANT_TURN)
+            agent._current_turn = turn
+            agent._current_turn_ready.set()
+            steers: list[dict] = []
 
-        async def request(method, params, **kwargs):
-            assert method == "turn/steer"
-            steers.append(params)
-            return TurnSteerResponse(turn_id="physical-turn")
+            async def request(method, params, **kwargs):
+                assert method == "turn/steer"
+                steers.append(params)
+                return TurnSteerResponse(turn_id="physical-turn")
 
-        sdk._client.request = request
-        try:
-            assert await harness.manager.send_to_session(
-                harness.session.id, harness.session.project_id, "/tmp", "Keep this.", AgentSettings(),
-                attachment_plan=_plan(), async_questions=ANSWERS, request_id="steer-1", send_origin="human",
-            ) is True
-            send_fact = await sync_to_async(
-                lambda: AsyncQuestionState.objects.get(session=harness.session).state["facts"]["send:steer-1"]["data"]
-            )()
-        finally:
-            if agent._turn_task:
-                agent._turn_task.cancel()
-                await asyncio.gather(agent._turn_task, return_exceptions=True)
-            await db_writer.stop_db_writer()
-        return thread, steers, send_fact
+            sdk._client.request = request
+            try:
+                assert await harness.manager.send_to_session(
+                    harness.session.id, harness.session.project_id, "/tmp", "Keep this.", AgentSettings(),
+                    attachment_plan=_plan(), async_questions=ANSWERS, request_id="steer-1", send_origin="human",
+                ) is True
+            finally:
+                if agent._turn_task:
+                    agent._turn_task.cancel()
+                    await asyncio.gather(agent._turn_task, return_exceptions=True)
+            return thread, steers
 
-    thread, steers, send_fact = asyncio.run(run())
+    thread, steers = asyncio.run(run())
+    send = committed_state(harness.session.id)["sends"]["steer-1"]
 
     # The attachments are committed once with the raw text; the send steers the active turn.
     assert harness.commits == ["Keep this."]
     thread.turn_with_policy.assert_not_awaited()
     (steer,) = steers
-    assert steer["clientUserMessageId"] == "steer-1"
-    assert send_fact["delivery_route"] == "steer"
-    assert send_fact["status"] == "accepted"
+    assert steer["clientUserMessageId"] == send["client_message_id"]
+    assert parse_client_id(send["client_message_id"]).request_id == "steer-1"
+    assert send["status"] == "accepted"
 
     # Images (native), then the manifest, then the user text with the answers folded exactly once.
     content = _content(f"{ANSWER_TEXT}\n\nKeep this.")
@@ -351,7 +344,7 @@ def test_a_mid_turn_steer_carries_images_then_manifest_then_the_answers_folded_o
     assert wire[3]["text"] == f"{ANSWER_TEXT}\n\nKeep this."
     assert sum(item.get("text", "").count("Answers to your questions") for item in wire) == 1
     assert folded == [f"{ANSWER_TEXT}\n\nKeep this."]
-    assert service.read_question_snapshot(harness.session.id)["resolutions"]["q1"]["status"] == "sent"
+    assert _status(harness.session.id) == "sent"
 
 
 @pytest.mark.django_db(transaction=True)

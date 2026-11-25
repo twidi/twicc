@@ -16,6 +16,7 @@ from openai_codex.errors import JsonRpcError
 from openai_codex.generated.v2_all import ItemCompletedNotification, ItemStartedNotification, TurnSteerResponse
 from openai_codex.models import Notification
 
+from tests.async_question_helpers import TIMELINE_SINCE
 from tests.async_question_rollout import record, user
 from tests.test_codex_send_fallback import Turn, cleanup
 from twicc.agent import AgentState, SendDeliveryError
@@ -130,7 +131,8 @@ def harness(tmp_path, monkeypatch, settings):
     dates = SimpleNamespace(now=lambda _: datetime(2026, 10, 5, 9, 12, clock.second, tzinfo=UTC),
                             fromtimestamp=datetime.fromtimestamp)
     monkeypatch.setattr("twicc.providers.codex.agent.agent.datetime", dates)
-    monkeypatch.setattr("twicc.providers.codex.agent.manager.datetime", dates)
+    # The admission instant of a send (its tw1 client id) reads this clock.
+    monkeypatch.setattr("twicc.providers.codex.client_ids.datetime", dates)
     sdk = SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=None),
                                                  request=AsyncMock(return_value=TurnSteerResponse(turn_id="reply"))),
                           _ensure_initialized=AsyncMock())
@@ -170,7 +172,9 @@ def harness(tmp_path, monkeypatch, settings):
         with path.open("ab") as rollout:
             for value in values:
                 rollout.write(orjson.dumps(value) + b"\n")
-        result = get_compute().sync_session_slice(session.id, path, limits=LiveSyncLimits())
+        # As the watcher does: the timeline starts before these lines, so a user line is published.
+        result = get_compute().sync_session_slice(session.id, path, limits=LiveSyncLimits(),
+                                                  timeline_since=TIMELINE_SINCE)
         assert result.lines_processed == len(values)
         assert not result.has_more
         return snapshot(session.id)

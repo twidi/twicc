@@ -389,22 +389,8 @@ def commit_spy(monkeypatch):
         assert prepared_arg is prepared
         calls.discarded += 1
 
-    # Every existing-session send goes through the durable question admission: faked here
-    # (it has its own suites and needs a database), so these tests keep their exact scope.
-    from twicc.core.services import async_questions as question_service
-    from twicc.providers import db_writer
-
-    def prepare_send(session_id, text, response, *, request_id, origin, at):
-        return question_service.PreparedQuestionSend(text, {
-            "request_id": request_id, "status": "prepared", "client_message_id": request_id,
-        })
-
-    async def write(callback):
-        return await callback()
-
-    monkeypatch.setattr(question_service, "prepare_question_send", prepare_send)
-    monkeypatch.setattr(question_service, "accept_question_send", lambda session_id, submission: None)
-    monkeypatch.setattr(db_writer, "run_under_db_write_lock", write)
+    # These sends carry no question answers: a plain send is admitted in memory (no database, no
+    # writer lock), so the send path needs no fake here.
     monkeypatch.setattr(committer, "prepare_attachments", prepare)
     monkeypatch.setattr(committer, "finish_attachments", finish)
     monkeypatch.setattr(committer, "discard_prepared", discard)
