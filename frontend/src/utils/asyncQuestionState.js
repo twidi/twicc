@@ -194,8 +194,11 @@ export function createAsyncQuestionActions({ saveMessage, getAll, getAllMessages
             if (getSessionUnavailableReason(id => this.sessions?.[id], sessionId)) return Promise.resolve()
             if (recoveryReads.has(sessionId)) return recoveryReads.get(sessionId)
             const entries = pendingSends(sessionId, this)
-            // A send answered `uncertain` once changes only when its line links it: the
-            // resolutions of a load or broadcast show that (`request_id` / `also_sent`).
+            // Skip a send already answered `uncertain`. The backend reconciles under
+            // `gate_for(session_id)`, and the send path holds that gate until its outcome
+            // (accepted, rejected or uncertain) is written on every route. So a send seen
+            // as `uncertain` can change only through its source line, and the resolutions
+            // of a load or broadcast show that (`request_id` / `also_sent`).
             const ids = [...(entries instanceof Map ? entries : Object.entries(entries))]
                 .filter(([id, entry]) => !preparingSends.has(id) && retainsAsyncQuestionSend(entry)
                     && ['staged', 'dispatched', 'uncertain'].includes(entry.status) && !entry.reconciledUncertain)

@@ -4289,10 +4289,15 @@ export const useDataStore = defineStore('data', {
 
         /**
          * Mark a question send that a reconcile answered `uncertain`: it is never
-         * reconciled again, in this page or a later one. Only its line can change
-         * it, and the resolutions of a load or broadcast show that. The mark goes
-         * on the registry entry, the failed bubble and the stored snapshot, never
-         * on the copies that `pendingSends` returns.
+         * reconciled again, in this page or a later one. The backend reconciles
+         * under `gate_for(session_id)`, and the send path holds that gate until its
+         * outcome (accepted, rejected or uncertain) is written on every route (the
+         * manager's `send_to_session`, and the scheduled route that awaits the
+         * delivery future inside the gate). So an `uncertain` answer is never
+         * followed by a late `rejected`: only the send's source line can change it,
+         * and the resolutions of a load or broadcast show that (`request_id` /
+         * `also_sent`). The mark goes on the registry entry, the failed bubble and
+         * the stored snapshot, never on the copies that `pendingSends` returns.
          * @param {string} sessionId
          * @param {string} requestId
          * @returns {Promise<void>} Resolves when the stored snapshot is updated.

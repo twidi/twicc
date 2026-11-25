@@ -133,6 +133,25 @@ describe('async question pure transforms', () => {
             pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: [] }, status: 'uncertain' } } })
         assert.deepEqual(result.acceptedRequestIds, ['local'])
     })
+    it('a dismissed resolution request_id never proves a send of the same id', () => {
+        // A tombstone's request_id proves an accepted send only when its status is `sent`:
+        // for `dismissed` it is the dismissal id (the `status === 'sent'` guards of ownId and acceptedRequestIds).
+        const own = [{ item_id: 'q1', index: 2, kind: 'other', value: 'My own answer' }]
+        // A failed bubble `local` whose id is also in acceptedSendIds: nothing but the resolution makes it own.
+        const recovered = questions.reconcileSend({ draft: { message: 'Keep' },
+            choices: { ...record(), acceptedSendIds: ['local'], acceptedSendAnswers: { local: own } },
+            snapshot: resolved('dismissed', 'local'),
+            pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: own }, status: 'rejected' } } })
+        assert.deepEqual(recovered.acceptedRequestIds, [])
+        assert.match(recovered.recoveredText, /\*\*Answer:\*\* My own answer/)
+        assert.ok(recovered.draft.message.endsWith('Keep'))
+        // A pending send `local`: not accepted, and its answers stay in the draft until it settles.
+        const held = questions.reconcileSend({ draft: { message: 'Keep' }, choices: record(), snapshot: resolved('dismissed', 'local'),
+            pendingSends: { local: { async_questions: { batch_ids: ['q1'], answers: own }, status: 'dispatched' } } })
+        assert.deepEqual(held.acceptedRequestIds, [])
+        assert.deepEqual(held.choices.choices, record().choices)
+        assert.equal(held.recoveredText, '')
+    })
     it('does not recover missing batches without resolution evidence', () => {
         const result = questions.recoverResolvedAnswers({ draft: {}, choices: record(), snapshot: { batches: [], resolutions: {} } })
         assert.deepEqual(result.choices, record())
