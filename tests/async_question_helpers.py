@@ -30,8 +30,8 @@ from twicc.providers.codex.client_ids import build_client_id
 
 SEC = timedelta(seconds=1)
 # A test that stores lines dated with these constants needs the markers
-# `pytest.mark.usefixtures("frozen_now")` and `pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 12))`
-# (one day after T0; `FROZEN_AT` below). Without `frozen_now`, the real clock is more than 30 days after
+# `pytest.mark.usefixtures("frozen_now")` and `pytest.mark.frozen_now_at(FROZEN_AT)` (`FROZEN_AT` below:
+# one day after T0). Without `frozen_now`, the real clock is more than 30 days after
 # T0, so the content storage sees cold sessions (`cold_from_fields`, `src/twicc/core/content_storage/policy.py`).
 T0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 # A question comes first, then the structured send admitted for it, then the user line.
@@ -308,7 +308,6 @@ def plain_submission(request_id: str, *, origin: str, admitted: datetime = AT) -
         "client_message_id": build_client_id(origin, admitted, request_id),
         "origin": origin,
         "boundary": boundary(admitted),
-        "status": "prepared",
         "recorded": False,
     }
 

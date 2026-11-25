@@ -9,14 +9,17 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import orjson
 import pytest
+from asgiref.sync import sync_to_async
 from openai_codex.generated.v2_all import ItemCompletedNotification, TurnCompletedNotification
 from openai_codex.models import Notification
 
-from tests.async_question_helpers import plain_submission, writer_scope
+from tests.async_question_helpers import FROZEN_AT, plain_submission, writer_scope
+from tests.async_question_rollout import question, record
 from tests.test_codex_async_question_send import runtime_agent, stop_turn
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session
+from twicc.core.models import AsyncQuestionState, Project, Session
 from twicc.core.services import async_questions as service
 from twicc.providers import db_writer
 from twicc.providers.codex.agent.agent import _AUTO_REVIEW_RETRY_PROMPT, CodexAgent
@@ -34,6 +37,7 @@ def codex(monkeypatch):
     agent, sdk, thread, turn = runtime_agent(SimpleNamespace(session=session, manager=CodexAgentManager()))
     agent._work_dirs = []  # ``start()`` makes no filesystem work (``agent.py`` ``start``).
     sdk._client.thread_read = AsyncMock()
+    thread.goal_get = AsyncMock()
     return SimpleNamespace(agent=agent, sdk=sdk, thread=thread, turn=turn, session=session)
 
 
@@ -56,16 +60,21 @@ def sdk_question_event(item_id: str, *, turn_id: str = "t1") -> Notification:
     }))
 
 
-def sdk_turn_completed(turn_id: str, status: str) -> Notification:
+def sdk_turn_completed(turn_id: str, status: str, *, thread_id: str = "paths-session") -> Notification:
     return Notification("turn/completed", TurnCompletedNotification.model_validate({
-        "threadId": "paths-session", "turn": {"id": turn_id, "status": status, "items": [], "itemsView": "full"},
+        "threadId": thread_id, "turn": {"id": turn_id, "status": status, "items": [], "itemsView": "full"},
     }))
 
 
-async def run_turn_with_status(codex, status: str) -> None:
-    """Run one ``_run_turn``; every turn it opens streams one ``turn/completed`` with ``status``."""
+async def run_turn_with_status(codex, status: str, *, plan_item: bool = False) -> None:
+    """Run one ``_run_turn``; every turn it opens streams one ``turn/completed`` with ``status``.
+
+    With ``plan_item``, the turn delivers a Plan-mode final answer before it ends.
+    """
 
     async def stream():
+        if plan_item:
+            codex.agent._plan_item_this_turn = True
         yield sdk_turn_completed(codex.turn.id, status)
 
     codex.turn.stream = stream
@@ -87,6 +96,7 @@ def test_agent_resume_makes_no_question_query(codex, query_log):
     asyncio.run(scenario())
     assert query_log.count("core_asyncquestionstate") == 0
     assert thread_read_calls(codex) == 0
+    assert codex.thread.goal_get.await_count == 0
 
 
 @pytest.mark.parametrize("resume,ensured", [(False, 1), (True, 0)])
@@ -102,6 +112,56 @@ def test_only_a_new_thread_ensures_its_session(codex, resume, ensured):
 
     asyncio.run(scenario())
     assert codex.agent._ensure_async_question_session.await_count == ensured
+
+
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.frozen_now_at(FROZEN_AT)  # The rollout lines are dated the day before.
+def test_new_thread_uses_watcher_creation(tmp_path, monkeypatch):
+    """The watcher creates the row of a new thread, with its pending settings and attributes; a slice keeps them."""
+    from twicc.pending_agent_settings import set_pending_agent_settings
+    from twicc.pending_session_attributes import set_pending_session_attributes
+    from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
+    from twicc.providers.compute_base import LiveSyncLimits
+    from twicc.providers.helpers import AgentSettings
+
+    project = Project.objects.create(id="new-project", directory=str(tmp_path))
+    path = tmp_path / "2026/10/05/rollout-new-session.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("")
+    monkeypatch.setattr("twicc.provider_homes.codex_sessions_dir", lambda: tmp_path)
+    watcher = CodexSessionsWatcher()
+    monkeypatch.setattr("twicc.providers.codex.sessions_watcher.get_watcher", lambda: watcher)
+    settings = AgentSettings(permission_mode="yolo", effort="high")
+    set_pending_agent_settings("new-session", settings)
+    set_pending_session_attributes("new-session", hidden=True, annotations={"task": "worker"})
+    thread = SimpleNamespace(start_response=SimpleNamespace(thread=SimpleNamespace(path=str(path))))
+    agent = CodexAgent(
+        "new-session", project.id, str(tmp_path), settings,
+        SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=None))), thread,
+    )
+
+    def check(session):
+        assert (session.hidden, session.effort, session.annotations) == (True, "high", {"task": "worker"})
+
+    def verify():
+        session = Session.objects.get(pk="new-session")
+        check(session)
+        assert session.last_line == 0
+        assert not AsyncQuestionState.objects.filter(session_id=session.id).exists()
+        path.write_bytes(
+            b"\n".join(orjson.dumps(value) for value in [question(), record("task_complete", second=2)]) + b"\n"
+        )
+        watcher.get_compute().sync_session_slice(session.id, path, limits=LiveSyncLimits())
+        session.refresh_from_db()
+        assert session.last_line == 2
+        check(session)
+
+    async def scenario():
+        async with writer_scope():
+            await agent._ensure_async_question_session()
+            await db_writer.run_under_db_write_lock(lambda: sync_to_async(verify)())
+
+    asyncio.run(scenario())
 
 
 # -- SDK events ----------------------------------------------------------------------------------
@@ -124,6 +184,12 @@ def test_every_turn_completed_sets_the_turn_outcome(codex, status):
     assert codex.agent._turn_outcome == status
 
 
+def test_subagent_turn_completed_leaves_the_turn_outcome(codex):
+    codex.agent._turn_outcome = "completed"
+    asyncio.run(codex.agent._handle_stream_event(sdk_turn_completed("child-turn", "failed", thread_id="child")))
+    assert codex.agent._turn_outcome == "completed"
+
+
 # -- Turn outcome --------------------------------------------------------------------------------
 
 
@@ -139,6 +205,19 @@ def test_turn_outcome_gates_auto_review_retry(codex, status, retries):
     asyncio.run(scenario())
     assert turns_started_with(codex, _AUTO_REVIEW_RETRY_PROMPT) == retries
     assert codex.agent._auto_review_retry_after_turn is False
+
+
+@pytest.mark.parametrize("status,prompts", [("completed", 1), ("inProgress", 0)])
+def test_turn_outcome_gates_plan_prompt(codex, status, prompts):
+    codex.agent._prompt_plan_implementation = AsyncMock()
+
+    async def scenario():
+        async with writer_scope():
+            await run_turn_with_status(codex, status, plan_item=True)
+
+    asyncio.run(scenario())
+    assert codex.agent._prompt_plan_implementation.await_count == prompts
+    assert codex.agent._plan_item_this_turn is False
 
 
 # -- Send outcome --------------------------------------------------------------------------------

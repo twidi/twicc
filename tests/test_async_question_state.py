@@ -937,6 +937,29 @@ def test_unchanged_widget_flag_does_nothing(broadcasts):
     assert committed_state(SID)["revision"] == revision and broadcasts == []
 
 
+@pytest.mark.parametrize("initial_hidden,committed_hidden", [(True, True), (False, True), (True, False)])
+def test_question_publication_uses_committed_session_visibility(monkeypatch, initial_hidden, committed_hidden):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from django.db import transaction
+
+    layer = SimpleNamespace(group_send=AsyncMock())
+    monkeypatch.setattr("twicc.providers.codex.question_snapshots.get_channel_layer", lambda: layer)
+    Session.objects.filter(pk=SID).update(hidden=initial_hidden)
+    with transaction.atomic():
+        apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=1)
+        Session.objects.filter(pk=SID).update(hidden=committed_hidden)
+        layer.group_send.assert_not_awaited()  # Published at commit only.
+    if committed_hidden:
+        layer.group_send.assert_not_awaited()
+    else:
+        layer.group_send.assert_awaited_once()
+        data = layer.group_send.await_args.args[1]["data"]
+        assert (data["type"], data["session_id"]) == ("async_questions_updated", SID)
+        assert [entry["item_id"] for entry in data["snapshot"]["batches"]] == ["q1"]
+
+
 def test_reconcile_reports_accepted_and_the_named_resolutions():  # 10
     open_question(SID, "q1", line=1)
     open_question(SID, "q2", line=2)

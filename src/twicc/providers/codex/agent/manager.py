@@ -477,7 +477,6 @@ class CodexAgentManager(BaseAgentManager):
                 "client_message_id": client_id,
                 "origin": send_origin,
                 "boundary": client_boundary(parse_client_id(client_id)),
-                "status": "prepared",
                 "recorded": False,
             }
 

@@ -1569,10 +1569,6 @@ class CodexAgent(BaseAgent):
 
         self._completion_record_physical_end(turn_handle.id)
         self._actual_root_active = False
-        if self.state == AgentState.DEAD or (
-            self._turn_task is not None and self._turn_task is not asyncio.current_task()
-        ):
-            return
 
         if self._plan_item_this_turn:
             # The turn delivered a Plan-mode final answer: ask what to do next
