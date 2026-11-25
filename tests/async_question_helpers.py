@@ -7,6 +7,7 @@ Facts are ``QuestionFact`` tuples and states are schema-2 dicts, with ISO 8601 `
 import functools
 import inspect
 import re
+import sys
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,10 @@ from twicc.providers.codex import question_snapshots
 from twicc.providers.codex.async_questions import QuestionFact
 
 SEC = timedelta(seconds=1)
+# Lines dated with these constants are stored as hot content only when the clock is near them: the
+# default `frozen_now` clock (`tests/conftest.py`) is 2026-09-28, so a test that stores such lines needs
+# `pytest.mark.frozen_now_at(datetime(2026, 10, 6, 9, 0, tzinfo=UTC))`, as
+# `tests/test_codex_async_question_lifecycle.py` does.
 T0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 # A question comes first, then the structured send admitted for it, then the user line.
 Q_AT = T0 + 10 * SEC
@@ -144,6 +149,9 @@ class QueryLog:
 
     def count(self, substring: str) -> int:
         """Queries whose SQL, without double quotes, holds ``substring`` as whole words."""
+        if '"' in substring:
+            # The SQL is matched without its quotes: a quoted argument would always count 0.
+            raise ValueError(f"query_log.count() takes an unquoted SQL fragment, not {substring!r}")
         pattern = _token(substring)
         with self._lock:
             return sum(1 for sql in self.sql if pattern.search(_unquoted(sql)))
@@ -231,8 +239,13 @@ def broadcasts(monkeypatch) -> list[dict]:
     def publish(session_id: str, snapshot: dict) -> None:
         published.append({"session_id": session_id, "snapshot": snapshot})
 
-    # Callers import the function inside their body, so the module attribute is the one they get.
-    monkeypatch.setattr(question_snapshots, "publish_question_snapshot_on_commit", publish)
+    # Today's callers import it inside their body (the module attribute covers them); a caller that
+    # imports it at module level holds its own attribute, so patch every loaded copy.
+    name = "publish_question_snapshot_on_commit"
+    original = getattr(question_snapshots, name)
+    for module_name, module in list(sys.modules.items()):
+        if (module_name == "twicc" or module_name.startswith("twicc.")) and getattr(module, name, None) is original:
+            monkeypatch.setattr(module, name, publish)
     return published
 
 

@@ -1,6 +1,7 @@
 """The shared async question test helpers do what the later tests rely on."""
 
 import asyncio
+import sys
 import types
 
 import pytest
@@ -25,7 +26,7 @@ from tests.async_question_helpers import (
     writer_scope,
 )
 from twicc.agent.exceptions import SendDeliveryError
-from twicc.core.models import Project
+from twicc.core.models import AsyncQuestionState, Project
 from twicc.providers import db_writer
 from twicc.providers.codex import question_snapshots
 
@@ -51,6 +52,26 @@ def test_query_log_counts_whole_words_only(query_log):
     Project.objects.count()
     assert query_log.count("core_project") == 1
     assert query_log.count("core_proj") == 0
+
+
+@pytest.mark.django_db
+def test_query_log_counts_question_table_queries(query_log):
+    assert not AsyncQuestionState.objects.filter(session_id="s1").exists()
+    assert query_log.count("core_asyncquestionstate") == 1
+
+
+def test_query_log_rejects_a_quoted_fragment(query_log):
+    with pytest.raises(ValueError):
+        query_log.count('"core_asyncquestionstate"')
+
+
+def test_broadcasts_patches_a_module_level_import(request, monkeypatch):
+    caller = types.ModuleType("twicc.question_caller_for_test")
+    caller.publish_question_snapshot_on_commit = question_snapshots.publish_question_snapshot_on_commit
+    monkeypatch.setitem(sys.modules, caller.__name__, caller)
+    broadcasts = request.getfixturevalue("broadcasts")
+    caller.publish_question_snapshot_on_commit("s1", {"revision": 4})
+    assert broadcasts == [{"session_id": "s1", "snapshot": {"revision": 4}}]
 
 
 @pytest.mark.django_db

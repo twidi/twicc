@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from asgiref.sync import sync_to_async
 
+from tests.async_question_helpers import writer_scope
 from twicc.agent import AgentState, SendDeliveryError
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session
@@ -74,10 +75,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *_: None)
 
     async def send(text="", payload=None, origin="human", request_id="send-1", images=None):
-        from twicc.providers import db_writer
-
-        db_writer.start_db_writer()
-        try:
+        async with writer_scope():
             return await manager.send_to_session(
                 session.id,
                 project.id,
@@ -89,8 +87,6 @@ def harness(monkeypatch):
                 send_origin=origin,
                 images=images,
             )
-        finally:
-            await db_writer.stop_db_writer()
 
     return SimpleNamespace(session=session, agent=agent, manager=manager, send=send)
 
