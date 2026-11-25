@@ -5,6 +5,7 @@ any DB access there.
 """
 
 import asyncio
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,17 @@ def test_load_indexes_the_client_ids():
     assert unpublished_send_for_client("s1", cid("r1")) == "r1"
 
 
+@pytest.mark.django_db(transaction=True)
+def test_load_refuses_a_row_that_is_not_schema_2():
+    make_rows(["s1"])
+    make_rows(["old"], state={"schema": 1, "revision": 9, "facts": {}, "batches": {}})
+    put_state("kept", STATE)
+    with pytest.raises(RuntimeError, match=r"session old .*run migrate \(0183\)"):
+        load_live_set()
+    assert committed_state("kept") == STATE  # A failed load leaves the set as it was.
+    assert committed_state("s1") is None
+
+
 def test_reset_gives_an_empty_set():
     put_state("s1", STATE)
     fence("s1", ["r1"])
@@ -87,6 +99,30 @@ def test_replace_applies_at_commit_only():
         replace_on_commit("s1", STATE)
         assert committed_state("s1") is None
     assert committed_state("s1") == STATE
+
+
+@pytest.mark.django_db(transaction=True)
+def test_stored_state_is_isolated_from_callers():
+    state = state_with(ready("q1", line=3), send("r1", status="prepared"))
+    original = deepcopy(state)
+    with transaction.atomic():
+        replace_on_commit("s1", state)
+        state["sends"]["r1"]["status"] = "accepted"  # A caller changes its state before the commit.
+        state["batches"].clear()
+    assert committed_state("s1") == original
+    assert is_pending_client_id("s1", cid("r1"))
+    read = committed_state("s1")
+    read["batches"]["q1"]["questions"].clear()
+    read["sends"].clear()
+    assert committed_state("s1") == original
+    assert memory_snapshot("s1")["batches"] == [original["batches"]["q1"]]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_malformed_state_raises_inside_the_transaction():
+    with pytest.raises(KeyError), transaction.atomic():
+        replace_on_commit("s1", {"schema": 2, "revision": 1, "batches": {}})
+    assert committed_state("s1") is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -112,6 +148,17 @@ def test_deleted_session_leaves_live_set_at_commit():
     # Re-synced with the same id, the session has no stale entry.
     make_rows(["s1"], state=state_with(ready("q9", line=1)))
     assert committed_state("s1") is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deleted_session_loses_its_fences():
+    make_rows(["s1", "s2"])
+    load_live_set()
+    fence("s1", ["r1"])
+    fence("s2", ["r2"])
+    _apply_delete_sessions_payload(DeleteSessionsPayload(Provider.CODEX, ["s1"]))
+    assert not is_fenced("s1", "r1")
+    assert is_fenced("s2", "r2")
 
 
 # -- Startup order -------------------------------------------------------------------------------

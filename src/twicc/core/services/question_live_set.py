@@ -10,12 +10,14 @@ without DB access, whether a session must read or write its row. Design:
   commit, and a rolled-back write leaves it unchanged.
 - One ``threading.Lock`` guards it (event loop, compute worker thread, ``on_commit`` callbacks). An entry
   and its stored state are replaced, never changed in place: a reader keeps a consistent state after the
-  lock is released. A caller never changes a state it reads or passes here.
+  lock is released. The set keeps its own copy of every state it receives, and ``committed_state`` returns
+  a copy: no caller can change the memory.
 - The readers are plain functions: call them directly from the event loop.
 """
 
 import threading
 from collections.abc import Iterable
+from copy import deepcopy
 from typing import NamedTuple
 
 from django.db import transaction
@@ -33,7 +35,7 @@ class _Entry(NamedTuple):
 
 _lock = threading.Lock()
 _entries: dict[str, _Entry] = {}
-# Memory only (design D14): a fence ends with the process.
+# Memory only (design D14): a fence ends with the process, or with the deletion of its session.
 _fences: dict[str, frozenset[str]] = {}
 
 
@@ -56,13 +58,19 @@ def _entry(session_id: str) -> _Entry | None:
 
 
 def load_live_set() -> None:
-    """Replace the whole set with the committed rows: one query on the whole table."""
+    """Replace the whole set with the committed rows: one query on the whole table.
+
+    A row that is not schema 2 stops the load: the set never starts from rows it cannot read.
+    """
     from twicc.core.models import AsyncQuestionState
 
-    entries = {
-        session_id: _entry_of(state)
-        for session_id, state in AsyncQuestionState.objects.values_list("session_id", "state")
-    }
+    entries = {}
+    for session_id, state in AsyncQuestionState.objects.values_list("session_id", "state"):
+        if not isinstance(state, dict) or state.get("schema") != 2:
+            raise RuntimeError(
+                f"The async question row of session {session_id} is not schema 2: run migrate (0183)"
+            )
+        entries[session_id] = _entry_of(state)
     with _lock:
         _entries.clear()
         _entries.update(entries)
@@ -75,21 +83,31 @@ def reset_live_set() -> None:
         _fences.clear()
 
 
-def _replace(session_id: str, state: dict) -> None:
-    entry = _entry_of(state)
+def _store(session_id: str, entry: _Entry) -> None:
     with _lock:
         _entries[session_id] = entry
+
+
+def _replace(session_id: str, state: dict) -> None:
+    """Store a copy of ``state`` at once, without transaction (the ``put_state`` test helper)."""
+    _store(session_id, _entry_of(deepcopy(state)))
 
 
 def _drop(session_ids: tuple[str, ...]) -> None:
     with _lock:
         for session_id in session_ids:
             _entries.pop(session_id, None)
+            _fences.pop(session_id, None)
 
 
 def replace_on_commit(session_id: str, state: dict) -> None:
-    """Make ``state`` the committed state of ``session_id`` when the current transaction commits."""
-    transaction.on_commit(lambda: _replace(session_id, state), robust=True)
+    """Make ``state`` the committed state of ``session_id`` when the current transaction commits.
+
+    The copy and its index are built now: a later change of ``state`` does not reach the set, and a
+    malformed state raises inside the transaction. The commit callback only stores the entry.
+    """
+    entry = _entry_of(deepcopy(state))
+    transaction.on_commit(lambda: _store(session_id, entry), robust=True)
 
 
 def drop_sessions_on_commit(session_ids: Iterable[str]) -> None:
@@ -103,9 +121,9 @@ def drop_sessions_on_commit(session_ids: Iterable[str]) -> None:
 
 
 def committed_state(session_id: str) -> dict | None:
-    """The committed state of ``session_id``, ``None`` without row. Never change it."""
+    """A copy of the committed state of ``session_id``, ``None`` without row."""
     entry = _entry(session_id)
-    return entry.state if entry is not None else None
+    return deepcopy(entry.state) if entry is not None else None
 
 
 def _wants_user_lines(state: dict) -> bool:
@@ -173,7 +191,7 @@ def unpublished_send_for_client(session_id: str, client_id: str) -> str | None:
     send = _send_for_client(entry, client_id)
     if send is None or send.get("published"):
         return None
-    return send["request_id"]
+    return entry.request_ids[client_id]
 
 
 def compute_hint(session_id: str) -> dict | None:
@@ -195,4 +213,6 @@ def compute_hint(session_id: str) -> dict | None:
 
 def memory_snapshot(session_id: str, *, item_ids: Iterable[str] = ()) -> dict:
     """The UI snapshot from memory, without the widget flag; ``revision`` 0 without row."""
-    return snapshot_of(committed_state(session_id), widget_enabled=None, item_ids=item_ids)
+    entry = _entry(session_id)
+    # ``snapshot_of`` copies what it returns: the stored state needs no copy here.
+    return snapshot_of(entry.state if entry is not None else None, widget_enabled=None, item_ids=item_ids)
