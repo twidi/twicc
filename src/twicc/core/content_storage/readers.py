@@ -186,14 +186,19 @@ def effective_plaintext_expression() -> Expression:
     )
 
 
-def iter_current_items(queryset: QuerySet, row_budget: int, byte_budget: int) -> Iterator[SessionItem]:
-    """Read metadata first; then load pages within row and logical-byte budgets."""
-    _budgets(row_budget, byte_budget)
+def current_read_size() -> Expression:
+    """The logical size of an item's effective current content, for budgeted reads (0 when unknown)."""
     logical_size = Case(
         When(current_content_id__isnull=False, then=F('current_content__raw_size')),
         default=Length(Cast('content', BinaryField())), output_field=IntegerField(),
     )
-    candidates = queryset.defer('content').annotate(_current_read_size=Coalesce(logical_size, Value(0)))
+    return Coalesce(logical_size, Value(0))
+
+
+def iter_current_items(queryset: QuerySet, row_budget: int, byte_budget: int) -> Iterator[SessionItem]:
+    """Read metadata first; then load pages within row and logical-byte budgets."""
+    _budgets(row_budget, byte_budget)
+    candidates = queryset.defer('content').annotate(_current_read_size=current_read_size())
     page, size = [], 0
     for item in candidates.iterator(chunk_size=1):
         cost = item._current_read_size

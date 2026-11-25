@@ -26,12 +26,11 @@ from typing import NamedTuple
 
 import orjson
 from django.db import transaction
-from django.db.models import BinaryField, Case, F, IntegerField, Value, When
-from django.db.models.functions import Cast, Coalesce, Length
 
 from twicc.core.content_storage.readers import (
     DEFAULT_BYTE_BUDGET,
     DEFAULT_ROW_BUDGET,
+    current_read_size,
     effective_current,
     load_current,
 )
@@ -249,18 +248,6 @@ def question_slice(session_id: str) -> Iterator[None]:
 # -- Source facts (live slice, compute apply) ----------------------------------------------------
 
 
-def _logical_size() -> Coalesce:
-    """The logical size of a row's current content, read with its metadata (as ``iter_current_items`` does)."""
-    return Coalesce(
-        Case(
-            When(current_content_id__isnull=False, then=F("current_content__raw_size")),
-            default=Length(Cast("content", BinaryField())),
-            output_field=IntegerField(),
-        ),
-        Value(0),
-    )
-
-
 def _source_rows(
     session_id: str,
     *,
@@ -268,8 +255,10 @@ def _source_rows(
     lt: int | None = None,
     lte: int | None = None,
     stop: Callable[[int, datetime | None], bool],
-) -> Iterator[QuestionFact]:
+) -> Generator[QuestionFact, None, bool]:
     """The facts of the stored user lines after line ``gt`` (and before ``lt`` / up to ``lte``), in line order.
+
+    Returns whether ``stop`` ended the read (a row that stopped it exists in the range).
 
     The rows are read as metadata first: ``stop(line_num, timestamp)`` runs on each row before its content
     is fetched, and ends the read. The content of the rows that pass is loaded in pages that start at one
@@ -282,25 +271,29 @@ def _source_rows(
     if lte is not None:
         rows = rows.filter(line_num__lte=lte)
     metadata = (
-        rows.annotate(_size=_logical_size()).order_by("line_num").values_list("id", "line_num", "timestamp", "_size")
+        rows.annotate(_size=current_read_size()).order_by("line_num").values_list("id", "line_num", "timestamp", "_size")
     )
     page: list[int] = []
     page_size, page_limit = 0, 1
     for row_id, line_num, timestamp, cost in metadata.iterator(chunk_size=DEFAULT_ROW_BUDGET):
         if stop(line_num, timestamp):
-            break
+            # The rows already in the page passed ``stop``: apply them, then end the read.
+            if page:
+                yield from _page_facts(page, stop)
+            return True
         if page and page_size + cost > DEFAULT_BYTE_BUDGET:
             if (yield from _page_facts(page, stop)):
-                return
+                return True
             page, page_size, page_limit = [], 0, min(page_limit * 2, DEFAULT_ROW_BUDGET)
         page.append(row_id)
         page_size += cost
         if len(page) >= page_limit:
             if (yield from _page_facts(page, stop)):
-                return
+                return True
             page, page_size, page_limit = [], 0, min(page_limit * 2, DEFAULT_ROW_BUDGET)
-    if page:
-        yield from _page_facts(page, stop)
+    if not page:
+        return False
+    return (yield from _page_facts(page, stop))
 
 
 def _page_facts(
@@ -326,17 +319,11 @@ def _source_scan(session_id: str, group_lines: tuple[int, int], last_line: int) 
 
     def scan(question_line: int, stop: Callable[[int, datetime | None], bool]) -> Iterator[QuestionFact]:
         stopped = False
-
-        def tracked(line_num: int, timestamp: datetime | None) -> bool:
-            nonlocal stopped
-            stopped = stop(line_num, timestamp)
-            return stopped
-
         if question_line + 1 < first:
-            yield from _source_rows(session_id, gt=question_line, lt=first, stop=tracked)
+            stopped = yield from _source_rows(session_id, gt=question_line, lt=first, stop=stop)
         # A stop in the first range also stops the second one: its rows are all later.
         if not stopped and last < last_line:
-            yield from _source_rows(session_id, gt=last, lte=last_line, stop=tracked)
+            yield from _source_rows(session_id, gt=last, lte=last_line, stop=stop)
 
     return scan
 

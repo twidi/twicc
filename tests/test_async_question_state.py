@@ -33,7 +33,7 @@ from tests.async_question_helpers import (
 )
 from twicc.core.content_storage import readers
 from twicc.core.enums import Provider
-from twicc.core.models import AsyncQuestionState, Project, Session, SessionType
+from twicc.core.models import AsyncQuestionState, Project, Session, SessionItem, SessionType
 from twicc.core.services import async_questions as service
 from twicc.core.services import question_live_set
 from twicc.core.services.async_questions import (
@@ -212,6 +212,58 @@ def test_scan_yields_no_loaded_row_after_the_stop():  # 9: a page row past the r
     apply_source_facts(SID, [question("q1", line=2)], group_lines=(2, 2), last_line=9)
     assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
     assert ready_ids() == ["q0"] and committed_state(SID)["sends"]["r1"]["status"] == "prepared"
+
+
+def test_stop_with_a_partial_page_also_skips_the_second_range(monkeypatch):  # 9: unlined resolution
+    open_question(SID, "q0", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q0"])
+    store_rows(SID, [
+        user_row(3, "reply", client_id=build_client_id("human", AT, "r3")),  # resolves q1 at AT, without line
+        # Written earlier than the admission of r3, stored without timestamp: it never stops the scan, and it
+        # waits in the page when line 5 stops it; it still applies, and wins.
+        user_row(4, "earlier reply", timestamp=AT - SEC),
+        user_row(5, "later", timestamp=AT + 3600 * SEC),  # stops the scan, while line 4 waits in the page
+        user_row(25, "late", client_id=cid("r1")),  # second range, no timestamp: must not be read
+    ])
+    SessionItem.objects.filter(session_id=SID, line_num__in=[4, 25]).update(timestamp=None)
+    ranges = spy(monkeypatch, service, "_source_rows")
+    apply_source_facts(SID, [question("q1", line=2)], group_lines=(20, 20), last_line=30)
+    assert [{k: v for k, v in call.items() if k != "stop"} for call in ranges] == [{"gt": 2, "lt": 20}]
+    assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
+    assert ready_ids() == ["q0"] and committed_state(SID)["sends"]["r1"]["status"] == "prepared"
+
+
+def test_stop_in_the_last_partial_page_also_skips_the_second_range(monkeypatch):  # 9
+    open_question(SID, "q0", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q0"])
+
+    def agent(line):
+        return user_row(line, "self note", client_id=build_client_id("agent", AT, f"a{line}"))
+
+    # Pages of 1, 2, then lines 6-7 (a partial page of 4): line 6 resolves q1, line 7 stops on its re-check.
+    store_rows(SID, [agent(3), agent(4), agent(5), user_row(6, "reply"), agent(7), user_row(25, "late", client_id=cid("r1"))])
+    ranges = spy(monkeypatch, service, "_source_rows")
+    apply_source_facts(SID, [question("q1", line=2)], group_lines=(20, 20), last_line=30)
+    assert [{k: v for k, v in call.items() if k != "stop"} for call in ranges] == [{"gt": 2, "lt": 20}]
+    assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
+    assert committed_state(SID)["sends"]["r1"]["status"] == "prepared"
+
+
+def test_source_rows_report_their_stop():
+    store_rows(SID, [user_row(3, "a"), user_row(4, "b", timestamp=AT + SEC)])
+
+    def run(stop):
+        rows = service._source_rows(SID, gt=2, lte=9, stop=stop)
+        facts = []
+        while True:
+            try:
+                facts.append(next(rows).line)
+            except StopIteration as end:
+                return facts, end.value
+
+    assert run(lambda line, timestamp: timestamp > AT) == ([3], True)
+    assert run(lambda line, timestamp: False) == ([3, 4], False)
+    assert run(lambda line, timestamp: line > 3) == ([3], True)
 
 
 def test_scan_reads_legacy_content_rows():  # rows written before the content storage
