@@ -13,6 +13,7 @@ from tests.async_question_helpers import (
     AT2,
     FIXED_AT,
     Q_AT,
+    cid,
     question,
     raises_code,
     ready,
@@ -29,6 +30,7 @@ from twicc.agent.exceptions import SendDeliveryError
 from twicc.core.models import AsyncQuestionState, Project
 from twicc.providers import db_writer
 from twicc.providers.codex import question_snapshots
+from twicc.providers.codex.client_ids import ParsedClientId, parse_client_id
 
 
 def _count_projects_in_this_thread() -> int:
@@ -125,7 +127,7 @@ def test_broadcasts_records_each_publication(broadcasts):
 
 
 def test_state_with_files_sends_and_batches_apart():
-    sent = send("r1", status="prepared", client_message_id="cid-r1", batch_ids=["q1"], published=True)
+    sent = send("r1", status="prepared", batch_ids=["q1"], published=True)
     state = state_with(ready("q2", line=5), tombstone("q1", "sent", "r1"), sent)
     assert state["schema"] == 2 and state["revision"] == 1 and state["legacy_origins"] == {}
     assert set(state["batches"]) == {"q1", "q2"} and state["sends"] == {"r1": sent}
@@ -133,9 +135,15 @@ def test_state_with_files_sends_and_batches_apart():
         "at": FIXED_AT.isoformat(), "line": None, "batch_ids": ["q1"], "excluded_batch_ids": [],
     }
     assert sent["published"] is True
-    assert "published" not in send("r2", status="accepted", client_message_id="cid-r2")
+    assert sent["client_message_id"] == cid("r1")
+    assert send("r1", status="prepared", client_message_id="other")["client_message_id"] == "other"
+    assert "published" not in send("r2", status="accepted")
     assert "also_sent" not in tombstone("q1", "sent", "r1")
     assert tombstone("q1", "sent", "r1", also_sent=["r2"])["also_sent"] == ["r2"]
+
+
+def test_cid_is_the_human_client_id_admitted_at_fixed_at():
+    assert parse_client_id(cid("r-1")) == ParsedClientId("human", FIXED_AT, "r-1")
 
 
 def test_fact_builders_use_iso_strings_and_the_question_order():

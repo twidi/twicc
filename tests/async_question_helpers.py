@@ -19,6 +19,7 @@ from twicc.agent.exceptions import SendDeliveryError
 from twicc.providers import db_writer
 from twicc.providers.codex import question_snapshots
 from twicc.providers.codex.async_questions import QuestionFact
+from twicc.providers.codex.client_ids import build_client_id
 
 SEC = timedelta(seconds=1)
 # A test that stores lines dated with these constants needs `pytest.mark.usefixtures("frozen_now")` plus
@@ -91,12 +92,16 @@ def boundary(at: datetime, *, line: int | None = None, batch_ids=(), excluded=()
     return {"at": at.isoformat(), "line": line, "batch_ids": list(batch_ids), "excluded_batch_ids": list(excluded)}
 
 
-# Task A1 gives `client_message_id` its default, `cid(request_id)`.
+def cid(request_id: str) -> str:
+    """The human ``tw1-`` client id of ``request_id``, admitted at ``FIXED_AT``."""
+    return build_client_id("human", FIXED_AT, request_id)
+
+
 def send(
     request_id: str,
     *,
     status: str,
-    client_message_id: str,
+    client_message_id: str | None = None,
     batch_ids=(),
     excluded=(),
     at: datetime = FIXED_AT,
@@ -104,7 +109,7 @@ def send(
 ) -> dict:
     entry = {
         "request_id": request_id,
-        "client_message_id": client_message_id,
+        "client_message_id": cid(request_id) if client_message_id is None else client_message_id,
         "boundary": boundary(at, batch_ids=batch_ids, excluded=excluded),
         "status": status,
     }
