@@ -133,6 +133,12 @@ def stored(harness, request_id="send-1"):
     return (committed_state(harness.session.id) or {"sends": {}})["sends"].get(request_id)
 
 
+def unknown_delivery(harness, request_id="send-1"):
+    """The send ``request_id`` has an unknown delivery: the row keeps ``prepared``, memory marks it (§5.5)."""
+    return (stored(harness, request_id)["status"] == "prepared"
+            and question_live_set.has_uncertain_mark(harness.session.id, request_id))
+
+
 def link_line(harness, client_id, *, line):
     """The source user line of ``client_id`` reaches a live slice."""
     fact = user(f"u{line}", line=line, at=datetime.now(UTC), client_id=client_id)
@@ -365,7 +371,7 @@ def test_uncertain_delivery_prohibits_replay_until_its_line_links_it(harness):
         with raises_code("send_uncertain"):
             asyncio.run(harness.send("next", response()))
     assert harness.agent.send.await_count == 1
-    assert stored(harness)["status"] == "uncertain"
+    assert unknown_delivery(harness)
     link_line(harness, last_client_id(harness), line=2)
     assert stored(harness)["status"] == "accepted"
     assert asyncio.run(harness.send("next", response())) is True
@@ -418,7 +424,7 @@ def test_bookkeeping_failure_after_delivery_remains_uncertain(harness, monkeypat
         asyncio.run(harness.send("next", response()))
     assert harness.agent.send.await_count == 1
     assert ready_ids(harness) == ["q1"]
-    assert stored(harness)["status"] == "uncertain"
+    assert unknown_delivery(harness)
 
 
 def test_late_steering_source_keeps_excluded_and_newer_questions_available(harness):
@@ -856,6 +862,8 @@ def test_background_start_keeps_prepared_until_provider_outcome(harness, outcome
                 after = stored(harness, "background-1")
                 if outcome == "rejected":
                     assert after is None
+                elif outcome == "uncertain":
+                    assert unknown_delivery(harness, "background-1") and after["boundary"] == before["boundary"]
                 else:
                     assert after["status"] == outcome and after["boundary"] == before["boundary"]
                 assert ready_ids(harness) == ([] if outcome == "accepted" else ["q1"])
@@ -985,7 +993,7 @@ def test_cancelled_scheduled_send_settles_future_and_releases_gate(harness, canc
                 sending.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await sending
-            assert stored(harness, "cancelled-1")["status"] == "uncertain"
+            assert unknown_delivery(harness, "cancelled-1")
             assert ready_ids(harness) == ["q1"]
             with raises_code("send_uncertain"):
                 await asyncio.wait_for(manager_send(harness, "cancelled-1", response()), 1)
@@ -1058,7 +1066,7 @@ def test_provider_delivery_then_native_bookkeeping_rejection_never_replays(harne
                 await stop_turn(agent)
 
     asyncio.run(run())
-    assert stored(harness, "bookkeeping-1")["status"] == "uncertain"
+    assert unknown_delivery(harness, "bookkeeping-1")
     assert ready_ids(harness) == ["q1"]
 
 

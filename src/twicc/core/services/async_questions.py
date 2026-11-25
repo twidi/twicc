@@ -414,13 +414,33 @@ def prepare_question_send(
     return PreparedQuestionSend(final_text, deepcopy(send))
 
 
+def _structured_needs_write(session_id: str, request_id: str, status: str) -> bool:
+    """Whether the outcome ``status`` changes the stored structured send ``request_id``; memory only.
+
+    No write when the send is absent (removed) or ``accepted`` (final). ``uncertain`` is never written:
+    over ``prepared`` it only sets the in-memory ``uncertain`` mark (no reader of the row tells them apart).
+    ``rejected`` never removes a send whose delivery is unknown (``uncertain``, stored or marked). A stored
+    send is never ``rejected`` (removed at once), so a repeated status needs no write either.
+    """
+    stored = _gate_send_status(session_id, request_id)
+    if stored is None or stored == "accepted":
+        return False
+    if status == "uncertain":
+        question_live_set.mark_uncertain(session_id, request_id)
+        return False
+    return not (
+        status == "rejected" and (stored == "uncertain" or question_live_set.has_uncertain_mark(session_id, request_id))
+    )
+
+
 def send_outcome_needs_write(session_id: str, submission: dict, status: str) -> bool:
     """Whether ``record_send_outcome`` must run for this delivery outcome; memory only.
 
-    ``submission`` is the caller's original dict (``outcome_applied`` is set on it).
+    ``submission`` is the caller's original dict (``outcome_applied`` is set on it). A structured outcome
+    that needs no write (``_structured_needs_write``) takes no writer lock and reads nothing.
     """
     if submission.get("recorded"):
-        return True
+        return _structured_needs_write(session_id, submission["request_id"], _structured_status(status))
     return (
         status == "accepted"
         and submission.get("origin") == "human"
@@ -429,10 +449,15 @@ def send_outcome_needs_write(session_id: str, submission: dict, status: str) -> 
     )
 
 
+def _structured_status(status: str) -> str:
+    """A ``prepared`` outcome of a structured send is recorded as ``accepted``."""
+    return "accepted" if status == "prepared" else status
+
+
 def _structured_outcome(session_id: str, request_id: str, status: str) -> None:
-    gated = _gate_send_status(session_id, request_id)
-    if gated is None or gated in {"accepted", status} or (status == "rejected" and gated == "uncertain"):
-        return  # Absent, final, unchanged, or a rejection that cannot override an unknown delivery.
+    # The caller holds the writer lock: the memory gate is the committed row.
+    if not _structured_needs_write(session_id, request_id, status):
+        return
     with _mutation(session_id) as row:
         send = row.state["sends"].get(request_id)
         if send is None or send["status"] == "accepted":
@@ -440,9 +465,6 @@ def _structured_outcome(session_id: str, request_id: str, status: str) -> None:
         if status == "rejected":
             if send["status"] == "prepared":
                 row.take(_with_send(row.state, request_id, None))  # Its input never left.
-        elif status == "uncertain":
-            if send["status"] == "prepared":
-                row.take(_with_send(row.state, request_id, {**send, "status": "uncertain"}))
         else:
             _accept(row, send)
 
@@ -460,14 +482,15 @@ def _plain_outcome(session_id: str, submission: dict) -> None:
 def record_send_outcome(session_id: str, submission: dict, status: str) -> None:
     """Record the delivery outcome of a send; ``submission`` is the caller's original dict.
 
-    Structured: ``rejected`` removes a ``prepared`` send, ``uncertain`` marks it, ``accepted`` (or
-    ``prepared``) accepts and applies it; an accepted or absent send stays as it is. Plain: only an
-    ``accepted`` human send resolves the ready batches not after its admission, once.
+    Structured (decided in memory first, ``_structured_needs_write``): ``rejected`` removes a ``prepared``
+    send without ``uncertain`` mark, ``uncertain`` sets that mark on a ``prepared`` send and writes nothing,
+    ``accepted`` (or ``prepared``) accepts and applies it; an accepted or absent send stays as it is.
+    Plain: only an ``accepted`` human send resolves the ready batches not after its admission, once.
     """
     if not isinstance(submission, dict) or not isinstance(submission.get("request_id"), str) or status not in _OUTCOMES:
         raise _invalid()
     if submission.get("recorded"):
-        _structured_outcome(session_id, submission["request_id"], "accepted" if status == "prepared" else status)
+        _structured_outcome(session_id, submission["request_id"], _structured_status(status))
     elif status == "accepted" and submission.get("origin") == "human" and not submission.get("outcome_applied"):
         _plain_outcome(session_id, submission)
 

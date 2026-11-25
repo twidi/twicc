@@ -387,7 +387,9 @@ class CodexAgentManager(BaseAgentManager):
         Every send with input gets its TwiCC client id here, at its admission (design §5.3). Only a
         structured send (``async_questions`` with selected batches, or with ready batches) is stored
         before its delivery; a plain send builds its ``submission`` in memory and reads nothing (§5.5).
-        Fences and repeated request ids are decided from the live set.
+        Fences and repeated request ids are decided from the live set. A stored structured send is marked
+        in flight from its prepare until this path ends, on every route, still under the session gate. Its
+        outcome writes are decided in memory first (``send_outcome_needs_write``).
 
         ``content`` (committed composer attachments) carries the raw user text;
         once the question answers are folded into the final text, the content's
@@ -451,70 +453,78 @@ class CodexAgentManager(BaseAgentManager):
             raise SendDeliveryError("Delivery remains unresolved", code="send_uncertain",
                                     ui_message=ui_message("backend.codex.deliveryUnresolved"))
         submission = None
-        if async_questions is not None:
-            if send_origin != "human":
-                raise SendDeliveryError("async_questions_invalid", code="async_questions_invalid",
-                                        ui_message=ui_message("backend.questions.invalid"))
-            try:
-                snapshot = question_live_set.memory_snapshot(session_id)
-                validate_question_answers(snapshot, async_questions)
-                # An empty selection excludes every ready batch: structured only when one is ready.
-                if async_questions["batch_ids"] or snapshot["batches"]:
-                    prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
-                        session_id, text, async_questions, request_id=request_id, client_id=client_id,
-                        at=admitted.isoformat(),
-                    ))
-                    text = prepared.text
-                    submission = {**prepared.submission, "recorded": True, "origin": "human"}
-                    if content is not None:
-                        content = content._replace(user_text=text)
-            except ValueError as exc:
-                raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
-        if submission is None:
-            # A plain send: nothing stored, its line carries its origin and admission (§5.3).
-            submission = {
-                "request_id": request_id,
-                "client_message_id": client_id,
-                "origin": send_origin,
-                "boundary": client_boundary(parse_client_id(client_id)),
-                "recorded": False,
-            }
-
-        async def record_outcome(status: str) -> None:
-            # Decided in memory first; ``submission`` is the original dict (``outcome_applied`` lands on it).
-            if send_outcome_needs_write(session_id, submission, status):
-                await run_under_db_write_lock(lambda: sync_to_async(record_send_outcome)(
-                    session_id, submission, status,
-                ))
-
+        in_flight = False
         try:
-            delivered = await self._deliver_to_session_under_gate(
-                session_id, project_id, cwd, text, settings,
-                images=images, documents=documents, submission=submission, **_content_kwargs(content), **completion_kwargs,
-            )
-            if submission.get("_delivery_future") is not None:
-                delivered = await submission["_delivery_future"]
-            # A scheduled delivery writes its outcome from the agent's turn task only.
-            if not submission.get("scheduled"):
-                await record_outcome("accepted" if delivered else "rejected")
-            return delivered
-        except BaseException as exc:
-            from .agent import question_send_failure_status
+            if async_questions is not None:
+                if send_origin != "human":
+                    raise SendDeliveryError("async_questions_invalid", code="async_questions_invalid",
+                                            ui_message=ui_message("backend.questions.invalid"))
+                try:
+                    snapshot = question_live_set.memory_snapshot(session_id)
+                    validate_question_answers(snapshot, async_questions)
+                    # An empty selection excludes every ready batch: structured only when one is ready.
+                    if async_questions["batch_ids"] or snapshot["batches"]:
+                        prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
+                            session_id, text, async_questions, request_id=request_id, client_id=client_id,
+                            at=admitted.isoformat(),
+                        ))
+                        text = prepared.text
+                        submission = {**prepared.submission, "recorded": True, "origin": "human"}
+                        question_live_set.mark_in_flight(session_id, request_id)
+                        in_flight = True
+                        if content is not None:
+                            content = content._replace(user_text=text)
+                except ValueError as exc:
+                    raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
+            if submission is None:
+                # A plain send: nothing stored, its line carries its origin and admission (§5.3).
+                submission = {
+                    "request_id": request_id,
+                    "client_message_id": client_id,
+                    "origin": send_origin,
+                    "boundary": client_boundary(parse_client_id(client_id)),
+                    "recorded": False,
+                }
 
-            if isinstance(exc, asyncio.CancelledError) and submission.get("_delivery_task") is not None:
-                submission["_delivery_task"].cancel()
-                await asyncio.gather(submission["_delivery_task"], return_exceptions=True)
-            status = ("rejected" if _completion_admission is not None and not _completion_admission["entered"]
-                      else "uncertain" if submission.get("provider_delivered") else question_send_failure_status(exc))
+            async def record_outcome(status: str) -> None:
+                # Decided in memory first; ``submission`` is the original dict (``outcome_applied`` lands on it).
+                if send_outcome_needs_write(session_id, submission, status):
+                    await run_under_db_write_lock(lambda: sync_to_async(record_send_outcome)(
+                        session_id, submission, status,
+                    ))
+
             try:
-                await record_outcome(status)
-            except Exception:
-                logger.exception("Cannot persist Codex delivery outcome for %s", session_id)
-                status = "uncertain"
-            if status == "uncertain" and not isinstance(exc, asyncio.CancelledError):
-                raise SendDeliveryError("Message delivery remains unresolved; do not retry", code="send_uncertain",
-                                        ui_message=ui_message("backend.codex.deliveryUncertain")) from exc
-            raise
+                delivered = await self._deliver_to_session_under_gate(
+                    session_id, project_id, cwd, text, settings,
+                    images=images, documents=documents, submission=submission, **_content_kwargs(content), **completion_kwargs,
+                )
+                if submission.get("_delivery_future") is not None:
+                    delivered = await submission["_delivery_future"]
+                # A scheduled delivery writes its outcome from the agent's turn task only.
+                if not submission.get("scheduled"):
+                    await record_outcome("accepted" if delivered else "rejected")
+                return delivered
+            except BaseException as exc:
+                from .agent import question_send_failure_status
+
+                if isinstance(exc, asyncio.CancelledError) and submission.get("_delivery_task") is not None:
+                    submission["_delivery_task"].cancel()
+                    await asyncio.gather(submission["_delivery_task"], return_exceptions=True)
+                status = ("rejected" if _completion_admission is not None and not _completion_admission["entered"]
+                          else "uncertain" if submission.get("provider_delivered") else question_send_failure_status(exc))
+                try:
+                    await record_outcome(status)
+                except Exception:
+                    logger.exception("Cannot persist Codex delivery outcome for %s", session_id)
+                    status = "uncertain"
+                if status == "uncertain" and not isinstance(exc, asyncio.CancelledError):
+                    raise SendDeliveryError("Message delivery remains unresolved; do not retry", code="send_uncertain",
+                                            ui_message=ui_message("backend.codex.deliveryUncertain")) from exc
+                raise
+        finally:
+            if in_flight:
+                # Still under the session gate, after the last outcome write of the send path.
+                question_live_set.end_in_flight(session_id, request_id)
 
     async def _deliver_to_session_under_gate(
         self,

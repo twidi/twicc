@@ -13,6 +13,11 @@ without DB access, whether a session must read or write its row. Design:
   lock is released. The set keeps its own copy of every state it receives, and ``committed_state`` returns
   a copy: no caller can change the memory.
 - The readers are plain functions: call them directly from the event loop.
+- Two marks per structured send live in memory only (§5.5): ``in_flight`` while its send path runs (set
+  after its prepare, ended when the path leaves the session gate), and ``uncertain`` when its delivery
+  became unknown while it was ``prepared``. The row keeps ``prepared``: no reader of the row tells the two
+  apart, and the mark keeps the rank guard (a later ``rejected`` never removes it). An ``uncertain`` mark
+  ends when its send leaves ``prepared`` (linked, accepted or removed) or with its session.
 """
 
 import threading
@@ -36,6 +41,10 @@ _lock = threading.Lock()
 _entries: dict[str, _Entry] = {}
 # Memory only (design D14): a fence ends with the process, or with the deletion of its session.
 _fences: dict[str, frozenset[str]] = {}
+# Memory only (design §5.5): the structured sends whose send path runs, and the ``prepared`` ones whose
+# delivery is unknown, by session.
+_in_flight: dict[str, frozenset[str]] = {}
+_uncertain: dict[str, frozenset[str]] = {}
 
 
 def _entry_of(state: dict) -> _Entry:
@@ -76,15 +85,37 @@ def load_live_set() -> None:
 
 
 def reset_live_set() -> None:
-    """An empty, loaded set, without fences (tests)."""
+    """An empty, loaded set, without fences nor marks (tests)."""
     with _lock:
         _entries.clear()
         _fences.clear()
+        _in_flight.clear()
+        _uncertain.clear()
+
+
+def _is_prepared(session_id: str, request_id: str) -> bool:
+    """The stored send ``request_id`` is ``prepared``; the caller holds ``_lock``."""
+    entry = _entries.get(session_id)
+    send = entry.state["sends"].get(request_id) if entry is not None else None
+    return send is not None and send["status"] == "prepared"
+
+
+def _keep_prepared_marks(session_id: str) -> None:
+    """End the ``uncertain`` marks of the sends that are no longer ``prepared``; the caller holds ``_lock``."""
+    marks = _uncertain.get(session_id)
+    if marks is None:
+        return
+    kept = frozenset(request_id for request_id in marks if _is_prepared(session_id, request_id))
+    if kept:
+        _uncertain[session_id] = kept
+    else:
+        del _uncertain[session_id]
 
 
 def _store(session_id: str, entry: _Entry) -> None:
     with _lock:
         _entries[session_id] = entry
+        _keep_prepared_marks(session_id)
 
 
 def _replace(session_id: str, state: dict) -> None:
@@ -97,6 +128,8 @@ def _drop(session_ids: tuple[str, ...]) -> None:
         for session_id in session_ids:
             _entries.pop(session_id, None)
             _fences.pop(session_id, None)
+            _in_flight.pop(session_id, None)
+            _uncertain.pop(session_id, None)
 
 
 def replace_on_commit(session_id: str, state: dict) -> None:
@@ -186,6 +219,39 @@ def fence(session_id: str, request_ids: Iterable[str]) -> None:
 def is_fenced(session_id: str, request_id: str) -> bool:
     with _lock:
         return request_id in _fences.get(session_id, ())
+
+
+def mark_in_flight(session_id: str, request_id: str) -> None:
+    """The send path of the structured send ``request_id`` runs (set right after its prepare)."""
+    with _lock:
+        _in_flight[session_id] = _in_flight.get(session_id, frozenset()) | {request_id}
+
+
+def end_in_flight(session_id: str, request_id: str) -> None:
+    """The send path of ``request_id`` ends: it leaves the session gate, after its last outcome write."""
+    with _lock:
+        marks = _in_flight.get(session_id, frozenset()) - {request_id}
+        if marks:
+            _in_flight[session_id] = marks
+        else:
+            _in_flight.pop(session_id, None)
+
+
+def in_flight(session_id: str, request_id: str) -> bool:
+    with _lock:
+        return request_id in _in_flight.get(session_id, ())
+
+
+def mark_uncertain(session_id: str, request_id: str) -> None:
+    """The delivery of the ``prepared`` send ``request_id`` is unknown; any other send gets no mark."""
+    with _lock:
+        if _is_prepared(session_id, request_id):
+            _uncertain[session_id] = _uncertain.get(session_id, frozenset()) | {request_id}
+
+
+def has_uncertain_mark(session_id: str, request_id: str) -> bool:
+    with _lock:
+        return request_id in _uncertain.get(session_id, ())
 
 
 def send_status(session_id: str, request_id: str) -> str | None:

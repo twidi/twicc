@@ -4,6 +4,7 @@ Facts are ``QuestionFact`` tuples and states are schema-2 dicts, with ISO 8601 `
 ``tests/conftest.py`` loads this module as a plugin, so its fixtures (``query_log``, ``broadcasts``) are global.
 """
 
+import asyncio
 import functools
 import hashlib
 import inspect
@@ -290,6 +291,9 @@ def answer(item_id: str, value: str = "Yes") -> dict:
     return {"item_id": item_id, "index": 0, "kind": "option", "value": value}
 
 
+ANSWER_Q1 = answer("q1")
+
+
 def structured_submission(request_id: str) -> dict:
     """The submission dict the manager builds for a stored structured send."""
     return {
@@ -481,6 +485,131 @@ async def writer_scope():
     finally:
         if owner:
             await db_writer.stop_db_writer()
+
+
+@pytest.fixture
+def outcome_writes(monkeypatch) -> list[dict]:
+    """The calls of ``record_send_outcome`` (the agent and the manager import it at call time)."""
+    from twicc.core.services import async_questions
+
+    return spy(monkeypatch, async_questions, "record_send_outcome")
+
+
+# -- In-flight structured send (a real agent over a fake SDK) -----------------------------------
+
+
+def _runtime(harness):
+    """The real agent of ``harness``, built at its first in-flight send, then kept on ``harness.runtime``."""
+    from tests.test_codex_async_question_send import runtime_agent
+
+    if getattr(harness, "runtime", None) is None:
+        harness.runtime = runtime_agent(harness)
+        harness.steer_requests = []
+    return harness.runtime
+
+
+def agent_send_count(harness) -> int:
+    """The turn starts and the ``turn/steer`` requests the fake SDK received."""
+    if getattr(harness, "runtime", None) is None:
+        return 0
+    _agent, _sdk, thread, _turn = harness.runtime
+    return thread.turn_with_policy.await_count + len(harness.steer_requests)
+
+
+async def in_flight(harness, request_id: str, *, payload: dict, outcome: str, route: str = "scheduled",
+                    during=None, text: str = "Answer"):
+    """Send ``payload`` under ``request_id`` and hold the SDK call: ``during()`` runs while the send flies.
+
+    The fake SDK call (a turn start for ``route="scheduled"``, a ``turn/steer`` for ``route="steer"``)
+    waits until ``during()`` ends, then gives ``outcome``: ``"accepted"`` returns, ``"rejected"`` raises an
+    explicit rejection, ``"uncertain"`` a timeout. Returns the send result, or re-raises the send error.
+    """
+    from openai_codex.errors import JsonRpcError
+    from openai_codex.generated.v2_all import TurnSteerResponse
+
+    from tests.test_codex_async_question_send import stop_turn
+    from twicc.agent import AgentState
+    from twicc.providers.helpers import AgentSettings
+
+    if outcome not in {"accepted", "rejected", "uncertain"} or route not in {"scheduled", "steer"}:
+        raise ValueError(f"unknown in-flight outcome or route: {outcome!r}, {route!r}")
+    agent, sdk, thread, turn = _runtime(harness)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def provider_call() -> None:
+        entered.set()
+        await release.wait()
+        if outcome == "rejected":
+            raise JsonRpcError(-32602, "bad input")
+        if outcome == "uncertain":
+            raise TimeoutError("unknown delivery")
+
+    if route == "scheduled":
+        agent._set_state(AgentState.USER_TURN)
+
+        async def open_turn(*args, **kwargs):
+            await provider_call()
+            return turn
+
+        thread.turn_with_policy.side_effect = open_turn
+    else:
+        agent._set_state(AgentState.ASSISTANT_TURN)
+        agent._current_turn = turn
+        agent._current_turn_ready.set()
+
+        async def request(method, params, **kwargs):
+            assert method == "turn/steer"
+            harness.steer_requests.append(params)
+            await provider_call()
+            return TurnSteerResponse(turn_id="physical-turn")
+
+        sdk._client.request = request
+
+    async with writer_scope():
+        sending = asyncio.create_task(harness.manager.send_to_session(
+            harness.session.id, harness.session.project_id, "/tmp", text, AgentSettings(),
+            async_questions=payload, request_id=request_id, send_origin="human",
+        ))
+        try:
+            waiting = asyncio.create_task(entered.wait())
+            await asyncio.wait({sending, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            waiting.cancel()
+            if entered.is_set() and during is not None:
+                await during()
+            release.set()
+            return await sending
+        finally:
+            release.set()
+            await asyncio.gather(sending, return_exceptions=True)
+            await stop_turn(agent)
+
+
+def _apply_lines(session_id: str, lines: list[dict]) -> None:
+    from twicc.core.services.async_questions import apply_source_facts
+    from twicc.providers.codex.async_questions import extract_async_question_facts
+
+    # The lines come after every question line of the session, as a reply does.
+    state = question_live_set.committed_state(session_id) or {"batches": {}}
+    first = max((batch.get("line") or 0 for batch in state["batches"].values()), default=0) + 1
+    facts = [fact for line, record in enumerate(lines, first) for fact in extract_async_question_facts(record, line=line)]
+    last = first + len(lines) - 1
+    apply_source_facts(session_id, facts, group_lines=(first, last), last_line=last)
+
+
+async def compute_only_apply(session_id: str, lines: list[dict]) -> None:
+    """What a COMPUTE_ONLY batch apply does with ``lines`` (rollout records): no session gate."""
+    from asgiref.sync import sync_to_async
+
+    await db_writer.run_under_db_write_lock(lambda: sync_to_async(_apply_lines)(session_id, lines))
+
+
+async def recovery_publication(session_id: str, client_id: str) -> None:
+    """The ``record_publication`` call that ``_capture`` makes from a timeline recovery."""
+    from asgiref.sync import sync_to_async
+
+    from twicc.core.services.async_questions import record_publication
+
+    await db_writer.run_under_db_write_lock(lambda: sync_to_async(record_publication)(session_id, client_id))
 
 
 # -- Rollout lines (Codex canonical ``event_msg`` records, as a rollout file stores them) -------

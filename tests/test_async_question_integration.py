@@ -411,7 +411,9 @@ def test_uncertain_combined_send_recovers_native_acceptance_without_reformatting
     before = harness.hydrate()
     assert before["batches"][0]["status"] == "ready"
     stored = stored_send(harness.session)
-    assert stored["status"] == "uncertain"
+    # An unknown delivery is memory only (design §5.5): the row keeps `prepared`.
+    assert stored["status"] == "prepared"
+    assert question_live_set.has_uncertain_mark(harness.session.id, stored["request_id"])
     final_text = harness.thread.turn_with_policy.await_args.args[0][0].text
     assert final_text.count("Answers to your questions") == 1
     harness.ingest([source_user(final_text, client_id=delivered_client_id(harness))])

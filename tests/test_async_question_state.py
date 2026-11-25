@@ -48,7 +48,7 @@ from twicc.core.services.async_questions import (
     send_outcome_needs_write,
     submission_answers,
 )
-from twicc.core.services.question_live_set import committed_state, is_fenced, memory_snapshot
+from twicc.core.services.question_live_set import committed_state, has_uncertain_mark, is_fenced, memory_snapshot
 from twicc.providers.codex.async_questions import QuestionFact
 from twicc.providers.codex.client_ids import build_client_id
 
@@ -470,7 +470,8 @@ def test_line_without_the_send_client_id_counts_at_once():  # D5: no shadowing (
     apply_source_facts(SID, [user("u2", line=2, origin="human")], group_lines=(2, 2), last_line=2)
     assert batch("q1") == {"item_id": "q1", "status": "sent", "request_id": None}
     send = committed_state(SID)["sends"]["r1"]
-    assert send["status"] == "uncertain" and send["boundary"]["batch_ids"] == ["q1"]
+    assert send["status"] == "prepared" and send["boundary"]["batch_ids"] == ["q1"]
+    assert has_uncertain_mark(SID, "r1")
 
 
 def test_source_line_of_an_uncertain_send_links_it():  # 8
@@ -679,7 +680,8 @@ def test_delivery_status_controls_retirement(status, remaining):
     outcome("r1", status)
     assert bool(ready_ids()) is remaining
     stored = row_state()["sends"].get("r1")
-    assert (stored["status"] if stored else None) == {"accepted": "accepted", "uncertain": "uncertain"}.get(status)
+    # `uncertain` over `prepared` is memory only (design §5.5): the row keeps `prepared`.
+    assert (stored["status"] if stored else None) == {"accepted": "accepted", "uncertain": "prepared"}.get(status)
     snapshot = memory_snapshot(SID, item_ids=["q1"])
     apply_source_facts(SID, [question("q1", line=1)], group_lines=(1, 1), last_line=1)
     assert memory_snapshot(SID, item_ids=["q1"]) == snapshot
@@ -711,7 +713,7 @@ def test_rejected_never_overrides_uncertain(django_assert_num_queries):
     outcome("r1", "uncertain")
     with django_assert_num_queries(0):
         outcome("r1", "rejected")
-    assert row_state()["sends"]["r1"]["status"] == "uncertain"
+    assert row_state()["sends"]["r1"]["status"] == "prepared" and has_uncertain_mark(SID, "r1")
 
 
 def test_the_row_decides_over_a_stale_memory_gate():
@@ -829,8 +831,8 @@ def test_outcome_flag_is_set_on_the_callers_own_dict():
     assert ready_ids() == ["q2"]
 
 
-def test_structured_outcome_always_needs_its_write():
-    assert send_outcome_needs_write(SID, structured_submission("r1"), "rejected")
+def test_absent_structured_send_needs_no_outcome_write():
+    assert not send_outcome_needs_write(SID, structured_submission("r1"), "rejected")
 
 
 # -- Publication and timeline answers -----------------------------------------------------------
