@@ -1,5 +1,6 @@
 """The reads after a live slice run in one pass on the writer's worker, not on the shared thread."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -37,12 +38,30 @@ def test_a_slice_broadcasts_what_one_read_pass_returns(provider_home, monkeypatc
         monkeypatch.setattr(watcher_module, name, shared_thread_read)
     monkeypatch.setattr(search, "is_initialized", lambda: False)
 
+    # The new items' texts come from the slice: the read pass decodes no content.
+    def content_read(items):
+        raise AssertionError("the read pass decoded a stored content")
+    monkeypatch.setattr(watcher_module, "load_current", content_read)
+
     path = provider_home.claude / "projects" / "-tmp-reads" / "reads-session.jsonl"
     path.parent.mkdir(parents=True)
     records = [
+        # Stored without its TwiCC context block: the broadcast carries the stored text, not the line.
         {"type": "user", "uuid": "u1", "timestamp": "2026-10-04T12:00:00Z", "cwd": "/tmp/reads",
-         "message": {"role": "user", "content": "Read it once"}},
-        {"type": "assistant", "uuid": "a1", "timestamp": "2026-10-04T12:00:01Z", "message": {
+         "message": {"role": "user", "content": "<twicc:context>\nkey: value\n</twicc:context>\nRead it once"}},
+        # Two tool calls in a row: the second extends the group the first opened, in SQL, after the
+        # first was inserted with its own group end. The broadcast carries the stored metadata.
+        {"type": "assistant", "uuid": "a0", "timestamp": "2026-10-04T12:00:01Z", "message": {
+            "id": "msg-a0", "role": "assistant", "model": "claude-sonnet-4-5",
+            "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/tmp/reads/a"}}]}},
+        {"type": "user", "uuid": "r1", "timestamp": "2026-10-04T12:00:02Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}},
+        {"type": "assistant", "uuid": "a2", "timestamp": "2026-10-04T12:00:03Z", "message": {
+            "id": "msg-a2", "role": "assistant", "model": "claude-sonnet-4-5",
+            "content": [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "/tmp/reads/b"}}]}},
+        {"type": "user", "uuid": "r2", "timestamp": "2026-10-04T12:00:04Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t2", "content": "b"}]}},
+        {"type": "assistant", "uuid": "a1", "timestamp": "2026-10-04T12:00:05Z", "message": {
             "id": "msg-a1", "role": "assistant", "model": "claude-sonnet-4-5",
             "content": [{"type": "text", "text": "Done"}]}},
     ]
@@ -71,6 +90,9 @@ def test_a_slice_broadcasts_what_one_read_pass_returns(provider_home, monkeypatc
     load_current(items)
     added, = by_type["session_items_added"]
     assert added["items"] == [serialize_session_item(item) for item in items]
+    assert "twicc:context" not in added["items"][0]["content"]
+    # The case the read-back metadata covers: a group the slice extended after inserting its head.
+    assert any(item.group_tail is not None and item.group_tail > item.line_num for item in items)
     session.refresh_from_db()
     assert by_type["session_updated"][0]["session"]["user_message_count"] == session.user_message_count == 1
     project.refresh_from_db()
@@ -104,7 +126,7 @@ def test_project_update_after_a_slice_counts_only_when_asked(recount):
     _counted_session(project, "one", 100)
     _counted_session(project, "two", 250)  # Counted, but the stored count still says 1.
     with CaptureQueriesContext(connection) as queries:
-        update_project_metadata_after_slice(project.id, recount=recount)
+        update_project_metadata_after_slice(project, recount=recount)
     project.refresh_from_db()
     assert (project.sessions_count, project.mtime) == (2 if recount else 1, 250)
     assert _project_queries(queries.captured_queries) == {"count": int(recount), "mtime": 1, "update": 1}
@@ -118,11 +140,11 @@ def test_project_update_after_a_slice_corrects_a_drifted_date_and_writes_only_ch
     project = Project.objects.create(id="drifted", directory="/tmp/drifted", sessions_count=1, mtime=999)
     _counted_session(project, "only", 100)
     _counted_session(project, "gone", 500, stale=True)  # Stale: never the project's date.
-    update_project_metadata_after_slice(project.id, recount=False)
+    update_project_metadata_after_slice(project, recount=False)
     project.refresh_from_db()
     assert project.mtime == 100
     with CaptureQueriesContext(connection) as queries:
-        update_project_metadata_after_slice(project.id, recount=False)
+        update_project_metadata_after_slice(project, recount=False)
     assert _project_queries(queries.captured_queries)["update"] == 0
 
 
@@ -147,8 +169,11 @@ def test_reads_after_a_slice_recount_the_project_only_when_the_session_may_chang
     Session.objects.filter(id=session.id).update(user_message_count=F("user_message_count") + 1, mtime=300)
     SessionItem.objects.create(session=session, line_num=1, content="{}")
     parent = root if case == "subagent" else None
+    # Another writer moved the project (its costs): the broadcast object carries it.
+    Project.objects.filter(id=project.id).update(total_cost="1.5")
     with CaptureQueriesContext(connection) as queries:
         watcher_module._read_after_slice(before, project, parent, [1], [], case == "subagent")
+    assert str(project.total_cost) == "1.500000"
     counted = _project_queries(queries.captured_queries)
     assert counted["count"] == (1 if case == "first-message" else 0)
     assert counted["mtime"] == (0 if case == "subagent" else 1)
@@ -158,3 +183,50 @@ def test_reads_after_a_slice_recount_the_project_only_when_the_session_may_chang
     else:
         assert project.mtime == 300
         assert project.sessions_count == (1 if case == "first-message" else 0)
+
+
+def test_a_codex_slice_broadcasts_the_stored_texts_of_its_rewritten_lines(provider_home, monkeypatch):
+    from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
+
+    monkeypatch.setattr(search, "is_initialized", lambda: False)
+    monkeypatch.setattr(watcher_module, "load_current", lambda items: (_ for _ in ()).throw(AssertionError("read")))
+    session_id = "00000000-0000-4000-8000-000000000077"
+    path = provider_home.codex / "sessions" / "2026" / "10" / "04" / f"rollout-{session_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    records = [
+        {"type": "session_meta", "payload": {"id": session_id, "cwd": "/tmp/codex-reads", "source": "cli"}},
+        {"type": "event_msg", "timestamp": "2026-10-04T12:00:00Z", "payload": {
+            "type": "item_completed", "thread_id": session_id, "turn_id": "t1",
+            "item": {"id": "u1", "type": "UserMessage", "content": [{"type": "text", "text": "Work"}]}}},
+        # Stored without its history copy: the broadcast must carry that stored text.
+        {"timestamp": "2026-10-04T12:00:01Z", "type": "compacted", "payload": {
+            "message": "", "replacement_history": [{"type": "message", "role": "user", "content": []}]}},
+    ]
+    path.write_bytes(b"".join(orjson.dumps(record) + b"\n" for record in records))
+    Project.objects.create(id="codex-reads", directory="/tmp/codex-reads")
+    watcher = CodexSessionsWatcher()
+    parsed = asyncio.run(watcher.parse_session_file(path))
+    parsed.project_id = "codex-reads"
+    sent = []
+
+    async def group_send(group, envelope):
+        sent.append(envelope["data"])
+
+    run_with_writer(lambda: watcher._process_parsed_session_change(
+        path, parsed, Change.added, SimpleNamespace(group_send=AsyncMock(side_effect=group_send))))
+    added, = [message for message in sent if message["type"] == "session_items_added"]
+    monkeypatch.undo()
+    items = list(SessionItem.objects.filter(session_id=session_id).order_by("line_num"))
+    load_current(items)
+    assert added["items"] == [serialize_session_item(item) for item in items]
+    assert "replacement_history" not in added["items"][2]["content"]
+
+
+def test_reads_after_a_slice_read_a_new_line_s_content_the_slice_did_not_hand_over():
+    project = Project.objects.create(id="fallback-project", directory="/tmp/fallback")
+    session = Session.objects.create(id="fallback", project=project, provider=Provider.CLAUDE_CODE,
+                                     file_path="fallback", user_message_count=1)
+    SessionItem.objects.create(session=session, line_num=1, content='{"stored": 1}')
+    SessionItem.objects.create(session=session, line_num=2, content='{"stored": 2}')
+    reads = watcher_module._read_after_slice(session, project, None, [1, 2], [], False, {1: '{"stored": 1}'})
+    assert [item["content"] for item in reads.new_items] == ['{"stored": 1}', '{"stored": 2}']

@@ -1122,17 +1122,16 @@ def update_project_metadata(project_id: str) -> None:
 
 
 @transaction.atomic
-def update_project_metadata_after_slice(project_id: str, *, recount: bool) -> None:
+def update_project_metadata_after_slice(project: Project, *, recount: bool) -> None:
     """:func:`update_project_metadata` after a live slice of one of its top-level sessions.
 
+    ``project`` is the row just read back: it is updated in place, so it needs no other read.
     The latest session date always (one indexed read, which also corrects a drifted value); the
     sessions count only when the slice may have changed it (``recount``: the session started or
     stopped counting, see :func:`counts_in_project`), as counting scans every session of the
     project. Writes only what changed.
     """
-    project = Project.objects.filter(id=project_id).only("sessions_count", "mtime").first()
-    if project is None:
-        return
+    project_id = project.id
     fields = []
     if recount:
         count = _counted_sessions(project_id).count()

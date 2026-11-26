@@ -5267,6 +5267,8 @@ class BaseSessionCompute:
                 (item.line_num, parsed) for item, parsed in stored_records
                 if isinstance(parsed, dict) and self.is_shell_signal_record(parsed, subagent=subagent)
             ),
+            # The insertion attached each stored current text to its item: no read.
+            new_contents=tuple((item.line_num, effective_current(item)) for item, _ in stored_records),
         )
 
     def _search_messages(self, session, items_to_create, new_line_nums) -> tuple[SearchMessage, ...]:

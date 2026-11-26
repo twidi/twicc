@@ -88,6 +88,9 @@ class LiveSyncUpdates(NamedTuple):
     # The new ``(line_num, parsed)`` records as stored that can announce a background shell's start
     # or end (:meth:`BaseSessionCompute.is_shell_signal_record`): the relay reads nothing else.
     shell_records: tuple = ()
+    # The current text of each new line as stored, ``(line_num, text)``: the broadcast of the new
+    # items reads only their metadata back.
+    new_contents: tuple[tuple[int, str], ...] = ()
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
@@ -153,4 +156,5 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
         new_user_messages=left.new_user_messages or right.new_user_messages,
         search_messages=left.search_messages + right.search_messages,
         shell_records=left.shell_records + right.shell_records,
+        new_contents=left.new_contents + right.new_contents,
     )

@@ -8,6 +8,8 @@ the model instance was already fetched from the database.
 """
 
 
+from collections.abc import Mapping
+
 from twicc.core.content_storage.readers import effective_current
 from twicc.core.session_availability import row_unavailable_reason
 from twicc.inline_artifacts.publications import latest_publications
@@ -406,6 +408,23 @@ def serialize_session_items_metadata(queryset):
         timestamp = row["timestamp"]
         row["timestamp"] = timestamp.isoformat() if timestamp else None
     return rows
+
+
+def serialize_live_session_items(queryset, contents: Mapping[int, str]) -> list[dict]:
+    """The items a live slice just stored, as :func:`serialize_session_item` gives them, ordered by line_num.
+
+    The metadata come fresh from the queryset (a later line of the slice can move an earlier
+    one's group); the content is the text the slice stored (``contents``, by line), never read back.
+    """
+    return [{
+        "line_num": row["line_num"],
+        "content": contents[row["line_num"]],
+        "display_level": row["display_level"],
+        "group_head": row["group_head"],
+        "group_tail": row["group_tail"],
+        "kind": row["kind"],
+        "timestamp": row["timestamp"],
+    } for row in serialize_session_items_metadata(queryset)]
 
 
 _PRIVATE_SHARE_OPTION_KEYS = frozenset({"_codex_rollout_migration_anchor"})

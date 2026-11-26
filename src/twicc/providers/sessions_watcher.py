@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -41,6 +42,7 @@ from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.serializers import (
     serialize_project,
     serialize_session,
+    serialize_live_session_items,
     serialize_session_item,
     serialize_session_items_metadata,
     session_compute_ready,
@@ -312,10 +314,12 @@ class SliceReads(NamedTuple):
 
 
 def _read_after_slice(session: Session, project: Project, parent_session: Session | None,
-                      new_line_nums: list[int], modified_line_nums: list[int], is_subagent: bool) -> SliceReads:
+                      new_line_nums: list[int], modified_line_nums: list[int], is_subagent: bool,
+                      new_contents: Mapping[int, str] | None = None) -> SliceReads:
     """Refresh ``session`` (and, for fresh lines of a published session, its parent and
-    ``project``, updated first), and read the items the broadcasts send. Updates the given
-    rows in place."""
+    ``project``, then updated), and read the items the broadcasts send. Updates the given
+    rows in place. ``new_contents`` holds the text the slice stored for its new lines
+    (``LiveSyncUpdates.new_contents``): only their metadata are read back."""
     # ``session`` still holds the row as it was before the slice.
     counted_before = counts_in_project(session)
     session.refresh_from_db()
@@ -323,18 +327,22 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
         return SliceReads([], [])
     new_items = updated_metadata = []
     if not session.hidden and session_unavailable_reason(session, parent=parent_session) is None:
-        items = list(SessionItem.objects.filter(session=session, line_num__in=new_line_nums).order_by("line_num"))
-        load_current(items)
-        new_items = [serialize_session_item(item) for item in items]
+        new_items_query = SessionItem.objects.filter(session=session, line_num__in=new_line_nums)
+        if new_contents is not None and set(new_line_nums) <= new_contents.keys():
+            new_items = serialize_live_session_items(new_items_query, new_contents)
+        else:
+            items = list(new_items_query.order_by("line_num"))
+            load_current(items)
+            new_items = [serialize_session_item(item) for item in items]
         if new_items and modified_line_nums:
             updated_metadata = serialize_session_items_metadata(
                 SessionItem.objects.filter(session=session, line_num__in=modified_line_nums))
     if is_subagent and parent_session:
         parent_session.refresh_from_db()
-    # A subagent never counts in its project's sessions or date: only its cost moved, read below.
-    if not is_subagent:
-        update_project_metadata_after_slice(project.id, recount=counted_before != counts_in_project(session))
     project.refresh_from_db()
+    # A subagent never counts in its project's sessions or date: only its cost moved, read above.
+    if not is_subagent:
+        update_project_metadata_after_slice(project, recount=counted_before != counts_in_project(session))
     return SliceReads(new_items, updated_metadata)
 
 
@@ -990,7 +998,8 @@ class BaseSessionsWatcher:
         agent_interaction_updates = updates.agent_interaction_updates
         agent_run_state_updates = updates.agent_run_state_updates
         agents_resumed = updates.agents_resumed
-        reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums, is_subagent)
+        reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums, is_subagent,
+                                       dict(updates.new_contents))
         title_changed = session.title != old_title
 
         # Live-only signal: a freshly-ingested COMPACT_SUMMARY line means a
