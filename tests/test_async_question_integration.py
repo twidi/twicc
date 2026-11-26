@@ -403,13 +403,6 @@ def test_second_browser_resolution_remains_correlated_after_recompute_and_reject
     assert any(frame["snapshot"]["resolutions"] == expected for frame in frames)
 
 
-# Part B, Task B2 removes a consumed send; Task B3 (`request_proved_accepted`) proves it from its tombstone.
-_NEEDS_TOMBSTONE_PROOF = pytest.mark.xfail(
-    strict=True, reason="a removed accepted send is proved by its tombstone only from Task B3 on",
-)
-
-
-@_NEEDS_TOMBSTONE_PROOF
 def test_uncertain_combined_send_recovers_native_acceptance_without_reformatting_or_redelivery(harness):
     ready = harness.ingest([canonical_question(), record("task_complete", second=2)])
     harness.thread.turn_with_policy.side_effect = TimeoutError("Provider reply lost")
@@ -431,9 +424,10 @@ def test_uncertain_combined_send_recovers_native_acceptance_without_reformatting
     accepted = harness.hydrate()
     assert accepted["resolutions"] == {OBSERVED[0][0]: {"status": "sent", "request_id": "send-1"}}
     assert projection(recompute(harness.session)) == projection(accepted)
-    data = stored_send(harness.session)
-    assert data["boundary"] == stored["boundary"]
-    assert data["status"] == "accepted" and "text" not in data
+    # Its line linked and published it: the send is removed (design §5.9), and the duplicate frame above
+    # was answered from the tombstone it resolved, with no read (§5.5).
+    assert "text" not in stored and stored_send(harness.session) is None
+    assert question_live_set.request_proved_accepted(harness.session.id, "send-1")
 
 
 def test_question_generated_during_older_send_remains_ready_after_acceptance_and_recompute(harness):
@@ -506,7 +500,7 @@ def test_disabled_widget_hydration_keeps_canonical_transcript_and_recompute_stat
 
 
 @pytest.mark.parametrize("delivery", [
-    "rejected", pytest.param("accepted", marks=_NEEDS_TOMBSTONE_PROOF), "uncertain", "not_admitted",
+    "rejected", "accepted", "uncertain", "not_admitted",
 ])
 def test_browser_request_reconciliation_never_redelivers(harness, monkeypatch, delivery):
     """A reconcile answers from memory only: no ``thread_read``, no redelivery (design §5.10, D6, D21)."""

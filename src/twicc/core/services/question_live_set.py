@@ -38,7 +38,14 @@ from typing import NamedTuple
 
 from django.db import transaction
 
-from twicc.providers.codex.question_rules import _LINKABLE, ready_batches, ready_not_after, send_is_done, snapshot_of
+from twicc.providers.codex.question_rules import (
+    _LINKABLE,
+    ready_batches,
+    ready_not_after,
+    send_is_done,
+    snapshot_of,
+    tombstone_proves,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -403,6 +410,18 @@ def send_status(session_id: str, request_id: str) -> str | None:
         return None
     send = entry.state["sends"].get(request_id)
     return send["status"] if send is not None else None
+
+
+def request_proved_accepted(session_id: str, request_id: str) -> bool:
+    """A tombstone proves that the structured send ``request_id`` was accepted (``tombstone_proves``).
+
+    It answers for a send that is no longer stored (design §5.5, §5.10): a ``sent`` tombstone it resolved,
+    or a tombstone that lists it in ``also_sent``. A dismissal id proves nothing.
+    """
+    entry = _entry(session_id)
+    return entry is not None and any(
+        tombstone_proves(batch, request_id) for batch in entry.state["batches"].values()
+    )
 
 
 def unpublished_send_for_client(session_id: str, client_id: str) -> str | None:

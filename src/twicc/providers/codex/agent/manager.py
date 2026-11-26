@@ -69,6 +69,14 @@ def _content_kwargs(content: AttachmentContent | None) -> dict[str, AttachmentCo
     return {"content": content} if content is not None else {}
 
 
+def _selects_batches(async_questions: object) -> bool:
+    """``async_questions`` selects at least one batch (a non-empty ``batch_ids`` list)."""
+    if not isinstance(async_questions, dict):
+        return False
+    batch_ids = async_questions.get("batch_ids")
+    return isinstance(batch_ids, list) and bool(batch_ids)
+
+
 def _finish_initial_attachments(
     prepared: PreparedAttachments | None, canonical_id: str, text: str,
 ) -> AttachmentContent | None:
@@ -479,6 +487,13 @@ class CodexAgentManager(BaseAgentManager):
                                     ui_message=ui_message("backend.questions.not_admitted"))
         stored_status = question_live_set.send_status(session_id, request_id)
         if stored_status == "accepted":
+            return True
+        if stored_status is None and send_origin == "human" and _selects_batches(async_questions) and (
+            question_live_set.request_proved_accepted(session_id, request_id)
+        ):
+            # A duplicate frame of a removed accepted structured send: its tombstone proves it, so no read
+            # and no ``async_questions_stale``. A plain send, or one with an empty ``batch_ids``, resolved no
+            # batch by its selection and is delivered again (design §5.5, D3).
             return True
         if stored_status in {"prepared", "uncertain"}:
             # Its input can have reached Codex: only its source line settles it.

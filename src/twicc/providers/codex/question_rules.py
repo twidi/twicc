@@ -94,6 +94,17 @@ def send_is_done(state: dict, send: dict) -> bool:
     )
 
 
+def tombstone_proves(batch: dict, request_id: str) -> bool:
+    """The tombstone ``batch`` proves that the structured send ``request_id`` was accepted (design §5.2).
+
+    A ``sent`` tombstone that ``request_id`` resolved, or any tombstone that lists it in ``also_sent``. A
+    ``dismissed`` tombstone's ``request_id`` is a dismissal id: it proves no send. A ready batch proves nothing
+    (status ``ready``, no ``also_sent``).
+    """
+    sent_by_it = batch["status"] == "sent" and batch["request_id"] == request_id
+    return sent_by_it or request_id in batch.get("also_sent", ())
+
+
 def _resolution(tombstone: dict) -> dict:
     resolution = {"status": tombstone["status"], "request_id": tombstone["request_id"]}
     if tombstone.get("also_sent"):

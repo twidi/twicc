@@ -36,6 +36,7 @@ from tests.async_question_helpers import (
     ready,
     recovery_publication,
     removal_pending,
+    resolve,
     resolve_by_outside_line,
     runtime_agent,
     saved_turn_end_with_ref,
@@ -56,8 +57,19 @@ from twicc.agent.completion_types import NativeMessageRef
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session
 from twicc.core.services import async_questions, question_live_set
-from twicc.core.services.async_questions import apply_source_facts, record_send_outcome, send_outcome_needs_write
-from twicc.core.services.question_live_set import bind_event_loop, committed_state, has_uncertain_mark, load_live_set
+from twicc.core.services.async_questions import (
+    apply_source_facts,
+    reconcile_from_memory,
+    record_send_outcome,
+    send_outcome_needs_write,
+)
+from twicc.core.services.question_live_set import (
+    bind_event_loop,
+    committed_state,
+    has_uncertain_mark,
+    load_live_set,
+    request_proved_accepted,
+)
 from twicc.core.services.timeline_messages import recover_referenced_messages
 from twicc.providers.codex.agent import manager as manager_module
 from twicc.providers.codex.agent.manager import CodexAgentManager
@@ -349,10 +361,9 @@ def test_send_cancelled_before_its_input_reaches_the_agent_is_rejected(harness, 
             try:
                 task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
                 if window == "manager-lock":
-                    while "r1" not in committed_state(SID)["sends"]:
+                    while not harness.manager._lock._waiters:  # the send path waits for the manager lock
                         await asyncio.sleep(0)
-                    for _ in range(5):
-                        await asyncio.sleep(0)  # the send path now waits for the manager lock
+                    assert "r1" in committed_state(SID)["sends"]  # after its prepare committed
                 else:
                     await held.wait()
                 task.cancel()
@@ -776,3 +787,107 @@ def test_deferred_removal_checks_the_facts_again_on_the_row(harness, removal_wri
     asyncio.run(scenario())
     assert len(removal_writes) == 1
     assert AsyncQuestionState.objects.get(session_id=SID).state == kept
+
+
+# -- Readers of the tombstone proofs (design §5.5, §5.10, D3, D6) --------------------------------
+
+
+def test_duplicate_frame_of_consumed_send_returns_true_without_reading(harness, query_log):  # 37
+    open_question(SID, "q1", line=1)
+
+    async def scenario():
+        async with writer_scope():
+            assert await in_flight(harness, "r1", payload=PAYLOAD, outcome="accepted") is True
+            await recovery_publication(SID, cid("r1"))  # consumed and removed
+            assert "r1" not in committed_state(SID)["sends"]
+            query_log.clear()
+            delivered_before = harness.agent_send_count()
+            assert await harness.send(payload=PAYLOAD, request_id="r1") is True  # duplicate frame
+            assert query_log.count("core_asyncquestionstate") == 0
+            assert harness.agent_send_count() == delivered_before
+
+    asyncio.run(scenario())
+
+
+def test_late_reconcile_answers_accepted_from_tombstone(harness):  # 24, D6
+    open_question(SID, "q1", line=1)
+    prepare_structured(SID, "r1", batch_ids=["q1"])  # tab 2 answers q1
+    resolve(SID, "q1", request_id="r0")  # tab 1's send resolves q1 first
+    accept(SID, "r1")  # r1 selected a tombstone
+    assert committed_state(SID)["batches"]["q1"]["also_sent"] == ["r1"]
+
+    async def scenario():
+        async with writer_scope():
+            await recovery_publication(SID, cid("r1"))  # removed
+
+    asyncio.run(scenario())
+    assert "r1" not in committed_state(SID)["sends"]
+    with logged_queries() as log:
+        result = reconcile_from_memory(SID, ["r1", "r0"])
+    assert log.count("core_asyncquestionstate") == 0
+    assert result["requests"] == {"r1": "accepted", "r0": "accepted"}  # `also_sent`, then a `sent` tombstone
+    assert result["snapshot"]["resolutions"] == {"q1": {"status": "sent", "request_id": "r0", "also_sent": ["r1"]}}
+    assert not question_live_set.is_fenced(SID, "r1") and not question_live_set.is_fenced(SID, "r0")
+
+
+def test_reconcile_of_a_dismissal_id_is_not_admitted(harness):  # M1 round 2
+    open_question(SID, "q1", line=1)
+    dismiss(SID, "q1")  # the tombstone's `request_id` is the dismissal id `dismiss-q1`
+    result = reconcile_from_memory(SID, ["dismiss-q1"])
+    assert result == {"requests": {"dismiss-q1": "not_admitted"}, "snapshot": {"resolutions": {}}}
+    assert question_live_set.is_fenced(SID, "dismiss-q1")
+
+
+def test_proof_rules_for_sent_and_dismissed_tombstones():  # M1 round 2
+    put_state(SID, state_with(tombstone("q1", "dismissed", "d1", also_sent=["r2"]), tombstone("q2", "sent", "r3")))
+    assert not request_proved_accepted(SID, "d1")  # a dismissal id is not a send
+    assert request_proved_accepted(SID, "r2")  # `also_sent` proves whatever the status
+    assert request_proved_accepted(SID, "r3")
+    assert not request_proved_accepted(SID, "r4")
+    assert not request_proved_accepted("another-session", "r3")
+
+
+def test_duplicate_frame_of_removed_send_without_selection_is_delivered_again(harness):  # D3
+    """A removed structured send with an empty ``batch_ids`` resolved no batch: nothing proves it."""
+    open_question(SID, "q1", line=1)
+    empty = {"revision": 1, "batch_ids": [], "answers": []}  # structured: q1 excluded
+
+    async def during():
+        await compute_only_apply(SID, [user_line("outside reply")])  # resolves q1
+
+    async def scenario():
+        async with writer_scope():
+            assert await in_flight(harness, "r1", payload=empty, outcome="accepted", during=during) is True
+            assert "r1" not in committed_state(SID)["sends"]  # removed in its outcome write
+            delivered_before = harness.agent_send_count()
+            assert await in_flight(harness, "r1", payload=empty, outcome="accepted") is True  # duplicate frame
+            assert harness.agent_send_count() == delivered_before + 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("payload", [None, {"revision": 1, "batch_ids": [], "answers": []}])
+def test_duplicate_plain_frame_is_delivered_again_even_when_a_tombstone_names_it(harness, payload):  # D3
+    """A plain send's ``request_id`` can name a tombstone (its line resolved it): a plain frame is delivered.
+
+    An empty ``batch_ids`` without ready batch is a plain send too (design §5.5).
+    """
+    put_state(SID, state_with(tombstone("q1", "sent", "r1")))
+
+    async def scenario():
+        async with writer_scope():
+            assert await in_flight(harness, "r1", payload=payload, outcome="accepted") is True
+            assert harness.agent_send_count() == 1
+
+    asyncio.run(scenario())
+
+
+def test_non_human_frame_with_answers_stays_invalid_when_proved(harness):
+    put_state(SID, state_with(tombstone("q1", "sent", "r1")))
+
+    async def scenario():
+        async with writer_scope():
+            with raises_code("async_questions_invalid"):
+                await harness.send("Answer", PAYLOAD, origin="agent", request_id="r1")
+
+    asyncio.run(scenario())

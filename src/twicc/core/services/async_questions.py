@@ -64,6 +64,7 @@ from twicc.providers.codex.question_rules import (
     send_by_client_id,
     send_is_done,
     snapshot_of,
+    tombstone_proves,
 )
 
 # The fields of a structured send that only its timeline publication reads.
@@ -620,9 +621,12 @@ def refresh_question_widget_snapshot(session_id: str, *, previous_enabled: bool)
 
 
 def _stored_statuses(state: dict | None, request_ids: list[str]) -> tuple[dict[str, str], dict[str, dict]]:
-    """The UI status of each stored structured send of ``request_ids``, and the resolutions they name.
+    """The UI status of each known structured send of ``request_ids``, and the resolutions they name.
 
-    A pure reader of the committed state: the result holds no part of it.
+    A stored send gives its own status. A send no longer stored is ``accepted`` when a tombstone proves it
+    (``tombstone_proves``: it resolved it, or the tombstone lists it in ``also_sent``), with the resolutions
+    of those tombstones (design §5.10, D6). A pure reader of the committed state: the result holds no part
+    of it.
     """
     if state is None:
         return {}, {}
@@ -631,6 +635,10 @@ def _stored_statuses(state: dict | None, request_ids: list[str]) -> tuple[dict[s
     for request_id in request_ids:
         send = state["sends"].get(request_id)
         if send is None:
+            proving = [batch for batch in state["batches"].values() if tombstone_proves(batch, request_id)]
+            if proving:
+                statuses[request_id] = "accepted"
+                resolutions.update((batch["item_id"], _resolution(batch)) for batch in proving)
             continue
         statuses[request_id] = send["status"] if send["status"] in {"accepted", "rejected"} else "uncertain"
         for item_id in send["boundary"]["batch_ids"]:
@@ -643,7 +651,8 @@ def _stored_statuses(state: dict | None, request_ids: list[str]) -> tuple[dict[s
 def reconcile_from_memory(session_id: str, request_ids: list[str]) -> dict:
     """The delivery status of each UI send, and the resolutions of the batches its sends name; memory only.
 
-    An id that is neither stored nor fenced is fenced now: a delayed frame of it is never admitted.
+    An id that is neither stored, nor proved by a tombstone, nor fenced is fenced now: a delayed frame of it
+    is never admitted.
     """
     statuses, resolutions = question_live_set.read_committed(
         session_id, lambda state: _stored_statuses(state, request_ids)
