@@ -240,10 +240,9 @@ def _probe_manager(monkeypatch):
     return manager
 
 
-def _probed_agent(state, hold):
+def _probed_agent(idle):
     agent = MagicMock()
-    agent.state = state
-    agent.in_subagent_hold.return_value = hold
+    agent.provider_idle.return_value = idle
     agent.has_live_shells.return_value = True
     agent.shell_probe.return_value = (123, 0.0)
     agent.live_shell_keys.return_value = {("t1", "2")}
@@ -251,17 +250,16 @@ def _probed_agent(state, hold):
     return agent
 
 
-def test_reconciliation_runs_in_user_turn_and_in_the_hold_with_a_snapshot(monkeypatch):
+def test_reconciliation_runs_on_an_idle_provider_with_a_snapshot(monkeypatch):
     manager = _probe_manager(monkeypatch)
-    for state, hold in ((AgentState.USER_TURN, False), (AgentState.ASSISTANT_TURN, True)):
-        agent = _probed_agent(state, hold)
-        asyncio.run(manager._check_agent_timeout(agent, time.time()))
-        assert agent.drop_gone_shells.call_args.kwargs == {"keys": {("t1", "2")}}
+    agent = _probed_agent(True)
+    asyncio.run(manager._check_agent_timeout(agent, time.time()))
+    assert agent.drop_gone_shells.call_args.kwargs == {"keys": {("t1", "2")}}
 
 
 def test_reconciliation_skips_a_working_turn(monkeypatch):
     manager = _probe_manager(monkeypatch)
-    agent = _probed_agent(AgentState.ASSISTANT_TURN, False)
+    agent = _probed_agent(False)
     asyncio.run(manager._check_agent_timeout(agent, time.time()))
     agent.drop_gone_shells.assert_not_called()
 

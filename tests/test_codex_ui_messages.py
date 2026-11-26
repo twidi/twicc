@@ -41,7 +41,7 @@ async def test_busy_command_refusal_retains_runtime_error_and_command_parameter(
     manager._agents['s'] = SimpleNamespace(
         state=AgentState.ASSISTANT_TURN,
         in_goal_continuation=lambda: False,
-        in_subagent_hold=lambda: False,
+        provider_idle=lambda: False,
     )
     with pytest.raises(RuntimeError) as caught:
         await manager._dispatch_hardcoded_command('s', 'p', '/tmp', HardcodedCommand('compact', ''), None)

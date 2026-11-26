@@ -789,9 +789,7 @@ class CodexAgentManager(BaseAgentManager):
             busy = agent.state != AgentState.USER_TURN
             allowed_while_busy = (
                 (command.name == "goal" and agent.in_goal_continuation())
-                or agent.in_subagent_hold()
-                or (getattr(agent, "_completion_enabled", False)
-                    and not agent._has_actual_turn_work() and not agent._manual_compaction)
+                or agent.provider_idle()
             )
             if busy and not allowed_while_busy:
                 raise CodexUiRuntimeError(
@@ -1412,16 +1410,16 @@ class CodexAgentManager(BaseAgentManager):
         ``SessionCron`` check because :class:`SessionCron` is Claude
         Code-specific.
 
-        One Codex-specific step first: an idle agent — ``USER_TURN`` or the
-        subagent hold — still counting background shells gets them reconciled
+        One Codex-specific step first: an idle agent — ``USER_TURN``, the
+        subagent hold, or a logical turn held open after the SDK turn ended
+        (:meth:`CodexAgent.provider_idle`) — still counting background shells gets them reconciled
         against its real process table (see :func:`command_processes_may_run`
         — probed in a thread, applied here on the loop), so a process killed
         without an end event cannot shield the session from the idle auto-stop
         forever. The tracked keys are snapshotted before the probe, so a shell
         tracked while it ran is kept.
         """
-        in_idle_state = agent.state == AgentState.USER_TURN or agent.in_subagent_hold()
-        if in_idle_state and agent.has_live_shells():
+        if agent.provider_idle() and agent.has_live_shells():
             try:
                 probe = agent.shell_probe()
                 if probe is not None:

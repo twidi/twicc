@@ -1861,10 +1861,25 @@ class CodexAgent(BaseAgent):
     def _completion_reconsider_if_settled(self) -> None:
         self._completion_reconsider_after_delivery()
 
+    def provider_idle(self) -> bool:
+        """Whether the Codex thread runs nothing, whatever state TwiCC displays.
+
+        TwiCC can display ``ASSISTANT_TURN`` while the SDK has no turn: the
+        subagent hold, or a logical turn that completion keeps open after the
+        physical turn ended (an ending rejected for a live shell, a confirmation
+        still pending). Read by the shell notice, the shell reconciliation and
+        the hardcoded-command gate.
+        """
+        if self.state in (AgentState.STARTING, AgentState.DEAD):
+            return False
+        if self.state == AgentState.USER_TURN or self.in_subagent_hold():
+            return True
+        return self._completion_enabled and not self._has_actual_turn_work() and not self._manual_compaction
+
     def _shell_notice_idle(self) -> bool:
-        """Spec §3.1, Codex predicate."""
+        """Spec §3.1, Codex predicate: the real state, not the displayed one."""
         return (
-            (self.state == AgentState.USER_TURN or self.in_subagent_hold())
+            self.provider_idle()
             and not self.in_goal_continuation()
             and not self._manual_compaction
             and not self.pending_requests
