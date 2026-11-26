@@ -612,7 +612,7 @@ def test_forwards_keeps_an_open_structured_send():
     }
 
 
-def test_migration_depends_on_0182_and_has_no_reverse():
+def test_migration_depends_on_0182_and_has_a_noop_reverse():
     migration = MIGRATION.Migration("0183_async_question_state_schema2", "core")
     assert migration.dependencies == [("core", "0182_session_daily_created_index")]
     (operation,) = migration.operations

@@ -313,5 +313,7 @@ def forwards(apps, schema_editor) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [("core", "0182_session_daily_created_index")]
-    # No reverse: the schema-1 fact journal is dropped and cannot be restored.
+    # The reverse is a no-op: the schema-1 fact journal is dropped and cannot be restored, so unapplying
+    # leaves the schema-2 rows as they are. It is not irreversible on purpose: the full rollback test
+    # (``test_complete_fresh_install_rollback_146_and_populated_replay``) unapplies every later migration.
     operations = [migrations.RunPython(forwards, migrations.RunPython.noop)]
