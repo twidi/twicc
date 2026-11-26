@@ -563,12 +563,11 @@ class CodexAgentManager(BaseAgentManager):
                 if isinstance(exc, asyncio.CancelledError) and submission.get("_delivery_task") is not None:
                     submission["_delivery_task"].cancel()
                     await asyncio.gather(submission["_delivery_task"], return_exceptions=True)
-                # Ruling B2-1: a structured send cancelled before its submission reached the agent never
-                # left: ``rejected`` removes it, instead of a ``prepared`` send kept forever.
-                cancelled_before_entry = (isinstance(exc, asyncio.CancelledError) and submission.get("recorded")
-                                          and not submission.get("input_entered"))
+                # Ruling B2-1: a structured send that failed or was cancelled before its submission reached
+                # the agent never left: ``rejected`` removes it, instead of a ``prepared`` send kept forever.
+                failed_before_entry = submission.get("recorded") and not submission.get("input_entered")
                 status = ("rejected" if (_completion_admission is not None and not _completion_admission["entered"])
-                          or cancelled_before_entry
+                          or failed_before_entry
                           else "uncertain" if submission.get("provider_delivered") else question_send_failure_status(exc))
                 try:
                     await record_outcome(status)

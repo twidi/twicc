@@ -383,6 +383,34 @@ def test_send_cancelled_before_its_input_reaches_the_agent_is_rejected(harness, 
     assert not question_live_set.in_flight(SID, "r1")
 
 
+def test_send_failing_before_its_input_reaches_the_agent_is_rejected(harness, monkeypatch, outcome_writes):
+    """Any failure before ``_start_agent`` proves the input never left, not only a cancellation.
+
+    Without a live agent there is no completion admission: the submission's ``input_entered`` flag decides.
+    A non-cancel error that ``question_send_failure_status`` reads as ``uncertain`` still gives ``rejected``.
+    """
+    open_question(SID, "q1", line=1)
+    start_agent = AsyncMock()
+    monkeypatch.setattr(harness.manager, "_start_agent", start_agent)
+
+    def fail(*_args):
+        # The admission checks run first; the check under the manager lock fails, before `_start_agent`.
+        if harness.manager._lock.locked():
+            raise OSError("disk unavailable")
+
+    monkeypatch.setattr(harness.manager, "_check_ephemeral_readonly", fail)
+    assert SID not in harness.manager._agents
+
+    with pytest.raises(OSError, match="disk unavailable"):
+        asyncio.run(harness.send("Answer", PAYLOAD, request_id="r1"))
+    # One outcome write removed it, and q1 stays ready: `rejected` (an `accepted` would resolve q1).
+    assert len(outcome_writes) == 1
+    assert "r1" not in committed_state(SID)["sends"] and "r1" not in row_sends()
+    assert committed_state(SID)["batches"]["q1"]["status"] == "ready"
+    assert start_agent.await_count == 0
+    assert not question_live_set.in_flight(SID, "r1")
+
+
 @pytest.mark.parametrize("route", ["scheduled", "steer"])
 def test_send_cancelled_after_its_input_reached_the_agent_stays_unknown(harness, route):
     """Once the input reached the agent, a cancellation does not prove it never left: the send stays."""
