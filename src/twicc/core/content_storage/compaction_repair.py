@@ -10,20 +10,35 @@ after a successful ``record_sweep_state``, so the row exists, and each write upd
 Read side (§7.1-§7.3), off the writer lock: a page of Codex session ids, the ``compact_summary`` items of
 these sessions, and the preparation of one item's ``RepairPlan``. The plan carries the observed ids and
 digests that guard its publication.
+
+Write side (§7.4): the publication of one plan in one short writer transaction. Rows are rewritten in place;
+nothing is ever deleted.
 """
 
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from typing import NamedTuple
 
+import orjson
+from django.db import IntegrityError
 from django.db.models import Q
+from django.utils import timezone
 
 from twicc.core.content_storage.codec import decode_content, encode_plain
+from twicc.core.content_storage.state import (
+    capture_plaintext_certificate,
+    carry_plaintext_certificate,
+    invalidate_roots,
+    native_root_ids,
+)
 from twicc.core.content_storage.transactions import immediate_content_transaction
 from twicc.core.content_storage.types import EncodedContent
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import ContentCompressionSweep, Session, SessionItem, SessionItemContent
 from twicc.providers.helpers import get_provider_helpers
+
+logger = logging.getLogger(__name__)
 
 # Codex sessions read per page of a walk (§7.1).
 PAGE_SIZE = 50
@@ -173,3 +188,77 @@ def prepare_repair(candidate: RepairCandidate) -> RepairPlan | None:
         candidate.item_id, candidate.session_id, current_rewrite, original_rewrite, merge, empty_original,
         original_id, current.id, observed_original_sha256,
     )
+
+
+class _Stale(Exception):
+    """A guarded publication statement matched no row: the world changed since the preparation."""
+
+
+def _guarded_plain_update(rows, encoded: EncodedContent, **columns) -> None:
+    """Rewrite the guarded row in place to a plain text; no matching row means the world changed.
+
+    The payload, ``sha256`` and ``raw_size`` change together; the codec fields reset to plain.
+    """
+    if not rows.update(
+        payload=encoded.payload, sha256=encoded.sha256, raw_size=encoded.raw_size, codec='plain',
+        dictionary_id=None, compression_attempt_version=None, compression_no_gain=False, **columns,
+    ):
+        raise _Stale
+
+
+def _rewrite_row(rewrite: RowRewrite) -> None:
+    _guarded_plain_update(
+        SessionItemContent.objects.filter(pk=rewrite.content_id, sha256=rewrite.observed_sha256), rewrite.encoded)
+
+
+def _merge(plan: RepairPlan) -> None:
+    """Point the item's original slot to its current row, empty the old original, rewrite the current, fence."""
+    if not SessionItem.objects.filter(
+        pk=plan.item_id, current_content_id=plan.observed_current_id, original_content_id=plan.original_id,
+    ).update(original_content_id=plan.observed_current_id):
+        raise _Stale
+    if plan.empty_original:
+        # Unique by row id, so two emptied rows never share a digest.
+        marker = orjson.dumps({'twicc_unreferenced_content': plan.original_id,
+                               'repaired_at': timezone.now().isoformat()}).decode()
+        # The owner guard (JSONField exact lookup) turns a new referencer in another session into stale.
+        _guarded_plain_update(SessionItemContent.objects.filter(
+            pk=plan.original_id, sha256=plan.observed_original_sha256, session_ids=[plan.session_id],
+        ), encode_plain(marker), session_ids=[])
+    # Emptying first frees a reduced digest the old original already held.
+    _rewrite_row(plan.current)
+    # The merge changes a reference: fence the item's root and session. Both slots now point to the plain
+    # row written above, so their plaintext certificates stay true and are carried.
+    root_id = native_root_ids([plan.session_id])[plan.session_id]
+    fenced = [session_id for session_id in dict.fromkeys((root_id, plan.session_id)) if session_id is not None]
+    certificates = [certificate for session_id in fenced
+                    if (certificate := capture_plaintext_certificate(session_id)) is not None]
+    invalidate_roots(fenced)
+    for certificate in certificates:
+        carry_plaintext_certificate(certificate)
+
+
+def publish_repair(plan: RepairPlan, active: frozenset[str]) -> str:
+    """Publish one prepared item (§7.4): ``"committed"``, ``"stale"`` or ``"refused"``.
+
+    Opens its own writer transaction, so it runs outside any atomic block. ``active`` (appended by
+    ``_apply``) is ignored. A guarded statement that matches no row means the row or the item changed since
+    the preparation: the item rolls back, ``"stale"``. A unique digest conflict rolls it back too,
+    ``"refused"``; the connection stays usable for the next item. Any other error propagates.
+    """
+    try:
+        with immediate_content_transaction():
+            if plan.merge:
+                _merge(plan)
+            else:
+                if plan.current is not None:
+                    _rewrite_row(plan.current)
+                if plan.original is not None:
+                    _rewrite_row(plan.original)
+    except _Stale:
+        return 'stale'
+    except IntegrityError:
+        logger.info('Compaction repair refused for item %s (contents %s, %s): unique digest conflict',
+                    plan.item_id, plan.observed_current_id, plan.original_id)
+        return 'refused'
+    return 'committed'
