@@ -489,7 +489,10 @@ def test_merge_supersedes_a_compute_application_prepared_before_it(content_row_f
         extraction.close_compute_application(operation)
 
 
-def test_unique_digest_conflict_is_refused_and_the_next_item_publishes(content_row_factory, caplog):
+def test_unique_digest_conflict_is_refused_and_the_next_item_publishes(content_row_factory, caplog, monkeypatch):
+    # settings_test's ``disable_existing_loggers: True`` can disable this logger, depending on the suite order.
+    monkeypatch.setattr(compaction_repair.logger, 'disabled', False)
+    monkeypatch.setattr(compaction_repair.logger, 'propagate', True)
     session = make_session('s')
     first_text, second_text = compacted('first'), compacted('second')
     first = content_row_factory(first_text, False, session_ids=['s'])
