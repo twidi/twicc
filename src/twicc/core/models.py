@@ -842,7 +842,7 @@ class ArtifactBookmark(models.Model):
 
 
 class AsyncQuestionState(models.Model):
-    """Durable source facts and question decisions for one Codex session."""
+    """Schema-2 question state of one Codex question session (design 2026-11-24 §5.2)."""
 
     session = models.OneToOneField(Session, on_delete=models.CASCADE, related_name="async_question_state")
     state = models.JSONField(default=dict)

@@ -1209,7 +1209,7 @@ async def async_question_session_existence(request):
 
 
 async def reconcile_session_async_questions(request, project_id, session_id):
-    """Owner recovery reads native identity and fences unadmitted requests."""
+    """The delivery status of UI sends from the live set; fences unknown ids."""
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
     session = await _resolve_session_or_404(session_id, project_id, None)
