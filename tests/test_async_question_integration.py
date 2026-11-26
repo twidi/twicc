@@ -16,7 +16,7 @@ from openai_codex.errors import JsonRpcError
 from openai_codex.generated.v2_all import ItemCompletedNotification, ItemStartedNotification, TurnSteerResponse
 from openai_codex.models import Notification
 
-from tests.async_question_helpers import TIMELINE_SINCE
+from tests.async_question_helpers import TIMELINE_SINCE, logged_queries
 from tests.async_question_rollout import record, user
 from tests.test_codex_send_fallback import Turn, cleanup
 from twicc.agent import AgentState, SendDeliveryError
@@ -419,7 +419,9 @@ def test_uncertain_combined_send_recovers_native_acceptance_without_reformatting
     final_text = harness.thread.turn_with_policy.await_args.args[0][0].text
     assert final_text.count("Answers to your questions") == 1
     harness.ingest([source_user(final_text, client_id=delivered_client_id(harness))])
-    assert harness.run(lambda: harness.send("Keep draft text", response))
+    with logged_queries() as queries:
+        assert harness.run(lambda: harness.send("Keep draft text", response))
+    assert queries.count("core_asyncquestionstate") == 0  # the duplicate frame reads no question row
     assert harness.thread.turn_with_policy.await_count == 1
     accepted = harness.hydrate()
     assert accepted["resolutions"] == {OBSERVED[0][0]: {"status": "sent", "request_id": "send-1"}}

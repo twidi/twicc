@@ -48,6 +48,7 @@ from tests.async_question_helpers import (
     table_count,
     timeline_event_answers,
     tombstone,
+    until,
     user,
     user_line,
     writer_scope,
@@ -361,11 +362,10 @@ def test_send_cancelled_before_its_input_reaches_the_agent_is_rejected(harness, 
             try:
                 task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
                 if window == "manager-lock":
-                    while not harness.manager._lock._waiters:  # the send path waits for the manager lock
-                        await asyncio.sleep(0)
+                    await until(lambda: harness.manager._lock._waiters)  # the send path waits for the manager lock
                     assert "r1" in committed_state(SID)["sends"]  # after its prepare committed
                 else:
-                    await held.wait()
+                    await until(held.is_set)
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
@@ -433,7 +433,7 @@ def test_send_cancelled_after_its_input_reached_the_agent_stays_unknown(harness,
     async def scenario():
         async with writer_scope():
             task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
-            await entered.wait()
+            await until(entered.is_set)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -460,8 +460,7 @@ def test_send_cancelled_before_its_prepare_runs_writes_nothing(harness, monkeypa
     async def scenario():
         async with writer_scope():
             task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
-            while not entered:
-                await asyncio.sleep(0)
+            await until(lambda: entered)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

@@ -621,6 +621,20 @@ def agent_send_count(harness) -> int:
     return thread.turn_with_policy.await_count + len(harness.steer_requests)
 
 
+# Seconds a scenario waits for a step that happens at once when the code is right (``until``, ``in_flight``).
+BOUNDED_WAIT = 2
+
+
+async def until(predicate, timeout: float = BOUNDED_WAIT) -> None:
+    """Yield to the loop until ``predicate()`` is true; fail after ``timeout`` seconds instead of hanging."""
+
+    async def poll() -> None:
+        while not predicate():
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(poll(), timeout)
+
+
 async def in_flight(harness, request_id: str, *, payload: dict, outcome: str, route: str = "scheduled",
                     during=None, text: str = "Answer"):
     """Send ``payload`` under ``request_id`` and hold the SDK call: ``during()`` runs while the send flies.
@@ -675,17 +689,21 @@ async def in_flight(harness, request_id: str, *, payload: dict, outcome: str, ro
             async_questions=payload, request_id=request_id, send_origin="human",
         ))
         try:
+            # Every wait is bounded (``BOUNDED_WAIT``): a regression fails fast instead of hanging the run.
             waiting = asyncio.create_task(entered.wait())
-            await asyncio.wait({sending, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({sending, waiting}, timeout=BOUNDED_WAIT, return_when=asyncio.FIRST_COMPLETED)
             waiting.cancel()
             if during is not None:
                 # A send that ends before its provider call would make ``during`` a vacuous check.
                 assert entered.is_set(), "the send ended before its provider call"
-                await during()
+                await asyncio.wait_for(during(), BOUNDED_WAIT)
             release.set()
-            return await sending
+            return await asyncio.wait_for(sending, BOUNDED_WAIT)
         finally:
             release.set()
+            if not sending.done():
+                await asyncio.wait({sending}, timeout=BOUNDED_WAIT)
+                sending.cancel()
             await asyncio.gather(sending, return_exceptions=True)
             await stop_turn(agent)
 
