@@ -202,12 +202,22 @@ def _done(session_id: str, state: dict, request_id: str) -> bool:
     return send_is_done(state, send) and question_live_set.end_allowed(session_id, request_id, send["status"])
 
 
-def _without_done_sends(session_id: str, state: dict) -> dict:
-    """``state`` without its done structured sends; ``state`` itself when none is done."""
-    done = [request_id for request_id in state["sends"] if _done(session_id, state, request_id)]
-    if not done:
-        return state
-    return {**state, "sends": {key: send for key, send in state["sends"].items() if key not in done}}
+def _without_done_sends(session_id: str, state: dict) -> tuple[dict, tuple[str, ...]]:
+    """``state`` without its done structured sends (``state`` itself when none is done), and the ids of the
+    done sends it keeps only because of end condition (0): in flight and not ``accepted``.
+    """
+    done: list[str] = []
+    kept_in_flight: list[str] = []
+    for request_id, send in state["sends"].items():
+        if not send_is_done(state, send):
+            continue
+        if question_live_set.end_allowed(session_id, request_id, send["status"]):
+            done.append(request_id)
+        else:
+            kept_in_flight.append(request_id)
+    if done:
+        state = {**state, "sends": {key: send for key, send in state["sends"].items() if key not in done}}
+    return state, tuple(kept_in_flight)
 
 
 def _commit(session_id: str, row: _Row) -> None:
@@ -217,13 +227,13 @@ def _commit(session_id: str, row: _Row) -> None:
     """
     if not row.changed:
         return
-    row.state = _without_done_sends(session_id, row.state)
+    row.state, kept_in_flight = _without_done_sends(session_id, row.state)
     if row.exists:
         AsyncQuestionState.objects.filter(session_id=session_id).update(state=row.state)
     else:
         AsyncQuestionState.objects.create(session_id=session_id, state=row.state)
         row.exists = True
-    question_live_set.replace_on_commit(session_id, row.state)
+    question_live_set.replace_on_commit(session_id, row.state, kept_in_flight=kept_in_flight)
     if row.snapshot_changed:
         _publish(
             session_id,

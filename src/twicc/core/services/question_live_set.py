@@ -20,13 +20,16 @@ without DB access, whether a session must read or write its row. Design:
   ends when its send leaves ``prepared`` (linked, accepted or removed) or with its session.
 - The end of a structured send (§5.5, §5.9): every write removes the done sends in that write
   (``send_is_done`` and ``end_allowed``). ``check_send_end`` covers the send that a write could not remove
-  because its send path still ran: it runs at the end mark of that path, at every commit, and at the load.
+  because its send path still ran: it runs at the end mark of that path, at the commit of the write that
+  kept it for that reason only (``replace_on_commit(…, kept_in_flight=…)``), and at the load. A send that
+  is not done (a ``prepared`` send whose line never comes, D20) is never checked again by later commits.
   A done send still stored gets the ``removal_pending`` mark and one event-loop task that removes it under
   the writer lock (``removal_task``). A loop that is not bound or is closed schedules nothing: the next
   load checks it again.
 """
 
 import asyncio
+import contextvars
 import logging
 import threading
 from collections.abc import Callable, Iterable
@@ -139,17 +142,18 @@ def _keep_prepared_marks(session_id: str) -> None:
         del _uncertain[session_id]
 
 
-def _store(session_id: str, entry: _Entry) -> None:
+def _store(session_id: str, entry: _Entry, kept_in_flight: tuple[str, ...] = ()) -> None:
     with _lock:
         _entries[session_id] = entry
         _keep_prepared_marks(session_id)
-    # A send path can end between the write and its commit: the write kept the send, the end mark saw the
-    # previous state.
-    _check_sends(session_id, entry)
+    # A send path can end between the write and its commit: the write kept these sends (done, but in flight
+    # and not accepted), and their end mark saw the previous state.
+    for request_id in kept_in_flight:
+        check_send_end(session_id, request_id)
 
 
 def _replace(session_id: str, state: dict) -> None:
-    """Store a copy of ``state`` at once, without transaction (the ``put_state`` test helper)."""
+    """Store a copy of ``state`` at once, without transaction and without end check (``put_state`` helper)."""
     _store(session_id, _entry_of(deepcopy(state)))
 
 
@@ -163,14 +167,16 @@ def _drop(session_ids: tuple[str, ...]) -> None:
             _removal_pending.pop(session_id, None)
 
 
-def replace_on_commit(session_id: str, state: dict) -> None:
+def replace_on_commit(session_id: str, state: dict, *, kept_in_flight: Iterable[str] = ()) -> None:
     """Make ``state`` the committed state of ``session_id`` when the current transaction commits.
 
     The copy and its index are built now: a later change of ``state`` does not reach the set, and a
-    malformed state raises inside the transaction. The commit callback only stores the entry.
+    malformed state raises inside the transaction. The commit callback stores the entry, then runs the end
+    check of ``kept_in_flight``: the done sends the write kept only because their send path ran.
     """
     entry = _entry_of(deepcopy(state))
-    transaction.on_commit(lambda: _store(session_id, entry), robust=True)
+    kept = tuple(kept_in_flight)
+    transaction.on_commit(lambda: _store(session_id, entry, kept), robust=True)
 
 
 def drop_sessions_on_commit(session_ids: Iterable[str]) -> None:
@@ -347,7 +353,9 @@ def check_send_end(session_id: str, request_id: str) -> None:
             return
         _removal_pending[session_id] = _removal_pending.get(session_id, frozenset()) | {request_id}
     try:
-        loop.call_soon_threadsafe(schedule_removal, session_id, request_id)
+        # A fresh context: a commit callback runs inside the writer's ``sync_to_async`` thread, whose context
+        # holds asgiref's executor marker and the writer lease; the task must inherit neither.
+        loop.call_soon_threadsafe(schedule_removal, session_id, request_id, context=contextvars.Context())
     except RuntimeError:  # The loop closed meanwhile (shutdown).
         _end_removal(session_id, request_id)
 

@@ -373,6 +373,26 @@ class CodexAgentManager(BaseAgentManager):
             except ValueError as exc:
                 raise SendDeliveryError(str(exc), code=str(exc), ui_message=getattr(exc, "ui_message", None)) from exc
 
+    @staticmethod
+    async def _reject_cancelled_prepare(session_id: str, request_id: str) -> None:
+        """A send cancelled while its prepare ran: its input never left, so a stored prepare is rejected.
+
+        The prepare may have committed before the cancellation reached the send path (the writer lock
+        waits for it), and no delivery started. The ``rejected`` outcome removes the stored send at once
+        (design §5.9); a prepare that never committed stored nothing, and the memory gate skips the write.
+        """
+        from twicc.core.services.async_questions import record_send_outcome, send_outcome_needs_write
+        from twicc.providers.db_writer import run_under_db_write_lock
+
+        submission = {"request_id": request_id, "recorded": True}
+        try:
+            if send_outcome_needs_write(session_id, submission, "rejected"):
+                await run_under_db_write_lock(lambda: sync_to_async(record_send_outcome)(
+                    session_id, submission, "rejected",
+                ))
+        except Exception:
+            logger.exception("Cannot reject the cancelled Codex structured send of %s", session_id)
+
     async def _send_to_session_under_gate(
         self, session_id: str, project_id: str, cwd: str, text: str, settings: AgentSettings,
         *, images: list[dict] | None = None, documents: list[dict] | None = None,
@@ -469,10 +489,14 @@ class CodexAgentManager(BaseAgentManager):
                         # ends the mark and runs the end check (a send that was never stored is a no-op).
                         question_live_set.mark_in_flight(session_id, request_id)
                         in_flight = True
-                        prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
-                            session_id, text, async_questions, request_id=request_id, client_id=client_id,
-                            at=admitted.isoformat(),
-                        ))
+                        try:
+                            prepared = await run_under_db_write_lock(lambda: sync_to_async(prepare_question_send)(
+                                session_id, text, async_questions, request_id=request_id, client_id=client_id,
+                                at=admitted.isoformat(),
+                            ))
+                        except asyncio.CancelledError:
+                            await self._reject_cancelled_prepare(session_id, request_id)
+                            raise
                         text = prepared.text
                         submission = {**prepared.submission, "recorded": True, "origin": "human"}
                         if content is not None:

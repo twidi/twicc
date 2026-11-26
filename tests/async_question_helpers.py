@@ -540,6 +540,7 @@ def removal_writes(monkeypatch) -> RemovalWrites:
 async def drain_scheduled_removals() -> None:
     """Run every deferred removal the end checks scheduled on the running loop, until none is left."""
     await asyncio.sleep(0)  # The callbacks of ``call_soon_threadsafe`` create the tasks.
+    # Test-only access: production never waits for these tasks (a lost removal is checked again at the load).
     while tasks := set(question_live_set._removal_tasks):
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.sleep(0)
