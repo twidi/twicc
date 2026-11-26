@@ -980,6 +980,10 @@ class BaseProviderHelpers:
         """The summary text a compaction summary line carries in clear, else None (the default: no readable summary)."""
         return None
 
+    # Whether the provider writes lines saying how a compaction was triggered
+    # (:meth:`compaction_trigger_from_parsed`): without them, none is looked for.
+    WRITES_COMPACTION_TRIGGER = False
+
     def compaction_trigger_from_parsed(self, parsed: dict) -> str | None:
         """``manual`` or ``auto`` when ``parsed`` is a line that says how a compaction was triggered, else None."""
         return None

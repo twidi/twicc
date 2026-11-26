@@ -45,11 +45,29 @@ def session_contribution(session: Session) -> SessionContribution:
                                session.storage_incarnation)
 
 
+_CONTRIBUTION_FIELDS = ('session_id', 'session__project_id', 'session__provider', 'timestamp', 'kind', 'cost')
+
+
 def item_contributions(queryset) -> list[ItemContribution]:
     """Read persisted Decimal values, never unrounded provider calculations."""
-    return [ItemContribution(*row) for row in queryset.order_by().values_list(
-        'session_id', 'session__project_id', 'session__provider', 'timestamp', 'kind', 'cost',
-    )]
+    return [ItemContribution(*row) for row in queryset.order_by().values_list(*_CONTRIBUTION_FIELDS)]
+
+
+def item_line_contributions(queryset) -> dict[int, ItemContribution]:
+    """:func:`item_contributions` by line number, in one read."""
+    return {row[0]: ItemContribution(*row[1:])
+            for row in queryset.order_by().values_list('line_num', *_CONTRIBUTION_FIELDS)}
+
+
+def inserted_item_contribution(session, item) -> ItemContribution:
+    """The contribution of a row a live slice just inserted, from the values it inserted.
+
+    The same values :func:`item_contributions` reads back: the slice rounds ``cost`` as the
+    database stores it (:func:`persisted_cost`) before the insert, and ``kind`` is the plain string
+    (an enum member hashes apart from its value, and the contributions are counted).
+    """
+    return ItemContribution(session.id, session.project_id, session.provider, item.timestamp,
+                            None if item.kind is None else str(item.kind), item.cost)
 
 
 def changed_roots(before_items, after_items, before_sessions, after_sessions) -> frozenset[str]:

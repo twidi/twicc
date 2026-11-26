@@ -82,33 +82,46 @@ def capture_source_compaction_request(session, *, text: str, occurred_at: dateti
 
 def _trigger(session, helpers, item) -> str | None:
     """``manual`` or ``auto``: what the provider says (Claude Code's boundary line), else whether a request is open."""
-    lines = SessionItem.objects.filter(
-        session_id=session.id, kind=ItemKind.SYSTEM,
-        line_num__gte=item.line_num - BOUNDARY_LOOKBACK, line_num__lt=item.line_num,
-    ).order_by("-line_num")
-    for line in iter_current_items(lines, 16, 1024 * 1024):
-        parsed = helpers.parse_item_content(line)
-        if parsed is not None and (trigger := helpers.compaction_trigger_from_parsed(parsed)) is not None:
-            return trigger
+    if helpers.WRITES_COMPACTION_TRIGGER:
+        lines = SessionItem.objects.filter(
+            session_id=session.id, kind=ItemKind.SYSTEM,
+            line_num__gte=item.line_num - BOUNDARY_LOOKBACK, line_num__lt=item.line_num,
+        ).order_by("-line_num")
+        for line in iter_current_items(lines, 16, 1024 * 1024):
+            parsed = helpers.parse_item_content(line)
+            if parsed is not None and (trigger := helpers.compaction_trigger_from_parsed(parsed)) is not None:
+                return trigger
     boundaries = TimelineEvent.objects.filter(
         session_id=session.id, kind__in=(TimelineKind.COMPACTION_REQUESTED, TimelineKind.COMPACTION_COMPLETED),
     ).order_by("-id").values_list("kind", flat=True).first()
     return "manual" if boundaries == TimelineKind.COMPACTION_REQUESTED else "auto"
 
 
-def record_compactions_completed(session, *, new_line_nums: Sequence[int], timeline_since: datetime | None) -> None:
-    """Write ``compaction.completed`` for each new compaction summary line of the live ingestion. Never raises."""
+def record_compactions_completed(session, *, new_line_nums: Sequence[int], timeline_since: datetime | None,
+                                 records: Sequence[tuple] | None = None) -> None:
+    """Write ``compaction.completed`` for each new compaction summary line of the live ingestion. Never raises.
+
+    ``records`` are the slice's own new ``(item, parsed)`` records as stored: the lines are then not
+    read back.
+    """
     if timeline_since is None or not new_line_nums:
         return
     try:
-        rows = SessionItem.objects.filter(
-            session_id=session.id, line_num__in=new_line_nums, kind=ItemKind.COMPACT_SUMMARY,
-        ).order_by("line_num")
         helpers = get_provider_helpers(session.provider)
-        for item in iter_current_items(rows, 16, 8 * 1024 * 1024):
+        if records is not None:
+            wanted = set(new_line_nums)
+            summaries = [(item, parsed) for item, parsed in sorted(records, key=lambda record: record[0].line_num)
+                         if item.line_num in wanted and item.kind == ItemKind.COMPACT_SUMMARY]
+        else:
+            rows = SessionItem.objects.filter(
+                session_id=session.id, line_num__in=new_line_nums, kind=ItemKind.COMPACT_SUMMARY,
+            ).order_by("line_num")
+            summaries = [(item, None) for item in iter_current_items(rows, 16, 8 * 1024 * 1024)]
+        for item, parsed in summaries:
             if item.timestamp is None or item.timestamp < timeline_since:
                 continue
-            parsed = helpers.parse_item_content(item)
+            if parsed is None:
+                parsed = helpers.parse_item_content(item)
             summary = helpers.compaction_summary_from_parsed(parsed) if parsed is not None else None
             record_event_sync(
                 TimelineKind.COMPACTION_COMPLETED, session_id=session.id, project_id=session.project_id,

@@ -114,3 +114,30 @@ def test_a_compaction_request_is_not_searched(live_session):  # noqa: F811
     items = SessionItem.objects.filter(session=f.session, kind=ItemKind.USER_MESSAGE).order_by('line_num')
     indexed = get_provider_helpers(f.provider).get_indexable_messages(items)
     assert [message.text for message in indexed] == ['Searchable words']
+
+
+def test_a_codex_compaction_is_recorded_from_the_slice_s_own_records(live_session, monkeypatch):  # noqa: F811
+    """No compaction line is read back, and no trigger line looked for: Codex writes none."""
+    from twicc.core.services import timeline_compactions
+
+    f = live_session
+    if f.provider != 'codex':
+        pytest.skip('Codex compaction records')
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('a stored line was read back')
+
+    monkeypatch.setattr(timeline_compactions, 'iter_current_items', refuse)
+    f.append(*summary_lines(f))
+    [completed] = compaction_events(f.session, 'compaction.completed')
+    assert completed.data == {'trigger': 'auto', 'text': None}
+
+
+def test_a_claude_compaction_takes_the_trigger_its_boundary_line_writes(live_session):  # noqa: F811
+    """No request is open: only the boundary line can say ``manual``."""
+    f = live_session
+    if f.provider != 'claude_code':
+        pytest.skip('Claude Code boundary line')
+    f.append(*summary_lines(f, trigger='manual'))
+    [completed] = compaction_events(f.session, 'compaction.completed')
+    assert completed.data['trigger'] == 'manual'

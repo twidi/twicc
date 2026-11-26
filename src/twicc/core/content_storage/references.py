@@ -101,15 +101,18 @@ def intern_contents(
     from twicc.core.content_storage.dictionaries import get_dictionary, get_provider_dictionary
 
     _require_transaction()
-    if prepared is None:
+    # Prepared here, in this transaction: its existence lookup and its texts' metadata are
+    # current and exact, so neither is read or computed again.
+    self_prepared = prepared is None
+    if self_prepared:
         prepared = prepare_intern_contents(texts, provider, cold=False)
     records = {}
     by_text = {}
     for digest, record in prepared.items():
         if not isinstance(record, PreparedInternContent):
             raise ContentIntegrityError('Invalid prepared content identity')
-        if (digest != record.sha256 or len(digest) != 32 or type(record.raw_size) is not int
-                or record.raw_size != len(record.text.encode('utf-8'))):
+        if not self_prepared and (digest != record.sha256 or len(digest) != 32 or type(record.raw_size) is not int
+                                  or record.raw_size != len(record.text.encode('utf-8'))):
             raise ContentIntegrityError('Prepared content metadata mismatch')
         if record.text in by_text and by_text[record.text] != digest:
             raise ContentIntegrityError('Conflicting prepared content identities')
@@ -117,25 +120,32 @@ def intern_contents(
         records[digest] = record
     if set(texts) != set(by_text):
         raise ContentIntegrityError('Prepared content differs from exact input texts')
-    existing = {bytes(digest): (row_id, size, codec) for digest, row_id, size, codec in
-                SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id', 'raw_size', 'codec')}
-    if reused_compressed is not None:
-        reused_compressed.update(row_id for row_id, _, codec in existing.values() if codec != 'plain')
+    # Digest reuse trusts SHA-256 identity (see prepare_intern_contents): ``(sha256, id)`` is all
+    # the lookup reads, served by the digest index alone (the columns after the payload would
+    # read its overflow pages).
+    if self_prepared:
+        existing = {digest: record.existing_id for digest, record in records.items() if record.existing_id is not None}
+    else:
+        existing = {bytes(digest): row_id for digest, row_id in
+                    SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id')}
+    if reused_compressed is not None and existing:
+        reused_compressed.update(row_id for row_id, codec in SessionItemContent.objects.filter(
+            pk__in=existing.values()).values_list('id', 'codec') if codec != 'plain')
     inserts = []
     for digest, record in records.items():
         if record.encoded is not None and (record.encoded.sha256 != digest
                 or record.encoded.raw_size != record.raw_size):
             raise ContentIntegrityError('Prepared representation metadata mismatch')
         if digest in existing:
-            if (existing[digest][1] != record.raw_size
-                    or record.existing_id not in (None, existing[digest][0])):
-                raise ContentIntegrityError('Stored content identity size mismatch')
+            if record.existing_id not in (None, existing[digest]):
+                raise ContentIntegrityError('Stored content identity mismatch')
             continue
         encoded = record.encoded
         if encoded is None or encoded.sha256 != digest or encoded.raw_size != record.raw_size:
             raise ContentIntegrityError('Prepared representation metadata mismatch')
         if encoded.codec == 'plain':
-            if encoded.dictionary_id is not None or encoded.payload != record.text.encode('utf-8'):
+            if encoded.dictionary_id is not None or (
+                    not self_prepared and encoded.payload != record.text.encode('utf-8')):
                 raise ContentIntegrityError('Prepared plain content mismatch')
         elif encoded.codec == 'zstd':
             if encoded.dictionary_id is None or not encoded.payload or len(encoded.payload) >= record.raw_size:
@@ -164,32 +174,40 @@ def intern_contents(
             session_ids=sorted(set(initial_owners)),
         ))
     SessionItemContent.objects.bulk_create(inserts, ignore_conflicts=True)
-    rows = {bytes(digest): (row_id, size) for digest, row_id, size in
-            SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id', 'raw_size')}
+    # An ignored insert is never guessed: the inserted digests are read back, by the index alone.
+    rows = dict(existing)
+    if inserts:
+        rows.update((bytes(digest), row_id) for digest, row_id in SessionItemContent.objects.filter(
+            sha256__in=[row.sha256 for row in inserts]).values_list('sha256', 'id'))
     result = {}
     for digest, record in records.items():
-        row = rows.get(digest)
-        if row is None or row[1] != record.raw_size:
-            raise ContentIntegrityError('Stored content identity mismatch or missing insert')
-        result[record.text] = row[0]
+        row_id = rows.get(digest)
+        if row_id is None:
+            raise ContentIntegrityError('Stored content identity missing insert')
+        result[record.text] = row_id
     return result
 
 
 def bind_persisted_items(
     bindings: Sequence[ContentBinding], *, metadata: Mapping[str, Mapping | None] | None = None,
+    persisted: bool = False,
 ) -> None:
     """Validate persisted assignments before adding unique session ownership.
 
     ``metadata`` holds native rows whose ancestry and cold-policy columns are still
     current; they feed the root resolution, the captures and the carries. Their
     storage-state values are never used: every capture and carry reads them fresh.
+    ``persisted``: the caller built ``bindings`` from the item rows it read back in this
+    same transaction, so they are the persisted assignments and are not read again.
     """
     _require_transaction()
-    actual = {row[0]: row[1:] for row in SessionItem.objects.filter(pk__in=[b.item_id for b in bindings])
-              .values_list('id', 'session_id', 'current_content_id', 'original_content_id')}
+    actual = None if persisted else {
+        row[0]: row[1:] for row in SessionItem.objects.filter(pk__in=[b.item_id for b in bindings])
+        .values_list('id', 'session_id', 'current_content_id', 'original_content_id')}
     additions = {}
     for binding in bindings:
-        if actual.get(binding.item_id) != (binding.session_id, binding.current_id, binding.original_id):
+        if actual is not None and actual.get(binding.item_id) != (binding.session_id, binding.current_id,
+                                                                  binding.original_id):
             raise ContentIntegrityError('Content binding differs from persisted item assignment')
         for content_id in (binding.current_id, binding.original_id):
             if content_id is not None:

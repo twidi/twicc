@@ -80,7 +80,7 @@ from twicc.providers.live_sync import (
     read_live_slice,
 )
 from twicc.providers.live_aggregates import (
-    apply_contribution_changes, item_contributions,
+    apply_contribution_changes, inserted_item_contribution, item_contributions, item_line_contributions,
     persisted_cost, session_contribution,
 )
 from twicc.sync_diagnostics import timed_sync_phase
@@ -4511,13 +4511,13 @@ class BaseSessionCompute:
                                             timeline_since=timeline_since, verified_final_refs=verified_final_refs,
                                             get_input_origins=get_input_origins, session=session,
                                             records=updates.message_records)
-                    # Parsed records stay in this transaction: the watcher never needs them.
-                    updates = updates._replace(message_records=())
                     if updates.found_compact_summary:
-                        # Only a slice with a compaction summary pays the lookup.
+                        # Only a slice with a compaction summary pays it, from its own records.
                         from twicc.core.services.timeline_compactions import record_compactions_completed
                         record_compactions_completed(session, new_line_nums=updates.new_line_nums,
-                                                     timeline_since=timeline_since)
+                                                     timeline_since=timeline_since, records=updates.message_records)
+                    # Parsed records stay in this transaction: the watcher never needs them.
+                    updates = updates._replace(message_records=())
                     if updates.workflow_signals:
                         from twicc.core.services.timeline_workflows import record_workflow_signals
                         record_workflow_signals(session, updates.workflow_signals, timeline_since=timeline_since)
@@ -4880,7 +4880,9 @@ class BaseSessionCompute:
         existing_live_items = SessionItem.objects.filter(
             session=session, line_num__in=[item.line_num for item in items_only],
         )
-        before_existing_live = item_contributions(existing_live_items)
+        # One read for both the replays' old contributions and the insertion's existing lines.
+        existing_by_line = item_line_contributions(existing_live_items)
+        before_existing_live = list(existing_by_line.values())
         # The insert runs before the lifecycle write: the slice-start ancestry and cold-policy
         # columns are still current for each batch's cold decision and bindings, which read the
         # storage state fresh (each batch's invalidation and carry change it).
@@ -4888,7 +4890,7 @@ class BaseSessionCompute:
         reused_compressed: set[int] = set()
         inserted_line_nums = insert_ingested_items(
             session, [(item, source_texts[item.line_num]) for item in items_only], promote=False,
-            metadata=metadata, reused_compressed=reused_compressed,
+            metadata=metadata, reused_compressed=reused_compressed, existing_line_nums=set(existing_by_line),
         )
         append_history_facts(session.id, history.facts)
         if async_question_facts:
@@ -5192,9 +5194,10 @@ class BaseSessionCompute:
             session_update_fields.append("goals")
         save_lifecycle(session, update_fields=session_update_fields)
 
-        inserted_contributions = item_contributions(
-            SessionItem.objects.filter(session=session, line_num__in=new_line_nums),
-        )
+        # The rows this slice inserted hold the values it inserted: nothing to read back.
+        inserted_contributions = [
+            inserted_item_contribution(session, item) for item in items_only if item.line_num in new_line_nums
+        ]
         # Only replayed rows require a second bounded read. New rows already
         # have their persisted evidence in inserted_contributions.
         after_existing_live = item_contributions(existing_live_items.exclude(line_num__in=new_line_nums)) \

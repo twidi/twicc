@@ -447,10 +447,14 @@ BUDGETS: dict[tuple[str, str], int] = {
     # The slice never reloads its session row after the contribution changes.
     # A Codex root line of a session without question row makes no question query: the old merge's five
     # statements (its Session read, the state read, the state UPDATE and its savepoint pair) are gone.
-    ("claude_code", "root"): 33,
-    ("codex", "root"): 27,
-    ("claude_code", "child"): 40,
-    ("codex", "child"): 32,
+    # The insertion reads nothing it just wrote or already read: the replays' contributions and the
+    # existing lines come from one read, the content existence from the digest preparation, the
+    # bindings from the rows read back after the insert, the owner is written with a new content
+    # row, and the inserted rows' contributions are the inserted values (five statements gone).
+    ("claude_code", "root"): 28,
+    ("codex", "root"): 22,
+    ("claude_code", "child"): 35,
+    ("codex", "child"): 27,
 }
 
 

@@ -753,6 +753,8 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
         # The ``isCompactSummary`` user line: its message text is the summary.
         return self.extract_timeline_text_from_parsed(parsed).strip() or None
 
+    WRITES_COMPACTION_TRIGGER = True
+
     def compaction_trigger_from_parsed(self, parsed: dict) -> str | None:
         # The ``system`` / ``compact_boundary`` line written just before the summary.
         if parsed.get("type") != "system" or parsed.get("subtype") != "compact_boundary":

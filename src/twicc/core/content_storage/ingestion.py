@@ -190,6 +190,7 @@ def prepare_ingestion_contents(session: Session, texts: Sequence[str]):
 def insert_ingested_items(
     session: Session, items: Sequence[tuple[SessionItem, str]], *, promote: bool = True, prepared=None,
     metadata: Mapping[str, Mapping | None] | None = None, reused_compressed: set[int] | None = None,
+    existing_line_nums: set[int] | None = None,
 ) -> set[int]:
     """Persist source/current strings, bind actual inserts, and promote reused hot rows.
 
@@ -199,6 +200,8 @@ def insert_ingested_items(
     ``metadata`` holds native rows whose ancestry and cold-policy columns are still
     current; they feed each batch's cold decision and bindings, never storage state.
     ``reused_compressed`` collects the reused non-plain rows (:func:`intern_contents`).
+    ``existing_line_nums``, when given, are the lines among ``items`` the caller read as already
+    stored in this same transaction: they are not read again.
     """
     _require_transaction()
     with ingestion_plaintext_change(session):
@@ -207,8 +210,9 @@ def insert_ingested_items(
         prepared_by_text = ({record.text: (digest, record) for digest, record in prepared.items()}
                             if prepared is not None else {})
         while batch := list(islice(source, INSERT_BATCH_SIZE)):
-            existing = set(SessionItem.objects.filter(session_id=session.id, line_num__in=[i.line_num for i, _ in batch])
-                           .values_list('line_num', flat=True))
+            existing = (existing_line_nums & {i.line_num for i, _ in batch} if existing_line_nums is not None else
+                        set(SessionItem.objects.filter(session_id=session.id, line_num__in=[i.line_num for i, _ in batch])
+                            .values_list('line_num', flat=True)))
             candidates = []
             texts = []
             seen = set(existing)
@@ -231,7 +235,9 @@ def insert_ingested_items(
                 if {record.text for record in batch_prepared.values()} != wanted:
                     batch_prepared = None
             with prepared_content_guard(lambda cold=cold: cold):
-                ids = intern_contents(texts, session.provider, batch_prepared, reused_compressed=reused_compressed)
+                # A new content row is born owned by this session: binding then adds nothing to it.
+                ids = intern_contents(texts, session.provider, batch_prepared, initial_owners=[session.id],
+                                      reused_compressed=reused_compressed)
             for item, original, current in candidates:
                 item.original_content_id = ids[original]
                 item.current_content_id = ids[current]
@@ -245,7 +251,8 @@ def insert_ingested_items(
             bindings = [ContentBinding(i.id, i.session_id, i.current_content_id, i.original_content_id) for i in actual]
             if promote:
                 promote_ingested_items(session, [(item, original) for item, original, _ in candidates])
-            bind_persisted_items(bindings, metadata=metadata)
+            # The bindings are the assignments just read back in this transaction.
+            bind_persisted_items(bindings, metadata=metadata, persisted=True)
             inserted.update(i.line_num for i in actual)
         return inserted
 
