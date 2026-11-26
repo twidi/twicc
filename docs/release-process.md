@@ -69,7 +69,8 @@ When the user asks to make a new release, follow these steps in order:
     ```
     If it did, the deployed Worker and its transparency page are stale — a payload field documented in the repo but missing from `twicc-telemetry.twidi.com` breaks the transparency promise the whole default-on telemetry rests on. Give the user the commands, to run from `telemetry-collector/`:
     ```
-    npm run db:migrate:remote   # only if migrations/ changed
-    npm run deploy
+    env -u CLOUDFLARE_API_TOKEN npm run db:migrate:remote   # only if migrations/ changed
+    env -u CLOUDFLARE_API_TOKEN npm run deploy
     ```
+    The `env -u` matters: a `CLOUDFLARE_API_TOKEN` in the environment overrides the `wrangler login` OAuth session and can fail with `No access to the specified service`. First time on a machine: `env -u CLOUDFLARE_API_TOKEN npx wrangler login`. Details: `telemetry-collector/README.md`.
     **Do not run them yourself** — wrangler is authenticated per machine and this publishes to production.

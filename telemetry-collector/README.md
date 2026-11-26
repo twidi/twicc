@@ -32,8 +32,16 @@ test/worker.test.js          request/response and validation tests
   ```
 - Authenticate wrangler once per machine:
   ```bash
-  npx wrangler login
+  env -u CLOUDFLARE_API_TOKEN npx wrangler login
   ```
+  **Trap:** if `CLOUDFLARE_API_TOKEN` is set in your shell, wrangler uses it
+  and ignores the OAuth login, even right after a successful `wrangler login`.
+  That token can be too narrow, and `deploy` then fails with
+  `No access to the specified service` (HTTP 403). Prefix **every** wrangler
+  command (`login`, `deploy`, `d1 …`, `tail`) with `env -u CLOUDFLARE_API_TOKEN`,
+  or unset the variable. Check which auth is active with
+  `env -u CLOUDFLARE_API_TOKEN npx wrangler whoami`. The `npm run` scripts
+  below accept the same prefix, e.g. `env -u CLOUDFLARE_API_TOKEN npm run deploy`.
 
 ## First deployment (runbook)
 
@@ -82,7 +90,7 @@ by hand.
 - **Update the worker or the transparency page:** edit, then
   ```bash
   npm test
-  npm run deploy
+  env -u CLOUDFLARE_API_TOKEN npm run deploy
   ```
   `deploy` ships the worker code, the static assets, and the custom domain
   config together — there is no separate asset-publish step.
