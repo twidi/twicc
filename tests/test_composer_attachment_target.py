@@ -43,6 +43,30 @@ def isolated(tmp_path, monkeypatch, provider_home):
 
 
 @pytest.fixture
+def opus_45_usable(monkeypatch):
+    """Keep ``opus-4.5`` (the catalog's Opus without 1M support) before its retirement date.
+
+    A retired model resolves to its successor (``opus-4.6``, 1M-capable), so the "not 1M-capable" cases would
+    depend on the day the suite runs.
+    """
+    from datetime import date, timedelta
+
+    from twicc.providers import helpers
+    from twicc.providers.claude_code.constants import MODEL_VERSIONS
+
+    entry = next(mv for mv in MODEL_VERSIONS if (mv.model, mv.version) == ("opus", "4.5"))
+    assert not entry.provider_extra.supports_1m
+    day = entry.retirement_date - timedelta(days=1) if entry.retirement_date else date.today()
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return day
+
+    monkeypatch.setattr(helpers, "date", Today)
+
+
+@pytest.fixture
 def project_dir(tmp_path) -> Path:
     directory = tmp_path / "project"
     (directory / ".claude").mkdir(parents=True)
@@ -116,7 +140,7 @@ def test_requested_settings_are_resolved_and_enforced_before_the_target():
         (claude("opus", ONE_M), claude("sonnet", ONE_M), True),
     ],
 )
-def test_context_1m_needs_requested_and_live_settings(requested, live, expected):
+def test_context_1m_needs_requested_and_live_settings(requested, live, expected, opus_45_usable):
     agent = FakeAgent(live) if live is not None else None
     assert resolve(settings=requested, live_agent=agent).context_1m is expected
 
