@@ -19,7 +19,6 @@ from django.db import transaction
 from asgiref.sync import sync_to_async
 from watchfiles import Change
 
-from twicc.core.content_storage.readers import effective_current, iter_current_items
 from twicc.core.models import SessionType, Workflow
 from twicc.core.serializers import serialize_project, serialize_session
 from twicc.projects import compute_project_stale
@@ -611,54 +610,6 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         get_claude_code_agent_manager().observe_hybrid_jsonl_signals(
             session.id, HybridJsonlSignals(observations=result.updates.completion_observations),
         )
-
-    async def _bridge_hybrid_signals(
-        self,
-        session_id: str,
-        new_line_nums: list[int],
-        has_tool_results: bool,
-    ) -> None:
-        """Compatibility relay; live ingest uses the synchronous committed hook.
-
-        Preserve source order here too. Boolean fields only describe the legacy
-        summary; a nonempty observation tuple owns all lifecycle replay.
-        """
-        try:
-            from twicc.core.models import SessionItem
-            from twicc.providers.claude_code.agent.hybrid.signals import HybridJsonlSignals
-            from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
-
-            def derive():
-                records = []
-                rows = SessionItem.objects.filter(
-                    session_id=session_id, line_num__in=new_line_nums,
-                ).order_by("line_num")
-                compute = self.get_compute()
-                for item in iter_current_items(rows, 128, 8 * 1024 * 1024):
-                    try:
-                        parsed = orjson.loads(effective_current(item))
-                    except (orjson.JSONDecodeError, TypeError):
-                        continue
-                    records.extend(compute.extract_completion_observations(parsed, item.line_num))
-                return tuple(records)
-
-            observations = await asyncio.to_thread(derive)
-            if not observations and not has_tool_results:
-                return
-            kinds = {record.kind for record in observations}
-            await get_claude_code_agent_manager().handle_hybrid_jsonl_signals(
-                session_id,
-                HybridJsonlSignals(
-                    user_message="user_message" in kinds,
-                    turn_end=bool(kinds & {"end", "interrupted", "provider_error"}),
-                    tool_results=has_tool_results,
-                    command_message="command" in kinds,
-                    local_command_ack="command_ack" in kinds,
-                    observations=observations,
-                ),
-            )
-        except Exception:
-            logger.exception("Hybrid JSONL bridge failed for session %s", session_id)
 
 
 # ---- Singleton accessor ----
