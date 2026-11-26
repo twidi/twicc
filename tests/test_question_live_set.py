@@ -60,6 +60,16 @@ def test_load_reads_the_whole_table_once(django_assert_num_queries):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_load_drops_every_fence():
+    make_rows(["s1"])
+    fence("s1", ["r1"])
+    fence("gone", ["r2"])
+    load_live_set()
+    assert not is_fenced("s1", "r1")
+    assert not is_fenced("gone", "r2")
+
+
+@pytest.mark.django_db(transaction=True)
 def test_load_indexes_the_client_ids():
     make_rows(["s1"], state=state_with(ready("q1", line=3), send("r1", status="prepared")))
     load_live_set()
@@ -72,7 +82,7 @@ def test_load_refuses_a_row_that_is_not_schema_2():
     make_rows(["s1"])
     make_rows(["old"], state={"schema": 1, "revision": 9, "facts": {}, "batches": {}})
     put_state("kept", STATE)
-    with pytest.raises(RuntimeError, match=r"session old .*run migrate \(0183\)"):
+    with pytest.raises(RuntimeError, match=r"session old is not schema 2\. Migration 0183 is applied.*after a downgrade.*Convert or delete this row\."):
         load_live_set()
     assert committed_state("kept") == STATE  # A failed load leaves the set as it was.
     assert committed_state("s1") is None

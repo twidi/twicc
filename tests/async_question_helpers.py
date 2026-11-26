@@ -14,6 +14,7 @@ import re
 import sys
 import threading
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -147,8 +148,11 @@ def state_with(*items: dict, legacy: dict | None = None, revision: int = 1) -> d
 
 
 def put_state(session_id: str, state: dict) -> None:
-    """Replace the live entry of ``session_id`` directly: no row, no DB access."""
-    question_live_set._replace(session_id, state)
+    """Replace the live entry of ``session_id`` directly: no row, no DB access.
+
+    It stores a copy of ``state`` at once, without transaction and without end check.
+    """
+    question_live_set._store(session_id, question_live_set._entry_of(deepcopy(state)))
 
 
 def make_rows(ids, *, state: dict | None = None) -> None:

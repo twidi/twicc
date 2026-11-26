@@ -40,7 +40,6 @@ from django.db import transaction
 
 from twicc.providers.codex.question_rules import (
     _LINKABLE,
-    ready_batches,
     ready_not_after,
     send_is_done,
     snapshot_of,
@@ -93,10 +92,12 @@ def _entry(session_id: str) -> _Entry | None:
 def load_live_set() -> None:
     """Replace the whole set with the committed rows: one query on the whole table.
 
-    A row that is not schema 2 stops the load: the set never starts from rows it cannot read.
+    A row that is not schema 2 stops the load: the set never starts from rows it cannot read. Migrations
+    run before it, so such a row was written after 0183 (by an older TwiCC, after a downgrade).
     It runs once, at the server start, before any send path: it replaces every session, so it drops every
-    mark of the memory too. Then it runs the end check of every stored send (``check_send_end``): a
-    removal lost with the previous process is scheduled again, on the loop ``bind_event_loop`` bound.
+    mark and every fence of the memory too. Then it runs the end check of every stored send
+    (``check_send_end``): a removal lost with the previous process is scheduled again, on the loop
+    ``bind_event_loop`` bound.
     """
     from twicc.core.models import AsyncQuestionState
 
@@ -104,12 +105,15 @@ def load_live_set() -> None:
     for session_id, state in AsyncQuestionState.objects.values_list("session_id", "state"):
         if not isinstance(state, dict) or state.get("schema") != 2:
             raise RuntimeError(
-                f"The async question row of session {session_id} is not schema 2: run migrate (0183)"
+                f"The async question row of session {session_id} is not schema 2. Migration 0183 is applied,"
+                " so a later write stored this row in schema 1 (an older TwiCC, after a downgrade)."
+                " Convert or delete this row."
             )
         entries[session_id] = _entry_of(state)
     with _lock:
         _entries.clear()
         _entries.update(entries)
+        _fences.clear()
         _in_flight.clear()
         _uncertain.clear()
         _removal_pending.clear()
@@ -157,11 +161,6 @@ def _store(session_id: str, entry: _Entry, kept_in_flight: tuple[str, ...] = ())
     # and not accepted), and their end mark saw the previous state.
     for request_id in kept_in_flight:
         check_send_end(session_id, request_id)
-
-
-def _replace(session_id: str, state: dict) -> None:
-    """Store a copy of ``state`` at once, without transaction and without end check (``put_state`` helper)."""
-    _store(session_id, _entry_of(deepcopy(state)))
 
 
 def _drop(session_ids: tuple[str, ...]) -> None:
@@ -219,7 +218,9 @@ def read_committed[T](session_id: str, reader: Callable[[dict | None], T]) -> T:
 
 
 def _wants_user_lines(state: dict) -> bool:
-    return bool(state["legacy_origins"]) or bool(ready_batches(state))
+    if state["legacy_origins"]:
+        return True
+    return any(batch["status"] == "ready" for batch in state["batches"].values())
 
 
 def wants_user_lines(session_id: str) -> bool:
