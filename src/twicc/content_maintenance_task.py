@@ -19,6 +19,10 @@ from django.db.models.functions import Cast, Length
 from django.utils import timezone
 
 from twicc.core.content_storage.codec import ContentIntegrityError, transcode_content
+from twicc.core.content_storage.compaction_repair import (
+    prepare_repair, publish_repair, read_repair_state, repair_candidates, repair_session_page,
+    write_repair_done, write_repair_hint,
+)
 from twicc.db_connections import close_if_broken
 from twicc.core.content_storage.lifecycle import active_session_ids, set_root_promotion_wakeup
 from twicc.core.content_storage.maintenance_cache import MaintenanceSessionCache
@@ -805,6 +809,67 @@ async def _apply(function, *args, priority=WritePriority.FOREGROUND, lease=None,
                                        hold_ms=((owned_lease.released_at or released) - ownership) * 1000)
 
 
+async def repair_compaction_history(prepare, publish_one, write_state, stop_event) -> None:
+    """Run one walk of the Codex compaction history repair (design §7), a stage of the daily pass.
+
+    ``prepare(function, *args)`` runs a read on the codec worker. ``publish_one(plan)`` publishes one item
+    under one background write and returns its outcome, or None when the maintenance stops.
+    ``write_state(function, *args)`` writes the hint or the done marker under a foreground grant, so a pass
+    that changed nothing takes no background lease. A stop ends the walk at once, without a state write.
+    A preparation error other than ``ContentIntegrityError``, or a publication error, propagates.
+    """
+    state = await prepare(read_repair_state)
+    if state is None or state.done_at is not None:
+        return
+    after = state.after
+    # Only a walk from the first page can confirm that nothing is left (a resumed walk skipped pages).
+    from_first = after is None
+    committed = stale = refused = failed = 0
+    while True:
+        if stop_event.is_set():
+            return
+        page = await prepare(repair_session_page, after)
+        if not page:
+            logger.info('Compaction history repair walk: %d committed, %d stale, %d refused, %d failed',
+                        committed, stale, refused, failed)
+            if stop_event.is_set():
+                return
+            if from_first and committed == stale == 0:
+                await write_state(write_repair_done, timezone.now())
+            else:
+                await write_state(write_repair_hint, None)
+            return
+        # The walk never reads this page again, whatever happens to its items.
+        after = page[-1]
+        page_committed = False
+        for candidate in await prepare(repair_candidates, page):
+            if stop_event.is_set():
+                return
+            try:
+                plan = await prepare(prepare_repair, candidate)
+            except ContentIntegrityError:
+                failed += 1
+                logger.info('Compaction repair skipped item %s (contents %s, %s): corrupt content',
+                            candidate.item_id, candidate.current_id, candidate.original_id)
+                continue
+            if plan is None:
+                continue
+            outcome = await publish_one(plan)
+            if outcome is None:
+                return
+            if outcome == 'committed':
+                committed += 1
+                page_committed = True
+            elif outcome == 'stale':
+                stale += 1
+            else:
+                refused += 1
+        if page_committed:
+            if stop_event.is_set():
+                return
+            await write_state(write_repair_hint, after)
+
+
 def _snapshot(session_id, active, *, recovery=False, session_cache=None):
     with transaction.atomic():
         decision = _target_decision(session_id, active, session_cache)
@@ -1040,6 +1105,22 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
             for session_id, proof in batch.items():
                 if proven_pending.get(session_id) == proof:
                     del proven_pending[session_id]
+
+    async def publish_repair_item(plan):
+        """Publish one compaction repair under one background lease: its outcome, or None on a stop."""
+        holder = [None]
+
+        def publish(plan, active):
+            holder[0] = publish_repair(plan, active)
+            return holder[0]
+
+        if not await background_write(publish, plan, waiting=True):
+            return None
+        return holder[0]
+
+    async def write_repair_state(function, *args):
+        # A small state row, written as ``record_sweep_state``: a foreground grant, no background lease.
+        await _apply(function, *args)
 
     async def periodic_ready():
         while not stop_event.is_set():
@@ -1322,6 +1403,14 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                             await _apply(record_sweep_state, cold_now, policy_versions, full)
                         except Exception:
                             logger.warning('Recording the content maintenance pass failed', exc_info=True)
+                        else:
+                            # Runs only after a recorded pass (its state row then exists); a repair
+                            # failure never changes the pass outcome.
+                            try:
+                                await repair_compaction_history(
+                                    prepare, publish_repair_item, write_repair_state, stop_event)
+                            except Exception:
+                                logger.warning('Codex compaction history repair failed', exc_info=True)
                 except Exception:
                     outcome = 'failure'
                     failure_deadline = _maintenance_time() + INTERVAL
