@@ -499,7 +499,8 @@ class DecisionRuntime:
 
         for event in events:
             self.source_event_cursor = event['pk']
-            refs = {NativeMessageRef(**ref) for ref in (event['data'] or {}).get('message_refs', [])}
+            # ``message_refs`` is ``list | None``: a lost turn closed at boot stores None.
+            refs = {NativeMessageRef(**ref) for ref in (event['data'] or {}).get('message_refs') or ()}
             if refs:
                 turn_id = turn_key_id(event['dedupe_key'])
                 self.pending_sources.setdefault(event['session_id'], []).append(refs)

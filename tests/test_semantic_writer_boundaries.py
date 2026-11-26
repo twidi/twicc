@@ -200,6 +200,37 @@ def test_recovery_retries_only_missing_references_after_new_indexing(live_sessio
     asyncio.run(scenario())
 
 
+def test_recovery_reads_past_a_lost_turn_ending_without_references(live_session, monkeypatch):
+    """A lost turn closed at boot stores ``message_refs: null``: recovery reads past it, then the next boundary."""
+    from twicc import timeline_decision_task as runtime
+    from twicc.core.models import TimelineEvent
+    from twicc.core.services.session_timeline import record_event_sync
+    from twicc.providers import db_writer
+
+    f = live_session
+    _live_agents(monkeypatch, f.session.id)
+    # The boot reconciliation writes the turn end of a lost process with no references.
+    lost = record_event_sync('turn.ended', session_id=f.session.id, actor='system', data={'background_work': None})
+    assert TimelineEvent.objects.get(pk=lost.pk).data['message_refs'] is None
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    native = NativeMessageRef(kind, 'later', None if f.provider == 'claude_code' else 'native-turn')
+    later = record_event_sync('turn.ended', session_id=f.session.id, actor='agent',
+                              data={'message_refs': [native._asdict()]})
+
+    async def scenario():
+        monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+        monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+        worker = runtime.DecisionRuntime()
+        try:
+            await worker.recover_sources()
+            assert worker.source_event_cursor == later.pk
+            assert native in worker.pending_source_refs[f.session.id]
+        finally:
+            await worker.stop()
+
+    asyncio.run(scenario())
+
+
 def test_recovery_reads_a_missing_reference_again_only_after_new_items_or_groups(live_session, monkeypatch):
     """A reference that never resolves costs no read while its session and its pending groups stay unchanged."""
     from twicc import timeline_decision_task as runtime
