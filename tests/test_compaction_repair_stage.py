@@ -54,7 +54,7 @@ def maintenance_logs(caplog, monkeypatch):
 class Fakes:
     """The stage's three callables. Each records what it runs; each runs its ORM work in a worker thread."""
 
-    def __init__(self, outcomes=None, after_publish=None):
+    def __init__(self, outcomes=None, after_publish=None, after_prepare=None):
         # (function, args) for every ``prepare`` and ``write_state`` call, in order.
         self.ran = []
         # Item id of every ``publish_one`` call, in order.
@@ -62,11 +62,16 @@ class Fakes:
         # Scripted ``publish_one`` results by item id; an absent id is published for real.
         self.outcomes = outcomes or {}
         self.after_publish = after_publish
+        # Called as ``after_prepare(fakes, function, result)`` after each ``prepare`` call.
+        self.after_prepare = after_prepare
         self.stop_event = asyncio.Event()
 
     async def prepare(self, function, *args):
         self.ran.append((function, args))
-        return await asyncio.to_thread(function, *args)
+        result = await asyncio.to_thread(function, *args)
+        if self.after_prepare is not None:
+            self.after_prepare(self, function, result)
+        return result
 
     async def publish_one(self, plan):
         self.published.append(plan.item_id)
@@ -206,6 +211,37 @@ def test_stop_mid_walk_writes_no_state_and_resumes_from_hint(sweep_row, content_
     assert resumed.states == [*expected, (write_repair_hint, (None,))]
     assert decoded(second_row) == reduced(second_text)
     assert read_repair_state() == RepairState(None, None)
+
+
+@pytest.mark.parametrize('stop', ['before_page', 'before_item', 'before_end_state'])
+def test_stop_ends_the_walk_at_once_without_state(sweep_row, content_row_factory, monkeypatch, stop):
+    monkeypatch.setattr(compaction_repair, 'PAGE_SIZE', 1)
+    if stop == 'before_page':
+        # A first page without candidates, then a page with an item: the stop comes between the two pages.
+        make_session('a')
+        _item, row, text = rewrite_item(content_row_factory, make_session('b'))
+        trigger, when = repair_candidates, (lambda result: result == [])
+    elif stop == 'before_item':
+        _item, row, text = rewrite_item(content_row_factory, make_session('s'))
+        trigger, when = repair_candidates, (lambda result: result != [])
+    else:
+        # No candidate: without the stop, this first walk would write the done marker.
+        make_session('s')
+        row = None
+        trigger, when = repair_session_page, (lambda result: result == [])
+
+    def stop_after(fakes, function, result):
+        if function is trigger and when(result):
+            fakes.stop_event.set()
+
+    fakes = walk(after_prepare=stop_after)
+    assert fakes.published == []
+    assert fakes.states == []
+    assert read_repair_state() == RepairState(None, None)
+    if stop == 'before_page':
+        assert fakes.pages == [(None,)]
+    if row is not None:
+        assert decoded(row) == text
 
 
 def test_other_preparation_error_ends_the_stage_without_state(sweep_row, content_row_factory, monkeypatch):
