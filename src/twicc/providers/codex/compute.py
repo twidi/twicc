@@ -213,6 +213,7 @@ from twicc.core.models import (
     SessionType,
     ToolResultLink,
 )
+from twicc.core.services import question_live_set
 from twicc.core.services.attachments.types import UserTextSlot
 from twicc.paths import get_artifacts_dir
 from twicc.pricing import calculate_line_context_usage
@@ -264,6 +265,7 @@ from .agent_runs import (
     parse_sub_agent_activity,
     task_started_turn_id,
 )
+from .async_questions import extract_async_question_facts, user_client_id
 from .canonical import (
     agent_message_text,
     build_twicc_agent_message,
@@ -4997,10 +4999,6 @@ class CodexSessionCompute(BaseSessionCompute):
         ``legacy_origins`` entry, in memory) or after a question line of the slice; else only the line
         of a ``prepared``/``uncertain`` structured send, found by its client id in memory.
         """
-        from twicc.core.services import question_live_set
-
-        from .async_questions import extract_async_question_facts, user_client_id
-
         if "user_lines" not in scope:
             # The writer lease of the slice keeps the committed state stable until its merge point.
             scope["user_lines"] = question_live_set.wants_user_lines(session_id)
@@ -5020,8 +5018,6 @@ class CodexSessionCompute(BaseSessionCompute):
         User lines are extracted when the hint says the session wants them, from the first question whose
         item id the hint does not know, or for the line of a carried client id (a structured send to link).
         """
-        from .async_questions import extract_async_question_facts, user_client_id
-
         scan = self._batch_question_scan
         if scan is None:
             scan = self._batch_question_scan = _BatchQuestionScan(None)
