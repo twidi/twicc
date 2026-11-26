@@ -872,6 +872,12 @@ class ContentCompressionSweep(models.Model):
     pass interval, or when a provider's compression policy changed (``policy_versions``). It catches
     what an incremental pass cannot see: a plain row written into a session already cold, an owner
     removed without turning cold, a session hot only between two passes.
+
+    The two ``compaction_repair_*`` columns belong to the Codex compaction history repair stage
+    (``twicc.core.content_storage.compaction_repair``): ``compaction_repair_after`` is the restart hint
+    (the last Codex session id of a fully handled page of the current walk, NULL to start from the first
+    page) and ``compaction_repair_done_at`` the done marker, set after a confirmation walk and never
+    cleared. Each writer saves only its own columns.
     """
 
     id = models.PositiveSmallIntegerField(primary_key=True, default=1)
@@ -879,6 +885,8 @@ class ContentCompressionSweep(models.Model):
     full_completed_at = models.DateTimeField(null=True)
     cold_session_ids = models.JSONField(default=list)
     policy_versions = models.JSONField(default=dict)
+    compaction_repair_after = models.CharField(max_length=255, null=True)
+    compaction_repair_done_at = models.DateTimeField(null=True)
 
 
 class SessionItemContent(models.Model):
