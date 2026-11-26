@@ -4529,7 +4529,9 @@ class BaseSessionCompute:
         from twicc.core.content_storage.ingestion import (
             initialize_ingestion_session, insert_ingested_items, promote_ingested_items,
         )
+        from twicc.providers.helpers import get_provider_helpers
 
+        provider_helpers = get_provider_helpers(self.provider)
         initialize_ingestion_session(session, metadata=metadata)
         before_session = session_contribution(session)
         session.last_offset = raw.end_offset
@@ -4648,16 +4650,19 @@ class BaseSessionCompute:
             if not line:
                 line = "{}"
             current_line_num += 1
+            try:
+                parsed = orjson.loads(line)
+            except orjson.JSONDecodeError:
+                parsed = {}
+            # The parts TwiCC never reads leave the record before its source text is captured.
+            if isinstance(parsed, dict) and provider_helpers.drop_unread_source_parts(parsed):
+                line = orjson.dumps(parsed).decode()
             item = SessionItem(
                 session=session,
                 line_num=current_line_num,
                 content=line,
             )
             source_texts[current_line_num] = line
-            try:
-                parsed = orjson.loads(line)
-            except orjson.JSONDecodeError:
-                parsed = {}
 
             if session.hybrid and session.type == SessionType.SESSION and not session.parent_session_id:
                 completion_observations.extend(self.extract_completion_observations(parsed, current_line_num))

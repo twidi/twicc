@@ -218,6 +218,9 @@ def read_session_items_from_file(
     # rows so that ``session`` references are resolved on the writer side
     # (matters for the create-session case where the row is being saved
     # inside the DB writer's transaction).
+    from twicc.providers.helpers import get_provider_helpers
+
+    source_line = get_provider_helpers(session.provider).source_line
     current_line_num = session.last_line
     items: list[tuple[int, str]] = []
     for line in lines:
@@ -225,7 +228,7 @@ def read_session_items_from_file(
         if not line:
             line = "{}"
         current_line_num += 1
-        items.append((current_line_num, line))
+        items.append((current_line_num, source_line(line)))
 
     # Count how many of the new line_nums already exist in DB. Happens when
     # the watcher inserted items in a previous run but the session's

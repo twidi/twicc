@@ -272,11 +272,14 @@ def prepare_full_history(path: Path, *, read_path: Path | None = None) -> Prepar
     if (opened_stat.st_dev, opened_stat.st_ino) != (current_stat.st_dev, current_stat.st_ino):
         raise RolloutMigrationError(f"Canonical rollout changed identity during read: {path}")
 
+    from twicc.providers.helpers import get_provider_helpers
+
+    source_line = get_provider_helpers(Provider.CODEX).source_line
     items: list[tuple[int, str]] = []
     for record in raw.splitlines():
         if not record.strip():
             continue
-        items.append((len(items) + 1, record.decode("utf-8", errors="replace")))
+        items.append((len(items) + 1, source_line(record.decode("utf-8", errors="replace"))))
     if not items:
         raise RolloutMigrationError(f"Canonical rollout is empty: {path}")
     try:

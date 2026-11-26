@@ -962,6 +962,20 @@ class BaseProviderHelpers:
         """
         raise NotImplementedError
 
+    def drop_unread_source_parts(self, parsed: dict) -> bool:
+        """Remove, in place, the parts of a native record TwiCC never reads and must not store. ``True`` when changed.
+
+        Applied to every ingested line before its source text is captured: the stored original
+        and current contents then both exclude these parts. This is the only exception to "the
+        original content is the native line": the provider file keeps them. Default: nothing.
+        """
+        return False
+
+    def source_line(self, line: str) -> str:
+        """The source text stored for one stripped native line: the line itself unless
+        :meth:`drop_unread_source_parts` changes its record. Default: the line, never parsed."""
+        return line
+
     def compaction_summary_from_parsed(self, parsed: dict) -> str | None:
         """The summary text a compaction summary line carries in clear, else None (the default: no readable summary)."""
         return None

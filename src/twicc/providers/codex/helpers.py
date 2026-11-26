@@ -73,6 +73,17 @@ _RESPONSE_TOOL_RESULT_PAYLOAD_TYPES = frozenset({"function_call_output", "custom
 # and commentary between tool calls. Async delivery never closes a turn. Both are matched
 # explicitly so a third value Codex might add reports "unknown" instead of
 # silently joining one camp — same rule as Claude's ``stop_reason`` sets.
+# The top-level record Codex writes at each compaction (``codex.compute._TYPE_COMPACTED``). Its type
+# key comes right after ``timestamp`` (and ``ordinal``): looking for the marker in the line's first
+# characters keeps every other line unparsed.
+_COMPACTED_TYPE = "compacted"
+_COMPACTED_MARKER = '"compacted"'
+_COMPACTED_MARKER_SPAN = 512
+# Its copies of the conversation, never read by TwiCC (it reads only the record type and
+# ``payload.message``): the kept context with every image again (``replacement_history``, up to
+# 17 MB, with its per-entry ``replacement_history_metadata``) and the safety reviewer's own history
+# (``guardian_history``, up to 6 MB). Written at each compaction and in each forked subagent.
+_COMPACTED_UNREAD_KEYS = ("replacement_history", "replacement_history_metadata", "guardian_history")
 _FINAL_ANSWER_PHASE = "final_answer"
 _COMMENTARY_PHASE = "commentary"
 
@@ -148,6 +159,30 @@ async def _broadcast_flagged_session(job) -> None:
 
 class CodexHelpers(BaseProviderHelpers):
     """Helpers for sessions produced by the Codex CLI."""
+
+    def drop_unread_source_parts(self, parsed: dict) -> bool:
+        # A ``compacted`` record keeps everything but its history copies (``_COMPACTED_UNREAD_KEYS``).
+        if parsed.get("type") != _COMPACTED_TYPE:
+            return False
+        payload = parsed.get("payload")
+        if not isinstance(payload, dict):
+            return False
+        dropped = [key for key in _COMPACTED_UNREAD_KEYS if key in payload]
+        for key in dropped:
+            del payload[key]
+        return bool(dropped)
+
+    def source_line(self, line: str) -> str:
+        # The record type sits in the first keys of a rollout line: other lines are never parsed here.
+        if _COMPACTED_MARKER not in line[:_COMPACTED_MARKER_SPAN]:
+            return line
+        try:
+            parsed = orjson.loads(line)
+        except orjson.JSONDecodeError:
+            return line
+        if not isinstance(parsed, dict) or not self.drop_unread_source_parts(parsed):
+            return line
+        return orjson.dumps(parsed).decode()
 
     def is_command_message(self, content: str) -> bool:
         from .compute import is_command_message
