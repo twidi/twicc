@@ -84,6 +84,17 @@ def _finish_initial_attachments(
     return committer.finish_attachments(prepared, session_id=canonical_id, text=text)
 
 
+def _input_entered(completion_admission: dict | None, submission: dict | None) -> None:
+    """The input is about to reach the agent (``agent.send`` or ``_start_agent``): it may leave from now on.
+
+    Before this point a failure or a cancellation proves that the input never left.
+    """
+    if completion_admission is not None:
+        completion_admission["entered"] = True
+    if submission is not None:
+        submission["input_entered"] = True
+
+
 class CodexAgentManager(BaseAgentManager):
     """Manages all active Codex agents.
 
@@ -537,7 +548,12 @@ class CodexAgentManager(BaseAgentManager):
                 if isinstance(exc, asyncio.CancelledError) and submission.get("_delivery_task") is not None:
                     submission["_delivery_task"].cancel()
                     await asyncio.gather(submission["_delivery_task"], return_exceptions=True)
-                status = ("rejected" if _completion_admission is not None and not _completion_admission["entered"]
+                # Ruling B2-1: a structured send cancelled before its submission reached the agent never
+                # left: ``rejected`` removes it, instead of a ``prepared`` send kept forever.
+                cancelled_before_entry = (isinstance(exc, asyncio.CancelledError) and submission.get("recorded")
+                                          and not submission.get("input_entered"))
+                status = ("rejected" if (_completion_admission is not None and not _completion_admission["entered"])
+                          or cancelled_before_entry
                           else "uncertain" if submission.get("provider_delivered") else question_send_failure_status(exc))
                 try:
                     await record_outcome(status)
@@ -658,8 +674,7 @@ class CodexAgentManager(BaseAgentManager):
                         old_settings.fast_mode, settings.fast_mode,
                     )
                     await agent.apply_agent_settings(settings)
-                    if _completion_admission is not None:
-                        _completion_admission["entered"] = True
+                    _input_entered(_completion_admission, submission)
                     return await agent.send(
                         text, images=images, **({"submission": submission} if submission else {}),
                         **_content_kwargs(content), **completion_kwargs,
@@ -690,8 +705,7 @@ class CodexAgentManager(BaseAgentManager):
                         old_settings.fast_mode, settings.fast_mode,
                     )
                     await agent.apply_agent_settings(settings)
-                    if _completion_admission is not None:
-                        _completion_admission["entered"] = True
+                    _input_entered(_completion_admission, submission)
                     return await agent.send(
                         text, images=images, **({"submission": submission} if submission else {}),
                         **_content_kwargs(content), **completion_kwargs,
@@ -709,8 +723,7 @@ class CodexAgentManager(BaseAgentManager):
             if not text and not images and content is None:
                 raise CodexUiRuntimeError("Cannot start a new agent without a message", "backend.codex.messageRequired")
 
-            if _completion_admission is not None:
-                _completion_admission["entered"] = True
+            _input_entered(_completion_admission, submission)
             await self._start_agent(
                 session_id, project_id, cwd, text, resume=True,
                 settings=settings, images=images, **({"submission": submission} if submission else {}),

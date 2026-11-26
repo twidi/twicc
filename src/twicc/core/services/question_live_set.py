@@ -14,7 +14,7 @@ without DB access, whether a session must read or write its row. Design:
   a copy: no caller can change the memory.
 - The readers are plain functions: call them directly from the event loop.
 - Two marks per structured send live in memory only (§5.5): ``in_flight`` while its send path runs (set
-  after its prepare, ended when the path leaves the session gate), and ``uncertain`` when its delivery
+  just before its prepare, ended when the path leaves the session gate), and ``uncertain`` when its delivery
   became unknown while it was ``prepared``. The row keeps ``prepared``: no reader of the row tells the two
   apart, and the mark keeps the rank guard (a later ``rejected`` never removes it). An ``uncertain`` mark
   ends when its send leaves ``prepared`` (linked, accepted or removed) or with its session.
@@ -259,7 +259,7 @@ def is_fenced(session_id: str, request_id: str) -> bool:
 
 
 def mark_in_flight(session_id: str, request_id: str) -> None:
-    """The send path of the structured send ``request_id`` runs (set right after its prepare)."""
+    """The send path of the structured send ``request_id`` runs (set just before its prepare)."""
     with _lock:
         _in_flight[session_id] = _in_flight.get(session_id, frozenset()) | {request_id}
 

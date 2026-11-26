@@ -37,9 +37,11 @@ from tests.async_question_helpers import (
     recovery_publication,
     removal_pending,
     resolve_by_outside_line,
+    runtime_agent,
     saved_turn_end_with_ref,
     send,
     state_with,
+    stop_turn,
     store_row,
     structured_submission,
     table_count,
@@ -315,6 +317,92 @@ def test_send_cancelled_after_its_prepare_commits_is_rejected(harness, monkeypat
     assert committed_state(SID)["batches"]["q1"]["status"] == "ready"
     assert checks == [(SID, "r1", False)]  # the end mark only: no commit re-checks a send that is not done
     assert not question_live_set.in_flight(SID, "r1")
+
+
+@pytest.mark.parametrize("window", ["settings-scheduled", "settings-steer", "manager-lock"])
+def test_send_cancelled_before_its_input_reaches_the_agent_is_rejected(harness, outcome_writes, window):
+    """Ruling B2-1: a cancellation before ``agent.send`` / ``_start_agent`` proves the input never left.
+
+    With a live agent, ``send_to_session`` always passes a completion admission, whose ``entered`` flag
+    already gives ``rejected`` (the ``settings-*`` rows). Without a live agent there is none: the
+    structured submission's own ``input_entered`` flag covers that route (the ``manager-lock`` row).
+    """
+    open_question(SID, "q1", line=1)
+    agent, sdk, thread, _turn = runtime_agent(harness)
+    sdk._client.request = AsyncMock()  # a `turn/steer` would go here
+    held = asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        held.set()
+        await asyncio.Event().wait()  # cancelled here
+
+    if window == "manager-lock":
+        del harness.manager._agents[SID]  # no live agent: the input would reach `_start_agent`
+    else:
+        agent._set_state(AgentState.ASSISTANT_TURN if window == "settings-steer" else AgentState.USER_TURN)
+        agent.apply_agent_settings = hold
+
+    async def scenario():
+        async with writer_scope():
+            if window == "manager-lock":
+                await harness.manager._lock.acquire()
+            try:
+                task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
+                if window == "manager-lock":
+                    while "r1" not in committed_state(SID)["sends"]:
+                        await asyncio.sleep(0)
+                    for _ in range(5):
+                        await asyncio.sleep(0)  # the send path now waits for the manager lock
+                else:
+                    await held.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                if window == "manager-lock":
+                    harness.manager._lock.release()
+            await stop_turn(agent)
+
+    asyncio.run(scenario())
+    # One outcome write removed it, and q1 stays ready: `rejected` (an `accepted` would resolve q1).
+    assert len(outcome_writes) == 1
+    assert "r1" not in committed_state(SID)["sends"] and "r1" not in row_sends()
+    assert committed_state(SID)["batches"]["q1"]["status"] == "ready"
+    assert thread.turn_with_policy.await_count == 0 and sdk._client.request.await_count == 0
+    assert not question_live_set.in_flight(SID, "r1")
+
+
+@pytest.mark.parametrize("route", ["scheduled", "steer"])
+def test_send_cancelled_after_its_input_reached_the_agent_stays_unknown(harness, route):
+    """Once the input reached the agent, a cancellation does not prove it never left: the send stays."""
+    open_question(SID, "q1", line=1)
+    agent, sdk, thread, turn = runtime_agent(harness)
+    entered = asyncio.Event()
+
+    async def provider_call(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()  # cancelled while the provider call runs
+
+    if route == "scheduled":
+        thread.turn_with_policy.side_effect = provider_call
+    else:
+        agent._set_state(AgentState.ASSISTANT_TURN)
+        agent._current_turn = turn
+        agent._current_turn_ready.set()
+        sdk._client.request = provider_call
+
+    async def scenario():
+        async with writer_scope():
+            task = asyncio.create_task(harness.send("Answer", PAYLOAD, request_id="r1"))
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await stop_turn(agent)
+
+    asyncio.run(scenario())
+    assert committed_state(SID)["sends"]["r1"]["status"] == "prepared"
+    assert committed_state(SID)["batches"]["q1"]["status"] == "ready"
 
 
 def test_send_cancelled_before_its_prepare_runs_writes_nothing(harness, monkeypatch, outcome_writes):
@@ -601,7 +689,8 @@ def test_end_check_waits_for_the_end_of_a_non_accepted_send_path(harness):
     assert not removal_pending(SID, "r1")
 
 
-def test_send_path_that_ends_before_the_commit_of_its_last_fact(harness, removal_writes):
+@pytest.mark.parametrize("under_writer_lock", [False, True])
+def test_send_path_that_ends_before_the_commit_of_its_last_fact(harness, removal_writes, under_writer_lock):
     """The write keeps the done send (in flight); the path ends before that write commits; the commit checks it."""
     removal_writes.gate.clear()  # the loop runs while the write's thread works: hold the task
     open_question(SID, "q1", line=1)
@@ -616,7 +705,11 @@ def test_send_path_that_ends_before_the_commit_of_its_last_fact(harness, removal
 
     async def scenario():
         async with writer_scope():
-            await sync_to_async(write_then_end)()
+            if under_writer_lock:
+                # As a COMPUTE_ONLY apply: the commit callback runs inside the writer lease.
+                await run_under_db_write_lock(lambda: sync_to_async(write_then_end)())
+            else:
+                await sync_to_async(write_then_end)()
             assert removal_pending(SID, "r1")  # the commit of the write that kept it
             removal_writes.gate.set()
             await drain_scheduled_removals()
