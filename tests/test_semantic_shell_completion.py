@@ -19,6 +19,17 @@ from tests.test_timeline_messages import content_row_factory, live_session
 __all__ = ['content_row_factory', 'live_session']
 
 
+def _stored_records(session_id, line_nums):
+    """The ``(line_num, parsed)`` shell records of stored lines, as a live slice hands them to the relay."""
+    import orjson
+
+    from twicc.core.content_storage.readers import effective_current, load_current
+    from twicc.core.models import SessionItem
+
+    items = list(SessionItem.objects.filter(session_id=session_id, line_num__in=line_nums).order_by("line_num"))
+    load_current(items)
+    return tuple((item.line_num, orjson.loads(effective_current(item))) for item in items)
+
 
 async def shell(agent, key="tests", command="uv run pytest", *, parent=None):
     await feed(agent, bash_use("tool-" + key, command, parent), system("task_started",
@@ -552,7 +563,8 @@ def test_watcher_only_codex_exit_keeps_result_after_sdk_drain(live_session, monk
             agent._completion_history_epoch += 1
         await asyncio.to_thread(f.append, completed("exit-tests", "tests", "10 passed"),
             completed("future-output", "other", "Uncaptured future output"), capture=False)
-        await CodexSessionsWatcher()._relay_shell_events(manager, agent.session_id, None, [3])
+        records = await asyncio.to_thread(_stored_records, agent.session_id, [3])
+        await CodexSessionsWatcher()._relay_shell_events(manager, agent.session_id, None, records)
         assert not other_agent._completion_tool_refs
         other_agent._cancel_completion_timer()
         if agent_scope != "current":

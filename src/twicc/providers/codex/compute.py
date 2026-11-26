@@ -4929,6 +4929,17 @@ class CodexSessionCompute(BaseSessionCompute):
             return total_usage.get("total_tokens", 0) or 0
         return 0
 
+    def is_shell_signal_record(self, parsed: dict, *, subagent: bool) -> bool:
+        # An end: a completed ``CommandExecution`` item (``ended_command_process_id``). A start, read
+        # for a subagent only: a tool output (``announced_running_process_id``).
+        item = completed_item(parsed)
+        if item is not None:
+            return item.get("type") == "CommandExecution"
+        if not subagent or parsed.get("type") != _TYPE_RESPONSE_ITEM:
+            return False
+        payload = _payload(parsed)
+        return payload is not None and payload.get("type") in _TOOL_RESULT_PAYLOAD_TYPES
+
     def is_tool_result_item(self, parsed_json: dict) -> bool:
         # Three line shapes carry a tool_result for Codex:
         # - ``response_item`` with a ``*_call_output`` payload (the LLM-facing

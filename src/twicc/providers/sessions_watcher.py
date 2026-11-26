@@ -625,8 +625,12 @@ class BaseSessionsWatcher:
         self,
         session: Session,
         new_line_nums: list[int],
+        shell_records: tuple = (),
     ) -> None:
         """Hook fired once per live batch of fresh lines, subagent files included.
+
+        ``shell_records`` are the batch's own ``(line_num, parsed)`` records that can announce a
+        background shell (``LiveSyncUpdates.shell_records``), so the hook reads no line back.
 
         Unlike :meth:`_after_new_lines_synced` (top-level files only), this
         one also sees subagent transcripts — for signals whose owner is a live
@@ -1030,7 +1034,7 @@ class BaseSessionsWatcher:
                 )
             # Signals that may come from any transcript, a subagent's
             # included (Codex background shells).
-            await self._after_any_new_lines_synced(session, list(new_line_nums))
+            await self._after_any_new_lines_synced(session, list(new_line_nums), updates.shell_records)
 
             # Only broadcast if session has user messages — empty sessions (e.g. just
             # system/metadata lines) stay silent in DB until a user message arrives.

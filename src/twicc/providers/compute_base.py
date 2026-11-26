@@ -2045,6 +2045,12 @@ class BaseSessionCompute:
     def extract_completion_observations(self, parsed, line_num):
         return ()
 
+    def is_shell_signal_record(self, parsed: dict, *, subagent: bool) -> bool:
+        """Whether a new stored record can announce a background shell's end (any session) or start
+        (``subagent``): the live shell relay reads only these. A type check, nothing parsed.
+        Provider hook: only Codex reports shells this way."""
+        return False
+
     def extract_workflow_timeline_signal(
         self, session_id: str, item: SessionItem, parsed_json: dict,
     ) -> WorkflowTimelineSignal | None:
@@ -5228,6 +5234,12 @@ class BaseSessionCompute:
             session.parent_session_id or session.id, agent_run_signals.changed_interactions,
         )
 
+        # Its new records as stored: an enriched line is parsed again from its rewritten content.
+        stored_records = tuple(
+            (item, orjson.loads(effective_current(item)) if item.line_num in enriched_lines else parsed)
+            for item, parsed in items_to_create if item.line_num in new_line_nums
+        )
+        subagent = bool(session.parent_session_id)
         # Exclude new items from modified_line_nums
         return LiveSyncUpdates(
             sorted(new_line_nums),
@@ -5248,11 +5260,12 @@ class BaseSessionCompute:
                 item.kind == ItemKind.USER_MESSAGE for item in items_only if item.line_num in new_line_nums
             ),
             search_messages=self._search_messages(session, items_to_create, new_line_nums),
-            # Its new records as stored, for the timeline capture in the same transaction: an
-            # enriched line is parsed again from its rewritten content.
-            message_records=tuple(
-                (item, orjson.loads(effective_current(item)) if item.line_num in enriched_lines else parsed)
-                for item, parsed in items_to_create if item.line_num in new_line_nums
+            # For the timeline capture in the same transaction.
+            message_records=stored_records,
+            # A type check per record: the shell relay parses and reads nothing else, off the lock.
+            shell_records=tuple(
+                (item.line_num, parsed) for item, parsed in stored_records
+                if isinstance(parsed, dict) and self.is_shell_signal_record(parsed, subagent=subagent)
             ),
         )
 

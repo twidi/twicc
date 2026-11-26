@@ -34,7 +34,7 @@ from typing import NamedTuple
 
 import orjson
 from asgiref.sync import sync_to_async
-from django.db import transaction
+from channels.db import database_sync_to_async
 from watchfiles import Change
 
 from twicc.agent.completion_types import NativeMessageRef
@@ -838,7 +838,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
             name=f"goal-continuation-check-{session.id}",
         )
 
-    async def _after_any_new_lines_synced(self, session, new_line_nums) -> None:
+    async def _after_any_new_lines_synced(self, session, new_line_nums, shell_records=()) -> None:
         # Background shells the SDK stream cannot report, read off the
         # rollout of the thread that ran them — the session's own, or a
         # subagent's (it runs in its parent's app-server, and its items only
@@ -849,8 +849,9 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         # - a subagent's thread: the outputs announcing a process still
         #   running, the only start signal its parent can get — gated on the
         #   parent agent being live.
-        # Fire-and-forget like the goal check.
-        if not new_line_nums:
+        # Fire-and-forget like the goal check. Only the slice's own records that can announce
+        # a shell (``shell_records``) are read: a batch without one costs nothing.
+        if not shell_records:
             return
         from .agent.manager import get_codex_agent_manager
         try:
@@ -862,15 +863,17 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         if owner_id is None and not manager.has_live_shells():
             return
         asyncio.create_task(
-            self._relay_shell_events(manager, session.id, owner_id, list(new_line_nums)),
+            self._relay_shell_events(manager, session.id, owner_id, tuple(shell_records)),
             name=f"shell-events-relay-{session.id}",
         )
 
     async def _relay_shell_events(
-        self, manager, session_id: str, owner_id: str | None, new_line_nums: list[int],
+        self, manager, session_id: str, owner_id: str | None, records: tuple[tuple[int, dict], ...],
     ) -> None:
-        """Relay the processes these lines announce as running or as ended.
+        """Relay the processes these records announce as running or as ended.
 
+        ``records`` are the slice's own ``(line_num, parsed)`` records as stored that can carry a
+        shell signal (:meth:`CodexSessionCompute.is_shell_signal_record`): no line is read back.
         Starts are read only when ``owner_id`` (the live parent of this
         subagent session) is given. Starts go out before ends: a process
         announced and ended within the same batch nets out, whatever order
@@ -878,8 +881,8 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         (below its ``subagent_history_start_ordinal``) relays nothing: its
         processes are the parent's, and end in the parent's rollout only.
         Root exits also carry identity-only proofs from these indexed lines.
+        Runs off the shared thread: two small reads at most (the session row, the fork fields).
         """
-        @transaction.atomic
         def _events() -> tuple[dict[str, float], list[str], tuple[ShellExitEvidence, ...]]:
             started: dict[str, float] = {}
             ended: list[str] = []
@@ -891,37 +894,25 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
             # A forked subagent's rollout starts with a copy of its parent's
             # history: the parent's processes are announced there, but end
             # only in the parent's rollout. Read lazily, at the first
-            # candidate line of a subagent.
+            # signal of a subagent.
             fork: ForkFields | None = None if source is not None and source["parent_session_id"] else ForkFields(None, None)
-            rows = SessionItem.objects.filter(
-                session_id=session_id, line_num__in=new_line_nums,
-            ).order_by("line_num")
-            for item in iter_current_items(rows, 128, 8 * 1024 * 1024):
-                content = effective_current(item)
-                if not content:
+            for _, parsed in records:
+                payload = parsed.get("payload")
+                if not isinstance(payload, dict) or payload.get("thread_id") not in (None, session_id):
                     continue
-                is_end = '"CommandExecution"' in content
-                # Cheap pre-filter on the three shapes announcing a process.
-                is_start = owner_id is not None and (
-                    "session_id" in content or "SESSION_ID=" in content
-                    or "Process running with session ID" in content
-                )
-                if not (is_end or is_start):
-                    continue
-                try:
-                    parsed = orjson.loads(content)
-                except orjson.JSONDecodeError:
-                    continue
-                if not isinstance(parsed, dict) or not isinstance(parsed.get("payload"), dict):
-                    continue
-                payload = parsed["payload"]
-                if payload.get("thread_id") not in (None, session_id):
-                    continue
+                process_id = ended_command_process_id(parsed)
+                announced = None
+                if process_id is None:
+                    if owner_id is None:
+                        continue
+                    announced = announced_running_process_id(parsed)
+                    if announced is None or str(announced) in started:
+                        continue
                 if fork is None:
                     fork = _session_fork_fields(session_id)
                 if is_copied_history(fork, parsed):
                     continue
-                if is_end and (process_id := ended_command_process_id(parsed)) is not None:
+                if process_id is not None:
                     ended.append(process_id)
                     terminal = completed_item(parsed)
                     identity = terminal.get("id")
@@ -930,18 +921,13 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                             NativeMessageRef("codex_item", identity, payload.get("turn_id")),
                             SourceScope(source["provider"], source["storage_incarnation"], source["history_epoch"])))
                     continue
-                if not is_start:
-                    continue
-                announced = announced_running_process_id(parsed)
-                if announced is None or str(announced) in started:
-                    continue
                 # When the announcement was written: the start came shortly
                 # before, which bounds where the agent looks for its process.
                 started[str(announced)] = rollout_line_epoch(parsed) or time.time()
             return started, ended, tuple(completed)
 
         try:
-            started, ended, completed = await sync_to_async(_events)()
+            started, ended, completed = await database_sync_to_async(_events, thread_sensitive=False)()
             if started and owner_id is not None:
                 await manager.notify_shells_started(owner_id, session_id, started)
             if ended:

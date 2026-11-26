@@ -85,6 +85,9 @@ class LiveSyncUpdates(NamedTuple):
     # The slice's new ``(item, parsed)`` records as stored, for its own timeline capture; emptied
     # before the result leaves the slice.
     message_records: tuple = ()
+    # The new ``(line_num, parsed)`` records as stored that can announce a background shell's start
+    # or end (:meth:`BaseSessionCompute.is_shell_signal_record`): the relay reads nothing else.
+    shell_records: tuple = ()
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
@@ -149,4 +152,5 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
         left.completion_observations + right.completion_observations,
         new_user_messages=left.new_user_messages or right.new_user_messages,
         search_messages=left.search_messages + right.search_messages,
+        shell_records=left.shell_records + right.shell_records,
     )

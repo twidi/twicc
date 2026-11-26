@@ -573,6 +573,11 @@ def _rollout_line(payload: dict, type_: str = "event_msg") -> str:
     return orjson.dumps({"timestamp": "2026-09-25T12:00:00+00:00", "type": type_, "payload": payload}).decode()
 
 
+def _records(*lines: str, start: int = 1) -> tuple[tuple[int, dict], ...]:
+    """The ``(line_num, parsed)`` shell records a live slice hands the relay."""
+    return tuple((line_num, orjson.loads(line)) for line_num, line in enumerate(lines, start))
+
+
 def _ended_line(process_id: str) -> str:
     return _rollout_line({"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "exec-1", "process_id": process_id,
@@ -589,13 +594,9 @@ def test_the_watcher_relays_processes_ended_after_their_turn():
     project = Project.objects.create(id="bg-work-project")
     session = Session.objects.create(id="codex-1", project=project, provider=Provider.CODEX)
     other = _rollout_line({"type": "item_completed", "item": {"type": "Reasoning"}})
-    SessionItem.objects.bulk_create([
-        SessionItem(session=session, line_num=1, content=other),
-        SessionItem(session=session, line_num=2, content=_ended_line("30127")),
-    ])
     manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
 
-    asyncio.run(CodexSessionsWatcher()._relay_shell_events(manager, session.id, None, [1, 2]))
+    asyncio.run(CodexSessionsWatcher()._relay_shell_events(manager, session.id, None, _records(other, _ended_line("30127"))))
 
     manager.notify_shells_exited.assert_awaited_once_with("codex-1", ["30127"], completed_refs=(
         ShellExitEvidence("30127", NativeMessageRef("codex_item", "exec-1"), SourceScope("codex", None, 0)),
@@ -629,15 +630,10 @@ def test_the_watcher_relays_a_subagent_s_process_starts_to_its_parent():
          "output": "Process running with session ID 777\nOutput:\n"},
         type_="response_item",
     )
-    SessionItem.objects.bulk_create([
-        SessionItem(session=child, line_num=1, content=call),
-        SessionItem(session=child, line_num=2, content=running),
-        SessionItem(session=child, line_num=3, content=_ended_line("777")),
-        SessionItem(session=child, line_num=4, content=short_lived),
-    ])
     manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
 
-    asyncio.run(CodexSessionsWatcher()._relay_shell_events(manager, child.id, "codex-1", [1, 2, 3, 4]))
+    asyncio.run(CodexSessionsWatcher()._relay_shell_events(
+        manager, child.id, "codex-1", _records(call, running, _ended_line("777"), short_lived)))
 
     # Starts go out before ends, so the process ended before its
     # announcement nets out on the agent side.
@@ -674,19 +670,134 @@ def test_the_watcher_ignores_the_parent_history_copied_into_a_forked_subagent():
     copied_end = line(2, {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "exec-1", "process_id": "333", "status": "completed", "exit_code": 0,
     }}, "event_msg")
-    SessionItem.objects.bulk_create([
-        SessionItem(session=child, line_num=1, content=meta),
-        SessionItem(session=child, line_num=2, content=announcing(1, "111")),
-        SessionItem(session=child, line_num=3, content=copied_end),
-        SessionItem(session=child, line_num=4, content=announcing(3, "555")),
-    ])
+    # The fork fields are the only line read back: line 1, the child's ``session_meta``.
+    SessionItem.objects.create(session=child, line_num=1, content=meta)
     manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
 
-    asyncio.run(CodexSessionsWatcher()._relay_shell_events(manager, child.id, "codex-1", [2, 3, 4]))
+    asyncio.run(CodexSessionsWatcher()._relay_shell_events(
+        manager, child.id, "codex-1", _records(announcing(1, "111"), copied_end, announcing(3, "555"), start=2)))
 
     started_at = datetime.fromisoformat("2026-09-25T12:00:00+00:00").timestamp()
     manager.notify_shells_started.assert_awaited_once_with("codex-1", "codex-child", {"555": started_at})
     manager.notify_shells_exited.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("record", "subagent", "expected"), [
+    ({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution"}}}, False, True),
+    ({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "Reasoning"}}}, True, False),
+    ({"type": "response_item", "payload": {"type": "function_call_output", "output": "x"}}, True, True),
+    ({"type": "response_item", "payload": {"type": "custom_tool_call_output", "output": "x"}}, True, True),
+    # A start is a subagent signal only: its live parent is the one that cannot see it.
+    ({"type": "response_item", "payload": {"type": "function_call_output", "output": "x"}}, False, False),
+    ({"type": "response_item", "payload": {"type": "function_call", "name": "exec_command"}}, True, False),
+    ({"type": "event_msg", "payload": {"type": "agent_message", "message": "CommandExecution session_id"}}, True, False),
+])
+def test_a_codex_shell_signal_record_is_a_type_check(record, subagent, expected):
+    from twicc.providers.codex.compute import CodexSessionCompute
+    assert CodexSessionCompute().is_shell_signal_record(record, subagent=subagent) is expected
+
+
+@pytest.mark.django_db
+def test_a_live_slice_hands_the_relay_its_own_shell_records(tmp_path):
+    from twicc.providers.codex.compute import CodexSessionCompute
+    from twicc.providers.live_sync import LiveSyncLimits
+
+    project = Project.objects.create(id="bg-work-project")
+    session = Session.objects.create(id="codex-1", project=project, provider=Provider.CODEX, file_path="r.jsonl")
+    path = tmp_path / "r.jsonl"
+    ended = _ended_line("30127")
+    output = _rollout_line({"type": "function_call_output", "call_id": "c", "output": "Process running with session ID 5"},
+                           type_="response_item")
+    path.write_text("\n".join([_rollout_line({"type": "agent_message", "message": "hi"}), ended, output]) + "\n")
+    result = CodexSessionCompute().sync_session_slice(session.id, path, limits=LiveSyncLimits(500))
+    # A root session: only the end; the output would be a start, read for a subagent only.
+    assert result.updates.shell_records == ((2, orjson.loads(ended)),)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("compute_executor_started")
+def test_the_watcher_hands_the_slice_s_shell_records_to_the_relay_hook(provider_home, monkeypatch):
+    from watchfiles import Change
+
+    from twicc.providers import sessions_watcher
+    from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
+
+    session_id = "00000000-0000-4000-8000-000000000042"
+    path = provider_home.codex / "sessions" / "2026" / "09" / "07" / f"rollout-{session_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = orjson.dumps({"type": "session_meta", "payload": {"id": session_id, "cwd": "/tmp/bg", "source": "cli"}})
+    user = orjson.dumps({"type": "response_item", "timestamp": "2026-09-07T00:00:00Z", "payload": {
+        "type": "message", "role": "user", "content": [{"type": "input_text", "text": "Work"}]}})
+    ended = _ended_line("30127")
+    path.write_bytes(b"\n".join([meta, user, ended.encode()]) + b"\n")
+    Project.objects.create(id="bg-project", directory="/tmp/bg")
+    watcher = CodexSessionsWatcher()
+    parsed = asyncio.run(watcher.parse_session_file(path))
+    parsed.project_id = "bg-project"
+    monkeypatch.setattr(sessions_watcher, "broadcast_message", AsyncMock())
+    seen = []
+
+    async def hook(session, new_line_nums, shell_records=()):
+        seen.append((list(new_line_nums), shell_records))
+
+    monkeypatch.setattr(watcher, "_after_any_new_lines_synced", hook)
+    asyncio.run(watcher.sync_and_broadcast(path, parsed, Change.added, None))
+    assert seen == [([1, 2, 3], ((3, orjson.loads(ended)),))]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_relay_skips_another_thread_s_records_and_reads_no_start_without_a_live_parent(monkeypatch):
+    from twicc.providers.codex import sessions_watcher as codex_watcher
+
+    project = Project.objects.create(id="bg-work-project")
+    Session.objects.create(id="codex-1", project=project, provider=Provider.CODEX, file_path="a.jsonl")
+    child = Session.objects.create(id="codex-child", project=project, provider=Provider.CODEX,
+                                   parent_session_id="codex-1", file_path="b.jsonl")
+    foreign = _rollout_line({"type": "item_completed", "thread_id": "someone-else", "item": {
+        "type": "CommandExecution", "id": "exec-9", "process_id": "999", "status": "completed"}})
+    running = _rollout_line({"type": "function_call_output", "call_id": "c",
+                             "output": "Process running with session ID 555\nOutput:\n"}, type_="response_item")
+    read = []
+    original = codex_watcher.announced_running_process_id
+    monkeypatch.setattr(codex_watcher, "announced_running_process_id", lambda parsed: read.append(parsed) or original(parsed))
+    manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
+    asyncio.run(codex_watcher.CodexSessionsWatcher()._relay_shell_events(
+        manager, child.id, None, _records(foreign, running)))
+    manager.notify_shells_exited.assert_not_awaited()
+    manager.notify_shells_started.assert_not_awaited()
+    assert read == []
+
+
+def test_a_batch_without_shell_records_relays_nothing(monkeypatch):
+    from twicc.providers.codex import sessions_watcher as codex_watcher
+
+    def refuse():
+        raise AssertionError("the manager was consulted")
+
+    monkeypatch.setattr("twicc.providers.codex.agent.manager.get_codex_agent_manager", refuse)
+    asyncio.run(codex_watcher.CodexSessionsWatcher()._after_any_new_lines_synced(
+        SimpleNamespace(id="codex-1", parent_session_id=None), [1, 2, 3], ()))
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_relay_runs_off_the_shared_thread(monkeypatch):
+    from twicc.providers.codex import sessions_watcher as codex_watcher
+
+    project = Project.objects.create(id="bg-work-project")
+    Session.objects.create(id="codex-1", project=project, provider=Provider.CODEX)
+    calls = []
+    original = codex_watcher.database_sync_to_async
+
+    def recording(function, **kwargs):
+        calls.append(kwargs)
+        return original(function, **kwargs)
+
+    monkeypatch.setattr(codex_watcher, "database_sync_to_async", recording)
+    manager = SimpleNamespace(notify_shells_exited=AsyncMock(), notify_shells_started=AsyncMock())
+    asyncio.run(codex_watcher.CodexSessionsWatcher()._relay_shell_events(
+        manager, "codex-1", None, _records(_ended_line("1"))))
+    assert calls == [{"thread_sensitive": False}]
+    manager.notify_shells_exited.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
