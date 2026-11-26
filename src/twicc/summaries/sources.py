@@ -11,7 +11,6 @@ from twicc.context_injection import _CONTEXT_BLOCK_RE, _INSTRUCTION_BLOCK_RE
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services.message_sources import _canonical, _groups, _read
-from twicc.core.session_queries import message_items
 from twicc.inline_artifacts.publications import (
     _code_ranges, _colon_block, _comment_block, _comment_inline, _line_offsets, parse_inline_artifact_blocks,
 )
@@ -228,17 +227,22 @@ def _snapshot_data(event):
     canonical_kind = 'claude_message' if event.provider == 'claude_code' else 'codex_item'
     identity = next((ref for ref in refs if ref.kind == canonical_kind), None)
     key = 'snapshot:' + _hash([event.id, event.provider, event.session_id])
-    scoped = data.get('history_epoch') is not None
-    if identity is not None and scoped:
-        key = _message_key(event.provider, event.session_id, data.get('storage_incarnation'),
-                           data['history_epoch'], identity)
+    if data.get('history_epoch') is not None:
+        # The event carries its text and its scoped native identity: the summary is the summary of that text, and
+        # the key is the chat's key whenever the message still lives in that scope. A saved result is shared through
+        # (key, text hash), so an equal key with a changed text never matches. Reading the transcript adds nothing,
+        # and a Codex item has no indexed native id: finding it meant reading and parsing the whole session.
+        if identity is not None:
+            key = _message_key(event.provider, event.session_id, data.get('storage_incarnation'),
+                               data['history_epoch'], identity)
+        return TimelineSummarySnapshot(key, text, event.session_id, (), event.provider)
+    # A legacy event (written before the scope fields) adopts the chat's key only when its native message is still
+    # at its recorded line with the same text: one line (one Claude message group), never the session.
+    line = data.get('source_line')
     session = Session.objects.filter(pk=event.session_id, provider=event.provider).first()
     lines = ()
-    if session is not None and refs:
-        if identity is not None and session.provider == 'claude_code':
-            query = message_items(session.id, identity.native_id)
-        else:
-            query = SessionItem.objects.filter(session_id=session.id)
+    if session is not None and refs and isinstance(line, int):
+        query = SessionItem.objects.filter(session_id=session.id, line_num=line)
         records = (record for record in _read(session, query) if set(refs).intersection(record[2]))
         for group in _groups(session, records):
             current_text, current_lines = _assembled(session, group)
@@ -247,10 +251,8 @@ def _snapshot_data(event):
             current_identity = _canonical(session, group[0])
             if identity is not None and current_identity != identity:
                 continue
-            current_key = _message_key(session.provider, session.id, session.storage_incarnation,
-                                       session.history_epoch, current_identity)
-            if not scoped or key == current_key:
-                key, lines = current_key, current_lines
+            key, lines = _message_key(session.provider, session.id, session.storage_incarnation,
+                                      session.history_epoch, current_identity), current_lines
             break
     return TimelineSummarySnapshot(key, text, event.session_id, lines, event.provider)
 

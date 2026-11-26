@@ -131,6 +131,80 @@ def test_legacy_snapshot_validates_native_identity_and_exact_text(live_session):
     assert old.first_line is None and old.text_lines == ()
 
 
+@pytest.fixture
+def read_lines(monkeypatch):
+    """Line numbers of every SessionItem the message sources decode, in read order."""
+    from twicc.core.services import message_sources
+    lines = []
+    original = message_sources.iter_current_items
+
+    def recording(*args, **kwargs):
+        for item in original(*args, **kwargs):
+            lines.append(item.line_num)
+            yield item
+
+    monkeypatch.setattr(message_sources, 'iter_current_items', recording)
+    return lines
+
+
+def test_scoped_snapshot_reads_no_transcript(live_session, read_lines):
+    """The event holds the text and the scoped identity: its source never reads a SessionItem (a Codex item has no
+    indexed native id, so a search read and parsed the whole session on the shared thread)."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from twicc.summaries.sources import resolve_source
+    f = live_session
+    f.append(f.message('first', 'A' * 1000), f.message('second', 'B' * 1000), f.message('third', 'C' * 1000))
+    events = f.events()
+    assert len(events) == 3
+    chat = resolve(f.session, events[1].data['source_line'])
+    read_lines.clear()
+    with CaptureQueriesContext(connection) as queries:
+        snapshot = resolve_source({'event_id': events[1].id})
+    assert read_lines == []
+    assert not [query for query in queries if 'core_sessionitem' in query['sql']]
+    assert (snapshot.source_key, snapshot.source_hash) == (chat.source_key, chat.source_hash)
+    assert snapshot.canonical_text == 'B' * 1000 and snapshot.eligible
+    assert snapshot.first_line is None and snapshot.text_lines == ()
+
+
+def test_legacy_snapshot_reads_only_its_recorded_line(live_session, read_lines):
+    from twicc.core.models import TimelineEvent
+    from twicc.summaries.sources import resolve_source
+    f = live_session
+    f.append(f.message('first', 'A' * 1000), f.message('second', 'B' * 1000), f.message('third', 'C' * 1000))
+    events = f.events()
+    target = events[1]
+    line = target.data['source_line']
+    chat = resolve(f.session, line)
+    legacy = {key: value for key, value in target.data.items() if key not in {'storage_incarnation', 'history_epoch'}}
+    TimelineEvent.objects.filter(pk=target.pk).update(data=legacy)
+    read_lines.clear()
+    snapshot = resolve_source({'event_id': target.id})
+    assert read_lines and set(read_lines) == {line}
+    assert snapshot.source_key == chat.source_key and snapshot.text_lines == (line,)
+    # A recorded line now holding another message keeps the snapshot identity, without searching elsewhere.
+    TimelineEvent.objects.filter(pk=target.pk).update(data={**legacy, 'source_line': events[2].data['source_line']})
+    read_lines.clear()
+    moved = resolve_source({'event_id': target.id})
+    assert set(read_lines) == {events[2].data['source_line']}
+    assert moved.source_key.startswith('snapshot:') and moved.text_lines == ()
+    assert moved.canonical_text == 'B' * 1000
+
+
+def test_legacy_snapshot_never_adopts_another_message_with_the_same_text(live_session):
+    from twicc.core.models import TimelineEvent
+    from twicc.summaries.sources import resolve_source
+    f = live_session
+    f.append(f.message('first', 'B' * 1000), f.message('second', 'B' * 1000))
+    first, second = f.events()
+    legacy = {key: value for key, value in first.data.items() if key not in {'storage_incarnation', 'history_epoch'}}
+    TimelineEvent.objects.filter(pk=first.pk).update(data={**legacy, 'source_line': second.data['source_line']})
+    snapshot = resolve_source({'event_id': first.id})
+    assert snapshot.source_key.startswith('snapshot:') and snapshot.text_lines == ()
+    assert snapshot.source_key != resolve(f.session, second.data['source_line']).source_key
+
+
 def test_growing_source_uses_native_completion_and_active_floor(live_session, monkeypatch):
     from twicc.agent import registry
     f = live_session
