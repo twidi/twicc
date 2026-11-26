@@ -6,7 +6,9 @@ off the event loop thread, as the codec worker and the writer do.
 """
 
 import asyncio
+import itertools
 import logging
+import time
 
 import pytest
 from django.utils import timezone
@@ -51,16 +53,31 @@ def maintenance_logs(caplog, monkeypatch):
     return caplog
 
 
+@pytest.fixture
+def walk_clock(monkeypatch):
+    """Each clock read advances 125 ms: a walk reads the clock at its start and at its end only."""
+    ticks = itertools.count()
+    monkeypatch.setattr(maintenance, 'perf_counter', lambda: next(ticks) * 0.125)
+
+
+def walk_summaries(logs):
+    """The arguments of every end-of-walk line: (end, committed, stale, refused, failed, elapsed ms, max hold ms)."""
+    return [record.args for record in logs.records
+            if record.name == maintenance.__name__ and record.msg.startswith('Compaction history repair walk ')]
+
+
 class Fakes:
     """The stage's three callables. Each records what it runs; each runs its ORM work in a worker thread."""
 
-    def __init__(self, outcomes=None, after_publish=None, after_prepare=None):
+    def __init__(self, outcomes=None, after_publish=None, after_prepare=None, holds=None):
         # (function, args) for every ``prepare`` and ``write_state`` call, in order.
         self.ran = []
         # Item id of every ``publish_one`` call, in order.
         self.published = []
         # Scripted ``publish_one`` results by item id; an absent id is published for real.
         self.outcomes = outcomes or {}
+        # Scripted publication hold, in ms, by item id; an absent id holds 0 ms.
+        self.holds = holds or {}
         self.after_publish = after_publish
         # Called as ``after_prepare(fakes, function, result)`` after each ``prepare`` call.
         self.after_prepare = after_prepare
@@ -76,11 +93,14 @@ class Fakes:
     async def publish_one(self, plan):
         self.published.append(plan.item_id)
         if plan.item_id in self.outcomes:
-            return self.outcomes[plan.item_id]
-        outcome = await asyncio.to_thread(publish_repair, plan, frozenset())
-        if self.after_publish is not None:
-            self.after_publish(self, plan)
-        return outcome
+            outcome = self.outcomes[plan.item_id]
+        else:
+            outcome = await asyncio.to_thread(publish_repair, plan, frozenset())
+            if self.after_publish is not None:
+                self.after_publish(self, plan)
+        if outcome is None:
+            return None
+        return maintenance.RepairPublication(outcome, self.holds.get(plan.item_id, 0.0))
 
     async def write_state(self, function, *args):
         self.ran.append((function, args))
@@ -158,11 +178,12 @@ def test_resumed_walk_never_writes_the_marker(sweep_row, content_row_factory):
     assert decoded(skipped) == text
 
 
-def test_failed_and_refused_items_do_not_block_the_marker(sweep_row, content_row_factory, maintenance_logs):
+def test_failed_and_refused_items_do_not_block_the_marker(
+        sweep_row, content_row_factory, maintenance_logs, walk_clock):
     session = make_session('s')
     failed, corrupt = corrupt_item(content_row_factory, session, 1)
     refused, refused_row, refused_text = refused_item(content_row_factory, session, 2)
-    fakes = walk()
+    fakes = walk(holds={refused.pk: 4.5})
     assert fakes.published == [refused.pk]
     assert marker_written(fakes)
     assert read_repair_state().done_at is not None
@@ -173,7 +194,18 @@ def test_failed_and_refused_items_do_not_block_the_marker(sweep_row, content_row
     assert failures[0].args == (failed.pk, corrupt.pk, None)
     summary = [record.getMessage() for record in maintenance_logs.records
                if record.name == maintenance.__name__ and 'committed' in record.getMessage()]
-    assert summary == ['Compaction history repair walk: 0 committed, 0 stale, 1 refused, 1 failed']
+    assert summary == [('Compaction history repair walk complete: 0 committed, 0 stale, 1 refused, 1 failed, '
+                        '125.0 ms elapsed, 4.5 ms max publication hold')]
+
+
+def test_walk_line_reports_the_longest_publication_hold(sweep_row, content_row_factory, maintenance_logs, walk_clock):
+    session = make_session('s')
+    first, _row, _text = rewrite_item(content_row_factory, session, 1, 'first')
+    second, _row, _text = rewrite_item(content_row_factory, session, 2, 'second')
+    third, _row, _text = rewrite_item(content_row_factory, session, 3, 'third')
+    walk(outcomes={first.pk: 'committed', second.pk: 'stale', third.pk: 'committed'},
+         holds={first.pk: 2.0, second.pk: 7.25, third.pk: 3.0})
+    assert walk_summaries(maintenance_logs) == [('complete', 2, 1, 0, 0, 125.0, 7.25)]
 
 
 def test_stale_result_resets_the_hint(sweep_row, content_row_factory):
@@ -186,7 +218,8 @@ def test_stale_result_resets_the_hint(sweep_row, content_row_factory):
 
 
 @pytest.mark.parametrize('stop', ['publication', 'event'])
-def test_stop_mid_walk_writes_no_state_and_resumes_from_hint(sweep_row, content_row_factory, monkeypatch, stop):
+def test_stop_mid_walk_writes_no_state_and_resumes_from_hint(
+        sweep_row, content_row_factory, monkeypatch, maintenance_logs, walk_clock, stop):
     monkeypatch.setattr(compaction_repair, 'PAGE_SIZE', 1)
     rewrite_item(content_row_factory, make_session('a'))
     second, second_row, second_text = rewrite_item(content_row_factory, make_session('b'), 1, 'second')
@@ -204,6 +237,10 @@ def test_stop_mid_walk_writes_no_state_and_resumes_from_hint(sweep_row, content_
         assert decoded(second_row) == reduced(second_text)
     assert stopped.states == [(write_repair_hint, ('a',))]
     assert read_repair_state() == RepairState('a', None)
+    # One line per walk: a stop keeps the counts of the partial walk.
+    stopped_committed = 1 if stop == 'publication' else 2
+    assert walk_summaries(maintenance_logs) == [('stopped', stopped_committed, 0, 0, 0, 125.0, 0.0)]
+    maintenance_logs.clear()
 
     resumed = walk()
     assert resumed.pages[0] == ('a',)
@@ -211,10 +248,13 @@ def test_stop_mid_walk_writes_no_state_and_resumes_from_hint(sweep_row, content_
     assert resumed.states == [*expected, (write_repair_hint, (None,))]
     assert decoded(second_row) == reduced(second_text)
     assert read_repair_state() == RepairState(None, None)
+    resumed_committed = 1 if stop == 'publication' else 0
+    assert walk_summaries(maintenance_logs) == [('complete', resumed_committed, 0, 0, 0, 125.0, 0.0)]
 
 
 @pytest.mark.parametrize('stop', ['before_page', 'before_item', 'before_end_state'])
-def test_stop_ends_the_walk_at_once_without_state(sweep_row, content_row_factory, monkeypatch, stop):
+def test_stop_ends_the_walk_at_once_without_state(
+        sweep_row, content_row_factory, monkeypatch, maintenance_logs, walk_clock, stop):
     monkeypatch.setattr(compaction_repair, 'PAGE_SIZE', 1)
     if stop == 'before_page':
         # A first page without candidates, then a page with an item: the stop comes between the two pages.
@@ -238,13 +278,15 @@ def test_stop_ends_the_walk_at_once_without_state(sweep_row, content_row_factory
     assert fakes.published == []
     assert fakes.states == []
     assert read_repair_state() == RepairState(None, None)
+    assert walk_summaries(maintenance_logs) == [('stopped', 0, 0, 0, 0, 125.0, 0.0)]
     if stop == 'before_page':
         assert fakes.pages == [(None,)]
     if row is not None:
         assert decoded(row) == text
 
 
-def test_other_preparation_error_ends_the_stage_without_state(sweep_row, content_row_factory, monkeypatch):
+def test_other_preparation_error_ends_the_stage_without_state(
+        sweep_row, content_row_factory, monkeypatch, maintenance_logs):
     rewrite_item(content_row_factory, make_session('s'))
 
     def vanished(candidate):
@@ -257,6 +299,8 @@ def test_other_preparation_error_ends_the_stage_without_state(sweep_row, content
             fakes.prepare, fakes.publish_one, fakes.write_state, fakes.stop_event))
     assert fakes.states == [] and fakes.published == []
     assert read_repair_state() == RepairState(None, None)
+    # The call site logs the propagated error: the walk adds no line.
+    assert walk_summaries(maintenance_logs) == []
 
 
 def test_done_marker_makes_only_the_state_query(sweep_row, content_row_factory):
@@ -433,7 +477,7 @@ def test_stage_runs_after_a_recorded_pass_and_its_failure_keeps_the_pass_complet
 
 
 def test_real_wiring_grants_one_background_lease_per_published_item(
-        writer_state, compute_executor_started, content_row_factory, monkeypatch, settings):
+        writer_state, compute_executor_started, content_row_factory, monkeypatch, settings, maintenance_logs):
     from twicc.providers import db_writer
 
     _first, first_row, first_text = rewrite_item(content_row_factory, make_session('a'))
@@ -466,6 +510,9 @@ def test_real_wiring_grants_one_background_lease_per_published_item(
 
     def publish(plan, active):
         published.append(real_publish(plan, active))
+        if len(published) == 2:
+            # The hold is the time spent inside ``publish_repair``, measured by the sync wrapper.
+            time.sleep(0.05)
         return published[-1]
 
     monkeypatch.setattr(coordinator, 'try_background_lease', try_background_lease)
@@ -475,6 +522,10 @@ def test_real_wiring_grants_one_background_lease_per_published_item(
     assert published == ['committed', 'committed', 'refused']
     # The hint and the end-of-walk writes take a foreground grant, never a background lease.
     assert len(grants) == len(published)
+    [summary] = walk_summaries(maintenance_logs)
+    assert summary[:5] == ('complete', 2, 0, 1, 0)
+    elapsed_ms, max_hold_ms = summary[5:]
+    assert 50 <= max_hold_ms <= elapsed_ms
     assert decoded(first_row) == reduced(first_text)
     assert decoded(second_row) == reduced(second_text)
     assert decoded(refused_row) == refused_text

@@ -809,14 +809,22 @@ async def _apply(function, *args, priority=WritePriority.FOREGROUND, lease=None,
                                        hold_ms=((owned_lease.released_at or released) - ownership) * 1000)
 
 
+class RepairPublication(NamedTuple):
+    """One published compaction repair item: its outcome, and the time ``publish_repair`` held the writer."""
+    outcome: str
+    hold_ms: float
+
+
 async def repair_compaction_history(prepare, publish_one, write_state, stop_event) -> None:
     """Run one walk of the Codex compaction history repair (design §7), a stage of the daily pass.
 
     ``prepare(function, *args)`` runs a read on the codec worker. ``publish_one(plan)`` publishes one item
-    under one background write and returns its outcome, or None when the maintenance stops.
+    under one background write and returns its ``RepairPublication``, or None when the maintenance stops.
     ``write_state(function, *args)`` writes the hint or the done marker under a foreground grant, so a pass
     that changed nothing takes no background lease. A stop ends the walk at once, without a state write.
-    A preparation error other than ``ContentIntegrityError``, or a publication error, propagates.
+    Each walk logs one line with its counts, its duration and its longest publication hold, flagged as
+    stopped after a stop. A preparation error other than ``ContentIntegrityError``, or a publication error,
+    propagates without this line: the call site logs it.
     """
     state = await prepare(read_repair_state)
     if state is None or state.done_at is not None:
@@ -824,15 +832,24 @@ async def repair_compaction_history(prepare, publish_one, write_state, stop_even
     after = state.after
     # Only a walk from the first page can confirm that nothing is left (a resumed walk skipped pages).
     from_first = after is None
+    started = perf_counter()
     committed = stale = refused = failed = 0
+    max_hold_ms = 0.0
+
+    def log_walk(stopped):
+        logger.info('Compaction history repair walk %s: %d committed, %d stale, %d refused, %d failed, '
+                    '%.1f ms elapsed, %.1f ms max publication hold', 'stopped' if stopped else 'complete',
+                    committed, stale, refused, failed, (perf_counter() - started) * 1000, max_hold_ms)
+
     while True:
         if stop_event.is_set():
+            log_walk(stopped=True)
             return
         page = await prepare(repair_session_page, after)
         if not page:
-            logger.info('Compaction history repair walk: %d committed, %d stale, %d refused, %d failed',
-                        committed, stale, refused, failed)
-            if stop_event.is_set():
+            stopped = stop_event.is_set()
+            log_walk(stopped)
+            if stopped:
                 return
             if from_first and committed == stale == 0:
                 await write_state(write_repair_done, timezone.now())
@@ -844,6 +861,7 @@ async def repair_compaction_history(prepare, publish_one, write_state, stop_even
         page_committed = False
         for candidate in await prepare(repair_candidates, page):
             if stop_event.is_set():
+                log_walk(stopped=True)
                 return
             try:
                 plan = await prepare(prepare_repair, candidate)
@@ -854,9 +872,12 @@ async def repair_compaction_history(prepare, publish_one, write_state, stop_even
                 continue
             if plan is None:
                 continue
-            outcome = await publish_one(plan)
-            if outcome is None:
+            publication = await publish_one(plan)
+            if publication is None:
+                log_walk(stopped=True)
                 return
+            max_hold_ms = max(max_hold_ms, publication.hold_ms)
+            outcome = publication.outcome
             if outcome == 'committed':
                 committed += 1
                 page_committed = True
@@ -866,6 +887,7 @@ async def repair_compaction_history(prepare, publish_one, write_state, stop_even
                 refused += 1
         if page_committed:
             if stop_event.is_set():
+                log_walk(stopped=True)
                 return
             await write_state(write_repair_hint, after)
 
@@ -1107,12 +1129,15 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
                     del proven_pending[session_id]
 
     async def publish_repair_item(plan):
-        """Publish one compaction repair under one background lease: its outcome, or None on a stop."""
+        """Publish one compaction repair under one background lease: its ``RepairPublication``, or None on a stop."""
         holder = [None]
 
         def publish(plan, active):
-            holder[0] = publish_repair(plan, active)
-            return holder[0]
+            # Runs under the lease: the hold excludes the wait for the lease.
+            started = perf_counter()
+            outcome = publish_repair(plan, active)
+            holder[0] = RepairPublication(outcome, (perf_counter() - started) * 1000)
+            return outcome
 
         if not await background_write(publish, plan, waiting=True):
             return None

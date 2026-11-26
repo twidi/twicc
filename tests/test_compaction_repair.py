@@ -1,4 +1,5 @@
-"""The Codex compaction history repair: persisted state (design §6), pages, candidates, preparation (§7.1-§7.3)."""
+"""The Codex compaction history repair: persisted state (design §6), pages, candidates, preparation and
+publication (§7.1-§7.4)."""
 
 import hashlib
 import logging
