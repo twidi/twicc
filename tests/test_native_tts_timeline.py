@@ -47,11 +47,12 @@ def activation(kind='project', scope_id='p', include_muted=False):
             'boundary': format_occurred_at(CLICK), 'include_muted': include_muted}
 
 
-async def event(second=1, project='p', session='s', kind='assistant_message.sent', text=None):
+async def event(second=1, project='p', session='s', kind='assistant_message.sent', text=None, data=None):
+    if data is None:
+        data = ({'text': text or f'Message {second}', 'source_refs': [], 'source_line': 1}
+                if kind == 'assistant_message.sent' else {})
     row = await sync_to_async(record_event_sync)(kind, project_id=project, session_id=session,
-        occurred_at=CLICK + timedelta(seconds=second), provider='codex',
-        data=({'text': text or f'Message {second}', 'source_refs': [], 'source_line': 1}
-              if kind == 'assistant_message.sent' else {}))
+        occurred_at=CLICK + timedelta(seconds=second), provider='codex', data=data)
     assert row is not None
     return row
 
@@ -244,6 +245,27 @@ async def test_hidden_then_shown_never_replays_old_messages(harness):
     future = await event(4)
     await h.listener.refresh()
     assert [e['id'] for e in h.listener.pending] == [future.id]
+    await h.registry.shutdown()
+
+
+@pytest.mark.parametrize('final_only', [False, True])
+async def test_native_reader_ignores_turn_triggers(harness, final_only):
+    """A turn trigger carries a text, but the automatic reading never reads it (turn triggers spec, section 7)."""
+    h = harness
+    h.policy['final_only'] = final_only
+    await h.listener.enable(activation())
+    trigger = await event(1, kind='turn_trigger.received', data={'source': 'cron', 'text': 'Say hello'})
+    await h.listener.refresh()
+    if not final_only:
+        # The ordinary range carries every family: the row reaches the consume path, which skips it.
+        assert trigger.id in h.listener.seen
+    assert h.listener.pending == []
+    assert h.session.playback is None
+    assert h.opened == []
+    if not final_only:
+        message = await event(2)
+        await h.listener.refresh()
+        assert [e['id'] for e in h.listener.pending] == [message.id]
     await h.registry.shutdown()
 
 
