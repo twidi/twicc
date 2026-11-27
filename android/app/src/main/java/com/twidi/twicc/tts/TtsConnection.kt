@@ -108,8 +108,10 @@ class TtsConnection(
         this(credentials.origin, credentials.cookies, clockMillis, random, configure) { instanceId = credentials.instanceId }
 
     val cookieJar = TtsCookieJar(origin.toHttpUrl(), cookies)
+    // Retrying a connection failure reopens a pooled socket that a lost network destroyed. OkHttp retries only
+    // before response headers: a cut audio body still fails, and every server read starts at the first byte.
     val client = OkHttpClient.Builder().apply(configure).cookieJar(cookieJar)
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(true)
         .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
         .addInterceptor { chain ->
             if (!cookieJar.allows(chain.request().url)) throw IOException("TTS requires the active HTTPS instance.")

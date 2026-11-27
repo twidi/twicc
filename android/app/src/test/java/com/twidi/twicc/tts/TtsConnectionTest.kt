@@ -17,6 +17,7 @@ class TtsConnectionTest {
     private fun cookie(name: String, path: String = "/", domain: String = "localhost", expiry: Long? = null) =
         TtsCookie(name, "value", domain, path, true, true, true, expiry)
     private fun fixture(clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+        configure: okhttp3.OkHttpClient.Builder.() -> Unit = {},
         test: (MockWebServer, TtsConnection, TtsCredentials) -> Unit) {
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val server = MockWebServer()
@@ -24,8 +25,31 @@ class TtsConnectionTest {
         server.start()
         val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
         val credentials = TtsCredentials("instance", server.url("/").toString(), listOf(cookie("sessionid")))
-        val connection = TtsConnection(credentials, clockMillis = clockMillis, random = { 0.5 }) { sslSocketFactory(trust.sslSocketFactory(), trust.trustManager) }
+        val connection = TtsConnection(credentials, clockMillis = clockMillis, random = { 0.5 }) {
+            sslSocketFactory(trust.sslSocketFactory(), trust.trustManager); configure()
+        }
         try { test(server, connection, credentials) } finally { connection.close(); server.shutdown() }
+    }
+    /** A TCP socket that Android destroyed (lost network): its flags still look open, but any I/O aborts. */
+    private class DestroyableSocket : java.net.Socket() {
+        @Volatile var destroyed = false
+        private fun check() { if (destroyed) throw java.net.SocketException("Software caused connection abort") }
+        override fun getInputStream(): java.io.InputStream = object : java.io.FilterInputStream(super.getInputStream()) {
+            override fun read(): Int { check(); return super.read() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { check(); return `in`.read(b, off, len) }
+        }
+        override fun getOutputStream(): java.io.OutputStream = object : java.io.FilterOutputStream(super.getOutputStream()) {
+            override fun write(b: Int) { check(); out.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { check(); out.write(b, off, len) }
+        }
+    }
+    private class DestroyableSockets : javax.net.SocketFactory() {
+        val created = java.util.concurrent.CopyOnWriteArrayList<DestroyableSocket>()
+        override fun createSocket(): java.net.Socket = DestroyableSocket().also { created += it }
+        override fun createSocket(host: String, port: Int) = throw UnsupportedOperationException()
+        override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) = throw UnsupportedOperationException()
+        override fun createSocket(host: java.net.InetAddress, port: Int) = throw UnsupportedOperationException()
+        override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int) = throw UnsupportedOperationException()
     }
     private fun resource() = AudioResource("instance", "session", "secret", "reading", 1, "audio", "audio/mpeg")
     @Test fun cookiesRespectOriginPathExpiryAndNativeUpdates() = fixture { server, c, _ ->
@@ -87,7 +111,7 @@ class TtsConnectionTest {
         assertThrows(TtsAuthorizationException::class.java) { c.openAudio(resource()) }
         server.enqueue(MockResponse().setBody("<!doctype html><title>Tunnel verification</title>").addHeader("Content-Type", "text/html"))
         assertThrows(TtsAuthorizationException::class.java) { c.openAudio(resource()) }
-        assertFalse(c.client.retryOnConnectionFailure); assertEquals(0, c.client.readTimeoutMillis)
+        assertEquals(0, c.client.readTimeoutMillis)
         assertEquals(3, server.requestCount)
     }
     @Test fun rawPcmStartingWithLessThanIsAudioAndCutStreamNeverRetries() = fixture { server, c, _ ->
@@ -101,6 +125,20 @@ class TtsConnectionTest {
             assertThrows(IOException::class.java) { stream.input.readBytes() }
         }
         assertEquals(2, server.requestCount)
+    }
+    @Test fun audioAfterALostNetworkReopensTheDestroyedPooledConnection() {
+        val sockets = DestroyableSockets()
+        // HTTP/1.1: an idle HTTP/2 connection has a reader thread that already sees the destroyed socket.
+        fixture(configure = { socketFactory(sockets); protocols(listOf(okhttp3.Protocol.HTTP_1_1)) }) { server, c, _ ->
+            server.enqueue(MockResponse().setBody("{\"ok\":true}").addHeader("Content-Type", "application/json"))
+            c.readEnding(resource())
+            // Wi-Fi to mobile data: Android destroys the idle pooled socket; the next reading must not fail on it.
+            sockets.created.single().destroyed = true
+            server.enqueue(MockResponse().setBody("audio bytes").addHeader("Content-Type", "audio/mpeg"))
+            c.openAudio(resource()).use { assertEquals("audio bytes", it.input.readBytes().toString(Charsets.UTF_8)) }
+            assertEquals(2, sockets.created.size)
+            assertEquals(2, server.requestCount)
+        }
     }
     @Test fun endingAndReleaseStayOwnedAndRejectHtmlJson() = fixture { server, c, _ ->
         server.enqueue(MockResponse().setBody("{\"state\":\"running\",\"error\":null}").addHeader("Content-Type", "application/json"))
