@@ -2638,7 +2638,7 @@
     "session.timeline.filters.requestedCompleted": "solicitada, concluída",
     "session.timeline.filters.startedStopped": "iniciados, parados",
     "session.timeline.filters.triggers": "Gatilhos de turno",
-    "session.timeline.filters.triggersHint": "Cron, despertar, tarefa em segundo plano, aviso",
+    "session.timeline.filters.triggersHint": "cron, despertar, tarefa em segundo plano, aviso",
     "session.timeline.filters.turns": "Turnos",
     "session.timeline.filters.unknown": "Desconhecido",
     "session.timeline.filters.waitingYou": "Aguardando você",

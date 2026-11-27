@@ -2638,7 +2638,7 @@
     "session.timeline.filters.requestedCompleted": "solicitada, terminada",
     "session.timeline.filters.startedStopped": "iniciado, detenido",
     "session.timeline.filters.triggers": "Desencadenantes de turno",
-    "session.timeline.filters.triggersHint": "Cron, activación, tarea en segundo plano, aviso",
+    "session.timeline.filters.triggersHint": "cron, activación, tarea en segundo plano, aviso",
     "session.timeline.filters.turns": "Turnos",
     "session.timeline.filters.unknown": "Desconocido",
     "session.timeline.filters.waitingYou": "Esperando tu respuesta",

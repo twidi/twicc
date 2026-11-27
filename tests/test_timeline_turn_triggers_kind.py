@@ -21,3 +21,8 @@ def test_trigger_payload_type():
 def test_trigger_payload_drops_absent_fields():
     data = validate_data(TimelineKind.TURN_TRIGGER_RECEIVED, {"source": "cron", "text": "x"})
     assert data == {"source": "cron", "text": "x"}
+    # Only None is absent: a zero or an empty value is kept.
+    data = validate_data(
+        TimelineKind.TURN_TRIGGER_RECEIVED, {"source": "attachments_only", "attachment_count": 0, "source_refs": []},
+    )
+    assert data == {"source": "attachments_only", "attachment_count": 0, "source_refs": []}

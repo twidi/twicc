@@ -22,7 +22,7 @@ test('the keys and labels of the global constraints', () => {
         { value: 'processes', label: 'Processes', hint: 'started, stopped' },
         { value: 'turns', label: 'Turns', hint: 'started, ended' },
         { value: 'messages', label: 'Messages', hint: 'user messages, assistant finals' },
-        { value: 'triggers', label: 'Turn triggers', hint: 'Cron, wake-up, background task, notice' },
+        { value: 'triggers', label: 'Turn triggers', hint: 'cron, wake-up, background task, notice' },
         { value: 'compactions', label: 'Compactions', hint: 'requested, completed' },
         { value: 'waits', label: 'Waiting for you', hint: 'approvals, questions' },
         { value: 'settings', label: 'Settings', hint: 'model, effort, permissions' },
