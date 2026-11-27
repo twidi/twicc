@@ -444,6 +444,14 @@ SESSION_DIRS_CLEANUP_ENABLED = os.environ.get("TWICC_NO_SESSION_DIRS_CLEANUP", "
 # a manual opt-out, devctl no longer sets it.
 TMUX_CLEANUP_ENABLED = os.environ.get("TWICC_NO_TMUX_CLEANUP", "").strip().lower() not in ("1", "true", "yes")
 
+# Thread lanes (design docs/plans/2026-11-27-shared-thread-lanes-design.md):
+# each root (a WebSocket connection, an agent, a background task) runs its sync
+# calls on its own thread instead of asgiref's single shared thread.
+# Set TWICC_NO_THREAD_LANES=1 to keep everything on the shared thread (the
+# rollback switch; read once at startup). ``twicc.thread_lanes`` reads this
+# setting at call time and stays off on an in-memory database.
+THREAD_LANES_ENABLED = os.environ.get("TWICC_NO_THREAD_LANES", "").strip().lower() not in ("1", "true", "yes")
+
 # Anonymous telemetry (design docs/archives/plans/2026-07-18-telemetry-design.md).
 # TWICC_NO_TELEMETRY initializes the synced setting once at backend startup.
 # Runtime activity depends only on synced settings (see twicc.telemetry.task).

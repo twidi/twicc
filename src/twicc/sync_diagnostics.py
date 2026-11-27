@@ -24,11 +24,11 @@ def sync_timing_context(provider, session_id, **sizes):
 
 
 def log_slow(operation, elapsed_ms, *, threshold_ms=100, **sizes):
-    """Log at most once per minute for each operation/provider/session tuple."""
+    """Log at most once per minute for each operation/provider/session/lane tuple."""
     if elapsed_ms <= threshold_ms:
         return
     context = {**(_context.get() or {}), **sizes}
-    key = (operation, context.get('provider'), context.get('session'))
+    key = (operation, context.get('provider'), context.get('session'), context.get('lane'))
     now = monotonic()
     with _log_lock:
         previous = _last_logged.get(key)

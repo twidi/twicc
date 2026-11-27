@@ -106,6 +106,11 @@ TWICC_DEV_LOCAL_BYPASS = False
 # writer opt in through the ``settings`` fixture.
 TWICC_STATISTICS_CONSUMER_AUTOSTART = False
 
+# No thread lanes: on the shared-cache memory DB, two threads get "database
+# table is locked". Lane tests turn them on with the ``lane_db`` fixture
+# (tests/thread_lanes_helpers.py), on a WAL database file.
+THREAD_LANES_ENABLED = False
+
 # Disable logging during tests
 LOGGING = {
     "version": 1,
