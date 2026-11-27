@@ -852,13 +852,18 @@ class CodexAgent(BaseAgent):
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         token = completion_token or str(uuid.uuid4())
+        native_ref = NativeMessageRef("codex_client", submission["client_message_id"] if submission else token)
+        captured_content = self._initial_content if self._initial_content is not None else content
+        # Before the root activity of this start (turn triggers spec §6, class A). A command start (empty text) is
+        # an ordinary delivery.
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, captured_content, images, None)
+        self._turn_trigger_note_delivery(
+            token, delivered_text, attachment_count=attachment_count, source_ref=native_ref._asdict(),
+        )
         if command is None:
-            captured_content = self._initial_content if self._initial_content is not None else content
             self._timeline_capture_input(token, captured_content.user_text if captured_content is not None else text)
             self._completion_input_pending(token)
-            self._timeline_reserve_input(token, NativeMessageRef(
-                "codex_client", submission["client_message_id"] if submission else token,
-            ))
+            self._timeline_reserve_input(token, native_ref)
         self._note_external_send()
         self._state_change_callback = on_state_change
         if self._initial_content is not None:
@@ -917,18 +922,27 @@ class CodexAgent(BaseAgent):
         completion_cursor: int | None = None, **kwargs: Any,
     ) -> bool:
         token = completion_token or str(uuid.uuid4())
+        shell_notice = bool(kwargs.get("shell_notice"))
+        content = kwargs.get("content")
+        submission = kwargs.get("submission")
+        native_ref = NativeMessageRef("codex_client", submission["client_message_id"] if submission else token)
+        # Before ``_send_input`` runs the root activity (turn triggers spec §6, class A): noted later, the cause
+        # would wait for the next root activity and be merged. A hardcoded command is an ordinary delivery.
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(
+            text, content, kwargs.get("images"), None,
+        )
+        self._turn_trigger_note_delivery(
+            token, delivered_text, shell_notice=shell_notice, attachment_count=attachment_count,
+            source_ref=native_ref._asdict(),
+        )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
-        if kwargs.get("shell_notice"):
+        if shell_notice:
             self.completion_controller.note_shell_delivery()
-        if not kwargs.get("shell_notice") and parse_hardcoded_command(text) is None:
-            content = kwargs.get("content")
+        if not shell_notice and parse_hardcoded_command(text) is None:
             self._timeline_capture_input(token, content.user_text if content is not None else text)
             self._completion_input_pending(token)
-            submission = kwargs.get("submission")
-            self._timeline_reserve_input(token, NativeMessageRef(
-                "codex_client", submission["client_message_id"] if submission else token,
-            ))
+            self._timeline_reserve_input(token, native_ref)
         try:
             accepted = await self._send_input(text, completion_token=token, **kwargs)
         except BaseException as exc:
