@@ -25,8 +25,9 @@ Roots (``thread_lane_task`` with lanes on, plain tasks with lanes off):
 - probe ``writer-path``: every 200 ms, under an ``asyncio.Lock``, one read of a
   ``Session`` row; lock hold recorded.
 
-``--self-check`` migrates ``<TWICC_DATA_DIR>/selfcheck.sqlite3`` (reused when
-it exists), inserts a few rows, and runs 5 s per mode.
+``--self-check`` migrates ``<TWICC_DATA_DIR>/selfcheck.sqlite3``, inserts a few
+rows, writes ``selfcheck.ready``, and runs 5 s per mode. A later run reuses the
+database only when both files exist; it refuses one without the other.
 """
 
 import argparse
@@ -61,6 +62,8 @@ def resolve_data_dir() -> Path:
     if data_dir == real or data_dir.is_relative_to(real):
         sys.exit(f"Refusing TWICC_DATA_DIR={data_dir}: it is the real data dir or inside it")
     data_dir.mkdir(parents=True, exist_ok=True)
+    # ``twicc.paths`` neither expands ``~`` nor reads this value again: Django uses the path checked here.
+    os.environ["TWICC_DATA_DIR"] = str(data_dir)
     return data_dir
 
 
@@ -202,8 +205,8 @@ async def content_root(stop: asyncio.Event, blocker: Blocker, sessions: list[tup
 
     async def one(session_id: str) -> int:
         items = await sync_to_async(fetch_items)(session_id, cursors[session_id])
-        # The next turn on this session reads the next page; after its last page, from the start again.
-        cursors[session_id] = items[-1].line_num if items else 0
+        # The next turn on this session reads the next page; after its last (partial) page, from the start again.
+        cursors[session_id] = items[-1].line_num if len(items) == CONTENT_BATCH else 0
         await sync_to_async(load_current)(items)
         return len(items)
 
@@ -365,8 +368,10 @@ def self_check(data_dir: Path, json_path: Path | None) -> None:
         sys.exit(f"Refusing to migrate {resolved}: outside {data_dir}")
     # Written after the seed: a database without it is an interrupted build, never reused.
     ready = data_dir / "selfcheck.ready"
-    if ready.exists():
+    if ready.exists() and db.exists():
         print(f"Reusing {resolved}", flush=True)
+    elif ready.exists():
+        sys.exit(f"{ready} exists without {db.name}: remove it, or use another TWICC_DATA_DIR")
     elif db.exists():
         sys.exit(f"{db} exists without {ready.name} (an interrupted build): remove it, or use another TWICC_DATA_DIR")
     else:
