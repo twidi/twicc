@@ -381,6 +381,8 @@ class TtsPlatformBoundaryTest {
         @Volatile var holdEnding = false
         @Volatile var socket: WebSocket? = null
         @Volatile var activation: String? = null
+        // Like the backend, every state carries the last accepted activation: recovery waits for its new id.
+        @Volatile var listening: JSONObject? = null
         @Volatile var revision = 1L
         @Volatile var pageScript = ""
         @Volatile var clientGate = java.util.concurrent.CountDownLatch(1)
@@ -436,7 +438,12 @@ class TtsPlatformBoundaryTest {
                                     manualFrame.complete(frame)
                                     if (!holdManualAudio) deliverAudio(frame)
                                 }
-                                "listen" -> activation = frame.getString("activation_id")
+                                "listen" -> {
+                                    activation = frame.getString("activation_id")
+                                    listening = JSONObject().put("activation_id", activation)
+                                        .put("boundary", frame.opt("boundary")).put("final_boundary", frame.opt("boundary"))
+                                }
+                                "stop_all", "disable" -> listening = null
                                 "resume" -> {
                                     resumeFrame.complete(frame)
                                     if (holdResume) resumeGate.await(10, TimeUnit.SECONDS)
@@ -444,7 +451,8 @@ class TtsPlatformBoundaryTest {
                                 "ping" -> webSocket.send(JSONObject().put("protocol", 1).put("type", "pong").put("ack_seq", frame.getLong("seq")).toString())
                             }
                             webSocket.send(JSONObject().put("protocol", 1).put("type", "state").put("revision", ++revision)
-                                .put("ack_seq", frame.getLong("seq")).put("configuration_available", true).toString())
+                                .put("ack_seq", frame.getLong("seq")).put("listening", listening ?: JSONObject.NULL)
+                                .put("configuration_available", true).toString())
                         }
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
                     })
@@ -734,37 +742,88 @@ class TtsPlatformBoundaryTest {
     }
 
     @androidx.test.filters.MediumTest
-    @Test fun offlineNotificationSkipReconcilesBeforeLaterEligibleAudioWithoutReplay() {
+    @Test fun transportLossCutsAutomaticReadingAndCatchesUpWithoutReplay() {
         ServiceFixture().use { fixture ->
             fixture.activity.onActivity {
                 assertTrue(fixture.binding.binder.dispatch(TtsCommand.Listen(fixture.owner, ListeningScope("global", null), false,
                     "2026-11-05T10:00:00.000000Z")).accepted)
             }
             fixture.await("Listening connects") { fixture.activation != null }
+            val firstActivation = fixture.activation
             fixture.candidate()
             val old = fixture.manualFrame.get(10, TimeUnit.SECONDS)
             fixture.await("First automatic reading starts") { fixture.frames.any { it.optString("type") == "started" } }
             fixture.dismiss()
             fixture.holdResume = true
             assertTrue(fixture.socket!!.close(1013, "Fixture outage"))
-            fixture.await("Socket loss reaches native owner") { fixture.snapshot().sessionStatus == "reconnecting" }
-            fixture.notification().actions.first { it.title == "Skip" }.actionIntent.send()
-            fixture.await("Offline Skip cancels locally without disabling listening") {
-                fixture.snapshot().playback.readingId == null && fixture.snapshot().listening != null
+            // A streaming resource cannot seek: the loss itself cuts the automatic reading and keeps listening.
+            fixture.await("Socket loss cuts the automatic reading") {
+                fixture.snapshot().let { it.sessionStatus == "reconnecting" && it.playback.readingId == null && it.listening != null }
             }
-            val resumed = fixture.resumeFrame.get(10, TimeUnit.SECONDS)
-            val replay = resumed.getJSONArray("commands")
-            assertTrue((0 until replay.length()).any { replay.getJSONObject(it).optString("type") == "skip" })
+            fixture.await("The notification drops Skip with the reading") { fixture.notification().actions.none { it.title == "Skip" } }
+            val replay = fixture.resumeFrame.get(10, TimeUnit.SECONDS).getJSONArray("commands")
+            assertTrue((0 until replay.length()).map { replay.getJSONObject(it) }.any {
+                it.optString("type") == "skip" && it.optString("reading_id") == old.getString("reading_id")
+            })
             // A delayed old response arrives before resume's state acknowledgement.
             fixture.deliverAudio(old)
             fixture.resumeGate.countDown()
-            fixture.await("Retained cancellation reconciles") { fixture.snapshot().sessionStatus == "connected" }
+            fixture.await("Recovery reconciles with a new activation") {
+                fixture.snapshot().sessionStatus == "connected" && fixture.activation != firstActivation
+            }
+            assertEquals(fixture.activation, fixture.snapshot().listening?.activationId)
             fixture.candidate(2)
             fixture.await("Later event starts once", 15000) { fixture.frames.count { it.optString("type") == "started" } == 2 }
             fixture.await("Only later event completes", 15000) { fixture.frames.any { it.optString("type") == "finished" } }
             assertEquals(2, fixture.requests.count { it.method == "GET" && it.path!!.contains("/audio/") && !it.path!!.endsWith("/ending/") })
             assertEquals(1, fixture.frames.count { it.optString("type") == "finished" })
             fixture.assertReleasedOnce()
+            fixture.notification().actions.last().actionIntent.send()
+            fixture.await("Stop all clears listener") { fixture.snapshot().listening == null }
+        }
+    }
+
+    @androidx.test.filters.MediumTest
+    @Test fun offlineNotificationSkipCancelsPreparingManualReadingWithoutReplay() {
+        ServiceFixture().use { fixture ->
+            fixture.activity.onActivity {
+                assertTrue(fixture.binding.binder.dispatch(TtsCommand.Listen(fixture.owner, ListeningScope("global", null), false,
+                    "2026-11-05T10:00:00.000000Z")).accepted)
+            }
+            fixture.await("Listening connects") { fixture.activation != null }
+            fixture.holdManualAudio = true
+            fixture.manual("offline")
+            val old = fixture.manualFrame.get(10, TimeUnit.SECONDS)
+            fixture.dismiss()
+            fixture.holdResume = true
+            assertTrue(fixture.socket!!.close(1013, "Fixture outage"))
+            // Without opened audio, the outage keeps the manual reading: Skip remains the user's control.
+            fixture.await("Socket loss keeps the preparing manual reading") {
+                fixture.snapshot().let { it.sessionStatus == "reconnecting" && it.playback.readingId == old.getString("reading_id") }
+            }
+            fixture.notification().actions.first { it.title == "Skip" }.actionIntent.send()
+            fixture.await("Offline Skip cancels locally without disabling listening") {
+                fixture.snapshot().playback.readingId == null && fixture.snapshot().listening != null
+            }
+            val replay = fixture.resumeFrame.get(10, TimeUnit.SECONDS).getJSONArray("commands")
+            assertTrue((0 until replay.length()).map { replay.getJSONObject(it) }.any {
+                it.optString("type") == "skip" && it.optString("reading_id") == old.getString("reading_id")
+            })
+            // The skipped reading's audio arrives late, before resume's state acknowledgement.
+            fixture.deliverAudio(old)
+            fixture.resumeGate.countDown()
+            fixture.await("Retained cancellation reconciles") { fixture.snapshot().sessionStatus == "connected" }
+            fixture.holdManualAudio = false
+            fixture.candidate()
+            fixture.await("Later event starts once", 15000) { fixture.frames.count { it.optString("type") == "started" } == 1 }
+            fixture.await("Only later event completes", 15000) { fixture.frames.any { it.optString("type") == "finished" } }
+            val audioReads = fixture.requests.filter { it.method == "GET" && it.path!!.contains("/audio/") && !it.path!!.endsWith("/ending/") }
+            // The fixture names each audio after its reading: the skipped one is never read.
+            assertEquals(1, audioReads.size)
+            assertFalse(audioReads.single().path!!.contains(old.getString("reading_id")))
+            fixture.await("The read audio is released once") {
+                fixture.requests.count { it.method == "DELETE" && it.path == audioReads.single().path } == 1
+            }
             fixture.notification().actions.last().actionIntent.send()
             fixture.await("Stop all clears listener") { fixture.snapshot().listening == null }
         }
