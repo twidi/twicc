@@ -2870,16 +2870,19 @@ function onChangelogClose() {
 
 .shortcut-item {
     display: flex;
-    align-items: baseline;
+    align-items: flex-start;
     gap: var(--wa-space-m);
     font-size: var(--wa-font-size-s);
     line-height: 1.6;
 }
 
+/* Pinned to the first line of the row, whatever the number of wrapped lines. */
 .shortcut-toggle {
     flex-shrink: 0;
     width: 1.25rem;
-    align-self: center;
+    height: 1.6em;
+    display: inline-flex;
+    align-items: center;
 }
 
 .shortcut-item.is-disabled .shortcut-keys,
