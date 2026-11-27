@@ -348,3 +348,25 @@ def test_unknown_keeps_source_ref_without_line_uuid():
     assert unknown.source is TriggerSource.UNKNOWN
     assert unknown.line_uuid is None
     assert unknown.source_ref == {"kind": "claude_uuid", "native_id": "c9", "turn_id": None}
+
+
+def test_forget_delivery_drops_pending_and_in_flight():
+    tracker = TurnTriggerTracker(track_lifecycle=True)
+    tracker.note_delivery("u1", TriggerCause(source=TriggerSource.ERROR_RESUME, text="<twicc-resume>go"))
+    tracker.note_delivery("u2", _shell_notice("u2"))
+    tracker.forget_delivery("u1")
+    # A later ``started`` of the rejected uuid is no TwiCC delivery any more.
+    assert _summary(tracker.on_root_activity(opened=True)) == ((TriggerSource.SHELL_NOTICE, "notice", None), ())
+    tracker.note_lifecycle("u2", "completed", None)
+    assert tracker.is_empty
+    # Unknown uuid: no-op.
+    tracker.forget_delivery("missing")
+    assert tracker.is_empty
+
+
+def test_forget_delivery_after_root_activity_drops_in_flight_only():
+    tracker = TurnTriggerTracker(track_lifecycle=True)
+    tracker.note_delivery("u1", _ordinary("u1"))
+    tracker.on_root_activity(opened=True)
+    tracker.forget_delivery("u1")
+    assert tracker.is_empty

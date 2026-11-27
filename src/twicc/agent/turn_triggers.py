@@ -131,6 +131,11 @@ class TurnTriggerTracker:
         if self._track_lifecycle:
             self._in_flight[uuid] = cause
 
+    def forget_delivery(self, uuid: str) -> None:
+        """Drop a rejected delivery: its pending cause (if still pending) and its in-flight uuid."""
+        self._pending.pop(uuid, None)
+        self._in_flight.pop(uuid, None)
+
     def note_lifecycle(self, command_uuid: str, state: str, wakeup_source: str | None) -> TriggerCause | None:
         """Handle a ``command_lifecycle`` event (spec §6, class B).
 

@@ -261,12 +261,8 @@ class HybridClaudeAgent(BaseAgent):
         completion_token = completion_token or str(uuid4())
         self._completion_start_token = completion_token
         # Before any await. No stream, no ``source_ref`` (turn triggers spec §6, hybrid mode).
-        self._turn_trigger_note_delivery(
-            completion_token, content.user_text if content is not None else text,
-            attachment_count=(
-                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
-            ),
-        )
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, content, images, documents)
+        self._turn_trigger_note_delivery(completion_token, delivered_text, attachment_count=attachment_count)
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not is_hybrid_command(text):
@@ -275,8 +271,13 @@ class HybridClaudeAgent(BaseAgent):
 
         if content is not None:
             # Synchronous refusals, before any launch or scheduling.
-            self._refuse_command_with_content(content)
-            await self._check_reference_dir(content)
+            try:
+                self._refuse_command_with_content(content)
+                await self._check_reference_dir(content)
+            except SendDeliveryError:
+                # Refused before any paste: not a turn cause (the manager does not settle it as rejected).
+                self._turn_trigger_forget_delivery(completion_token)
+                raise
 
         # The JSONL appears only when the first message is submitted; make
         # sure the watcher picks it up quickly (same as the SDK agent).
@@ -361,6 +362,7 @@ class HybridClaudeAgent(BaseAgent):
         content: AttachmentContent | None = None,
     ) -> None:
         """Background task: wait for the TUI (and any trust dialog), then paste."""
+        pasted = False
         try:
             if content is not None:
                 full_text = await self._materialize_content(content)
@@ -370,6 +372,7 @@ class HybridClaudeAgent(BaseAgent):
             if self.state == AgentState.DEAD:
                 return
             await asyncio.to_thread(hybrid_tmux.paste_text, self.session_id, full_text)
+            pasted = True
             if self.state == AgentState.DEAD:
                 return
             if self._completion_start_token is not None:
@@ -389,6 +392,9 @@ class HybridClaudeAgent(BaseAgent):
             logger.exception(
                 "First paste failed for hybrid session %s", self.session_id,
             )
+            if not pasted and self._completion_start_token is not None:
+                # Never delivered: not a turn cause.
+                self._turn_trigger_forget_delivery(self._completion_start_token)
             if self.state != AgentState.DEAD:
                 self.error = f"First paste failed: {e}"
                 self.error_ui_message = (
@@ -509,12 +515,8 @@ class HybridClaudeAgent(BaseAgent):
         """
         completion_token = completion_token or str(uuid4())
         # Before any await. No stream, no ``source_ref`` (turn triggers spec §6, hybrid mode).
-        self._turn_trigger_note_delivery(
-            completion_token, content.user_text if content is not None else text,
-            attachment_count=(
-                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
-            ),
-        )
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, content, images, documents)
+        self._turn_trigger_note_delivery(completion_token, delivered_text, attachment_count=attachment_count)
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not is_hybrid_command(text):

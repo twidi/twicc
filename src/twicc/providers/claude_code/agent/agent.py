@@ -1154,11 +1154,9 @@ class ClaudeCodeAgent(BaseAgent):
         self._state_change_callback = on_state_change
         completion_token = completion_token or str(uuid.uuid4())
         # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(prompt, content, images, documents)
         self._turn_trigger_note_delivery(
-            completion_token, content.user_text if content is not None else prompt,
-            attachment_count=(
-                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
-            ),
+            completion_token, delivered_text, attachment_count=attachment_count,
             source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
         )
         if completion_cursor is not None:
@@ -2065,9 +2063,10 @@ class ClaudeCodeAgent(BaseAgent):
 
         if msg.subtype == "task_started":
             # Owner record of every task type, before ``_new_shell_task`` pops the parent (turn triggers spec §6).
-            tool_use_id = data.get("tool_use_id")
-            parent = self._tool_use_parents.get(tool_use_id) if isinstance(tool_use_id, str) else None
-            self._turn_triggers.note_task_started(task_id, main_owned=parent is not None and parent[0] is None)
+            if not self.ephemeral:
+                tool_use_id = data.get("tool_use_id")
+                parent = self._tool_use_parents.get(tool_use_id) if isinstance(tool_use_id, str) else None
+                self._turn_triggers.note_task_started(task_id, main_owned=parent is not None and parent[0] is None)
             task_type = data.get("task_type")
             if task_type == "local_agent":
                 self._live_background_tasks[task_id] = data.get("description") or ""
@@ -2104,7 +2103,7 @@ class ClaudeCodeAgent(BaseAgent):
         # killed); ``task_updated`` with a terminal status arrives slightly
         # earlier — honour both, idempotently.
         terminal = msg.subtype == "task_notification"
-        if terminal:
+        if terminal and not self.ephemeral:
             self._turn_triggers.note_task_notification(task_id, status=data.get("status"), summary=data.get("summary"))
         if not terminal and msg.subtype == "task_updated":
             patch = data.get("patch")
@@ -2495,11 +2494,9 @@ class ClaudeCodeAgent(BaseAgent):
 
         completion_token = completion_token or str(uuid.uuid4())
         # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
+        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, content, images, documents)
         self._turn_trigger_note_delivery(
-            completion_token, content.user_text if content is not None else text, shell_notice=shell_notice,
-            attachment_count=(
-                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
-            ),
+            completion_token, delivered_text, shell_notice=shell_notice, attachment_count=attachment_count,
             source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
         )
         if completion_cursor is not None:

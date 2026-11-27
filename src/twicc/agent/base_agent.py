@@ -50,6 +50,7 @@ from .states import AGENT_START_FAILED_KILL_REASON, AgentInfo, AgentState, Pendi
 
 if TYPE_CHECKING:
     from twicc.agent.exceptions import SendDeliveryError
+    from twicc.core.services.attachments.types import AttachmentContent
     from twicc.providers.helpers import AgentSettings
 
 logger = logging.getLogger(__name__)
@@ -455,6 +456,21 @@ class BaseAgent(StopOriginMixin):
             )
         self._turn_triggers.note_delivery(token, cause)
 
+    @staticmethod
+    def _turn_trigger_delivery_text_and_count(
+        text: str, content: AttachmentContent | None, images: list[dict] | None, documents: list[dict] | None,
+    ) -> tuple[str, int]:
+        """The text and attachment count of a delivery, as ``_turn_trigger_note_delivery`` takes them."""
+        if content is not None:
+            return content.user_text, len(content.manifest.entries)
+        return text, len(images or ()) + len(documents or ())
+
+    def _turn_trigger_forget_delivery(self, token: str) -> None:
+        """Drop a rejected delivery from the pending turn causes (spec §6, class A)."""
+        if self.ephemeral:
+            return
+        self._turn_triggers.forget_delivery(token)
+
     def _turn_trigger_register(self, cause: TriggerCause | None) -> None:
         """Expect the prompt line of a new pending ``cron`` / ``wakeup`` announcement (spec §6, "Writing")."""
         if self.ephemeral or cause is None or not cause.line_uuid:
@@ -577,6 +593,7 @@ class BaseAgent(StopOriginMixin):
         if item is not None and item.status in ("accepted", "rejected") and status != item.status:
             return
         if status == "rejected":
+            self._turn_trigger_forget_delivery(token)
             self._completion_input_times.pop(token, None)
             self._timeline_input_origins.pop(token, None)
             self._timeline_outgoing_inputs = deque(
