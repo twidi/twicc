@@ -219,14 +219,18 @@ class TimelineSummarySnapshot(NamedTuple):
 
 
 def _snapshot_data(event):
-    if event.kind != TimelineKind.ASSISTANT_MESSAGE_SENT or not isinstance(event.data.get('text'), str):
+    summarizable = (TimelineKind.ASSISTANT_MESSAGE_SENT, TimelineKind.TURN_TRIGGER_RECEIVED)
+    if event.kind not in summarizable or not isinstance(event.data.get('text'), str):
         raise UiMessageError('Source is not an assistant message snapshot', 'backend.summaries.snapshotMessage')
     data = event.data
     text = data['text']
+    key = 'snapshot:' + _hash([event.id, event.provider, event.session_id])
+    if event.kind == TimelineKind.TURN_TRIGGER_RECEIVED:
+        # A trigger has no message identity: its key is its own event, whatever its scope fields and source refs.
+        return TimelineSummarySnapshot(key, text, event.session_id, (), event.provider)
     refs = tuple(NativeMessageRef(**ref) for ref in data.get('source_refs', ()))
     canonical_kind = 'claude_message' if event.provider == 'claude_code' else 'codex_item'
     identity = next((ref for ref in refs if ref.kind == canonical_kind), None)
-    key = 'snapshot:' + _hash([event.id, event.provider, event.session_id])
     if data.get('history_epoch') is not None:
         # The event carries its text and its scoped native identity: the summary is the summary of that text, and
         # the key is the chat's key whenever the message still lives in that scope. A saved result is shared through
