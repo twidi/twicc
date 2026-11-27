@@ -10,6 +10,9 @@ const HIDDEN_KINDS = new Set([
 ])
 /** The process start of a new session is part of its creation; a resume keeps its row. */
 const isCreationStart = event => event.kind === 'process.started' && event.data?.cause === 'new'
+/** The turn triggers whose message the chat already shows: a TwiCC notice, a message with attachments only. */
+const TRIGGERS_SHOWN_AS_MESSAGES = new Set(['shell_notice', 'attachments_only'])
+const isTriggerShownAsMessage = event => event.kind === 'turn_trigger.received' && TRIGGERS_SHOWN_AS_MESSAGES.has(event.data?.source)
 
 export function createSessionEventHistoryState() {
     return { status: 'idle', snapshot: null, error: null }
@@ -21,6 +24,7 @@ export function createSessionEventHistory({ sessionId, fetchPage, state = create
     let running = null, activeRequest = null
     const stopped = () => disposed || hidden || !active
     const selected = event => event.session_id === sessionId && !HIDDEN_KINDS.has(event.kind) && !isCreationStart(event)
+        && !isTriggerShownAsMessage(event)
 
     async function request(before, afterId) {
         const requestedGeneration = generation

@@ -67,8 +67,10 @@ const isMessage = computed(() => showsMessageText(props.row.event.kind))
 // carries answers.
 const hasMessageText = computed(() => isMessage.value && shownMessageText(props.row.event.kind, props.row.event.data).trim().length > 0)
 const messageExpanded = ref(false)
-const summary = useMessageSummary(() => props.row.event.kind === 'assistant_message.sent'
-    ? { event_id: props.row.event.id } : null)
+// Read aloud and summary: an assistant message, and a turn trigger with a text (it stands for the missing user message).
+const readable = computed(() => props.row.event.kind === 'assistant_message.sent'
+    || (props.row.event.kind === 'turn_trigger.received' && hasMessageText.value))
+const summary = useMessageSummary(() => readable.value ? { event_id: props.row.event.id } : null)
 const reading = computed(() => (summary.identity && speech.statusForSummary(summary.identity) !== 'idle')
     || speech.statusForText(props.row.event.data?.text) !== 'idle')
 const showSummaryButton = computed(() => summary.available
@@ -190,7 +192,7 @@ function toggleSession() {
                         aria-hidden="true"
                     ></wa-icon></button><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="neutral" class="timeline-tag">{{ tag }}</wa-tag></template>
                     <TextToSpeechButton
-                        v-if="row.event.kind === 'assistant_message.sent'"
+                        v-if="readable"
                         class="timeline-message-speech"
                         appearance="plain"
                         :text="summary.view === 'summary' ? (summary.entry?.text || '') : row.event.data.text"

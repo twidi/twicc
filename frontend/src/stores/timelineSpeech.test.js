@@ -548,6 +548,21 @@ test('stopping the current reading keeps listening and reads the next message', 
     assert.equal(h.errors.length, 0)
 })
 
+for (const finalOnly of [false, true]) {
+    test(`a turn trigger is never read automatically (final only ${finalOnly})`, async () => {
+        const h = setup(finalOnly)
+        await h.enable([])
+        const trigger = (id, source) => ({ ...message(id), kind: 'turn_trigger.received', actor: 'system', data: { source, text: `Trigger ${id}` } })
+        await h.live([trigger(3, 'cron'), trigger(2, 'background_task'), trigger(1, 'shell_notice')])
+        assert.equal(h.store.pendingCount, 0)
+        assert.equal(h.opens.length, 0)
+        if (finalOnly) return
+        // The listening still works: a message after the triggers is read.
+        await h.live([message(4)])
+        assert.equal(h.opens.at(-1).text, 'Message 4')
+    })
+}
+
 test('stopping a manual reading keeps listening', async () => {
     const h = setup()
     await h.enable([message(4), message(3)])

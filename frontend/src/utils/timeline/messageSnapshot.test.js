@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describeMessageSnapshot, shownMessageText } from './messageSnapshot.js'
+import { describeMessageSnapshot, showsMessageText, shownMessageText } from './messageSnapshot.js'
 
 test('snapshot keeps full Markdown and previews only the first text line', () => {
     const text = '**Reply**\n' + 'x'.repeat(10000)
@@ -83,4 +83,11 @@ test('shownMessageText is the text rule without parsing', () => {
     assert.equal(shownMessageText('constructor', { text: 'x' }), '')
     for (const data of [null, 'x', [], undefined]) assert.equal(shownMessageText('assistant_message.sent', data), '')
     assert.equal(describeMessageSnapshot('user_message.sent', { text: '::: Answers', answers, answers_typed_text: 'mine' }).text, 'mine')
+})
+
+test('turn triggers show their text like a user message', () => {
+    assert.ok(showsMessageText('turn_trigger.received'))
+    const vm = describeMessageSnapshot('turn_trigger.received', { source: 'cron', text: 'Check the build\nthen report' })
+    assert.deepEqual([vm.role, vm.excerpt, vm.hasMoreLines], ['user', 'Check the build…', true])
+    assert.equal(describeMessageSnapshot('turn_trigger.received', { source: 'unknown' }).expandable, false)
 })

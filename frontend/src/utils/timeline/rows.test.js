@@ -453,6 +453,12 @@ test('a turn alone with its start not on the page is kept even with nothing insi
     assert.equal(rows.filter((row) => row.type === 'event').length, 1)
 })
 
+test('a turn whose only inside event is its trigger stays visible', () => {
+    const events = [turnEv('turn.ended', 40), turnEv('turn_trigger.received', 20), turnEv('turn.started', 10)]
+    const kinds = build(events, { turnRail: true }).filter((row) => row.type === 'event').map((row) => `${row.event.kind}:${row.rail?.role}`)
+    assert.deepEqual(kinds, ['turn.ended:end', 'turn_trigger.received:inside', 'turn.started:start'])
+})
+
 test('compaction events alone do not make a turn worth a rail (the turn Codex opens for a /compact)', () => {
     const events = [
         turnEv('turn.ended', 40), turnEv('compaction.completed', 30), turnEv('compaction.requested', 20), turnEv('turn.started', 10),

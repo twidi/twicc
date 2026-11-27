@@ -1002,6 +1002,45 @@ test('speech is absent for user messages, malformed messages, and unavailable se
     assert.equal(byClass(root, 'timeline-message-speech').length, 0)
 })
 
+test('a turn trigger with a text: first line, chevron, speech and summary like a message; without a text: a plain line', async t => {
+    const pinia = createPinia()
+    const store = speechModule.useTextToSpeechStore(pinia)
+    const fields = { model: 'openai/gpt-4o-mini-tts', voice: 'alloy', response_format: 'mp3', speed: null, instructions: '' }
+    store.applyConfig({ config: { active_id: 'voice', configs: [{ id: 'voice', ...fields, validated: fields }] }, key_present: true })
+    t.after(() => speechModule._resetSpeechForTests())
+    const text = 'Check the build\n\n' + 'x'.repeat(500)
+    const root = await render(t, [make('turn_trigger.received', { actor: 'system', data: { source: 'cron', text } })], { pinia })
+    const [toggle] = byClass(root, 'timeline-message-label')
+    assert.equal(textOf(toggle), 'Cron started')
+    assert.equal(byClass(toggle, 'timeline-message-chevron')[0]?.props.name, 'chevron-down')
+    assert.equal(textOf(byClass(root, 'timeline-message-excerpt')[0]), 'Check the build…')
+    assert.equal(byClass(root, 'timeline-message-speech').length, 1)
+    assert.equal(byClass(root, 'timeline-message-summary').length, 1)
+
+    // A text shorter than the summary threshold: speech, no summary.
+    const short = await render(t, [make('turn_trigger.received', { actor: 'system', data: { source: 'background_task', text: 'Done' } })], { pinia })
+    assert.equal(byClass(short, 'timeline-message-speech').length, 1)
+    assert.equal(byClass(short, 'timeline-message-summary').length, 0)
+
+    const plainRow = await render(t, [make('turn_trigger.received', { actor: 'system', data: { source: 'wakeup' } })], { pinia })
+    assert.equal(byClass(plainRow, 'timeline-message-label').length, 0)
+    assert.equal(byClass(plainRow, 'timeline-row-message').length, 0)
+    assert.equal(byClass(plainRow, 'timeline-message-speech').length, 0)
+    assert.equal(byClass(plainRow, 'timeline-message-summary').length, 0)
+    assert.equal(textOf(byClass(plainRow, 'timeline-wording')[0]), 'Scheduled wake-up')
+})
+
+test('a user message offers no speech nor summary, even with a long text', async t => {
+    const pinia = createPinia()
+    const store = speechModule.useTextToSpeechStore(pinia)
+    const fields = { model: 'openai/gpt-4o-mini-tts', voice: 'alloy', response_format: 'mp3', speed: null, instructions: '' }
+    store.applyConfig({ config: { active_id: 'voice', configs: [{ id: 'voice', ...fields, validated: fields }] }, key_present: true })
+    t.after(() => speechModule._resetSpeechForTests())
+    const root = await render(t, [make('user_message.sent', { data: { text: 'x'.repeat(600) } })], { pinia })
+    assert.equal(byClass(root, 'timeline-message-speech').length, 0)
+    assert.equal(byClass(root, 'timeline-message-summary').length, 0)
+})
+
 test('a recycled timeline row collapses the previous message before it shows the next event', async t => {
     const context = { sessions, labelsFor: () => null, time: { locale: 'en-GB', timeZone: 'UTC' } }
     const rowFor = event => buildTimelineRows([event], { sessions, scope: { kind: 'global' }, dayKeyOf: () => 'd', dayLabelOf: () => 'Day' })

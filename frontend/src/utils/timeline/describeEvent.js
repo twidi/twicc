@@ -286,6 +286,27 @@ function describeWorkflowEnded(event, data) {
     return { icon, severity, parts: withWorkflowName(label, data, tooltip), tags: [cause], tooltip, saysAutomatic: true }
 }
 
+/** The [i18n key suffix, icon] of each turn trigger source; an unknown source uses `unknown`. */
+const TURN_TRIGGER_SOURCES = {
+    cron: ['cron', 'clock'],
+    wakeup: ['wakeup', 'stopwatch'],
+    background_task: ['backgroundTask', 'terminal'],
+    shell_notice: ['shellNotice', 'bell'],
+    cron_restore: ['cronRestore', 'rotate'],
+    cron_renewal: ['cronRenewal', 'rotate'],
+    error_resume: ['errorResume', 'rotate-right'],
+    attachments_only: ['attachmentsOnly', 'paperclip'],
+    unknown: ['unknown', 'bolt'],
+}
+
+function describeTurnTrigger(event, data) {
+    const [key, icon] = lookup(TURN_TRIGGER_SOURCES, data.source) ?? TURN_TRIGGER_SOURCES.unknown
+    const count = Number.isFinite(data.attachment_count) ? data.attachment_count : 0
+    const label = i18n.global.t(`session.timeline.turnTrigger.${key}`, { count })
+    // The wording names what started the turn: an "automatic" tag would add nothing.
+    return { icon, severity: 'neutral', parts: [text(label)], saysAutomatic: true }
+}
+
 function describeBackendStarted(event, data) {
     const version = asString(data.version)
     const label = data.machine_restarted === true ? i18n.global.t('session.timeline.backendMachineRestart') : i18n.global.t('session.timeline.backendStarted')
@@ -324,6 +345,7 @@ function describeKind(event, data, context, author) {
         }
         case 'assistant_message.sent': return { icon: 'robot', severity: 'neutral', ...plain(i18n.global.t('session.timeline.assistantMessage')) }
         case 'turn.started': return { icon: 'robot', severity: 'neutral', ...plain(i18n.global.t('session.timeline.turnStarted')) }
+        case 'turn_trigger.received': return describeTurnTrigger(event, data)
         case 'turn.ended': {
             const badge = describeBackgroundWork(data.background_work)
             // A turn stopped by an error (timeline speech error stops spec): the error icon of a process end, and its

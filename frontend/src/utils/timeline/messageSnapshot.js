@@ -20,6 +20,8 @@ const TEXT_ROLES = {
     // The instructions of a /compact, and the summary a compaction wrote.
     'compaction.requested': 'user',
     'compaction.completed': 'assistant',
+    // The prompt of a turn that no user message started (a cron, a background task end, ...).
+    'turn_trigger.received': 'user',
 }
 
 /** Whether the events of this kind show their `data.text` like a message. */

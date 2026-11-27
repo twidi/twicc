@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import { PROCESS_ENDED_REASONS, describeEvent } from './describeEvent.js'
 import { ARROW } from './eventTime.js'
+import { i18n } from '../../i18n/index.js'
 
 const TIME = { locale: 'en-GB', timeZone: 'UTC' }
 const sessions = {
@@ -526,4 +527,27 @@ test('a user message with async answers carries them', () => {
     assert.equal(words(vm), 'User message')
     assert.equal(vm.answers.length, 1)
     assert.equal(vm.answers[0].outcomeLabel, 'Not answered')
+})
+
+test('turn trigger wording and icon per source', () => {
+    const cases = [
+        ['cron', 'cron', 'clock'], ['wakeup', 'wakeup', 'stopwatch'], ['background_task', 'backgroundTask', 'terminal'],
+        ['shell_notice', 'shellNotice', 'bell'], ['cron_restore', 'cronRestore', 'rotate'], ['cron_renewal', 'cronRenewal', 'rotate'],
+        ['error_resume', 'errorResume', 'rotate-right'], ['unknown', 'unknown', 'bolt'],
+    ]
+    for (const [source, key, icon] of cases) {
+        const vm = describe('turn_trigger.received', { actor: 'system', data: { source } })
+        assert.equal(words(vm), i18n.global.t(`session.timeline.turnTrigger.${key}`), source)
+        assert.deepEqual([vm.icon, vm.severity], [icon, 'neutral'], source)
+        // The wording already says the turn started on its own: no "automatic" tag.
+        assert.deepEqual(vm.tags, [], source)
+    }
+    assert.equal(i18n.global.t('session.timeline.turnTrigger.cron'), 'Cron started')
+    const attachments = describe('turn_trigger.received', { actor: 'user', via: 'ui', data: { source: 'attachments_only', attachment_count: 3 } })
+    assert.deepEqual([words(attachments), attachments.icon], ['Message with attachments only (3)', 'paperclip'])
+    // A future or missing source: the wording of an unknown cause.
+    for (const data of [{ source: 'later' }, {}, { source: 'constructor' }]) {
+        const vm = describe('turn_trigger.received', { actor: 'system', data })
+        assert.deepEqual([words(vm), vm.icon], ['Turn started automatically', 'bolt'])
+    }
 })

@@ -134,6 +134,18 @@ test('message snapshots have no chat row in initial history or live updates', as
     assert.deepEqual(f.state.snapshot.events.map(e => e.id), [1, 403])
 })
 
+test('a turn trigger has a chat row only when no message of the chat already stands for it', async () => {
+    const f = fixture(), trigger = (id, source) => ({ ...event(id), kind: 'turn_trigger.received', data: { source, text: 'x' } })
+    await initial(f, [trigger(1, 'cron'), trigger(2, 'shell_notice'), trigger(3, 'attachments_only'), trigger(4, 'background_task'),
+        trigger(5, 'wakeup'), trigger(6, 'cron_restore'), trigger(7, 'cron_renewal'), trigger(8, 'error_resume'), trigger(9, 'unknown')])
+    assert.deepEqual(f.state.snapshot.events.map(e => e.id), [1, 4, 5, 6, 7, 8, 9])
+
+    f.controller.notifyLatest(402); await tick()
+    f.requests.at(-1).resolve(body([trigger(401, 'shell_notice'), trigger(402, 'cron')], { latest_id: 402 }))
+    await f.controller.idle()
+    assert.deepEqual(f.state.snapshot.events.map(e => e.id), [1, 4, 5, 6, 7, 8, 9, 402])
+})
+
 test('a session older than the timeline: its first recorded start is a resume and keeps its row', async () => {
     const f = fixture(), kind = (id, k, data = {}) => ({ ...event(id), kind: k, data })
     await initial(f, [kind(1, 'session.created'), kind(2, 'process.started', { cause: 'resume' })])
