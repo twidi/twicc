@@ -267,7 +267,7 @@ def fresh_process_state(monkeypatch):
     these process caches together, while each title queue and directory map
     gets its own container. Keep the same reset at teardown.
     """
-    from twicc import projects, synced_settings, title_auto_task
+    from twicc import pending_session_attributes, projects, synced_settings, title_auto_task
     from twicc.core.content_storage.cold_cache import reset_cold_cache
     from twicc.core.content_storage.dictionaries import reset_dictionary_cache
     from twicc.core.services import question_live_set
@@ -286,6 +286,9 @@ def fresh_process_state(monkeypatch):
     monkeypatch.setattr(title_auto_task, "_running", set())
     monkeypatch.setattr(title_auto_task, "_wake", None)
     monkeypatch.setattr(projects, "_project_directories", {})
+    # The watcher drops a pending entry when the row commits: never inside a
+    # test's rolled-back transaction, so an entry can outlive its test.
+    monkeypatch.setattr(pending_session_attributes, "_pending", {})
     yield
     clear_caches()
 

@@ -728,7 +728,10 @@ class BaseSessionsWatcher:
         ``compute_version`` are read from the compute singleton, so the
         owning provider stays in one place.
         """
-        from twicc.pending_session_attributes import pop_pending_session_attributes
+        from twicc.pending_session_attributes import (
+            get_pending_session_attributes,
+            pop_pending_session_attributes,
+        )
 
         from twicc.core.content_storage.ingestion import initialize_ingestion_session
         from twicc.core.content_storage.policy import CONTENT_STORAGE_VERSION
@@ -771,8 +774,14 @@ class BaseSessionsWatcher:
             for field, value in agent_settings._asdict().items():
                 if value is not None:
                     kwargs[field] = value
-        pending = pop_pending_session_attributes(parsed.session_id)
+        pending = get_pending_session_attributes(parsed.session_id)
         if pending is not None:
+            # The entry stays until the row is committed (the outermost commit
+            # when a caller holds its own atomic block): before that, a reader
+            # on another connection does not see the row and must still find
+            # the entry. A failed creation keeps it for the next attempt.
+            session_id = parsed.session_id
+            transaction.on_commit(lambda: pop_pending_session_attributes(session_id))
             kwargs["hidden"] = pending.hidden
             kwargs["mute_on_user_turn"] = pending.mute_on_user_turn
             kwargs["tree_detached"] = pending.tree_detached

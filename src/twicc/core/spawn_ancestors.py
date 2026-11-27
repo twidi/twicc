@@ -21,14 +21,12 @@ _cache: dict[str, tuple[str, ...]] = {}
 
 def _parent_of(session_id: str) -> tuple[str | None, bool]:
     """``(spawned_by id or None, read from a row)``."""
-    from twicc.core.models import Session
-    from twicc.pending_session_attributes import get_pending_session_attributes
+    from twicc.pending_session_attributes import read_creation_attributes
 
-    row = Session.objects.filter(pk=session_id).values_list("spawned_by_id").first()
-    if row is not None:
-        return row[0], True
-    pending = get_pending_session_attributes(session_id)
-    return (pending.spawned_by_id if pending else None), False
+    found = read_creation_attributes(session_id, ("spawned_by_id",))
+    if found is None:
+        return None, False
+    return found.values["spawned_by_id"], found.from_row
 
 
 def get_spawn_ancestors(session_id: str) -> tuple[str, ...]:

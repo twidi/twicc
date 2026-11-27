@@ -208,6 +208,49 @@ def test_active_processes_carries_the_chain_and_drops_pending_hidden(project):
     assert by_id["pending-visible"]["spawn_ancestors"] == ["worker", "manager", "root"]
 
 
+def test_active_processes_drops_a_hidden_session_whose_row_commits_between_its_final_reads(project, monkeypatch):
+    """The final cut finds no row, then the watcher commits the row and drops the
+    pending entry, then the cut looks for the entry: the row must answer."""
+    from twicc import pending_session_attributes
+
+    _tree(project)
+    armed = []
+
+    class CommitOnLookup(dict):
+        def get(self, key, default=None):
+            if armed and key == "new-hidden":
+                armed.clear()
+                _session(project, "new-hidden", hidden=True)
+                self.pop(key, None)
+            return super().get(key, default)
+
+    monkeypatch.setattr(pending_session_attributes, "_pending", CommitOnLookup())
+    set_pending_session_attributes("new-hidden", hidden=True)
+    registry = Mock()
+    registry.get_active_agents.return_value = [_info("root"), _info("new-hidden")]
+    helpers = SimpleNamespace(enrich_agent_state=AsyncMock())
+
+    async def display_then_arm(serialized):
+        armed.append(True)  # between the first pass and the final cut
+        return {}
+
+    async def scenario():
+        comm = _communicator()
+        await comm.connect()
+        msg = await _collect(comm, "active_processes")
+        await _close(comm)
+        return msg
+
+    with patch("twicc.asgi.get_agent_manager_registry", return_value=registry), \
+            patch("twicc.asgi.get_provider_helpers", return_value=helpers), \
+            patch("twicc.asgi.get_bulk_session_and_project_display", new=display_then_arm):
+        msg = asyncio.run(scenario())
+
+    assert not armed, "the final cut never looked for the pending entry"
+    assert msg is not None
+    assert [p["session_id"] for p in msg["processes"]] == ["root"]
+
+
 def test_active_processes_drops_a_session_hidden_during_the_snapshot(project):
     """The snapshot awaits the display/enrichment lookups between its first and
     final passes; a session hidden in between must not ride along."""

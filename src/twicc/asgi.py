@@ -689,17 +689,13 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             def final_snapshot(infos):
                 # The hidden cut is re-done here, in one sync call: during the
                 # awaits above, a session may have been hidden, or a session
-                # created hidden may have got its row (the watcher pops its
-                # pending entry and creates the row on this same thread, so
-                # the two reads below cannot straddle that).
-                from twicc.core.models import Session
+                # created hidden may have got its row. read_hidden_session_ids
+                # reads rows and pending entries in an order that cannot miss
+                # both while the watcher creates a row.
+                from twicc.pending_session_attributes import read_hidden_session_ids
 
-                ids = [info.session_id for info in infos]
-                hidden_now = set(Session.objects.filter(id__in=ids, hidden=True).values_list("id", flat=True))
-                kept = [
-                    info for info in infos
-                    if info.session_id not in hidden_now and not is_pending_hidden(info.session_id)
-                ]
+                hidden_now = read_hidden_session_ids(info.session_id for info in infos)
+                kept = [info for info in infos if info.session_id not in hidden_now]
                 # Same field as the process_state broadcast (Orchestration tab).
                 ancestors = {
                     info.session_id: get_spawn_ancestors(info.session_id)

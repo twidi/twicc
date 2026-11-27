@@ -9,6 +9,27 @@ from asgiref.sync import sync_to_async
 logger = logging.getLogger(__name__)
 
 
+def read_spawn_root_id(session_id: str, pending_id: str | None) -> str | None:
+    """The orchestration root of a session: its row, else its pending entry (sync, any thread).
+
+    The Session row is authoritative on resume. During a fresh start it may
+    not exist yet, or not be committed yet, so the pending attributes answer
+    (:func:`twicc.pending_session_attributes.read_creation_attributes`).
+    Codex's pending entry is still keyed by the draft id (``pending_id``) at
+    this point; a row with no root also falls back to that entry.
+    """
+    from twicc.pending_session_attributes import get_pending_session_attributes, read_creation_attributes
+
+    found = read_creation_attributes(session_id, ("spawn_root_id",), pending_id=pending_id)
+    if found is None:
+        return None
+    spawn_root_id = found.values["spawn_root_id"]
+    if spawn_root_id is None and found.from_row:
+        pending = get_pending_session_attributes(pending_id or session_id)
+        spawn_root_id = pending.spawn_root_id if pending else None
+    return spawn_root_id
+
+
 async def resolve_and_create_work_dirs(
     session_id: str,
     *,
@@ -30,9 +51,7 @@ async def resolve_and_create_work_dirs(
     best-effort: an unsafe id or failed ``mkdir`` is logged and omitted so a
     filesystem problem never aborts agent startup.
     """
-    from twicc.core.models import Session
     from twicc.paths import get_artifacts_dir, get_scratch_dir
-    from twicc.pending_session_attributes import get_pending_session_attributes
 
     def _build() -> list[str]:
         # (root, segment) pairs to grant. ``segment`` is a session id used as
@@ -43,18 +62,7 @@ async def resolve_and_create_work_dirs(
             (get_scratch_dir(), session_id),
         ]
 
-        # The Session row is authoritative on resume. During a fresh start it
-        # may not exist yet, so fall back to the pending attributes. Codex's
-        # pending entry is still keyed by the draft id at this point.
-        spawn_root_id = (
-            Session.objects
-            .filter(id=session_id)
-            .values_list("spawn_root_id", flat=True)
-            .first()
-        )
-        if spawn_root_id is None:
-            pending = get_pending_session_attributes(pending_id or session_id)
-            spawn_root_id = pending.spawn_root_id if pending else None
+        spawn_root_id = read_spawn_root_id(session_id, pending_id)
         if spawn_root_id and spawn_root_id != session_id:
             candidates.append((get_scratch_dir(), spawn_root_id))
 

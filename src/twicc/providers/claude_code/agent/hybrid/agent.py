@@ -1535,20 +1535,10 @@ class HybridClaudeAgent(BaseAgent):
     # ------------------------------------------------------------------
 
     def _read_system_prompt_addendum(self) -> str | None:
-        """Same dual read as the SDK agent: Session row, else pending buffer."""
-        from twicc.core.models import Session
-        from twicc.pending_session_attributes import get_pending_session_attributes
+        """Same read as the SDK agent: Session row, else pending buffer, else the row again."""
+        from twicc.pending_session_attributes import read_system_prompt_addendum
 
-        row = (
-            Session.objects
-            .filter(id=self.session_id)
-            .only("system_prompt_addendum")
-            .first()
-        )
-        if row is not None:
-            return row.system_prompt_addendum
-        pending = get_pending_session_attributes(self.session_id)
-        return pending.system_prompt_addendum if pending else None
+        return read_system_prompt_addendum(self.session_id)
 
     async def _resolve_temp_title(self, text: str) -> str:
         """Title for ``-n``: pending/stored title, else the prompt prefix.

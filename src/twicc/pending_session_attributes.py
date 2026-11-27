@@ -14,16 +14,25 @@ buffer.
 
 - :func:`set_pending_session_attributes` is called by the create-session
   service before the manager spawns the agent process;
-- :func:`pop_pending_session_attributes` is called by the watcher when
-  it creates the row, and the values are forwarded to
-  ``Session.objects.create(...)``.
+- the watcher reads the entry when it creates the row, forwards the values
+  to ``Session.objects.create(...)``, and drops the entry only once that
+  transaction commits.
 
 The absence of a pending entry is signalled by ``None``.
+
+A reader on any thread that wants the row's value when the row exists reads
+the row, else the entry, else the row again (:func:`read_creation_attributes`,
+:func:`read_hidden_session_ids`). Until the commit, a reader on another
+connection does not see the row, and the entry is still there. Just after the
+commit the entry goes away, and the second row read sees the row. A reader that
+wants the creation-time values reads the entry first, then the row
+(``twicc.agent.base_agent.read_baseline_attributes``).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from twicc.request_origin import RequestOrigin
@@ -125,9 +134,10 @@ def get_pending_session_attributes(
 ) -> PendingSessionAttributes | None:
     """Read the pending attributes without consuming them, or ``None``.
 
-    Use this from code that needs to look at the values before the watcher
-    consumes them at row creation (e.g. composing the system prompt addendum
-    at agent start time, when the ``Session`` row does not exist yet).
+    Use this from code that needs the creation-time values before the row
+    exists (e.g. composing the system prompt addendum at agent start time).
+    The watcher drops the entry once it commits the row: a reader that must
+    also see that row uses :func:`read_creation_attributes`.
     """
     return _pending.get(session_id)
 
@@ -136,6 +146,45 @@ def is_pending_hidden(session_id: str) -> bool:
     """Whether a session with no row yet was created hidden."""
     pending = _pending.get(session_id)
     return pending is not None and pending.hidden
+
+
+class CreationAttributes(NamedTuple):
+    # Field name -> value, from the row or from the pending entry.
+    values: dict
+    # False when the values come from the pending entry: the row does not exist
+    # yet (or is not committed yet), so a caller must not cache them.
+    from_row: bool
+
+
+def read_creation_attributes(
+    session_id: str, fields: tuple[str, ...], *, pending_id: str | None = None,
+) -> CreationAttributes | None:
+    """Read creation attributes of a session from its row, else from its pending entry (sync, any thread).
+
+    ``fields`` are names shared by the ``Session`` row and
+    :class:`PendingSessionAttributes` (``hidden``, ``spawn_root_id``, ...).
+    ``pending_id`` is the key of the pending entry when it differs from the
+    session id (Codex draft id). ``None`` when neither the row nor an entry
+    exists.
+
+    The row is read again when no entry is found: the watcher drops the entry
+    just after its commit, so a reader that missed the row before the commit
+    and the entry after it finds the row on that second read. The row stays
+    authoritative whenever it is visible.
+    """
+    from twicc.core.models import Session
+
+    def from_row() -> CreationAttributes | None:
+        row = Session.objects.filter(pk=session_id).values_list(*fields).first()
+        return None if row is None else CreationAttributes(dict(zip(fields, row)), from_row=True)
+
+    found = from_row()
+    if found is not None:
+        return found
+    pending = _pending.get(pending_id or session_id)
+    if pending is not None:
+        return CreationAttributes({field: getattr(pending, field) for field in fields}, from_row=False)
+    return from_row()
 
 
 class SessionVisibilityFlags(NamedTuple):
@@ -147,27 +196,51 @@ class SessionVisibilityFlags(NamedTuple):
 
 
 def read_session_visibility_flags(session_id: str) -> SessionVisibilityFlags:
-    """Read ``hidden`` / ``mute_on_user_turn`` for a live session (sync).
+    """Read ``hidden`` / ``mute_on_user_turn`` for a live session (sync, any thread).
 
     The row only appears when the watcher ingests the first JSONL line, so a
     session created hidden reads as visible until then — and every broadcast
     it makes in that window escapes the hidden gates. The pending entry holds
-    the creation-time flags for exactly that window.
+    the creation-time flags for exactly that window
+    (:func:`read_creation_attributes`).
+    """
+    found = read_creation_attributes(session_id, ("hidden", "mute_on_user_turn"))
+    if found is None:
+        return SessionVisibilityFlags(hidden=False, mute_on_user_turn=False, from_row=False)
+    return SessionVisibilityFlags(
+        hidden=bool(found.values["hidden"]),
+        mute_on_user_turn=found.values["mute_on_user_turn"] is True,
+        from_row=found.from_row,
+    )
 
-    The watcher pops the entry and creates the row in one sync call
-    (``create_session_sync``, run through thread-sensitive ``sync_to_async``),
-    and this reader runs the same way, on the same thread: a read can never
-    fall between the pop and the row.
+
+def read_hidden_session_ids(session_ids: Iterable[str]) -> set[str]:
+    """The hidden ones among ``session_ids``, with the pending flag for a session with no row (sync, any thread).
+
+    Same order of reads as :func:`read_creation_attributes`, for many sessions:
+    the rows, then the pending entries of the sessions with no row, then the
+    rows again for the sessions with neither.
     """
     from twicc.core.models import Session
 
-    row = Session.objects.filter(pk=session_id).values_list("hidden", "mute_on_user_turn").first()
-    if row is not None:
-        hidden, mute_on_user_turn = row
-        return SessionVisibilityFlags(hidden=bool(hidden), mute_on_user_turn=mute_on_user_turn is True, from_row=True)
-    pending = _pending.get(session_id)
-    if pending is None:
-        return SessionVisibilityFlags(hidden=False, mute_on_user_turn=False, from_row=False)
-    return SessionVisibilityFlags(
-        hidden=pending.hidden, mute_on_user_turn=pending.mute_on_user_turn is True, from_row=False,
-    )
+    ids = list(dict.fromkeys(session_ids))
+    rows = dict(Session.objects.filter(id__in=ids).values_list("id", "hidden"))
+    hidden = {session_id for session_id, is_hidden in rows.items() if is_hidden}
+    unresolved = []
+    for session_id in ids:
+        if session_id in rows:
+            continue
+        pending = _pending.get(session_id)
+        if pending is None:
+            unresolved.append(session_id)
+        elif pending.hidden:
+            hidden.add(session_id)
+    if unresolved:
+        hidden.update(Session.objects.filter(id__in=unresolved, hidden=True).values_list("id", flat=True))
+    return hidden
+
+
+def read_system_prompt_addendum(session_id: str) -> str | None:
+    """The TwiCC system-prompt addendum of a session: its row, else its pending entry (sync, any thread)."""
+    found = read_creation_attributes(session_id, ("system_prompt_addendum",))
+    return found.values["system_prompt_addendum"] if found is not None else None

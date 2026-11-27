@@ -62,6 +62,26 @@ BackgroundWorkCallback = Callable[["BaseAgent", "dict | None"], Coroutine[Any, A
 _CRASH_KILL_REASONS = frozenset({"error", "auth_required", "startup-failed", AGENT_START_FAILED_KILL_REASON})
 
 
+def read_baseline_attributes(session_id: str, pending_id: str | None) -> tuple[bool, dict]:
+    """``hidden`` and ``annotations`` that went into a fresh start's addendum (sync, any thread).
+
+    The addendum was composed from the pending entry (keyed by ``pending_id``
+    for a Codex draft), so the entry answers first. The watcher drops the entry
+    only after it commits the row, so a missing entry means the row is
+    readable, or that the session never had an entry.
+    """
+    from twicc.core.models import Session
+    from twicc.pending_session_attributes import get_pending_session_attributes
+
+    pending = get_pending_session_attributes(pending_id or session_id)
+    if pending is not None:
+        return bool(pending.hidden), pending.annotations or {}
+    row = Session.objects.filter(pk=session_id).values_list("hidden", "annotations").first()
+    if row is None:
+        return False, {}
+    return bool(row[0]), row[1] or {}
+
+
 class TimelineInputSnapshot(NamedTuple):
     token: str
     ref: NativeMessageRef | None
@@ -1916,13 +1936,10 @@ class BaseAgent(StopOriginMixin):
         rather than allowed to abort agent startup.
         """
         from twicc.agent.system_prompt import seed_environment_baseline
-        from twicc.pending_session_attributes import get_pending_session_attributes
 
-        try:
-            pending = get_pending_session_attributes(pending_id or self.session_id)
-            hidden = bool(pending.hidden) if pending else False
-            annotations = (pending.annotations if pending else None) or {}
-            await sync_to_async(seed_environment_baseline)(
+        def seed() -> None:
+            hidden, annotations = read_baseline_attributes(self.session_id, pending_id)
+            seed_environment_baseline(
                 baseline_session_id=self.session_id,
                 provider=self.provider,
                 project_id=self.project_id,
@@ -1930,6 +1947,9 @@ class BaseAgent(StopOriginMixin):
                 hidden=hidden,
                 annotations=annotations,
             )
+
+        try:
+            await sync_to_async(seed)()
         except Exception:
             with provider_log_context(self.provider):
                 self._logger.warning(

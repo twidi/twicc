@@ -20,10 +20,11 @@ Three parts:
 
 The callers (Claude Code agent, Codex manager) supply primitives rather than a
 ``Session`` row because the row may not exist yet at start time — it is
-created by the watcher when the JSONL first appears. Use
-:func:`twicc.pending_session_attributes.get_pending_session_attributes` to
-peek at ``hidden`` / ``spawned_by_id`` / ``annotations`` stashed by the
-create-session service.
+created by the watcher when the JSONL first appears. The values stashed by
+the create-session service (``hidden`` / ``spawned_by_id`` / ``annotations``)
+live in :mod:`twicc.pending_session_attributes` until that row commits; read
+them with :func:`twicc.pending_session_attributes.read_creation_attributes`
+when the row, once visible, must win.
 
 Codex caveat: ``developer_instructions`` lands in the thread rollout at
 ``thread_start`` and is not re-sent on ``thread_resume``. The dynamic block

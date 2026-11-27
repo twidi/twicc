@@ -54,11 +54,10 @@ from twicc.agent.start_failure import classify_start_failure
 from twicc.agent.states import AGENT_START_FAILED_KILL_REASON, build_background_work
 from twicc.context_injection import apply_goal_instruction, apply_pending_context
 from twicc.core.enums import Provider
-from twicc.core.models import Session
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
-from twicc.pending_session_attributes import get_pending_session_attributes
+from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 from twicc.providers.helpers import AgentSettings
 from twicc.providers.stop_errors import claude_stop_error
@@ -1300,19 +1299,7 @@ class ClaudeCodeAgent(BaseAgent):
             # created before the column existed leave it as ``None``;
             # in that case we omit ``append`` entirely so the SDK behaves
             # exactly as it did before the addendum feature.
-            def _read_system_prompt_addendum() -> str | None:
-                row = (
-                    Session.objects
-                    .filter(id=self.session_id)
-                    .only("system_prompt_addendum")
-                    .first()
-                )
-                if row is not None:
-                    return row.system_prompt_addendum
-                pending = get_pending_session_attributes(self.session_id)
-                return pending.system_prompt_addendum if pending else None
-
-            system_prompt_append = await sync_to_async(_read_system_prompt_addendum)()
+            system_prompt_append = await sync_to_async(read_system_prompt_addendum)(self.session_id)
 
             system_prompt_option: dict[str, Any] = {
                 "type": "preset",

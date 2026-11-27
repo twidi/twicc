@@ -38,6 +38,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def read_hybrid_flag(session_id: str) -> bool:
+    """Hybrid flag of a session: its row, else its pending entry (sync, any thread)."""
+    from twicc.pending_session_attributes import read_creation_attributes
+
+    found = read_creation_attributes(session_id, ("hybrid",))
+    return bool(found.values["hybrid"]) if found is not None else False
+
+
 # Deaths that must NOT trigger the runtime cron restart: every deliberate stop
 # (a human asked for it — see :data:`DELIBERATE_STOP_REASONS`) plus ``shutdown``
 # (TwiCC is going down; the boot-time restart takes over on the next start).
@@ -1107,22 +1116,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         Same dual lookup as the system-prompt addendum — a brand-new session
         has no row until the watcher ingests its first JSONL line.
         """
-        from twicc.core.models import Session
-        from twicc.pending_session_attributes import get_pending_session_attributes
-
-        def _read() -> bool | None:
-            return (
-                Session.objects
-                .filter(id=session_id)
-                .values_list("hybrid", flat=True)
-                .first()
-            )
-
-        hybrid = await asyncio.to_thread(_read)
-        if hybrid is not None:
-            return hybrid
-        pending = get_pending_session_attributes(session_id)
-        return bool(pending.hybrid) if pending else False
+        return await asyncio.to_thread(read_hybrid_flag, session_id)
 
     async def _create_agent(
         self,
