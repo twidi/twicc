@@ -35,11 +35,12 @@ from twicc.agent.auto_deny import (
 )
 from twicc.agent.shell_notice import OwnerFacts, ShellLookup, ShellNoticeState, ShellResolution
 from twicc.agent.stop_origin import StopOriginMixin
+from twicc.agent.turn_triggers import TriggerCause, TriggerSource, TurnTriggerTracker, classify_delivery
 from twicc.agent.work_dir_autoapprove import all_targets_within_work_dirs
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.approval_timeout import read_approval_timeout
 from twicc.backend_stop import backend_stop_requested, is_external_exit_status
-from twicc.context_injection import clear_context, reconcile, reset_baseline
+from twicc.context_injection import clear_context, reconcile, reset_baseline, strip_context_blocks
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
 from twicc.providers.stop_errors import CRASH
@@ -318,6 +319,13 @@ class BaseAgent(StopOriginMixin):
         self._timeline_input_origins: dict[str, RequestOrigin] = {}
         self._timeline_outgoing_inputs: deque[TimelineInputSnapshot] = deque(maxlen=12)
         self._state_revision = 0
+        # Turn triggers (spec 2026-11-27-timeline-turn-triggers §6). The SDK Claude agent tracks lifecycles.
+        self._turn_triggers = TurnTriggerTracker(track_lifecycle=False)
+        # turn_id → the cause chosen at its opening, until the opening transaction commits. Popped in
+        # ``transaction.on_commit`` on the worker thread: the event loop reads single keys only.
+        self._turn_trigger_chosen: dict[str, TriggerCause] = {}
+        # The expected prompt line uuids this agent registered in ``LINE_EXPECTATIONS``.
+        self._turn_trigger_expected: set[str] = set()
 
     # ------------------------------------------------------------------
     # State machine
@@ -421,6 +429,69 @@ class BaseAgent(StopOriginMixin):
                 self._timeline_input_refs.pop(token, None)
                 self._timeline_input_origins.pop(token, None)
 
+    def _turn_trigger_note_delivery(
+        self, token: str, text: str, *, shell_notice: bool = False, attachment_count: int = 0,
+        source_ref: dict | None = None,
+    ) -> None:
+        """Note a TwiCC delivery as a pending turn cause (spec 2026-11-27-timeline-turn-triggers §6, class A).
+
+        Sync: providers call it right after the token is set, before any await. An ordinary delivery is a
+        cause without a source: it stands for the user message and blocks any trigger of its turn.
+        """
+        if self.ephemeral:
+            return
+        source = classify_delivery(text, shell_notice=shell_notice, attachment_count=attachment_count)
+        if source is None:
+            cause = TriggerCause(None, key=token)
+        else:
+            attachments_only = source == TriggerSource.ATTACHMENTS_ONLY
+            origin = None
+            if source in (TriggerSource.ATTACHMENTS_ONLY, TriggerSource.ERROR_RESUME):
+                origin = (self._timeline_input_origins.get(token) or capture_origin())._asdict()
+            cause = TriggerCause(
+                source, text=None if attachments_only else strip_context_blocks(text),
+                attachment_count=attachment_count if attachments_only else None,
+                source_ref=source_ref, origin=origin, key=token,
+            )
+        self._turn_triggers.note_delivery(token, cause)
+
+    def _turn_trigger_register(self, cause: TriggerCause | None) -> None:
+        """Expect the prompt line of a new pending ``cron`` / ``wakeup`` announcement (spec §6, "Writing")."""
+        if self.ephemeral or cause is None or not cause.line_uuid:
+            return
+        from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
+
+        LINE_EXPECTATIONS.expect(self.session_id, cause.line_uuid)
+        self._turn_trigger_expected.add(cause.line_uuid)
+
+    def _turn_trigger_discard(self, line_uuids: Iterable[str | None]) -> None:
+        """End the given expectations of this agent (a uuid the slice already ended is a no-op)."""
+        uuids = [line_uuid for line_uuid in line_uuids if line_uuid]
+        if not uuids:
+            return
+        from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
+
+        LINE_EXPECTATIONS.discard_many(self.session_id, uuids)
+        self._turn_trigger_expected.difference_update(uuids)
+
+    def _turn_trigger_root_activity(self, previous: CompletionSnapshot, snapshot: CompletionSnapshot) -> None:
+        """Choose the trigger of an opened turn and drop the other pending causes (spec §6, "Pending causes").
+
+        Sync, before any await: the choice must be stored before the opening snapshot is queued.
+        """
+        if self.ephemeral:
+            return
+        opened = snapshot.turn_id != previous.turn_id
+        outcome = self._turn_triggers.on_root_activity(opened=opened)
+        self._turn_trigger_discard(cause.line_uuid for cause in outcome.dropped)
+        if not opened:
+            return
+        # An opening ends every expectation of an earlier turn, armed or not; only the new trigger's stays.
+        keep = outcome.trigger.line_uuid if outcome.trigger is not None else None
+        self._turn_trigger_discard(uuid for uuid in tuple(self._turn_trigger_expected) if uuid != keep)
+        if outcome.trigger is not None:
+            self._turn_trigger_chosen[snapshot.turn_id] = outcome.trigger
+
     def _completion_activity(self, *, first_ref: NativeMessageRef | None = None) -> None:
         """Record actual root work before the provider yields control."""
         from django.utils import timezone
@@ -444,6 +515,7 @@ class BaseAgent(StopOriginMixin):
                 opened_at, self._completion_source_floor,
                 self._completion_storage_incarnation, self._completion_history_epoch,
             )
+        self._turn_trigger_root_activity(previous, snapshot)
         for token, (turn_id, cursor, status) in tuple(self._completion_inputs.items()):
             if turn_id is None and status != "rejected":
                 self._completion_inputs[token] = CompletionInput(snapshot.turn_id, cursor, status)
@@ -1133,6 +1205,13 @@ class BaseAgent(StopOriginMixin):
             # first check saw the task already done. Signal
             # ``wait_for_dead()`` only after the inner is genuinely
             # terminal.
+            # The DEAD notification drained the completion tasks: end this
+            # agent's expected trigger lines before a successor of the same
+            # session can start (turn triggers spec §6, "Restart and loss").
+            try:
+                self._turn_trigger_discard(tuple(self._turn_trigger_expected))
+            except Exception:
+                self._logger.exception("Turn trigger cleanup failed for session %s", self.session_id)
             self._dead_callback_done_event.set()
         # If we entered the helper with an outer cancel already pending
         # (``cancelling() > 0`` at entry) AND the eager task factory

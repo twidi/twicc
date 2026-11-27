@@ -1,5 +1,6 @@
 """The ``turn_trigger.received`` writer and the expected cron / wake-up prompt lines (spec 2026-11-27 §5, §6, §8)."""
 
+import logging
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from tests.timeline_helpers import log_records_of
 from twicc.agent.turn_triggers import TriggerCause, TriggerSource
 from twicc.core.models import Project, Session, TimelineEvent
 from twicc.core.services.timeline_triggers import (
@@ -204,14 +206,15 @@ def test_empty_prompt_text_is_absent(session, django_capture_on_commit_callbacks
     assert "text" not in event.data
 
 
-def test_record_turn_trigger_skips_a_cause_without_source(session, caplog):
+def test_record_turn_trigger_skips_a_cause_without_source(session):
     cause = TriggerCause(source=None, key="ordinary")
 
-    with caplog.at_level("WARNING", logger="twicc.core.services.timeline_triggers"):
+    # A handler on the logger itself: an earlier logging config of the suite can disable it for caplog.
+    with log_records_of(logging.getLogger("twicc.core.services.timeline_triggers")) as records:
         assert record_turn_trigger(make_write(session, cause), text="hello") is None
 
     assert trigger_events(session) == []
-    assert "without a source" in caplog.text
+    assert any("without a source" in record.getMessage() for record in records)
 
 
 def test_arm_is_a_no_op_for_a_line_no_longer_expected(session):

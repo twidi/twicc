@@ -12,13 +12,16 @@ import logging
 from typing import NamedTuple
 from datetime import datetime
 
+from django.db import transaction
 from django.utils import timezone
 
 from twicc.agent.auto_deny import AUTO_DENY_DELAY_SECONDS
 from twicc.agent.states import DELIBERATE_STOP_REASONS, AgentState
 from twicc.core.models import TimelineActor, TimelineKind, TimelineEvent
 from twicc.agent.completion_types import CompletionSnapshot
+from twicc.agent.turn_triggers import TriggerSource
 from twicc.core.services.session_timeline import latest_event_id, record_event_sync
+from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS, TriggerWrite, record_turn_trigger
 from twicc.core.timeline import process_transition_events
 from twicc.request_origin import DEFAULT_ORIGIN, SYSTEM_ORIGIN, RequestOrigin
 
@@ -98,8 +101,62 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
         data=data, reason=reason, dedupe_key=key)
     from twicc.core.services.timeline_decisions import _wake_after_commit
     _wake_after_commit()
-    return event.pk if event is not None else TimelineEvent.objects.filter(
+    if event is not None:
+        if kind == TimelineKind.TURN_STARTED:
+            # Only the publication that creates the row writes its trigger (turn triggers spec §5).
+            opening = getattr(agent, "_completion_openings", {}).get(snapshot.turn_id)
+            scope = (opening[2], opening[3]) if opening else (None, None)
+            write_opening_trigger(agent, snapshot.turn_id, occurred_at, scope)
+        return event.pk
+    found = TimelineEvent.objects.filter(
         session_id=agent.session_id, dedupe_key=key, kind=kind, occurred_at=occurred_at).values_list("id", flat=True).first()
+    if found is not None and kind == TimelineKind.TURN_STARTED:
+        # The publication that created the row handled the trigger: never write a second one.
+        _pop_chosen_on_commit(agent, snapshot.turn_id)
+    return found
+
+
+def _pop_chosen_on_commit(agent, turn_id: str) -> None:
+    chosen = getattr(agent, "_turn_trigger_chosen", None)
+    if chosen is not None:
+        transaction.on_commit(lambda: chosen.pop(turn_id, None))
+
+
+def write_opening_trigger(agent, turn_id: str, occurred_at: datetime, scope: tuple[str | None, int | None]) -> None:
+    """Write the trigger chosen at ``turn_id``'s opening, in the transaction that creates its ``turn.started``.
+
+    Turn triggers spec §5 ("Time and order") and §6 ("Writing"). Runs on the worker thread under the writer
+    admission. Every in-memory effect waits for the commit: a rollback keeps the chosen cause and its expectation
+    for the retry. A ``cron`` / ``wakeup`` whose prompt line the slice has not met yet is armed for the slice.
+    Never raises: a trigger failure must not roll back the ``turn.started`` publication.
+    """
+    try:
+        cause = getattr(agent, "_turn_trigger_chosen", {}).get(turn_id)
+        if cause is None:
+            return
+        _pop_chosen_on_commit(agent, turn_id)
+        write = TriggerWrite(
+            session_id=agent.session_id, project_id=agent.project_id, provider=_provider_of(agent),
+            occurred_at=occurred_at, cause=cause, storage_incarnation=scope[0], history_epoch=scope[1],
+        )
+        if cause.source in (TriggerSource.CRON, TriggerSource.WAKEUP) and cause.line_uuid:
+            session_id, line_uuid = agent.session_id, cause.line_uuid
+            text = LINE_EXPECTATIONS.text_for(session_id, line_uuid)
+            if text is None:
+                # The expectation stays until the slice writes it or the next opening discards it.
+                transaction.on_commit(lambda: LINE_EXPECTATIONS.arm(session_id, line_uuid, write))
+                return
+
+            def end_expectation():
+                LINE_EXPECTATIONS.discard(session_id, line_uuid)
+                getattr(agent, "_turn_trigger_expected", set()).discard(line_uuid)
+
+            transaction.on_commit(end_expectation)
+            record_turn_trigger(write, text=text)
+            return
+        record_turn_trigger(write, text=cause.text)
+    except Exception:
+        logger.exception("Opening turn trigger failed for session %s", getattr(agent, "session_id", None))
 
 
 def _managed_specs(agent, specs):
