@@ -1,6 +1,6 @@
 # Timeline turn triggers — design
 
-Status: independent review loop, round 6 PASS; its minor findings applied and checked by the same reviewer.
+Status: implemented (see the plan 2026-11-27-timeline-turn-triggers-plan.md); review loop round 6 PASS.
 
 ## 1. Summary
 
@@ -229,8 +229,9 @@ principle as the completion controller's restart causes, which are kept until ro
   - when the trigger's text is there, the transaction that creates `turn.started` writes the entry;
   - when the text arrives after the `turn.started` row is committed, the slice writes the entry in its own
     transaction, which already holds the writer;
-  - the expectation ends when its entry is committed, when its announcement is dropped, or when the next turn
-    opens.
+  - the expectation ends when its entry is committed, when its announcement is dropped, or when a later turn
+    opens after the `turn.started` of its own turn is committed (an opening that comes while that publication is
+    still pending keeps it, so a late publication still finds its text).
 - The slice and the transaction that creates `turn.started` read and update the expectation **inside their
   writer admission**. So exactly one of them writes the entry, and no window exists where neither does.
 - "Written" means **committed**. The chosen trigger (any source) and its expectation end only when the
@@ -324,7 +325,7 @@ Tool rows do not count as messages for this rule.
   and cleared by a known event or at the end of the process:
   - the pending causes since the last root activity (cleared at each root activity);
   - one expectation per pending `cron` / `wakeup` announcement (only the trigger's survives the opening; it
-    ends at the next turn opening at the latest);
+    ends at the first turn opening after its own `turn.started` is committed, at the latest);
   - the uuids of the in-flight TwiCC deliveries (each removed at its `command_lifecycle` `completed` or
     `cancelled`);
   - the owner records of the main-owned tasks (each removed at its `task_notification`, or when TwiCC stops
