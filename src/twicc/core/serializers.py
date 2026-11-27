@@ -11,6 +11,8 @@ the model instance was already fetched from the database.
 from collections.abc import Mapping
 
 from twicc.core.content_storage.readers import effective_current
+from twicc.core.models import SessionItem
+from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.core.session_availability import row_unavailable_reason
 from twicc.inline_artifacts.publications import latest_publications
 from twicc.project_icons import project_own_icon_url, project_repo_icon_url
@@ -410,10 +412,30 @@ def serialize_session_items_metadata(queryset):
     return rows
 
 
-def serialize_live_session_items(queryset, contents: Mapping[int, str]) -> list[dict]:
+# The metadata the watcher sends after every live slice, compiled once per list length
+# (``twicc.core.prepared_queries``).
+_LINE_METADATA = PreparedValues(
+    lambda session_id, lines: SessionItem.objects.filter(session_id=session_id, line_num__in=lines)
+    .order_by("line_num").values_list(*SESSION_ITEM_METADATA_FIELDS),
+    session_id="\0prepared-session", lines=PreparedList(int),
+)
+
+
+def session_items_metadata(session_id: str, line_nums) -> list[dict]:
+    """:func:`serialize_session_items_metadata` of the session's items at ``line_nums``."""
+    rows = []
+    for values in _LINE_METADATA(session_id=session_id, lines=line_nums):
+        row = dict(zip(SESSION_ITEM_METADATA_FIELDS, values, strict=True))
+        timestamp = row["timestamp"]
+        row["timestamp"] = timestamp.isoformat() if timestamp else None
+        rows.append(row)
+    return rows
+
+
+def serialize_live_session_items(session_id: str, line_nums, contents: Mapping[int, str]) -> list[dict]:
     """The items a live slice just stored, as :func:`serialize_session_item` gives them, ordered by line_num.
 
-    The metadata come fresh from the queryset (a later line of the slice can move an earlier
+    The metadata come fresh from the database (a later line of the slice can move an earlier
     one's group); the content is the text the slice stored (``contents``, by line), never read back.
     """
     return [{
@@ -424,7 +446,7 @@ def serialize_live_session_items(queryset, contents: Mapping[int, str]) -> list[
         "group_tail": row["group_tail"],
         "kind": row["kind"],
         "timestamp": row["timestamp"],
-    } for row in serialize_session_items_metadata(queryset)]
+    } for row in session_items_metadata(session_id, line_nums)]
 
 
 _PRIVATE_SHARE_OPTION_KEYS = frozenset({"_codex_rollout_migration_anchor"})

@@ -46,7 +46,9 @@ from twicc.core.serializers import (
     serialize_session_item,
     serialize_session_items_metadata,
     session_compute_ready,
+    session_items_metadata,
 )
+from twicc.core.prepared_models import prepared_refresh
 from twicc.logging_context import current_provider
 from twicc.projects import (
     ensure_worktree_link,
@@ -322,24 +324,23 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
     (``LiveSyncUpdates.new_contents``): only their metadata are read back."""
     # ``session`` still holds the row as it was before the slice.
     counted_before = counts_in_project(session)
-    session.refresh_from_db()
+    # Each refresh is one prepared statement (``twicc.core.prepared_models``): the slice runs it every time.
+    prepared_refresh(session)
     if not new_line_nums or not (session.user_message_count > 0 or is_subagent):
         return SliceReads([], [])
     new_items = updated_metadata = []
     if not session.hidden and session_unavailable_reason(session, parent=parent_session) is None:
-        new_items_query = SessionItem.objects.filter(session=session, line_num__in=new_line_nums)
         if new_contents is not None and set(new_line_nums) <= new_contents.keys():
-            new_items = serialize_live_session_items(new_items_query, new_contents)
+            new_items = serialize_live_session_items(session.id, new_line_nums, new_contents)
         else:
-            items = list(new_items_query.order_by("line_num"))
+            items = list(SessionItem.objects.filter(session=session, line_num__in=new_line_nums).order_by("line_num"))
             load_current(items)
             new_items = [serialize_session_item(item) for item in items]
         if new_items and modified_line_nums:
-            updated_metadata = serialize_session_items_metadata(
-                SessionItem.objects.filter(session=session, line_num__in=modified_line_nums))
+            updated_metadata = session_items_metadata(session.id, modified_line_nums)
     if is_subagent and parent_session:
-        parent_session.refresh_from_db()
-    project.refresh_from_db()
+        prepared_refresh(parent_session)
+    prepared_refresh(project)
     # A subagent never counts in its project's sessions or date: only its cost moved, read above.
     if not is_subagent:
         update_project_metadata_after_slice(project, recount=counted_before != counts_in_project(session))

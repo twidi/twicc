@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.core.content_storage import lifecycle
+from twicc.core.prepared_models import prepared_save
 from twicc.core.content_storage.state import ensure_known_storage_incarnation
 from twicc.core.models import Project, Session, TimelineEvent, TimelineKind
 from twicc.core.services import timeline_messages
@@ -132,7 +133,7 @@ def test_a_prepared_session_save_is_the_orm_save(update_fields):
         for name, value in varied_fields().items():
             setattr(session, name, value)
     with CaptureQueriesContext(connection) as prepared_sql:
-        assert lifecycle._save_session_fields(prepared, list(reversed(update_fields)))
+        assert prepared_save(prepared, list(reversed(update_fields)))
     with CaptureQueriesContext(connection) as expected_sql:
         expected.save(update_fields=list(reversed(update_fields)))
     assert row('prepared') == row('orm')
@@ -146,7 +147,7 @@ def test_a_prepared_save_of_a_gone_session_raises_like_save():
     twin = Session.objects.get(pk='gone')
     Session.objects.filter(pk='gone').delete()
     with pytest.raises(Session.NotUpdated) as caught:
-        lifecycle._save_session_fields(session, ['last_line'])
+        prepared_save(session, ['last_line'])
     with pytest.raises(Session.NotUpdated) as expected:
         twin.save(update_fields=['last_line'])
     assert str(caught.value) == str(expected.value)
@@ -155,7 +156,7 @@ def test_a_prepared_save_of_a_gone_session_raises_like_save():
 @pytest.mark.parametrize('update_fields', [None, [], ['project'], ['project_id'], ['id'], ['nope'], ['cwd', 'nope']])
 def test_other_saves_are_left_to_the_model(update_fields):
     session = make_session('plain')
-    assert lifecycle._save_session_fields(session, update_fields) is False
+    assert prepared_save(session, update_fields) is False
 
 
 def test_a_signal_listener_keeps_the_model_save():
@@ -167,7 +168,7 @@ def test_a_signal_listener_keeps_the_model_save():
 
     signals.post_save.connect(listener, sender=Session)
     try:
-        assert lifecycle._save_session_fields(session, ['cwd']) is False
+        assert prepared_save(session, ['cwd']) is False
         session.cwd = '/elsewhere'
         with transaction.atomic():
             lifecycle.save_lifecycle(session, update_fields=['cwd'])
@@ -187,7 +188,7 @@ def test_a_save_of_its_own_keeps_the_model_save(monkeypatch):
         return original(instance, *args, **kwargs)
 
     monkeypatch.setattr(Session, 'save', save)
-    assert lifecycle._save_session_fields(session, ['cwd']) is False
+    assert prepared_save(session, ['cwd']) is False
     with transaction.atomic():
         lifecycle.save_lifecycle(session, update_fields=['cwd'])
     assert calls == [['cwd']]
@@ -198,4 +199,4 @@ def test_an_expression_value_keeps_the_model_save():
 
     session = make_session('expression', last_line=3)
     session.last_line = F('last_line') + 1
-    assert lifecycle._save_session_fields(session, ['last_line']) is False
+    assert prepared_save(session, ['last_line']) is False

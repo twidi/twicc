@@ -57,6 +57,7 @@ from twicc.core.services.attachments.types import UserTextSlot
 from twicc.core.content_storage.lifecycle import apply_compute_lifecycle, save_lifecycle, update_lifecycle
 from twicc.core.agent_runs import RunStateExclude, StopStepResult, interaction_payloads, run_stop_step
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
+from twicc.core.prepared_models import prepared_get
 from twicc.core.prepared_queries import PreparedModels, PreparedUpdate, PreparedValues
 from twicc.core.models import (
     AgentInteraction,
@@ -1000,20 +1001,10 @@ _PREVIOUS_DISPLAYED_ITEM = PreparedModels(
     ).exclude(display_level=ItemDisplayLevel.DEBUG_ONLY).order_by('-line_num')[:1],
     session_id='\0prepared-session', before_line=987654321,
 )
-# The session row every live slice loads first, as ``Session.objects.get(id=...)`` loads it
-# (``get`` drops the default ordering).
-_SESSION_ROW = PreparedModels(
-    Session, lambda session_id: Session.objects.filter(id=session_id).order_by(),
-    session_id='\0prepared-session',
-)
-
-
 def _slice_session(session_id: str) -> Session:
-    """The session row, every field loaded: ``Session.DoesNotExist`` when it is gone."""
-    rows = _SESSION_ROW(session_id=session_id)
-    if not rows:
-        raise Session.DoesNotExist(f'{Session._meta.object_name} matching query does not exist.')
-    return rows[0]
+    """The session row every live slice loads first, as ``Session.objects.get(id=...)`` loads it:
+    one prepared statement (``twicc.core.prepared_models``), ``Session.DoesNotExist`` when it is gone."""
+    return prepared_get(Session, session_id)
 
 
 # The second-pass write of one live item, per set of written fields (a handful of shapes).

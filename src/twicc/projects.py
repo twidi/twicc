@@ -24,6 +24,8 @@ from django.db import IntegrityError, transaction
 
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.models import Project, Session, SessionType
+from twicc.core.prepared_models import prepared_save
+from twicc.core.prepared_queries import PreparedValues
 from twicc.core.serializers import serialize_project
 from twicc.git import resolve_git_from_path, resolve_worktree_main_repo
 from twicc.paths import path_to_project_id
@@ -1105,8 +1107,15 @@ def _latest_session_mtime(project_id: str) -> float:
     # recalc_sessions_count in the DB writer); only this mtime
     # aggregate filters them out. Keep this filter aligned with
     # _compute_project_mtime() in twicc.providers.db_writer.
-    return _counted_sessions(project_id).filter(stale=False).order_by("-mtime").values_list(
-        "mtime", flat=True).first() or 0
+    rows = _LATEST_SESSION_MTIME(project_id=project_id)
+    return (rows[0][0] if rows else None) or 0
+
+
+# Read after every live slice of a top-level session, compiled once (``twicc.core.prepared_queries``).
+_LATEST_SESSION_MTIME = PreparedValues(
+    lambda project_id: _counted_sessions(project_id).filter(stale=False).order_by("-mtime").values_list("mtime")[:1],
+    project_id="\0prepared-project",
+)
 
 
 @transaction.atomic
@@ -1142,5 +1151,5 @@ def update_project_metadata_after_slice(project: Project, *, recount: bool) -> N
     if mtime != project.mtime:
         project.mtime = mtime
         fields.append("mtime")
-    if fields:
+    if fields and not prepared_save(project, fields):
         project.save(update_fields=fields)

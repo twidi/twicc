@@ -222,6 +222,28 @@ def test_a_codex_slice_broadcasts_the_stored_texts_of_its_rewritten_lines(provid
     assert "replacement_history" not in added["items"][2]["content"]
 
 
+def test_reads_after_a_slice_send_the_modified_lines_metadata_and_the_fresh_parent():
+    from twicc.core.serializers import serialize_session_items_metadata
+
+    project = Project.objects.create(id="modified-project", directory="/tmp/modified")
+    root = Session.objects.create(id="modified-root", project=project, provider=Provider.CLAUDE_CODE,
+                                  file_path="modified-root", user_message_count=1)
+    child = Session.objects.create(id="modified-child", project=project, provider=Provider.CLAUDE_CODE,
+                                   file_path="modified-child", type=SessionType.SUBAGENT, parent_session=root)
+    for line in (1, 2, 3):
+        SessionItem.objects.create(session=child, line_num=line, content="{}", display_level=1,
+                                   group_head=1 if line > 1 else None, group_tail=3)
+    parent = Session.objects.get(id=root.id)
+    # The slice moved the parent's cost (another row than the one the watcher holds).
+    Session.objects.filter(id=root.id).update(total_cost="2.5")
+    reads = watcher_module._read_after_slice(child, project, parent, [3], [1], True, {3: "{}"})
+    assert [item["line_num"] for item in reads.new_items] == [3]
+    assert reads.updated_metadata == serialize_session_items_metadata(
+        SessionItem.objects.filter(session=child, line_num__in=[1]))
+    assert [row["line_num"] for row in reads.updated_metadata] == [1]
+    assert str(parent.total_cost) == "2.500000"
+
+
 def test_reads_after_a_slice_read_a_new_line_s_content_the_slice_did_not_hand_over():
     project = Project.objects.create(id="fallback-project", directory="/tmp/fallback")
     session = Session.objects.create(id="fallback", project=project, provider=Provider.CLAUDE_CODE,
