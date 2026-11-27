@@ -3700,10 +3700,11 @@ async def timeline(request):
         project_ids: Comma-separated project ids. Empty or missing means the global scope.
         provider: Comma-separated provider keys. Rows without a provider (instance events ``backend.*``,
                   session rows no source could name) are always included.
-        view: ``all`` (default), ``messages`` (messages and turns), ``without_turns`` (Activity:
+        view: ``all`` (default), ``messages`` (messages, turns and turn triggers), ``without_turns`` (Activity:
               neither messages nor turns), or ``waits_problems`` (wait starts, resolutions and problems).
         families: Comma-separated event families (``sessions``, ``processes``, ``turns``, ``messages``,
-                  ``compactions``, ``waits``, ``settings``, ``organization``, ``workflows``, ``peers``, ``twicc``).
+                  ``triggers``, ``compactions``, ``waits``, ``settings``, ``organization``, ``workflows``, ``peers``,
+                  ``twicc``).
         authors: Comma-separated "Done by" values (``unknown``, ``automatic``, ``you``, ``agent_cli_mcp``,
                  ``external_mcp``, ``peer``, ``session_agent``).
         session: A session id: only its rows, instance events excluded.

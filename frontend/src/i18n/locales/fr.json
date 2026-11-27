@@ -2637,6 +2637,8 @@
     "session.timeline.filters.startedResumedEnded": "démarrés, repris, terminés",
     "session.timeline.filters.requestedCompleted": "demandé, terminé",
     "session.timeline.filters.startedStopped": "démarrés, arrêtés",
+    "session.timeline.filters.triggers": "Déclencheurs de tour",
+    "session.timeline.filters.triggersHint": "Cron, réveil, tâche de fond, notice",
     "session.timeline.filters.turns": "Tours",
     "session.timeline.filters.unknown": "Inconnu",
     "session.timeline.filters.waitingYou": "En attente de votre intervention",

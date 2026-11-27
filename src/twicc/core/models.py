@@ -2475,6 +2475,8 @@ class TimelineKind(models.TextChoices):
     ASSISTANT_MESSAGE_SENT = "assistant_message.sent", "Assistant message sent"
     TURN_STARTED = "turn.started", "Turn started"
     TURN_ENDED = "turn.ended", "Turn ended"
+    # A non-message cause opened a turn (spec 2026-11-27-timeline-turn-triggers).
+    TURN_TRIGGER_RECEIVED = "turn_trigger.received", "Turn trigger received"
     COMPACTION_REQUESTED = "compaction.requested", "Compaction requested"
     COMPACTION_COMPLETED = "compaction.completed", "Compaction completed"
     AWAITING_INPUT_STARTED = "awaiting_input.started", "Awaiting input started"

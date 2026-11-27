@@ -143,7 +143,9 @@ KIND_SHARES = {
     TimelineKind.TURN_STARTED: 17.5, TimelineKind.TURN_ENDED: 17.5,
     TimelineKind.USER_MESSAGE_SENT: 10.0, TimelineKind.ASSISTANT_MESSAGE_SENT: 10.0,
     TimelineKind.AWAITING_INPUT_STARTED: 5.0, TimelineKind.AWAITING_INPUT_ENDED: 5.0,
-    TimelineKind.SESSION_CREATED: 1.5, TimelineKind.TITLE_CHANGED: 13.5,
+    TimelineKind.SESSION_CREATED: 1.5, TimelineKind.TITLE_CHANGED: 13.45,
+    # Turn triggers (spec 2026-11-27-timeline-turn-triggers): a rare family, its share taken from the titles.
+    TimelineKind.TURN_TRIGGER_RECEIVED: 0.05,
     TimelineKind.PROCESS_STARTED: 5.0, TimelineKind.PROCESS_ENDED: 5.0,
     TimelineKind.SETTINGS_CHANGED: 4.0,
     **{kind: 5.88 / len(FAMILIES["organization"]) for kind in FAMILIES["organization"]},

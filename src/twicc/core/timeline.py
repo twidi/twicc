@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 class SessionCreatedData(NamedTuple):
@@ -77,6 +77,19 @@ class TurnEndedData(NamedTuple):
     final_message: dict | None = None
     # The category of the error that stopped the turn, spec 2026-11-21 error stops §4; stored only when set.
     stop_error: str | None = None
+
+
+class TurnTriggerData(NamedTuple):
+    # ``turn_trigger.received``: the non-message cause that opened a turn (spec 2026-11-27-timeline-turn-triggers §5).
+    # "cron" | "wakeup" | "background_task" | "shell_notice" | "cron_restore" | "cron_renewal" | "error_resume"
+    # | "attachments_only" | "unknown"
+    source: str
+    text: str | None = None  # the text kept for this source
+    attachment_count: int | None = None  # "attachments_only" only
+    status: str | None = None  # "background_task" only: the notification status
+    source_refs: list | None = None  # the native identity of the trigger line, when known
+    storage_incarnation: str | None = None
+    history_epoch: int | None = None
 
 
 class CompactionRequestedData(NamedTuple):
@@ -216,6 +229,7 @@ PAYLOAD_TYPES: dict[str, type | None] = {
     TimelineKind.ASSISTANT_MESSAGE_SENT: MessageSentData,
     TimelineKind.TURN_STARTED: TurnStartedData,
     TimelineKind.TURN_ENDED: TurnEndedData,
+    TimelineKind.TURN_TRIGGER_RECEIVED: TurnTriggerData,
     TimelineKind.COMPACTION_REQUESTED: CompactionRequestedData,
     TimelineKind.COMPACTION_COMPLETED: CompactionCompletedData,
     TimelineKind.AWAITING_INPUT_STARTED: AwaitingInputStartedData,
@@ -321,6 +335,9 @@ def validate_data(kind: str, data: dict | None) -> dict:
             for name in ("answers", "answers_typed_text"):
                 if payload[name] is None:
                     payload.pop(name)
+        # A trigger stores only the fields its source has.
+        if payload_type is TurnTriggerData:
+            payload = {name: value for name, value in payload.items() if value is not None}
         return payload
     except TypeError as exc:
         raise ValueError(f"{kind}: {exc}") from exc

@@ -2637,6 +2637,8 @@
     "session.timeline.filters.startedResumedEnded": "gestartet, fortgesetzt, beendet",
     "session.timeline.filters.requestedCompleted": "angefordert, beendet",
     "session.timeline.filters.startedStopped": "gestartet, gestoppt",
+    "session.timeline.filters.triggers": "Auslöser von Durchgängen",
+    "session.timeline.filters.triggersHint": "Cron, Aufwecken, Hintergrundaufgabe, Hinweis",
     "session.timeline.filters.turns": "Durchgänge",
     "session.timeline.filters.unknown": "Unbekannt",
     "session.timeline.filters.waitingYou": "Wartet auf dich",

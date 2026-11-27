@@ -2637,6 +2637,8 @@
     "session.timeline.filters.startedResumedEnded": "started, resumed, ended",
     "session.timeline.filters.requestedCompleted": "requested, completed",
     "session.timeline.filters.startedStopped": "started, stopped",
+    "session.timeline.filters.triggers": "Turn triggers",
+    "session.timeline.filters.triggersHint": "Cron, wake-up, background task, notice",
     "session.timeline.filters.turns": "Turns",
     "session.timeline.filters.unknown": "Unknown",
     "session.timeline.filters.waitingYou": "Waiting for you",

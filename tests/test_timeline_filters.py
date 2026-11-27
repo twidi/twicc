@@ -68,8 +68,8 @@ def as_mapping(row):
 def test_the_keys_and_their_order():
     assert VIEWS == ("all", "messages", "without_turns", "waits_problems")
     assert tuple(FAMILIES) == (
-        "sessions", "processes", "turns", "messages", "compactions", "waits", "settings", "organization", "workflows",
-        "peers", "twicc",
+        "sessions", "processes", "turns", "messages", "triggers", "compactions", "waits", "settings", "organization",
+        "workflows", "peers", "twicc",
     )
     assert tuple(FAMILIES)[-2:] == ("peers", "twicc")
     assert AUTHORS == ("unknown", "automatic", "you", "agent_cli_mcp", "external_mcp", "peer", "session_agent")
@@ -182,7 +182,9 @@ def test_views():
     assert view_q("all") is None
     exchanges = {by_kind[kind] for kind in ("turn.started", "turn.ended", "user_message.sent", "assistant_message.sent")}
     peer_messages = {by_kind["peer_message.received"], by_kind["peer_message.sent"]}
-    assert matching_ids(view_q("messages")) == exchanges | peer_messages
+    triggers = {by_kind["turn_trigger.received"]}
+    assert matching_ids(view_q("messages")) == exchanges | peer_messages | triggers
+    # The triggers stay in Activity too (spec 2026-11-27-timeline-turn-triggers §7).
     assert every_id - matching_ids(view_q("without_turns")) == exchanges
     assert matching_ids(view_q("waits_problems")) == {
         by_kind["awaiting_input.started"], by_kind["awaiting_input.ended"], problem.id, unclean.id, failed.id,

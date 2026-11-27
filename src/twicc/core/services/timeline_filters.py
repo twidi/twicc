@@ -55,6 +55,7 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     "processes": (TimelineKind.PROCESS_STARTED, TimelineKind.PROCESS_ENDED),
     "turns": (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED),
     "messages": (TimelineKind.USER_MESSAGE_SENT, TimelineKind.ASSISTANT_MESSAGE_SENT),
+    "triggers": (TimelineKind.TURN_TRIGGER_RECEIVED,),
     "compactions": (TimelineKind.COMPACTION_REQUESTED, TimelineKind.COMPACTION_COMPLETED),
     "waits": (TimelineKind.AWAITING_INPUT_STARTED, TimelineKind.AWAITING_INPUT_ENDED),
     "settings": (TimelineKind.SETTINGS_CHANGED,),
@@ -226,9 +227,12 @@ PEER_WAITS_VIEW_KINDS: tuple[str, ...] = (
     TimelineKind.PEER_MESSAGE_DELIVERED, TimelineKind.PEER_MESSAGE_DONE, TimelineKind.PEER_MESSAGE_REFUSED,
     TimelineKind.PEER_MESSAGE_FAILED, TimelineKind.PEER_BROKEN,
 )
-#: Messages include turn boundaries and the peer messages. Activity keeps the existing ``without_turns`` API key; it
-#: excludes the messages and the turns only, so the peer messages stay in it (the chat reads its notices from it).
-_MESSAGES_VIEW_KINDS: tuple[str, ...] = FAMILIES["messages"] + FAMILIES["turns"] + PEER_MESSAGES_VIEW_KINDS
+#: Messages include turn boundaries, the turn triggers and the peer messages. Activity keeps the existing
+#: ``without_turns`` API key; it excludes the messages and the turns only, so the turn triggers and the peer messages
+#: stay in it (the chat reads its notices from it).
+_MESSAGES_VIEW_KINDS: tuple[str, ...] = (
+    FAMILIES["messages"] + FAMILIES["turns"] + FAMILIES["triggers"] + PEER_MESSAGES_VIEW_KINDS
+)
 _WITHOUT_TURNS_EXCLUDED: tuple[str, ...] = FAMILIES["messages"] + FAMILIES["turns"]
 _WAITS_VIEW_KINDS: tuple[str, ...] = FAMILIES["waits"] + PEER_WAITS_VIEW_KINDS
 
