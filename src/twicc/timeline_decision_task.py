@@ -11,7 +11,7 @@ from contextlib import suppress
 from datetime import timedelta
 from typing import NamedTuple
 
-from django.db import transaction
+from django.db import connections, transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
 
@@ -37,6 +37,25 @@ _SOURCE_CHANGED = object()
 
 async def _admitted(function, *args, **kwargs):
     return await run_under_db_write_lock(lambda: asyncio.to_thread(function, *args, **kwargs))
+
+
+async def _read(function, *args):
+    """Run a scheduling read on a worker thread, without writer admission.
+
+    A WAL read sees the last commit; only mutations need admission (spec: "Mutations require
+    caller-owned writer admission"). Every write a read leads to (an expired deadline, an effect)
+    re-checks the persisted state under admission, so a read one commit late costs one cycle at most.
+    An in-memory database (the test database) is the exception: SQLite shares its cache between
+    connections and locks its tables, so a read beside an open write fails with "table is locked"
+    instead of reading the last commit. There the reads still wait for admission.
+    """
+    if _in_memory_database():
+        return await _admitted(function, *args)
+    return await asyncio.to_thread(function, *args)
+
+
+def _in_memory_database() -> bool:
+    return connections['default'].is_in_memory_db()
 
 
 class PreparedDecisionReads(NamedTuple):
@@ -698,7 +717,7 @@ class DecisionRuntime:
     async def deadline_cycle(self):
         self.deadline_wake.clear()
         self.deadline_retries = {key: due for key, due in self.deadline_retries.items() if due > self.loop.time()}
-        rows = await _admitted(_due, timezone.now(), tuple(self.deadline_retries))
+        rows = await _read(_due, timezone.now(), tuple(self.deadline_retries))
         for row in rows:
             self.cancel_call(str(row.pk))
             try:
@@ -706,9 +725,9 @@ class DecisionRuntime:
             except Exception:
                 logger.exception('Semantic decision deadline application failed for %s', row.pk)
         if rows:
-            unresolved = await _admitted(_unresolved_calls, tuple(row.pk for row in rows))
+            unresolved = await _read(_unresolved_calls, tuple(row.pk for row in rows))
             self.deadline_retries.update((key, self.loop.time() + RETRY_SECONDS) for key in unresolved)
-        next_due = await _admitted(_next_deadline, tuple(self.deadline_retries))
+        next_due = await _read(_next_deadline, tuple(self.deadline_retries))
         delay = max(0, (next_due - timezone.now()).total_seconds()) if next_due else None
         if self.deadline_retries:
             retry = max(0, min(self.deadline_retries.values()) - self.loop.time())
@@ -727,12 +746,12 @@ class DecisionRuntime:
         self.wake.clear()
         await self.recover_sources()
         if self.calls:
-            unresolved = await _admitted(_unresolved_calls, tuple(self.calls))
+            unresolved = await _read(_unresolved_calls, tuple(self.calls))
             for key in tuple(self.calls):
                 if key not in unresolved:
                     self.cancel_call(key)
         continuing_sweep = self.effect_cursor is not None
-        effects = await _admitted(_effect_rows, self.effect_cursor)
+        effects = await _read(_effect_rows, self.effect_cursor)
         self.effects_pending = bool(effects) or continuing_sweep
         self.effect_cursor = effects[-1].pk if len(effects) == BATCH_SIZE else None
         for row in effects:
@@ -753,7 +772,7 @@ class DecisionRuntime:
             key = str(row.pk)
             self.occupied.add((row.session_id, row.kind))
             self.workers[key] = asyncio.create_task(self.worker(row))
-        next_ready = await _admitted(_next_ready, self.occupied, tuple(self.source_retries)) if len(self.workers) < WORKERS else None
+        next_ready = await _read(_next_ready, self.occupied, tuple(self.source_retries)) if len(self.workers) < WORKERS else None
         delay = max(0, (next_ready - timezone.now()).total_seconds()) if next_ready else None
         if self.effects_pending or self.pending_sources or delay == 0:
             delay = RETRY_SECONDS if delay is None else min(RETRY_SECONDS, delay or RETRY_SECONDS)

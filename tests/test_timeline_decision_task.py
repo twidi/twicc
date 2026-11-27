@@ -805,6 +805,60 @@ def test_deadline_batches_continue_immediately_and_failed_batch_backs_off(decisi
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('in_memory', [False, True])
+def test_scheduling_reads_take_no_writer_admission(decision_fixture, monkeypatch, in_memory):
+    """On a file database the scheduling reads skip writer admission; an in-memory one (shared-cache
+    table locks) keeps them behind it."""
+    from uuid import uuid4
+    from unittest.mock import AsyncMock
+    from twicc import timeline_decision_task as runtime
+    session, now, request = decision_fixture
+    current = request.expires_at
+    monkeypatch.setattr(runtime.timezone, 'now', lambda: current)
+    # An expired pending decision (deadline loop) and an accepted one with an effect to apply (schedule loop).
+    for status, identity in (('pending', 'due'), ('accepted', 'effect')):
+        TimelineDecision.objects.create(id=uuid4(), session=session, provider=session.provider, kind='message',
+            identity_key=identity, status=status, occurred_at=now, not_before=now, expires_at=current,
+            payload=request.payload, storage_incarnation=session.storage_incarnation,
+            history_epoch=session.history_epoch)
+    reads = ('_due', '_next_deadline', '_unresolved_calls', '_effect_rows', '_next_ready')
+    ran, admitted = [], []
+    def recorded(name, original):
+        def read(*args):
+            ran.append(name)
+            return original(*args)
+        read.__name__ = name  # what the admission recorder below sees
+        return read
+
+    for name in reads:
+        monkeypatch.setattr(runtime, name, recorded(name, getattr(runtime, name)))
+    original_admitted = runtime._admitted
+
+    async def recording_admitted(function, *args, **kwargs):
+        admitted.append(getattr(function, '__name__', repr(function)))
+        return await original_admitted(function, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, '_admitted', recording_admitted)
+    monkeypatch.setattr(runtime, '_retry_effect', lambda *args: None)
+    monkeypatch.setattr(runtime, '_wait', AsyncMock())
+    assert runtime._in_memory_database()  # the test database: shared-cache table locks
+    monkeypatch.setattr(runtime, '_in_memory_database', lambda: in_memory)
+
+    async def scenario():
+        worker = runtime.DecisionRuntime()
+        worker.calls[str(uuid4())] = None  # an open inference call: the unresolved read runs too
+        monkeypatch.setattr(worker, 'cancel_call', lambda key: worker.calls.pop(key, None))
+        monkeypatch.setattr(worker, 'apply', AsyncMock(return_value=False))
+        await worker.schedule_cycle()
+        await worker.deadline_cycle()
+        await worker.stop()
+
+    asyncio.run(scenario())
+    assert set(reads) <= set(ran)
+    assert (set(reads) & set(admitted)) == (set(reads) if in_memory else set())
+    assert '_retry_effect' in admitted or '_apply_prepared' in admitted  # the effect write still takes admission
+
+
 def test_unapplied_full_effect_batch_keeps_retry_timer(decision_fixture, monkeypatch):
     from uuid import uuid4
     from twicc import timeline_decision_task as runtime
