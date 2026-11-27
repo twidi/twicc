@@ -171,19 +171,6 @@ def test_same_armed_line_twice_in_one_batch_writes_once(session, django_capture_
     assert not LINE_EXPECTATIONS.has(session.id)
 
 
-def test_same_armed_line_in_two_slices_of_one_transaction_writes_once(session, django_capture_on_commit_callbacks):
-    record = armed_cron(session)
-
-    with django_capture_on_commit_callbacks(execute=True), transaction.atomic():
-        capture_trigger_lines(session.id, [record])
-        with transaction.atomic():
-            capture_trigger_lines(session.id, [record])
-        assert LINE_EXPECTATIONS.has(session.id)
-
-    assert len(trigger_events(session)) == 1
-    assert not LINE_EXPECTATIONS.has(session.id)
-
-
 def test_rolled_back_slice_keeps_the_armed_write_for_the_retry(session, django_capture_on_commit_callbacks):
     record = armed_cron(session)
 

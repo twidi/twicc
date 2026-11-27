@@ -79,36 +79,18 @@ def record_turn_trigger(write: TriggerWrite, *, text: str | None) -> TimelineEve
         return None
 
 
-class _Handout(NamedTuple):
-    """An armed write handed to a slice: the slice's connection and the on-commit discard it registers."""
-
-    connection: object
-    on_commit: Callable[[], None]
-
-    def is_pending(self) -> bool:
-        """Whether the handing transaction is still open. A commit runs the discard; a rollback drops it.
-
-        Django keeps the on-commit callbacks of an open transaction in ``run_on_commit`` and removes those of
-        a rolled-back transaction or savepoint, so the handout is pending only while its callback is listed.
-        """
-        return any(func is self.on_commit for _sids, func, _robust in self.connection.run_on_commit)
-
-
 class _Expectation(NamedTuple):
-    """One expected prompt line: its text once the slice met it, the write once the agent armed it, and the
-    pending handout of that write to a slice."""
+    """One expected prompt line: its text once the slice met it, and the write once the agent armed it."""
 
     text: str | None = None
     write: TriggerWrite | None = None
-    handout: _Handout | None = None
 
 
 class LineMeeting(NamedTuple):
-    """An armed line met by the slice: write the entry with ``text``, then register ``on_commit``."""
+    """An armed line met by the slice: write the entry with ``text``."""
 
     write: TriggerWrite
     text: str | None
-    on_commit: Callable[[], None]
 
 
 class LineExpectations:
@@ -163,10 +145,8 @@ class LineExpectations:
     def meet(self, session_id: str, line_uuid: str, text_of: Callable[[], str]) -> LineMeeting | None:
         """The slice met a line. Unexpected → None. Not armed → keep its text, None. Armed → the meeting.
 
-        ``text_of`` runs only for an expected line. An armed write is handed out once per transaction: a
-        second meeting while the first handout is pending gives None. After a rollback, the next meeting
-        hands the write out again. Register ``LineMeeting.on_commit`` with ``transaction.on_commit`` at once,
-        outside this lock.
+        ``text_of`` runs only for an expected line. An armed write is handed out at every call: the expectation
+        ends only when the slice transaction commits, so a rolled-back slice gets it again at its retry.
         """
         with self._lock:
             lines = self._by_session.get(session_id)
@@ -177,16 +157,7 @@ class LineExpectations:
             if expectation.write is None:
                 lines[line_uuid] = expectation._replace(text=text)
                 return None
-            if expectation.handout is not None and expectation.handout.is_pending():
-                return None
-
-            def on_commit() -> None:
-                self.discard(session_id, line_uuid)
-
-            lines[line_uuid] = expectation._replace(
-                handout=_Handout(connection=transaction.get_connection(), on_commit=on_commit)
-            )
-            return LineMeeting(write=expectation.write, text=text, on_commit=on_commit)
+            return LineMeeting(write=expectation.write, text=text)
 
 
 LINE_EXPECTATIONS = LineExpectations()
@@ -218,12 +189,16 @@ def capture_trigger_lines(session_id: str, records: Sequence[tuple]) -> None:
     """
     if not LINE_EXPECTATIONS.has(session_id):
         return
+    # One write per call: a uuid met twice in the batch is skipped. Each slice commits its own transaction,
+    # which discards the expectation, so a later slice never meets a written uuid again.
+    met: set[str] = set()
     for _item, parsed in records:
         line_uuid = parsed.get("uuid") if isinstance(parsed, dict) else None
-        if not line_uuid:
+        if not line_uuid or line_uuid in met:
             continue
+        met.add(line_uuid)
         meeting = LINE_EXPECTATIONS.meet(session_id, line_uuid, lambda parsed=parsed: prompt_text(parsed))
         if meeting is None:
             continue
         record_turn_trigger(meeting.write, text=meeting.text)
-        transaction.on_commit(meeting.on_commit)
+        transaction.on_commit(lambda line_uuid=line_uuid: LINE_EXPECTATIONS.discard(session_id, line_uuid))
