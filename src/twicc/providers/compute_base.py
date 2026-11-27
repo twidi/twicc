@@ -4518,6 +4518,10 @@ class BaseSessionCompute:
                                             timeline_since=timeline_since, verified_final_refs=verified_final_refs,
                                             get_input_origins=get_input_origins, session=session,
                                             records=updates.message_records)
+                    # Expected cron / wake-up prompt lines: in memory, no statement when none is expected.
+                    # Once per slice: an armed line is written here and its expectation ends on commit.
+                    from twicc.core.services.timeline_triggers import capture_trigger_lines
+                    capture_trigger_lines(session.id, updates.message_records)
                     if updates.found_compact_summary:
                         # Only a slice with a compaction summary pays it, from its own records.
                         from twicc.core.services.timeline_compactions import record_compactions_completed
