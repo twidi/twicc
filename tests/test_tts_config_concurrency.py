@@ -15,11 +15,12 @@ LAST_TEST = {"at": "2026-11-27T10:00:00+00:00", "generation_id": "g", "chars": 1
 
 @pytest.fixture
 def tts_path():
-    """The isolated test ``tts.json``, absent before and after the test."""
+    """The isolated test ``tts.json``, absent before and after the test, with its lock file."""
     path = get_tts_config_path()
     path.unlink(missing_ok=True)
     yield path
     path.unlink(missing_ok=True)
+    path.with_name(path.name + ".lock").unlink(missing_ok=True)
 
 
 def _entry(**overrides) -> dict:
