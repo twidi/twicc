@@ -76,8 +76,13 @@ def _provider_of(agent) -> str | None:
 
 
 def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: str,
-                                 occurred_at: datetime, background_work: dict | None) -> int | None:
-    """Record a journal-owned boundary under the caller's writer admission."""
+                                 occurred_at: datetime, background_work: dict | None,
+                                 opening_scope: tuple[str | None, int | None] | None = None) -> int | None:
+    """Record a journal-owned boundary under the caller's writer admission.
+
+    ``opening_scope``: for ``turn.started``, the ``(storage_incarnation, history_epoch)`` the caller gave to
+    ``open_logical_turn``. The opening trigger is written with it (turn triggers spec §5).
+    """
     if not _enabled(agent):
         return None
     key = f"turn:{snapshot.turn_id}:{kind}"
@@ -102,11 +107,9 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
     from twicc.core.services.timeline_decisions import _wake_after_commit
     _wake_after_commit()
     if event is not None:
-        if kind == TimelineKind.TURN_STARTED:
+        if kind == TimelineKind.TURN_STARTED and opening_scope is not None:
             # Only the publication that creates the row writes its trigger (turn triggers spec §5).
-            opening = getattr(agent, "_completion_openings", {}).get(snapshot.turn_id)
-            scope = (opening[2], opening[3]) if opening else (None, None)
-            write_opening_trigger(agent, snapshot.turn_id, occurred_at, scope)
+            write_opening_trigger(agent, snapshot.turn_id, occurred_at, opening_scope)
         return event.pk
     found = TimelineEvent.objects.filter(
         session_id=agent.session_id, dedupe_key=key, kind=kind, occurred_at=occurred_at).values_list("id", flat=True).first()

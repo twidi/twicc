@@ -486,9 +486,13 @@ class BaseAgent(StopOriginMixin):
         self._turn_trigger_discard(cause.line_uuid for cause in outcome.dropped)
         if not opened:
             return
-        # An opening ends every expectation of an earlier turn, armed or not; only the new trigger's stays.
-        keep = outcome.trigger.line_uuid if outcome.trigger is not None else None
-        self._turn_trigger_discard(uuid for uuid in tuple(self._turn_trigger_expected) if uuid != keep)
+        # An opening ends every expectation of an earlier turn, armed or not. Kept: the new trigger's line, and
+        # the line of a chosen cause whose opening has not committed yet (its publication still needs the text;
+        # its on-commit cleanup, the slice or a later opening ends it).
+        keep = {cause.line_uuid for cause in tuple(self._turn_trigger_chosen.values())}
+        if outcome.trigger is not None:
+            keep.add(outcome.trigger.line_uuid)
+        self._turn_trigger_discard(uuid for uuid in tuple(self._turn_trigger_expected) if uuid not in keep)
         if outcome.trigger is not None:
             self._turn_trigger_chosen[snapshot.turn_id] = outcome.trigger
 

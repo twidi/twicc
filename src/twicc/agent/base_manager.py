@@ -1094,7 +1094,7 @@ class BaseAgentManager:
             stored = store_turn_snapshot(snapshot, closed_at=closed_at)
             if needs_open:
                 event_id = record_logical_turn_boundary(agent=agent, snapshot=snapshot, kind=TimelineKind.TURN_STARTED,
-                    occurred_at=opened_at, background_work=None)
+                    occurred_at=opened_at, background_work=None, opening_scope=(incarnation, epoch))
                 if event_id is None:
                     raise RuntimeError("Logical turn opening event was not persisted")
             if not journal_exists and snapshot.outcome is not None and state is not None:

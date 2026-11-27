@@ -15,7 +15,7 @@ from django.db import transaction
 from tests.test_completion_publication import bridge
 from twicc.agent import timeline_hooks
 from twicc.agent.turn_triggers import TriggerCause, TriggerSource, TurnTriggerTracker
-from twicc.core.models import TimelineEvent, TimelineKind
+from twicc.core.models import LogicalTurn, TimelineEvent, TimelineKind
 from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS, capture_trigger_lines
 from twicc.request_origin import RequestOrigin, origin_scope
 
@@ -105,6 +105,9 @@ def test_class_a_scope_is_the_opening_scope(bridge):
     [trigger] = triggers()
     assert trigger.data["source"] == TriggerSource.CRON_RESTORE
     assert (trigger.data["storage_incarnation"], trigger.data["history_epoch"]) == ("incarnation-1", 3)
+    # The scope given to ``open_logical_turn``.
+    turn = LogicalTurn.objects.get()
+    assert (turn.storage_incarnation, turn.history_epoch) == ("incarnation-1", 3)
 
 
 def test_attachments_only_keeps_count_and_send_origin(bridge):
@@ -399,12 +402,85 @@ def test_process_end_discards_only_this_agent_expectations(bridge):
 def test_ephemeral_agent_tracks_nothing(bridge):
     manager, agent = bridge
     agent.ephemeral = True
+    lifecycle(agent)
 
     async def scenario():
         agent._turn_trigger_note_delivery("notice-1", "Shell done", shell_notice=True)
+        cause = agent._turn_triggers.note_lifecycle("cron-1", "started", "schedule_wakeup")
+        assert cause is not None and cause.line_uuid == "cron-1"
+        agent._turn_trigger_register(cause)
         agent._completion_activity()
         agent._cancel_completion_timer()
 
     asyncio.run(scenario())
-    assert agent._turn_triggers.is_empty
+    assert agent._turn_trigger_chosen == {}
+    assert agent._turn_trigger_expected == set()
+    assert LINE_EXPECTATIONS._by_session == {}
+
+
+def test_late_publication_keeps_its_cron_expectation(bridge):
+    """R7: a later opening keeps the line of a chosen cause whose opening has not committed yet."""
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        announce_cron(agent, "cron-1")
+        LINE_EXPECTATIONS.meet(agent.session_id, "cron-1", lambda: "Run checks")
+        agent._completion_activity()
+        first_id = agent.completion_controller.snapshot().turn_id
+        first = agent.completion_controller.terminate("ended", asyncio.get_running_loop().time())
+        # T2 opens on the loop while T1's publication still waits for the writer.
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        agent._completion_activity()
+        agent._cancel_completion_timer()
+        assert expected(agent) == {"cron-1"}
+        assert await manager._persist_completion(agent, first)
+        assert await publish(manager, agent)
+        return first_id
+
+    first_id = asyncio.run(scenario())
+    first_start, second_start = starts()
+    [trigger] = triggers()
+    assert trigger.data["source"] == TriggerSource.CRON
+    assert trigger.data["text"] == "Run checks"
+    assert trigger.occurred_at == first_start.occurred_at
+    assert first_start.pk < trigger.pk < second_start.pk
+    assert first_id not in agent._turn_trigger_chosen
+    assert expected(agent) == set()
+    assert agent._turn_trigger_expected == set()
+
+
+@pytest.mark.parametrize("source", ["shell_notice", "cron"])
+def test_dead_drain_handles_the_opening_before_the_discard(bridge, source):
+    manager, agent = bridge
+    lifecycle(agent)
+    manager._bind_completion_callbacks(agent)
+    seen_in_callback = []
+
+    async def on_state_change(changed):
+        # Runs after the drain of the completion tasks, before the discard.
+        armed = LINE_EXPECTATIONS._by_session.get(changed.session_id, {}).get("cron-1")
+        seen_in_callback.append((len(await asyncio.to_thread(triggers)), armed is not None and armed.write is not None))
+
+    async def scenario():
+        if source == "shell_notice":
+            agent._turn_trigger_note_delivery("notice-1", "Shell done", shell_notice=True)
+        else:
+            announce_cron(agent, "cron-1")
+        agent._completion_activity()
+        assert agent._completion_tasks, "the opening snapshot is queued for the drain"
+        agent._state_change_callback = on_state_change
+        await agent._transition_to_dead()
+
+    asyncio.run(scenario())
+    assert len(starts()) == 1
+    if source == "shell_notice":
+        assert seen_in_callback == [(1, False)]
+        [trigger] = triggers()
+        assert trigger.data["source"] == TriggerSource.SHELL_NOTICE
+    else:
+        # The drain armed the cron before the DEAD discard ended it.
+        assert seen_in_callback == [(0, True)]
+        assert triggers() == []
+        assert expected(agent) == set()
     assert agent._turn_trigger_chosen == {}
