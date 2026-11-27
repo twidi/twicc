@@ -239,13 +239,19 @@ class TtsPlaybackTest {
         }
     }
     @Test fun permanentFocusDenialFailsWithoutStartedFeedback() {
-        activity.close()
-        Harness().use { h ->
-            h.start(); assertFalse(h.awaitEnd().ok)
-            assertFalse(h.signals.contains(PlayerSignal.Started))
-            assertEquals(0, h.output.captured().size)
-        }
+        // Deny focus explicitly: on API 37, closing the activity no longer denies focus to an instrumented process.
+        // Restore with "allow", the op's default mode: an explicit "default" mode also denies focus, and it persists.
+        shell("appops set ${context.packageName} TAKE_AUDIO_FOCUS ignore")
+        try {
+            Harness().use { h ->
+                h.start(); assertFalse(h.awaitEnd().ok)
+                assertFalse(h.signals.contains(PlayerSignal.Started))
+                assertEquals(0, h.output.captured().size)
+            }
+        } finally { shell("appops set ${context.packageName} TAKE_AUDIO_FOCUS allow") }
     }
+    private fun shell(command: String): String = instrumentation.uiAutomation
+        .executeShellCommand(command).use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
     @Test fun competingNonDuckableFocusCancelsTheReading() {
         Harness().use { h ->
             h.start(); assertTrue(h.started.await(8, TimeUnit.SECONDS))

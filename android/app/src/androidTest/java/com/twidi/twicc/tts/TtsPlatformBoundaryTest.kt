@@ -154,7 +154,7 @@ class TtsPlatformBoundaryTest {
             assertEquals(com.twidi.twicc.i18n.NativeMessages.text(context,
                 com.twidi.twicc.i18n.UiMessage("android.speech.channel")), englishChannel.name.toString())
             assertEquals("Reading", english.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
-            assertEquals(listOf("Skip", "Pause timeline", "Stop all"), english.actions.map { it.title.toString() })
+            assertEquals(listOf("Skip", "Pause", "Stop"), english.actions.map { it.title.toString() })
             locale = "fr"
             // No language listener or timer rebuilds the existing notification.
             assertEquals("Reading", english.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
@@ -292,7 +292,7 @@ class TtsPlatformBoundaryTest {
             context.unbindService(binding.connection)
             activity.close()
             val notification = manager.activeNotifications.single { it.id == 1001 }.notification
-            assertEquals(listOf("Skip", "Stop all"), notification.actions.map { it.title.toString() })
+            assertEquals(listOf("Skip", "Stop"), notification.actions.map { it.title.toString() })
             notification.actions.last().actionIntent.send()
             val deadline = android.os.SystemClock.elapsedRealtime() + 7000
             while (manager.activeNotifications.any { it.id == 1001 } && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
@@ -679,14 +679,14 @@ class TtsPlatformBoundaryTest {
             fixture.await("Automatic reading starts") { fixture.frames.any { it.optString("type") == "started" } }
             fixture.dismiss()
             fixture.await("Pause control reaches the real notification") { fixture.notification().actions.size == 3 }
-            assertEquals(listOf("Skip", "Pause timeline", "Stop all"), fixture.notification().actions.map { it.title.toString() })
+            assertEquals(listOf("Skip", "Pause", "Stop"), fixture.notification().actions.map { it.title.toString() })
             val oldPause = fixture.notification().actions[1].actionIntent
             oldPause.send()
             fixture.await("Pause cancels the reading and remains enabled") {
                 fixture.snapshot().listening?.paused == true && fixture.snapshot().playback.readingId == null
             }
             fixture.await("Paused controls replace active controls") {
-                fixture.notification().actions.map { it.title.toString() } == listOf("Resume timeline", "Stop all")
+                fixture.notification().actions.map { it.title.toString() } == listOf("Resume", "Stop")
             }
             assertTrue(currentWakeLocks().contains("TwiCC:NativeTts"))
             val selects = fixture.frames.count { it.optString("type") == "select" }
@@ -702,7 +702,7 @@ class TtsPlatformBoundaryTest {
             fixture.await("Manual audio completes without removing pause", 15000) {
                 fixture.snapshot().results.any { it.operationId == "manual-during-pause" && it.ended["ok"] == true }
             }
-            val oldResume = fixture.notification().actions.first { it.title == "Resume timeline" }.actionIntent
+            val oldResume = fixture.notification().actions.first { it.title == "Resume" }.actionIntent
             val beforeResume = java.time.Instant.now()
             oldResume.send()
             fixture.await("Resume creates a new backend listener") { fixture.activation != originalActivation }
@@ -721,8 +721,8 @@ class TtsPlatformBoundaryTest {
             fixture.await("Only a fresh event starts after Resume", 15000) {
                 fixture.frames.count { it.optString("type") == "select" } == selects + 1 && fixture.snapshot().playback.started
             }
-            fixture.await("New Pause control is visible") { fixture.notification().actions.any { it.title == "Pause timeline" } }
-            fixture.notification().actions.first { it.title == "Pause timeline" }.actionIntent.send()
+            fixture.await("New Pause control is visible") { fixture.notification().actions.any { it.title == "Pause" } }
+            fixture.notification().actions.first { it.title == "Pause" }.actionIntent.send()
             fixture.await("Paused again") { fixture.snapshot().listening?.paused == true }
             fixture.notification().actions.last().actionIntent.send()
             fixture.await("Stop all removes paused notification") {
@@ -860,7 +860,7 @@ class TtsPlatformBoundaryTest {
             assertTrue(silentWaitMillis >= 30 * 60 * 1000L)
             assertTrue(shell("dumpsys deviceidle").contains("mState=IDLE"))
             assertTrue(currentWakeLocks().contains("TwiCC:NativeTts"))
-            assertEquals(listOf("Pause timeline", "Stop all"), fixture.notification().actions.map { it.title.toString() })
+            assertEquals(listOf("Pause", "Stop"), fixture.notification().actions.map { it.title.toString() })
             fixture.candidate()
             fixture.await("New event starts under forced Doze", 15000) { fixture.frames.any { it.optString("type") == "started" } }
             fixture.await("New event drains under forced Doze", 15000) { fixture.frames.any { it.optString("type") == "finished" } }
