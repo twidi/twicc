@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -120,10 +120,11 @@ def test_capture_stores_text_until_armed(session):
     assert LINE_EXPECTATIONS.has(session.id)
 
 
-def test_capture_ignores_unexpected_lines(session):
+def test_capture_ignores_unexpected_lines(session, django_assert_num_queries):
     LINE_EXPECTATIONS.expect(session.id, "u1")
 
-    capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("other", "Not the prompt"))])
+    with django_assert_num_queries(0):
+        capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("other", "Not the prompt"))])
 
     assert LINE_EXPECTATIONS.text_for(session.id, "u1") is None
     assert LINE_EXPECTATIONS.text_for(session.id, "other") is None
@@ -150,6 +151,80 @@ def test_slice_writes_armed_cron_trigger_once(session, django_capture_on_commit_
     with django_capture_on_commit_callbacks(execute=True):
         capture_trigger_lines(session.id, [record])
     assert len(trigger_events(session)) == 1
+
+
+def armed_cron(session, line_uuid="u1"):
+    source_ref = {"kind": "claude_uuid", "native_id": line_uuid, "turn_id": None}
+    cause = TriggerCause(source=TriggerSource.CRON, line_uuid=line_uuid, source_ref=source_ref, key=line_uuid)
+    LINE_EXPECTATIONS.expect(session.id, line_uuid)
+    LINE_EXPECTATIONS.arm(session.id, line_uuid, make_write(session, cause))
+    return (SimpleNamespace(line_num=1), user_line(line_uuid, "Scheduled check"))
+
+
+def test_same_armed_line_twice_in_one_batch_writes_once(session, django_capture_on_commit_callbacks):
+    record = armed_cron(session)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [record, record])
+
+    assert len(trigger_events(session)) == 1
+    assert not LINE_EXPECTATIONS.has(session.id)
+
+
+def test_same_armed_line_in_two_slices_of_one_transaction_writes_once(session, django_capture_on_commit_callbacks):
+    record = armed_cron(session)
+
+    with django_capture_on_commit_callbacks(execute=True), transaction.atomic():
+        capture_trigger_lines(session.id, [record])
+        with transaction.atomic():
+            capture_trigger_lines(session.id, [record])
+        assert LINE_EXPECTATIONS.has(session.id)
+
+    assert len(trigger_events(session)) == 1
+    assert not LINE_EXPECTATIONS.has(session.id)
+
+
+def test_rolled_back_slice_keeps_the_armed_write_for_the_retry(session, django_capture_on_commit_callbacks):
+    record = armed_cron(session)
+
+    with pytest.raises(RuntimeError), transaction.atomic():
+        capture_trigger_lines(session.id, [record])
+        raise RuntimeError("slice retried")
+
+    assert trigger_events(session) == []
+    assert LINE_EXPECTATIONS.has(session.id)
+    assert LINE_EXPECTATIONS._by_session[session.id]["u1"].write is not None  # Still armed.
+
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [record])
+
+    assert len(trigger_events(session)) == 1
+    assert not LINE_EXPECTATIONS.has(session.id)
+
+
+def test_empty_prompt_text_is_absent(session, django_capture_on_commit_callbacks):
+    LINE_EXPECTATIONS.expect(session.id, "u1")
+    context_only = "<twicc:context>\nsession: abc\n</twicc:context>\n"
+
+    capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("u1", context_only))])
+
+    assert LINE_EXPECTATIONS.text_for(session.id, "u1") is None
+    record = armed_cron(session, "u2")
+    record = (record[0], user_line("u2", "   "))
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [record])
+    (event,) = trigger_events(session)
+    assert "text" not in event.data
+
+
+def test_record_turn_trigger_skips_a_cause_without_source(session, caplog):
+    cause = TriggerCause(source=None, key="ordinary")
+
+    with caplog.at_level("WARNING", logger="twicc.core.services.timeline_triggers"):
+        assert record_turn_trigger(make_write(session, cause), text="hello") is None
+
+    assert trigger_events(session) == []
+    assert "without a source" in caplog.text
 
 
 def test_arm_is_a_no_op_for_a_line_no_longer_expected(session):

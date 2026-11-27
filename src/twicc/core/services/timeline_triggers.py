@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -50,8 +50,11 @@ def record_turn_trigger(write: TriggerWrite, *, text: str | None) -> TimelineEve
     ``text`` is the text kept for the source (spec §6, "Text kept"). The origin is the one captured at send
     time when the cause holds one (``attachments_only``, ``error_resume``), else ``system`` (spec §5).
     """
+    cause = write.cause
+    if cause.source is None:
+        logger.warning("Turn trigger without a source skipped for session %s", write.session_id)
+        return None
     try:
-        cause = write.cause
         data = TurnTriggerData(
             source=str(cause.source),
             text=text,
@@ -76,11 +79,36 @@ def record_turn_trigger(write: TriggerWrite, *, text: str | None) -> TimelineEve
         return None
 
 
+class _Handout(NamedTuple):
+    """An armed write handed to a slice: the slice's connection and the on-commit discard it registers."""
+
+    connection: object
+    on_commit: Callable[[], None]
+
+    def is_pending(self) -> bool:
+        """Whether the handing transaction is still open. A commit runs the discard; a rollback drops it.
+
+        Django keeps the on-commit callbacks of an open transaction in ``run_on_commit`` and removes those of
+        a rolled-back transaction or savepoint, so the handout is pending only while its callback is listed.
+        """
+        return any(func is self.on_commit for _sids, func, _robust in self.connection.run_on_commit)
+
+
 class _Expectation(NamedTuple):
-    """One expected prompt line: its text once the slice met it, and the write once the agent armed it."""
+    """One expected prompt line: its text once the slice met it, the write once the agent armed it, and the
+    pending handout of that write to a slice."""
 
     text: str | None = None
     write: TriggerWrite | None = None
+    handout: _Handout | None = None
+
+
+class LineMeeting(NamedTuple):
+    """An armed line met by the slice: write the entry with ``text``, then register ``on_commit``."""
+
+    write: TriggerWrite
+    text: str | None
+    on_commit: Callable[[], None]
 
 
 class LineExpectations:
@@ -132,21 +160,33 @@ class LineExpectations:
             if lines is not None and line_uuid in lines:
                 lines[line_uuid] = lines[line_uuid]._replace(write=write)
 
-    def meet(self, session_id: str, line_uuid: str, text: str) -> TriggerWrite | None:
-        """The slice met an expected line: return the armed write, else keep the text and return None."""
+    def meet(self, session_id: str, line_uuid: str, text_of: Callable[[], str]) -> LineMeeting | None:
+        """The slice met a line. Unexpected → None. Not armed → keep its text, None. Armed → the meeting.
+
+        ``text_of`` runs only for an expected line. An armed write is handed out once per transaction: a
+        second meeting while the first handout is pending gives None. After a rollback, the next meeting
+        hands the write out again. Register ``LineMeeting.on_commit`` with ``transaction.on_commit`` at once,
+        outside this lock.
+        """
         with self._lock:
             lines = self._by_session.get(session_id)
             expectation = None if lines is None else lines.get(line_uuid)
             if expectation is None:
                 return None
+            text = text_of() or None
             if expectation.write is None:
                 lines[line_uuid] = expectation._replace(text=text)
-            return expectation.write
+                return None
+            if expectation.handout is not None and expectation.handout.is_pending():
+                return None
 
-    def is_expected(self, session_id: str, line_uuid: str) -> bool:
-        """Whether one exact line is expected."""
-        with self._lock:
-            return line_uuid in self._by_session.get(session_id, ())
+            def on_commit() -> None:
+                self.discard(session_id, line_uuid)
+
+            lines[line_uuid] = expectation._replace(
+                handout=_Handout(connection=transaction.get_connection(), on_commit=on_commit)
+            )
+            return LineMeeting(write=expectation.write, text=text, on_commit=on_commit)
 
 
 LINE_EXPECTATIONS = LineExpectations()
@@ -173,18 +213,17 @@ def capture_trigger_lines(session_id: str, records: Sequence[tuple]) -> None:
     """Match the slice's parsed ``(item, parsed)`` records against the session's expected lines.
 
     In memory only, and skipped at once when the session expects nothing (spec §8). Call inside the slice
-    transaction, which already holds the writer: an armed line is written there, and its expectation ends on
-    commit; a rollback keeps it for the retry.
+    transaction, which already holds the writer: an armed line is written there once, and its expectation ends
+    on commit; a rollback keeps it armed for the retry.
     """
     if not LINE_EXPECTATIONS.has(session_id):
         return
     for _item, parsed in records:
         line_uuid = parsed.get("uuid") if isinstance(parsed, dict) else None
-        if not line_uuid or not LINE_EXPECTATIONS.is_expected(session_id, line_uuid):
+        if not line_uuid:
             continue
-        text = prompt_text(parsed)
-        write = LINE_EXPECTATIONS.meet(session_id, line_uuid, text)
-        if write is None:
+        meeting = LINE_EXPECTATIONS.meet(session_id, line_uuid, lambda parsed=parsed: prompt_text(parsed))
+        if meeting is None:
             continue
-        record_turn_trigger(write, text=text)
-        transaction.on_commit(lambda line_uuid=line_uuid: LINE_EXPECTATIONS.discard(session_id, line_uuid))
+        record_turn_trigger(meeting.write, text=meeting.text)
+        transaction.on_commit(meeting.on_commit)
