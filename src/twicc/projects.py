@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -79,29 +80,67 @@ _project_directories: dict[str, str | None] = {}
 # Module-level cache: project_id -> git_root (can be None)
 _project_git_roots: dict[str, str | None] = {}
 
+# Sync calls run on several threads. A reload builds a NEW dict and rebinds the
+# global, so a lock-free reader sees the old map or the new one, never an empty
+# one. The lock orders a reload against the post-commit single-key updates
+# (``_set_cached_*``): it is held from before the rows read until after the
+# rebind, so an update committed during a reload waits and lands on the new
+# map instead of on the old one the rebind drops. Readers and the read-through
+# single-key fills stay lock-free: a fill lost to a rebind only costs one more
+# read of the same DB value. Every access goes through the module global, never
+# a reference kept across a call.
+_cache_lock = threading.Lock()
+
+
+def _project_directory_rows() -> list[tuple[str, str | None]]:
+    """``(id, directory)`` of every project, for :func:`load_project_directories`."""
+    return list(Project.objects.values_list('id', 'directory'))
+
+
+def _project_git_root_rows() -> list[tuple[str, str | None]]:
+    """``(id, git_root)`` of every project, for :func:`load_project_git_roots`."""
+    return list(Project.objects.values_list('id', 'git_root'))
+
 
 def load_project_directories() -> None:
     """
     Load all project directories into the cache.
 
-    Should be called once at process startup (watcher or compute background task).
+    Called at process startup (watcher or compute background task). Builds a
+    new map and rebinds the global under ``_cache_lock``: no empty window for
+    a concurrent reader, no lost concurrent ``_set_cached_directory``.
     """
-    _project_directories.clear()
-    _project_directories.update(
-        Project.objects.values_list('id', 'directory')
-    )
+    global _project_directories
+    with _cache_lock:
+        _project_directories = dict(_project_directory_rows())
 
 
 def load_project_git_roots() -> None:
     """
     Load all project git_roots into the cache.
 
-    Should be called once at process startup (watcher or compute background task).
+    Called at process startup (watcher or compute background task). Same
+    rebind under ``_cache_lock`` as :func:`load_project_directories`.
     """
-    _project_git_roots.clear()
-    _project_git_roots.update(
-        Project.objects.values_list('id', 'git_root')
-    )
+    global _project_git_roots
+    with _cache_lock:
+        _project_git_roots = dict(_project_git_root_rows())
+
+
+def _set_cached_directory(project_id: str, directory: str | None) -> None:
+    """Post-commit cache update of one project's directory.
+
+    Takes ``_cache_lock`` so it cannot run between a reload's rows read and
+    its rebind, where the rebind would drop it.
+    """
+    with _cache_lock:
+        _project_directories[project_id] = directory
+
+
+def _set_cached_git_root(project_id: str, git_root: str | None) -> None:
+    """Post-commit cache update of one project's git_root (see :func:`_set_cached_directory`)."""
+    with _cache_lock:
+        _project_git_roots[project_id] = git_root
 
 
 def get_project_directory(project_id: str) -> str | None:
@@ -115,9 +154,10 @@ def project_directories_cached(project_ids: Iterable[str]) -> dict[str, str | No
     A cached key answers without a query, a stored ``None`` included: the test
     is key membership, never ``.get()``, which cannot tell a miss from a hit.
     The misses cost ONE query, and each row found is stored with a single-key
-    assignment (atomic under the GIL, never ``clear()``), so a concurrent
-    ``load_project_directories`` rebuild costs at most one extra read of the
-    same value. An id with no ``Project`` row maps to ``None`` and is not stored.
+    assignment (atomic under the GIL, lock-free), so a fill that lands on the
+    map a concurrent ``load_project_directories`` rebind replaces costs at
+    most one extra read of the same value later. An id with no ``Project`` row
+    maps to ``None`` and is not stored.
     """
     found: dict[str, str | None] = {}
     misses: list[str] = []
@@ -171,8 +211,12 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
         project_id: The project ID
         cwd: The current working directory from a session line
     """
-    # Load project into cache if not present
-    if project_id not in _project_directories:
+    # Load project into cache if not present. Compare with the value read or
+    # filled here, never with a second lookup in the global: a reload can
+    # rebind it in between, and the new map may lack the key.
+    try:
+        directory = _project_directories[project_id]
+    except KeyError:
         try:
             directory = Project.objects.values_list('directory', flat=True).get(id=project_id)
         except Project.DoesNotExist:
@@ -181,7 +225,7 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
         _project_directories[project_id] = directory
 
     # Check if update needed
-    if _project_directories[project_id] == cwd:
+    if directory == cwd:
         return
 
     # Update DB now; refresh the cache only once the surrounding transaction
@@ -192,7 +236,7 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
     # no active transaction, so non-transactional callers are unaffected.
     should_be_stale = compute_project_stale(cwd)
     Project.objects.filter(id=project_id).update(directory=cwd, stale=should_be_stale)
-    transaction.on_commit(lambda: _project_directories.update({project_id: cwd}))
+    transaction.on_commit(lambda: _set_cached_directory(project_id, cwd))
 
     # Re-resolve git_root when directory changes
     ensure_project_git_root(project_id, cwd)
@@ -241,7 +285,7 @@ def ensure_project_git_root(project_id: str, directory: str | None = None) -> st
     # `== git_root` check above would otherwise suppress the corrective
     # write). on_commit runs immediately when there is no active transaction.
     Project.objects.filter(id=project_id).update(git_root=git_root)
-    transaction.on_commit(lambda: _project_git_roots.update({project_id: git_root}))
+    transaction.on_commit(lambda: _set_cached_git_root(project_id, git_root))
     return git_root
 
 
@@ -447,7 +491,7 @@ def _create_or_get_project(
         # so subsequent reads don't have to round-trip the DB. Deferred to
         # post-commit so a rolled-back transaction never leaves the cache
         # ahead of the DB (on_commit runs immediately outside a transaction).
-        transaction.on_commit(lambda: _project_directories.update({project_id: directory}))
+        transaction.on_commit(lambda: _set_cached_directory(project_id, directory))
     return project, created
 
 
@@ -487,7 +531,7 @@ def _adopt_directory_sync(project: Project, directory: str) -> None:
     project.directory = directory
     project.save(update_fields=["directory"])
     project_id = project.id
-    transaction.on_commit(lambda: _project_directories.update({project_id: directory}))
+    transaction.on_commit(lambda: _set_cached_directory(project_id, directory))
 
 
 def register_project_db_only(

@@ -17,20 +17,10 @@ from asgiref.sync import async_to_sync
 
 from twicc.core.models import Project
 from twicc.projects import (
-    _project_git_roots,
     compute_project_stale,
     refresh_all_project_directory_states,
     refresh_project_directory_state,
 )
-
-
-@pytest.fixture(autouse=True)
-def _clear_git_root_cache():
-    """``ensure_project_git_root`` short-circuits on its module-level cache;
-    isolate each test from any leftover entry."""
-    _project_git_roots.clear()
-    yield
-    _project_git_roots.clear()
 
 
 @pytest.fixture(autouse=True)

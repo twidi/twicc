@@ -264,8 +264,10 @@ def fresh_process_state(monkeypatch):
 
     Session ids recur with different providers. Settings, dictionaries, and
     content rows also change after rollbacks and database flushes. Reset
-    these process caches together, while each title queue and directory map
-    gets its own container. Keep the same reset at teardown.
+    these process caches together, while each title queue and project
+    directory / git-root map gets its own container (a reload rebinds those
+    maps, so tests read them through the module, never a kept reference).
+    Keep the same reset at teardown.
     """
     from twicc import pending_session_attributes, projects, synced_settings, title_auto_task
     from twicc.core.content_storage.cold_cache import reset_cold_cache
@@ -286,6 +288,7 @@ def fresh_process_state(monkeypatch):
     monkeypatch.setattr(title_auto_task, "_running", set())
     monkeypatch.setattr(title_auto_task, "_wake", None)
     monkeypatch.setattr(projects, "_project_directories", {})
+    monkeypatch.setattr(projects, "_project_git_roots", {})
     # The watcher drops a pending entry when the row commits: never inside a
     # test's rolled-back transaction, so an entry can outlive its test.
     monkeypatch.setattr(pending_session_attributes, "_pending", {})

@@ -17,12 +17,10 @@ from __future__ import annotations
 import shutil
 import subprocess
 
-import pytest
-
+from twicc import projects
 from twicc.core.models import Project
 from twicc.paths import path_to_project_id
 from twicc.projects import (
-    _project_git_roots,
     ensure_project_git_root,
     register_project_db_only,
 )
@@ -30,15 +28,6 @@ from twicc.projects import (
 
 def _git_init(path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=path, check=True)
-
-
-@pytest.fixture(autouse=True)
-def _clear_git_root_cache():
-    """``register_project_db_only`` consults the module-level ``git_root``
-    cache; isolate each test from any leftover entry."""
-    _project_git_roots.clear()
-    yield
-    _project_git_roots.clear()
 
 
 def test_register_resolves_git_root_on_creation(db, tmp_path):
@@ -113,7 +102,7 @@ def test_ensure_git_root_reverse_heal_when_git_removed(db, tmp_path):
     # transaction never commits, so seed it by hand. Without this, the
     # ``cache == resolved`` short-circuit (None == None) would skip the corrective
     # write and the reverse heal would not be exercised.
-    _project_git_roots[project_id] = directory
+    projects._project_git_roots[project_id] = directory
 
     # The directory is no longer a git repository.
     shutil.rmtree(repo / ".git")
