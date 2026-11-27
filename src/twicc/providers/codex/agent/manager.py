@@ -1161,6 +1161,7 @@ class CodexAgentManager(BaseAgentManager):
         # the caller (``BaseAgentManager._start_agent`` covers the rest of
         # the startup sequence via its own cleanup wrapper).
         initial_content: AttachmentContent | None = None
+        agent: CodexAgent | None = None
         try:
             # Trust clamp (security floor, trust design §13.4): in an untrusted
             # (or unknown-trust) project the thread never binds a no-guardrail
@@ -1384,6 +1385,9 @@ class CodexAgentManager(BaseAgentManager):
                 await agent._seed_context_baseline(pending_id=session_id)
             return agent
         except BaseException:
+            if agent is not None:
+                # The agent never reaches the caller: close its lane here.
+                agent._request_lane_close()
             try:
                 await codex.close()
             except Exception:

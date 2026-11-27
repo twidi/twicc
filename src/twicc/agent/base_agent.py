@@ -45,6 +45,7 @@ from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
 from twicc.providers.stop_errors import CRASH
 from twicc.request_origin import RequestOrigin, capture_origin, system_marker
+from twicc.thread_lanes import close_thread_lane, open_thread_lane, spawn_in_thread_lane
 
 from .states import AGENT_START_FAILED_KILL_REASON, AgentInfo, AgentState, PendingRequest, get_process_memory
 
@@ -137,6 +138,16 @@ class BaseAgent(StopOriginMixin):
         self.ephemeral_started_monotonic = time.monotonic() if ephemeral else None
         self.ephemeral_result_emitted = False
         self.ephemeral_soft_interrupted = False
+
+        # The agent's thread lane (``None`` when lanes are off): the sync parts
+        # of every agent task run on its thread, in order (design 2026-11-27,
+        # section 4.2). No thread exists before the first call. Agent tasks go
+        # through ``_spawn``, which keeps them in ``_lane_tasks``; the lane
+        # closes once, when the close is requested (``_request_lane_close``:
+        # the death, a failed start) and no agent task is left.
+        self._thread_lane = open_thread_lane(f"agent:{self.provider.value}:{self.session_id[:8]}")
+        self._lane_tasks: set[asyncio.Task] = set()
+        self._lane_close_requested = False
 
         # Per-session agent settings as a single typed bundle. Mutate via
         # ``_replace`` so the assignment site is the only place a setting
@@ -1121,6 +1132,45 @@ class BaseAgent(StopOriginMixin):
                     self.session_id, e, exc_info=True,
                 )
 
+    # ------------------------------------------------------------------
+    # Thread lane (docs/plans/2026-11-27-shared-thread-lanes-design.md, §4.2)
+    # ------------------------------------------------------------------
+    # Agents built with ``__new__`` (test stubs) have none of the lane
+    # attributes: every method below reads them with a default, and such an
+    # agent spawns plain tasks.
+
+    def _spawn(self, coroutine: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
+        """Run ``coroutine`` as an agent task, in the agent's lane.
+
+        The task is kept in ``_lane_tasks`` until it ends: the lane never
+        closes under a running agent task. After the close, the task runs in a
+        new lane of the same name (``spawn_in_thread_lane``).
+        """
+        task = spawn_in_thread_lane(getattr(self, "_thread_lane", None), coroutine, name=name)
+        lane_tasks = getattr(self, "_lane_tasks", None)
+        if lane_tasks is not None:
+            lane_tasks.add(task)
+            task.add_done_callback(self._on_lane_task_done)
+        return task
+
+    def _on_lane_task_done(self, task: asyncio.Task) -> None:
+        self._lane_tasks.discard(task)
+        self._maybe_close_lane()
+
+    def _request_lane_close(self) -> None:
+        """Ask for the lane's close: it happens now, or when the last agent task ends. Idempotent."""
+        self._lane_close_requested = True
+        self._maybe_close_lane()
+
+    def _maybe_close_lane(self) -> None:
+        """Close the lane when its close was requested and no agent task is left. On the loop, no await."""
+        lane = getattr(self, "_thread_lane", None)
+        if lane is None or lane.closed:
+            return
+        if not getattr(self, "_lane_close_requested", False) or getattr(self, "_lane_tasks", None):
+            return
+        close_thread_lane(lane)
+
     async def _transition_to_dead(self) -> None:
         """Atomically transition into DEAD: set state, notify, then signal done.
 
@@ -1234,6 +1284,8 @@ class BaseAgent(StopOriginMixin):
             except Exception:
                 self._logger.exception("Turn trigger cleanup failed for session %s", self.session_id)
             self._dead_callback_done_event.set()
+            # The agent's real end: its lane closes once its last agent task ends.
+            self._request_lane_close()
         # If we entered the helper with an outer cancel already pending
         # (``cancelling() > 0`` at entry) AND the eager task factory
         # short-circuited the shield-loop (``notify_task`` was done

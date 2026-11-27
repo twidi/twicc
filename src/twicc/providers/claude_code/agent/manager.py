@@ -26,6 +26,7 @@ from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message_text
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.request_origin import capture_origin, system_marker
+from twicc.thread_lanes import thread_lane_task
 
 from .agent import ClaudeCodeAgent
 
@@ -961,6 +962,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             # Session ids are UUIDs (no '.'/':' to sanitize), so the raw
             # suffix is the id itself.
             session_id = name[len(hybrid_tmux.HYBRID_SESSION_PREFIX):]
+            # Reset per iteration: a step can fail before this iteration's
+            # agent exists, and the previous iteration's agent is live.
+            agent = None
             try:
                 pid, dead = await asyncio.to_thread(hybrid_tmux.pane_status, session_id)
 
@@ -1012,6 +1016,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 logger.info("Adopted surviving hybrid session %s", session_id)
             except Exception:
                 logger.exception("Failed to adopt hybrid tmux session %s", name)
+                if agent is not None:
+                    # The adoption failed: this agent never runs, close its lane.
+                    agent._request_lane_close()
 
     # ------------------------------------------------------------------
     # Hybrid title application
@@ -1181,11 +1188,20 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             return
         if self._cron_expiry_monitor_task is not None and not self._cron_expiry_monitor_task.done():
             return
-        self._cron_expiry_monitor_task = asyncio.create_task(
+        # Its own lane, like the timeout monitor that starts it.
+        self._cron_expiry_monitor_task = thread_lane_task(
+            "cron-expiry-monitor",
             self._run_cron_expiry_monitor(),
-            name="cron-expiry-monitor",
+            task_name="cron-expiry-monitor",
         )
         logger.debug("Started cron expiry monitor task")
+
+    def _cancel_monitors_for_tests(self) -> None:
+        super()._cancel_monitors_for_tests()
+        for task in (self._cron_expiry_monitor_task, *self._cron_restart_tasks.values()):
+            self._cancel_task_for_tests(task)
+        self._cron_expiry_monitor_task = None
+        self._cron_restart_tasks.clear()
 
     async def _stop_extra_monitors(self) -> None:
         """Cancel the cron expiry monitor."""
@@ -1479,9 +1495,12 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 and self._stop_event is not None
                 and not self._stop_event.is_set()
             ):
-                task = asyncio.create_task(
+                # Work that starts after a death is a new root: its own lane,
+                # not the dead agent's (closed) one nor the caller's.
+                task = thread_lane_task(
+                    f"cron-restart:{agent.session_id[:8]}",
                     self._restart_crons_for_session(agent.session_id),
-                    name=f"cron-restart-{agent.session_id}",
+                    task_name=f"cron-restart-{agent.session_id}",
                 )
                 self._cron_restart_tasks[agent.session_id] = task
                 logger.info(

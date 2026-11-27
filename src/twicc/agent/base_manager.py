@@ -14,6 +14,7 @@ import contextlib
 import logging
 import os
 import time
+import weakref
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -23,6 +24,7 @@ from twicc.core.session_availability import aensure_session_id_available
 from twicc.core.ui_messages import ui_message
 from twicc.logging_context import provider_log_context
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.thread_lanes import await_like_direct, register_test_reset, thread_lane_task
 
 from .base_agent import BaseAgent
 from .exceptions import AgentStartError, SendDeliveryError
@@ -51,6 +53,18 @@ logger = logging.getLogger(__name__)
 
 # Async callback used to push agent state to clients (typically over WebSocket).
 BroadcastCallback = Callable[[AgentInfo], Coroutine[Any, Any, None]]
+
+# The managers that started their monitors, for the ``lane_db`` test teardown
+# (``_reset_monitors_for_tests``). Weak: a manager a test drops leaves the set.
+_managers_with_monitors: weakref.WeakSet[BaseAgentManager] = weakref.WeakSet()
+
+
+@register_test_reset
+def _reset_monitors_for_tests() -> None:
+    """Cancel every started monitor: each one runs in its own lane, which the ``lane_db`` teardown checks."""
+    for manager in list(_managers_with_monitors):
+        manager._cancel_monitors_for_tests()
+    _managers_with_monitors.clear()
 
 
 class BaseAgentManager:
@@ -703,6 +717,12 @@ class BaseAgentManager:
                             "Cleanup interrupt_or_kill failed for session %s after start-up error",
                             agent.session_id,
                         )
+                finally:
+                    # The agent never runs: its lane closes once the cleanup's tasks end.
+                    # ``getattr``, as for ``handoff_attempted``: agent test doubles have no lane.
+                    request_lane_close = getattr(agent, "_request_lane_close", None)
+                    if request_lane_close is not None:
+                        request_lane_close()
                 if self._agents.get(agent.session_id) is agent:
                     self._agents.pop(agent.session_id, None)
                     ephemeral_runs.agent_ended(agent.session_id)
@@ -813,7 +833,16 @@ class BaseAgentManager:
         # Initial STARTING broadcast (state was set to STARTING in __init__).
         await self._on_state_change(agent)
 
-        await agent.start(text, self._on_state_change, resume=resume, **start_kwargs)
+        # The start runs as an agent task, in the agent's lane: the tasks the
+        # provider SDK creates while it connects inherit that lane. No close
+        # request here on failure: the caller's cleanup still spawns agent tasks.
+        if getattr(agent, "_thread_lane", None) is None:
+            await agent.start(text, self._on_state_change, resume=resume, **start_kwargs)
+        else:
+            await await_like_direct(agent._spawn(
+                agent.start(text, self._on_state_change, resume=resume, **start_kwargs),
+                name=f"agent-start-{agent.session_id}",
+            ))
 
         self._ensure_timeout_monitor_running()
 
@@ -2188,10 +2217,13 @@ class BaseAgentManager:
         if self._timeout_monitor_task is not None and not self._timeout_monitor_task.done():
             return
         self._stop_event = asyncio.Event()
-        self._timeout_monitor_task = asyncio.create_task(
+        # Its own lane: started lazily by the first starter, it must not run on that caller's lane.
+        self._timeout_monitor_task = thread_lane_task(
+            "agent-timeout-monitor",
             self._run_timeout_monitor(),
-            name="agent-timeout-monitor",
+            task_name="agent-timeout-monitor",
         )
+        _managers_with_monitors.add(self)
         logger.debug("Started agent timeout monitor")
 
         self._start_extra_monitors()
@@ -2499,6 +2531,19 @@ class BaseAgentManager:
     def _start_extra_monitors(self) -> None:
         """Override to launch extra background monitors."""
         return
+
+    def _cancel_monitors_for_tests(self) -> None:
+        """Cancel the monitors without awaiting them, for the ``lane_db`` teardown. Extended by providers."""
+        self._cancel_task_for_tests(self._timeout_monitor_task)
+        self._timeout_monitor_task = None
+
+    @staticmethod
+    def _cancel_task_for_tests(task: asyncio.Task | None) -> None:
+        """Cancel ``task`` if it still runs; nothing when its loop is already closed."""
+        if task is None or task.done():
+            return
+        with contextlib.suppress(RuntimeError):  # "Event loop is closed"
+            task.cancel()
 
     async def _stop_extra_monitors(self) -> None:
         """Override to cancel extra background monitors."""
