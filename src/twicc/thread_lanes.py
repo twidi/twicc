@@ -208,6 +208,13 @@ async def await_like_direct[T](task: asyncio.Task[T]) -> T:
 
     Its result or exception is the caller's. A cancellation of the caller
     cancels the task and waits for it to end before it propagates.
+
+    ``await task`` already forwards a cancellation of the caller to the task
+    and returns its outcome, as a direct await does. The ``except`` branch runs
+    when the task ended cancelled, or when the caller is cancelled after the
+    task ended but before the caller resumed (the result is dropped, as the
+    caller's cancellation wins). The wait loop is defensive: in both cases the
+    task is already done.
     """
     try:
         return await task
@@ -246,7 +253,7 @@ def close_thread_lane(lane: ThreadLane | None) -> None:
     join_thread = threading.Thread(
         target=_join_lane_executor,
         args=(executor, lane.name, lane.stats.calls > 0),
-        name=f"{THREAD_NAME_PREFIX}close-{lane.name}",
+        name=f"twicc-close-lane-{lane.name}",
         daemon=True,
     )
     with _join_lock:
@@ -295,7 +302,12 @@ def thread_lane_task[T](
     runs ``coroutine`` itself (``task.get_coro()`` is it).
     """
     lane = open_thread_lane(name or coroutine.cr_code.co_qualname)
-    task = spawn_in_thread_lane(lane, coroutine, name=task_name, fresh=fresh)
+    try:
+        task = spawn_in_thread_lane(lane, coroutine, name=task_name, fresh=fresh)
+    except BaseException:
+        # No task owns the lane (no running loop, not a coroutine): close it here.
+        close_thread_lane(lane)
+        raise
     if lane is not None:
         task.add_done_callback(lambda _task: close_thread_lane(lane))
     return task

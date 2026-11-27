@@ -55,9 +55,12 @@ def lane_db(transactional_db, tmp_path, settings, monkeypatch):
 
     yield path
 
-    thread_lanes.run_test_resets()
-    for lane in list(thread_lanes._open_lanes):
-        thread_lanes.close_thread_lane(lane)
+    try:
+        thread_lanes.run_test_resets()
+    finally:
+        # A failing reset must not leak lanes into later tests.
+        for lane in list(thread_lanes._open_lanes):
+            thread_lanes.close_thread_lane(lane)
     assert thread_lanes.wait_closed_lanes(CLOSE_WAIT), "a closed lane's thread did not end"
     gc.collect()
     assert thread_lanes.thread_lane_report() == {"lanes": [], "orphans": []}

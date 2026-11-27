@@ -334,17 +334,47 @@ async def test_close_never_blocks_the_loop(lane_db):
 
 
 @pytest.mark.asyncio
-async def test_close_is_idempotent(lane_db):
+async def test_close_is_idempotent(lane_db, monkeypatch):
+    starts = []
+    original_start = threading.Thread.start
+
+    def counting_start(thread):
+        starts.append(thread.name)
+        return original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", counting_start)
+    first_done, go, orphan_done, end = (asyncio.Event() for _ in range(4))
+
+    async def child():
+        await _thread_name()
+        first_done.set()
+        await go.wait()
+        await _thread_name()
+        orphan_done.set()
+        await end.wait()
+
     lane = open_thread_lane("twice")
-    await run_in_thread_lane(lane, _thread_name())
+    task = spawn_in_thread_lane(lane, child())
+    await first_done.wait()
     close_thread_lane(lane)
-    joins = set(thread_lanes._join_threads)
+    # The task kept in the closed lane makes a call: asgiref's orphan executor.
+    go.set()
+    await orphan_done.wait()
+    assert thread_lane_report()["orphans"] == ["twice"]
+
     close_thread_lane(lane)
     close_thread_lane(None)
-    # The second close started no new join thread.
-    assert set(thread_lanes._join_threads) <= joins
+    # The second close neither popped the orphan executor nor started a join thread.
+    assert thread_lane_report() == {"lanes": [], "orphans": ["twice"]}
+    assert [name for name in starts if name.startswith("twicc-close-lane-")] == ["twicc-close-lane-twice"]
     assert lane.closed
-    assert thread_lane_report()["lanes"] == []
+
+    end.set()
+    await task
+    del lane, task
+    await asyncio.sleep(0)
+    gc.collect()
+    assert thread_lane_report()["orphans"] == []
     assert await asyncio.to_thread(wait_closed_lanes, WAIT)
 
 
@@ -488,6 +518,34 @@ async def test_run_in_thread_lane_cancellation_matches_direct_await(lane_db):
     ]
 
 
+@pytest.mark.asyncio
+async def test_await_like_direct_caller_cancelled_after_the_task_ended(lane_db):
+    # The task ends, then the caller is cancelled before it resumes: the
+    # cancellation wins and the task's result is dropped.
+    release = asyncio.Event()
+
+    async def inner():
+        await release.wait()
+        return "value"
+
+    lane = open_thread_lane("late-cancel")
+    try:
+        inner_task = spawn_in_thread_lane(lane, inner())
+        callers = []
+        # Registered before the caller's own wakeup: it runs first, once the task is done.
+        inner_task.add_done_callback(lambda _task: callers[0].cancel())
+        caller = asyncio.create_task(thread_lanes.await_like_direct(inner_task))
+        callers.append(caller)
+        await asyncio.sleep(0)
+        assert not inner_task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert inner_task.result() == "value"
+    finally:
+        close_thread_lane(lane)
+
+
 # thread_lane_task
 
 
@@ -517,6 +575,20 @@ async def test_thread_lane_task_closes_its_lane_when_the_coroutine_ends(lane_db)
         await task
     await asyncio.sleep(0)
     assert thread_lane_report()["lanes"] == []
+
+
+def test_thread_lane_task_closes_its_lane_when_the_spawn_fails(lane_db):
+    # No running loop: ``asyncio.create_task`` raises, and no task owns the lane.
+    async def body():
+        return None
+
+    coroutine = body()
+    try:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            thread_lane_task("no-loop", coroutine)
+    finally:
+        coroutine.close()
+    assert thread_lane_report() == {"lanes": [], "orphans": []}
 
 
 class _Root:
