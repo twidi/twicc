@@ -16,6 +16,7 @@ from twicc.agent.completion_types import NativeMessageRef, VerifiedMessageRef
 from twicc.agent.semantic_types import DecisionRequest, SourceScope
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, SessionType, TimelineDecision, TimelineEvent, TimelineKind
+from twicc.core.prepared_queries import PreparedValues
 from twicc.core.query_hints import unindexed
 from twicc.core.services.message_sources import _canonical, _dedupe_claude_records, _groups, _read, _read_parsed
 from twicc.core.session_queries import message_items
@@ -47,6 +48,25 @@ CONTEXT_TURN_PAGE = 5
 MESSAGE_CONTEXT_KEYS = ('context_origins', 'context_refs', 'context_turn_ceiling', 'input_context', 'verified_refs')
 
 
+# The three fixed shapes ``_recent_turn_sources`` runs on every live slice (``twicc.core.prepared_queries``).
+_TURN_FLOOR = PreparedValues(
+    lambda session_id: TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.TURN_STARTED)
+    .order_by('-id').values_list('id')[RECENT_TURNS - 1:RECENT_TURNS],
+    session_id='\0prepared-session',
+)
+_BOUNDARY_COLUMNS = ('id', 'data__message_refs', 'data__input_origins', 'provider')
+_BOUNDARIES_SINCE = PreparedValues(
+    lambda session_id, floor: TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS)
+    .filter(id__gte=floor).values_list(*_BOUNDARY_COLUMNS),
+    session_id='\0prepared-session', floor=987654321,
+)
+_ALL_BOUNDARIES = PreparedValues(
+    lambda session_id: TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS)
+    .values_list(*_BOUNDARY_COLUMNS),
+    session_id='\0prepared-session',
+)
+
+
 def _recent_turn_sources(session_id):
     """The saved reference groups and input origins of the session's recent turn boundaries.
 
@@ -60,16 +80,13 @@ def _recent_turn_sources(session_id):
     with the provider of its event, as :func:`_saved_input_origins` filters them; ``ceiling`` is
     the newest boundary's id (0 without any), the :class:`TurnHistory` bound of a decision.
     """
-    starts = TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.TURN_STARTED)
     # Two plain statements: measured ~5 % faster on a real database than one statement with the
     # floor as a ``Coalesce(Subquery(...))``, whose compilation costs Django more than a round trip.
-    floor = next(iter(starts.order_by('-id').values_list('id', flat=True)[RECENT_TURNS - 1:RECENT_TURNS]), None)
-    query = TimelineEvent.objects.filter(session_id=session_id, kind__in=_TURN_KINDS)
-    if floor is not None:
-        query = query.filter(id__gte=floor)
+    floor = next((row[0] for row in _TURN_FLOOR(session_id=session_id)), None)
+    rows = (_ALL_BOUNDARIES(session_id=session_id) if floor is None
+            else _BOUNDARIES_SINCE(session_id=session_id, floor=floor))
     groups, origins, ceiling = [], [], 0
-    for event_id, refs, entries, provider in query.values_list(
-            'id', 'data__message_refs', 'data__input_origins', 'provider'):
+    for event_id, refs, entries, provider in rows:
         ceiling = max(ceiling, event_id)
         if refs:
             groups.append({NativeMessageRef(**ref) for ref in refs})

@@ -14,6 +14,7 @@ from twicc.core.content_storage.policy import COLD_FIELDS, CONTENT_STORAGE_VERSI
 from twicc.core.content_storage.types import RootDecision, RootStorageSnapshot, SessionPromotionSnapshot
 from twicc.core.content_storage.session_policy import resolve_content_decisions
 from twicc.core.models import ContentDictionary, Session, SessionItem, SessionItemContent
+from twicc.core.prepared_queries import PreparedUpdate
 
 TREE_PAGE_SIZE = 128
 ITEM_PAGE_SIZE = 256
@@ -169,6 +170,13 @@ def ensure_storage_incarnation(session_id: str) -> str:
     return Session.objects.values_list('storage_incarnation', flat=True).get(pk=session_id)
 
 
+# Every live slice runs this conditional write first (``twicc.core.prepared_queries``).
+_CLAIM_STORAGE_INCARNATION = PreparedUpdate(
+    lambda session_id: Session.objects.filter(pk=session_id, storage_incarnation__isnull=True),
+    ('storage_incarnation',), session_id='\0prepared-session',
+)
+
+
 def ensure_known_storage_incarnation(session_id: str, known: str | None) -> str:
     """Initialize legacy identity once, reusing ``known`` (read in this transaction) instead of a re-read.
 
@@ -176,7 +184,7 @@ def ensure_known_storage_incarnation(session_id: str, known: str | None) -> str:
     """
     _require_writer_transaction()
     incarnation = str(uuid4())
-    if Session.objects.filter(pk=session_id, storage_incarnation__isnull=True).update(storage_incarnation=incarnation):
+    if _CLAIM_STORAGE_INCARNATION({'storage_incarnation': incarnation}, session_id=session_id):
         return incarnation
     if known:
         return known

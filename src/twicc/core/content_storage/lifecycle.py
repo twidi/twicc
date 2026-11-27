@@ -5,7 +5,8 @@ from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from django.db import transaction
+from django.db import router, transaction
+from django.db.models import Model, signals
 from django.utils import timezone
 
 from twicc.core.content_storage.policy import COLD_FIELDS
@@ -15,6 +16,7 @@ from twicc.core.content_storage.state import (
     native_root_ids, session_plaintext_metadata,
 )
 from twicc.core.models import Session
+from twicc.core.prepared_queries import PreparedUpdate
 from twicc.providers.write_coordinator import WritePriority, write_priority
 
 logger = logging.getLogger(__name__)
@@ -119,7 +121,51 @@ def update_lifecycle(queryset, *, defer_plaintext_inspection: bool = False, **up
 def save_lifecycle(session, *, update_fields=None) -> None:
     """Save a model lifecycle mutation without changing unrelated save behavior."""
     with lifecycle_change([session.id]):
-        session.save(update_fields=update_fields)
+        if not _save_session_fields(session, update_fields):
+            session.save(update_fields=update_fields)
+
+
+# ``Session.save(update_fields=...)`` statements, by written field set (a live slice writes a
+# handful of sets), compiled once (``twicc.core.prepared_queries``).
+_SESSION_SAVES: dict[tuple[str, ...], PreparedUpdate] = {}
+_MODEL_SAVE_STEPS = ('save', 'save_base', '_save_table', '_do_update')
+
+
+def _save_session_fields(session, update_fields) -> bool:
+    """Write ``update_fields`` of a session as ``Model.save(update_fields=...)`` does, or return False.
+
+    Same statement (the model's columns in model order, each value from ``Field.pre_save``), same
+    error when no row matches. Only plain columns of a ``Session`` qualify, with no model signal
+    listener and no expression value: anything else returns False, for the caller's ``save()``.
+    """
+    if type(session) is not Session or not update_fields:
+        return False
+    # A ``save`` of its own (an override, a wrapper) must run: the statement stands for Django's only.
+    if any(getattr(Session, name) is not getattr(Model, name) for name in _MODEL_SAVE_STEPS):
+        return False
+    if any(signal.has_listeners(Session) for signal in (signals.pre_save, signals.post_save)):
+        return False
+    requested = set(update_fields)
+    fields = [field for field in Session._meta.local_concrete_fields if field.name in requested]
+    if (len(fields) != len(requested) or session.pk is None
+            or any(field.primary_key or field.is_relation or field.generated for field in fields)
+            or any(field.generated for field in Session._meta.local_concrete_fields)):
+        return False
+    values = {field.name: field.pre_save(session, False) for field in fields}
+    if any(hasattr(value, 'resolve_expression') for value in values.values()):
+        return False
+    names = tuple(values)
+    update = _SESSION_SAVES.get(names)
+    if update is None:
+        update = _SESSION_SAVES.setdefault(names, PreparedUpdate(
+            lambda session_id: Session._base_manager.filter(pk=session_id), names,
+            session_id='\0prepared-session',
+        ))
+    if not update(values, session_id=session.pk):
+        raise Session.NotUpdated('Save with update_fields did not affect any rows.')
+    session._state.db = router.db_for_write(Session, instance=session)
+    session._state.adding = False
+    return True
 
 
 def apply_compute_lifecycle(msg: dict, mutation: Callable):

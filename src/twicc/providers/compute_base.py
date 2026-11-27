@@ -1000,6 +1000,22 @@ _PREVIOUS_DISPLAYED_ITEM = PreparedModels(
     ).exclude(display_level=ItemDisplayLevel.DEBUG_ONLY).order_by('-line_num')[:1],
     session_id='\0prepared-session', before_line=987654321,
 )
+# The session row every live slice loads first, as ``Session.objects.get(id=...)`` loads it
+# (``get`` drops the default ordering).
+_SESSION_ROW = PreparedModels(
+    Session, lambda session_id: Session.objects.filter(id=session_id).order_by(),
+    session_id='\0prepared-session',
+)
+
+
+def _slice_session(session_id: str) -> Session:
+    """The session row, every field loaded: ``Session.DoesNotExist`` when it is gone."""
+    rows = _SESSION_ROW(session_id=session_id)
+    if not rows:
+        raise Session.DoesNotExist(f'{Session._meta.object_name} matching query does not exist.')
+    return rows[0]
+
+
 # The second-pass write of one live item, per set of written fields (a handful of shapes).
 _ITEM_UPDATES: dict[tuple[str, ...], PreparedUpdate] = {}
 
@@ -4481,7 +4497,7 @@ class BaseSessionCompute:
         # The question slice spans the source facts and the timeline capture: one row load at most,
         # one write at its exit, inside the slice transaction.
         with self.live_state_transaction(session_id), slice_readiness(), question_slice(session_id):
-            session = Session.objects.get(id=session_id)
+            session = _slice_session(session_id)
             if not file_path.exists():
                 raw = RawLiveSlice([], session.last_offset, False, 0)
                 updates = LiveSyncUpdates.empty()
