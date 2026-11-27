@@ -8,7 +8,8 @@ from typing import NamedTuple
 from django.db import connection
 
 from twicc.core.enums import ItemKind
-from twicc.core.models import Session
+from twicc.core.models import Session, SessionItem
+from twicc.core.prepared_queries import PreparedList, PreparedValues
 
 COST_QUANTUM = Decimal("0.000001")
 
@@ -53,10 +54,17 @@ def item_contributions(queryset) -> list[ItemContribution]:
     return [ItemContribution(*row) for row in queryset.order_by().values_list(*_CONTRIBUTION_FIELDS)]
 
 
-def item_line_contributions(queryset) -> dict[int, ItemContribution]:
-    """:func:`item_contributions` by line number, in one read."""
-    return {row[0]: ItemContribution(*row[1:])
-            for row in queryset.order_by().values_list('line_num', *_CONTRIBUTION_FIELDS)}
+# The contributions every live slice reads, by line, compiled once (``twicc.core.prepared_queries``).
+_LINE_CONTRIBUTIONS = PreparedValues(
+    lambda session_id, lines: SessionItem.objects.filter(session_id=session_id, line_num__in=lines)
+    .order_by().values_list('line_num', *_CONTRIBUTION_FIELDS),
+    session_id='\0prepared-session', lines=PreparedList(int),
+)
+
+
+def session_line_contributions(session_id: str, line_nums) -> dict[int, ItemContribution]:
+    """:func:`item_contributions` of the session's items at ``line_nums``, by line number, in one read."""
+    return {row[0]: ItemContribution(*row[1:]) for row in _LINE_CONTRIBUTIONS(session_id=session_id, lines=line_nums)}
 
 
 def inserted_item_contribution(session, item) -> ItemContribution:

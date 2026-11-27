@@ -80,7 +80,7 @@ from twicc.providers.live_sync import (
     read_live_slice,
 )
 from twicc.providers.live_aggregates import (
-    apply_contribution_changes, inserted_item_contribution, item_contributions, item_line_contributions,
+    apply_contribution_changes, inserted_item_contribution, item_contributions, session_line_contributions,
     persisted_cost, session_contribution,
 )
 from twicc.sync_diagnostics import timed_sync_phase
@@ -4897,7 +4897,7 @@ class BaseSessionCompute:
             session=session, line_num__in=[item.line_num for item in items_only],
         )
         # One read for both the replays' old contributions and the insertion's existing lines.
-        existing_by_line = item_line_contributions(existing_live_items)
+        existing_by_line = session_line_contributions(session.id, [item.line_num for item in items_only])
         before_existing_live = list(existing_by_line.values())
         # The insert runs before the lifecycle write: the slice-start ancestry and cold-policy
         # columns are still current for each batch's cold decision and bindings, which read the

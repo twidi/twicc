@@ -26,9 +26,21 @@ from twicc.core.content_storage.state import (
 from twicc.core.content_storage.types import ContentBinding, PreparedInternContent
 from twicc.core.content_storage.writes import write_content_owners
 from twicc.core.models import SessionItem, SessionItemContent
+from twicc.core.prepared_queries import PreparedList, PreparedModels, PreparedValues
 
 COUNT_SCAN_THRESHOLD = 1_000_000
 MEMBERSHIP_BATCH_SIZE = 256
+# The content reads of every live slice, compiled once per list length (``twicc.core.prepared_queries``).
+# ``(sha256, id)`` is all a digest lookup reads, served by the digest index alone.
+_CONTENT_IDS = PreparedValues(
+    lambda digests: SessionItemContent.objects.filter(sha256__in=digests).values_list('sha256', 'id'),
+    digests=PreparedList(bytes),
+)
+_CONTENT_OWNERS = PreparedModels(
+    SessionItemContent,
+    lambda ids: SessionItemContent.objects.filter(pk__in=ids).only('id', 'session_ids'),
+    ids=PreparedList(int),
+)
 _prepared_guard: ContextVar[Callable[[], bool] | None] = ContextVar('content_prepared_guard', default=None)
 _reference_operation: ContextVar['SessionReferenceOperation | None'] = ContextVar('content_reference_operation', default=None)
 
@@ -72,7 +84,7 @@ def prepare_intern_contents(
         if plain.sha256 in identities and identities[plain.sha256][0] != text:
             raise ContentIntegrityError('Content digest collision within input batch')
         identities[plain.sha256] = (text, plain)
-    existing = dict(SessionItemContent.objects.filter(sha256__in=identities).values_list('sha256', 'id'))
+    existing = dict(_CONTENT_IDS(digests=identities))
     existing = {bytes(digest): row_id for digest, row_id in existing.items()}
     dictionary = get_provider_dictionary(provider) if cold and identities.keys() - existing.keys() else None
     result = {}
@@ -127,7 +139,7 @@ def intern_contents(
         existing = {digest: record.existing_id for digest, record in records.items() if record.existing_id is not None}
     else:
         existing = {bytes(digest): row_id for digest, row_id in
-                    SessionItemContent.objects.filter(sha256__in=records).values_list('sha256', 'id')}
+                    _CONTENT_IDS(digests=records)}
     if reused_compressed is not None and existing:
         reused_compressed.update(row_id for row_id, codec in SessionItemContent.objects.filter(
             pk__in=existing.values()).values_list('id', 'codec') if codec != 'plain')
@@ -177,8 +189,7 @@ def intern_contents(
     # An ignored insert is never guessed: the inserted digests are read back, by the index alone.
     rows = dict(existing)
     if inserts:
-        rows.update((bytes(digest), row_id) for digest, row_id in SessionItemContent.objects.filter(
-            sha256__in=[row.sha256 for row in inserts]).values_list('sha256', 'id'))
+        rows.update((bytes(digest), row_id) for digest, row_id in _CONTENT_IDS(digests=[row.sha256 for row in inserts]))
     result = {}
     for digest, record in records.items():
         row_id = rows.get(digest)
@@ -212,7 +223,7 @@ def bind_persisted_items(
         for content_id in (binding.current_id, binding.original_id):
             if content_id is not None:
                 additions.setdefault(content_id, set()).add(binding.session_id)
-    contents = list(SessionItemContent.objects.filter(pk__in=additions).only('id', 'session_ids'))
+    contents = _CONTENT_OWNERS(ids=additions)
     if len(contents) != len(additions):
         raise ContentIntegrityError('Content binding references missing content')
     changed = []

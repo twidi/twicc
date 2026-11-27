@@ -14,7 +14,7 @@ from twicc.core.content_storage.policy import COLD_FIELDS, CONTENT_STORAGE_VERSI
 from twicc.core.content_storage.types import RootDecision, RootStorageSnapshot, SessionPromotionSnapshot
 from twicc.core.content_storage.session_policy import resolve_content_decisions
 from twicc.core.models import ContentDictionary, Session, SessionItem, SessionItemContent
-from twicc.core.prepared_queries import PreparedUpdate
+from twicc.core.prepared_queries import PreparedList, PreparedUpdate
 
 TREE_PAGE_SIZE = 128
 ITEM_PAGE_SIZE = 256
@@ -191,6 +191,14 @@ def ensure_known_storage_incarnation(session_id: str, known: str | None) -> str:
     return Session.objects.values_list('storage_incarnation', flat=True).get(pk=session_id)
 
 
+# The epoch bump of every content mutation, about twice per live slice.
+_BUMP_CONTENT_EPOCHS = PreparedUpdate(
+    lambda ids: Session.objects.filter(pk__in=ids), (),
+    expressions={'content_state_epoch': lambda: Coalesce(F('content_state_epoch'), 0) + 1},
+    ids=PreparedList(str),
+)
+
+
 def invalidate_roots(
     root_ids: Iterable[str], *, promotion_targets: Iterable[str] = (),
     metadata: Mapping[str, Mapping | None] | None = None,
@@ -199,9 +207,7 @@ def invalidate_roots(
     _require_writer_transaction()
     roots = tuple(set(root_ids))
     for offset in range(0, len(roots), TREE_PAGE_SIZE):
-        Session.objects.filter(pk__in=roots[offset:offset + TREE_PAGE_SIZE]).update(
-            content_state_epoch=Coalesce(F('content_state_epoch'), 0) + 1,
-        )
+        _BUMP_CONTENT_EPOCHS({}, ids=roots[offset:offset + TREE_PAGE_SIZE])
     targets = tuple(set(promotion_targets))
     if not targets:
         return

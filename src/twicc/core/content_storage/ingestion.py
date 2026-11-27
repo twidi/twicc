@@ -22,8 +22,16 @@ from twicc.core.content_storage.state import (
 )
 from twicc.core.content_storage.types import ContentBinding, RootStorageSnapshot
 from twicc.core.models import Session, SessionItem, SessionItemContent
+from twicc.core.prepared_queries import PreparedList, PreparedModels
 
 INSERT_BATCH_SIZE = 50
+# The read-back of a batch's inserted items, compiled once per batch length (``twicc.core.prepared_queries``).
+_INSERTED_ITEMS = PreparedModels(
+    SessionItem,
+    lambda session_id, lines: SessionItem.objects.filter(session_id=session_id, line_num__in=lines)
+    .only('id', 'session_id', 'line_num', 'current_content_id', 'original_content_id'),
+    session_id='\0prepared-session', lines=PreparedList(int),
+)
 
 
 class _IngestionProof:
@@ -245,9 +253,7 @@ def insert_ingested_items(
                 set_current_override(item, current)
             SessionItem.objects.bulk_create([item for item, _, _ in candidates], ignore_conflicts=True,
                                             batch_size=INSERT_BATCH_SIZE)
-            actual = list(SessionItem.objects.filter(session_id=session.id,
-                                                    line_num__in=[i.line_num for i, _, _ in candidates])
-                          .only('id', 'session_id', 'line_num', 'current_content_id', 'original_content_id'))
+            actual = _INSERTED_ITEMS(session_id=session.id, lines=[i.line_num for i, _, _ in candidates])
             bindings = [ContentBinding(i.id, i.session_id, i.current_content_id, i.original_content_id) for i in actual]
             if promote:
                 promote_ingested_items(session, [(item, original) for item, original, _ in candidates])
