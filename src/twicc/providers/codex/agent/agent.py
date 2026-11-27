@@ -530,226 +530,233 @@ class CodexAgent(BaseAgent):
         ephemeral: bool = False,
     ) -> None:
         super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
-        self._ephemeral_has_final_answer = False
-        self._ephemeral_usage_total = 0
-        self._ephemeral_cost = Decimal(0)
-        self._ephemeral_cost_unavailable = False
-        self._codex = codex
-        self._thread = thread
-        # The manager passes the trust-clamped settings it also sent to
-        # thread/start or thread/resume.
-        self._codex_policy_mode = settings.permission_mode
-        # Running sends of the auto-deny reason (``_handle_auto_deny``); each
-        # task removes itself when done.
-        self._auto_deny_inject_tasks: set[asyncio.Task] = set()
-        # The committed composer attachments of a brand-new session's first
-        # message: finished by the manager's ``_create_agent`` for the canonical
-        # id, after the start kwargs were fixed. ``start`` consumes and clears
-        # it once, so a later send or steer never replays it.
-        self._initial_content: AttachmentContent | None = None
-        # Effective trust of the project, resolved once by the manager at
-        # thread start/resume (trust design §13.4). While True, the per-turn
-        # policy overrides are clamped to the untrusted-allowed set — which
-        # also catches live settings updates that would escalate the mode.
-        self._untrusted = untrusted
-        # Tracked so ``interrupt_or_kill`` can fire ``turn/interrupt`` on the
-        # active turn instead of yanking the whole transport.
-        self._actual_root_active = False
-        self._completion_scheduled_tokens: set[str] = set()
-        self._completion_finals: dict[str, NativeMessageRef] = {}
-        self._completion_turn_outcomes: dict[str, str] = {}
-        # Stop category of a ``failed`` physical turn (turn id → category), read
-        # where its outcome is read (spec 2026-11-21 error stops §5.2).
-        self._completion_turn_stop_errors: dict[str, str] = {}
-        self._current_turn: AsyncTurnHandle | None = None
-        # Set in ``_run_turn`` once the ``thread.turn`` RPC roundtrip has
-        # returned and ``_current_turn`` is published; cleared when the turn
-        # unwinds. ``send()`` awaits this when steering so a fast second
-        # message doesn't race the turn handshake and find ``_current_turn``
-        # still ``None`` despite ``state == ASSISTANT_TURN``.
-        self._current_turn_ready: asyncio.Event = asyncio.Event()
-        self._turn_task: asyncio.Task[None] | None = None
-        # Drain the preceding stream before consuming a replacement. Hold its
-        # terminal state transition until a fallback's delivery is resolved.
-        self._turn_stream_done = asyncio.Event()
-        self._turn_stream_done.set()
-        self._send_delivery_done = asyncio.Event()
-        self._send_delivery_done.set()
-        # Manual-compaction tracking. ``compact()`` flips the agent into a
-        # synthetic ASSISTANT_TURN and sets this flag; when the ``compacted``
-        # JSONL line lands, the watcher → manager → ``notify_compacted`` path
-        # uses the flag to tell a manual ``/compact`` (act: end the turn) from
-        # an auto-compaction (ignore). ``_compaction_timeout_task`` is the
-        # safety net that ends the turn if that line never arrives.
-        self._manual_compaction: bool = False
-        self._compaction_timeout_task: asyncio.Task[None] | None = None
-        # The goal route observes physical turns before goal/set returns. Its
-        # consumer owns streaming and completion; the rollout watcher is only
-        # a fallback for agents without an attached route.
-        self._goal_continuation_active: bool = False
-        self._goal_monitor: GoalContinuation | None = None
-        # Plan-item tracking. Codex delivers a Plan collaboration-mode final
-        # answer as a ``plan`` turn item; seeing its ``item/completed`` on the
-        # stream sets this flag, and ``_run_turn`` consumes it at turn end to
-        # raise the "Implement this plan?" pending request (mirroring the
-        # official TUI's ``saw_plan_item_this_turn`` trigger). Reset at every
-        # turn start.
-        self._plan_item_this_turn: bool = False
-        # ``reasoning`` items can fan out into several summary parts (each
-        # with its own ``summaryIndex``). The SDK fires one
-        # ``summaryPartAdded`` per part but a single ``item/completed`` for
-        # the whole item, so we remember which indices we already started
-        # streaming and emit a matching ``stream_block_stop`` + ``end`` for
-        # each at completion time. Keyed by Codex ``item_id``.
-        self._reasoning_summary_indices: dict[str, set[int]] = {}
-        # Side-table for ``item/started`` payloads, indexed by ``itemId``.
-        # Used to inject the diff into ``fileChange`` PendingRequests (the
-        # approval payload itself doesn't carry it — see spec §1.1.b).
-        # Populated on ``item/started``, popped on ``item/completed``,
-        # cleared on ``interrupt_or_kill``.
-        self._items_by_id: dict[str, dict] = {}
-        # Tools currently running (``item/started`` seen, ``item/completed``
-        # not yet), keyed by item id — drives the "Codex is sleeping" status
-        # line through ``process_tools``. Same entry shape as the Claude agent.
-        self._active_tools: dict[str, dict[str, Any]] = {}
-        self._last_started_tool_id: str | None = None
-        # Map of itemId → human-readable reason for tools the user ended
-        # out of band: an approval refusal (Deny, Cancel turn, empty
-        # permissions grant) recorded by ``_record_decision_outcome``, or a
-        # turn interruption recorded by ``soft_interrupt``. Codex's
-        # ``function_call_output`` JSONL line has no ``is_error`` flag —
-        # only an output string like "exec_command failed for ...
-        # Rejected(...)" or "aborted by user after X.Xs" — and no
-        # ``Process exited`` trailer, so the Codex compute path
-        # (``CodexSessionCompute.extract_tool_result_info`` and
-        # ``compute_link_extra``) consults this side-table both to mark the
-        # resulting ``ToolResultLink`` as errored and to flag
-        # ``extra.is_terminated`` so the spinner stops. See spec §1.1 +
-        # PR2c plan. Lifetime: agent lifetime. Cleared by
-        # ``interrupt_or_kill`` (with the rest of the side-tables) or by
-        # re-creating the agent on a fresh session.
-        self._user_terminated_tool_ids: dict[str, str] = {}
-        # Subagents this run spawned through the multi-agent v2
-        # collaboration tools, ``agent_thread_id -> agent_path``. Fed by
-        # the ``subAgentActivity`` items Codex routes on the *parent's*
-        # stream (``started`` adds, ``interrupted``/``completed`` remove)
-        # and kept in step with the run model by the watcher relays: a
-        # resumed child comes back (:meth:`notify_subagents_resumed` — the
-        # stream cannot tell ``followup_task`` from ``send_message``), a
-        # stopped one leaves (:meth:`notify_subagents_stopped`, and the
-        # prune, see :func:`_stopped_subagent_ids`). The stream carries a
-        # ``completed`` item for most run ends but not for every one (a
-        # ``FINAL_ANSWER`` only, a child's own turn end, an owner abort), so
-        # the watcher stays the reliable end-of-child source. An ephemeral
-        # agent has no watcher rows: it reads its children's thread status
-        # instead. Every change outside the stream goes through
-        # ``_subagent_set_lock``.
-        #
-        # Two consumers:
-        # - the "waiting for N subagents" label while the parent blocks
-        #   inside a ``wait_agent`` call (the turn stays open on its own
-        #   there, only the *why* is missing);
-        # - the subagent hold: when a turn ends with entries still live
-        #   (the model called ``spawn_agent`` without ``wait_agent``),
-        #   ``_run_turn`` keeps ASSISTANT_TURN instead of settling idle —
-        #   the Codex mirror of Claude Code's background-agents hold.
-        self._live_subagents: dict[str, str] = {}
-        self._init_codex_shell_notice_state()
-        # Serializes the three changes to ``_live_subagents`` that read the
-        # run state: the resume relay, the stop relay and the prune. The
-        # relays are fire-and-forget tasks and may run out of order; each
-        # reads the state inside the lock, so the last one applies the
-        # latest committed state. Not re-entrant: none of the three calls
-        # another.
-        self._subagent_set_lock = asyncio.Lock()
-        # The delayed retries of stop relays whose run-model read failed
-        # (strong references, so a pending retry is never collected).
-        self._subagent_stop_retry_tasks: set[asyncio.Task[None]] = set()
-        # Unified-exec processes still running, ``(thread_id, process_id) ->
-        # _TrackedShell`` (start time in epoch seconds, and the command).
-        # Codex runs every shell command as a process the model may leave
-        # behind — its ``exec_command`` call returns after a short yield, and
-        # the process keeps running, across turn ends too. So this counts
-        # every process in flight, including a command the agent is still
-        # polling within its turn. Sources:
-        #
-        # - our own thread: the live ``commandExecution`` items
-        #   (``item/started`` adds, ``item/completed`` removes);
-        # - a subagent's thread (same app-server process, so its shells die
-        #   with ours too — hence the thread id in the key): its items never
-        #   reach our stream (the SDK routes them to the subagent's own turn),
-        #   so the watcher relays the outputs of its rollout that announce a
-        #   running process (:meth:`notify_shells_started`);
-        # - any thread, a process that exits after its turn: only the rollout
-        #   records it, the watcher relays its ``CommandExecution`` end
-        #   (:meth:`notify_shells_exited`).
-        #
-        # A process killed without an end event (an interrupt, Codex's own
-        # process cap) is dropped once the app-server runs no command process
-        # at all any more (:meth:`drop_gone_shells`, from the manager's idle
-        # check). Never holds
-        # ASSISTANT_TURN; reported as background work and blocks the idle
-        # auto-stop.
-        self._live_shells: dict[tuple[str, str], _TrackedShell] = {}
-        # Start of the first shell this agent ever tracked: app-server
-        # children older than that (MCP servers) are never a command's
-        # process (see :func:`command_processes_may_run`).
-        self._first_shell_started_at: float | None = None
-        # Keys whose end was relayed recently, ``key -> monotonic time``: a
-        # subagent's announcement written just after its process's end (it
-        # exited between yield and output write) must not revive it.
-        self._recently_ended_shells: dict[tuple[str, str], float] = {}
-        # True while the "waiting for N subagents" process label is the
-        # one on screen. Set when a ``wait`` collaboration call starts,
-        # cleared when it completes. A ``process_state`` broadcast (turn
-        # end) rebuilds the frontend's process object and drops the label
-        # on its own, so no extra clean-up is needed there.
-        self._subagent_wait_label_active = False
-        # True while a turn ended held in ASSISTANT_TURN because spawned
-        # subagents are still running (see :meth:`_try_arm_subagent_hold`).
-        # There is no active turn during the hold: a user message breaks it
-        # by opening a real turn (see :meth:`send`), and the watcher's
-        # end-of-child signal (:meth:`notify_subagents_stopped`) releases
-        # it once the last child finishes. A new real turn always clears
-        # the flag at its top and re-decides at its tail.
-        self._subagent_hold_active = False
-        self._ephemeral_subagent_task: asyncio.Task | None = None
+        # ``BaseAgent.__init__`` opened the agent lane. A failure in the rest of
+        # the construction leaves no agent to close it: close it here (it has
+        # no thread yet, so the close is inline).
+        try:
+            self._ephemeral_has_final_answer = False
+            self._ephemeral_usage_total = 0
+            self._ephemeral_cost = Decimal(0)
+            self._ephemeral_cost_unavailable = False
+            self._codex = codex
+            self._thread = thread
+            # The manager passes the trust-clamped settings it also sent to
+            # thread/start or thread/resume.
+            self._codex_policy_mode = settings.permission_mode
+            # Running sends of the auto-deny reason (``_handle_auto_deny``); each
+            # task removes itself when done.
+            self._auto_deny_inject_tasks: set[asyncio.Task] = set()
+            # The committed composer attachments of a brand-new session's first
+            # message: finished by the manager's ``_create_agent`` for the canonical
+            # id, after the start kwargs were fixed. ``start`` consumes and clears
+            # it once, so a later send or steer never replays it.
+            self._initial_content: AttachmentContent | None = None
+            # Effective trust of the project, resolved once by the manager at
+            # thread start/resume (trust design §13.4). While True, the per-turn
+            # policy overrides are clamped to the untrusted-allowed set — which
+            # also catches live settings updates that would escalate the mode.
+            self._untrusted = untrusted
+            # Tracked so ``interrupt_or_kill`` can fire ``turn/interrupt`` on the
+            # active turn instead of yanking the whole transport.
+            self._actual_root_active = False
+            self._completion_scheduled_tokens: set[str] = set()
+            self._completion_finals: dict[str, NativeMessageRef] = {}
+            self._completion_turn_outcomes: dict[str, str] = {}
+            # Stop category of a ``failed`` physical turn (turn id → category), read
+            # where its outcome is read (spec 2026-11-21 error stops §5.2).
+            self._completion_turn_stop_errors: dict[str, str] = {}
+            self._current_turn: AsyncTurnHandle | None = None
+            # Set in ``_run_turn`` once the ``thread.turn`` RPC roundtrip has
+            # returned and ``_current_turn`` is published; cleared when the turn
+            # unwinds. ``send()`` awaits this when steering so a fast second
+            # message doesn't race the turn handshake and find ``_current_turn``
+            # still ``None`` despite ``state == ASSISTANT_TURN``.
+            self._current_turn_ready: asyncio.Event = asyncio.Event()
+            self._turn_task: asyncio.Task[None] | None = None
+            # Drain the preceding stream before consuming a replacement. Hold its
+            # terminal state transition until a fallback's delivery is resolved.
+            self._turn_stream_done = asyncio.Event()
+            self._turn_stream_done.set()
+            self._send_delivery_done = asyncio.Event()
+            self._send_delivery_done.set()
+            # Manual-compaction tracking. ``compact()`` flips the agent into a
+            # synthetic ASSISTANT_TURN and sets this flag; when the ``compacted``
+            # JSONL line lands, the watcher → manager → ``notify_compacted`` path
+            # uses the flag to tell a manual ``/compact`` (act: end the turn) from
+            # an auto-compaction (ignore). ``_compaction_timeout_task`` is the
+            # safety net that ends the turn if that line never arrives.
+            self._manual_compaction: bool = False
+            self._compaction_timeout_task: asyncio.Task[None] | None = None
+            # The goal route observes physical turns before goal/set returns. Its
+            # consumer owns streaming and completion; the rollout watcher is only
+            # a fallback for agents without an attached route.
+            self._goal_continuation_active: bool = False
+            self._goal_monitor: GoalContinuation | None = None
+            # Plan-item tracking. Codex delivers a Plan collaboration-mode final
+            # answer as a ``plan`` turn item; seeing its ``item/completed`` on the
+            # stream sets this flag, and ``_run_turn`` consumes it at turn end to
+            # raise the "Implement this plan?" pending request (mirroring the
+            # official TUI's ``saw_plan_item_this_turn`` trigger). Reset at every
+            # turn start.
+            self._plan_item_this_turn: bool = False
+            # ``reasoning`` items can fan out into several summary parts (each
+            # with its own ``summaryIndex``). The SDK fires one
+            # ``summaryPartAdded`` per part but a single ``item/completed`` for
+            # the whole item, so we remember which indices we already started
+            # streaming and emit a matching ``stream_block_stop`` + ``end`` for
+            # each at completion time. Keyed by Codex ``item_id``.
+            self._reasoning_summary_indices: dict[str, set[int]] = {}
+            # Side-table for ``item/started`` payloads, indexed by ``itemId``.
+            # Used to inject the diff into ``fileChange`` PendingRequests (the
+            # approval payload itself doesn't carry it — see spec §1.1.b).
+            # Populated on ``item/started``, popped on ``item/completed``,
+            # cleared on ``interrupt_or_kill``.
+            self._items_by_id: dict[str, dict] = {}
+            # Tools currently running (``item/started`` seen, ``item/completed``
+            # not yet), keyed by item id — drives the "Codex is sleeping" status
+            # line through ``process_tools``. Same entry shape as the Claude agent.
+            self._active_tools: dict[str, dict[str, Any]] = {}
+            self._last_started_tool_id: str | None = None
+            # Map of itemId → human-readable reason for tools the user ended
+            # out of band: an approval refusal (Deny, Cancel turn, empty
+            # permissions grant) recorded by ``_record_decision_outcome``, or a
+            # turn interruption recorded by ``soft_interrupt``. Codex's
+            # ``function_call_output`` JSONL line has no ``is_error`` flag —
+            # only an output string like "exec_command failed for ...
+            # Rejected(...)" or "aborted by user after X.Xs" — and no
+            # ``Process exited`` trailer, so the Codex compute path
+            # (``CodexSessionCompute.extract_tool_result_info`` and
+            # ``compute_link_extra``) consults this side-table both to mark the
+            # resulting ``ToolResultLink`` as errored and to flag
+            # ``extra.is_terminated`` so the spinner stops. See spec §1.1 +
+            # PR2c plan. Lifetime: agent lifetime. Cleared by
+            # ``interrupt_or_kill`` (with the rest of the side-tables) or by
+            # re-creating the agent on a fresh session.
+            self._user_terminated_tool_ids: dict[str, str] = {}
+            # Subagents this run spawned through the multi-agent v2
+            # collaboration tools, ``agent_thread_id -> agent_path``. Fed by
+            # the ``subAgentActivity`` items Codex routes on the *parent's*
+            # stream (``started`` adds, ``interrupted``/``completed`` remove)
+            # and kept in step with the run model by the watcher relays: a
+            # resumed child comes back (:meth:`notify_subagents_resumed` — the
+            # stream cannot tell ``followup_task`` from ``send_message``), a
+            # stopped one leaves (:meth:`notify_subagents_stopped`, and the
+            # prune, see :func:`_stopped_subagent_ids`). The stream carries a
+            # ``completed`` item for most run ends but not for every one (a
+            # ``FINAL_ANSWER`` only, a child's own turn end, an owner abort), so
+            # the watcher stays the reliable end-of-child source. An ephemeral
+            # agent has no watcher rows: it reads its children's thread status
+            # instead. Every change outside the stream goes through
+            # ``_subagent_set_lock``.
+            #
+            # Two consumers:
+            # - the "waiting for N subagents" label while the parent blocks
+            #   inside a ``wait_agent`` call (the turn stays open on its own
+            #   there, only the *why* is missing);
+            # - the subagent hold: when a turn ends with entries still live
+            #   (the model called ``spawn_agent`` without ``wait_agent``),
+            #   ``_run_turn`` keeps ASSISTANT_TURN instead of settling idle —
+            #   the Codex mirror of Claude Code's background-agents hold.
+            self._live_subagents: dict[str, str] = {}
+            self._init_codex_shell_notice_state()
+            # Serializes the three changes to ``_live_subagents`` that read the
+            # run state: the resume relay, the stop relay and the prune. The
+            # relays are fire-and-forget tasks and may run out of order; each
+            # reads the state inside the lock, so the last one applies the
+            # latest committed state. Not re-entrant: none of the three calls
+            # another.
+            self._subagent_set_lock = asyncio.Lock()
+            # The delayed retries of stop relays whose run-model read failed
+            # (strong references, so a pending retry is never collected).
+            self._subagent_stop_retry_tasks: set[asyncio.Task[None]] = set()
+            # Unified-exec processes still running, ``(thread_id, process_id) ->
+            # _TrackedShell`` (start time in epoch seconds, and the command).
+            # Codex runs every shell command as a process the model may leave
+            # behind — its ``exec_command`` call returns after a short yield, and
+            # the process keeps running, across turn ends too. So this counts
+            # every process in flight, including a command the agent is still
+            # polling within its turn. Sources:
+            #
+            # - our own thread: the live ``commandExecution`` items
+            #   (``item/started`` adds, ``item/completed`` removes);
+            # - a subagent's thread (same app-server process, so its shells die
+            #   with ours too — hence the thread id in the key): its items never
+            #   reach our stream (the SDK routes them to the subagent's own turn),
+            #   so the watcher relays the outputs of its rollout that announce a
+            #   running process (:meth:`notify_shells_started`);
+            # - any thread, a process that exits after its turn: only the rollout
+            #   records it, the watcher relays its ``CommandExecution`` end
+            #   (:meth:`notify_shells_exited`).
+            #
+            # A process killed without an end event (an interrupt, Codex's own
+            # process cap) is dropped once the app-server runs no command process
+            # at all any more (:meth:`drop_gone_shells`, from the manager's idle
+            # check). Never holds
+            # ASSISTANT_TURN; reported as background work and blocks the idle
+            # auto-stop.
+            self._live_shells: dict[tuple[str, str], _TrackedShell] = {}
+            # Start of the first shell this agent ever tracked: app-server
+            # children older than that (MCP servers) are never a command's
+            # process (see :func:`command_processes_may_run`).
+            self._first_shell_started_at: float | None = None
+            # Keys whose end was relayed recently, ``key -> monotonic time``: a
+            # subagent's announcement written just after its process's end (it
+            # exited between yield and output write) must not revive it.
+            self._recently_ended_shells: dict[tuple[str, str], float] = {}
+            # True while the "waiting for N subagents" process label is the
+            # one on screen. Set when a ``wait`` collaboration call starts,
+            # cleared when it completes. A ``process_state`` broadcast (turn
+            # end) rebuilds the frontend's process object and drops the label
+            # on its own, so no extra clean-up is needed there.
+            self._subagent_wait_label_active = False
+            # True while a turn ended held in ASSISTANT_TURN because spawned
+            # subagents are still running (see :meth:`_try_arm_subagent_hold`).
+            # There is no active turn during the hold: a user message breaks it
+            # by opening a real turn (see :meth:`send`), and the watcher's
+            # end-of-child signal (:meth:`notify_subagents_stopped`) releases
+            # it once the last child finishes. A new real turn always clears
+            # the flag at its top and re-decides at its tail.
+            self._subagent_hold_active = False
+            self._ephemeral_subagent_task: asyncio.Task | None = None
 
-        # Set when a user approves an Auto-review denial after Codex has already
-        # closed the originating turn. ``_run_turn`` consumes it by immediately
-        # opening a continuation whose only input asks Codex to retry the exact
-        # action covered by the native approval marker.
-        self._auto_review_retry_after_turn = False
-        self._auto_review_retry_action: dict | None = None
+            # Set when a user approves an Auto-review denial after Codex has already
+            # closed the originating turn. ``_run_turn`` consumes it by immediately
+            # opening a continuation whose only input asks Codex to retry the exact
+            # action covered by the native approval marker.
+            self._auto_review_retry_after_turn = False
+            self._auto_review_retry_action: dict | None = None
 
-        # This session's work dirs (own artifacts/scratch + the orchestration
-        # root's shared scratch), normally resolved + pre-created by the manager
-        # once the canonical thread id is final. Reused as workspace-write
-        # ``writable_roots`` on every turn; ``None`` only for direct/test
-        # construction paths that still resolve them lazily in ``start``.
-        self._work_dirs: list[str] | None = work_dirs
+            # This session's work dirs (own artifacts/scratch + the orchestration
+            # root's shared scratch), normally resolved + pre-created by the manager
+            # once the canonical thread id is final. Reused as workspace-write
+            # ``writable_roots`` on every turn; ``None`` only for direct/test
+            # construction paths that still resolve them lazily in ``start``.
+            self._work_dirs: list[str] | None = work_dirs
 
-        # Captured lazily in ``start()`` — that's the first place we're
-        # guaranteed to be inside a running asyncio loop. The SDK's worker
-        # threads dispatch approval callbacks back to this loop via
-        # ``asyncio.run_coroutine_threadsafe``.
-        self._loop: asyncio.AbstractEventLoop | None = None
+            # Captured lazily in ``start()`` — that's the first place we're
+            # guaranteed to be inside a running asyncio loop. The SDK's worker
+            # threads dispatch approval callbacks back to this loop via
+            # ``asyncio.run_coroutine_threadsafe``.
+            self._loop: asyncio.AbstractEventLoop | None = None
 
-        # Capture the SDK's *default* sync approval handler BEFORE we
-        # monkey-patch our own in. The default auto-accepts the 2 methods
-        # it recognises and returns ``{}`` for others (see vendored
-        # ``openai_codex/client.py``). We delegate to it for
-        # server requests we don't own (item/tool/call,
-        # account/chatgptAuthTokens/refresh) — see spec §1.6, §7-Q9.
-        # PRIVATE SDK API — see memory ``reference_codex_sdk_update_procedure.md``
-        # for the upgrade checklist (this attribute path must hold).
-        self._sdk_default_approval_handler = (
-            self._codex._client._sync._approval_handler
-        )
-        # Replace the SDK's stub with our bridge. Must happen here, BEFORE
-        # any ``thread_start`` / ``thread_resume`` runs (Codex could ship
-        # the first approval immediately).
-        self._codex._client._sync._approval_handler = self._sync_approval_handler
+            # Capture the SDK's *default* sync approval handler BEFORE we
+            # monkey-patch our own in. The default auto-accepts the 2 methods
+            # it recognises and returns ``{}`` for others (see vendored
+            # ``openai_codex/client.py``). We delegate to it for
+            # server requests we don't own (item/tool/call,
+            # account/chatgptAuthTokens/refresh) — see spec §1.6, §7-Q9.
+            # PRIVATE SDK API — see memory ``reference_codex_sdk_update_procedure.md``
+            # for the upgrade checklist (this attribute path must hold).
+            self._sdk_default_approval_handler = (
+                self._codex._client._sync._approval_handler
+            )
+            # Replace the SDK's stub with our bridge. Must happen here, BEFORE
+            # any ``thread_start`` / ``thread_resume`` runs (Codex could ship
+            # the first approval immediately).
+            self._codex._client._sync._approval_handler = self._sync_approval_handler
+        except BaseException:
+            self._request_lane_close()
+            raise
 
     @staticmethod
     def _sdk_effort(effort: str | None) -> ReasoningEffort | None:

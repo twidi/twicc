@@ -331,6 +331,20 @@ async def test_failed_adoption_closes_the_lane(lane_db, hybrid_rows, monkeypatch
     assert agent._thread_lane.closed
 
 
+async def test_cancelled_adoption_closes_the_lane_and_propagates(lane_db, hybrid_rows, monkeypatch):
+    async def register(agent, text, *, resume, adopt):
+        raise asyncio.CancelledError
+
+    manager = _adoption_manager(
+        monkeypatch, hybrid_rows[:1], pane_status=lambda session_id: (123, False), register=register,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await manager.adopt_running_hybrid_sessions()
+
+    [agent] = AdoptedAgent.built
+    assert agent._thread_lane.closed
+
+
 async def test_failed_adoption_step_before_the_agent_exists_leaves_the_previous_agent_lane_open(
     lane_db, hybrid_rows, monkeypatch,
 ):
@@ -384,6 +398,31 @@ async def test_codex_create_agent_failure_after_construction_closes_the_lane(lan
     [agent] = built
     assert agent._thread_lane.closed
     assert codex.closed
+
+
+async def test_codex_agent_construction_failure_after_the_base_init_closes_the_lane(lane_db, monkeypatch):
+    from twicc.providers.codex.agent.agent import CodexAgent
+
+    opened = []
+    real_open = base_agent.open_thread_lane
+
+    def spy(name):
+        lane = real_open(name)
+        opened.append(lane)
+        return lane
+
+    monkeypatch.setattr(base_agent, "open_thread_lane", spy)
+    # No ``_client``: the SDK approval-handler patch, the last step of
+    # ``CodexAgent.__init__`` after ``BaseAgent.__init__``, raises.
+    with pytest.raises(AttributeError):
+        CodexAgent(
+            session_id="codex-init-fail", project_id="project", cwd="/tmp", settings=AgentSettings(),
+            codex=SimpleNamespace(), thread=None,
+        )
+
+    [lane] = opened
+    assert lane.closed
+    assert _lane_names() == []
 
 
 # --- Agents built with ``__new__`` and lanes off -------------------------------------------------------------

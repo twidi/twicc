@@ -1019,6 +1019,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 if agent is not None:
                     # The adoption failed: this agent never runs, close its lane.
                     agent._request_lane_close()
+            except BaseException:
+                # Cancelled (shutdown during the boot adoption): same close, then propagate.
+                if agent is not None:
+                    agent._request_lane_close()
+                raise
 
     # ------------------------------------------------------------------
     # Hybrid title application
