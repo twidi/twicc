@@ -134,3 +134,57 @@ test('a selection hidden by the filter has no selected session', () => {
     assert.equal(selectedRowSession(filtered, null), null)
     assert.equal(selectedRowSession([], 'alpha'), null)
 })
+
+// Tree mode.
+function treeOptions(sessions, overrides = {}) {
+    const byId = Object.fromEntries(sessions.map(s => [s.id, s]))
+    return {
+        lookup: id => byId[id] ?? null,
+        isUnread: () => false,
+        rootKey: null,
+        isExpanded: () => false,
+        selectedId: null,
+        ...overrides,
+    }
+}
+
+test('tree mode nests a child under its parent, collapsed by default', () => {
+    const natural = [
+        session('parent'),
+        session('child', { spawned_by: 'parent', mtime: nowS - 2 * HOUR }),
+    ]
+    const rows = build(natural, { tree: treeOptions(natural) })
+    assert.deepEqual(rows.map(row => row.session.id), ['parent'])
+    assert.equal(rows[0].treeRow.hasChildren, true)
+    assert.equal(rows[0].treeRow.expanded, false)
+})
+
+test('tree mode lists the children of an expanded parent', () => {
+    const natural = [
+        session('parent'),
+        session('child', { spawned_by: 'parent', mtime: nowS - 2 * HOUR }),
+    ]
+    const rows = build(natural, { tree: treeOptions(natural, { isExpanded: id => id === 'parent' }) })
+    assert.deepEqual(rows.map(row => row.session.id), ['parent', 'child'])
+    assert.equal(rows[1].treeRow.depth, 1)
+    assert.equal(rows[1].separator, null)
+})
+
+test('tree mode expands the ancestors of the selected session', () => {
+    const natural = [
+        session('parent'),
+        session('child', { spawned_by: 'parent', mtime: nowS - 2 * HOUR }),
+    ]
+    const rows = build(natural, { tree: treeOptions(natural, { selectedId: 'child' }) })
+    assert.deepEqual(rows.map(row => row.session.id), ['parent', 'child'])
+})
+
+test('an active filter gives flat rows even in tree mode', () => {
+    const natural = [
+        session('parent'),
+        session('child', { spawned_by: 'parent', mtime: nowS - 2 * HOUR }),
+    ]
+    const rows = build(natural, { textFilter: 'child', tree: treeOptions(natural) })
+    assert.deepEqual(rows.map(row => row.session.id), ['child'])
+    assert.equal(rows[0].treeRow, null)
+})

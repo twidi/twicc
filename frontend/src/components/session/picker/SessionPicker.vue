@@ -37,7 +37,7 @@ const props = defineProps({
     /** The current sidebar frame's workspace, offered as a scope and as the priority group. */
     activeWorkspace: { type: Object, default: null },
 })
-const emit = defineEmits(['update:scope', 'update:filter', 'update:selected', 'load-more'])
+const emit = defineEmits(['update:scope', 'update:filter', 'update:selected', 'load-more', 'toggle-tree'])
 
 // v-model on the wa-select itself, as before the extraction.
 const scopeModel = computed({
@@ -129,6 +129,8 @@ defineExpose({ scrollToSession })
                 show-project-name
                 :show-title-tooltip="false"
                 :show-menu="false"
+                :tree-row="row.treeRow ?? null"
+                @toggle-tree="emit('toggle-tree', $event)"
                 @select="emit('update:selected', row.session.id)"
             />
         </template>

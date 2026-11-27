@@ -449,9 +449,11 @@ const {
     hasMore: scopeHasMoreSessions,
     loadNextPage: loadNextScopePage,
     buildRows,
+    toggleTree,
 } = useSessionPickerRows({
     scopeId,
     filter: sessionFilter,
+    selectedId: selectedSessionId,
     recoveryTarget: replyTargetSession,
     enabled: existingPickerMounted,
     activeWorkspaceId,
@@ -1474,6 +1476,7 @@ function onHide(event) {
                         :projects="selectableProjects"
                         :active-workspace="activeWorkspace"
                         @load-more="loadNextScopePage"
+                        @toggle-tree="toggleTree"
                     >
                         <template #header>
                             <div class="pr-existing-action">

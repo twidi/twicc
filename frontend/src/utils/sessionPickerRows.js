@@ -7,6 +7,8 @@
 import { dateBucketSeparator } from './datePresets.js'
 import { recoverReplyTargetPagination } from './peerReplyTarget.js'
 import { matchQuery } from './textFilter.js'
+import { buildSessionTree, flattenTree, treeActivity, sharesProjectWithParent } from './sessionTree.js'
+import { getSessionDisplayName } from './sessionTitle.js'
 
 /**
  * Build the picker rows.
@@ -25,7 +27,13 @@ import { matchQuery } from './textFilter.js'
  * @param {string} options.textFilter - the sidebar filter grammar (`matchQuery`).
  * @param {{ pinned: string, active: string }} options.labels - section labels.
  * @param {number} options.nowMs - reference "now" for the date buckets.
- * @returns {{ session: object, sectionKey: string, separator: ?object }[]}
+ * @param {?object} [options.tree] - "Show as tree" mode (null = flat rows). Ignored
+ *   while the text filter is active, like in the sidebar. Fields: `lookup(id)`,
+ *   `isUnread(session, processState)`, `rootKey(id)` (see `buildSessionTree`),
+ *   `isExpanded(id)`, and `selectedId` (its ancestors are shown expanded, so the
+ *   selection stays visible).
+ * @returns {{ session: object, sectionKey: string, separator: ?object, treeRow: ?object }[]}
+ *   `treeRow` is the `SessionListItem` tree metadata (null in flat mode).
  */
 export function buildSessionPickerRows({
     blocks,
@@ -38,6 +46,7 @@ export function buildSessionPickerRows({
     textFilter,
     labels,
     nowMs,
+    tree = null,
 }) {
     const normalCandidates = blocks.natural.filter(session =>
         isRowEligible(session, archivedProjectIds),
@@ -46,6 +55,10 @@ export function buildSessionPickerRows({
     const candidates = target
         ? recoverReplyTargetPagination(normalCandidates, target, archivedProjectIds, compareSessions)
         : normalCandidates
+    const query = textFilter.trim()
+    if (tree && !query) {
+        return buildTreeRows(candidates, { processStates, labels, nowMs, tree })
+    }
     const entries = candidates.map((session) => {
         if (session.pinned) {
             return { session, sectionKey: 'n-pinned', separator: { label: labels.pinned } }
@@ -58,7 +71,6 @@ export function buildSessionPickerRows({
     })
     // Same matching as the sidebar's filter: fuzzy by default, exact
     // substring when the query is wrapped/prefixed with a quote.
-    const query = textFilter.trim()
     const visible = query
         ? entries.filter(e => matchQuery(query, e.session.title || e.session.id))
         : entries
@@ -67,7 +79,71 @@ export function buildSessionPickerRows({
     return visible.map((entry) => {
         const withSeparator = entry.sectionKey !== prevSection
         prevSection = entry.sectionKey
-        return { ...entry, separator: withSeparator ? entry.separator : null }
+        return { ...entry, separator: withSeparator ? entry.separator : null, treeRow: null }
+    })
+}
+
+/** Tree mode rows: the roots are classified from their effective state (like the
+ *  sidebar), the children follow their parent when it is expanded. */
+function buildTreeRows(candidates, { processStates, labels, nowMs, tree }) {
+    const built = buildSessionTree(candidates, {
+        lookup: tree.lookup,
+        processStates,
+        isUnread: tree.isUnread,
+        rootKey: tree.rootKey,
+    })
+    const revealed = new Set()
+    for (let id = built.nodes.get(tree.selectedId)?.parentId; id; id = built.nodes.get(id).parentId) {
+        revealed.add(id)
+    }
+    const isExpanded = id => revealed.has(id) || tree.isExpanded(id)
+    let prevSection = null
+    return flattenTree(built, isExpanded).map(({ id, depth, isLast, through }) => {
+        const node = built.nodes.get(id)
+        const { session } = node
+        let sectionKey = null
+        let separator = null
+        if (depth === 0) {
+            const { effective } = node
+            let entry
+            if (effective.pinned) {
+                sectionKey = 'n-pinned'
+                entry = { label: labels.pinned }
+            } else if (effective.active) {
+                sectionKey = 'n-active'
+                entry = { label: labels.active }
+            } else {
+                const bucket = dateBucketSeparator(effective.dateKey, nowMs)
+                sectionKey = `n-${bucket.key}`
+                entry = bucket.entry
+            }
+            if (sectionKey !== prevSection) separator = entry
+            prevSection = sectionKey
+        }
+        const hasChildren = node.childIds.length > 0
+        const expanded = isExpanded(id)
+        return {
+            session,
+            sectionKey,
+            separator,
+            treeRow: {
+                depth,
+                isLast,
+                through,
+                hasChildren,
+                expanded,
+                sameProjectAsParent: sharesProjectWithParent(built, id),
+                activity: hasChildren && !expanded
+                    ? treeActivity([id, ...node.descendantIds], {
+                        processStates,
+                        sessions: tree.lookup,
+                        viewedId: null,
+                        isUnread: tree.isUnread,
+                    })
+                    : null,
+                hint: depth === 0 && node.hintParent ? getSessionDisplayName(node.hintParent) : null,
+            },
+        }
     })
 }
 

@@ -81,9 +81,11 @@ const {
     loadError: sessionsLoadError,
     hasMore: sessionsHaveMore,
     loadNextPage,
+    toggleTree,
 } = useSessionPickerRows({
     scopeId,
     filter: sessionFilter,
+    selectedId: () => target.sessionId,
     enabled: computed(() => open.value && mode.value === 'existing'),
     activeWorkspaceId,
 })
@@ -178,6 +180,7 @@ onMounted(() => flow.bindInput(inputRef.value))
                     :projects="selectableProjects"
                     :active-workspace="activeWorkspace"
                     @load-more="loadNextPage"
+                    @toggle-tree="toggleTree"
                 />
             </div>
             <div v-else class="asd-new">
