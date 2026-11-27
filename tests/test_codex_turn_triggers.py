@@ -20,6 +20,7 @@ from twicc.core.models import ProcessRun, Project, Session, TimelineEvent, Timel
 from twicc.core.services.attachments.types import AttachmentContent, AttachmentManifest, ManifestEntry
 from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
 from twicc.providers.codex.agent.agent import CodexAgent
+from twicc.providers.codex.agent.hardcoded_commands import HardcodedCommand
 from twicc.providers.helpers import AgentSettings
 from twicc.request_origin import RequestOrigin, origin_scope
 
@@ -201,7 +202,9 @@ def test_codex_attachments_only_counts_legacy_images(codex_bridge):
     assert trigger.data["attachment_count"] == 1
 
 
-def test_codex_hardcoded_command_is_ordinary(codex_bridge):
+def test_codex_send_with_command_text_is_ordinary(codex_bridge):
+    """The defensive ``send`` branch for a hardcoded command text (the manager routes live commands to
+    ``run_hardcoded_command`` instead): it is an ordinary delivery."""
     manager, agent = codex_bridge
 
     async def scenario():
@@ -242,6 +245,31 @@ def test_codex_start_error_resume_writes_trigger(codex_bridge):
     [trigger] = triggers()
     assert trigger.data["source"] == TriggerSource.ERROR_RESUME
     assert trigger.data["source_refs"] == [ref(START)]
+
+
+def test_codex_cold_command_opening_no_turn_keeps_next_trigger(codex_bridge):
+    """A cold ``start(command=…)`` whose command opens no turn (bare ``/plan``) notes no cause: the next
+    attachments-only send still opens its turn with its trigger."""
+    manager, agent = codex_bridge
+    agent.state = AgentState.STARTING
+    agent.run_plan_command = AsyncMock()
+
+    async def scenario():
+        await agent.start("", AsyncMock(), resume=True, command=HardcodedCommand("plan", ""),
+                          completion_token=START)
+        agent.run_plan_command.assert_awaited_once_with("")
+        assert agent._turn_triggers.is_empty
+        # The bare ``/plan`` settles the agent idle without a turn.
+        agent.state = AgentState.USER_TURN
+        assert await agent.send("", content=file_only_content(1), completion_token=FILES) is True
+        await publish(manager, agent)
+        cleanup(agent)
+
+    asyncio.run(scenario())
+    assert len(starts()) == 1
+    [trigger] = triggers()
+    assert trigger.data["source"] == TriggerSource.ATTACHMENTS_ONLY
+    assert trigger.data["attachment_count"] == 1
 
 
 def test_codex_start_counts_initial_content(codex_bridge):

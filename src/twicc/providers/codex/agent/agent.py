@@ -852,15 +852,17 @@ class CodexAgent(BaseAgent):
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         token = completion_token or str(uuid.uuid4())
-        native_ref = NativeMessageRef("codex_client", submission["client_message_id"] if submission else token)
-        captured_content = self._initial_content if self._initial_content is not None else content
-        # Before the root activity of this start (turn triggers spec §6, class A). A command start (empty text) is
-        # an ordinary delivery.
-        delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, captured_content, images, None)
-        self._turn_trigger_note_delivery(
-            token, delivered_text, attachment_count=attachment_count, source_ref=native_ref._asdict(),
-        )
         if command is None:
+            native_ref = NativeMessageRef("codex_client", submission["client_message_id"] if submission else token)
+            captured_content = self._initial_content if self._initial_content is not None else content
+            # Before the root activity of this start (turn triggers spec §6, class A). A command start is not
+            # noted: like ``run_hardcoded_command``, it can open no turn and would leave a stale ordinary cause.
+            delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(
+                text, captured_content, images, None,
+            )
+            self._turn_trigger_note_delivery(
+                token, delivered_text, attachment_count=attachment_count, source_ref=native_ref._asdict(),
+            )
             self._timeline_capture_input(token, captured_content.user_text if captured_content is not None else text)
             self._completion_input_pending(token)
             self._timeline_reserve_input(token, native_ref)
@@ -1641,6 +1643,8 @@ class CodexAgent(BaseAgent):
         ``KNOWN_COMMANDS``, so the trailing ``else`` is a defensive guard
         against parser/dispatch drift, not a user-reachable path.
         """
+        # Not a turn trigger delivery: no class A cause can be pending here, and a command that opens no turn
+        # would leave a stale ordinary cause that drops the next real trigger (turn triggers spec §6).
         self._note_external_send()
         if command.name == "compact":
             await self.compact()
