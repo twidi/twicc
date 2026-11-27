@@ -12,7 +12,7 @@ import math
 
 import orjson
 
-from twicc.atomic_json import atomic_write_json
+from twicc.atomic_json import atomic_write_json, file_lock
 from twicc.paths import OPENROUTER_API_KEY_ENV, get_env_path, get_env_secret, get_tts_config_path
 from twicc.tts.openrouter import MAX_PCM_CHANNELS, MAX_PCM_RATE
 
@@ -261,8 +261,16 @@ def keep_last_tests(config: dict, current: dict) -> dict:
 
 
 def write_client_tts_config(config: object) -> dict:
-    """Write a client's full tts.json, keeping the backend-written ``last_test`` values."""
-    return write_tts_config(keep_last_tests(normalize_tts_config(config), read_tts_config()))
+    """Write a client's full tts.json, keeping the backend-written ``last_test`` values.
+
+    The read and the write hold the file lock: a :func:`record_last_test` on another thread
+    cannot slip between them and lose either update.
+    """
+    path = get_tts_config_path()
+    with file_lock(path):
+        normalized = normalize_tts_config(keep_last_tests(normalize_tts_config(config), read_tts_config()))
+        atomic_write_json(path, normalized)
+    return normalized
 
 
 def record_last_test(config_id: str, update: dict) -> dict | None:
@@ -271,15 +279,20 @@ def record_last_test(config_id: str, update: dict) -> dict | None:
     A new run carries ``at`` and replaces the record. A later cost-only update applies only
     when its ``generation_id`` is still the recorded one (a newer test may have replaced it).
     None when nothing was written.
+    The read and the write hold the file lock, like :func:`write_client_tts_config`.
     """
-    config = read_tts_config()
-    entry = next((item for item in config["configs"] if item["id"] == config_id), None)
-    if entry is None:
-        return None
-    if "at" in update:
-        entry["last_test"] = dict(update)
-    else:
-        if (entry["last_test"] or {}).get("generation_id") != update.get("generation_id"):
+    path = get_tts_config_path()
+    with file_lock(path):
+        config = read_tts_config()
+        entry = next((item for item in config["configs"] if item["id"] == config_id), None)
+        if entry is None:
             return None
-        entry["last_test"] = {**entry["last_test"], **update}
-    return write_tts_config(config)
+        if "at" in update:
+            entry["last_test"] = dict(update)
+        else:
+            if (entry["last_test"] or {}).get("generation_id") != update.get("generation_id"):
+                return None
+            entry["last_test"] = {**entry["last_test"], **update}
+        normalized = normalize_tts_config(config)
+        atomic_write_json(path, normalized)
+    return normalized
