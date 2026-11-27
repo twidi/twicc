@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -136,6 +137,10 @@ async def wait_for_usage_resume(stop_event: asyncio.Event, interval: float) -> N
 # re-seeds the baseline (the next observation never fires), so a process bounce
 # can at worst miss one start event, never invent one. Keyed by provider value.
 _extra_usage_prev_active: dict[str, bool] = {}
+# Guards the read-then-write of ``_extra_usage_prev_active``. Sync calls can
+# run on several threads; without it, two evaluations of one provider can both
+# read the quiet baseline and both fire the alert.
+_extra_usage_lock = threading.Lock()
 
 
 @sync_to_async
@@ -412,8 +417,11 @@ def _evaluate_extra_usage_start(provider: Provider, snapshot: UsageSnapshot) -> 
         snapshot.extra_usage_is_enabled
         and _extra_usage_recently_active(snapshot, _find_extra_usage_ref(snapshot))
     )
-    prev = _extra_usage_prev_active.get(provider.value)
-    _extra_usage_prev_active[provider.value] = active
+    # Only the baseline read and write run under the lock; the DB query above
+    # and the settings read below stay outside it.
+    with _extra_usage_lock:
+        prev = _extra_usage_prev_active.get(provider.value)
+        _extra_usage_prev_active[provider.value] = active
     # Rising edge only: a known previous ``False`` flipping to ``True``.
     # ``None`` (first observation) or ``True`` (already active) never fire.
     if prev is not False or not active:
