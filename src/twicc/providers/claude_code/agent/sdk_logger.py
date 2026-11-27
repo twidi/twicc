@@ -1,8 +1,10 @@
 """
-Raw SDK message logger.
+Raw SDK stream reader and message logger.
 
-Intercepts all messages sent to and received from the Claude CLI subprocess
-and writes them as raw JSON lines to a log file in
+Always reads the raw stream received from the Claude CLI subprocess, so the
+``command_lifecycle`` events the SDK parser drops reach the agent (see
+``raw_stream.py``). In debug mode, also writes all messages sent to and
+received from the CLI as raw JSON lines to a log file in
 <data_dir>/logs/sdk/claude_code/.
 
 Each session gets its own log file:
@@ -21,12 +23,13 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import ClaudeSDKClient
-from claude_agent_sdk._internal.message_parser import parse_message
+from claude_agent_sdk import ClaudeSDKClient, CLIConnectionError
 from claude_agent_sdk.types import Message
 
 from twicc.core.enums import Provider
 from twicc.paths import get_sdk_logs_dir
+
+from .raw_stream import CommandLifecycle, parse_stream_message
 
 logger = logging.getLogger(__name__)
 
@@ -63,48 +66,46 @@ def _write_log_line(log_path: Path, direction: str, data: Any) -> None:
 
 
 def patch_client(client: ClaudeSDKClient, session_id: str) -> None:
-    """Monkeypatch a ClaudeSDKClient instance to log all sent/received messages.
+    """Monkeypatch a ClaudeSDKClient instance: raw stream parsing, and logging in debug mode.
 
-    This replaces `receive_messages()` and `query()` on the *instance* (not the class)
-    so that each message is logged as raw JSON before being parsed or after being
-    serialized.
-
-    SDK message logging is only active when TWICC_DEBUG is set (by devctl).
-    When disabled, this function is a no-op.
+    ``receive_messages()`` is always replaced on the *instance* (not the class): it reads the raw dicts in
+    order and yields ``parse_stream_message(data)``, which keeps the ``command_lifecycle`` events the SDK
+    parser drops (turn triggers, spec 2026-11-27-timeline-turn-triggers §6). Each raw dict is logged first
+    when TWICC_DEBUG is set (by devctl); ``query()`` is patched for logging only then.
 
     Args:
         client: The SDK client instance to patch.
         session_id: The session ID (used for the log filename).
     """
-    if not SDK_LOGGING_ENABLED:
+    log_path: Path | None = None
+    if SDK_LOGGING_ENABLED:
+        log_path = _get_log_path(session_id)
+        # Ensure the directory exists (should already, but be safe)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        logger.debug("SDK logger attached for session %s -> %s", session_id, log_path)
+    else:
         logger.debug("SDK logging disabled (TWICC_DEBUG not set)")
-        return
-
-    log_path = _get_log_path(session_id)
-
-    # Ensure the directory exists (should already, but be safe)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    logger.debug("SDK logger attached for session %s -> %s", session_id, log_path)
 
     # --- Patch receive_messages ---
     # Original: iterates over self._query.receive_messages() and calls parse_message().
-    # We intercept the raw dict before parse_message.
+    # We intercept the raw dict before it is parsed.
 
-    async def patched_receive_messages() -> AsyncIterator[Message]:
-        # Access the internal query stream for raw dicts
+    async def patched_receive_messages() -> AsyncIterator[Message | CommandLifecycle]:
+        if not client._query:
+            raise CLIConnectionError("Not connected. Call connect() first.")
         async for data in client._query.receive_messages():
-            _write_log_line(log_path, "received", data)
-            # Mirror the unpatched SDK, which drops these: parse_message returns
-            # None for unknown / forward-compat message types (e.g.
-            # ``command_lifecycle``). Yielding None would inject a bogus
-            # "message" into the agent loop that its state machine misreads as
-            # activity — the logging patch must stay behaviourally transparent.
-            message = parse_message(data)
+            if log_path is not None:
+                _write_log_line(log_path, "received", data)
+            # Like the unpatched SDK, drop what parses to None (unknown / forward-compat types): yielding
+            # None would inject a bogus "message" that the agent loop misreads as activity.
+            message = parse_stream_message(data)
             if message is not None:
                 yield message
 
     client.receive_messages = patched_receive_messages  # type: ignore[assignment]
+
+    if log_path is None:
+        return
 
     # --- Patch query ---
     # Original: serializes to JSON and writes to transport.

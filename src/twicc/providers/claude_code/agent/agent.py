@@ -52,6 +52,7 @@ from twicc.agent.shell_notice import (
 )
 from twicc.agent.start_failure import classify_start_failure
 from twicc.agent.states import AGENT_START_FAILED_KILL_REASON, build_background_work
+from twicc.agent.turn_triggers import TurnTriggerTracker
 from twicc.context_injection import apply_goal_instruction, apply_pending_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message, ui_message_text
@@ -71,6 +72,7 @@ from .permissions import (
     permission_update_to_dict,
     serialize_and_filter_suggestions,
 )
+from .raw_stream import CommandLifecycle
 from .sdk_logger import patch_client as patch_client_for_logging
 from .streamed_tool_input import StreamedToolInput
 from .tool_label_filter import filter_tool_input
@@ -286,6 +288,8 @@ class ClaudeCodeAgent(BaseAgent):
                 Receives (session_id, cron_id).
         """
         super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        # The only provider with ``command_lifecycle``: keep in-flight delivery uuids (turn triggers spec §6).
+        self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
 
         self._client: ClaudeSDKClient | None = None
         # Effective trust of the project, resolved once per process start (trust
@@ -1149,6 +1153,14 @@ class ClaudeCodeAgent(BaseAgent):
 
         self._state_change_callback = on_state_change
         completion_token = completion_token or str(uuid.uuid4())
+        # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
+        self._turn_trigger_note_delivery(
+            completion_token, content.user_text if content is not None else prompt,
+            attachment_count=(
+                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
+            ),
+            source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
+        )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not prompt.lstrip().startswith("/"):
@@ -1572,6 +1584,8 @@ class ClaudeCodeAgent(BaseAgent):
             subagent_id,
             self.session_id,
         )
+        # Before the await: the ``stopped`` notification can arrive during it, and is then not owned.
+        self._turn_triggers.forget_task(subagent_id)
         await self._client.stop_task(subagent_id)
         # The CLI's terminal task_notification also clears this entry; the
         # eager pop just makes sure a stopped agent can never keep the parent
@@ -2050,6 +2064,10 @@ class ClaudeCodeAgent(BaseAgent):
             return
 
         if msg.subtype == "task_started":
+            # Owner record of every task type, before ``_new_shell_task`` pops the parent (turn triggers spec §6).
+            tool_use_id = data.get("tool_use_id")
+            parent = self._tool_use_parents.get(tool_use_id) if isinstance(tool_use_id, str) else None
+            self._turn_triggers.note_task_started(task_id, main_owned=parent is not None and parent[0] is None)
             task_type = data.get("task_type")
             if task_type == "local_agent":
                 self._live_background_tasks[task_id] = data.get("description") or ""
@@ -2086,6 +2104,8 @@ class ClaudeCodeAgent(BaseAgent):
         # killed); ``task_updated`` with a terminal status arrives slightly
         # earlier — honour both, idempotently.
         terminal = msg.subtype == "task_notification"
+        if terminal:
+            self._turn_triggers.note_task_notification(task_id, status=data.get("status"), summary=data.get("summary"))
         if not terminal and msg.subtype == "task_updated":
             patch = data.get("patch")
             status = patch.get("status") if isinstance(patch, dict) else None
@@ -2474,6 +2494,14 @@ class ClaudeCodeAgent(BaseAgent):
             ))
 
         completion_token = completion_token or str(uuid.uuid4())
+        # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
+        self._turn_trigger_note_delivery(
+            completion_token, content.user_text if content is not None else text, shell_notice=shell_notice,
+            attachment_count=(
+                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
+            ),
+            source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
+        )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if shell_notice:
@@ -2596,15 +2624,24 @@ class ClaudeCodeAgent(BaseAgent):
 
         try:
             async for msg in self._client.receive_messages():
+                # Turn trigger announcement only (spec 2026-11-27-timeline-turn-triggers §6, class B): never
+                # activity, never state, before the activity stamp below.
+                if isinstance(msg, CommandLifecycle):
+                    self._turn_trigger_register(
+                        self._turn_triggers.note_lifecycle(msg.command_uuid, msg.state, msg.wakeup_source),
+                    )
+                    continue
+
                 self.last_activity = time.time()
 
                 # ``parse_message`` returns None for unknown / forward-compat
-                # message types (e.g. ``command_lifecycle``). The unpatched SDK
-                # and the logging patch both drop these, but guard the loop
+                # message types. The unpatched SDK and the ``sdk_logger`` patch
+                # both drop these (the patch yields ``command_lifecycle`` as a
+                # ``CommandLifecycle``, handled above), but guard the loop
                 # regardless: a None carries no state, and letting it fall
                 # through to the ASSISTANT_TURN catch-all below would misread a
-                # lifecycle marker trailing the final ResultMessage as activity
-                # and pin a finished session in ASSISTANT_TURN forever.
+                # marker trailing the final ResultMessage as activity and pin a
+                # finished session in ASSISTANT_TURN forever.
                 if msg is None:
                     continue
 

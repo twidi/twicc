@@ -260,6 +260,13 @@ class HybridClaudeAgent(BaseAgent):
 
         completion_token = completion_token or str(uuid4())
         self._completion_start_token = completion_token
+        # Before any await. No stream, no ``source_ref`` (turn triggers spec §6, hybrid mode).
+        self._turn_trigger_note_delivery(
+            completion_token, content.user_text if content is not None else text,
+            attachment_count=(
+                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
+            ),
+        )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not is_hybrid_command(text):
@@ -501,6 +508,13 @@ class HybridClaudeAgent(BaseAgent):
         timeout (spec 2026-11-23, rule 1b).
         """
         completion_token = completion_token or str(uuid4())
+        # Before any await. No stream, no ``source_ref`` (turn triggers spec §6, hybrid mode).
+        self._turn_trigger_note_delivery(
+            completion_token, content.user_text if content is not None else text,
+            attachment_count=(
+                len(content.manifest.entries) if content is not None else len(images or ()) + len(documents or ())
+            ),
+        )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not is_hybrid_command(text):
