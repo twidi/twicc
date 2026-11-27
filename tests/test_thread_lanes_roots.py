@@ -303,3 +303,4 @@ async def test_oauth_app_runs_on_an_mcp_oauth_lane(lane_db, settings, monkeypatc
     assert seen["lane"] is not None and seen["lane"].name == "mcp-oauth"
     assert seen["thread"].startswith(f"{THREAD_NAME_PREFIX}mcp-oauth_")
     assert seen["lane"].closed
+    assert "mcp-oauth" not in _lane_names()

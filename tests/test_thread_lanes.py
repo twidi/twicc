@@ -379,6 +379,32 @@ async def test_close_is_idempotent(lane_db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_close_of_an_idle_lane_starts_no_join_thread(lane_db, monkeypatch):
+    starts = []
+    original_start = threading.Thread.start
+
+    def counting_start(thread):
+        starts.append(thread.name)
+        return original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", counting_start)
+    lane = open_thread_lane("idle")
+    executor = SyncToAsync.context_to_thread_executor[lane]
+    assert [entry["name"] for entry in thread_lane_report()["lanes"]] == ["idle"]
+    close_thread_lane(lane)
+    # No call ran: no lane thread, no join thread, the executor shut down inline.
+    assert lane.closed
+    assert starts == []
+    assert executor._shutdown
+    assert lane not in SyncToAsync.context_to_thread_executor
+    with thread_lanes._join_lock:
+        assert not thread_lanes._join_threads
+    assert thread_lane_report() == {"lanes": [], "orphans": []}
+    close_thread_lane(lane)
+    assert starts == []
+
+
+@pytest.mark.asyncio
 async def test_child_alive_after_close_keeps_working_and_counts_as_orphan(lane_db):
     first_done, go, second_done, end = (asyncio.Event() for _ in range(4))
 
@@ -641,9 +667,21 @@ async def test_lanes_off_runs_on_the_shared_thread(settings):
 async def test_log_slow_dedups_per_lane(lane_db, monkeypatch, caplog):
     _capture_logger(monkeypatch, caplog, sync_diagnostics.logger)
     monkeypatch.setattr(sync_diagnostics, "_last_logged", OrderedDict())
+    # A fake clock for the lane measures: each reading is 250 ms after the
+    # previous one, whatever the real time. Every queue and run lasts at least
+    # 250 ms (above log_slow's 100 ms threshold), with no wall-clock wait.
+    # 0.25 is exact in binary: the sums below have no rounding error.
+    clock_lock = threading.Lock()
+    readings = iter(range(1, 1_000_000))
+
+    def fake_monotonic():
+        with clock_lock:
+            return next(readings) * 0.25
+
+    monkeypatch.setattr(thread_lanes, "monotonic", fake_monotonic)
 
     def slow():
-        time.sleep(0.15)
+        pass
 
     first, second = open_thread_lane("slow-a"), open_thread_lane("slow-b")
 
@@ -664,8 +702,8 @@ async def test_log_slow_dedups_per_lane(lane_db, monkeypatch, caplog):
     assert "lane=slow-a" in messages[0]
     assert "lane=slow-b" in messages[1]
     assert first.stats.calls >= 2
-    assert first.stats.max_run_ms >= 150
-    assert first.stats.run_ms >= 300
+    assert first.stats.max_run_ms >= 250
+    assert first.stats.run_ms >= 500
 
 
 @pytest.mark.asyncio

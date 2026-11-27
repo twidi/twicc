@@ -16,7 +16,8 @@ connection left inside a transaction after each call).
 Lifetime: each lane has one owner that closes it (a root's ``finally``,
 :func:`thread_lane_task`, an agent's end). :func:`close_thread_lane` never
 blocks the loop: a join thread closes the lane's connections after the calls
-already queued, then ends the thread. A task that outlives its lane keeps
+already queued, then ends the thread. A lane that ran no call has no thread:
+it closes inline, with no join thread. A task that outlives its lane keeps
 working: its next call gets asgiref's own executor for the closed lane, an
 "orphan" counted by :func:`thread_lane_report`.
 
@@ -238,10 +239,12 @@ async def run_in_thread_lane[T](lane: ThreadLane | None, coroutine: Coroutine[An
 def close_thread_lane(lane: ThreadLane | None) -> None:
     """Close ``lane`` without blocking the loop. Idempotent; ``None`` does nothing. Loop thread only.
 
-    Its executor leaves asgiref's registry at once. A join thread then closes
-    the lane thread's connections, after the calls already queued, and ends the
-    thread. A task still running in the lane gets asgiref's own executor at its
-    next call (an orphan, see ``thread_lane_report``).
+    Its executor leaves asgiref's registry at once. A lane that ran no call has
+    no thread (the executor starts it at the first submit): its executor shuts
+    down inline. Otherwise a join thread closes the lane thread's connections,
+    after the calls already queued, and ends the thread. A task still running
+    in the lane gets asgiref's own executor at its next call (an orphan, see
+    ``thread_lane_report``).
     """
     if lane is None or lane.closed:
         return
@@ -250,9 +253,14 @@ def close_thread_lane(lane: ThreadLane | None) -> None:
     executor = SyncToAsync.context_to_thread_executor.pop(lane, None)
     if executor is None:
         return
+    if lane.stats.calls == 0:
+        # Every WebSocket connection and /mcp request opens a lane; most close
+        # it idle. No thread to join, no connection to close: no join thread.
+        executor.shutdown(wait=False)
+        return
     join_thread = threading.Thread(
         target=_join_lane_executor,
-        args=(executor, lane.name, lane.stats.calls > 0),
+        args=(executor, lane.name),
         name=f"twicc-close-lane-{lane.name}",
         daemon=True,
     )
@@ -261,11 +269,10 @@ def close_thread_lane(lane: ThreadLane | None) -> None:
     join_thread.start()
 
 
-def _join_lane_executor(executor: ThreadPoolExecutor, name: str, used: bool) -> None:
+def _join_lane_executor(executor: ThreadPoolExecutor, name: str) -> None:
     try:
-        if used:
-            # Runs on the lane thread, after the calls already queued.
-            executor.submit(connections.close_all)
+        # Runs on the lane thread, after the calls already queued.
+        executor.submit(connections.close_all)
         executor.shutdown(wait=True)
     except Exception:
         logger.exception("Thread lane %s: close failed", name)
