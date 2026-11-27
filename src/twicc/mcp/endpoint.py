@@ -22,6 +22,7 @@ from twicc.auth.tokens import verify_token
 from twicc.mcp import mcp_enabled
 from twicc.mcp.identity import TOKEN_ID_SCOPE_KEY, TOKEN_PREFIX, resolve_session_token
 from twicc.mcp.server import get_session_manager
+from twicc.thread_lanes import close_thread_lane, enter_thread_lane, open_thread_lane
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,23 @@ async def _plain_response(send, status: int, body: dict, *, headers=()) -> None:
 
 
 async def handle_mcp(scope, receive, send) -> None:
-    """ASGI handler for every /mcp request."""
+    """ASGI handler for every /mcp request, loopback and external.
+
+    Each request runs in its own thread lane (``mcp``), closed when it ends
+    (thread-lanes design §4.2). The SDK's server task and the tool calls'
+    worker threads copy the request's context, so they use it too. The server
+    runs each request in its own task, which ends with it: the lane is never
+    reset. Lanes off: ``open_thread_lane`` returns ``None`` and nothing changes.
+    """
+    lane = open_thread_lane("mcp")
+    enter_thread_lane(lane)
+    try:
+        await _handle_mcp(scope, receive, send)
+    finally:
+        close_thread_lane(lane)
+
+
+async def _handle_mcp(scope, receive, send) -> None:
     if scope["type"] != "http":  # pragma: no cover — router only sends http
         return
     if not mcp_enabled() or not _started:

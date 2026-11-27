@@ -38,6 +38,7 @@ from twicc.core.services.origin_policy import (
     get_origin_policy,
     request_authority_from_scope,
 )
+from twicc.thread_lanes import close_thread_lane, enter_thread_lane, open_thread_lane
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,14 @@ class PublicOriginGate:
                 from twicc.mcp.endpoint import handle_mcp
                 return await handle_mcp({**scope, "twicc_external_mcp": True}, receive, send)
             from twicc.mcp.oauth.routes import application as oauth_application
-            return await oauth_application(scope, receive, send)
+            # One thread lane per OAuth request (thread-lanes design §4.2), as
+            # ``handle_mcp`` does for /mcp. This task is the request's own.
+            lane = open_thread_lane("mcp-oauth")
+            enter_thread_lane(lane)
+            try:
+                return await oauth_application(scope, receive, send)
+            finally:
+                close_thread_lane(lane)
         if protocol_path(path):
             # Keep the agents' direct loopback route. A proxy is not a local caller.
             if (path not in ("/mcp", "/mcp/") or stype != "http" or not scope_is_local(scope)

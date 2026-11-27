@@ -26,6 +26,7 @@ from django.utils import timezone
 from twicc.core.ui_messages import ui_message_text
 from twicc.db_connections import KeptConnectionConsumerMixin
 from twicc.sync_diagnostics import log_slow
+from twicc.thread_lanes import close_thread_lane, enter_thread_lane, open_thread_lane, thread_lane_task
 from twicc.frontend_static import FrontendStaticFiles
 from twicc.http_streams import DownloadCleanupMiddleware
 from twicc.agent import AgentInfo, AgentState, serialize_agent_info
@@ -477,16 +478,20 @@ def _resolve_changelog_versions() -> tuple[str, str, bool]:
 # first (connection cleanup never cancels these tasks). asyncio keeps only a weak
 # reference to a running task, so without a strong ref here the GC could destroy
 # one mid-flight.
+#
+# Each operation runs in its own thread lane (``ws-detached:<label>``), closed
+# when it ends: it outlives the connection's ``ws`` lane, and its sync calls must
+# not queue behind the connection's handlers (thread-lanes design §4.2).
 _DETACHED_TASKS: set[asyncio.Task] = set()
 
 
 def _spawn_detached(coro, *, label: str) -> asyncio.Task:
-    """Run ``coro`` detached from the consumer's serial receive loop.
+    """Run ``coro`` detached from the consumer's serial receive loop, in its own thread lane.
 
     Keeps a strong reference until completion and logs any exception (a bare
     ``create_task`` would let both the reference and the error escape silently).
     """
-    task = asyncio.create_task(coro)
+    task = thread_lane_task(f"ws-detached:{label}", coro)
     _DETACHED_TASKS.add(task)
 
     def _on_done(t: asyncio.Task) -> None:
@@ -2778,15 +2783,34 @@ async def http_router(scope, receive, send):
     await django_asgi_app(scope, receive, send)
 
 
+def websocket_lane_app(app):
+    """Wrap the WebSocket ASGI ``app``: each connection runs in its own thread lane (``ws``).
+
+    The lane is opened and entered before ``app`` (the session middleware, the
+    consumer, its transport tasks and its connection cleanup all run in it) and
+    closed when the connection ends (thread-lanes design §4.2). The server runs
+    each connection in its own task, which ends with it: the lane is never reset.
+    Lanes off: ``open_thread_lane`` returns ``None`` and nothing changes.
+    """
+
+    async def websocket_lane(scope, receive, send):
+        lane = open_thread_lane("ws")
+        enter_thread_lane(lane)
+        try:
+            await app(scope, receive, send)
+        finally:
+            close_thread_lane(lane)
+
+    return websocket_lane
+
+
 # Protocol router for HTTP and WebSocket
 # SessionMiddlewareStack reads the session cookie from the WebSocket
 # HTTP upgrade request, making session data available in the consumer's scope.
 application = ProtocolTypeRouter(
     {
         "http": http_router,
-        "websocket": SessionMiddlewareStack(
-            URLRouter(websocket_urlpatterns)
-        ),
+        "websocket": websocket_lane_app(SessionMiddlewareStack(URLRouter(websocket_urlpatterns))),
     }
 )
 
