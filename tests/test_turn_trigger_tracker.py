@@ -314,3 +314,37 @@ def test_tracked_inflight_uuid_survives_root_activity_until_completed():
     assert not tracker.is_empty
     tracker.note_lifecycle("u1", "completed", None)
     assert tracker.is_empty
+
+
+def test_lifecycle_started_before_note_delivery_gives_no_unknown():
+    tracker = TurnTriggerTracker(track_lifecycle=True)
+    announcement = tracker.note_lifecycle("u1", "started", None)
+    assert announcement.source is TriggerSource.UNKNOWN
+    tracker.note_lifecycle("c1", "started", "schedule_wakeup")
+    # The delivery of u1 is noted after its ``started``: it replaces the unknown cause in place.
+    tracker.note_delivery("u1", _ordinary("u1"))
+    outcome = tracker.on_root_activity(opened=True)
+    assert _summary(outcome) == (None, ("u1", "c1"))
+    assert [cause.source for cause in outcome.dropped] == [None, TriggerSource.CRON]
+    assert outcome.dropped[0] == _ordinary("u1")
+    # Nothing stays pending; the in-flight uuid stays until its lifecycle ends.
+    assert _summary(tracker.on_root_activity(opened=True)) == (None, ())
+    tracker.note_lifecycle("u1", "completed", None)
+    assert tracker.is_empty
+
+
+def test_lifecycle_started_before_class_a_delivery_gives_class_a():
+    tracker = TurnTriggerTracker(track_lifecycle=True)
+    tracker.note_lifecycle("c1", "started", "schedule_wakeup")
+    tracker.note_lifecycle("u1", "started", None)
+    tracker.note_delivery("u1", _shell_notice("u1"))
+    outcome = tracker.on_root_activity(opened=True)
+    assert _summary(outcome) == ((TriggerSource.SHELL_NOTICE, "notice", None), ("c1",))
+
+
+def test_unknown_keeps_source_ref_without_line_uuid():
+    tracker = TurnTriggerTracker(track_lifecycle=True)
+    unknown = tracker.note_lifecycle("c9", "started", None)
+    assert unknown.source is TriggerSource.UNKNOWN
+    assert unknown.line_uuid is None
+    assert unknown.source_ref == {"kind": "claude_uuid", "native_id": "c9", "turn_id": None}

@@ -116,10 +116,15 @@ class TurnTriggerTracker:
         return not (self._pending or self._in_flight or self._task_owners)
 
     def _add_pending(self, cause: TriggerCause) -> None:
-        self._pending.setdefault(cause.key, cause)
+        # Assignment: a re-noted key keeps its first position and takes the latest value.
+        self._pending[cause.key] = cause
 
     def note_delivery(self, uuid: str, cause: TriggerCause) -> None:
-        """Note a TwiCC delivery as a pending cause; keep its uuid in flight when tracking lifecycles."""
+        """Note a TwiCC delivery as a pending cause; keep its uuid in flight when tracking lifecycles.
+
+        The key is the uuid (the delivery token). A pending ``unknown`` announcement of the same uuid (its
+        ``started`` came first) is replaced: a TwiCC delivery uuid is never ``unknown`` (spec §6, class B).
+        """
         if not cause.key:
             cause = cause._replace(key=uuid)
         self._add_pending(cause)
@@ -145,7 +150,7 @@ class TurnTriggerTracker:
             self._add_pending(delivery)
             return None
         source_ref = NativeMessageRef(kind="claude_uuid", native_id=command_uuid)._asdict()
-        source = _WAKEUP_SOURCES.get(wakeup_source) if wakeup_source else None
+        source = _WAKEUP_SOURCES.get(wakeup_source)
         if source is None:
             announcement = TriggerCause(source=TriggerSource.UNKNOWN, source_ref=source_ref, key=command_uuid)
         else:
