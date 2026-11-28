@@ -20,6 +20,10 @@ const { t, locale } = useI18n()
  * adaptation that really runs, given the enabled providers and the OpenRouter key, as the Titles
  * setting does. With the key set, its hints always say which model OpenRouter uses and where it
  * sends the text.
+ *
+ * The section is mixed: a cloud icon marks each synced group (adaptation, test text, configs).
+ * "Wait for the whole audio before playing" is device-local: the Android app keeps it in native
+ * mode, the browser keeps it otherwise (see utils/ttsFullDownloadState.js).
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { resolveUiMessage } from '../../i18n/uiMessages.js'
@@ -57,6 +61,8 @@ import {
     formatAfterModelChange,
     ttsStreamingNote,
 } from '../../utils/ttsConfig'
+import { currentPlatform } from '../../utils/speechOutcome.js'
+import { fullDownloadControl } from '../../utils/ttsFullDownloadState.js'
 import HelpFeatureLink from '../help/HelpFeatureLink.vue'
 import HelpIconButton from '../help/HelpIconButton.vue'
 import FilterableSelect from '../ui/FilterableSelect.vue'
@@ -89,7 +95,34 @@ const openIds = ref({}) // { [id]: true } -- the expanded cards
 
 onMounted(() => {
     store.loadModels()
+    if (store.nativeMode) store.loadNativePreferences()
 })
+
+// "Wait for the whole audio before playing": device-local, kept by the app in native mode,
+// else by the local settings. The native value is read when the section opens, or when
+// native mode starts while it is open.
+watch(() => store.nativeMode, (nativeMode) => {
+    if (nativeMode) store.loadNativePreferences()
+})
+const fullDownload = computed(() => fullDownloadControl({
+    nativeNegotiating: store.nativeNegotiating,
+    nativeMode: store.nativeMode,
+    nativePreferencesStatus: store.nativePreferencesStatus,
+    nativeFullDownload: store.nativePreferences?.fullDownload ?? null,
+    webFullDownload: settingsStore.speechFullDownload,
+    platform: currentPlatform(),
+}))
+
+async function onFullDownloadChange(event) {
+    const checked = event.target.checked
+    if (fullDownload.value.source === 'native') {
+        const saved = await store.setNativeFullDownload(checked)
+        // A refused write leaves the computed value unchanged: Vue does not re-render it.
+        if (!saved) event.target.checked = fullDownload.value.checked
+    } else if (fullDownload.value.source === 'web') {
+        settingsStore.setSpeechFullDownload(checked)
+    }
+}
 
 function lastTestWhen(lastTest) {
     return new Date(lastTest.at).toLocaleString(locale.value, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -397,7 +430,7 @@ function answerNo(id) {
 <template>
     <section class="settings-section">
         <div class="settings-section-heading">
-            <h3 class="settings-section-title">{{ $t('settings.sections.textToSpeech') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></h3>
+            <h3 class="settings-section-title">{{ $t('settings.sections.textToSpeech') }}</h3>
             <HelpFeatureLink help-key="text-to-speech" :label="$t('settings.textToSpeech.help')" />
         </div>
 
@@ -414,7 +447,7 @@ function answerNo(id) {
         </wa-callout>
 
         <div class="setting-group tts-adapt-group">
-            <span class="setting-group-label">{{ $t('settings.textToSpeech.adapt') }}</span>
+            <span class="setting-group-label">{{ $t('settings.textToSpeech.adapt') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></span>
             <div class="tts-format-row">
                 <SegmentedControl
                     fit
@@ -430,7 +463,19 @@ function answerNo(id) {
         </div>
 
         <div class="setting-group">
-            <label class="setting-group-label" for="tts-test-text">{{ $t('settings.textToSpeech.testText') }}</label>
+            <wa-switch :checked="fullDownload.checked" :disabled="fullDownload.disabled" @change="onFullDownloadChange">
+                {{ $t('settings.textToSpeech.fullDownload') }}
+            </wa-switch>
+            <small class="setting-group-hint">{{ $t('settings.textToSpeech.fullDownloadHint') }}</small>
+            <small v-for="hint in fullDownload.hints" :key="hint" class="setting-group-hint">{{ $t(hint) }}</small>
+            <wa-callout v-if="store.nativePreferencesError" variant="danger" size="small">
+                <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
+                {{ store.nativePreferencesError }}
+            </wa-callout>
+        </div>
+
+        <div class="setting-group">
+            <label class="setting-group-label" for="tts-test-text">{{ $t('settings.textToSpeech.testText') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
             <wa-textarea
                 id="tts-test-text"
                 size="small"
@@ -448,6 +493,7 @@ function answerNo(id) {
             {{ $t('settings.textToSpeech.noActiveWarning') }}
         </wa-callout>
 
+        <span v-if="store.configs.length" class="setting-group-label">{{ $t('settings.textToSpeech.configs') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></span>
         <div class="tts-configs">
             <wa-details
                 v-for="config in store.configs"

@@ -5,6 +5,8 @@ import { compileComponent, makeRenderer, descendants, flush } from '../../../tes
 import { i18n, loadLocaleMessages } from '../../i18n/index.js'
 import * as messages from '../../i18n/uiMessages.js'
 import * as configUtils from '../../utils/ttsConfig.js'
+import * as speechOutcome from '../../utils/speechOutcome.js'
+import * as fullDownloadState from '../../utils/ttsFullDownloadState.js'
 import * as constants from '../../constants.js'
 
 // These rendering tests exercise both catalogs; production loads them on demand.
@@ -50,6 +52,7 @@ for (const stage of ['start', 'ending']) {
             '../../stores/textToSpeech': { useTextToSpeechStore: () => store },
             '../../stores/settings': { useSettingsStore: () => ({ enabledProviders: [] }) },
             '../../i18n/uiMessages.js': messages, '../../constants': constants, '../../utils/ttsConfig': configUtils,
+            '../../utils/speechOutcome.js': speechOutcome, '../../utils/ttsFullDownloadState.js': fullDownloadState,
             '../help/HelpFeatureLink.vue': stub, '../help/HelpIconButton.vue': stub, '../ui/FilterableSelect.vue': stub, '../ui/SegmentedControl.vue': stub,
         })
         const { renderer, root } = makeRenderer()

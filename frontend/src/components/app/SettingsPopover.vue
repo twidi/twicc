@@ -138,7 +138,7 @@ const sections = computed(() => [
     { id: 'sharing',       label: t('settings.sections.sharing'), synced: true },
     { id: 'usage',         label: t('settings.sections.providerUsage'), navLabel: t('settings.sections.usage') },
     { id: 'summaries',     label: t('settings.sections.summaries'), synced: true },
-    { id: 'tts',           label: t('settings.sections.textToSpeech'), synced: true },
+    { id: 'tts',           label: t('settings.sections.textToSpeech') },
     { id: 'mcp',           label: t('settings.sections.externalMcp'), navLabel: t('settings.sections.mcp'), synced: true },
     { id: 'peers',         label: t('settings.sections.peers'), synced: true, badge: peersStore.inboxCount },
 ])
