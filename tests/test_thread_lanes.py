@@ -707,6 +707,38 @@ async def test_log_slow_dedups_per_lane(lane_db, monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
+async def test_log_slow_carries_the_provider_of_the_submitting_task(lane_db, monkeypatch, caplog):
+    from twicc.logging_context import current_provider
+
+    _capture_logger(monkeypatch, caplog, sync_diagnostics.logger)
+    monkeypatch.setattr(sync_diagnostics, "_last_logged", OrderedDict())
+    # Each clock reading is 250 ms after the previous one: every queue and run is slow.
+    clock_lock = threading.Lock()
+    readings = iter(range(1, 1_000_000))
+
+    def fake_monotonic():
+        with clock_lock:
+            return next(readings) * 0.25
+
+    monkeypatch.setattr(thread_lanes, "monotonic", fake_monotonic)
+    lane = open_thread_lane("slow-provider")
+
+    async def tagged():
+        current_provider.set("codex")
+        await sync_to_async(lambda: None)()
+
+    try:
+        with caplog.at_level(logging.WARNING):
+            await spawn_in_thread_lane(lane, tagged())
+    finally:
+        close_thread_lane(lane)
+    messages = [record.getMessage() for record in caplog.records if "lane=slow-provider" in record.getMessage()]
+    assert any("operation=lane_queue" in message for message in messages)
+    assert any("operation=lane_run" in message for message in messages)
+    assert all("provider=codex" in message for message in messages)
+
+
+@pytest.mark.asyncio
 async def test_thread_lane_report_lists_open_lanes(lane_db):
     lane = open_thread_lane("reported")
     try:

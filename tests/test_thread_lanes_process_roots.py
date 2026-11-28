@@ -73,7 +73,7 @@ class Recorder:
 
 
 async def orchestrator_task_probe(recorder: Recorder) -> None:
-    """A module-level coroutine: ``_create_task`` names its lane after this qualified name."""
+    """A module-level coroutine: ``_create_task`` names its lane ``<provider>:<this qualified name>``."""
     await recorder.probe()
 
 
@@ -321,7 +321,7 @@ async def _uploads(recorder, monkeypatch, tmp_path):
 
 # (id, case, the lanes the probes run on in order, the provider tag they keep or None)
 ROOTS = [
-    ("orchestrator-task", _orchestrator_task, ["orchestrator_task_probe"], "codex"),
+    ("orchestrator-task", _orchestrator_task, ["codex:orchestrator_task_probe"], "codex"),
     ("codex-runtime-predownload", _codex_runtime_predownload, ["codex-runtime-predownload"], None),
     ("provider-start", _provider_start, ["provider-start:claude_code"], "claude_code"),
     ("provider-kick", _provider_kick, ["provider-start:claude_code", "provider-kick:claude_code"], "claude_code"),
@@ -395,7 +395,7 @@ async def test_orchestrator_task_keeps_the_provider_tag(lane_db):
         assert task.get_name() == "probe-task"
         assert task.get_context().get(current_provider) == "claude_code"
         lane = task.get_context().get(SyncToAsync.thread_sensitive_context)
-        assert lane is not foreign and lane.name == "orchestrator_task_probe"
+        assert lane is not foreign and lane.name == "claude_code:orchestrator_task_probe"
         await asyncio.wait_for(task, WAIT)
         assert lane.closed
 
@@ -405,7 +405,7 @@ async def test_orchestrator_task_keeps_the_provider_tag(lane_db):
         close_thread_lane(foreign)
 
     [observed] = recorder.seen
-    assert observed.thread_name.startswith(f"{THREAD_NAME_PREFIX}orchestrator_task_probe_")
+    assert observed.thread_name.startswith(f"{THREAD_NAME_PREFIX}claude_code:orchestrator_task_probe_")
     assert observed.provider == "claude_code"
 
 
@@ -440,7 +440,7 @@ async def test_consumer_bursts_share_one_lane_per_watcher_lifecycle(lane_db, tmp
     first, second = recorder.seen
     assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}{watcher.consumer_lane_name}_")
     assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
-    assert lane.closed and watcher._consumer_lane is lane
+    assert lane.closed and watcher._consumer_lane is None
 
 
 async def test_event_deliveries_share_one_lane_per_runtime(lane_db, monkeypatch, tmp_path):
@@ -515,10 +515,108 @@ async def test_consumer_lane_outlives_a_pass_started_during_the_drain(lane_db, t
     await asyncio.wait_for(late, WAIT)
     await asyncio.sleep(0)
 
-    assert lane.closed
+    assert lane.closed and watcher._consumer_lane is None
     first_seen, late_seen = recorder.seen
     assert (first_seen.thread_name, first_seen.thread_ident) == (late_seen.thread_name, late_seen.thread_ident)
     assert thread_lane_report()["orphans"] == []
+
+
+async def test_consumer_pass_after_the_drain_opens_a_fresh_lane_closed_by_the_next_drain(
+    lane_db, tmp_path, monkeypatch, caplog,
+):
+    from watchfiles import Change
+
+    from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
+    from twicc.providers.session_change_queue import MigrationRelease
+    from twicc.providers.sessions_watcher import SessionChangeResult
+
+    watcher = ClaudeCodeSessionsWatcher()
+    recorder = Recorder(expected=2)
+    path = tmp_path / "session.jsonl"
+
+    async def process(change, filename, layer):
+        await recorder.probe()
+        return SessionChangeResult("drained", watcher._queue.source_generation(path), 0)
+
+    watcher._process_change = process
+    watcher.prepare_start()
+    first_lane = watcher._consumer_lane
+    watcher._enqueue(path, Change.modified)
+    await asyncio.wait_for(watcher._consumer_task, WAIT)
+    await _shut_down_watcher(watcher)
+    assert first_lane.closed and watcher._consumer_lane is None
+
+    # A failed release after the drain schedules the path again on the closed
+    # queue and starts a consumer pass: a fresh lane, not the closed one, so
+    # no closed-lane warning.
+    # The test logging config can disable the lane logger: capture it directly.
+    for attribute, value in (("handlers", [caplog.handler]), ("disabled", False), ("propagate", False)):
+        monkeypatch.setattr(thread_lanes.logger, attribute, value)
+    with caplog.at_level(logging.WARNING, logger="twicc.thread_lanes"):
+        release = MigrationRelease("session", path, "failed", False, "migration failed", 1)
+        watcher.notify_migration_released(release, event_token=0)
+        late = watcher._consumer_task
+        await asyncio.wait_for(late, WAIT)
+    assert not [record for record in caplog.records if record.name == "twicc.thread_lanes"]
+    second_lane = watcher._consumer_lane
+    assert second_lane is not None and second_lane is not first_lane and not second_lane.closed
+
+    await _shut_down_watcher(watcher)
+    assert second_lane.closed and watcher._consumer_lane is None
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}{watcher.consumer_lane_name}_")
+    assert second.thread_name.startswith(f"{THREAD_NAME_PREFIX}{watcher.consumer_lane_name}_")
+    assert thread_lane_report()["orphans"] == []
+
+
+async def test_deferred_consumer_lane_close_waits_for_a_pass_started_before_it_runs(lane_db, tmp_path):
+    from watchfiles import Change
+
+    from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
+    from twicc.providers.sessions_watcher import SessionChangeResult
+
+    watcher = ClaudeCodeSessionsWatcher()
+    recorder = Recorder(expected=2)
+    path = tmp_path / "session.jsonl"
+    release_first, release_next = asyncio.Event(), asyncio.Event()
+    passes = []
+
+    async def process(change, filename, layer):
+        await (release_first if not recorder.seen else release_next).wait()
+        await recorder.probe()
+        return SessionChangeResult("drained", watcher._queue.source_generation(path), 0)
+
+    def start_the_next_pass(_task):
+        # Runs after the first pass ended, before the deferred close: the next
+        # pass starts on the lane the close is about to end.
+        watcher._enqueue(path, Change.modified)
+        passes.append(watcher._consumer_task)
+
+    watcher._process_change = process
+    watcher.prepare_start()
+    lane = watcher._consumer_lane
+    watcher._enqueue(path, Change.modified)
+    first = watcher._consumer_task
+    first.add_done_callback(start_the_next_pass)
+    # Added after ``start_the_next_pass``: runs after it.
+    watcher._close_consumer_lane()
+    assert not lane.closed
+    release_first.set()
+    await asyncio.wait_for(first, WAIT)
+    await asyncio.sleep(0)
+
+    [following] = passes
+    assert following is not first and not following.done()
+    assert not lane.closed and watcher._consumer_lane is lane
+    release_next.set()
+    await asyncio.wait_for(following, WAIT)
+    await asyncio.sleep(0)
+
+    assert lane.closed and watcher._consumer_lane is None
+    first_seen, next_seen = recorder.seen
+    assert (first_seen.thread_name, first_seen.thread_ident) == (next_seen.thread_name, next_seen.thread_ident)
+    assert thread_lane_report()["orphans"] == []
+    await _shut_down_watcher(watcher)
 
 
 # The lane of each task ``run_server`` starts (wiring B.1). ``check_shared_thread_connection``
@@ -695,6 +793,42 @@ def _isolated_reindex(monkeypatch, process):
     return search_indexing_task
 
 
+async def test_reindex_restart_during_a_deferred_close_opens_a_fresh_lane(lane_db, monkeypatch):
+    release, draining = asyncio.Event(), asyncio.Event()
+    recorder = Recorder(expected=2)
+    search_indexing_task = _isolated_reindex(monkeypatch, recorder.probe)
+
+    async def drain(_buffer):
+        # The first runner holds here, after its loop: a later request is left
+        # to ``restart_if_needed``, not picked up by that loop.
+        if not draining.is_set():
+            draining.set()
+            await release.wait()
+
+    monkeypatch.setattr(search_indexing_task._MarkIndexedBuffer, "drain", drain)
+    runner = search_indexing_task.request_session_reindex("running")
+    await asyncio.wait_for(draining.wait(), WAIT)
+    lane = search_indexing_task._reindex_lane
+    search_indexing_task.stop_search_index_task()
+    # A restart while the stopped runner still runs: the request returns that
+    # runner, then ``restart_if_needed`` starts the next one when it ends.
+    search_indexing_task.start_pending_session_reindexes()
+    assert search_indexing_task.request_session_reindex("restarted") is runner
+    release.set()
+    await asyncio.wait_for(runner, WAIT)
+    await asyncio.sleep(0)
+    restarted = search_indexing_task._session_reindex_task
+    assert restarted is not None and restarted is not runner
+    await asyncio.wait_for(restarted, WAIT)
+
+    reopened = search_indexing_task._reindex_lane
+    assert lane.closed and reopened is not lane and not reopened.closed
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}search-reindex_")
+    assert second.thread_name.startswith(f"{THREAD_NAME_PREFIX}search-reindex_")
+    assert thread_lane_report()["orphans"] == []
+
+
 async def test_reindex_runner_restarts_share_one_lane_closed_by_the_stop(lane_db, monkeypatch):
     recorder = Recorder(expected=2)
     search_indexing_task = _isolated_reindex(monkeypatch, recorder.probe)
@@ -736,8 +870,8 @@ async def test_reindex_lane_closes_after_the_running_runner_and_at_the_reset(lan
     await asyncio.wait_for(recorder.complete.wait(), WAIT)
     lane = search_indexing_task._reindex_lane
     search_indexing_task.stop_search_index_task()
-    # The running runner keeps its lane until it ends.
-    assert not lane.closed
+    # The running runner keeps its lane until it ends; the module forgets it.
+    assert not lane.closed and search_indexing_task._reindex_lane is None
     release.set()
     await asyncio.wait_for(runner, WAIT)
     await asyncio.sleep(0)

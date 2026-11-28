@@ -1553,26 +1553,36 @@ class BaseSessionsWatcher:
             raise asyncio.CancelledError
 
     def _close_consumer_lane(self) -> None:
-        """Close the consumer lane now, or when the consumer that runs ends.
+        """Close the consumer lane now, or when the consumer that runs on it ends.
 
         A release can schedule a path on the closed queue during the drain
         and start a consumer pass the drain did not wait for: that pass keeps
-        the lane until it ends. The closed lane stays referenced: a consumer
-        started after the close runs in a new lane, closed when that consumer
-        ends (see ``spawn_in_thread_lane``).
+        the lane until it ends. Once closed, the lane is forgotten: a consumer
+        pass after that opens a fresh lane in :meth:`_ensure_consumer`, closed
+        by the next drain.
         """
+        self._forget_consumer_lane(self._consumer_lane)
+
+    def _forget_consumer_lane(self, lane: ThreadLane | None) -> None:
+        """Close ``lane`` once no consumer runs on it, then drop it unless a later lane replaced it."""
         consumer = self._consumer_task
-        if consumer is not None and not consumer.done():
-            consumer.add_done_callback(lambda _task, lane=self._consumer_lane: close_thread_lane(lane))
-        else:
-            close_thread_lane(self._consumer_lane)
+        if (lane is not None and self._consumer_lane is lane
+                and consumer is not None and not consumer.done()):
+            # Also a pass started on this lane between the end of the previous
+            # pass and this deferred close: it keeps the lane until it ends.
+            consumer.add_done_callback(lambda _task: self._forget_consumer_lane(lane))
+            return
+        close_thread_lane(lane)
+        if self._consumer_lane is lane:
+            self._consumer_lane = None
 
     def _ensure_consumer(self) -> None:
         if self._consumer_task is None or self._consumer_task.done():
             # The consumer ends when its queue is idle and restarts at the next
             # change: every pass of a lifecycle runs on the same lane. A consumer
-            # started before any lifecycle (``process_path`` on a watcher never
-            # started) opens that lane here; the next drain closes it.
+            # started without an open lane (``process_path`` on a watcher never
+            # started, or a pass after a drain) opens one here; the next drain
+            # closes it.
             if self._consumer_lane is None:
                 self._consumer_lane = open_thread_lane(self.consumer_lane_name)
             self._consumer_task = spawn_in_thread_lane(

@@ -150,13 +150,16 @@ class BaseOrchestrator:
         inherit the tagged context, so providers only need to route every
         long-running task through this helper at the orchestrator level.
 
-        The task runs in its own thread lane, named after the coroutine's
-        qualified name and closed when it ends. The lane task is created
-        inside the tagged context: its own copy of that context keeps the tag.
+        The task runs in its own thread lane, named
+        ``<provider>:<coroutine qualified name>`` and closed when it ends. The
+        lane task is created inside the tagged context: its own copy of that
+        context keeps the tag.
         """
         ctx = contextvars.copy_context()
         ctx.run(current_provider.set, self.provider.value)
-        return ctx.run(thread_lane_task, None, coro, task_name=name)
+        return ctx.run(
+            thread_lane_task, f"{self.provider.value}:{coro.cr_code.co_qualname}", coro, task_name=name,
+        )
 
 
 class OrchestratorRegistry:

@@ -363,8 +363,14 @@ def _reindex_runner_lane() -> ThreadLane | None:
 
 
 def _close_reindex_lane() -> None:
-    """Close the reindex lane now, or when the runner that still runs ends. Loop thread only."""
-    lane, runner = _reindex_lane, _session_reindex_task
+    """Close the reindex lane now, or when the runner that still runs ends. Loop thread only.
+
+    The lane is forgotten first: a runner started after this call (a restart,
+    or ``restart_if_needed`` when the running runner ends) opens a fresh lane.
+    """
+    global _reindex_lane
+    lane, _reindex_lane = _reindex_lane, None
+    runner = _session_reindex_task
     if runner is not None and not runner.done():
         runner.add_done_callback(lambda _task: close_thread_lane(lane))
     else:

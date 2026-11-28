@@ -44,6 +44,7 @@ from django.conf import settings
 from django.db import connections
 
 from twicc.db_connections import close_if_broken
+from twicc.logging_context import current_provider
 from twicc.sync_diagnostics import log_slow
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,9 @@ def _run_lane_thread_initializer() -> None:
 class ThreadLaneExecutor(ThreadPoolExecutor):
     """The single-thread executor of one lane: each call is measured, then a broken connection is closed.
 
+    The slow-call logs carry the provider of the submitting task: they run on
+    the lane thread outside the call's own context.
+
     It references its stats, never its lane: asgiref keys executors by the lane
     in a ``WeakKeyDictionary``, which must not be kept alive by its value.
     """
@@ -108,13 +112,15 @@ class ThreadLaneExecutor(ThreadPoolExecutor):
         name = self.lane_name
         submitted = monotonic()
         stats.calls += 1
+        # Read on the submitting (loop) thread, in the calling task's context.
+        provider = current_provider.get()
 
         def run() -> Any:
             started = monotonic()
             queue_ms = (started - submitted) * 1000
             stats.queue_ms += queue_ms
             stats.max_queue_ms = max(stats.max_queue_ms, queue_ms)
-            log_slow("lane_queue", queue_ms, lane=name)
+            log_slow("lane_queue", queue_ms, lane=name, provider=provider)
             try:
                 return fn(*args, **kwargs)
             finally:
@@ -125,7 +131,7 @@ class ThreadLaneExecutor(ThreadPoolExecutor):
                     close_if_broken()
                 except Exception:
                     logger.exception("Thread lane %s: closing a broken connection failed", name)
-                log_slow("lane_run", run_ms, lane=name)
+                log_slow("lane_run", run_ms, lane=name, provider=provider)
 
         return super().submit(run)
 
