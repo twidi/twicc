@@ -188,6 +188,38 @@ class NativeTtsBridgeTest {
         }
     }
 
+    @Test fun preferencesReadAndWriteTheNativeValue() {
+        var stored = false
+        val written = mutableListOf<Boolean>()
+        val bridge = NativeTtsBridge({ true }, { owner }, { snapshot }, { "document" }, fullDownload = { stored },
+            setFullDownload = { written += it; stored = it }) { command -> commands += command; Acceptance(true) }
+        val read = bridge.request("tts.preferences", JSONObject())
+        assertFalse(read.getJSONObject("preferences").getBoolean("fullDownload"))
+        val write = bridge.request("tts.set_preferences", JSONObject().put("fullDownload", true))
+        assertEquals(listOf(true), written)
+        assertTrue(write.getJSONObject("preferences").getBoolean("fullDownload"))
+        assertTrue(bridge.request("tts.preferences", JSONObject()).getJSONObject("preferences").getBoolean("fullDownload"))
+        for (invalid in listOf(JSONObject(), JSONObject().put("fullDownload", "true"), JSONObject().put("fullDownload", 1))) {
+            val rejected = bridge.request("tts.set_preferences", invalid)
+            assertFalse(rejected.getBoolean("accepted"))
+            assertEquals("invalid_request", rejected.getJSONObject("error").getString("code"))
+        }
+        assertEquals(listOf(true), written)
+        for (command in listOf("tts.preferences", "tts.set_preferences")) {
+            val stale = bridge.receive(command, JSONObject().put("documentToken", "old").put("fullDownload", false))
+            assertFalse(stale.getBoolean("accepted"))
+            assertEquals("stale_document", stale.getJSONObject("error").getString("code"))
+            assertFalse(stale.has("preferences"))
+        }
+        assertEquals(listOf(true), written)
+        assertEquals(0, commands.size)
+    }
+
+    @Test fun preferenceCommandsAreTtsCommands() {
+        assertTrue("tts.preferences" in AndroidAppBridge.TTS_COMMANDS)
+        assertTrue("tts.set_preferences" in AndroidAppBridge.TTS_COMMANDS)
+    }
+
     @Test fun topLevelBridgeFallbacksCarryDescriptors() {
         val bridge = AndroidAppBridge({ throw IllegalStateException("raw internal diagnostic") }, { _, _ -> }, { _, _ -> null })
         for ((command, key) in listOf("getState" to "common.android.errors.actionFailed",

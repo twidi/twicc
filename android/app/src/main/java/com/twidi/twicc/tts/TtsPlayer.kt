@@ -27,7 +27,11 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mp3.Mp3Extractor
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -46,49 +50,103 @@ internal fun speechEndResult(drained: Boolean, started: Boolean, refused: Boolea
         nativeUiMessage ?: ttsUiMessage(if (started) "session.speech.errors.cut" else "session.speech.errors.unreachable"))
 }
 
-/** One response, one forward read. Media3 cannot reopen a partially consumed resource or issue a Range request. */
+/** One response, one forward read. Media3 cannot reopen a partially consumed resource or issue a Range request.
+ * A buffered reading that the server delivers unpaced is first downloaded whole into [downloads], then read from there. */
 @UnstableApi
 internal class TtsAudioDataSource(private val connection: TtsConnection, private val resource: AudioResource,
-    private val opened: AtomicBoolean, private val cancelled: AtomicBoolean) : BaseDataSource(true) {
+    private val opened: AtomicBoolean, private val cancelled: AtomicBoolean,
+    private val buffered: Boolean, private val downloads: File) : BaseDataSource(true) {
+    private companion object {
+        const val DOWNLOAD_CHUNK_BYTES = 64 * 1024
+    }
     private var stream: TtsAudioStream? = null
+    private var file: File? = null
+    private var download: FileInputStream? = null
     private var uri: Uri? = null
     private var headers: Map<String, List<String>> = emptyMap()
     override fun open(dataSpec: DataSpec): Long {
         if (dataSpec.position != 0L || !opened.compareAndSet(false, true)) throw IOException("Speech cannot seek, retry or replay")
         transferInitializing(dataSpec)
-        val response = connection.openAudio(resource) { cancelled.get() }
-        stream = response; uri = dataSpec.uri
+        val length = openBody()
+        uri = dataSpec.uri
+        transferStarted(dataSpec)
+        return length
+    }
+    /** Everything of [open] that needs no [DataSpec]: a progressive body has no length, a downloaded one has its file length. */
+    internal fun openBody(): Long {
+        val response = connection.openAudio(resource, buffered) { cancelled.get() }
         val contentType = response.contentType ?: run {
-            stream = null; response.close(); throw IOException("Speech response has no Content-Type")
+            response.close(); throw IOException("Speech response has no Content-Type")
         }
         headers = mapOf("Content-Type" to listOf(contentType))
-        transferStarted(dataSpec)
-        return C.LENGTH_UNSET.toLong()
+        if (!buffered || !response.unpaced) { stream = response; return C.LENGTH_UNSET.toLong() }
+        try {
+            val target = stored { File.createTempFile("speech", ".audio", downloads) }.also { file = it }
+            val output = stored { FileOutputStream(target) }
+            try { copy(response, output) } catch (error: Throwable) { runCatching { output.close() }; throw error }
+            stored { output.close() }
+            download = stored { FileInputStream(target) }
+            return target.length()
+        } catch (error: Throwable) { discard(); throw error }
+        finally { response.close() }
+    }
+    /** A network failure stays as it is: only the local file side becomes a storage error. */
+    private fun copy(response: TtsAudioStream, output: FileOutputStream) {
+        val buffer = ByteArray(DOWNLOAD_CHUNK_BYTES)
+        while (true) {
+            if (cancelled.get()) throw InterruptedIOException("Speech audio download cancelled")
+            val count = response.input.read(buffer)
+            if (count < 0) return
+            stored { output.write(buffer, 0, count) }
+        }
+    }
+    private inline fun <T> stored(block: () -> T): T = try { block() } catch (error: IOException) {
+        throw TtsUiException("Could not store the speech audio on this device", ttsUiMessage("android.speech.errors.audioStorage"))
+            .apply { initCause(error) }
+    }
+    private fun discard() {
+        download?.let { runCatching { it.close() } }; download = null
+        file?.delete(); file = null
     }
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        val count = (stream ?: throw IOException("Speech response is closed")).input.read(buffer, offset, length)
+        val count = download?.read(buffer, offset, length)
+            ?: (stream ?: throw IOException("Speech response is closed")).input.read(buffer, offset, length)
         if (count > 0) bytesTransferred(count)
-        return count
+        return if (count < 0) C.RESULT_END_OF_INPUT else count
     }
     override fun getUri() = uri
     override fun getResponseHeaders() = headers
     override fun close() {
         val current = stream; stream = null
-        if (current != null) { current.close(); transferEnded() }
+        val downloaded = file != null
+        discard()
+        current?.close()
+        if (current != null || downloaded) transferEnded()
         uri = null
     }
 }
 
+internal enum class FocusMoment { IMMEDIATE, READY }
+/** A full download plays only once complete. A held focus is kept through it; otherwise other media plays on until READY. */
+internal fun focusAt(fullDownload: Boolean, held: Boolean): FocusMoment =
+    if (fullDownload && !held) FocusMoment.READY else FocusMoment.IMMEDIATE
+
 /** One common output for both browser engines. The service owns all backend resource releases. */
 @UnstableApi
-class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRenderersFactory(context)) : TtsPlaybackOutput {
+class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRenderersFactory(context),
+    private val fullDownload: () -> Boolean = { TtsPreferences.of(context).fullDownload }) : TtsPlaybackOutput {
     internal companion object {
         /** Consecutive readings keep focus across this gap, so other media does not resume between two messages. */
         const val FOCUS_RELEASE_DELAY_MS = 2000L
         /** Media3's own ducking level. */
         const val DUCKED_VOLUME = 0.2f
+        /** Fully downloaded readings live here until their data source closes. */
+        fun downloadsDir(context: Context) = File(context.cacheDir, "speech-downloads")
+        /** Removes the files a process death left behind. */
+        fun sweepDownloads(dir: File) { dir.listFiles()?.forEach { it.delete() } }
     }
+    private val downloads = downloadsDir(context).apply { mkdirs() }
     private val handler = Handler(Looper.getMainLooper())
     private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
     private val workers = Executors.newCachedThreadPool { runnable -> Thread(runnable, "twicc-tts-ending").apply { isDaemon = true } }
@@ -102,9 +160,12 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
     /** Transient focus pauses other media until it is abandoned. It outlives one reading by FOCUS_RELEASE_DELAY_MS. */
     private var focus: AudioFocusRequest? = null
     private val releaseFocus = Runnable { abandonFocus() }
-    private class Reading(val resource: AudioResource, val connection: TtsConnection, val feedback: (PlayerSignal) -> Unit) {
+    private class Reading(val resource: AudioResource, val connection: TtsConnection, val feedback: (PlayerSignal) -> Unit,
+        val fullDownload: Boolean) {
         val mediaId = "${resource.readingId}/${resource.generation}"
         val cancelled = AtomicBoolean()
+        /** play() came before READY and waits for it to take the focus. */
+        var playOnReady = false
         var started = false
         var settling = false
         lateinit var listener: Player.Listener
@@ -118,12 +179,16 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
         checkOwner(); check(!closed)
         current?.let { cancel(it.resource.readingId, it.resource.generation) }
         val http = connection.connection ?: run { feedback(PlayerSignal.Ended(false, "Could not reach TwiCC. Start playback again.", ttsUiMessage("android.speech.errors.retryPlayback"))); return }
-        val reading = Reading(resource, http, feedback); current = reading
+        val reading = Reading(resource, http, feedback, fullDownload()); current = reading
         reading.listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!active(reading) || player.currentMediaItem?.mediaId != reading.mediaId || playbackState != player.playbackState) return
                 when (playbackState) {
                     Player.STATE_BUFFERING -> feedback(PlayerSignal.Buffering)
+                    Player.STATE_READY -> if (reading.playOnReady) {
+                        reading.playOnReady = false
+                        if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
+                    }
                     Player.STATE_ENDED -> settle(reading, drained = true)
                 }
             }
@@ -170,7 +235,7 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
                 }
             }
         }
-        val source = ProgressiveMediaSource.Factory(DataSource.Factory { TtsAudioDataSource(http, resource, once, reading.cancelled) }, extractors)
+        val source = ProgressiveMediaSource.Factory(DataSource.Factory { TtsAudioDataSource(http, resource, once, reading.cancelled, reading.fullDownload, downloads) }, extractors)
             .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(0) {
                 override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo) = C.TIME_UNSET
             })
@@ -181,7 +246,8 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
     override fun play(readingId: String, generation: Long) {
         checkOwner()
         current?.takeIf { it.resource.readingId == readingId && it.resource.generation == generation && active(it) }?.let { reading ->
-            if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
+            if (focusAt(reading.fullDownload, focus != null) == FocusMoment.READY && player.playbackState != Player.STATE_READY) reading.playOnReady = true
+            else if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
         }
     }
     private fun holdFocus(): Boolean {

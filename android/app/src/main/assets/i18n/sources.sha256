@@ -1,4 +1,4 @@
-6ec6248bf4e8bc391d2b16d15d48870245bb273988be0b0c9c2a91308cb250d9  android/i18n/messages.json
+cd4ebcee6f959a2315fe5132f6ebd98ee8b5816f56b078863583ced724c992fe  android/i18n/messages.json
 5df0f471266dc348686f8f9b25db8c5630572c9e4d590b456c0d35e1173b44ed  frontend/scripts/generate-android-i18n.mjs
 5f175bb2b1eef000200bd9a5488da48ef0b5f23f27a8d64d4e4c841b9a406bda  frontend/scripts/android-i18n-fingerprints.mjs
 9d395e746e302c17dc7e2d506dc2723e66836b157d023682174e59939ea2fd38  frontend/scripts/generate-android-test-fixtures.mjs
@@ -109,6 +109,7 @@ a93c39cea5f75848ba93fed57e2c959f8a235cfcb257ec5cb68273cad88bde48  frontend/src/i
 a1b6ba2d420afe4abdfa14d03377c8a597b4d1a255896bc2f3042c3e14c47b47  frontend/src/i18n/locales/en.json#android.speech.errors.audioEmpty
 b2f1350933ebc1d7d59cbc75dd1c3232174eea8a6efda654a6f594d0f228ea6e  frontend/src/i18n/locales/en.json#android.speech.errors.audioFormat
 050f32a0626c1355e1d4a92a7eecefc099df4fb9e5cb4644c56cec37697e6492  frontend/src/i18n/locales/en.json#android.speech.errors.audioRequest
+a78e861feceba04fd32a63a677e64ce1d2c462581d58af824e3b081261feef7f  frontend/src/i18n/locales/en.json#android.speech.errors.audioStorage
 68277b59e76ee5f5ff1e6861a1820a49156285786de1af30ee0095130f4070ac  frontend/src/i18n/locales/en.json#android.speech.errors.batteryChoiceRequired
 afacf14407dab20a76ee4f307bc73d43feb80b80612561366245dc08fd1c82f8  frontend/src/i18n/locales/en.json#android.speech.errors.changeFailed
 c6160a8913e2f68f2251cf061f4cd89ee576e0529041d80d7979bb17fae41d4e  frontend/src/i18n/locales/en.json#android.speech.errors.cookieSupport
@@ -390,6 +391,7 @@ e3d09d86cbbb1761d39b10abcb74b339ecedafc37796072d988e239fb99f46b7  frontend/src/i
 37a045fcbf7b54b89fe9d18bfc0d24ae5c01058c5f20d22167018914a466acf1  frontend/src/i18n/locales/de.json#android.speech.errors.audioEmpty
 81f81d408209bd47f92241c3a0dd981cd308699e1d0d1b7aa4a184f027720b10  frontend/src/i18n/locales/de.json#android.speech.errors.audioFormat
 7234b24498e8a8e0e7d084efbd0206b8379893a3b9ecb6c0989ef6bbd6373d51  frontend/src/i18n/locales/de.json#android.speech.errors.audioRequest
+286e0d24c317b93b9f737f776abe93064215a22320b60c00f16d52c648ca7ad3  frontend/src/i18n/locales/de.json#android.speech.errors.audioStorage
 a50bdabda4f95b56d8c2db412031759816d24acdef8b1fd55599fa157333d5cd  frontend/src/i18n/locales/de.json#android.speech.errors.batteryChoiceRequired
 88765e34d5159dbf2d760930655a8f266098f09cfd78145c3f8d005381ffc803  frontend/src/i18n/locales/de.json#android.speech.errors.changeFailed
 e2441ef14239c38ce3c584b20965ee5b7c21114171c00f43cdf25ba657de12c7  frontend/src/i18n/locales/de.json#android.speech.errors.cookieSupport
@@ -671,6 +673,7 @@ e360caf70e5c23bb95fffcd3593305571d8b5bbf5407bb953978e786639f4aa0  frontend/src/i
 184df5f4af584a3582f19b24b1bbb0d3576755c97b4014c64efd4427837a77f7  frontend/src/i18n/locales/es.json#android.speech.errors.audioEmpty
 531f56d6abf6306e7d215d160a0ccf163570f1bf4ee294035be94f8f73355dd0  frontend/src/i18n/locales/es.json#android.speech.errors.audioFormat
 c4a838b345aa32be278b8052b6266972bacd47ce5aabf9ba9c2fe902969e296c  frontend/src/i18n/locales/es.json#android.speech.errors.audioRequest
+8d93299d143be25981d3033be6ceafd75c5d4d301a23807d3957d5ef1324f481  frontend/src/i18n/locales/es.json#android.speech.errors.audioStorage
 52378acb7e52100eb5bb3ff5b4619f38004dff717c6d72fce018b19e81606741  frontend/src/i18n/locales/es.json#android.speech.errors.batteryChoiceRequired
 73775d1267395fa0ac352a78290841db9addffd026fb09b9a71b7b4657be4f2f  frontend/src/i18n/locales/es.json#android.speech.errors.changeFailed
 3609d01b0bdca6693b0fcb2f47f6022f98519a219c21466d2d3670c6aaaca874  frontend/src/i18n/locales/es.json#android.speech.errors.cookieSupport
@@ -952,6 +955,7 @@ f41354b31cbf117c60051b3b1e169723b1ab0d562c5dfde7de5a55aacc427704  frontend/src/i
 8f6c566ad6c4134beac42b8d9bf6a6f0b24f39d403d99d4c6f2b73ac9a3ee6de  frontend/src/i18n/locales/fr.json#android.speech.errors.audioEmpty
 7edcbca2c0c135d4c7b5bb6cbd6a0c3fdc85258bea39804b0d5e75164917c563  frontend/src/i18n/locales/fr.json#android.speech.errors.audioFormat
 7ceba1f514267a8cef41b36748b86a1992dd3012cd75c4b6042c5bf835ab3258  frontend/src/i18n/locales/fr.json#android.speech.errors.audioRequest
+04c915b0d596cdc4121e304807e9e1c8746881d77dad935c583f634d0b9751a1  frontend/src/i18n/locales/fr.json#android.speech.errors.audioStorage
 3433f3821738dbe73aaeb7b75af3d6a214c78b0ca770786ac66b209fc13c4c7b  frontend/src/i18n/locales/fr.json#android.speech.errors.batteryChoiceRequired
 d6fc6095aa31e1da8998bcdab0760b230d3c6577490816a4da66b003aedb4598  frontend/src/i18n/locales/fr.json#android.speech.errors.changeFailed
 caeccb67dfab83ba42808e8462a3ea90693f5223e58d9059cbc28eac42b81f43  frontend/src/i18n/locales/fr.json#android.speech.errors.cookieSupport
@@ -1233,6 +1237,7 @@ f9ac6349845bcd2bd471efd8630ed7563c118b7d198d385445e9373fe2e7d672  frontend/src/i
 2cdd38e9c25b6bc9c44500a91b43ba281f1395824c56072ec6b845db42ccfb96  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.audioEmpty
 463d5836da8fa384d17e80e3fc8f77936de16aec386f96b0b84ebf0eff62b1b3  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.audioFormat
 8fd5be4365b0af92ba94f742e3cce039790909db2f7b22fb7acd0b0be9dfe445  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.audioRequest
+2c2eb9fb05f9fc229859418743efcedd769872fd5ec5338eef4e7b2239df0544  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.audioStorage
 8b1c592bb9f1c20fc97e4a3d1da2e41c894055f74b59e8ffb281d093d1978aed  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.batteryChoiceRequired
 4d7f172095cb30a97722b37587df7217d44de466bab6d5c9ffb4bafde0a8c6a7  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.changeFailed
 084ec91be326c2f87c16cfde317d819622e601c2d117064aae34e70f4c4aa951  frontend/src/i18n/locales/pt-BR.json#android.speech.errors.cookieSupport
@@ -1423,9 +1428,9 @@ ebb751abc2e1ae054f53b544b2e96ef972854029b249f05eac124d60a3429a10  frontend/src/i
 ec512ca55f57e39f0f656946c118e0bca2da1f8b03a1010f83e59773740a60db  frontend/src/i18n/locales/pt-BR.json#settings.notifications.sounds.tink
 f42f62aeec3ea8a6c97a02b093e886d8c1f169c18b1e409be52fdb8f7f07e733  frontend/src/i18n/locales/pt-BR.json#settings.notifications.targets.extraUsage
 8bb74c16b661630f81f52d0ec66c9aa4fd525571fcd6f6cd74d576850768b06b  frontend/src/i18n/locales/pt-BR.json#workspace.projectCount
-70d275e4ca012353164dd257ea035a03464c0d6283b655104170411793bf2407  android/app/src/main/assets/i18n/messages.json
-63c46ada32d69d06c8941e668314b87acebd8dbfe7e52f94e15f99152b75ce0a  android/app/src/test/resources/i18n/render-cases.json
+abdf79cf5b01423d726c9e4e3994cb57c180c7f2d03a696e31c9f30602e7662b  android/app/src/main/assets/i18n/messages.json
+c1fc974498ccf42aeab824de1ae08c00a979771d83e56b78e991393afeff3473  android/app/src/test/resources/i18n/render-cases.json
 c9bf4d1c45b8991b3d1c12d921a26fcc37466b85e0b65409887b861b202eb61d  android/app/src/main/res/values/strings.xml
-1ba183b0450381663dd1b639d9d5de6986cfe9bcdf18a226a543f3cb2b6bd79d  android/app/src/androidTest/generated/androidAppClient.js
-1a325edfe355658739354b478546d6a6479d7946c46cbb6ff84607b19b2f3968  android/app/src/androidTest/generated/nativeTtsClient.js
-3137b511a2b7b654f524164998c9b7f8f9fce6a24e4b51bb0904d09d2c29c48b  android/app/src/androidTest/generated/androidLocale.js
+2a6201e13e81509367bb072ba747e98f01b4423eb22cfd32f220fe4f66c3b446  android/app/src/androidTest/generated/androidAppClient.js
+563a6c8dc59e4256155dfc7f658a72f8cc66b91d396b19c863daeb7fc6648545  android/app/src/androidTest/generated/nativeTtsClient.js
+1cd58c7e2791c6b2214a9dccebcf64787891237956ef8666a8f3449ed6844bf6  android/app/src/androidTest/generated/androidLocale.js

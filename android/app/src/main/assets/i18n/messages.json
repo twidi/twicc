@@ -1485,6 +1485,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Could not store the speech audio on this device"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "android.push.soundTitle": {
         "forms": [
           {
@@ -6540,6 +6555,21 @@
               {
                 "type": "text",
                 "value": "Nicht unterstütztes Audioformat für Sprachausgabe"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Das Audio der Sprachausgabe konnte auf diesem Gerät nicht gespeichert werden"
               }
             ],
             "parameters": []
@@ -11619,6 +11649,21 @@
               {
                 "type": "text",
                 "value": "Formato de audio de lectura no compatible"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "No se pudo guardar el audio de lectura en este dispositivo"
               }
             ],
             "parameters": []
@@ -16734,6 +16779,21 @@
         "parameters": [],
         "numberFormats": {}
       },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Impossible d’enregistrer l’audio de lecture sur cet appareil"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
       "android.push.soundTitle": {
         "forms": [
           {
@@ -21801,6 +21861,21 @@
               {
                 "type": "text",
                 "value": "Formato de áudio de leitura não compatível"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Não foi possível salvar o áudio de leitura neste dispositivo"
               }
             ],
             "parameters": []

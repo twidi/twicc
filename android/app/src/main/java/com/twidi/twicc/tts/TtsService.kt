@@ -35,6 +35,7 @@ class TtsService : Service() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        TtsPlayer.sweepDownloads(TtsPlayer.downloadsDir(this))
         notification = TtsNotification(this)
         val power = getSystemService(PowerManager::class.java)
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TwiCC:NativeTts").apply { setReferenceCounted(false) }

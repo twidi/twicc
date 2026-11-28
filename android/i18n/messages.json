@@ -97,6 +97,7 @@
     "android.speech.errors.audioRequest": {},
     "android.speech.errors.audioEmpty": {},
     "android.speech.errors.audioFormat": {},
+    "android.speech.errors.audioStorage": {},
     "android.push.soundTitle": {},
     "settings.notifications.sounds.beep": {},
     "settings.notifications.sounds.chime": {},
@@ -587,7 +588,8 @@
       "Could not reach TwiCC": "session.speech.errors.unreachable",
       "The audio is no longer available": "session.speech.errors.gone",
       "Could not reach TwiCC. Start playback again.": "android.speech.errors.retryPlayback",
-      "Unsupported speech audio format": "android.speech.errors.audioFormat"
+      "Unsupported speech audio format": "android.speech.errors.audioFormat",
+      "Could not store the speech audio on this device": "android.speech.errors.audioStorage"
     },
     "android/app/src/main/java/com/twidi/twicc/tts/TtsService.kt": {
       "The active instance was closed. Start speech again to continue.": "android.speech.errors.instanceClosed"
@@ -807,6 +809,10 @@
     "android/app/src/main/java/com/twidi/twicc/tts/TtsPlayer.kt": [
       {
         "text": "Speech cannot seek, retry or replay",
+        "reason": "Internal invariant, transport diagnostic, log, or engine product name; keep verbatim"
+      },
+      {
+        "text": "Speech audio download cancelled",
         "reason": "Internal invariant, transport diagnostic, log, or engine product name; keep verbatim"
       },
       {

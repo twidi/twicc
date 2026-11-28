@@ -153,7 +153,10 @@ class BrowserActivity : Activity() {
         buildLayout()
         val ttsBridge = com.twidi.twicc.tts.NativeTtsBridge(
             { browser?.nativeTtsSupported == true },
-            ::nativeTtsDocumentOwner, ::nativeTtsSnapshot, { browser?.nativeTtsDocumentToken }, ::dispatchNativeTts)
+            ::nativeTtsDocumentOwner, ::nativeTtsSnapshot, { browser?.nativeTtsDocumentToken },
+            fullDownload = { TtsPreferences.of(this).fullDownload },
+            setFullDownload = { TtsPreferences.of(this).fullDownload = it },
+            dispatch = ::dispatchNativeTts)
         languageStore = AndroidLanguageStore(this)
         val languageBridge = AppLanguageBridge(languageStore::read, { browser?.nativeTtsDocumentToken }, languageStore::select)
         appBridge = AndroidAppBridge(::appState, ::reportWebMenu, ::queueAppAction, ttsBridge::receive,
@@ -583,7 +586,7 @@ class BrowserActivity : Activity() {
             put("share", 1)
             put("copyUrl", 1)
             if (TerminalClipboardDiagnostics.process.enabled) put("terminalClipboardDiagnostics", 1)
-            if (browser?.nativeTtsSupported == true) put("nativeTts", 1)
+            if (browser?.nativeTtsSupported == true) { put("nativeTts", 1); put("nativeTtsPreferences", 1) }
         })
         .apply { shareBridge.state()?.let { put("share", it) } }
         .put("instances", JSONArray().apply {

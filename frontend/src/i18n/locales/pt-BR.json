@@ -4760,6 +4760,7 @@
     "android.speech.errors.audioRequest": "A solicitação TTS falhou ({status})",
     "android.speech.errors.audioEmpty": "O áudio TTS está vazio",
     "android.speech.errors.audioFormat": "Formato de áudio de leitura não compatível",
+    "android.speech.errors.audioStorage": "Não foi possível salvar o áudio de leitura neste dispositivo",
     "android.push.soundTitle": "TwiCC — {sound}",
     "android.push.channels.finished": "Trabalho concluído",
     "android.push.channels.attention": "Perguntas e aprovações",

@@ -90,6 +90,8 @@ class TtsAudioStream internal constructor(private val call: okhttp3.Call, privat
     private val onClose: () -> Unit) : java.io.Closeable {
     val input: java.io.InputStream = response.body!!.byteStream()
     val contentType: String? = response.header("Content-Type")
+    /** The server delivers the body as fast as it is generated, without pacing it to the playback rate. */
+    val unpaced: Boolean = response.header("X-TwiCC-TTS-Unpaced") == "1"
     override fun close() { call.cancel(); response.close(); onClose() }
 }
 
@@ -236,12 +238,13 @@ class TtsConnection(
         }
         return sent
     }
-    private fun resourceRequest(resource: AudioResource, ending: Boolean = false): Request {
+    private fun resourceRequest(resource: AudioResource, ending: Boolean = false, buffered: Boolean = false): Request {
         require(instanceId == resource.instanceId) { "Audio belongs to another instance" }
         require(listOf(resource.sessionId, resource.audioId).all { Regex("[A-Za-z0-9_-]+").matches(it) })
         val url = cookieJar.origin.newBuilder().encodedPath("/api/tts/native/").query(null).fragment(null)
             .addPathSegment(resource.sessionId).addPathSegment("audio").addPathSegment(resource.audioId).addPathSegment("")
-            .apply { if (ending) addPathSegment("ending").addPathSegment("") }.build()
+            .apply { if (ending) addPathSegment("ending").addPathSegment("") }
+            .apply { if (buffered) addQueryParameter("buffered", "1") }.build()
         return request(url.toString()).newBuilder().header("X-TwiCC-TTS-Session", resource.resumeSecret).build()
     }
     private fun validate(response: okhttp3.Response) {
@@ -254,8 +257,9 @@ class TtsConnection(
     private fun audioKey(resource: AudioResource) = "${resource.sessionId}/${resource.audioId}"
     /** Cancels an opening or streaming body immediately, without stopping the control socket. */
     fun cancelAudio(resource: AudioResource) { audioCalls.remove(audioKey(resource))?.cancel() }
-    fun openAudio(resource: AudioResource, isCancelled: () -> Boolean = { false }): TtsAudioStream {
-        val call = client.newCall(resourceRequest(resource))
+    /** [buffered] asks the server for an unpaced body; [TtsAudioStream.unpaced] tells whether it agreed. */
+    fun openAudio(resource: AudioResource, buffered: Boolean = false, isCancelled: () -> Boolean = { false }): TtsAudioStream {
+        val call = client.newCall(resourceRequest(resource, buffered = buffered))
         val key = audioKey(resource)
         if (audioCalls.putIfAbsent(key, call) != null) throw IOException("This audio resource is already open")
         var response: okhttp3.Response? = null

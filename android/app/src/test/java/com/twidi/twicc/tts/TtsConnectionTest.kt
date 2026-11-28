@@ -272,6 +272,27 @@ class TtsConnectionTest {
         assertEquals("ping", TtsJson.decode(received.poll(5, TimeUnit.SECONDS)!!)["type"])
     }
 
+    @Test fun bufferedAudioReadAsksForUnpacedDelivery() = fixture { server, c, _ ->
+        server.enqueue(MockResponse().setBody("audio bytes").addHeader("Content-Type", "audio/mpeg").addHeader("X-TwiCC-TTS-Unpaced", "1"))
+        c.openAudio(resource(), buffered = true).use { stream ->
+            assertTrue(stream.unpaced)
+            assertEquals("audio bytes", stream.input.readBytes().toString(Charsets.UTF_8))
+        }
+        assertEquals("/api/tts/native/session/audio/audio/?buffered=1", server.takeRequest().path)
+        // An older server ignores the parameter and answers without the header: the read stays progressive.
+        server.enqueue(MockResponse().setBody("audio bytes").addHeader("Content-Type", "audio/mpeg"))
+        c.openAudio(resource(), buffered = true).use { assertFalse(it.unpaced) }
+        assertEquals("/api/tts/native/session/audio/audio/?buffered=1", server.takeRequest().path)
+        server.enqueue(MockResponse().setBody("audio bytes").addHeader("Content-Type", "audio/mpeg"))
+        c.openAudio(resource()).use { assertFalse(it.unpaced) }
+        assertEquals("/api/tts/native/session/audio/audio/", server.takeRequest().path)
+        server.enqueue(MockResponse().setBody("{\"state\":\"complete\"}").addHeader("Content-Type", "application/json"))
+        c.readEnding(resource())
+        assertEquals("/api/tts/native/session/audio/audio/ending/", server.takeRequest().path)
+        server.enqueue(MockResponse().setResponseCode(204)); c.release(resource())
+        assertEquals("/api/tts/native/session/audio/audio/", server.takeRequest().path)
+    }
+
     @Test fun nativeHttpFailureKeepsStatusAndPresentationIdentity() = fixture { server, connection, _ ->
         server.enqueue(MockResponse().setResponseCode(503).setBody("Raw server diagnostic"))
         val failure = assertThrows(TtsUiException::class.java) { connection.openAudio(resource()) }

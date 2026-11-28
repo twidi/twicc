@@ -11,6 +11,8 @@ class NativeTtsBridge(
     private val owner: () -> DocumentOwner,
     private val snapshot: () -> NativeTtsSnapshot,
     private val documentToken: () -> String?,
+    private val fullDownload: () -> Boolean = { false },
+    private val setFullDownload: (Boolean) -> Unit = {},
     private val dispatch: (TtsCommand) -> Acceptance,
 ) {
     fun receive(command: String, args: JSONObject): JSONObject {
@@ -19,6 +21,11 @@ class NativeTtsBridge(
         if (args.opt("documentToken") != expected) return acceptance(Acceptance(false,
             error = TtsActionError("stale_document", "Reload this page, then try speech again.", uiMessage = ttsUiMessage("android.speech.errors.staleDocument"))))
         return try {
+            // Device-local preferences: no speech command, no snapshot.
+            when (command) {
+                "tts.preferences" -> return preferences()
+                "tts.set_preferences" -> { setFullDownload(args.boolean("fullDownload")); return preferences() }
+            }
             val document = owner()
             val control = when (command) {
                 "tts.state" -> null
@@ -63,6 +70,7 @@ class NativeTtsBridge(
             acceptance(Acceptance(false, error = TtsActionError("invalid_request", "Speech could not start. Reload the page and try again.", uiMessage = ttsUiMessage("session.speech.errors.startFailed"))))
         }
     }
+    private fun preferences() = JSONObject().put("preferences", JSONObject().put("fullDownload", fullDownload()))
     private fun acceptance(value: Acceptance) = JSONObject().put("accepted", value.accepted)
         .put("operationId", value.operationId ?: JSONObject.NULL).apply {
             value.error?.let { error ->
