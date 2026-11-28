@@ -4,6 +4,8 @@ import * as Vue from 'vue'
 import { compileComponent, makeRenderer, descendants, flush, virtualScroller } from '../../../../tests/helpers/scrollerComponentHarness.js'
 import * as description from '../../../utils/timeline/describeEvent.js'
 import * as parts from '../../../utils/timeline/parts.js'
+import * as messageSnapshot from '../../../utils/timeline/messageSnapshot.js'
+import { Message, MessageLabel } from '../../../../tests/helpers/timelineMessageComponent.js'
 const Mention = compileComponent(new URL('../../timeline/TimelineSessionMention.vue', import.meta.url), {
     'vue-router': { RouterLink: { props: ['to'], setup: (_, { slots }) => () => Vue.h('a', slots.default?.()) }, useRoute: () => ({}) },
     '../../utils/sessionRoute': { sessionRouteLocation: session => ({ name: 'session', params: { sessionId: session.id } }) },
@@ -29,6 +31,8 @@ const Line = compileComponent(new URL('../../timeline/TimelineEventLine.vue', im
 const Notice = compileComponent(new URL('./SessionEventNotice.vue', import.meta.url), {
     '../../../stores/settings': { useSettingsStore: () => settings },
     '../../../utils/timeline/describeEvent.js': description, '../../timeline/TimelineEventLine.vue': Line,
+    '../../../utils/timeline/messageSnapshot.js': messageSnapshot,
+    '../../timeline/TimelineMessage.vue': Message, '../../timeline/TimelineMessageLabel.vue': MessageLabel,
 })
 const event = (kind, extra = {}) => ({ id: 1, session_id: 's', kind, occurred_at: '2026-10-27T14:32:00.000000Z', precision: 'exact', actor: 'user', data: {}, ...extra })
 const text = n => n.type === '#comment' ? '' : `${n.text ?? ''}${n.children.map(text).join('')}`
@@ -95,6 +99,38 @@ test('a chat notice of an ended question shows its answers block', async t => {
     const main = descendants(root, n => String(n.props.class ?? '').split(' ').includes('timeline-row-main'))[0]
     assert.ok(descendants(main, n => n === block).length === 1, 'the block is inside the main column')
 })
+test('a turn trigger notice with a text opens it like the Timeline: label toggle, chevron, first line, full text', async t => {
+    const root = await mount(t, event('turn_trigger.received', { actor: 'system', data: { source: 'cron', text: 'Check the build\n\nThen report.' } }))
+    const byClass = name => descendants(root, n => String(n.props.class ?? '').split(' ').includes(name))
+    const [toggle] = byClass('timeline-message-label')
+    assert.ok(toggle, 'the wording is the toggle of the text')
+    assert.equal(text(toggle), 'Cron started')
+    assert.equal(toggle.props['aria-expanded'], 'false')
+    assert.equal(byClass('timeline-message-chevron')[0]?.props.name, 'chevron-down')
+    assert.equal(text(byClass('timeline-message-excerpt')[0]), 'Check the build…')
+    assert.equal(byClass('timeline-message-body').length, 0, 'closed by default')
+    // Still a simple notice: no speech, no summary in the chat.
+    assert.equal(byClass('timeline-message-speech').length, 0)
+    assert.equal(byClass('timeline-message-summary').length, 0)
+
+    toggle.props.onClick()
+    await flush()
+    assert.equal(byClass('timeline-message-label')[0].props['aria-expanded'], 'true')
+    assert.equal(byClass('timeline-message-chevron')[0]?.props.name, 'chevron-up')
+    const [body] = byClass('timeline-message-body')
+    assert.ok(body, 'the full text is shown')
+    assert.match(text(body), /Then report\./)
+})
+
+test('a turn trigger notice without a text, and other notices, keep a plain line', async t => {
+    for (const data of [event('turn_trigger.received', { actor: 'system', data: { source: 'unknown' } }), event('title.changed', { data: { old: 'a', new: 'b' } })]) {
+        const root = await mount(t, data)
+        const byClass = name => descendants(root, n => String(n.props.class ?? '').split(' ').includes(name))
+        assert.equal(byClass('timeline-message-label').length, 0)
+        assert.equal(byClass('timeline-message').length, 0)
+    }
+})
+
 test('a peer notice opens its message from the chat', async t => {
     openedActions.length = 0
     const root = await mount(t, event('peer_message.delivered', { actor: 'user', data: { peer_id: 'pe1', message_pk: 42, title: 'Deploy notes', peer_label: 'Alice', redelivery: false } }))

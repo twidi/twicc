@@ -6,6 +6,7 @@ import { compileComponent, descendants, flush, makeRenderer } from '../../../tes
 import { PROVIDER } from '../../constants.js'
 import { messageSummaryModule } from '../../../tests/helpers/messageSummaryHarness.js'
 import * as snapshot from '../../utils/timeline/messageSnapshot.js'
+import { MessageLabel } from '../../../tests/helpers/timelineMessageComponent.js'
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 test('timeline summary expands directly, preserves view through collapse, and resets on another event', async t => {
     const Message = compileComponent(new URL('./TimelineMessage.vue', import.meta.url), {
@@ -63,6 +64,7 @@ test('the actual row opens Summary from collapsed, passes exact saved references
         './TimelineEventLine.vue': { setup: (_, { slots }) => () => Vue.h('event-line', slots.wording?.()) },
         './TimelineTurnLine.vue': { setup: () => () => null },
         './TimelineMessage.vue': Message,
+        './TimelineMessageLabel.vue': MessageLabel,
         '../ui/TextToSpeechButton.vue': { props: ['text', 'summaryRef', 'summaryIdentity', 'originalText'], emits: ['summary-changed'], setup: (p, { emit }) => () => Vue.h('speech', { ...p, changed: id => emit('summary-changed', id) }) },
     })
     const props = Vue.reactive({ row: { event: { id: 1, kind: 'assistant_message.sent', session_id: 's', data: { text: ORIGINAL } } }, context: {} })

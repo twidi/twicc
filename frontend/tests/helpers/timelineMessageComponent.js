@@ -13,3 +13,6 @@ export const Message = compileComponent(new URL('../../src/components/timeline/T
     '../ui/MarkdownContent.vue': MarkdownContent,
     '../session/detail/items/MessageSummaryControls.vue': { render: () => null },
 })
+
+// The label that opens a message-like text: shared by the Timeline row and the chat notice.
+export const MessageLabel = compileComponent(new URL('../../src/components/timeline/TimelineMessageLabel.vue', import.meta.url), {})

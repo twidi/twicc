@@ -2,10 +2,13 @@
 // SessionEventNotice.vue - One session event in the chat: the event line of the Timeline, without its session block.
 // The scroller renders one item per event, so each row draws its part of the band that holds a run of events: the
 // first row its top, every row its sides, the last row its bottom (the pattern of TimelineEventRow).
-import { computed } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useSettingsStore } from '../../../stores/settings'
 import { describeEvent } from '../../../utils/timeline/describeEvent.js'
+import { shownMessageText, showsMessageText } from '../../../utils/timeline/messageSnapshot.js'
 import TimelineEventLine from '../../timeline/TimelineEventLine.vue'
+import TimelineMessage from '../../timeline/TimelineMessage.vue'
+import TimelineMessageLabel from '../../timeline/TimelineMessageLabel.vue'
 
 const props = defineProps({
     event: { type: Object, required: true },
@@ -18,12 +21,59 @@ const props = defineProps({
 })
 const settingsStore = useSettingsStore()
 const vm = computed(() => describeEvent(props.event, props.context))
+
+// An event that shows a text like a message (a turn trigger with its prompt or summary, the only one the chat shows):
+// the same expandable text as the Timeline row, without its speech and summary controls.
+const hasMessageText = computed(() => showsMessageText(props.event.kind)
+    && shownMessageText(props.event.kind, props.event.data).trim().length > 0)
+const messageExpanded = ref(false)
+const messageHasMore = ref(false)
+const messageLabelRef = ref(null)
+const messageLabel = computed(() => vm.value.parts.map(part => part.text ?? '').join(''))
+const messageId = `session-event-message-${useId()}`
+const messageLabelId = `${messageId}-label`
+watch(() => props.event.id, () => { messageExpanded.value = false }, { flush: 'sync' })
+
+async function focusMessageLabel() {
+    await nextTick()
+    messageLabelRef.value?.focus?.()
+}
 </script>
 
 <template>
     <div class="session-event-notice" :class="{ 'session-event-notice--first': first, 'session-event-notice--last': last }" :data-kind="vm.kind">
         <div class="session-event-band">
-            <TimelineEventLine :vm="vm" :event-id="event.id" :show-time="settingsStore.areMessageTimestampsShown" :author-run="authorRun" />
+            <TimelineEventLine
+                :vm="vm"
+                :event-id="event.id"
+                :show-time="settingsStore.areMessageTimestampsShown"
+                :author-run="authorRun"
+                :answers-expanded="hasMessageText ? messageExpanded : null"
+            >
+                <template v-if="hasMessageText" #wording>
+                    <TimelineMessageLabel
+                        :id="messageLabelId"
+                        ref="messageLabelRef"
+                        :label="messageLabel"
+                        :expanded="messageExpanded"
+                        :chevron="messageHasMore"
+                        :controls="messageId"
+                        @toggle="messageExpanded = !messageExpanded"
+                    />
+                </template>
+            </TimelineEventLine>
+            <TimelineMessage
+                v-if="hasMessageText"
+                v-model:expanded="messageExpanded"
+                class="session-event-message"
+                :event-id="event.id"
+                :kind="event.kind"
+                :data="event.data"
+                :content-id="messageId"
+                :labelled-by="messageLabelId"
+                @toggle="focusMessageLabel"
+                @more-change="messageHasMore = $event"
+            />
         </div>
     </div>
 </template>
@@ -40,6 +90,13 @@ const vm = computed(() => describeEvent(props.event, props.context))
    neighbor that keeps its own margin is compensated below (unscoped block). */
 .session-event-notice--first { padding-block-start: var(--card-spacing, var(--wa-space-l)); }
 .session-event-notice--last { padding-block-end: var(--card-spacing, var(--wa-space-l)); }
+
+/* The text of a message-like event, aligned with the wording: after the icon column of the line (the rule of the
+   Timeline row's message, with no indent here). */
+.session-event-message {
+    margin-inline-start: calc(1.25rem + var(--wa-space-s));
+    padding-block-end: var(--wa-space-xs);
+}
 
 /* The band: the block-card look of the Timeline, drawn in parts across the rows of a run. */
 .session-event-band {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import * as Vue from 'vue'
 import { createPinia } from 'pinia'
-import { Message } from '../../../tests/helpers/timelineMessageComponent.js'
+import { Message, MessageLabel } from '../../../tests/helpers/timelineMessageComponent.js'
 import { messageSummaryModule } from '../../../tests/helpers/messageSummaryHarness.js'
 import * as speechModule from '../../stores/textToSpeech.js'
 import { setSpeechPlayerFactory } from '../../utils/speechPlayer.js'
@@ -83,6 +83,7 @@ const Row = compileComponent(new URL('./TimelineEventRow.vue', import.meta.url),
     './TimelineEventLine.vue': Line,
     './TimelineTurnLine.vue': TurnLine,
     './TimelineMessage.vue': Message,
+    './TimelineMessageLabel.vue': MessageLabel,
     '../ui/TextToSpeechButton.vue': SpeechButton,
 })
 

@@ -37,6 +37,7 @@ import TimelineSessionMention from './TimelineSessionMention.vue'
 import TimelineEventLine from './TimelineEventLine.vue'
 import TimelineTurnLine from './TimelineTurnLine.vue'
 import TimelineMessage from './TimelineMessage.vue'
+import TimelineMessageLabel from './TimelineMessageLabel.vue'
 import TextToSpeechButton from '../ui/TextToSpeechButton.vue'
 
 const props = defineProps({
@@ -177,20 +178,15 @@ function toggleSession() {
                 :answers-expanded="hasMessageText ? messageExpanded : null"
             >
                 <template v-if="hasMessageText" #wording>
-                    <button
+                    <TimelineMessageLabel
                         :id="messageLabelId"
                         ref="messageToggleRef"
-                        type="button"
-                        class="timeline-wording timeline-message-label"
-                        :aria-expanded="messageExpanded ? 'true' : 'false'"
-                        :aria-controls="messageId"
-                        @click="messageExpanded = !messageExpanded"
-                    >{{ messageLabel }}<wa-icon
-                        v-if="messageHasMore || vm.answers"
-                        class="timeline-message-chevron"
-                        :name="messageExpanded ? 'chevron-up' : 'chevron-down'"
-                        aria-hidden="true"
-                    ></wa-icon></button><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="neutral" class="timeline-tag">{{ tag }}</wa-tag></template>
+                        :label="messageLabel"
+                        :expanded="messageExpanded"
+                        :chevron="messageHasMore || !!vm.answers"
+                        :controls="messageId"
+                        @toggle="messageExpanded = !messageExpanded"
+                    /><template v-for="tag in vm.tags" :key="tag">{{ ' ' }}<wa-tag size="small" variant="neutral" class="timeline-tag">{{ tag }}</wa-tag></template>
                     <TextToSpeechButton
                         v-if="readable"
                         class="timeline-message-speech"
@@ -369,36 +365,6 @@ function toggleSession() {
 .timeline-row-message {
     margin-inline-start: calc(var(--timeline-event-indent) + 1.25rem + var(--wa-space-s));
     padding-block-end: var(--wa-space-xs);
-}
-
-.timeline-message-label {
-    appearance: none;
-    display: inline;
-    border: none;
-    background: none;
-    padding: 0;
-    margin: 0;
-    height: auto;
-    font: inherit;
-    line-height: inherit;
-    color: inherit;
-    text-align: start;
-    cursor: pointer;
-}
-
-.timeline-message-label:hover {
-    text-decoration: underline;
-}
-
-.timeline-message-label:focus-visible {
-    outline: var(--wa-focus-ring);
-    outline-offset: var(--wa-focus-ring-offset);
-}
-
-.timeline-message-chevron {
-    margin-inline-start: var(--wa-space-2xs);
-    font-size: 0.75em;
-    color: var(--wa-color-text-quiet);
 }
 
 /* The tags of a text event (a compaction's "manual" / "automatic"), after its label: the look of TimelineEventLine's
