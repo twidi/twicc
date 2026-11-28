@@ -47,7 +47,14 @@ from twicc.core.models import Session, SessionType
 from twicc.core.serializers import session_compute_ready
 from twicc.providers.helpers import get_provider_helpers
 from twicc.startup_progress import broadcast_startup_progress
-from twicc.thread_lanes import thread_lane_task
+from twicc.thread_lanes import (
+    ThreadLane,
+    close_thread_lane,
+    open_thread_lane,
+    register_test_reset,
+    spawn_in_thread_lane,
+    thread_lane_task,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +78,11 @@ _indexing_run_lock: asyncio.Lock | None = None
 _indexing_tasks: list[asyncio.Task] = []
 _pending_reindex_ids: set[str] = set()
 _session_reindex_task: asyncio.Task | None = None
+# The lane of every reindex runner: a runner ends when its queue is empty and
+# restarts at the next request (once per applied compute), so one lane serves
+# them all. Opened on first use (again after a stop), closed by
+# ``stop_search_index_task``.
+_reindex_lane: ThreadLane | None = None
 _shutting_down = False
 
 
@@ -325,8 +337,8 @@ def request_session_reindex(session_id: str) -> asyncio.Task | None:
             finally:
                 await buffer.drain()
 
-    # Shared by every requester and outlives each of them: its own lane.
-    task = thread_lane_task("search-reindex", runner())
+    # Shared by every requester and outlives each of them: the reindex lane.
+    task = spawn_in_thread_lane(_reindex_runner_lane(), runner())
     _session_reindex_task = task
     _indexing_tasks[:] = [item for item in _indexing_tasks if not item.done()]
     _indexing_tasks.append(task)
@@ -340,6 +352,31 @@ def request_session_reindex(session_id: str) -> asyncio.Task | None:
 
     task.add_done_callback(restart_if_needed)
     return task
+
+
+def _reindex_runner_lane() -> ThreadLane | None:
+    """The reindex lane, opened when absent or closed; ``None`` when lanes are off."""
+    global _reindex_lane
+    if _reindex_lane is None or _reindex_lane.closed:
+        _reindex_lane = open_thread_lane("search-reindex")
+    return _reindex_lane
+
+
+def _close_reindex_lane() -> None:
+    """Close the reindex lane now, or when the runner that still runs ends. Loop thread only."""
+    lane, runner = _reindex_lane, _session_reindex_task
+    if runner is not None and not runner.done():
+        runner.add_done_callback(lambda _task: close_thread_lane(lane))
+    else:
+        close_thread_lane(lane)
+
+
+@register_test_reset
+def _reset_reindex_lane() -> None:
+    """Close the reindex lane between tests (the ``lane_db`` teardown)."""
+    global _reindex_lane
+    lane, _reindex_lane = _reindex_lane, None
+    close_thread_lane(lane)
 
 
 def start_pending_session_reindexes() -> asyncio.Task | None:
@@ -580,3 +617,6 @@ def stop_search_index_task():
     _shutting_down = True
     if _stop_event is not None:
         _stop_event.set()
+    # No runner starts after this point: the reindex lane closes now, or when
+    # the runner still running ends (the shutdown path cancels it).
+    _close_reindex_lane()

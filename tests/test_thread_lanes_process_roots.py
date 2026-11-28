@@ -216,6 +216,7 @@ async def _search_reindex(recorder, monkeypatch, tmp_path):
     monkeypatch.setattr(search_indexing_task, "_indexing_tasks", [])
     monkeypatch.setattr(search_indexing_task, "_pending_reindex_ids", set())
     monkeypatch.setattr(search_indexing_task, "_session_reindex_task", None)
+    monkeypatch.setattr(search_indexing_task, "_reindex_lane", None)
     monkeypatch.setattr(search_indexing_task.search, "is_initialized", lambda: True)
     monkeypatch.setattr(search_indexing_task, "_index_session", recorder.probe)
     search_indexing_task.request_session_reindex("session-to-reindex")
@@ -677,3 +678,77 @@ async def test_run_guarded_runs_on_the_uploads_lane_with_an_empty_context(lane_d
     thread_lanes.run_test_resets()
     assert lane.closed
     assert locks.uploads_lane() is not lane
+
+
+def _isolated_reindex(monkeypatch, process):
+    from twicc import search_indexing_task
+
+    monkeypatch.setattr(search_indexing_task, "_shutting_down", False)
+    monkeypatch.setattr(search_indexing_task, "_stop_event", None)
+    monkeypatch.setattr(search_indexing_task, "_indexing_run_lock", None)
+    monkeypatch.setattr(search_indexing_task, "_indexing_tasks", [])
+    monkeypatch.setattr(search_indexing_task, "_pending_reindex_ids", set())
+    monkeypatch.setattr(search_indexing_task, "_session_reindex_task", None)
+    monkeypatch.setattr(search_indexing_task, "_reindex_lane", None)
+    monkeypatch.setattr(search_indexing_task.search, "is_initialized", lambda: True)
+    monkeypatch.setattr(search_indexing_task, "_index_session", process)
+    return search_indexing_task
+
+
+async def test_reindex_runner_restarts_share_one_lane_closed_by_the_stop(lane_db, monkeypatch):
+    recorder = Recorder(expected=2)
+    search_indexing_task = _isolated_reindex(monkeypatch, recorder.probe)
+    foreign = open_thread_lane("foreign")
+    runners = []
+
+    async def from_the_foreign_lane():
+        for session_id in ("first", "second"):
+            # A runner ends when its queue is empty: the next request starts another one.
+            runners.append(search_indexing_task.request_session_reindex(session_id))
+            await asyncio.wait_for(runners[-1], WAIT)
+
+    try:
+        await run_in_thread_lane(foreign, from_the_foreign_lane())
+    finally:
+        close_thread_lane(foreign)
+
+    lane = search_indexing_task._reindex_lane
+    assert runners[0] is not runners[1]
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}search-reindex_")
+    assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
+    assert not lane.closed
+    search_indexing_task.stop_search_index_task()
+    assert lane.closed
+    assert thread_lane_report()["orphans"] == []
+
+
+async def test_reindex_lane_closes_after_the_running_runner_and_at_the_reset(lane_db, monkeypatch):
+    release = asyncio.Event()
+    recorder = Recorder(expected=1)
+
+    async def process(*_args, **_kwargs):
+        await recorder.probe()
+        await release.wait()
+
+    search_indexing_task = _isolated_reindex(monkeypatch, process)
+    runner = search_indexing_task.request_session_reindex("running")
+    await asyncio.wait_for(recorder.complete.wait(), WAIT)
+    lane = search_indexing_task._reindex_lane
+    search_indexing_task.stop_search_index_task()
+    # The running runner keeps its lane until it ends.
+    assert not lane.closed
+    release.set()
+    await asyncio.wait_for(runner, WAIT)
+    await asyncio.sleep(0)
+    assert lane.closed
+
+    # A restart opens a new lane; the test reset closes it.
+    monkeypatch.setattr(search_indexing_task, "_shutting_down", False)
+    restarted = search_indexing_task.request_session_reindex("restarted")
+    await asyncio.wait_for(restarted, WAIT)
+    reopened = search_indexing_task._reindex_lane
+    assert reopened is not lane and not reopened.closed
+    thread_lanes.run_test_resets()
+    assert reopened.closed and search_indexing_task._reindex_lane is None
+    assert thread_lane_report()["orphans"] == []
