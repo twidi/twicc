@@ -2,6 +2,8 @@
 
 from twicc.providers.history_facts import HistoryFact, HistoryFactContext, HistoryFactKind
 
+from .code_mode import dispatch_eval
+
 
 def _blocks(parsed: dict):
     from .compute import get_message_content_list
@@ -41,4 +43,10 @@ def extract_history_facts(parsed: dict, *, line_num: int, history: HistoryFactCo
             "is_background": bool(isinstance(inputs, dict) and inputs.get("run_in_background")),
             "is_agent": name in AGENT_TOOL_NAMES,
         }
-    return [HistoryFact(line_num, HistoryFactKind.TOOL_CALL, key, data) for key, data in grouped.items()]
+    facts = [HistoryFact(line_num, HistoryFactKind.TOOL_CALL, key, data) for key, data in grouped.items()]
+    # Code Mode: an async REPL dispatch announces its eval id, which the
+    # script's outcome event names later (design doc 2026-11-28 §5.4).
+    dispatch = dispatch_eval(parsed)
+    if dispatch is not None:
+        facts.append(HistoryFact(line_num, HistoryFactKind.CODE_CELL, str(dispatch[0]), {"call_id": dispatch[1]}))
+    return facts

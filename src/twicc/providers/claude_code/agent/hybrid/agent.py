@@ -316,6 +316,7 @@ class HybridClaudeAgent(BaseAgent):
         # prompt-free via --add-dir.
         work_dirs = await self._resolve_and_create_work_dirs()
         hybrid_dir = await asyncio.to_thread(get_session_hybrid_dir, self.session_id)
+        code_mode = await self._resume_needs_code_mode() if resume else False
         argv = build_argv(
             session_id=self.session_id,
             settings=self.agent_settings,
@@ -324,6 +325,7 @@ class HybridClaudeAgent(BaseAgent):
             addendum_path=addendum_path,
             add_dirs=[*work_dirs, str(hybrid_dir)],
             untrusted=self._untrusted,
+            code_mode=code_mode,
         )
 
         def _create() -> tuple[int | None, bool]:
@@ -897,6 +899,11 @@ class HybridClaudeAgent(BaseAgent):
                     self._completion_final_ref = ref or NativeMessageRef("unresolved", "")
                 elif kind == "continuing":
                     self._completion_final_ref = None
+            elif kind == "tool_progress":
+                # Code Mode: a nested call or a script outcome proves the prompts
+                # of these tools answered. No turn activity: synthetic lines can
+                # land after an interrupt (design doc §5.6).
+                self._clear_pendings_for_tools(event.tool_names)
             elif kind == "command":
                 if self.state != AgentState.ASSISTANT_TURN:
                     self._local_cmd_turn = True
@@ -1067,6 +1074,47 @@ class HybridClaudeAgent(BaseAgent):
     # Pending clearing janitor + GUI-channel expiry
     # ------------------------------------------------------------------
 
+    async def _resume_needs_code_mode(self) -> bool:
+        """Whether this resume must turn Code Mode on (a Code Mode session, design doc §5.7)."""
+        from twicc.providers.claude_code.code_mode import session_needs_code_mode
+
+        return await session_needs_code_mode(self.session_id)
+
+    _START_REFUSAL_MARKER = "can't be resumed"
+
+    async def _record_start_refusal(self) -> None:
+        """Turn the refusal a CLI printed before exiting at start into the agent error."""
+        try:
+            screen = await asyncio.to_thread(hybrid_tmux.capture_pane, self.session_id)
+        except Exception:
+            logger.exception("Capture of the exited CLI failed for hybrid session %s", self.session_id)
+            return
+        if not screen or self._START_REFUSAL_MARKER not in screen:
+            return
+        lines = [line.strip() for line in screen.splitlines() if line.strip() and not line.startswith("Pane is dead")]
+        diagnostic = "\n".join(lines[-6:])
+        logger.warning("Hybrid CLI refused to start for session %s: %s", self.session_id, diagnostic)
+        self.error = f"Claude Code refused to resume: {diagnostic}"
+        self.error_ui_message = ui_message("backend.claude.hybrid_cli_refused", {"diagnostic": diagnostic})
+
+    def _clear_pendings_for_tools(self, tool_names: tuple[str, ...]) -> None:
+        """Reap only the pendings of ``tool_names`` (prompts answered in the TUI)."""
+        if not tool_names or not self._pending_requests:
+            return
+        cleared_ids = [
+            request_id for request_id, pending in self._pending_requests.items()
+            if pending.tool_name in tool_names
+        ]
+        if not cleared_ids:
+            return
+        cleared = [self._pending_requests.pop(request_id) for request_id in cleared_ids]
+        self._completion_awaiting_changed(bool(self._pending_requests or self._completion_hook_checks))
+        for request_id in cleared_ids:
+            self._cancel_gui_expiry(request_id)
+        if not self._pending_requests:
+            self.last_pending_resolved_at = time.time()
+        self._spawn(self._janitor_files(cleared, reap=True))
+
     def _clear_all_pendings(self, mode: str) -> None:
         """Clear every registered pending and clean its files.
 
@@ -1182,6 +1230,10 @@ class HybridClaudeAgent(BaseAgent):
                     # Never re-assign a reason already set: this runs in the agent's own task, and the
                     # setter would capture the stale context of the request that started it as the stopper.
                     self.kill_reason = "cli-exit"
+                if self.state == AgentState.STARTING and self.kill_reason == "cli-exit":
+                    # A CLI that exits while starting printed why (e.g. a Code Mode
+                    # session resumed with Code Mode off): keep it before the pane goes.
+                    await self._record_start_refusal()
                 self._clear_all_pendings("delete")
                 if self._first_paste_task is not None:
                     self._first_paste_task.cancel()

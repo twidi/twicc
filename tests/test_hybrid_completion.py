@@ -222,6 +222,7 @@ def test_hybrid_start_before_first_paste_stages_input(monkeypatch, tmp_path):
         agent._read_system_prompt_addendum = Mock(return_value=None)
         agent._resolve_temp_title = AsyncMock(return_value="test")
         agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
+        agent._resume_needs_code_mode = AsyncMock(return_value=False)
         agent._start_liveness_monitor = lambda: None
         monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: Mock())
         monkeypatch.setattr(trust, "project_is_untrusted", lambda _: False)

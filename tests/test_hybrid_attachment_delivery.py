@@ -371,6 +371,7 @@ def launchable(hybrid_dir, tmux, monkeypatch):
     monkeypatch.setattr(HybridClaudeAgent, "_read_system_prompt_addendum", lambda self: None)
     monkeypatch.setattr(HybridClaudeAgent, "_resolve_temp_title", AsyncMock(return_value="title"))
     monkeypatch.setattr(HybridClaudeAgent, "_resolve_and_create_work_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(HybridClaudeAgent, "_resume_needs_code_mode", AsyncMock(return_value=False))
     monkeypatch.setattr(HybridClaudeAgent, "_start_liveness_monitor", lambda self: None)
     monkeypatch.setattr(HybridClaudeAgent, "READY_POLL_INTERVAL", 0.0)
     return tmux

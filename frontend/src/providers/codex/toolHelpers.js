@@ -35,7 +35,7 @@ import {
     summarizeCodeModeCalls,
 } from './codeModeDisplay'
 import { parseApplyPatchEnvelope } from './parsePatch'
-import { isExecChainRunning } from './execRunning'
+import { isExecChainRunning } from '../utils/execRunning.js'
 import { agentControlHeaderLabel, agentControlExpectedCount, maskEncryptedMessage } from './agentControlTools'
 import { getTodoDescription } from '../../utils/todoList'
 import { formatDurationMsCompact, formatToolNameForHeader, humanizeToolSegment } from '../../utils/toolNames'

@@ -35,6 +35,8 @@ class CompletionObservation(NamedTuple):
     native_id: str = ""
     line_num: int = 0
     stop_error: str = ""
+    # ``tool_progress`` only: the tools whose pending prompts the line proves answered.
+    tool_names: tuple[str, ...] = ()
 
 
 class WorkflowTimelineSignal(NamedTuple):

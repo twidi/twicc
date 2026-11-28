@@ -28,6 +28,17 @@ import ReadResultContent from '../../components/session/detail/items/claude_code
 import BashResultContent from '../../components/session/detail/items/claude_code/BashResultContent.vue'
 import WebContentResult from '../../components/session/detail/items/claude_code/WebContentResult.vue'
 import MonitorResultContent from '../../components/session/detail/items/claude_code/MonitorResultContent.vue'
+import ReplResultContent from '../../components/session/detail/items/claude_code/ReplResultContent.vue'
+import {
+    CODE_MODE_HELPER_SUMMARY_KEYS,
+    REPL_TOOL_NAME,
+    firstCodeLine,
+    isMonitorStartRow,
+    isNestedToolId,
+    isReplRunning,
+    replOutcomeRow,
+    replSummary,
+} from './codeMode.js'
 
 import DescriptionSummary from '../../components/session/detail/items/summary/DescriptionSummary.vue'
 import SkillSummary from '../../components/session/detail/items/claude_code/summary/SkillSummary.vue'
@@ -59,6 +70,8 @@ const TASK_SUBAGENT_LABELS = {
 
 const INPUT_OVERRIDES = {
     Bash: { command: { valueType: 'string-code', language: 'bash' } },
+    // Same override shape as Codex's code-mode ``exec``.
+    [REPL_TOOL_NAME]: { code: { valueType: 'string-code', language: 'javascript' } },
 }
 
 const CAT_N_LINE_RE = /^(\s*\d+)[→\t](.*)$/
@@ -220,14 +233,13 @@ function aggregateMonitorOutput(toolId, options) {
     const bodies = []
     let isTerminated = false
     for (let idx = 0; idx < results.length; idx++) {
-        // Index 0 is the original Monitor "Monitor started …" row — its
-        // content is not user-facing; the backend only used it to map
-        // taskId → tool_use_id. Backend orders results by line_num ASC and
-        // the SDK writes the Monitor tool_result before any task
-        // notification or terminal attachment, so index 0 is reliable.
-        if (idx === 0) continue
         const block = results[idx]
         if (!block || block.type !== 'tool_result') continue
+        // The "Monitor started …" acknowledgement is not user-facing (the
+        // backend only used it to map taskId → tool_use_id). It is skipped
+        // by its shape, not its position: rows are ordered by line, and a
+        // Code Mode result can land before its call (design doc 2026-11-28 §5.5).
+        if (isMonitorStartRow(block)) continue
         // The terminal chunk carries twiccMonitorTerminal (mirror of the
         // top-level flag the backend uses for compute_link_extra). Skipping
         // it here keeps the terminal's status string out of the concatenated
@@ -294,6 +306,15 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
             return { displayName, inline: safeInput.query }
         }
 
+        if (name === REPL_TOOL_NAME) {
+            return { displayName, inline: replSummary(safeInput) }
+        }
+
+        const helperKey = CODE_MODE_HELPER_SUMMARY_KEYS[name]
+        if (helperKey && typeof safeInput[helperKey] === 'string') {
+            return { displayName, inline: safeInput[helperKey] }
+        }
+
         if (name === 'TodoWrite' && isValidTodos(safeInput.todos)) {
             return { displayName, inline: null }
         }
@@ -324,6 +345,7 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
             const server = parts[1] || 'mcp'
             return i18n.global.t('session.tools.verbs.mcp', { server })
         }
+        if (name === REPL_TOOL_NAME) return i18n.global.t('session.tools.verbs.running')
         const keys = { Read: 'reading', Write: 'writing', Edit: 'editing', Grep: 'searching', Glob: 'searching', Bash: 'running', WebFetch: 'fetching', WebSearch: 'searching', TodoWrite: 'planning', Skill: 'usingSkill', ToolSearch: 'searching' }
         return keys[name]
             ? i18n.global.t(`session.tools.verbs.${keys[name]}`)
@@ -339,6 +361,7 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
         const controlLabel = agentControlHeaderLabel(name, options?.agentInteraction)
         if (controlLabel) return controlLabel
         if (name === 'TodoWrite') return i18n.global.t('session.tools.headers.todo')
+        if (name === REPL_TOOL_NAME) return i18n.global.t('session.tools.headers.runCode')
         // TaskCreate / TaskUpdate / TaskGet / TaskList keep their raw names —
         // the operation is informative on its own and a flat ``Task`` header
         // hides it (we'd then only tell create vs update vs get apart via
@@ -409,6 +432,12 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
     }
 
     getResultRendering(name, result, input, ctx) {
+        if (name === REPL_TOOL_NAME) {
+            if (result && typeof result === 'object' && result.twiccRepl) {
+                return { component: ReplResultContent, props: { result } }
+            }
+            return null
+        }
         if (name === MONITOR_TOOL_NAME) {
             const agg = ctx?.aggregatedExecOutput
             const aggregatedOutput = (agg && typeof agg.aggregatedOutput === 'string') ? agg.aggregatedOutput : ''
@@ -521,6 +550,34 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
             }
         }
 
+        // A Bash called from a Code Mode script has no description: show its command.
+        if (
+            name === 'Bash' && isNestedToolId(options?.toolId)
+            && !safeInput.description && firstCodeLine(safeInput.command)
+        ) {
+            return {
+                component: DescriptionSummary,
+                props: { description: firstCodeLine(safeInput.command), fileIconSrc: null, truncate: true },
+            }
+        }
+
+        if (name === REPL_TOOL_NAME) {
+            const description = replSummary(safeInput)
+            if (!description) return null
+            return {
+                component: DescriptionSummary,
+                props: { description, fileIconSrc: null, truncate: true },
+            }
+        }
+
+        const helperKey = CODE_MODE_HELPER_SUMMARY_KEYS[name]
+        if (helperKey && typeof safeInput[helperKey] === 'string') {
+            return {
+                component: DescriptionSummary,
+                props: { description: safeInput[helperKey], fileIconSrc: null },
+            }
+        }
+
         if (name === 'TodoWrite' && isValidTodos(safeInput.todos)) {
             return {
                 component: TodoSummary,
@@ -596,7 +653,15 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
         return this.getExpectedResultCount(name, input, options)
     }
 
+    transformDisplayResult(name, resultData) {
+        // A REPL shows its outcome row; with only the async dispatch ack
+        // ("(dispatched #N)") there is no result to show yet.
+        if (name === REPL_TOOL_NAME) return replOutcomeRow(resultData)
+        return undefined
+    }
+
     isToolRunning(name, input, options) {
+        if (name === REPL_TOOL_NAME) return isReplRunning(options)
         if (name === MONITOR_TOOL_NAME) {
             if (options?.toolState?.error) return false
             const extra = options?.toolState?.extra
@@ -636,7 +701,8 @@ export class ClaudeCodeToolHelpers extends BaseToolHelpers {
 
     showsResultOnError(name) {
         // Bash errors only carry "Exit code N" — the full output is in the result.
-        return name === 'Bash'
+        // A failed REPL script keeps its logs and partial output visible.
+        return name === 'Bash' || name === REPL_TOOL_NAME
     }
 
     showsResultOnUnknownError(name) {

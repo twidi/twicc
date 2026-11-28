@@ -68,6 +68,22 @@ from .agent_runs import (
     run_end_notification,
     send_message_opens_run,
 )
+from .code_mode import (
+    NOT_SAVED_PLACEHOLDER,
+    POLL_TOOL_NAME,
+    REPL_ERROR_ID_PREFIX,
+    REPL_EVAL_KIND,
+    REPL_TOOL_NAME,
+    SYNTHETIC_MODEL,
+    dispatch_eval,
+    guess_nested_tool_name,
+    is_nested_id,
+    is_synthetic_line,
+    parse_repl_events,
+    parse_repl_output,
+    rebuild_nested_result_content,
+    repl_outcome_block,
+)
 from .pricing import extract_model_info, to_token_usage
 
 
@@ -209,6 +225,55 @@ def extract_text_from_content(content: str | list | None) -> str | None:
                     return text.strip()
 
     return None
+
+
+def _code_mode_progress_tools(parsed: dict) -> tuple[str, ...] | None:
+    """Tools a raw Code Mode REPL / Poll result proves answered, ``None`` for any other line.
+
+    Recognised by raw shape (spec §5.6): REPL dispatch (``code`` +
+    ``asyncDispatched``), sync REPL result (``code`` + ``<repl-output>``), Poll
+    result (``eventCount``). ``toolsUsed`` = tools used since the previous delivery.
+    """
+    tool_use_result = parsed.get('toolUseResult')
+    if not isinstance(tool_use_result, dict):
+        return None
+    used = tool_use_result.get('toolsUsed')
+    used = tuple(name for name in used if isinstance(name, str)) if isinstance(used, list) else ()
+    if 'code' in tool_use_result:
+        if tool_use_result.get('asyncDispatched') is True:
+            return (REPL_TOOL_NAME,)
+        content = get_message_content_list(parsed, 'user') or ()
+        first = next((block for block in content if isinstance(block, dict) and block.get('type') == 'tool_result'), None)
+        text = first.get('content') if first else None
+        if isinstance(text, str) and text.lstrip().startswith('<repl-output>'):
+            return (REPL_TOOL_NAME, *used)
+        return None
+    if 'eventCount' in tool_use_result:
+        return tuple(name for name in used if name != POLL_TOOL_NAME)
+    return None
+
+
+def _repl_outcome_error(block: dict) -> str | None:
+    """First line of a Code Mode script error carried by an outcome block, else ``None``."""
+    twicc_repl = block.get('twiccRepl')
+    if not isinstance(twicc_repl, dict) or not isinstance(twicc_repl.get('error'), str):
+        return None
+    return twicc_repl['error'].strip().split('\n', 1)[0] or None
+
+
+def _is_code_mode_plumbing_call(content: object) -> bool:
+    """True when every ``tool_use`` of an assistant content is Code Mode plumbing.
+
+    Plumbing = a ``Poll`` call or a synthetic ``repl-error-…`` REPL call.
+    """
+    if not isinstance(content, list):
+        return False
+    tool_uses = [block for block in content if isinstance(block, dict) and block.get('type') == 'tool_use']
+    return bool(tool_uses) and all(
+        block.get('name') == POLL_TOOL_NAME
+        or (isinstance(block.get('id'), str) and block['id'].startswith(REPL_ERROR_ID_PREFIX))
+        for block in tool_uses
+    )
 
 
 def is_interruption_marker(text: str) -> bool:
@@ -720,6 +785,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         "_monitor_task_to_tool_use_id",
         "_session_task_states",
         "_context_baselines",
+        "_code_mode_tool_names",
+        "_repl_eval_to_tool_use_id",
+        "_early_results",
     )
 
     def __init__(self) -> None:
@@ -732,16 +800,32 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # {session_id: context baseline}, see _lookup_context_baseline. Only
         # found values are cached, so a miss is retried on the next compaction.
         self._context_baselines: dict[str, int] = {}
+        # Code Mode (design doc 2026-11-28 §5.3/§5.4), keyed by the TwiCC
+        # session id of the compute hooks (never the line's ``sessionId``: a
+        # subagent's lines carry the parent's). {nested tool_use id: tool name},
+        # filled by synthetic assistant lines, popped by their result line.
+        self._code_mode_tool_names: dict[str, dict[str, str]] = {}
+        # {eval id: REPL tool_use id}, newest async dispatch wins (eval ids
+        # restart at 1 after a resume).
+        self._repl_eval_to_tool_use_id: dict[str, dict[int, str]] = {}
+        # Live only: {nested tool_use id: [result line_num]} for results that
+        # landed before their synthetic call (design doc §5.5). Bounded per
+        # session: the oldest ids are dropped first.
+        self._early_results: dict[str, dict[str, list[int]]] = {}
 
     def begin_session_compute(self, session_id: str) -> None:
         self._monitor_task_to_tool_use_id[session_id] = {}
         self._session_task_states.pop(session_id, None)
         self._context_baselines.pop(session_id, None)
+        self._code_mode_tool_names.pop(session_id, None)
+        self._repl_eval_to_tool_use_id.pop(session_id, None)
 
     def end_session_compute(self, session_id: str) -> None:
         self._monitor_task_to_tool_use_id.pop(session_id, None)
         self._session_task_states.pop(session_id, None)
         self._context_baselines.pop(session_id, None)
+        self._code_mode_tool_names.pop(session_id, None)
+        self._repl_eval_to_tool_use_id.pop(session_id, None)
 
     def user_text_slots(self, parsed: dict) -> tuple[UserTextSlot, ...]:
         # The user's own message (design §10.1): a ``user`` record that is
@@ -1363,6 +1447,245 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     # Extraction
     # ------------------------------------------------------------------
 
+    def _index_monitor_task(self, parsed_json: dict) -> None:
+        """Index a Monitor result's ``taskId`` → tool_use id (no content rewrite).
+
+        Keyed by the line's own ``sessionId``, like the readers of the map in
+        the task-notification branches.
+        """
+        session_id = parsed_json.get('sessionId')
+        if not isinstance(session_id, str) or not session_id:
+            return
+        tool_use_result = parsed_json.get('toolUseResult')
+        if not isinstance(tool_use_result, dict):
+            return
+        task_id = tool_use_result.get('taskId')
+        if not isinstance(task_id, str) or not task_id:
+            return
+        for block in get_message_content_list(parsed_json, 'user') or ():
+            if (
+                isinstance(block, dict)
+                and block.get('type') == 'tool_result'
+                and isinstance(block.get('tool_use_id'), str)
+            ):
+                self._monitor_task_to_tool_use_id.setdefault(session_id, {})[task_id] = block['tool_use_id']
+                break
+
+    # ------------------------------------------------------------------
+    # Code Mode (design doc 2026-11-28-claude-code-mode-display-design.md)
+    # ------------------------------------------------------------------
+
+    _EARLY_RESULTS_CAP = 256
+
+    def extra_tool_result_infos(self, parsed_json: dict) -> tuple[ToolResultInfo, ...]:
+        """Code Mode outcomes of several scripts in one carrier: every outcome block after the first."""
+        if not parsed_json.get('twiccReplOutcome'):
+            return ()
+        blocks = [
+            block for block in get_message_content_list(parsed_json, 'user') or ()
+            if isinstance(block, dict) and block.get('type') == 'tool_result'
+        ]
+        infos = []
+        for block in blocks[1:]:
+            if not isinstance(block.get('twiccRepl'), dict) or not block.get('tool_use_id'):
+                continue
+            error = _repl_outcome_error(block) if block.get('is_error') else None
+            infos.append(ToolResultInfo(tool_use_id=block['tool_use_id'], is_error=error is not None, error_text=error))
+        return tuple(infos)
+
+    def accepts_early_result(self, tool_use_id: str) -> bool:
+        return is_nested_id(tool_use_id)
+
+    def record_early_result(self, session_id: str, tool_use_id: str, line_num: int) -> None:
+        recorded = self._early_results.setdefault(session_id, {})
+        recorded.setdefault(tool_use_id, []).append(line_num)
+        while len(recorded) > self._EARLY_RESULTS_CAP:
+            del recorded[next(iter(recorded))]
+
+    def pop_early_results(self, session_id: str, tool_use_id: str) -> list[int]:
+        recorded = self._early_results.get(session_id)
+        if not recorded:
+            return []
+        return recorded.pop(tool_use_id, [])
+
+    def _transform_code_mode(
+        self, parsed_json: dict, *, session_id: str, line_num: int, live: bool = False,
+    ) -> str | None:
+        """Code Mode rewrites of one line; the serialized line when rewritten, else ``None``.
+
+        Map feeding (synthetic nested calls, async REPL dispatches) never
+        rewrites. Every rewrite keeps the original and sets a marker, so a
+        recompute on the stored copy only feeds the maps again.
+        """
+        entry_type = parsed_json.get('type')
+        if entry_type == 'assistant':
+            if is_synthetic_line(parsed_json):
+                names = self._code_mode_tool_names.setdefault(session_id, {})
+                for block in get_message_content_list(parsed_json, 'assistant') or ():
+                    if isinstance(block, dict) and block.get('type') == 'tool_use' and is_nested_id(block.get('id')):
+                        name = block.get('name')
+                        if isinstance(name, str) and name:
+                            names[block['id']] = name
+            return None
+        if entry_type == 'attachment':
+            attachment = parsed_json.get('attachment')
+            if (
+                isinstance(attachment, dict)
+                and attachment.get('type') == 'poll_events'
+                and attachment.get('envelopes')
+            ):
+                return self._rewrite_poll_events_attachment(
+                    parsed_json, attachment, session_id=session_id, line_num=line_num, live=live,
+                )
+            return None
+        if entry_type != 'user' or parsed_json.get('twiccReplOutcome'):
+            return None
+        dispatch = dispatch_eval(parsed_json)
+        if dispatch is not None:
+            self._repl_eval_to_tool_use_id.setdefault(session_id, {})[dispatch[0]] = dispatch[1]
+            return None
+        if is_synthetic_line(parsed_json):
+            return self._rebuild_nested_results(parsed_json, session_id=session_id)
+        return self._rewrite_repl_outcome_result(parsed_json, session_id=session_id, line_num=line_num, live=live)
+
+    def _rebuild_nested_results(self, parsed_json: dict, *, session_id: str) -> str | None:
+        """Fill the empty ``content`` of synthetic nested results (spec §5.3)."""
+        content = get_message_content_list(parsed_json, 'user')
+        if not content or parsed_json.get('twiccCodeModeContent'):
+            return None
+        blocks = [block for block in content if isinstance(block, dict) and block.get('type') == 'tool_result']
+        if not blocks or not all(is_nested_id(block.get('tool_use_id')) for block in blocks):
+            return None
+        tool_use_result = parsed_json.get('toolUseResult')
+        names = self._code_mode_tool_names.get(session_id, {})
+        original = orjson.loads(orjson.dumps(content))
+        changed = False
+        for block in blocks:
+            name = names.pop(block['tool_use_id'], None) or guess_nested_tool_name(tool_use_result)
+            if block.get('content') not in ('', [], None, NOT_SAVED_PLACEHOLDER):
+                continue
+            rebuilt = rebuild_nested_result_content(name, tool_use_result)
+            if rebuilt is not None:
+                block['content'] = rebuilt
+                changed = True
+        if not changed:
+            return None
+        parsed_json['twiccOriginalContent'] = original
+        parsed_json['twiccCodeModeContent'] = True
+        self._index_monitor_task(parsed_json)
+        return orjson.dumps(parsed_json).decode('utf-8')
+
+    def _resolve_repl_eval(self, session_id: str, eval_id: int | None, line_num: int, *, live: bool) -> str | None:
+        """The REPL tool_use id that dispatched ``eval_id``, newest before ``line_num`` (entry consumed).
+
+        Batch replays the whole session, so its map is complete: the fact
+        fallback (process restart between a dispatch and its outcome) is live only.
+        """
+        if eval_id is None:
+            return None
+        found = self._repl_eval_to_tool_use_id.get(session_id, {}).pop(eval_id, None)
+        if found is not None or not live:
+            return found
+        for candidate in iter_resolver_items(session_id, HistoryFactKind.CODE_CELL, str(eval_id), before_line=line_num):
+            try:
+                load_current([candidate])
+                dispatch = dispatch_eval(orjson.loads(effective_current(candidate)))
+            except (orjson.JSONDecodeError, ValueError):
+                continue
+            if dispatch is not None and dispatch[0] == eval_id:
+                return dispatch[1]
+        return None
+
+    def _outcome_blocks(
+        self, events, *, tools_used: list, images_per_event: list, session_id: str, line_num: int, live: bool,
+    ) -> list[dict]:
+        blocks = []
+        for event, images in zip(events, images_per_event):
+            if event.kind != REPL_EVAL_KIND:
+                continue
+            repl_id = self._resolve_repl_eval(session_id, event.eval_id, line_num, live=live)
+            if repl_id is None:
+                continue
+            blocks.append(repl_outcome_block(repl_id, event, tools_used, images))
+        return blocks
+
+    def _rewrite_repl_outcome_result(
+        self, parsed_json: dict, *, session_id: str, line_num: int, live: bool,
+    ) -> str | None:
+        """Rebind a Poll result's events, or a sync REPL result, to the REPL call (spec §5.4)."""
+        content = get_message_content_list(parsed_json, 'user')
+        tool_use_result = parsed_json.get('toolUseResult')
+        if not content or not isinstance(tool_use_result, dict):
+            return None
+        blocks = [block for block in content if isinstance(block, dict) and block.get('type') == 'tool_result']
+        if len(blocks) != 1:
+            return None
+        block = blocks[0]
+        tools_used = tool_use_result.get('toolsUsed') if isinstance(tool_use_result.get('toolsUsed'), list) else []
+        if 'code' in tool_use_result:
+            # Sync REPL result: rewritten in place, same tool_use id.
+            event = parse_repl_output(block.get('content'))
+            if event is None:
+                return None
+            new_blocks = [repl_outcome_block(block['tool_use_id'], event, tools_used, [])]
+        elif 'eventCount' in tool_use_result:
+            raw = block.get('content')
+            text = raw if isinstance(raw, str) else ''.join(
+                part.get('text', '') for part in raw or () if isinstance(part, dict) and part.get('type') == 'text'
+            )
+            images = [part for part in raw if isinstance(part, dict) and part.get('type') == 'image'] if isinstance(raw, list) else []
+            events = [event for event in parse_repl_events(text) if event.kind == REPL_EVAL_KIND]
+            per_event = [images if index == 0 else [] for index in range(len(events))]
+            new_blocks = self._outcome_blocks(
+                events, tools_used=[name for name in tools_used if name != POLL_TOOL_NAME],
+                images_per_event=per_event, session_id=session_id, line_num=line_num, live=live,
+            )
+        else:
+            return None
+        if not new_blocks:
+            return None
+        parsed_json['twiccOriginalContent'] = orjson.loads(orjson.dumps(content))
+        parsed_json['message']['content'] = new_blocks
+        parsed_json['twiccReplOutcome'] = True
+        return orjson.dumps(parsed_json).decode('utf-8')
+
+    def _rewrite_poll_events_attachment(
+        self, parsed_json: dict, attachment: dict, *, session_id: str, line_num: int, live: bool,
+    ) -> str | None:
+        """Turn a ``poll_events`` attachment carrying outcomes into REPL results (spec §5.4)."""
+        envelopes = attachment.get('envelopes')
+        if not isinstance(envelopes, list):
+            return None
+        media = attachment.get('media') if isinstance(attachment.get('media'), list) else []
+        events, images_per_event = [], []
+        for index, envelope in enumerate(envelopes):
+            images = media[index] if index < len(media) and isinstance(media[index], list) else []
+            for event in parse_repl_events(envelope):
+                events.append(event)
+                images_per_event.append([image for image in images if isinstance(image, dict)])
+                images = []
+        tools_used = attachment.get('toolsUsed') if isinstance(attachment.get('toolsUsed'), list) else []
+        new_blocks = self._outcome_blocks(
+            events, tools_used=[name for name in tools_used if name not in (POLL_TOOL_NAME, REPL_TOOL_NAME)],
+            images_per_event=images_per_event, session_id=session_id, line_num=line_num, live=live,
+        )
+        if not new_blocks:
+            return None
+        original = {key: value for key, value in parsed_json.items()}
+        original['attachment'] = {key: value for key, value in attachment.items() if key != 'media'}
+        rewritten = {
+            key: value for key, value in parsed_json.items() if key not in ('attachment',)
+        }
+        rewritten.update({
+            'type': 'user',
+            'message': {'role': 'user', 'content': new_blocks},
+            'twiccOriginalEntry': orjson.dumps(original).decode(),
+            'twiccReplOutcome': True,
+        })
+        parsed_json.clear()
+        parsed_json.update(rewritten)
+        return orjson.dumps(parsed_json).decode('utf-8')
+
     @staticmethod
     def _rewrite_fork_opening(parsed_json: dict, entry_type: str) -> bool:
         """Rewrite the first two lines of a fork's file in place; True when one changed.
@@ -1508,6 +1831,16 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             if self._rewrite_fork_opening(parsed_json, entry_type):
                 return orjson.dumps(parsed_json).decode('utf-8')
 
+        # --- Code Mode (design doc 2026-11-28 §5.3/§5.4): feed the maps,
+        # rebuild the empty results of synthetic nested calls, rebind script
+        # outcomes (Poll results, poll_events attachments, sync REPL results)
+        # to their REPL call. ``None`` = not a Code Mode rewrite: fall through.
+        code_mode_content = self._transform_code_mode(
+            parsed_json, session_id=session_id, line_num=line_num, live=in_memory_items is not None,
+        )
+        if code_mode_content is not None:
+            return code_mode_content
+
         # --- Assistant-side rewrites: task enrichment + screenshot
         # substitution. Both apply to entry_type == 'assistant', and may
         # mutate ``parsed_json`` independently. Accumulate the flags so
@@ -1533,24 +1866,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # attached to the original tool_use_id. No content rewrite here —
         # only the map is populated.
         if entry_type == 'user':
-            session_id = parsed_json.get('sessionId')
-            if isinstance(session_id, str) and session_id:
-                tool_use_result = parsed_json.get('toolUseResult')
-                if isinstance(tool_use_result, dict):
-                    task_id = tool_use_result.get('taskId')
-                    if isinstance(task_id, str) and task_id:
-                        content = get_message_content_list(parsed_json, 'user')
-                        if content:
-                            for block in content:
-                                if (
-                                    isinstance(block, dict)
-                                    and block.get('type') == 'tool_result'
-                                    and isinstance(block.get('tool_use_id'), str)
-                                ):
-                                    self._monitor_task_to_tool_use_id.setdefault(
-                                        session_id, {}
-                                    )[task_id] = block['tool_use_id']
-                                    break
+            self._index_monitor_task(parsed_json)
 
         # --- task-notification XML (three flavours, dispatched by
         # _parse_task_notification — see its docstring for the format
@@ -1971,6 +2287,10 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             'marble-origami-reset', 'cost-state',
             'api-request', 'api-request-shape', 'api-request-blob',
             'tools-used', 'session-owner',
+            # CLI 2.1.332+: data-flow bookkeeping (every session), the Code
+            # Mode flag, and the live copies of nested Code Mode calls
+            # (non-interactive runs). See the Code Mode design doc §3.1.
+            'data-flow-records', 'repl-mode', 'host-row',
         ):
             return ItemKind.SYSTEM
 
@@ -2052,6 +2372,12 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             if _has_visible_content(content):
                 return ItemKind.ASSISTANT_MESSAGE
 
+            # Code Mode plumbing: the ``Poll`` call (its outcome events are
+            # rebound to their REPL call) and the synthetic ``repl-error-…``
+            # REPL pair (a duplicate of the script's error outcome).
+            if _is_code_mode_plumbing_call(content):
+                return ItemKind.SYSTEM
+
             if isinstance(content, list):
                 return ItemKind.CONTENT_ITEMS
 
@@ -2096,7 +2422,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         if branch := parsed_json.get('gitBranch'):
             fields['cwd_git_branch'] = branch
         if (message := parsed_json.get('message')) and isinstance(message, dict):
-            if model := message.get('model'):
+            # Code Mode synthetic pairs carry ``model: "<synthetic>"``: never
+            # let them overwrite the session's real model.
+            if (model := message.get('model')) and model != SYNTHETIC_MODEL:
                 fields['model'] = model
         if slug := parsed_json.get('slug'):
             fields['slug'] = slug
@@ -2279,7 +2607,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             return None
 
         error_text: str | None = None
-        if tool_result.get('is_error'):
+        if tool_result.get('is_error') and (repl_error := _repl_outcome_error(tool_result)) is not None:
+            error_text = repl_error
+        elif tool_result.get('is_error'):
             error_content = tool_result.get('content', '')
             if isinstance(error_content, str):
                 stripped = error_content.strip()
@@ -2754,7 +3084,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         tool_name: str,
         *,
         session_id: str | None = None,  # noqa: ARG002 — kept for signature compat
-        tool_use_id: str | None = None,  # noqa: ARG002 — kept for signature compat
+        tool_use_id: str | None = None,
     ) -> str | None:
         """Return the JSON ``ToolResultLink.extra`` payload for this result.
 
@@ -2807,6 +3137,18 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         if tool_name == MONITOR_TOOL_NAME:
             if parsed_json.get('twiccMonitorTerminal'):
                 return orjson.dumps({'is_terminated': True}).decode()
+            return None
+
+        if tool_name == REPL_TOOL_NAME:
+            # Code Mode: the block carrying the script outcome closes the
+            # call; the async dispatch ack does not (design doc §5.4).
+            for block in get_message_content_list(parsed_json, 'user') or ():
+                if (
+                    isinstance(block, dict)
+                    and block.get('tool_use_id') == tool_use_id
+                    and isinstance(block.get('twiccRepl'), dict)
+                ):
+                    return orjson.dumps({'is_terminated': True}).decode()
             return None
 
         if tool_name not in ('Edit', 'Write'):
@@ -2947,6 +3289,16 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         def event(name, *, native=True):
             return (CompletionObservation(name, ref_kind if native else '', native_id if native else '', line_num),)
 
+        if is_synthetic_line(parsed):
+            # Code Mode synthetic pairs: the nested call proves its prompt
+            # answered; neither line is turn activity (design doc §5.6).
+            if kind == 'assistant':
+                names = tuple(
+                    block['name'] for block in content or ()
+                    if isinstance(block, dict) and block.get('type') == 'tool_use' and isinstance(block.get('name'), str)
+                )
+                return (CompletionObservation('tool_progress', '', '', line_num, tool_names=names),) if names else ()
+            return ()
         if parsed.get('isApiErrorMessage'):
             stop_error = claude_stop_error(
                 parsed.get('error'),
@@ -2978,6 +3330,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                                               ref_kind or 'unresolved', native_id, line_num),)
             return event('activity')
         if self.is_tool_result_item(parsed):
+            code_mode_names = _code_mode_progress_tools(parsed)
+            if code_mode_names is not None:
+                return (CompletionObservation('tool_progress', '', '', line_num, tool_names=code_mode_names),)
             return event('progress')
         if kind == 'user' and self.compute_item_kind(parsed) == ItemKind.USER_MESSAGE:
             from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER
@@ -3238,6 +3593,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
 
                         if not item.get('is_error'):
                             first_tool_result_error = None
+                        elif (repl_error := _repl_outcome_error(item)) is not None:
+                            first_tool_result_error = repl_error
                         else:
                             error_content = item.get('content', '')
                             if isinstance(error_content, str):

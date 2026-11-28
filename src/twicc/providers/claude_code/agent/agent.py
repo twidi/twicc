@@ -176,6 +176,19 @@ def build_sdk_flag_settings(fast_mode: bool) -> str:
     return orjson.dumps({**FORCED_CLI_SETTINGS, "fastMode": bool(fast_mode)}).decode()
 
 
+def result_error_diagnostic(msg: Any) -> str:
+    """The reason an error ``ResultMessage`` carries: ``result``, else its ``errors``.
+
+    A start refusal (e.g. a Code Mode session resumed with Code Mode off) has
+    no ``result`` but names its reason in ``errors``.
+    """
+    result = getattr(msg, "result", None)
+    if isinstance(result, str) and result:
+        return result
+    errors = getattr(msg, "errors", None) or ()
+    return "\n".join(error for error in errors if isinstance(error, str))
+
+
 def _rg_replace_trap(command: str) -> bool:
     """True if ``command`` runs ``rg`` with a glued ``-r<letter>`` (the
     ``--replace``-mistaken-for-``--recursive`` trap).
@@ -1292,6 +1305,13 @@ class ClaudeCodeAgent(BaseAgent):
             # starts with ``{`` (see ``_build_settings_value`` in the SDK's
             # ``subprocess_cli``).
             fast_mode_settings = build_sdk_flag_settings(self.agent_settings.fast_mode)
+            # A Code Mode session resumes only with Code Mode on, and the CLI
+            # reads it from ``settings`` in SDK runs (design doc 2026-11-28 §5.7).
+            if resume and not getattr(self, "ephemeral", False):
+                from ..code_mode import session_needs_code_mode, with_code_mode_env
+
+                if await session_needs_code_mode(self.session_id):
+                    fast_mode_settings = with_code_mode_env(fast_mode_settings)
 
             # ``question_widget=False`` → the agent must ask its questions as
             # plain text. We strip ``AskUserQuestion`` from the tools the SDK
@@ -2951,11 +2971,12 @@ class ClaudeCodeAgent(BaseAgent):
                             self._completion_note_stop_error(
                                 claude_stop_error(root_error, api_error_status=msg.api_error_status),
                             )
+                            diagnostic = result_error_diagnostic(msg)
                             await self._handle_error(
-                                f"Claude reported error: {msg.result or 'Unknown error'}",
+                                f"Claude reported error: {diagnostic or 'Unknown error'}",
                                 presentation=(
-                                    ui_message("backend.claude.reported_error", {"diagnostic": msg.result})
-                                    if msg.result else ui_message("backend.claude.reported_unknown_error")
+                                    ui_message("backend.claude.reported_error", {"diagnostic": diagnostic})
+                                    if diagnostic else ui_message("backend.claude.reported_unknown_error")
                                 ),
                             )
                             return

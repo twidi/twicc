@@ -191,6 +191,19 @@ class ComputeApplyResult(NamedTuple):
     agent_link_updates: tuple[AgentLinkUpdate, ...] = ()
 
 
+class _BatchPairing(NamedTuple):
+    """The batch loop's link state, shared by every tool_result ref of a run."""
+    session_id: str
+    tool_use_map: dict
+    task_tool_use_map: dict
+    all_tool_result_links: dict
+    results_by_tool_use: dict
+    all_agent_links: dict
+    agent_tool_result_counts: dict
+    early_results: dict
+    serialize_link: Callable[[ToolResultLink], dict]
+
+
 class ToolResultInfo(NamedTuple):
     """Provider-neutral output of ``extract_tool_result_info``.
 
@@ -1737,6 +1750,83 @@ class BaseSessionCompute:
         between sessions without correctness impact in most providers).
         """
 
+    def extra_tool_result_infos(self, parsed_json: dict) -> tuple[ToolResultInfo, ...]:
+        """Additional tool_result refs carried by the same line, after the first.
+
+        The batch and live paths pair each one like the first ref (no remap:
+        a provider returns refs already bound to their call). Default: none.
+        """
+        return ()
+
+    def accepts_early_result(self, tool_use_id: str) -> bool:
+        """Whether a result for ``tool_use_id`` may be written before its tool_use.
+
+        When True, a result whose call is not known yet is kept and paired
+        when the call lands (batch: in memory for the run; live: through
+        :meth:`record_early_result` / :meth:`pop_early_results`). Default: False.
+        """
+        return False
+
+    def record_early_result(self, session_id: str, tool_use_id: str, line_num: int) -> None:
+        """Live: remember a result line whose call is not known yet. Default: no-op."""
+
+    def pop_early_results(self, session_id: str, tool_use_id: str) -> list[int]:
+        """Live: the result lines recorded for ``tool_use_id`` (removed). Default: none."""
+        return []
+
+    def _pair_batch_tool_result(
+        self,
+        pairing: _BatchPairing,
+        tool_result_ref: str,
+        error: str | None,
+        *,
+        parsed: dict,
+        line_num: int,
+        timestamp: datetime | None,
+    ) -> None:
+        """Batch: record the link of one tool_result ref of a line (or keep it early)."""
+        tu_entry = pairing.tool_use_map.get(tool_result_ref)
+        if tu_entry is None:
+            if self.accepts_early_result(tool_result_ref):
+                pairing.early_results.setdefault(tool_result_ref, []).append((line_num, timestamp, error, parsed))
+            return
+        tu_name = tu_entry.tool_name
+        extra = self.compute_link_extra(
+            parsed, tu_name, session_id=pairing.session_id, tool_use_id=tool_result_ref,
+        )
+        # Same per-tool error refinement as the live path
+        # (see ``compute_link_error_override`` docstring).
+        error_override = self.compute_link_error_override(
+            parsed, tu_name, session_id=pairing.session_id,
+        )
+        if error_override is not None:
+            error = error_override
+        extra = tool_error_extra(extra, error)
+        new_key = (tool_result_ref, line_num)
+        if new_key in pairing.all_tool_result_links:
+            return
+        serialized_link = pairing.serialize_link(ToolResultLink(
+            session_id=pairing.session_id,
+            tool_use_line_num=tu_entry.line_num,
+            tool_result_line_num=line_num,
+            tool_use_id=tool_result_ref,
+            tool_name=tu_name,
+            tool_result_at=timestamp,
+            extra=extra,
+            error=error,
+        ))
+        # Each key is written once, so the index mirrors the dict.
+        pairing.all_tool_result_links[new_key] = serialized_link
+        pairing.results_by_tool_use.setdefault(tool_result_ref, []).append(serialized_link)
+        # If the matched tool_use spawned an agent, count this result
+        # against the corresponding subagent for stopped detection.
+        if tool_result_ref in pairing.task_tool_use_map or any(
+            link['tool_use_id'] == tool_result_ref
+            for link in pairing.all_agent_links.values()
+        ):
+            prev_count, _ = pairing.agent_tool_result_counts.get(tool_result_ref, (0, None))
+            pairing.agent_tool_result_counts[tool_result_ref] = (prev_count + 1, timestamp)
+
     def remap_tool_result_id(
         self,
         parsed_json: dict,
@@ -2342,11 +2432,70 @@ class BaseSessionCompute:
             session_id=session_id,
             item=item,
         )
-        error = info.error_text
+        return self._link_tool_result_live(session_id, item, parsed_json, tool_use_id, info.error_text)
 
-        # Facts select source pointers; provider predicates verify candidates.
-        # Stale sessions use bounded reverse raw pages exclusively.
-        candidates = self.tool_call_candidates_live(session_id, tool_use_id, before_line=item.line_num)
+    def create_extra_tool_result_links_live(
+        self, session_id: str, item: SessionItem, parsed_json: dict,
+    ) -> list[ToolResultUpdate]:
+        """Live: link the refs of :meth:`extra_tool_result_infos` (after the first ref)."""
+        updates = []
+        for info in self.extra_tool_result_infos(parsed_json):
+            if info.tool_use_id:
+                update = self._link_tool_result_live(session_id, item, parsed_json, info.tool_use_id, info.error_text)
+                if update is not None:
+                    updates.append(update)
+        return updates
+
+    def link_early_results_live(
+        self, session_id: str, item: SessionItem, parsed_json: dict,
+    ) -> list[ToolResultUpdate]:
+        """Live: link the results recorded before the tool_uses of ``item`` landed."""
+        updates = []
+        for tool_use_id in self.extract_tool_use_entries(parsed_json, session_id=session_id):
+            for line_num in self.pop_early_results(session_id, tool_use_id):
+                result_item = SessionItem.objects.filter(session_id=session_id, line_num=line_num).first()
+                if result_item is None:
+                    continue
+                try:
+                    load_current([result_item])
+                    result_parsed = orjson.loads(effective_current(result_item))
+                except orjson.JSONDecodeError:
+                    continue
+                infos = [self.extract_tool_result_info(result_parsed, session_id=session_id),
+                         *self.extra_tool_result_infos(result_parsed)]
+                for info in infos:
+                    if info is None or info.tool_use_id != tool_use_id:
+                        continue
+                    update = self._link_tool_result_live(
+                        session_id, result_item, result_parsed, tool_use_id, info.error_text,
+                        tool_use_item=item,
+                    )
+                    if update is not None:
+                        updates.append(update)
+        return updates
+
+    def _link_tool_result_live(
+        self,
+        session_id: str,
+        item: SessionItem,
+        parsed_json: dict,
+        tool_use_id: str,
+        error: str | None,
+        *,
+        tool_use_item: SessionItem | None = None,
+    ) -> ToolResultUpdate | None:
+        """Live: link one tool_result ref of ``item`` to its call.
+
+        ``tool_use_item`` names the call's item directly (an early result
+        replayed when its call lands); otherwise the call is searched before
+        ``item``. A miss on an id the provider accepts early is recorded.
+        """
+        if tool_use_item is not None:
+            candidates = iter((tool_use_item,))
+        else:
+            # Facts select source pointers; provider predicates verify candidates.
+            # Stale sessions use bounded reverse raw pages exclusively.
+            candidates = self.tool_call_candidates_live(session_id, tool_use_id, before_line=item.line_num)
 
         for candidate in candidates:
             try:
@@ -2424,6 +2573,8 @@ class BaseSessionCompute:
                     tool_name=tool_name,
                 )
 
+        if tool_use_item is None and self.accepts_early_result(tool_use_id):
+            self.record_early_result(session_id, tool_use_id, item.line_num)
         return None
 
     def tool_call_candidates_live(self, session_id: str, tool_use_id: str, *, before_line: int) -> Iterator[SessionItem]:
@@ -3246,6 +3397,9 @@ class BaseSessionCompute:
 
         tool_use_map: dict[str, ToolUseEntry] = {}
         task_tool_use_map: dict[str, tuple[int, bool, datetime]] = {}
+        # Results kept until their tool_use lands (``accepts_early_result``):
+        # {tool_use_id: [(line_num, timestamp, error, parsed)]}.
+        early_results: dict[str, list[tuple[int, datetime | None, str | None, dict]]] = {}
         # Mirror the live path's guard (see sync_session_slice:
         # ``initial_title_needs_set = session.title is None``). The
         # first-user-message title is only an INITIAL placeholder; it must never
@@ -3344,6 +3498,17 @@ class BaseSessionCompute:
         batch_spawn_candidates: dict[str, list[SessionItem]] = {}
         queue_completions = []
 
+        batch_pairing = _BatchPairing(
+            session_id=session_id,
+            tool_use_map=tool_use_map,
+            task_tool_use_map=task_tool_use_map,
+            all_tool_result_links=all_tool_result_links,
+            results_by_tool_use=results_by_tool_use,
+            all_agent_links=all_agent_links,
+            agent_tool_result_counts=agent_tool_result_counts,
+            early_results=early_results,
+            serialize_link=serialize_tool_result_link,
+        )
         for item in iter_current_items(queryset, batch_size, 8 * 1024 * 1024):
             source_item_count += 1
             observed_input_upper = max(observed_input_upper, item.line_num)
@@ -3495,6 +3660,14 @@ class BaseSessionCompute:
                 completion = self.extract_queue_completion(parsed)
                 if completion is not None:
                     queue_completions.append((item, completion))
+            # Results that landed before this line's tool_uses (Code Mode
+            # nested calls): pair them now that the call is known.
+            for tu_id in analysis.tool_use_entries:
+                for early_line, early_at, early_error, early_parsed in early_results.pop(tu_id, ()):
+                    self._pair_batch_tool_result(
+                        batch_pairing, tu_id, early_error,
+                        parsed=early_parsed, line_num=early_line, timestamp=early_at,
+                    )
             tool_result_ref = analysis.tool_result_id
             if tool_result_ref:
                 # Provider hook: optionally substitute the tool_use_id to point
@@ -3508,44 +3681,19 @@ class BaseSessionCompute:
                     tool_use_map=tool_use_map,
                     batch_state=batch_state,
                 )
-            if tool_result_ref and tool_result_ref in tool_use_map:
-                tu_entry = tool_use_map[tool_result_ref]
-                tu_line_num = tu_entry.line_num
-                tu_name = tu_entry.tool_name
-                extra = self.compute_link_extra(
-                    parsed, tu_name, session_id=session_id, tool_use_id=tool_result_ref,
+            if tool_result_ref:
+                self._pair_batch_tool_result(
+                    batch_pairing, tool_result_ref, analysis.tool_result_error,
+                    parsed=parsed, line_num=item.line_num, timestamp=item.timestamp,
                 )
-                error = analysis.tool_result_error
-                # Same per-tool error refinement as the live path
-                # (see ``compute_link_error_override`` docstring).
-                error_override = self.compute_link_error_override(
-                    parsed, tu_name, session_id=session_id,
-                )
-                if error_override is not None:
-                    error = error_override
-                extra = tool_error_extra(extra, error)
-                new_key = (tool_result_ref, item.line_num)
-                serialized_link = serialize_tool_result_link(ToolResultLink(
-                    session_id=session_id,
-                    tool_use_line_num=tu_line_num,
-                    tool_result_line_num=item.line_num,
-                    tool_use_id=tool_result_ref,
-                    tool_name=tu_name,
-                    tool_result_at=item.timestamp,
-                    extra=extra,
-                    error=error,
-                ))
-                # Each key is written once, so the index mirrors the dict.
-                all_tool_result_links[new_key] = serialized_link
-                results_by_tool_use.setdefault(tool_result_ref, []).append(serialized_link)
-                # If the matched tool_use spawned an agent, count this result
-                # against the corresponding subagent for stopped detection.
-                if tool_result_ref in task_tool_use_map or any(
-                    link['tool_use_id'] == tool_result_ref
-                    for link in all_agent_links.values()
-                ):
-                    prev_count, _ = agent_tool_result_counts.get(tool_result_ref, (0, None))
-                    agent_tool_result_counts[tool_result_ref] = (prev_count + 1, item.timestamp)
+            # More results carried by the same line (provider hook, Code Mode
+            # outcomes of several scripts). Already bound to their call.
+            for extra_info in self.extra_tool_result_infos(parsed):
+                if extra_info.tool_use_id:
+                    self._pair_batch_tool_result(
+                        batch_pairing, extra_info.tool_use_id, extra_info.error_text,
+                        parsed=parsed, line_num=item.line_num, timestamp=item.timestamp,
+                    )
             agent_info = analysis.tool_result_agent_info
             if agent_info is None:
                 ack = self.extract_agent_spawn_ack(parsed)
@@ -5003,6 +5151,7 @@ class BaseSessionCompute:
                 if tool_result_update:
                     tool_result_updates.append(tool_result_update)
                     result_tool_name = tool_result_update.tool_name
+                tool_result_updates.extend(self.create_extra_tool_result_links_live(session.id, item, parsed))
                 if wf_update := self.create_workflow_link_from_tool_result(session.id, item, parsed):
                     workflow_link_updates.append(wf_update)
 
@@ -5034,6 +5183,9 @@ class BaseSessionCompute:
                 agent_link_updates.extend(
                     self.create_agent_link_from_tool_use(session.id, item, parsed, history=history)
                 )
+                # Results written before this line's tool_uses (Code Mode
+                # nested calls whose notification landed first).
+                tool_result_updates.extend(self.link_early_results_live(session.id, item, parsed))
 
         # Keep launcher recovery after the per-line agent-run hooks.
         if self.rebuild_agent_prompt_links and any(
