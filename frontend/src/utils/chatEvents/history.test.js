@@ -48,6 +48,24 @@ for (const phase of ['first', 'before', 'live']) test(`${phase} failure is visib
     assert.ok(f.state.snapshot.events.some(e => e.id === 3))
 })
 
+test('a refresh during a load that fails loads again instead of showing the error', async () => {
+    const f = fixture(); f.controller.start(); await tick()
+    f.controller.refresh() // the socket reopened while the request sent during the outage was still pending
+    f.requests.at(-1).reject(new Error('offline')); await tick()
+    assert.equal(f.state.status, 'loading'); assert.equal(f.state.error, null); assert.equal(f.requests.length, 2)
+    f.requests.at(-1).resolve(body([event(1)])); await tick()
+    f.requests.at(-1).resolve(body()); await f.controller.idle()
+    assert.equal(f.state.status, 'ready'); assert.deepEqual(f.state.snapshot.events.map(e => e.id), [1])
+})
+
+test('each refresh buys one more attempt: a second failure with no new signal is shown', async () => {
+    const f = fixture(); f.controller.start(); await tick()
+    f.controller.refresh()
+    f.requests.at(-1).reject(new Error('offline')); await tick()
+    f.requests.at(-1).reject(new Error('still offline')); await f.controller.idle()
+    assert.equal(f.state.status, 'error'); assert.equal(f.requests.length, 2)
+})
+
 test('truncated recovery retains the old snapshot through failed history and a successful retry', async () => {
     const f = fixture(); await initial(f); const old = f.state.snapshot
     f.controller.refresh(); await tick(); f.requests.at(-1).resolve(body([], { truncated: true })); await tick()

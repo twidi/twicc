@@ -25,6 +25,8 @@
 //     cursor and merged. A backfill never merges `turns_below`.
 //     Nothing is reloaded; a failed backfill is queued again after the next successful live fetch. The edge
 //     of the loaded window is the pagination cursor, not the tail, which a removal may have made newer.
+//   * A REFRESH (socket reopened, page shown again) replays a failed page, and a first or `before` page that fails
+//     after a refresh arrived during its load is loaded again instead of showing the error (once per refresh).
 
 import { compareNewestFirst, cursorOf, parseOccurredAt } from './eventTime.js'
 import { queryKey } from './filters.js'
@@ -140,6 +142,10 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
     let scopeKey
     let loadPending = false // a first page or a `before` page is queued or running
     let liveQueued = false
+    // A refresh (socket reopened, page shown again) asked while a first or `before` page is queued or running: if
+    // that page fails, the failure predates the signal (typically a request sent while the network was down), so
+    // load it again instead of showing the error. Each signal buys one more attempt.
+    let refreshedDuringLoad = false
     let liveInfo = { latest: null, force: false }
     // Sessions whose backfill failed: queued again after the next successful live fetch (their `hidden.ended` row is
     // behind the live cursor, so no response would name them again). Cleared with the list.
@@ -174,6 +180,7 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
     function reset() {
         Object.assign(state, createFeedState())
         loadPending = false
+        refreshedDuringLoad = false
         liveQueued = false
         liveInfo = { latest: null, force: false }
         failedBackfills = new Set()
@@ -203,11 +210,16 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
     async function runFirst(gen) {
         state.status = 'loading'
         state.loadError = null
+        refreshedDuringLoad = false
         let body
         try {
             body = await fetchPage({ projectIds: [...scope], query: { ...query }, before: null, afterId: null })
         } catch (error) {
             if (stale(gen)) return
+            if (refreshedDuringLoad) {
+                enqueue(runFirst)
+                return
+            }
             state.status = 'error'
             state.loadError = { phase: 'first', error }
             loadPending = false
@@ -244,11 +256,16 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
         }
         state.loadingMore = true
         state.loadError = null
+        refreshedDuringLoad = false
         let body
         try {
             body = await fetchPage({ projectIds: [...scope], query: { ...query }, before: state.pageCursor, afterId: null })
         } catch (error) {
             if (stale(gen)) return
+            if (refreshedDuringLoad) {
+                enqueue(runBefore)
+                return
+            }
             state.loadingMore = false
             state.loadError = { phase: 'before', error }
             loadPending = false
@@ -434,8 +451,13 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
 
     function refresh() {
         if (disposed || scope === null) return
+        if (loadPending) refreshedDuringLoad = true
         if (state.status === 'error') retry()
-        else requestLive({ force: true })
+        else {
+            // A failed older page waits for its Retry button: the signal replays it too.
+            if (state.loadError?.phase === 'before') retry()
+            requestLive({ force: true })
+        }
     }
 
     async function idle() {

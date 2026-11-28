@@ -22,6 +22,9 @@ export function createSessionEventHistory({ sessionId, fetchPage, state = create
     let started = false, disposed = false, hidden = false, active = true, generation = 0
     let full = true, force = false, latest = 0, cursor = 0
     let running = null, activeRequest = null
+    // A refresh (socket reopened, chat shown again, Retry) asked while a run is in flight: if that run fails,
+    // the failure predates the signal (typically a request sent while the network was down), so run again.
+    let refreshedDuringRun = false
     const stopped = () => disposed || hidden || !active
     const selected = event => event.session_id === sessionId && !HIDDEN_KINDS.has(event.kind) && !isCreationStart(event)
         && !isTriggerShownAsMessage(event)
@@ -122,12 +125,23 @@ export function createSessionEventHistory({ sessionId, fetchPage, state = create
         if (running || stopped() || !started || state.status === 'error') return
         running = Promise.resolve().then(async () => {
             try {
-                while (!stopped() && (full || force || latest > cursor)) {
-                    if (full) { force = false; await loadComplete() }
-                    else await loadLive()
+                for (;;) {
+                    refreshedDuringRun = false
+                    try {
+                        while (!stopped() && (full || force || latest > cursor)) {
+                            if (full) { force = false; await loadComplete() }
+                            else await loadLive()
+                        }
+                        return
+                    } catch (error) {
+                        if (stopped()) return
+                        // Each signal buys one more attempt: a second failure with no new signal is shown.
+                        if (refreshedDuringRun) { force = true; continue }
+                        state.status = 'error'
+                        state.error = error
+                        return
+                    }
                 }
-            } catch (error) {
-                if (!stopped()) { state.status = 'error'; state.error = error }
             } finally { running = null }
         })
     }
@@ -137,6 +151,7 @@ export function createSessionEventHistory({ sessionId, fetchPage, state = create
         state.error = null
         if (state.status === 'error') state.status = state.snapshot ? 'recovering' : 'loading'
         force = true
+        if (running) refreshedDuringRun = true
         pump()
     }
     return {

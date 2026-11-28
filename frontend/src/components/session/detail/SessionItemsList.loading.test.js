@@ -195,23 +195,26 @@ test("history loading preserves a reader inside the observer's near-bottom zone"
 })
 
 // Execute the actual independent status template without mounting unrelated composer panes.
-test('event status shows nothing while loading or recovering, then failure and retry', async t => {
+test('event status shows nothing while loading, recovering or disconnected, then failure and retry', async t => {
     const { compileTemplate } = await import('@vue/compiler-sfc')
     const start = source.indexOf('        <div v-if="eventHistory.state.value?.status === \'error\'')
     const end = source.indexOf('        <!-- The chat\'s stage:', start)
     assert.ok(start >= 0 && end > start)
     const { code } = compileTemplate({ source: source.slice(start, end), filename: 'event-status.vue', id: 'event-status', compilerOptions: { mode: 'function' } })
     const render = new Function('Vue', code)(Vue)
-    const state = Vue.ref({ status: 'loading', snapshot: null }), retries = []
+    const state = Vue.ref({ status: 'loading', snapshot: null }), retries = [], store = Vue.reactive({ wsConnected: true })
     const { renderer, root } = makeRenderer()
     const app = renderer.createApp({ render, setup: () => ({ eventHistory: { state, retry: () => retries.push(true) },
-        eventHistoryPending: Vue.computed(() => ['loading', 'recovering'].includes(state.value.status)), unavailableReason: false, isComputePending: false }) })
+        eventHistoryPending: Vue.computed(() => ['loading', 'recovering'].includes(state.value.status)), unavailableReason: false, isComputePending: false, store }) })
     app.mount(root); t.after(() => app.unmount())
     const flatten = node => node.type === '#comment' ? '' : `${node.text || ''}${node.children.map(flatten).join('')}`
     assert.equal(flatten(root).trim(), '')
     state.value = { status: 'recovering', snapshot: { events: [{ id: 1 }] } }; await flush()
     assert.equal(flatten(root).trim(), '')
     state.value.status = 'error'; await flush(); assert.match(flatten(root), /Failed to load session events/)
+    // Socket down: the connection indicator says so and the reconnection retries by itself.
+    store.wsConnected = false; await flush(); assert.equal(flatten(root).trim(), '')
+    store.wsConnected = true; await flush(); assert.match(flatten(root), /Failed to load session events/)
     const findButton = node => node.type === 'button' ? node : node.children.map(findButton).find(Boolean)
     findButton(root).props.onClick(); assert.equal(retries.length, 1)
     state.value.status = 'ready'; await flush(); assert.equal(findButton(root), undefined)

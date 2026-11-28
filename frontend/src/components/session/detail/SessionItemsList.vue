@@ -2467,7 +2467,9 @@ defineExpose({
             />
         </Transition>
 
-        <div v-if="eventHistory.state.value?.status === 'error' && !unavailableReason && !isComputePending" class="session-event-history-status" role="status">
+        <!-- Hidden while the socket is down: the connection indicator already says so, and the reconnection
+             refreshes the history by itself. -->
+        <div v-if="eventHistory.state.value?.status === 'error' && store.wsConnected && !unavailableReason && !isComputePending" class="session-event-history-status" role="status">
             <span>{{ $t('session.history.eventsLoadFailed') }}</span>{{ ' ' }}<button type="button" @click="eventHistory.retry">{{ $t('common.actions.retry') }}</button>
         </div>
 

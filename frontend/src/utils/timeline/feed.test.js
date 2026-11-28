@@ -763,6 +763,70 @@ test('refresh with no list reloads the first page', async () => {
     assert.equal(state.status, 'ready')
 })
 
+/** The next request fails only when the test says so: a request sent during an outage, still pending. */
+function failHeld(server) {
+    const original = server.fetchPage
+    let reject
+    server.fetchPage = async (params) => {
+        server.fetchPage = original
+        server.calls.push({ ...params })
+        return new Promise((_, rejectRequest) => { reject = rejectRequest })
+    }
+    return (error = new Error('offline')) => reject(error)
+}
+
+test('a first page that fails after a refresh arrived during its load is loaded again, not shown as an error', async () => {
+    const { server, feed, state } = setup(five())
+    const fail = failHeld(server)
+    feed.setScope([])
+    await started()
+    feed.refresh()
+    fail()
+    await feed.idle()
+    assert.deepEqual(kinds(server), ['first', 'first', 'after:5'])
+    assert.deepEqual([state.status, state.loadError, ids(state)], ['ready', null, [5, 4]])
+})
+
+test('each refresh buys one more first-page attempt: a second failure with no new signal is shown', async () => {
+    const { server, feed, state } = setup(five())
+    const fail = failHeld(server)
+    feed.setScope([])
+    await started()
+    feed.refresh()
+    server.failNext()
+    fail()
+    await feed.idle()
+    assert.deepEqual(kinds(server), ['first', 'first'])
+    assert.deepEqual([state.status, state.loadError.phase], ['error', 'first'])
+})
+
+test('a before page that fails after a refresh arrived during its load is loaded again', async () => {
+    const { server, feed, state } = setup(five())
+    feed.setScope([])
+    await feed.idle()
+    const fail = failHeld(server)
+    feed.loadMore()
+    await started()
+    feed.refresh()
+    fail()
+    await feed.idle()
+    assert.deepEqual(kinds(server), ['first', 'before', 'after:5', 'before'])
+    assert.deepEqual([state.loadError, state.loadingMore, ids(state)], [null, false, [5, 4, 3, 2]])
+})
+
+test('a refresh replays a failed before page', async () => {
+    const { server, feed, state } = setup(five())
+    feed.setScope([])
+    await feed.idle()
+    server.failNext()
+    feed.loadMore()
+    await feed.idle()
+    assert.equal(state.loadError.phase, 'before')
+    feed.refresh()
+    await feed.idle()
+    assert.deepEqual([state.loadError, ids(state)], [null, [5, 4, 3, 2]])
+})
+
 test('a live fetch that fails is silent and the next signal retries it', async () => {
     const { server, feed, state, liveErrors } = setup(five())
     feed.setScope([])
