@@ -110,6 +110,7 @@ from twicc.auth.tokens import start_last_used_flush_task  # noqa: E402
 from twicc.share.view_tracking import start_share_view_flush_task  # noqa: E402
 from twicc.artifacts.denial_tracking import start_denial_flush_task  # noqa: E402
 from twicc.telemetry import start_telemetry_task  # noqa: E402
+from twicc.startup_heap import freeze_startup_heap  # noqa: E402
 from twicc.search import SearchIndexLockedError, init_search_index, shutdown_search_index  # noqa: E402
 from twicc.search_indexing_task import (  # noqa: E402
     get_active_indexing_tasks,
@@ -236,6 +237,8 @@ async def _orchestrate_global_search(
 
     await kick_off_search_indexing()
     logger.info("Background search indexing started (after every provider's compute)")
+    # The startup work is over: keep its heap out of every later full collection.
+    freeze_startup_heap()
 
 
 def _stop_aware_server(config):

@@ -452,6 +452,11 @@ TMUX_CLEANUP_ENABLED = os.environ.get("TWICC_NO_TMUX_CLEANUP", "").strip().lower
 # setting at call time and stays off on an in-memory database.
 THREAD_LANES_ENABLED = os.environ.get("TWICC_NO_THREAD_LANES", "").strip().lower() not in ("1", "true", "yes")
 
+# Once the startup work ends (every provider's initial sync and compute), one full
+# garbage collection, then ``gc.freeze()``: later full collections skip the startup
+# heap (``twicc.startup_heap``). Set TWICC_NO_GC_FREEZE=1 to keep the default GC.
+GC_FREEZE_ENABLED = os.environ.get("TWICC_NO_GC_FREEZE", "").strip().lower() not in ("1", "true", "yes")
+
 # Anonymous telemetry (design docs/archives/plans/2026-07-18-telemetry-design.md).
 # TWICC_NO_TELEMETRY initializes the synced setting once at backend startup.
 # Runtime activity depends only on synced settings (see twicc.telemetry.task).

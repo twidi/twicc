@@ -111,6 +111,10 @@ TWICC_STATISTICS_CONSUMER_AUTOSTART = False
 # (tests/thread_lanes_helpers.py), on a WAL database file.
 THREAD_LANES_ENABLED = False
 
+# Never freeze the test process heap: tests that run the startup coordinator would
+# keep every object of the suite out of garbage collection.
+GC_FREEZE_ENABLED = False
+
 # Disable logging during tests
 LOGGING = {
     "version": 1,
