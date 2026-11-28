@@ -707,9 +707,10 @@ audio progressively, as without the preference. An older APK lacks the
 capability: the page shows the option disabled, with "Update the Android app
 to use this option."
 
-A focus still held from the previous reading stays held during the download.
-Otherwise, the app requests focus when the audio is ready, so other media keeps
-playing during the download.
+The player starts only when the whole audio is downloaded. A focus still held
+from the previous reading stays held during the download. Otherwise, the app
+requests focus when the audio is ready, so other media keeps playing during the
+download.
 
 ### Android settings
 

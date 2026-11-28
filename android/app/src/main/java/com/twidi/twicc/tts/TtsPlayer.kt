@@ -81,7 +81,8 @@ internal class TtsAudioDataSource(private val connection: TtsConnection, private
         headers = mapOf("Content-Type" to listOf(contentType))
         if (!buffered || !response.unpaced) { stream = response; return C.LENGTH_UNSET.toLong() }
         try {
-            val target = stored { File.createTempFile("speech", ".audio", downloads) }.also { file = it }
+            // Android can clear the cache directory at any time: create it again before each download.
+            val target = stored { downloads.mkdirs(); File.createTempFile(TtsPlayer.DOWNLOAD_PREFIX, ".audio", downloads) }.also { file = it }
             val output = stored { FileOutputStream(target) }
             try { copy(response, output) } catch (error: Throwable) { runCatching { output.close() }; throw error }
             stored { output.close() }
@@ -127,10 +128,12 @@ internal class TtsAudioDataSource(private val connection: TtsConnection, private
     }
 }
 
-internal enum class FocusMoment { IMMEDIATE, READY }
-/** A full download plays only once complete. A held focus is kept through it; otherwise other media plays on until READY. */
-internal fun focusAt(fullDownload: Boolean, held: Boolean): FocusMoment =
-    if (fullDownload && !held) FocusMoment.READY else FocusMoment.IMMEDIATE
+internal enum class PlayMoment { IMMEDIATE, READY }
+/** When play() starts the player. A full download starts it only at READY (the download is complete): with
+ * playWhenReady set during a long download, Media3 would fail the reading as a stuck buffering.
+ * The focus follows the player start, except a held focus: play() keeps it through the download. */
+internal fun playAt(fullDownload: Boolean, ready: Boolean): PlayMoment =
+    if (fullDownload && !ready) PlayMoment.READY else PlayMoment.IMMEDIATE
 
 /** One common output for both browser engines. The service owns all backend resource releases. */
 @UnstableApi
@@ -141,12 +144,16 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
         const val FOCUS_RELEASE_DELAY_MS = 2000L
         /** Media3's own ducking level. */
         const val DUCKED_VOLUME = 0.2f
-        /** Fully downloaded readings live here until their data source closes. */
+        /** The download file names of this process: a sweep never removes a download that runs now. */
+        val DOWNLOAD_PREFIX = "speech-${java.lang.Long.toHexString(kotlin.random.Random.nextLong())}-"
+        /** Fully downloaded readings live here until their data source closes. Disk I/O: never on the main looper. */
         fun downloadsDir(context: Context) = File(context.cacheDir, "speech-downloads")
-        /** Removes the files a process death left behind. */
-        fun sweepDownloads(dir: File) { dir.listFiles()?.forEach { it.delete() } }
+        /** Removes the files a process death left behind. Disk I/O: never on the main looper. */
+        fun sweepDownloads(dir: File) { dir.listFiles()?.forEach { if (!it.name.startsWith(DOWNLOAD_PREFIX)) it.delete() } }
     }
-    private val downloads = downloadsDir(context).apply { mkdirs() }
+    private val appContext = context.applicationContext
+    /** Resolved on Media3's playback thread, where the data source factory runs: no disk I/O on the main looper. */
+    private val downloads by lazy { downloadsDir(appContext) }
     private val handler = Handler(Looper.getMainLooper())
     private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
     private val workers = Executors.newCachedThreadPool { runnable -> Thread(runnable, "twicc-tts-ending").apply { isDaemon = true } }
@@ -164,7 +171,7 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
         val fullDownload: Boolean) {
         val mediaId = "${resource.readingId}/${resource.generation}"
         val cancelled = AtomicBoolean()
-        /** play() came before READY and waits for it to take the focus. */
+        /** A full download: play() came before READY, and READY starts the player. */
         var playOnReady = false
         var started = false
         var settling = false
@@ -187,6 +194,7 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
                     Player.STATE_BUFFERING -> feedback(PlayerSignal.Buffering)
                     Player.STATE_READY -> if (reading.playOnReady) {
                         reading.playOnReady = false
+                        // A focus kept through the download is still held; otherwise it is requested now.
                         if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
                     }
                     Player.STATE_ENDED -> settle(reading, drained = true)
@@ -246,8 +254,11 @@ class TtsPlayer(context: Context, renderersFactory: RenderersFactory = DefaultRe
     override fun play(readingId: String, generation: Long) {
         checkOwner()
         current?.takeIf { it.resource.readingId == readingId && it.resource.generation == generation && active(it) }?.let { reading ->
-            if (focusAt(reading.fullDownload, focus != null) == FocusMoment.READY && player.playbackState != Player.STATE_READY) reading.playOnReady = true
-            else if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
+            if (playAt(reading.fullDownload, player.playbackState == Player.STATE_READY) == PlayMoment.READY) {
+                // A focus still held from the previous reading stays held through the download; none is requested yet.
+                handler.removeCallbacks(releaseFocus)
+                reading.playOnReady = true
+            } else if (holdFocus()) player.play() else settle(reading, drained = false, refused = true)
         }
     }
     private fun holdFocus(): Boolean {

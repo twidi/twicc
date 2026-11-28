@@ -123,18 +123,26 @@ it. A cached stream is never paced: the switch changes nothing there.
   - if `unpaced`, `TtsAudioDataSource.open` downloads the whole body into a temporary file, then
     serves the reads from that file with a known length, and deletes it on close. The file lives
     in a dedicated subdirectory of the app cache directory, injected through `TtsPlayer` (the data
-    source has no `Context`). The service sweeps that subdirectory when it starts (files left by a
-    process death). The download stops on cancellation (`cancelAudio` cancels the call; the
+    source has no `Context`). Each download creates that subdirectory again first: Android can
+    clear the cache at any time. The service sweeps that subdirectory when it starts (files left by
+    a process death), on its worker thread: no disk I/O runs on the main looper. The sweep keeps the
+    files of the current process (their name prefix), so it never removes a download that runs.
+    The download stops on cancellation (`cancelAudio` cancels the call; the
     `cancelled` flag is checked between reads). A local write failure (full disk) is a
     `TtsUiException` with a new key, selected in `android/i18n/messages.json`; it must not read as
     "Could not reach TwiCC";
   - if not `unpaced` (a server that predates this change), the read stays progressive, as today: a
     paced body read whole would delay the sound by the whole audio duration. The focus rule below
     still applies; READY then comes after the first bytes, so the delay is negligible;
+  - player start during a full download: `play()` starts the player only when it is ready (the
+    download is complete). If the player is already ready, `play()` starts it at once. Media3 fails
+    a reading that stays buffering with `playWhenReady` set for 10 minutes (`StuckPlayerException`),
+    so `playWhenReady` is never set during the download;
   - audio focus during a full download: a focus already held (the `FOCUS_RELEASE_DELAY_MS` window
-    after the previous reading) is kept through the download, so other media does not resume
-    between two messages. If no focus is held, it is taken when the player is ready (the download
-    is complete), not at `play()`: other media keeps playing during the silent download.
+    after the previous reading) is kept through the download (`play()` cancels its delayed
+    release), so other media does not resume between two messages. If no focus is held, it is
+    taken when the player is ready, not at `play()`: other media keeps playing during the silent
+    download.
 - Preference off: today's progressive read, focus at `play()`.
 - Errors keep today's mapping: an exception in `open()` reaches `onPlayerError`, then `settle`,
   then `speechEndResult`.

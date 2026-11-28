@@ -18,6 +18,7 @@ import java.time.format.DateTimeFormatterBuilder
 class TtsService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     // Release each owned resource before closing its transport. Neither operation blocks the main looper.
+    // The start-time sweep of the speech downloads runs here too.
     private val workers = Executors.newSingleThreadExecutor()
     private lateinit var notification: TtsNotification
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -35,7 +36,8 @@ class TtsService : Service() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        TtsPlayer.sweepDownloads(TtsPlayer.downloadsDir(this))
+        // Disk I/O stays off the main looper. The sweep keeps this process's own downloads.
+        workers.execute { TtsPlayer.sweepDownloads(TtsPlayer.downloadsDir(this)) }
         notification = TtsNotification(this)
         val power = getSystemService(PowerManager::class.java)
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TwiCC:NativeTts").apply { setReferenceCounted(false) }

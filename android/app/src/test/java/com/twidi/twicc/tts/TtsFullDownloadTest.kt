@@ -62,6 +62,18 @@ class TtsFullDownloadTest {
         assertEquals(0, downloads.listFiles()!!.size)
     }
 
+    @Test fun clearedDownloadsDirectoryIsCreatedAgain() = fixture { server, connection ->
+        // Android can clear the app cache while the player lives: the next download recreates the directory.
+        val downloads = folder.newFolder("downloads")
+        assertTrue(downloads.delete())
+        server.enqueue(response(unpaced = true))
+        val source = source(connection, downloads)
+        assertEquals(audio.size.toLong(), source.openBody())
+        assertArrayEquals(audio, source.readAll())
+        source.close()
+        assertEquals(0, downloads.listFiles()!!.size)
+    }
+
     @Test fun unheaderedResponseStaysProgressive() = fixture { server, connection ->
         val downloads = folder.newFolder("downloads")
         server.enqueue(response(unpaced = false))
@@ -107,19 +119,34 @@ class TtsFullDownloadTest {
     @Test fun sweepRemovesLeftoverDownloads() {
         val downloads = folder.newFolder("downloads")
         File(downloads, "speech1.audio").writeBytes(audio)
-        File(downloads, "speech2.audio").writeBytes(audio)
+        File(downloads, "speech-0123abcd-2.audio").writeBytes(audio)
         TtsPlayer.sweepDownloads(downloads)
         assertEquals(0, downloads.listFiles()!!.size)
         TtsPlayer.sweepDownloads(File(folder.root, "missing"))
     }
 
-    @Test fun heldFocusIsKeptDuringTheDownload() {
-        assertEquals(FocusMoment.IMMEDIATE, focusAt(fullDownload = true, held = true))
-        assertEquals(FocusMoment.IMMEDIATE, focusAt(fullDownload = false, held = true))
+    @Test fun sweepKeepsTheDownloadsOfThisProcess() = fixture { server, connection ->
+        // The sweep runs on a worker thread: a download that already runs must survive it.
+        val downloads = folder.newFolder("downloads")
+        File(downloads, "speech1.audio").writeBytes(audio)
+        server.enqueue(response(unpaced = true))
+        val source = source(connection, downloads)
+        source.openBody()
+        TtsPlayer.sweepDownloads(downloads)
+        assertTrue(downloads.listFiles()!!.single().name.startsWith(TtsPlayer.DOWNLOAD_PREFIX))
+        assertArrayEquals(audio, source.readAll())
+        source.close()
+        assertEquals(0, downloads.listFiles()!!.size)
     }
 
-    @Test fun focusWaitsForReadyWhenNoneIsHeld() {
-        assertEquals(FocusMoment.READY, focusAt(fullDownload = true, held = false))
-        assertEquals(FocusMoment.IMMEDIATE, focusAt(fullDownload = false, held = false))
+    @Test fun fullDownloadStartsThePlayerOnlyAtReady() {
+        // With playWhenReady set during a long download, Media3 fails the reading as a stuck buffering.
+        assertEquals(PlayMoment.READY, playAt(fullDownload = true, ready = false))
+        assertEquals(PlayMoment.IMMEDIATE, playAt(fullDownload = true, ready = true))
+    }
+
+    @Test fun progressiveReadingStartsThePlayerAtOnce() {
+        assertEquals(PlayMoment.IMMEDIATE, playAt(fullDownload = false, ready = false))
+        assertEquals(PlayMoment.IMMEDIATE, playAt(fullDownload = false, ready = true))
     }
 }

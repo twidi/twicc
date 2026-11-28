@@ -57,7 +57,8 @@ class TtsPlaybackTest {
     }
     private inner class Harness(val file: String = "three-tones.pcm", val contentType: String = "audio/pcm;rate=16000;channels=1",
         val ending: String? = "complete", val cut: Boolean = false, val unauthorized: Boolean = false,
-        val endingUnauthorized: Boolean = false, val noHeaders: Boolean = false) : AutoCloseable {
+        val endingUnauthorized: Boolean = false, val noHeaders: Boolean = false,
+        val fullDownload: Boolean = false, val unpaced: Boolean = false) : AutoCloseable {
         val expected = instrumentation.context.assets.open(file).use { it.readBytes() }
         val server = MockWebServer()
         val requests = CopyOnWriteArrayList<RecordedRequest>()
@@ -89,6 +90,7 @@ class TtsPlaybackTest {
                     if (unauthorized) return MockResponse().setResponseCode(401)
                     if (noHeaders) return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                     return MockResponse().setHeader("Content-Type", contentType)
+                        .apply { if (unpaced) setHeader("X-TwiCC-TTS-Unpaced", "1") }
                         .setChunkedBody(Buffer().write(expected), 797)
                         .throttleBody((expected.size / 3).toLong(), 1700, TimeUnit.MILLISECONDS)
                         .apply { if (cut) setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY) }
@@ -115,7 +117,7 @@ class TtsPlaybackTest {
                 created = TtsPlayer(context, object : DefaultRenderersFactory(context) {
                     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
                         DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(output)).build()
-                })
+                }, fullDownload = { fullDownload }) // Never the device's tts_platform preference.
             }
             player = created!!
         }
@@ -320,6 +322,24 @@ class TtsPlaybackTest {
                 }
                 assertTrue("Second reading must settle: $signals", ended.await(15, TimeUnit.SECONDS))
                 assertEquals(PlayerSignal.Ended(true), signals.filterIsInstance<PlayerSignal.Ended>().single())
+                assertTrue("Other media must regain focus: ${media.changes}",
+                    media.resumed.await(TtsPlayer.FOCUS_RELEASE_DELAY_MS + 3000, TimeUnit.MILLISECONDS))
+                media.assertPausedThenResumed()
+            }
+        }
+    }
+    @Test fun fullDownloadStartsThePlayerAndTakesTheFocusOnlyOnceTheAudioIsDownloaded() {
+        OtherMedia().use { media ->
+            Harness(fullDownload = true, unpaced = true).use { h ->
+                h.start()
+                // The throttled body takes about 3.4 s: play() waits for READY, so other media plays on meanwhile.
+                assertFalse("Other media must play on during the download: ${media.changes}", media.paused.await(1500, TimeUnit.MILLISECONDS))
+                assertFalse(h.signals.contains(PlayerSignal.Started))
+                assertTrue("Other media must pause once the audio is ready: ${media.changes}", media.paused.await(8, TimeUnit.SECONDS))
+                assertEquals(PlayerSignal.Ended(true), h.awaitEnd())
+                assertArrayEquals(h.expected, h.output.captured())
+                assertEquals(1, h.signals.count { it == PlayerSignal.Started })
+                assertTrue(h.requests.single { it.method == "GET" && !it.path!!.endsWith("ending/") }.path!!.endsWith("?buffered=1"))
                 assertTrue("Other media must regain focus: ${media.changes}",
                     media.resumed.await(TtsPlayer.FOCUS_RELEASE_DELAY_MS + 3000, TimeUnit.MILLISECONDS))
                 media.assertPausedThenResumed()
