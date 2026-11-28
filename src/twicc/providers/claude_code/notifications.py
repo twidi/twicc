@@ -17,6 +17,10 @@ _SUMMARY_OPEN_TAG = '<summary>'
 _SUMMARY_CLOSE_TAG = '</summary>'
 _RE_TASK_ID = re.compile(r'<task-id>([^<]+)</task-id>')
 _RE_TOOL_USE_ID = re.compile(r'<tool-use-id>([^<]+)</tool-use-id>')
+# "Monitor started (task <id>, …" — a Monitor call's result text; the only
+# place a subagent's Monitor result names its task (no ``toolUseResult``).
+MONITOR_STARTED_PREFIX = 'Monitor started (task '
+MONITOR_STARTED_RE = re.compile(r"\bMonitor started \(task ([^,\s)]+),", re.IGNORECASE)
 
 
 def _extract_task_notification_fields(xml_str: str) -> tuple[str | None, str | None, str]:

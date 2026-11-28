@@ -467,8 +467,7 @@ NESTED_MONITOR = "repl_efca394d-a877-47ae-bc7a-d1e80528328b"
 def test_nested_monitor_result_indexes_its_task(db):
     """A tick written as a user message after the synthetic Monitor result joins the nested card.
 
-    (Ticks written as ``queued_command`` attachments are not linked for any
-    Monitor today, Code Mode or not: out of scope here.)
+    The ``queued_command`` attachment shape of a tick: ``test_claude_monitor_fragments.py``.
     """
     records = [record for record in fixture_records("agent_web_monitor_image.jsonl") if record["_srcLine"] in (118, 119)]
     tick = {

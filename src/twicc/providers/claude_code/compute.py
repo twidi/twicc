@@ -125,6 +125,8 @@ from .notifications import (
     _extract_task_notification_fields,  # noqa: F401 - compatibility re-export
     _parse_task_notification,
     _is_misrouted_task_result,
+    MONITOR_STARTED_PREFIX,
+    MONITOR_STARTED_RE,
     parse_queue_completion,
 )
 from .subagent_meta import read_subagent_meta, read_subagent_metas, subagents_dir_for_file
@@ -1447,29 +1449,51 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     # Extraction
     # ------------------------------------------------------------------
 
-    def _index_monitor_task(self, parsed_json: dict) -> None:
-        """Index a Monitor result's ``taskId`` → tool_use id (no content rewrite).
+    def _index_monitor_task(self, parsed_json: dict, session_id: str) -> None:
+        """Index a Monitor result's task id → tool_use id (no content rewrite).
 
-        Keyed by the line's own ``sessionId``, like the readers of the map in
-        the task-notification branches.
+        The task id is ``toolUseResult.taskId`` when the line has one (top-level
+        sessions), else the ``Monitor started (task <id>, …`` text of a
+        non-error result (subagent files never carry ``toolUseResult``).
+        Keyed by the TwiCC ``session_id`` of the compute hooks, like the other
+        live state maps (a subagent's lines carry the parent's ``sessionId``).
         """
-        session_id = parsed_json.get('sessionId')
-        if not isinstance(session_id, str) or not session_id:
+        blocks = get_message_content_list(parsed_json, 'user')
+        if not blocks:
             return
         tool_use_result = parsed_json.get('toolUseResult')
-        if not isinstance(tool_use_result, dict):
-            return
-        task_id = tool_use_result.get('taskId')
-        if not isinstance(task_id, str) or not task_id:
-            return
-        for block in get_message_content_list(parsed_json, 'user') or ():
+        task_id = tool_use_result.get('taskId') if isinstance(tool_use_result, dict) else None
+        for block in blocks:
             if (
-                isinstance(block, dict)
-                and block.get('type') == 'tool_result'
-                and isinstance(block.get('tool_use_id'), str)
+                not isinstance(block, dict)
+                or block.get('type') != 'tool_result'
+                or not isinstance(block.get('tool_use_id'), str)
             ):
-                self._monitor_task_to_tool_use_id.setdefault(session_id, {})[task_id] = block['tool_use_id']
-                break
+                continue
+            if not isinstance(task_id, str) or not task_id:
+                if block.get('is_error'):
+                    continue
+                content = block.get('content')
+                if isinstance(content, list):
+                    content = next(
+                        (part.get('text') for part in content
+                         if isinstance(part, dict) and part.get('type') == 'text'),
+                        None,
+                    )
+                # ``startswith`` first: this runs on every tool_result line.
+                if not isinstance(content, str) or not content.startswith(MONITOR_STARTED_PREFIX):
+                    continue
+                match = MONITOR_STARTED_RE.match(content)
+                if match is None:
+                    continue
+                # A task id is unique: the first result naming it is its
+                # Monitor's, a later text echo must not steal its ticks.
+                self._monitor_task_to_tool_use_id.setdefault(session_id, {}).setdefault(
+                    match.group(1), block['tool_use_id'],
+                )
+                return
+            self._monitor_task_to_tool_use_id.setdefault(session_id, {})[task_id] = block['tool_use_id']
+            return
 
     # ------------------------------------------------------------------
     # Code Mode (design doc 2026-11-28-claude-code-mode-display-design.md)
@@ -1572,7 +1596,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             return None
         parsed_json['twiccOriginalContent'] = original
         parsed_json['twiccCodeModeContent'] = True
-        self._index_monitor_task(parsed_json)
+        self._index_monitor_task(parsed_json, session_id)
         return orjson.dumps(parsed_json).decode('utf-8')
 
     def _resolve_repl_eval(self, session_id: str, eval_id: int | None, line_num: int, *, live: bool) -> str | None:
@@ -1764,9 +1788,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         #      (XML carries only ``<task-id>`` + ``<event>``,
         #      ``tool_use_id`` resolved via the session-scoped map);
         #   5. ``attachment`` (queued_command / task-notification)
-        #      variants of the same notifications — task results rewritten
-        #      like step 4, terminals into a synthetic tool_result
-        #      carrying ``twiccMonitorTerminal=True``;
+        #      variants of the same notifications — task results and
+        #      Monitor fragments rewritten like step 4, terminals into a
+        #      synthetic tool_result carrying ``twiccMonitorTerminal=True``;
         #   6. CLI local command outputs wrapped in
         #      ``<local-command-stdout/stderr>`` tags.
         # Steps 4, 5, and 6 are normalised in place into the regular
@@ -1866,7 +1890,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # attached to the original tool_use_id. No content rewrite here —
         # only the map is populated.
         if entry_type == 'user':
-            self._index_monitor_task(parsed_json)
+            self._index_monitor_task(parsed_json, session_id)
 
         # --- task-notification XML (three flavours, dispatched by
         # _parse_task_notification — see its docstring for the format
@@ -1931,8 +1955,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                                     'twiccMonitorTerminal': True,
                                 }]
                                 parsed_json['twiccMonitorTerminal'] = True
-                                session_id = parsed_json.get('sessionId')
-                                if isinstance(session_id, str) and note.task_id:
+                                if note.task_id:
                                     self._monitor_task_to_tool_use_id.get(
                                         session_id, {}
                                     ).pop(note.task_id, None)
@@ -1941,12 +1964,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             # --- Monitor task notification fragment ---
                             # No <tool-use-id> in the XML, but <task-id> resolvable
                             # via the session-scoped map and <event> present.
-                            session_id = parsed_json.get('sessionId')
-                            if (
-                                isinstance(session_id, str)
-                                and note.task_id
-                                and note.event
-                            ):
+                            if note.task_id and note.event:
                                 mapped = (
                                     self._monitor_task_to_tool_use_id
                                     .get(session_id, {})
@@ -1972,7 +1990,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             # never a launch ack, and flagging it would flip a
                             # foreground launching link to background (see
                             # create_agent_link_from_tool_result).
-                            if note.task_id and not note.tool_use_id:
+                            if note.task_id and not note.tool_use_id and not note.event:
                                 launch_tool_use_id = _agent_launch_tool_use_id_from_sidecar(
                                     session_id, note.task_id,
                                 )
@@ -2032,14 +2050,16 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # --- attachment queued_command task-notification ---
         # Same notifications as the user_message variant above (a given
         # notification lands as exactly one of the two shapes, depending on
-        # when it arrives), so the same two rewrites apply:
+        # when it arrives), so the same rewrites apply:
         #   - task result (agent/workflow completion) → synthetic
         #     user/tool_result row on the launching tool_use, with
         #     agentId/isAsync surfaced in toolUseResult;
         #   - Monitor / background-command terminal → synthetic terminal
         #     tool_result that compute_link_extra will flag with
         #     is_terminated:true; non-"completed" statuses surface as
-        #     ToolResultLink.error through extract_tool_result_info.
+        #     ToolResultLink.error through extract_tool_result_info;
+        #   - Monitor fragment (<task-id> + <event>, no <tool-use-id>) →
+        #     regular tool_result row on the Monitor call.
         if entry_type == 'attachment':
             attachment = parsed_json.get('attachment')
             if (
@@ -2121,16 +2141,37 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
 
                                 # Purge the per-task map entry: this Monitor's stream is
                                 # complete, no more fragments will arrive.
-                                session_id = parsed_json.get('sessionId')
-                                if (
-                                    isinstance(session_id, str)
-                                    and isinstance(terminal_task_id, str)
-                                ):
+                                if isinstance(terminal_task_id, str):
                                     self._monitor_task_to_tool_use_id.get(
                                         session_id, {}
                                     ).pop(terminal_task_id, None)
 
                                 return orjson.dumps(parsed_json).decode('utf-8')
+
+                            # --- Monitor task notification fragment ---
+                            # Same as the user_message variant above: no
+                            # <tool-use-id>, the Monitor call is found through
+                            # the session-scoped <task-id> map.
+                            if note.task_id and note.event:
+                                mapped = (
+                                    self._monitor_task_to_tool_use_id
+                                    .get(session_id, {})
+                                    .get(note.task_id)
+                                )
+                                if mapped:
+                                    original_entry = orjson.dumps(parsed_json).decode('utf-8')
+                                    parsed_json['type'] = 'user'
+                                    parsed_json['message'] = {
+                                        'role': 'user',
+                                        'content': [{
+                                            'type': 'tool_result',
+                                            'tool_use_id': mapped,
+                                            'content': note.event,
+                                        }],
+                                    }
+                                    parsed_json['twiccOriginalEntry'] = original_entry
+                                    parsed_json.pop('attachment', None)
+                                    return orjson.dumps(parsed_json).decode('utf-8')
 
                             # --- Orphan agent notification (no <tool-use-id>) ---
                             # Same case as the user_message variant above: the
@@ -2138,7 +2179,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             # has no launching tool_use to reference. Resolve it
                             # from the .meta.json sidecar; no ``isAsync`` (never
                             # a launch ack — see the user_message branch).
-                            if note.task_id and not note.tool_use_id:
+                            if note.task_id and not note.tool_use_id and not note.event:
                                 launch_tool_use_id = _agent_launch_tool_use_id_from_sidecar(
                                     session_id, note.task_id,
                                 )

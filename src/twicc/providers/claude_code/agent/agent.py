@@ -60,6 +60,7 @@ from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
+from twicc.providers.claude_code.notifications import MONITOR_STARTED_RE
 from twicc.providers.helpers import AgentSettings
 from twicc.providers.stop_errors import claude_stop_error
 from twicc.server_env import strip_django_settings_env
@@ -100,7 +101,6 @@ _RG_REPLACE_DENY_REASON = (
     "`-rln` -> `-ln`)."
 )
 
-_MONITOR_STARTED_RE = re.compile(r"\bMonitor started \(task ([^,\s)]+),", re.IGNORECASE)
 # "Output is being written to: <path>." in a background Bash tool result.
 _BASH_OUTPUT_PATH_RE = re.compile(r"Output is being written to: (\S+?)\.?(?:\s|$)")
 # Bound of the tool_use id -> (parent, command) map (spec §5.2).
@@ -2246,14 +2246,14 @@ class ClaudeCodeAgent(BaseAgent):
             for block in msg.content:
                 if not isinstance(block, ToolResultBlock) or block.is_error:
                     continue
-                match = _MONITOR_STARTED_RE.match(self._message_content_text([block]))
+                match = MONITOR_STARTED_RE.match(self._message_content_text([block]))
                 if match is None:
                     continue
                 record = self._live_shell_tasks.get(match.group(1))
                 if record is not None and record.tool_use_id == block.tool_use_id:
                     task_id = match.group(1)
                     break
-        if isinstance(task_id, str) and _MONITOR_STARTED_RE.search(text):
+        if isinstance(task_id, str) and MONITOR_STARTED_RE.search(text):
             # Its ``local_bash`` task_started came first. A record already
             # gone means its terminal event came first too: a Monitor that
             # ends within milliseconds beats its own acknowledgement. Tracking
