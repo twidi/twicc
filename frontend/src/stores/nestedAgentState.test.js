@@ -100,6 +100,8 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         tryFinalizePendingBinding() {},
         _tryLinkPeerDelivery() {},
         refreshSessionToolStates: async () => {},
+        _noteSessionEntered() {},
+        readStaleSubagentRowsOfRoot() {},
     })
     return store
 }
@@ -622,4 +624,15 @@ test('fetchSubagentsState applied: the row patch never calls updateSession', asy
     assert.deepEqual(rowCostsOf(store.sessions.child), [null, 3, 3])
     assert.deepEqual(rowCostsOf(store.sessions.other), [4, null, 4])
     assert.equal(updates, 0)
+})
+
+test('fetchSubagentsState reads the stale subagent rows of the root once its answer is known, on both paths', async () => {
+    for (const unavailable of [true, false]) {
+        const store = makeStore({ fetches: unavailable ? [] : [okResponse([])] })
+        if (unavailable) store.sessions.root.unavailable_reason = 'any_reason'
+        const reads = []
+        store.readStaleSubagentRowsOfRoot = rootId => { reads.push([rootId, store.localState.agentLoaded[rootId]]) }
+        await store.fetchSubagentsState('p', 'root')
+        assert.deepEqual(reads, [['root', true]], unavailable ? 'unavailable root' : 'snapshot read')
+    }
 })

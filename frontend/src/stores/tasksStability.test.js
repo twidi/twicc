@@ -19,7 +19,7 @@ const useTasks = defineStore('tasks-stability-test', {
     state: () => ({ sessions: { main: { id: 'main', tasks: copy(tasks), total_cost: 0 } },
         localState: { agentRunStates: {}, sessions: {} } }),
     actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
-        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {} },
+        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {} },
 })
 const fixture = () => useTasks(createPinia())
 

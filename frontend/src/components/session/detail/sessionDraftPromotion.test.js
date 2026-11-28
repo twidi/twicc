@@ -17,7 +17,7 @@ test('a session opened empty keeps both turns through live item deliveries', asy
     let fetched = false
     const store = {
         getSession: () => row, areSessionItemsFetched: () => fetched,
-        fetchToolStates: async () => {}, markItemsLive() {},
+        fetchToolStates: async () => {}, readStaleSubagentRow() {}, markItemsLive() {},
         addSessionItems: (_, items) => history.push(...items),
     }
     const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, store,
@@ -50,7 +50,7 @@ test('first lines start history loading after a ready session opens empty', asyn
     const scope = effectScope(), loads = []
     let fetched = false
     const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
-        store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {} },
+        store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
         sessionActive: ref(false), scrollerRef: ref(null),
     }
@@ -73,7 +73,7 @@ test('a session whose history is unavailable loads nothing until the reason clea
     const scope = effectScope(), loads = [], unavailableReason = ref('any_reason')
     let fetched = false
     const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason,
-        store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {} },
+        store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
         sessionActive: ref(false), scrollerRef: ref(null),
     }
@@ -93,7 +93,7 @@ test('promoting a stable draft record loads its real history without waiting for
     const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId: 'parent' })
     const scope = effectScope(), loads = []
     const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
-        store: { areSessionItemsFetched: () => false, fetchToolStates: async () => {} },
+        store: { areSessionItemsFetched: () => false, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => loads.push(line),
         sessionActive: ref(false), scrollerRef: ref(null),
     }
@@ -115,7 +115,7 @@ test('draft promotion and compute readiness share one history load', async () =>
         const scope = effectScope(), loads = []
         let fetched = false
         const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
-            store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {} },
+            store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
             beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
             sessionActive: ref(false), scrollerRef: ref(null),
         }
@@ -138,6 +138,28 @@ test('draft promotion and compute readiness share one history load', async () =>
             await nextTick()
             await nextTick()
             assert.deepEqual(loads, [4, 5], 'a real later recompute still refreshes history')
+        } finally { scope.stop() }
+    }
+})
+
+test('opening a subagent tab whose row is present reads its stale row once; a root tab does not', async () => {
+    for (const [parentSessionId, ready, expected] of [['parent', true, ['s']], ['parent', false, ['s']], [null, true, []]]) {
+        const row = reactive({ id: 's', draft: false, last_line: 0, compute_version_up_to_date: ready })
+        const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId })
+        const scope = effectScope(), reads = []
+        const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
+            store: { areSessionItemsFetched: () => false, fetchToolStates: async () => {}, readStaleSubagentRow: id => reads.push(id) },
+            beginRevealFlow: () => () => {}, loadSessionData: async () => {}, sessionActive: ref(false), scrollerRef: ref(null),
+        }
+        try {
+            scope.run(() => new Function(...Object.keys(deps), source.slice(start, end))(...Object.values(deps)))
+            await nextTick()
+            assert.deepEqual(reads, expected, `parent ${parentSessionId}, ready ${ready}`)
+            // A later frame of the same tab (the watcher fires again, the session did not change).
+            row.compute_version_up_to_date = !ready
+            await nextTick()
+            await nextTick()
+            assert.deepEqual(reads, expected, 'later frames of the same tab read nothing more')
         } finally { scope.stop() }
     }
 })

@@ -67,7 +67,7 @@ function mount(t, { initialLoading = false, height = 140, more = true, initialSe
         ...updateActions,
         $patch(apply) { apply({ sessions }) },
         _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
-        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
+        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
         getScopeSessionList: scope => ({ get members() { return Object.values(sessions).filter(s => !scope.projectIds || scope.projectIds.includes(s.project_id)) } }), getProjectScopeIds: id => [id],
         hasMoreSessions: id => localState.projects[id]?.hasMoreSessions ?? true, areSessionsLoading: id => localState.projects[id]?.sessionsLoading ?? false,
         setDisplayedSessionIds() {}, $onAction() {},

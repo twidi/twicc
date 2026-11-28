@@ -29,7 +29,7 @@ const useFixture = defineStore('session-snapshot-stability', {
     actions: { ...actions, _cleanStaleChildSynthetics() { this.cleanups++ },
         refreshSessionToolStates() { this.refreshes++; return Promise.resolve() },
         _hydrateSessionLayoutFromPersisted() { this.hydrations++ },
-        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {} },
+        tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {} },
 })
 const fixture = () => useFixture(createPinia())
 

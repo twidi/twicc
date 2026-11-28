@@ -947,6 +947,11 @@ watch([() => props.sessionId, session, () => session.value?.draft, () => session
 
     if (!newSession) return
 
+    // A subagent tab opens: read its row once if a reconnect marked it stale
+    // (store.markSubagentRowsAfterReconnect). Before the compute gate: a tab
+    // "being prepared" needs the fresh row to leave that state.
+    if (sessionChanged && props.parentSessionId) store.readStaleSubagentRow(newSessionId)
+
     // Don't load data for draft sessions (they have no items yet)
     if (newSession.draft || isLaunchedEphemeral(newSession)) {
         return

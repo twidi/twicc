@@ -69,9 +69,12 @@ let deferred = false
  * Act on a `resync_required` frame. Idempotent: repeated frames while a reload
  * is already pending do nothing.
  * @param {string} [reason] - Why the server broke the stream (for the toast).
+ * @returns {'reload'|'defer'|'ask'|null} The action taken, or null while a
+ *   deferred reload is pending. On `ask` the page stays open: the caller runs
+ *   the repairs a reconnect runs.
  */
 export function handleResyncRequired(reason) {
-    if (deferred) return
+    if (deferred) return null
 
     const action = decideResyncAction({
         visible: document.visibilityState === 'visible',
@@ -83,7 +86,7 @@ export function handleResyncRequired(reason) {
 
     if (action === 'reload') {
         reloadNow()
-        return
+        return action
     }
 
     if (action === 'defer') {
@@ -93,13 +96,14 @@ export function handleResyncRequired(reason) {
             document.removeEventListener('visibilitychange', onVisible)
             reloadNow()
         })
-        return
+        return action
     }
 
     // 'ask' — a second loss inside the cooldown. Reloading again would very
     // likely loop, so stop and surface it. Persistent on purpose: until the
     // page is reloaded this tab shows stale data, and that must not scroll away.
     showResyncToast()
+    return action
 }
 
 function showResyncToast() {
@@ -124,7 +128,7 @@ function showResyncToast() {
             title: i18n.global.t('session.resync.title'),
             duration: Infinity,
         })
-    })
+    }).catch(error => console.error('Failed to show the resync toast:', error))
 }
 
 /** Test seam: forget the pending-reload latch. */

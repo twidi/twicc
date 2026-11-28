@@ -10,6 +10,10 @@ const RETRY_BASE_DELAY_MS = 1000
 
 let isReconciling = false
 let needsReconcileAfter = false
+// A real reconnect that arrives during a reconciliation (first connect
+// included): the run in progress must still do the reconnect-only post-steps.
+// Sticky until those steps use it.
+let pendingRealReconnect = false
 
 export function useReconciliation() {
     const store = useDataStore()
@@ -32,6 +36,7 @@ export function useReconciliation() {
         if (isReconciling) {
             // A reconciliation is already in progress, mark that we need another one after
             needsReconcileAfter = true
+            if (isReconnection) pendingRealReconnect = true
             return
         }
 
@@ -70,10 +75,33 @@ export function useReconciliation() {
         // officially-finished tools stop spinning.
         await store.refreshAllLoadedToolStates()
 
+        // The subagent rows without loaded items missed every field during the
+        // outage (design 2026-11-28-statistics-refresh-traffic §4.5.2). Only
+        // after a real outage: a first connect loaded them fresh.
+        const realReconnect = isReconnection || pendingRealReconnect
+        pendingRealReconnect = false
+        if (realReconnect) store.markSubagentRowsAfterReconnect()
+
         // Items are now in sync — audit in-flight sends whose error frame
         // may have been lost while the WebSocket was down (send-failure
         // recovery: resolve the delivered ones, surface the lost ones).
         store.auditAllLoadedInflightSends()
+    }
+
+    /**
+     * Called when a `resync_required` frame keeps the page open (its "ask"
+     * state): the server dropped frames, but no reload rebuilds the state. Run
+     * the repairs of a reconnect that need no change-set (design §4.5.2): the
+     * sweep of the loaded sessions, their tool states, and the subagent rows
+     * without loaded items. Not the full reconciliation.
+     */
+    async function onResyncKept() {
+        const sweepFailed = await sweepLoadedSessions(store)
+        if (sweepFailed.length) {
+            console.warn('Resync sweep: coverage still incomplete for', sweepFailed)
+        }
+        await store.refreshAllLoadedToolStates()
+        store.markSubagentRowsAfterReconnect()
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -373,6 +401,7 @@ export function useReconciliation() {
 
     return {
         onReconnected,
+        onResyncKept,
         // Expose for debugging/testing
         get isReconciling() { return isReconciling }
     }

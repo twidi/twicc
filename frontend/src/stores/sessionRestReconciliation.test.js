@@ -33,7 +33,7 @@ function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true
         state: () => ({ sessions: { s: copy(base) }, localState: { agentRunStates: {},
             sessions: { s: { itemsFetched: true } }, projects: { p: copy(projectState) } } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
-            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
+            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
             _ensureProjectLocalState(id) { return this.localState.projects[id] },
             _fetchSessionsPage: fetchPage ?? (async () => copy(result)),
         },

@@ -40,6 +40,8 @@ const metadata = transcript.map(({ content, ...item }) => item)
 const copy = value => JSON.parse(JSON.stringify(value))
 function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quiet } = {}) {
     const requests = []
+    // The reconciliation steps the store runs, in order.
+    const calls = []
     let respond = async url => ({ ok: true, json: async () => copy(url.includes('metadata') ? metadata : transcript) })
     const deps = { i18n, hasContent, getParsedContent, clearParsedContent, setParsedContent, INITIAL_ITEMS_COUNT, DISPLAY_LEVEL, toRaw,
         isLaunchedEphemeral: s => !!s.ephemeral,
@@ -71,10 +73,13 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
                 for (const item of items) this.sessionItems[id][item.line_num - 1] = item
                 this.clearOptimisticMessageIfMatched(id, items)
             },
-            loadProjects: async () => new Set(), loadSessions: async () => new Set(),
+            loadProjects: async () => { calls.push('loadProjects'); return new Set() }, loadSessions: async () => new Set(),
             didSessionsFailToLoad: () => false, didSessionItemsFailToLoad() { return !!this.localState.sessions.s.itemsLoadingError },
-            markNewTailItemsLive() {}, clearSyncBaseline() {}, refreshSessionRecord: async () => true,
-            refreshAllLoadedToolStates: async () => {}, auditAllLoadedInflightSends() {},
+            markNewTailItemsLive() {}, clearSyncBaseline() {},
+            refreshSessionRecord: async id => { calls.push(`refreshSessionRecord:${id}`); return true },
+            refreshAllLoadedToolStates: async () => { calls.push('refreshAllLoadedToolStates') },
+            markSubagentRowsAfterReconnect() { calls.push('markSubagentRowsAfterReconnect') },
+            auditAllLoadedInflightSends() { calls.push('auditAllLoadedInflightSends') },
         },
     })
     const store = useFixture(createPinia())
@@ -83,7 +88,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     store.localState.optimisticMessages.s = optimistic
     const reconciliation = new Function('useDataStore', 'sweepLoadedSessions', 'console',
         `${reconcileSource}; return useReconciliation()`)(() => store, sweepLoadedSessions, quiet)
-    return { store, requests, reconciliation, respond(fn) { respond = fn } }
+    return { store, requests, calls, reconciliation, respond(fn) { respond = fn } }
 }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
@@ -492,4 +497,40 @@ test('a forced retry of a session known unavailable leaves the load in flight al
     assert.equal(local.itemsLoading, false)
     assert.equal(local.itemsFetched, false)
     assert.ok(!local.itemsLoadingError)
+})
+
+test('a real reconnect marks the subagent rows after the tool states; a first connect does not', async () => {
+    const { calls, reconciliation } = fixture({ fetched: true })
+    await reconciliation.onReconnected('p', 's', true)
+    assert.deepEqual(calls.slice(-3),
+        ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'auditAllLoadedInflightSends'])
+    calls.length = 0
+    await reconciliation.onReconnected('p', 's', false)
+    assert.ok(calls.includes('refreshAllLoadedToolStates'))
+    assert.ok(!calls.includes('markSubagentRowsAfterReconnect'))
+})
+
+test('a real reconnect during a first-connect reconciliation still marks the subagent rows, once', async () => {
+    const { store, calls, reconciliation } = fixture({ fetched: true })
+    const gate = deferred()
+    const loadProjects = store.loadProjects
+    store.loadProjects = async () => { await gate.promise; return loadProjects() }
+    const first = reconciliation.onReconnected('p', 's', false)
+    await Promise.resolve()
+    assert.equal(reconciliation.isReconciling, true)
+    await reconciliation.onReconnected('p', 's', true)
+    gate.resolve()
+    await first
+    assert.equal(calls.filter(call => call === 'markSubagentRowsAfterReconnect').length, 1)
+    store.loadProjects = loadProjects
+    calls.length = 0
+    await reconciliation.onReconnected('p', 's', false)
+    assert.ok(!calls.includes('markSubagentRowsAfterReconnect'), 'the sticky flag clears once used')
+})
+
+test('onResyncKept runs the sweep, the tool states and the marks, not the full reconciliation', async () => {
+    const { calls, reconciliation } = fixture({ fetched: true })
+    assert.equal(reconciliation.onResyncKept.length, 0)
+    await reconciliation.onResyncKept()
+    assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect'])
 })

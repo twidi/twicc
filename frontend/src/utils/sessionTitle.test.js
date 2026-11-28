@@ -195,7 +195,7 @@ test('renameSession sends a real PATCH even when the current title is unchanged'
     }, getSessionCutoffMs, () => {}, jsonValuesEqual, recordedCostsFor, rowCosts)
     const store = { ...actions, sessions: { s: { title: 'Current', title_origin: 'auto' } },
         localState: { agentRunStates: {}, sessions: {} }, $patch(apply) { apply(this) },
-        _hydrateSessionLayoutFromPersisted() {}, tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
+        _hydrateSessionLayoutFromPersisted() {}, tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
     }
     await store.renameSession('p', 's', 'Current')
     assert.deepEqual(requests, [['/api/projects/p/sessions/s/', 'PATCH', { title: 'Current' }]])

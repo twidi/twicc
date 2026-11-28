@@ -1044,7 +1044,7 @@ export function useWebSocket() {
     watch(() => i18n.global.locale.value, locale => { if (isLocallyPresent()) reportClient({ locale }) })
     const store = useDataStore()
     const route = useRoute()
-    const { onReconnected } = useReconciliation()
+    const { onReconnected, onResyncKept } = useReconciliation()
 
     const reminder = createUpdateReminder({
         storage: localStorage,
@@ -1383,8 +1383,11 @@ export function useWebSocket() {
                 // client and flushed whatever was still queued. We cannot know
                 // what was lost, so the local state is torn in an undescribable
                 // way — the policy (reload, defer to a visible tab, or ask)
-                // lives in utils/resync.js.
-                handleResyncRequired(msg.reason)
+                // lives in utils/resync.js. "Ask" keeps the page open: run the
+                // repairs of a reconnect (sweep, tool states, subagent rows).
+                if (handleResyncRequired(msg.reason) === 'ask') {
+                    onResyncKept().catch(error => console.error('Resync reconciliation failed:', error))
+                }
                 break
             case 'hidden_sessions':
                 // Sent on every connect: the full set of hidden session ids.
@@ -1725,6 +1728,12 @@ export function useWebSocket() {
             case 'statistics_updated': {
                 // The payload carries the changed costs: apply them, read nothing.
                 store.applyStatisticsCosts(msg.sessions || [])
+                break
+            }
+            case 'subagents_changed': {
+                // Subagent rows that `session_updated` skips: re-read the ones in the store.
+                store.refreshSubagentRows(msg.session_ids || [])
+                    .catch(error => console.error('Failed to refresh subagent rows:', error))
                 break
             }
             case 'workflow_changed': {

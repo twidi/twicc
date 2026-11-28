@@ -8,7 +8,7 @@ import { projectEventSegments } from '../utils/chatEvents/segments.js'
 import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEvents/rows.js'
 import { setEventSegmentExpanded } from '../utils/chatEvents/segments.js'
 import { orderCompactItems } from '../utils/chatEvents/placement.js'
-import { refreshStatisticsHome } from '../composables/statisticsRefresh.js'
+import { createStatisticsRefresh, refreshStatisticsHome } from '../composables/statisticsRefresh.js'
 import { metricsCosts, recordStatisticsCosts, recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 import {
     buildProjectActivityIndex,
@@ -186,6 +186,19 @@ const sessionsLoadInFlight = new Map() // projectId -> Promise<Set<sessionId>>
 // Size of the first page of a scope never fetched yet: enough to fill the sidebar.
 // The rest of a normal page (the server's default size) follows in a second request.
 const FIRST_SESSIONS_PAGE_SIZE = 30
+
+// `subagents_changed` (design 2026-11-28-statistics-refresh-traffic §4.5): the
+// announced subagent ids, with the `performance.now()` time of their last
+// announcement. A row that enters the store within SUBAGENT_CHANGE_MEMORY_MS is
+// read once more: a read in flight when the change landed was built before it.
+// Not reactive: nothing displays it.
+const SUBAGENT_CHANGE_MEMORY_MS = 60 * 1000
+const subagentChangeTimes = new Map() // sessionId -> performance.now() of the last announcement
+// Subagent row reads (`_readSubagentRow`): one coalescer per id
+// (`createStatisticsRefresh`), at most SUBAGENT_ROW_READS_MAX GETs in flight
+// over all ids. A read beyond the limit waits in `queue` for a free slot.
+const SUBAGENT_ROW_READS_MAX = 4
+const subagentRowReads = { coalescers: new Map(), active: 0, queue: [] }
 
 // Shared by the conversation's first load and reconnect recovery.
 const sessionHistoryInFlight = new Map() // sessionId -> Promise<boolean>
@@ -750,6 +763,11 @@ export const useDataStore = defineStore('data', {
             // for it. ``agentFetches`` is also bumped by ``clearAgentLinks``: this
             // tells a discard by a newer fetch (never re-issued) from one by a clear.
             agentFetchStarts: {},
+            // { subagentId: true } — subagent rows without loaded items that a
+            // reconnect could not re-read (their root is not in ``agentLoaded``).
+            // A marked row is read once when its root enters ``agentLoaded`` or its
+            // subagent tab opens, then the mark clears (``markSubagentRowsAfterReconnect``).
+            staleSubagentRows: {},
             // sessionId -> { tool_use_id: run_id } for the in-chat "View Workflow" button.
             workflowLinks: {},
 
@@ -1858,6 +1876,8 @@ export const useDataStore = defineStore('data', {
                     if (!jsonValuesEqual(current[key], value)) current[key] = value
                 }
             })
+            // After the patch: the read the entry may start needs the row.
+            if (!prev) this._noteSessionEntered(session.id)
             // A refusal read in flight is older than this reason: it must not overwrite it.
             if (Object.hasOwn(session, 'unavailable_reason')) noteUnavailableReasonUpdate(this.sessions[session.id])
             if (session.hidden && this.localState.sessionEventHistory?.[session.id]) this.clearSessionEventHistory(session.id)
@@ -3438,6 +3458,144 @@ export const useDataStore = defineStore('data', {
                 console.error('Failed to refresh session record:', sessionId, error)
                 return false
             }
+        },
+
+        /**
+         * Re-read the subagent rows a `subagents_changed` frame announces
+         * (design 2026-11-28-statistics-refresh-traffic §4.5.1). Only the ids
+         * with a row in the store are read (`_readSubagentRow`: coalesced per
+         * id, at most SUBAGENT_ROW_READS_MAX in flight). Every id is remembered
+         * for SUBAGENT_CHANGE_MEMORY_MS: a row that enters the store in that
+         * time is read once more (`_noteSessionEntered`).
+         * @param {string[]} ids
+         * @returns {Promise<void>} settles when the reads it started settle (never rejects).
+         */
+        refreshSubagentRows(ids) {
+            const now = performance.now()
+            // Oldest first (re-announced ids move to the end): stop at the first fresh one.
+            for (const [id, at] of subagentChangeTimes) {
+                if (now - at < SUBAGENT_CHANGE_MEMORY_MS) break
+                subagentChangeTimes.delete(id)
+            }
+            const reads = []
+            for (const id of new Set(ids)) {
+                subagentChangeTimes.delete(id)
+                subagentChangeTimes.set(id, now)
+                if (this.sessions[id]) reads.push(this._readSubagentRow(id))
+            }
+            return Promise.all(reads).then(() => {})
+        },
+
+        /**
+         * Called by `updateSession` when it creates a row, after its patch. A row
+         * announced by `subagents_changed` within SUBAGENT_CHANGE_MEMORY_MS (a
+         * read in flight was built before the change) is read once more, through
+         * the per-id read: `refreshSubagentRows` would remember the id again.
+         * @param {string} sessionId
+         */
+        _noteSessionEntered(sessionId) {
+            const at = subagentChangeTimes.get(sessionId)
+            if (at === undefined) return
+            subagentChangeTimes.delete(sessionId)
+            if (performance.now() - at < SUBAGENT_CHANGE_MEMORY_MS) this._readSubagentRow(sessionId)
+        },
+
+        /**
+         * Read one subagent row (`refreshSessionRecord`) with the house
+         * coalescing rule (`createStatisticsRefresh`): one read in flight per
+         * id, one trailing read when a request lands during it. The coalescer of
+         * an id is dropped once no caller waits on it.
+         * @param {string} sessionId
+         * @returns {Promise<void>} never rejects (`refreshSessionRecord` catches).
+         */
+        _readSubagentRow(sessionId) {
+            let entry = subagentRowReads.coalescers.get(sessionId)
+            if (!entry) {
+                entry = { waiting: 0, refresh: createStatisticsRefresh(
+                    () => this._limitSubagentRowRead(() => this.refreshSessionRecord(sessionId))) }
+                subagentRowReads.coalescers.set(sessionId, entry)
+            }
+            entry.waiting++
+            return entry.refresh().finally(() => {
+                if (--entry.waiting === 0 && subagentRowReads.coalescers.get(sessionId) === entry) {
+                    subagentRowReads.coalescers.delete(sessionId)
+                }
+            })
+        },
+
+        /**
+         * Run `read` when one of the SUBAGENT_ROW_READS_MAX slots is free. A
+         * finished read hands its slot to the oldest waiting read directly, so
+         * no new read can take it in between.
+         * @param {() => Promise<*>} read
+         */
+        async _limitSubagentRowRead(read) {
+            if (subagentRowReads.active < SUBAGENT_ROW_READS_MAX) subagentRowReads.active++
+            else await new Promise(resolve => subagentRowReads.queue.push(resolve))
+            try {
+                return await read()
+            } finally {
+                const next = subagentRowReads.queue.shift()
+                if (next) next()
+                else subagentRowReads.active--
+            }
+        },
+
+        /**
+         * After a reconnect (or a `resync_required` that keeps the page open),
+         * repair the subagent rows without loaded items: the reconnect sweep
+         * re-reads only the rows with loaded items (design §4.5.2). A row whose
+         * root (`parent_session_id`) is in `agentLoaded` is read now
+         * (`refreshSubagentRows`); the others are marked in
+         * `localState.staleSubagentRows`, read later by
+         * `readStaleSubagentRowsOfRoot` or `readStaleSubagentRow`.
+         * @returns {Promise<void>} settles when the reads it started settle.
+         */
+        markSubagentRowsAfterReconnect() {
+            const stale = this.localState.staleSubagentRows
+            const reads = []
+            for (const [id, session] of Object.entries(this.sessions)) {
+                const rootId = session?.parent_session_id
+                if (!rootId || this.localState.sessions[id]?.itemsFetched) continue
+                if (this.localState.agentLoaded[rootId]) {
+                    reads.push(id)
+                    delete stale[id]
+                } else {
+                    stale[id] = true
+                }
+            }
+            return reads.length ? this.refreshSubagentRows(reads) : Promise.resolve()
+        },
+
+        /**
+         * Read once the rows of `rootId`'s subagents marked by
+         * `markSubagentRowsAfterReconnect`, then clear their marks. Called when
+         * the root enters `agentLoaded` (`fetchSubagentsState`).
+         * @param {string} rootId
+         * @returns {Promise<void>}
+         */
+        readStaleSubagentRowsOfRoot(rootId) {
+            const stale = this.localState.staleSubagentRows
+            const reads = []
+            for (const id of Object.keys(stale)) {
+                if (this.sessions[id]?.parent_session_id !== rootId) continue
+                delete stale[id]
+                reads.push(this._readSubagentRow(id))
+            }
+            return Promise.all(reads).then(() => {})
+        },
+
+        /**
+         * Read once a subagent row marked by `markSubagentRowsAfterReconnect`,
+         * then clear its mark. Called when its subagent tab opens.
+         * @param {string} sessionId
+         * @returns {Promise<void>}
+         */
+        readStaleSubagentRow(sessionId) {
+            const stale = this.localState.staleSubagentRows
+            if (!stale[sessionId]) return Promise.resolve()
+            delete stale[sessionId]
+            return this._readSubagentRow(sessionId)
         },
 
         /**
@@ -5486,6 +5644,8 @@ export const useDataStore = defineStore('data', {
             // backend refuses): "known, none", so nothing waits on the answer.
             if (getSessionUnavailableReason(id => this.sessions?.[id], sessionId)) {
                 this.localState.agentLoaded[sessionId] = true
+                // The root enters `agentLoaded`: read its subagent rows a reconnect marked.
+                this.readStaleSubagentRowsOfRoot(sessionId)
                 return
             }
             const token = beginAgentFetch(this.localState, sessionId)
@@ -5524,6 +5684,8 @@ export const useDataStore = defineStore('data', {
                 // Gates the Orchestration tab's agent view against a redirect
                 // that would fire before the tree is known.
                 this.localState.agentLoaded[sessionId] = true
+                // The root enters `agentLoaded`: read its subagent rows a reconnect marked.
+                this.readStaleSubagentRowsOfRoot(sessionId)
             }
             if (
                 outcome === 'discarded' && !reissued && this.localState.sessions[sessionId]?.itemsFetched

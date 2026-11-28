@@ -45,7 +45,7 @@ function fixture({ sessions = { s: copy(base) }, apiFetch = async () => { throw 
     const useFixture = defineStore(`statistics-costs-${storeCount++}`, {
         state: () => ({ sessions, localState: { ...agentLinkState(), sessions: {} } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
-            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
+            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
         },
     })
     const store = useFixture(createPinia())
@@ -166,7 +166,7 @@ test('each request of a split first page uses its own start: a payload between t
             sessionsFetched: false, sessionsLoading: false, sessionsLoadingError: false,
             hasMoreSessions: true, oldestSessionMtime: null } } } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
-            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
+            tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
             _ensureProjectLocalState(id) { return this.localState.projects[id] },
         },
     })
