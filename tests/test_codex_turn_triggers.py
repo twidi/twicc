@@ -164,7 +164,7 @@ def test_codex_error_resume_writes_trigger(codex_bridge):
     asyncio.run(scenario())
     [trigger] = triggers()
     assert trigger.data["source"] == TriggerSource.ERROR_RESUME
-    assert trigger.data["text"] == "<twicc-resume>Resume after the API error"
+    assert trigger.data["text"] == "Resume after the API error"
     # The same native id as the reserved input.
     assert trigger.data["source_refs"] == [ref("client-1")]
     # The origin captured at send time.

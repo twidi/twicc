@@ -209,7 +209,7 @@ def test_send_notes_delivery_with_its_class():
 
     assert asyncio.run(agent.send("<twicc-resume>Retry", completion_token="resume-1")) is True
     resume = pending(agent)[1]
-    assert (resume.source, resume.text) == (TriggerSource.ERROR_RESUME, "<twicc-resume>Retry")
+    assert (resume.source, resume.text) == (TriggerSource.ERROR_RESUME, "Retry")
     assert agent._turn_triggers._in_flight.keys() == {"notice-1", "resume-1"}
 
 
@@ -240,7 +240,7 @@ def test_start_notes_delivery(monkeypatch):
     first_step(agent.start("<twicc-cron-restart>restore crons", AsyncMock(), completion_token="restore-1"))
     [cause] = pending(agent)
     assert (cause.source, cause.text, cause.key) == (
-        TriggerSource.CRON_RESTORE, "<twicc-cron-restart>restore crons", "restore-1",
+        TriggerSource.CRON_RESTORE, "restore crons", "restore-1",
     )
     assert cause.source_ref == {"kind": "claude_uuid", "native_id": "restore-1", "turn_id": None}
 

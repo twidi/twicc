@@ -7,7 +7,23 @@ from twicc.agent.turn_triggers import (
     TriggerSource,
     TurnTriggerTracker,
     classify_delivery,
+    delivered_trigger_text,
 )
+
+
+def test_delivered_trigger_text_drops_the_internal_prompt_wrapper():
+    # The cron renewal: opening and closing tags around the content.
+    assert delivered_trigger_text("<twicc-cron-renewal>\nRecreate the cron.\n</twicc-cron-renewal>") == "Recreate the cron."
+    # The cron restore: an opening tag only, after the injected context block.
+    restore = "<twicc:context>\nk: v\n</twicc:context>\n\n<twicc-cron-restart>\nThis session was just resumed.\n\nDetails."
+    assert delivered_trigger_text(restore) == "This session was just resumed.\n\nDetails."
+    # The error resume: both tags on the same line as the content.
+    assert delivered_trigger_text("<twicc-resume>Continue from where you left off.</twicc-resume>") == (
+        "Continue from where you left off.")
+    # A text without a wrapper keeps its content (the shell notice); an inner tag is not a wrapper.
+    notice = ":: notice from TwiCC: background shell(s) still running\n\n- shell `b1`: \"x\""
+    assert delivered_trigger_text(notice) == notice
+    assert delivered_trigger_text("Use <twicc-resume> as a marker.") == "Use <twicc-resume> as a marker."
 
 
 def _ordinary(key: str) -> TriggerCause:

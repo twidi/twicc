@@ -35,12 +35,18 @@ from twicc.agent.auto_deny import (
 )
 from twicc.agent.shell_notice import OwnerFacts, ShellLookup, ShellNoticeState, ShellResolution
 from twicc.agent.stop_origin import StopOriginMixin
-from twicc.agent.turn_triggers import TriggerCause, TriggerSource, TurnTriggerTracker, classify_delivery
+from twicc.agent.turn_triggers import (
+    TriggerCause,
+    TriggerSource,
+    TurnTriggerTracker,
+    classify_delivery,
+    delivered_trigger_text,
+)
 from twicc.agent.work_dir_autoapprove import all_targets_within_work_dirs
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.approval_timeout import read_approval_timeout
 from twicc.backend_stop import backend_stop_requested, is_external_exit_status
-from twicc.context_injection import clear_context, reconcile, reset_baseline, strip_context_blocks
+from twicc.context_injection import clear_context, reconcile, reset_baseline
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
 from twicc.providers.stop_errors import CRASH
@@ -461,7 +467,7 @@ class BaseAgent(StopOriginMixin):
             if source in (TriggerSource.ATTACHMENTS_ONLY, TriggerSource.ERROR_RESUME):
                 origin = (self._timeline_input_origins.get(token) or capture_origin())._asdict()
             cause = TriggerCause(
-                source, text=None if attachments_only else strip_context_blocks(text),
+                source, text=None if attachments_only else delivered_trigger_text(text),
                 attachment_count=attachment_count if attachments_only else None,
                 source_ref=source_ref, origin=origin, key=token,
             )

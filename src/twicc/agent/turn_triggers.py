@@ -9,6 +9,7 @@ each root activity which cause, if any, opened the new turn.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -92,6 +93,22 @@ def classify_delivery(text: str, *, shell_notice: bool, attachment_count: int) -
     if not stripped and attachment_count > 0:
         return TriggerSource.ATTACHMENTS_ONLY
     return None
+
+
+# The wrapper of a TwiCC internal prompt: a ``<twicc-…>`` opening tag at the start, and its closing tag at the end when
+# the prompt has one (``<twicc-cron-restart>`` has none).
+_PROMPT_WRAPPER_RE = re.compile(r"\A\s*<(twicc-[a-z][a-z-]*)>\s*(.*?)\s*(?:</\1>)?\s*\Z", re.DOTALL)
+
+
+def delivered_trigger_text(text: str) -> str:
+    """The text a class A trigger keeps (spec §6, "Text kept").
+
+    Neither the injected ``<twicc:context>`` block nor the ``<twicc-…>`` wrapper of a TwiCC internal prompt (cron
+    restore, cron renewal, error resume) is shown: they are markers for the agent, not content.
+    """
+    text = strip_context_blocks(text)
+    match = _PROMPT_WRAPPER_RE.match(text)
+    return match.group(2) if match else text
 
 
 class TurnTriggerTracker:
