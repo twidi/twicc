@@ -1,0 +1,178 @@
+"""The ``subagents_changed`` light frame (statistics refresh traffic design 2026-11-28, section 4.5 item 1).
+
+``broadcast_session_updated`` pushes only visible root rows with a user message. A subagent row it used to
+skip in silence now joins a coalesced ``subagents_changed {session_ids}`` frame, so an open subagent tab
+re-reads its row.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from twicc.core.enums import Provider
+from twicc.core.models import Project, Session, SessionType
+from twicc.providers import db_writer, subagents_signal
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def reset_signal():
+    subagents_signal.stop_subagents_signal()
+    yield
+    subagents_signal.stop_subagents_signal()
+
+
+@pytest.fixture
+def short_window(monkeypatch):
+    monkeypatch.setattr(subagents_signal, "COALESCE_SECONDS", 0.05)
+    return 0.05
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every message sent to a group, by ``broadcast_session_updated`` or by the light frame."""
+    messages = []
+
+    async def group_send(group, message):
+        messages.append((group, message))
+
+    layer = SimpleNamespace(group_send=group_send)
+    monkeypatch.setattr(subagents_signal, "get_channel_layer", lambda: layer)
+    monkeypatch.setattr(db_writer, "get_channel_layer", lambda: layer)
+    return messages
+
+
+@pytest.fixture
+def project():
+    return Project.objects.create(id="-subagents-signal", directory="/tmp/subagents-signal")
+
+
+def make_session(project, session_id, **fields):
+    return Session.objects.create(
+        id=session_id, file_path=f"{session_id}.jsonl", project=project, provider=Provider.CLAUDE_CODE, **fields,
+    )
+
+
+def run_loop(scenario):
+    """Run ``scenario`` on a fresh loop with the signal started on it."""
+    async def runner():
+        subagents_signal.start_subagents_signal(asyncio.get_running_loop())
+        try:
+            return await scenario()
+        finally:
+            subagents_signal.stop_subagents_signal()
+
+    return asyncio.run(runner())
+
+
+async def settle(window):
+    """Wait past the window, then for the flush tasks it started."""
+    await asyncio.sleep(window * 4)
+    await asyncio.gather(*subagents_signal._flushes)
+
+
+def frames(sent, message_type):
+    return [message["data"] for group, message in sent if group == "updates" and message["data"]["type"] == message_type]
+
+
+def test_skipped_subagent_joins_the_light_frame(project, sent, short_window):
+    make_session(project, "root")
+    make_session(project, "agent-a", type=SessionType.SUBAGENT, parent_session_id="root", user_message_count=3)
+    make_session(project, "agent-b", type=SessionType.SUBAGENT, parent_session_id="root", user_message_count=0)
+
+    async def scenario():
+        await db_writer.broadcast_session_updated("agent-a")
+        await settle(short_window)
+        await db_writer.broadcast_session_updated("agent-b")
+        await settle(short_window)
+
+    run_loop(scenario)
+    assert frames(sent, "session_updated") == []
+    assert frames(sent, subagents_signal.MESSAGE_TYPE) == [
+        {"type": "subagents_changed", "session_ids": ["agent-a"]},
+        {"type": "subagents_changed", "session_ids": ["agent-b"]},
+    ]
+
+
+def test_a_hidden_subagent_sends_nothing(project, sent, short_window):
+    make_session(project, "root")
+    make_session(project, "agent-h", type=SessionType.SUBAGENT, parent_session_id="root", hidden=True)
+
+    async def scenario():
+        await db_writer.broadcast_session_updated("agent-h")
+        await settle(short_window)
+
+    run_loop(scenario)
+    assert sent == []
+
+
+def test_a_burst_coalesces_into_one_frame(sent, short_window):
+    ids = [f"agent-{i}" for i in range(300)]
+
+    async def scenario():
+        for session_id in ids:
+            subagents_signal.note_subagent_changed(session_id)
+        # Notes from a worker thread join the same window.
+        await asyncio.to_thread(subagents_signal.note_subagent_changed, ids[0])
+        await settle(short_window)
+
+    run_loop(scenario)
+    assert len(sent) == 1
+    group, message = sent[0]
+    assert group == "updates" and message["type"] == "broadcast"
+    assert message["data"]["type"] == "subagents_changed"
+    assert message["data"]["session_ids"] == ids
+
+
+def test_a_note_after_the_window_opens_the_next_frame(sent, short_window):
+    async def scenario():
+        subagents_signal.note_subagent_changed("a")
+        await settle(short_window)
+        subagents_signal.note_subagent_changed("b")
+        await settle(short_window)
+
+    run_loop(scenario)
+    assert [data["session_ids"] for data in frames(sent, "subagents_changed")] == [["a"], ["b"]]
+
+
+def test_roots_keep_todays_frame(project, sent, short_window):
+    make_session(project, "visible", user_message_count=1)
+    make_session(project, "hidden", user_message_count=1, hidden=True)
+    make_session(project, "empty", user_message_count=0)
+
+    async def scenario():
+        for session_id in ("visible", "hidden", "empty"):
+            await db_writer.broadcast_session_updated(session_id)
+        await settle(short_window)
+
+    run_loop(scenario)
+    updated = frames(sent, "session_updated")
+    assert [data["session"]["id"] for data in updated] == ["visible"]
+    assert frames(sent, "subagents_changed") == []
+    assert len(sent) == 1
+
+
+def test_no_loop_is_a_no_op_and_a_closed_loop_is_caught():
+    subagents_signal.note_subagent_changed("a")
+
+    loop = asyncio.new_event_loop()
+    subagents_signal.start_subagents_signal(loop)
+    loop.close()
+    subagents_signal.note_subagent_changed("a")
+    subagents_signal.stop_subagents_signal()
+    subagents_signal.stop_subagents_signal()
+
+
+def test_stop_drops_the_pending_ids(sent, short_window):
+    async def scenario():
+        subagents_signal.note_subagent_changed("dropped")
+        await asyncio.sleep(0)  # Let the arming callback run.
+        subagents_signal.stop_subagents_signal()
+        subagents_signal.start_subagents_signal(asyncio.get_running_loop())
+        subagents_signal.note_subagent_changed("kept")
+        await settle(short_window)
+
+    run_loop(scenario)
+    assert [data["session_ids"] for data in frames(sent, "subagents_changed")] == [["kept"]]

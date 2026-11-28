@@ -65,6 +65,7 @@ from twicc.providers.compute_executor import (
     stop_compute_application_executor, stop_compute_executor,
 )
 from twicc.providers import write_guard
+from twicc.providers.subagents_signal import note_subagent_changed
 from twicc.providers.writer_signals import NotifyingAsyncQueue, NotifyingQueue, WriterSignals
 from twicc.providers.write_coordinator import (
     ForegroundLock, WritePriority, WriteResources, WriterCoordinator, write_priority,
@@ -2920,8 +2921,17 @@ async def _finalize_abandoned_run(run_id: int, provider: Provider) -> None:
             logger.error(f"Error in abandoned-run project broadcast for {pid}: {e}")
 
 
+#: ``payload()`` of :func:`broadcast_session_updated` returns it for a visible subagent row.
+_SUBAGENT_CHANGED = object()
+
+
 async def broadcast_session_updated(session_id: str) -> None:
-    """Broadcast a visible session after loading and serialization off-loop."""
+    """Broadcast a visible session after loading and serialization off-loop.
+
+    A visible root row with a user message gets a full ``session_updated``. A visible subagent row, whatever
+    its user-message count (the watcher rule), joins the coalesced ``subagents_changed`` light frame
+    (``twicc.providers.subagents_signal``). Any other row sends nothing.
+    """
     from twicc.core.models import Session, SessionType
 
     def payload():
@@ -2929,12 +2939,18 @@ async def broadcast_session_updated(session_id: str) -> None:
         # on their first use. Keep that work off the main asyncio thread too.
         from twicc.core.serializers import serialize_session
         session = Session.objects.get(id=session_id)
-        if session.user_message_count == 0 or session.type != SessionType.SESSION or session.hidden:
+        if session.hidden:
+            return None
+        if session.type == SessionType.SUBAGENT:
+            return _SUBAGENT_CHANGED
+        if session.user_message_count == 0 or session.type != SessionType.SESSION:
             return None
         return serialize_session(session)
 
     try:
-        if (data := await sync_to_async(payload)()) is not None:
+        if (data := await sync_to_async(payload)()) is _SUBAGENT_CHANGED:
+            note_subagent_changed(session_id)
+        elif data is not None:
             channel_layer = get_channel_layer()
             await channel_layer.group_send(
                 "updates", {"type": "broadcast", "data": {

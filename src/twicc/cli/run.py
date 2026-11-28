@@ -125,6 +125,7 @@ from twicc.help_manifest import init_manifest as init_help_manifest, start_help_
 from twicc.title_auto_task import start_title_auto_task  # noqa: E402
 from twicc.thread_lanes import thread_lane_task  # noqa: E402
 from twicc.core.services.timeline_signal import start_timeline_signal, stop_timeline_signal  # noqa: E402
+from twicc.providers.subagents_signal import start_subagents_signal, stop_subagents_signal  # noqa: E402
 
 
 def _shared_watch_directories() -> list:
@@ -382,6 +383,7 @@ async def run_server(port: int):
     data_backups_task = thread_lane_task("data-backups", run_data_backups_watcher())
     # The signal needs the loop before any writer (compute, watcher, hooks) can request one.
     start_timeline_signal(asyncio.get_running_loop())
+    start_subagents_signal(asyncio.get_running_loop())
     from twicc.timeline_decision_task import start_timeline_decision_task
     timeline_decision_task = thread_lane_task("timeline-decision", start_timeline_decision_task(shutdown_event))
     # Install the synchronous decision wakeup before provider ingress starts.
@@ -546,6 +548,7 @@ async def run_server(port: int):
             # database infrastructure is torn down.
             await _cancel_task(title_auto_task, "Automatic title task")
             stop_timeline_signal()
+            stop_subagents_signal()
             await _cancel_task(logical_turn_cleanup_task, "Logical turn cleanup task")
 
             # Stop cross-provider tasks first. The price sync loop watches
@@ -673,6 +676,7 @@ async def run_server(port: int):
         # Own partial coordinator startup and provider/configuration failures too.
         try:
             stop_timeline_signal()
+            stop_subagents_signal()
             if not timeline_decision_task.done():
                 await _cancel_task(timeline_decision_task, "Semantic decision task")
             if not logical_turn_cleanup_task.done():
