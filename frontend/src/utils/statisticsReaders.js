@@ -11,7 +11,7 @@
 // `isPageActive()` (it requires window focus: a visible second screen would
 // stop updating).
 
-import { effectScope, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 
 // One listener for the whole app. Without a `document` (tests) it reads as visible.
@@ -34,6 +34,20 @@ export function setDocumentVisibleForTests(value) {
     testOverride.value = value
 }
 
+// The kinds that have at least one registered reader. Only these can become
+// displayed when the document becomes visible. A kind without readers is not
+// held here: its owner (a store) can be released.
+const liveKinds = new Set()
+
+// One watcher for every kind, created at import: no component instance is
+// current then, so it holds none (a watcher created during a component's setup
+// or mount would keep that instance alive, even in a detached scope). Sync: the
+// read on show starts in the same tick as the change that shows the document.
+watch(isDocumentVisible, visible => {
+    if (!visible) return
+    for (const showIfStale of [...liveKinds]) showIfStale()
+}, { flush: 'sync' })
+
 /**
  * A kind of statistics reader: displayed while at least one registration is
  * live and the document is visible.
@@ -42,29 +56,33 @@ export function setDocumentVisibleForTests(value) {
  * @returns {{ register: () => () => void, isDisplayed: () => boolean, onSignal: (read: () => unknown) => void }}
  */
 export function createReaderKind(onShow) {
-    const registrations = ref(0)
+    let registrations = 0
     let stale = false
 
-    const isDisplayed = () => registrations.value > 0 && isDocumentVisible()
+    const isDisplayed = () => registrations > 0 && isDocumentVisible()
 
-    // Sync: the read on show starts in the same tick as the change that shows the kind.
-    // Detached scope: the kind is often created during a component's setup or
-    // mount (a lazy store kind), and must not stop when that component unmounts.
-    effectScope(true).run(() => watch(isDisplayed, displayed => {
-        if (!displayed || !stale) return
+    // Called when the kind may have just become displayed: the first
+    // registration, or the document becoming visible (module watcher).
+    function showIfStale() {
+        if (!stale || !isDisplayed()) return
         stale = false
         onShow()
-    }, { flush: 'sync' }))
+    }
 
     return {
         /** Register one reader; the returned function unregisters it (once). */
         register() {
             let live = true
-            registrations.value++
+            registrations++
+            if (registrations === 1) {
+                liveKinds.add(showIfStale)
+                showIfStale()
+            }
             return () => {
                 if (!live) return
                 live = false
-                registrations.value--
+                registrations--
+                if (registrations === 0) liveKinds.delete(showIfStale)
             }
         },
         isDisplayed,

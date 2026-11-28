@@ -205,6 +205,8 @@ const subagentRowReads = { coalescers: new Map(), active: 0, queue: [] }
 // one lazy kind per store, like `homeRefreshes` in composables/statisticsRefresh.js.
 // Displayed while `HomeView` is mounted or a `ProjectDetailPanel` is active and
 // visible, and the document is visible. On show with a stale signal: one `loadHomeData()`.
+// The visibility watcher of utils/statisticsReaders.js holds a kind only while it
+// has registered readers: a store without readers stays collectable.
 const weeklyReaderKinds = new WeakMap()
 function weeklyReaderKind(store) {
     if (!weeklyReaderKinds.has(store)) {

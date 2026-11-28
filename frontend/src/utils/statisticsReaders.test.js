@@ -5,7 +5,7 @@
 
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { watch, nextTick, effectScope } from 'vue'
+import { watch, nextTick, effectScope, createRenderer, h, onMounted } from 'vue'
 import { createReaderKind, isDocumentVisible, setDocumentVisibleForTests } from './statisticsReaders.js'
 
 afterEach(() => setDocumentVisibleForTests(null))
@@ -109,4 +109,39 @@ test('a kind created inside a component scope keeps its show watcher after that 
     kind.onSignal(read)
     setDocumentVisibleForTests(true)
     assert.deepEqual(counts, { shows: 2, reads: 0 }, 'a later document show still reads')
+})
+
+test('a kind created and registered by a component holds no component instance', t => {
+    t.mock.method(console, 'warn', () => {})
+    const captured = []
+    const failure = new Error('read on show failed')
+    let shows = 0
+    let kind
+    const Child = { setup() {
+        kind = createReaderKind(() => { shows++; throw failure })
+        kind.register()
+        onMounted(() => kind.register())
+        return () => null
+    } }
+    const Parent = {
+        errorCaptured(error) { captured.push(['errorCaptured', error]); return false },
+        setup: () => () => h(Child),
+    }
+    const renderer = createRenderer({
+        createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+        setText() {}, setElementText() {}, insert() {}, remove() {}, patchProp() {},
+        parentNode: () => null, nextSibling: () => null,
+    })
+    const app = renderer.createApp(Parent)
+    app.config.errorHandler = error => captured.push(['errorHandler', error])
+    app.mount({})
+    app.unmount()
+    // The registrations stay live: the kind is still in the module watcher's set.
+    setDocumentVisibleForTests(false)
+    kind.onSignal(() => {})
+    let thrown = null
+    try { setDocumentVisibleForTests(true) } catch (error) { thrown = error }
+    assert.equal(shows, 1, 'the module watcher showed the kind')
+    assert.deepEqual(captured, [], 'no error went through the unmounted component')
+    assert.ok(thrown === null || thrown === failure)
 })
