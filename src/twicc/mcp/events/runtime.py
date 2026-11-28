@@ -25,6 +25,7 @@ from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.prompts import first_non_command_prompt
 from twicc.mcp.oauth import storage
 from twicc.paths import get_data_dir
+from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +219,8 @@ class EventsRuntime:
                 error = self.writer_task.exception()
                 if error is not None:
                     logger.error("MCP events writer terminated: %s", type(error).__name__)
-            self.writer_task = asyncio.create_task(self.run_writer(), name="mcp-events-writer")
+            # A re-creation from a request would outlive that request's lane: its own lane.
+            self.writer_task = thread_lane_task("mcp-events-writer", self.run_writer(), task_name="mcp-events-writer")
 
     async def _write_barrier(self):
         """Flush prior posts, recovering writer death without replacing the barrier."""
@@ -727,7 +729,7 @@ class EventsRuntime:
         with self.emission_lock:
             if self.stop_requested.is_set():
                 return
-            task = asyncio.create_task(self.delivery.deliver(emission), name="mcp-event-delivery")
+            task = thread_lane_task("mcp-events-delivery", self.delivery.deliver(emission), task_name="mcp-event-delivery")
             self.delivery_tasks.add(task)
             task.add_done_callback(self._delivery_finished)
             # A queued emission dropped at shutdown also drops its turn writes.

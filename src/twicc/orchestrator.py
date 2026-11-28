@@ -30,6 +30,7 @@ from twicc.providers.state import (
     is_provider_running,
     set_provider_state,
 )
+from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -148,10 +149,14 @@ class BaseOrchestrator:
         within ``coro`` (including :func:`asyncio.create_task` calls)
         inherit the tagged context, so providers only need to route every
         long-running task through this helper at the orchestrator level.
+
+        The task runs in its own thread lane, named after the coroutine's
+        qualified name and closed when it ends. The lane task is created
+        inside the tagged context: its own copy of that context keeps the tag.
         """
         ctx = contextvars.copy_context()
         ctx.run(current_provider.set, self.provider.value)
-        return asyncio.create_task(coro, name=name, context=ctx)
+        return ctx.run(thread_lane_task, None, coro, task_name=name)
 
 
 class OrchestratorRegistry:
@@ -257,9 +262,10 @@ class OrchestratorRegistry:
         # the UI and must not wait ~1 min for the binary at that point. Best-
         # effort — a failure here only means Codex features degrade until the
         # next attempt; TwiCC and Claude Code keep running.
-        self._codex_runtime_task = asyncio.create_task(
+        self._codex_runtime_task = thread_lane_task(
+            "codex-runtime-predownload",
             self._predownload_codex_runtime(),
-            name="codex-runtime-predownload",
+            task_name="codex-runtime-predownload",
         )
 
         enabled = get_enabled_providers()
@@ -423,9 +429,9 @@ class OrchestratorRegistry:
         re-index matters for historic sessions bulk-inserted by initial
         sync.
         """
-        task = asyncio.create_task(
-            self.finish_start(provider),
-            context=self._provider_context(provider),
+        # Started from a WebSocket or /mcp caller, it outlives it: its own lane.
+        task = self._provider_context(provider).run(
+            thread_lane_task, f"provider-start:{provider.value}", self.finish_start(provider),
         )
         self._track_hot_toggle_task(task)
         task.add_done_callback(self._log_failure_done_callback(provider, "start"))
@@ -445,9 +451,8 @@ class OrchestratorRegistry:
                 # would race the search index teardown — skip it.
                 if self._shutdown_event is not None and self._shutdown_event.is_set():
                     return
-                asyncio.create_task(
-                    self._kick_search_after_compute(provider),
-                    context=self._provider_context(provider),
+                self._provider_context(provider).run(
+                    thread_lane_task, f"provider-kick:{provider.value}", self._kick_search_after_compute(provider),
                 )
             task.add_done_callback(_kick_on_success)
         return task
@@ -512,9 +517,9 @@ class OrchestratorRegistry:
         provider name, matching the per-provider log emitted by
         :meth:`shutdown_all` at teardown.
         """
-        task = asyncio.create_task(
-            self.finish_shutdown(provider),
-            context=self._provider_context(provider),
+        # Started from a WebSocket or /mcp caller, it outlives it: its own lane.
+        task = self._provider_context(provider).run(
+            thread_lane_task, f"provider-stop:{provider.value}", self.finish_shutdown(provider),
         )
         self._track_hot_toggle_task(task)
         task.add_done_callback(self._log_failure_done_callback(provider, "shut down cleanly"))

@@ -65,6 +65,7 @@ from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarg
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.shared_file_watch import watch_directory
 from twicc.sync_diagnostics import log_slow, sync_timing_context
+from twicc.thread_lanes import thread_lane_task
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.subagent_roots import resolve_flat_parent_id
 from twicc.workspaces import auto_add_project_to_workspaces
@@ -1534,9 +1535,23 @@ class BaseSessionsWatcher:
         if cancelled:
             raise asyncio.CancelledError
 
+    def _consumer_lane_name(self) -> str:
+        """The consumer's lane name: ``session-change-consumer:<provider>``.
+
+        The base class has no compute (tests drive it directly): its lane has no provider suffix.
+        """
+        try:
+            provider = self.get_compute().provider.value
+        except NotImplementedError:
+            return 'session-change-consumer'
+        return f'session-change-consumer:{provider}'
+
     def _ensure_consumer(self) -> None:
         if self._consumer_task is None or self._consumer_task.done():
-            self._consumer_task = asyncio.create_task(self._consume_changes(), name='session-change-consumer')
+            # Also re-created from other roots (Claude title worker, DB writer): its own lane.
+            self._consumer_task = thread_lane_task(
+                self._consumer_lane_name(), self._consume_changes(), task_name='session-change-consumer',
+            )
 
     def _enqueue(self, path: Path, change: Change) -> None:
         self._queue.enqueue(path, change)

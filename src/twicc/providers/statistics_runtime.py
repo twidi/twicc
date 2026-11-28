@@ -11,6 +11,7 @@ from django.db import connections, transaction
 from twicc.providers import statistics_prepare as prepare
 from twicc.providers import statistics_publication as publication
 from twicc.providers.statistics_queue import QueueBatch, acknowledge_queue, capture_queue, install_queue_wakeup
+from twicc.thread_lanes import thread_lane_task
 
 COLLECTION_SECONDS = 2.0
 RETRY_SECONDS = 1.0
@@ -62,7 +63,8 @@ class StatisticsConsumer:
     def start(self) -> None:
         if self._task is not None or self._closing is not None:
             raise RuntimeError('Statistics consumer already started or closed')
-        self._task = asyncio.create_task(self._run())
+        # Started from the DB writer task, it gets its own lane.
+        self._task = thread_lane_task('statistics', self._run())
         install_queue_wakeup(self.wake)
 
     def wake(self) -> None:

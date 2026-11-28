@@ -70,6 +70,7 @@ from twicc.providers.write_coordinator import (
     ForegroundLock, WritePriority, WriteResources, WriterCoordinator, write_priority,
 )
 from twicc.startup_progress import broadcast_startup_progress
+from twicc.thread_lanes import thread_lane_task
 from twicc.workspaces import auto_add_project_to_workspaces
 
 logger = logging.getLogger(__name__)
@@ -739,7 +740,8 @@ def start_db_writer() -> None:
         _db_write_lock = _write_coordinator.foreground_lock(WriteResources.WRITER)
         _storage_admission_lock = _write_coordinator.foreground_lock(WriteResources.ADMISSION)
         _pending_ingestion = None
-        _db_writer_task = asyncio.create_task(_db_writer_loop())
+        # A process root: its sync calls run on its own lane, not its caller's.
+        _db_writer_task = thread_lane_task("db-writer", _db_writer_loop())
         write_guard.activate(_holds_db_write_lease)
     except BaseException:
         async def failed_start():
@@ -764,7 +766,7 @@ def start_db_writer() -> None:
                 reset_dictionary_cache()
         # Startup is synchronous. Retain asynchronous drainage as the lifetime
         # task, so stop and restart cannot race a still-running owned worker.
-        _db_writer_task = asyncio.create_task(failed_start())
+        _db_writer_task = thread_lane_task("db-writer", failed_start())
         raise
     logger.info("DB writer started")
 
