@@ -294,8 +294,9 @@ def build_subagents_state(root, *, frozen_at_line=None, include_metrics=False, d
     interactions targeting it that pass the tree rule. ``frozen_at_line``
     (frozen share) applies the link filter to links and interactions alike.
     ``display_ceiling`` (share only) drops the interactions whose call item
-    is above it. ``include_metrics`` adds each agent's cost, turns and
-    context usage — owner surfaces only. A share link never carries them.
+    is above it. ``include_metrics`` adds each agent's costs (total, own
+    items, subagents), turns and context usage — owner surfaces only. A share
+    link never carries them.
     """
     from twicc.core.agent_runs import agent_run_states
     from twicc.providers.helpers import get_provider_helpers
