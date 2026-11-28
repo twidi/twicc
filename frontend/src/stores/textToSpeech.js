@@ -436,6 +436,10 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             entry?.unsubscribe?.(); entry?.client.detach()
             nativeClients.delete(this)
             this.nativeNegotiating = false
+            // The preferences belong to the detached app: a pending read or write answers into nothing.
+            this.nativePreferences = null
+            this.nativePreferencesStatus = 'idle'
+            this.nativePreferencesError = null
         },
         async stopAll() {
             if (this.nativeMode || this.nativeNegotiating) return nativeClients.get(this)?.client.stopAll()
@@ -550,10 +554,21 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
                 this.nativePreferencesStatus = 'unsupported'
                 return
             }
+            const entry = nativeClients.get(this)
             this.nativePreferencesStatus = 'loading'
             this.nativePreferencesError = null
-            const response = await client.preferences()
-            if (nativeClients.get(this)?.client !== client) return
+            // The reads in flight for this app: a stale answer must not end their 'loading' state.
+            entry.preferenceReads = (entry.preferenceReads ?? 0) + 1
+            let response
+            try {
+                response = await client.preferences()
+            } finally {
+                entry.preferenceReads -= 1
+            }
+            if (nativeClients.get(this)?.client !== client) {
+                this._dropStalePreferencesLoading()
+                return
+            }
             const preferences = nativePreferencesOf(response)
             if (preferences) {
                 this.nativePreferences = preferences
@@ -569,7 +584,10 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             const client = nativeClients.get(this)?.client
             if (!this.nativeMode || !client?.supportsPreferences()) return false
             const response = await client.setPreferences({ fullDownload: value === true })
-            if (nativeClients.get(this)?.client !== client) return false
+            if (nativeClients.get(this)?.client !== client) {
+                this._dropStalePreferencesLoading()
+                return false
+            }
             const preferences = nativePreferencesOf(response)
             if (!preferences) {
                 this.nativePreferencesError = nativePreferencesFailure(response)
@@ -579,6 +597,16 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             this.nativePreferencesStatus = 'ready'
             this.nativePreferencesError = null
             return true
+        },
+
+        /**
+         * A preference answer came from a replaced app: a 'loading' state that no read of the current
+         * app keeps would stay forever. It goes back to 'idle'.
+         */
+        _dropStalePreferencesLoading() {
+            if (this.nativePreferencesStatus === 'loading' && !nativeClients.get(this)?.preferenceReads) {
+                this.nativePreferencesStatus = 'idle'
+            }
         },
 
         /**

@@ -723,6 +723,30 @@ test('a full download toggle during the open step keeps the mode the open step a
     assert.equal((await pending).ok, true)
 })
 
+test('full download plays an mp3 as a blob on desktop, never through its url', async () => {
+    store.setFullDownload(true)
+    let sent
+    store._openSpeech = async (body) => {
+        sent = body
+        return opened('a1', 'audio/mpeg')
+    }
+    const fetched = []
+    store._fetchAudio = async (url) => {
+        fetched.push(url)
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'audio/mpeg' } })
+    }
+    const pending = store.play('hello')
+    await until(() => fakePlayer.handlers)
+    assert.deepEqual(sent, { text: 'hello', kind: 'openrouter', ...FIELDS, cache: true, buffered: true })
+    assert.deepEqual(fetched, ['/api/tts/audio/a1/'])
+    assert.equal(log.includes('playUrl'), false)
+    assert.equal(fakePlayer.calls.length, 1)
+    assert.equal(fakePlayer.calls[0].blob.type, 'audio/mpeg')
+    assert.deepEqual([...new Uint8Array(await fakePlayer.calls[0].blob.arrayBuffer())], [1, 2, 3])
+    fakePlayer.handlers.onPlaying()
+    assert.equal((await pending).ok, true)
+})
+
 test('setFullDownload keeps only a true boolean', () => {
     assert.equal(store.fullDownload, false)
     store.setFullDownload(true)
@@ -814,6 +838,78 @@ test('setNativeFullDownload stores the native answer, and a failure keeps the pr
         ['setPreferences', { fullDownload: false }],
         ['setPreferences', { fullDownload: false }],
     ])
+})
+
+test('detachNative resets the native preferences', async () => {
+    await attachPreferenceClient({ answers: [{ accepted: false, error: { message: 'x' } }] })
+    await store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'failed')
+    store.detachNative()
+    assert.equal(store.nativePreferences, null)
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    assert.equal(store.nativePreferencesError, null)
+})
+
+test('a detach during a native read leaves no loading state, and the late answer changes nothing', async () => {
+    let answer
+    await attachPreferenceClient({ answers: [new Promise(resolve => { answer = resolve })] })
+    const pending = store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'loading')
+    store.detachNative()
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    answer({ preferences: { fullDownload: true } })
+    await pending
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    assert.equal(store.nativePreferences, null)
+})
+
+test('a read answer from a replaced app turns its loading state back to idle', async () => {
+    let answer
+    await attachPreferenceClient({ answers: [new Promise(resolve => { answer = resolve })] })
+    const pending = store.loadNativePreferences()
+    await attachPreferenceClient()
+    assert.equal(store.nativePreferencesStatus, 'loading')
+    answer({ preferences: { fullDownload: true } })
+    await pending
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    assert.equal(store.nativePreferences, null)
+})
+
+test('a stale answer keeps the loading state of a read of the current app', async () => {
+    let oldWrite, newRead
+    await attachPreferenceClient({ answers: [
+        { preferences: { fullDownload: false } },
+        new Promise(resolve => { oldWrite = resolve }),
+    ] })
+    await store.loadNativePreferences()
+    const write = store.setNativeFullDownload(true)
+    await attachPreferenceClient({ answers: [new Promise(resolve => { newRead = resolve })] })
+    const read = store.loadNativePreferences()
+    oldWrite({ preferences: { fullDownload: true } })
+    assert.equal(await write, false)
+    assert.equal(store.nativePreferencesStatus, 'loading')
+    newRead({ preferences: { fullDownload: true } })
+    await read
+    assert.equal(store.nativePreferencesStatus, 'ready')
+    assert.equal(store.nativePreferences.fullDownload, true)
+})
+
+test('a write answer from a replaced app turns a loading state no read keeps back to idle', async () => {
+    let oldRead, oldWrite
+    await attachPreferenceClient({ answers: [
+        new Promise(resolve => { oldRead = resolve }),
+        new Promise(resolve => { oldWrite = resolve }),
+    ] })
+    const read = store.loadNativePreferences()
+    const write = store.setNativeFullDownload(true)
+    await attachPreferenceClient()
+    oldWrite({ preferences: { fullDownload: true } })
+    assert.equal(await write, false)
+    // The old read is still in flight but belongs to the replaced app: nothing keeps 'loading'.
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    oldRead({ preferences: { fullDownload: true } })
+    await read
+    assert.equal(store.nativePreferencesStatus, 'idle')
 })
 
 // ── Script configs ───────────────────────────────────────

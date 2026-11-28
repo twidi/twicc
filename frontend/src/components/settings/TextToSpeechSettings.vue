@@ -113,12 +113,25 @@ const fullDownload = computed(() => fullDownloadControl({
     platform: currentPlatform(),
 }))
 
+// One native write at a time: the switch stays disabled until the app answers.
+const writingFullDownload = ref(false)
+
 async function onFullDownloadChange(event) {
     const checked = event.target.checked
     if (fullDownload.value.source === 'native') {
-        const saved = await store.setNativeFullDownload(checked)
-        // A refused write leaves the computed value unchanged: Vue does not re-render it.
-        if (!saved) event.target.checked = fullDownload.value.checked
+        if (writingFullDownload.value) {
+            event.target.checked = fullDownload.value.checked
+            return
+        }
+        writingFullDownload.value = true
+        try {
+            await store.setNativeFullDownload(checked)
+        } finally {
+            writingFullDownload.value = false
+        }
+        // The switch shows the stored value in every case: a refused write, or an app answer other than
+        // the request, leaves the computed value unchanged, and Vue does not re-render it.
+        event.target.checked = fullDownload.value.checked
     } else if (fullDownload.value.source === 'web') {
         settingsStore.setSpeechFullDownload(checked)
     }
@@ -463,7 +476,7 @@ function answerNo(id) {
         </div>
 
         <div class="setting-group">
-            <wa-switch :checked="fullDownload.checked" :disabled="fullDownload.disabled" @change="onFullDownloadChange">
+            <wa-switch :checked="fullDownload.checked" :disabled="fullDownload.disabled || writingFullDownload" @change="onFullDownloadChange">
                 {{ $t('settings.textToSpeech.fullDownload') }}
             </wa-switch>
             <small class="setting-group-hint">{{ $t('settings.textToSpeech.fullDownloadHint') }}</small>

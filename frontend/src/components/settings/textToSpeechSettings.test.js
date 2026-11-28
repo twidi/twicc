@@ -264,7 +264,7 @@ test('the full download option is its own group, right after the adaptation grou
 test('the full download switch follows the computed control state and its hints', () => {
     const group = fullDownloadGroupSource()
     const flat = group.replace(/\s+/g, ' ')
-    assert.match(flat, /<wa-switch :checked="fullDownload\.checked" :disabled="fullDownload\.disabled" @change="onFullDownloadChange">/)
+    assert.match(flat, /<wa-switch :checked="fullDownload\.checked" :disabled="fullDownload\.disabled \|\| writingFullDownload" @change="onFullDownloadChange">/)
     assert.match(flat, /<small class="setting-group-hint">\{\{ \$t\('settings\.textToSpeech\.fullDownloadHint'\) \}\}<\/small>/)
     assert.match(flat, /<small v-for="hint in fullDownload\.hints" :key="hint" class="setting-group-hint">\{\{ \$t\(hint\) \}\}<\/small>/)
     assert.match(flat, /<wa-callout v-if="store\.nativePreferencesError" variant="danger" size="small">/)
@@ -273,12 +273,12 @@ test('the full download switch follows the computed control state and its hints'
     assert.match(settingsSource, /fullDownloadControl\(\{[\s\S]*?nativeFullDownload: store\.nativePreferences\?\.fullDownload \?\? null,[\s\S]*?webFullDownload: settingsStore\.speechFullDownload,[\s\S]*?platform: currentPlatform\(\),[\s\S]*?\}\)/)
 })
 
-test('a full download change writes to the app or to the local settings, and puts a refused write back', () => {
+test('a full download change writes to the app or to the local settings, then shows the stored value', () => {
     const start = settingsSource.indexOf('async function onFullDownloadChange(event)')
     assert.ok(start !== -1, 'onFullDownloadChange exists')
     const end = settingsSource.indexOf('\nfunction ', start)
     const body = settingsSource.slice(start, end === -1 ? undefined : end)
-    assert.match(body, /if \(fullDownload\.value\.source === 'native'\) \{\s*const saved = await store\.setNativeFullDownload\(checked\)\s*(?:\/\/[^\n]*\s*)?if \(!saved\) event\.target\.checked = fullDownload\.value\.checked/)
+    assert.match(body, /if \(fullDownload\.value\.source === 'native'\) \{[\s\S]*?await store\.setNativeFullDownload\(checked\)[\s\S]*?\}\s*(?:\/\/[^\n]*\s*)*event\.target\.checked = fullDownload\.value\.checked\s*\} else/)
     assert.match(body, /\} else if \(fullDownload\.value\.source === 'web'\) \{\s*settingsStore\.setSpeechFullDownload\(checked\)\s*\}/)
 })
 
@@ -361,6 +361,38 @@ test('in native mode, the section reads the app value on open, and a refused wri
         const target = { checked: true }
         await mounted.fullSwitch().props.onChange({ target })
         assert.equal(target.checked, false)
+    } finally { mounted.unmount() }
+})
+
+test('in native mode, the switch is disabled during a write, and then shows the stored value', async () => {
+    const writes = []
+    let answer
+    const mounted = await mountWithSwitch({
+        nativeMode: true,
+        loadNativePreferences() { this.nativePreferences = { fullDownload: false }; this.nativePreferencesStatus = 'ready' },
+        setNativeFullDownload(value) {
+            writes.push(value)
+            return new Promise(resolve => { answer = resolve })
+        },
+    })
+    try {
+        await mounted.flush()
+        assert.equal(mounted.fullSwitch().props.disabled, false)
+        const target = { checked: true }
+        const change = mounted.fullSwitch().props.onChange({ target })
+        await mounted.flush()
+        assert.equal(mounted.fullSwitch().props.disabled, true)
+        // A second fast toggle sends no second write.
+        const again = { checked: false }
+        await mounted.fullSwitch().props.onChange({ target: again })
+        assert.deepEqual(writes, [true])
+        assert.equal(again.checked, false)
+        // The app keeps its own value: the switch shows it, even though the computed value did not change.
+        answer(true)
+        await change
+        await mounted.flush()
+        assert.equal(target.checked, false)
+        assert.equal(mounted.fullSwitch().props.disabled, false)
     } finally { mounted.unmount() }
 })
 
