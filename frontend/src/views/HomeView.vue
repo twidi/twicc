@@ -113,13 +113,20 @@ function openEditWorkspaceDialog(e) {
     manageDialogRef.value?.openForWorkspace(e.detail?.workspaceId)
 }
 
+// The home page is a weekly activity reader (design 2026-11-28-statistics-refresh-traffic §6):
+// `activity_updated` reads `/api/home/` only while a reader is displayed.
+let unregisterWeeklyReader = null
+
 onMounted(() => {
+    unregisterWeeklyReader = store.registerWeeklyReader()
     window.addEventListener('twicc:open-new-project-dialog', openNewProjectDialog)
     window.addEventListener('twicc:open-new-workspace-dialog', openNewWorkspaceDialog)
     window.addEventListener('twicc:open-manage-workspaces-dialog', openManageWorkspacesDialog)
     window.addEventListener('twicc:open-edit-workspace-dialog', openEditWorkspaceDialog)
 })
 onBeforeUnmount(() => {
+    unregisterWeeklyReader?.()
+    unregisterWeeklyReader = null
     window.removeEventListener('twicc:open-new-project-dialog', openNewProjectDialog)
     window.removeEventListener('twicc:open-new-workspace-dialog', openNewWorkspaceDialog)
     window.removeEventListener('twicc:open-manage-workspaces-dialog', openManageWorkspacesDialog)

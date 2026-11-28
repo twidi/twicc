@@ -80,6 +80,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
             refreshSessionRecord: async id => { calls.push(`refreshSessionRecord:${id}`); return true },
             refreshAllLoadedToolStates: async () => { calls.push('refreshAllLoadedToolStates') },
             markSubagentRowsAfterReconnect() { calls.push('markSubagentRowsAfterReconnect') },
+            markStatisticsStale() { calls.push('markStatisticsStale') },
             auditAllLoadedInflightSends() { calls.push('auditAllLoadedInflightSends') },
         },
     })
@@ -503,12 +504,13 @@ test('a forced retry of a session known unavailable leaves the load in flight al
 test('a real reconnect marks the subagent rows after the tool states; a first connect does not', async () => {
     const { calls, reconciliation } = fixture({ fetched: true })
     await reconciliation.onReconnected('p', 's', true)
-    assert.deepEqual(calls.slice(-3),
-        ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'auditAllLoadedInflightSends'])
+    assert.deepEqual(calls.slice(-4),
+        ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale', 'auditAllLoadedInflightSends'])
     calls.length = 0
     await reconciliation.onReconnected('p', 's', false)
     assert.ok(calls.includes('refreshAllLoadedToolStates'))
     assert.ok(!calls.includes('markSubagentRowsAfterReconnect'))
+    assert.ok(!calls.includes('markStatisticsStale'), 'a first connect loads the statistics fresh')
 })
 
 test('a real reconnect during a first-connect reconciliation still marks the subagent rows, once', async () => {
@@ -523,17 +525,20 @@ test('a real reconnect during a first-connect reconciliation still marks the sub
     gate.resolve()
     await first
     assert.equal(calls.filter(call => call === 'markSubagentRowsAfterReconnect').length, 1)
+    assert.equal(calls.filter(call => call === 'markStatisticsStale').length, 1)
     store.loadProjects = loadProjects
     calls.length = 0
     await reconciliation.onReconnected('p', 's', false)
     assert.ok(!calls.includes('markSubagentRowsAfterReconnect'), 'the sticky flag clears once used')
+    assert.ok(!calls.includes('markStatisticsStale'), 'the sticky flag clears once used')
 })
 
 test('onResyncKept runs the sweep, the tool states and the marks, not the full reconciliation', async () => {
     const { calls, reconciliation } = fixture({ fetched: true })
     assert.equal(reconciliation.onResyncKept.length, 0)
     await reconciliation.onResyncKept()
-    assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect'])
+    assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'markStatisticsStale'])
 })
 
 test('a burst of onResyncKept calls runs one pass in flight and one trailing pass', async () => {
@@ -549,7 +554,7 @@ test('a burst of onResyncKept calls runs one pass in flight and one trailing pas
     gate.resolve()
     await Promise.all(burst)
     assert.deepEqual(calls, [
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale',
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale',
     ], 'one pass in flight, one trailing pass for the two calls during it')
 })

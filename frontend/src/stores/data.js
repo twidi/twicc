@@ -9,6 +9,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEv
 import { setEventSegmentExpanded } from '../utils/chatEvents/segments.js'
 import { orderCompactItems } from '../utils/chatEvents/placement.js'
 import { createStatisticsRefresh, refreshStatisticsHome } from '../composables/statisticsRefresh.js'
+import { createReaderKind } from '../utils/statisticsReaders.js'
 import { metricsCosts, recordStatisticsCosts, recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 import {
     buildProjectActivityIndex,
@@ -199,6 +200,18 @@ const subagentChangeTimes = new Map() // sessionId -> performance.now() of the l
 // over all ids. A read beyond the limit waits in `queue` for a free slot.
 const SUBAGENT_ROW_READS_MAX = 4
 const subagentRowReads = { coalescers: new Map(), active: 0, queue: [] }
+
+// The weekly activity readers (design 2026-11-28-statistics-refresh-traffic §6-7):
+// one lazy kind per store, like `homeRefreshes` in composables/statisticsRefresh.js.
+// Displayed while `HomeView` is mounted or a `ProjectDetailPanel` is active and
+// visible, and the document is visible. On show with a stale signal: one `loadHomeData()`.
+const weeklyReaderKinds = new WeakMap()
+function weeklyReaderKind(store) {
+    if (!weeklyReaderKinds.has(store)) {
+        weeklyReaderKinds.set(store, createReaderKind(() => store.loadHomeData()))
+    }
+    return weeklyReaderKinds.get(store)
+}
 
 // Shared by the conversation's first load and reconnect recovery.
 const sessionHistoryInFlight = new Map() // sessionId -> Promise<boolean>
@@ -2729,6 +2742,33 @@ export const useDataStore = defineStore('data', {
                 }
                 this.projectsLoaded = true
             }
+        },
+        /**
+         * Register one weekly activity reader (`HomeView`, a displayed
+         * `ProjectDetailPanel`). Design 2026-11-28-statistics-refresh-traffic §6.
+         * @returns {() => void} unregisters it (once).
+         */
+        registerWeeklyReader() {
+            return weeklyReaderKind(this).register()
+        },
+        /**
+         * `activity_updated`: read `/api/home/` now if a weekly reader is
+         * displayed, else on show. Then tell the daily graphs
+         * (`twicc:activity-updated`, `detail.projectIds`: the projects of the batch).
+         * @param {string[]} projectIds
+         */
+        onActivityUpdated(projectIds) {
+            weeklyReaderKind(this).onSignal(() => this.loadHomeData())
+            window.dispatchEvent(new CustomEvent('twicc:activity-updated', { detail: { projectIds } }))
+        },
+        /**
+         * A real reconnect or a kept resync: an `activity_updated` may have been
+         * lost. Displayed weekly readers read at once, the others on show. Then
+         * tell the daily graphs (`twicc:statistics-stale`).
+         */
+        markStatisticsStale() {
+            weeklyReaderKind(this).onSignal(() => this.loadHomeData())
+            window.dispatchEvent(new CustomEvent('twicc:statistics-stale'))
         },
         /**
          * Ensure localState.projects[projectId] exists with all pagination fields.

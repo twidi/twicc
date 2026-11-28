@@ -1721,8 +1721,9 @@ export function useWebSocket() {
                 break
             }
             case 'activity_updated': {
-                store.loadHomeData().catch(error => console.error('Failed to refresh activity:', error))
-                window.dispatchEvent(new CustomEvent('twicc:activity-updated'))
+                // The store reads the weekly activity only while it is displayed,
+                // then tells the daily graphs (`twicc:activity-updated`).
+                store.onActivityUpdated(msg.project_ids || [])
                 break
             }
             case 'statistics_updated': {

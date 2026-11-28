@@ -35,6 +35,19 @@ test('real home actions coalesce requests and publish the trailing response', as
     assert.deepEqual(store.weeklyActivity._global, [{ cost: 7 }])
 })
 
+test('the initial load, the startup polling and the retry still call loadHomeData directly', () => {
+    const app = readFileSync(new URL('../App.vue', import.meta.url), 'utf8')
+    assert.match(app, /dataStore\.loadHomeData\(\)/, 'initial load')
+    for (const view of ['HomeView.vue', 'ProjectView.vue']) {
+        const file = readFileSync(new URL(`../views/${view}`, import.meta.url), 'utf8')
+        assert.ok(file.includes('useStartupPolling(() => store.loadHomeData())'), `${view} startup polling`)
+    }
+    const home = readFileSync(new URL('../views/HomeView.vue', import.meta.url), 'utf8')
+    assert.match(home, /async function handleRetry\(\) \{\s*await store\.loadHomeData\(\)/, 'retry')
+    const store = readFileSync(new URL('../stores/data.js', import.meta.url), 'utf8')
+    assert.match(store, /        loadHomeData\(\) \{\s*return refreshStatisticsHome\(this\)/, 'the coalescer holds')
+})
+
 test('mounted real graph script refreshes on activity events and removes its listener on unmount', async () => {
     const file = readFileSync(new URL('../components/activity/ContributionGraphs.vue', import.meta.url), 'utf8')
     const script = file.split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')

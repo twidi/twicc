@@ -20,24 +20,32 @@ function setup(storeState = {}) {
     const events = []
     const newSessions = []
     let paletteOpens = 0
+    const hooks = { mounted: [], unmounted: [] }
+    const weeklyReaders = { registered: 0, unregistered: 0 }
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
         computed, ref,
-        onMounted() {}, onUnmounted() {}, onBeforeUnmount() {},
+        onMounted: fn => hooks.mounted.push(fn),
+        onUnmounted: fn => hooks.unmounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn),
         provideHomeCardCascade() {}, useStartupPolling() {},
         useNewSessionCreation: () => projectId => newSessions.push(projectId),
         useRouter: () => ({ push: route => routes.push(JSON.parse(JSON.stringify(route))) }),
-        useDataStore: () => ({ getProjects: [], weeklyActivity: {}, ...storeState }),
+        useDataStore: () => ({ getProjects: [], weeklyActivity: {},
+            registerWeeklyReader() {
+                weeklyReaders.registered++
+                return () => { weeklyReaders.unregistered++ }
+            },
+            ...storeState }),
         useWorkspacesStore: () => ({}),
         usePeersStore: () => ({ inboxCount: 3 }),
         usePeerSystemConfigured: () => ref(true),
         useCommandRegistry: () => ({ openPalette: () => paletteOpens++ }),
-        window: { dispatchEvent: event => events.push(event.type) },
+        window: { dispatchEvent: event => events.push(event.type), addEventListener() {}, removeEventListener() {} },
         CustomEvent: class { constructor(type) { this.type = type } },
     })
     const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const state = runInNewContext(`${executable}; component.setup({}, { expose() {} })`, bindings)
-    return { state, routes, events, newSessions, paletteOpens: () => paletteOpens }
+    return { state, routes, events, newSessions, hooks, weeklyReaders, paletteOpens: () => paletteOpens }
 }
 
 test('Home always mounts the existing rail in Home mode without a sidebar', () => {
@@ -99,4 +107,13 @@ test('Home shows the loading state until the first fetch ends, unless projects a
     assert.equal(isLoading({ projectsLoaded: true }), false, 'first fetch ended')
     assert.equal(isLoading({ projectsLoaded: false, getProjects: [{ id: 'p' }] }), false, 'projects already shown')
     assert.equal(isLoading({ projectsLoaded: true, isProjectsListLoading: true }), true, 'store flag raised')
+})
+
+test('Home registers one weekly reader on mount and unregisters it on unmount', () => {
+    const { hooks, weeklyReaders } = setup()
+    assert.deepEqual(weeklyReaders, { registered: 0, unregistered: 0 }, 'nothing registers during setup')
+    for (const fn of hooks.mounted) fn()
+    assert.deepEqual(weeklyReaders, { registered: 1, unregistered: 0 })
+    for (const fn of hooks.unmounted) fn()
+    assert.deepEqual(weeklyReaders, { registered: 1, unregistered: 1 })
 })

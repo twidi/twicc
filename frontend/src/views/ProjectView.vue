@@ -2415,7 +2415,7 @@ function openPeerInbox() {
             </div>
             <div v-show="!isArtifactsMode && !sessionId" class="project-detail-content">
                 <KeepAlive>
-                    <ProjectDetailPanel :project-id="effectiveProjectId" :active="!sessionId" :key="effectiveProjectId" />
+                    <ProjectDetailPanel :project-id="effectiveProjectId" :active="!sessionId" :visible="!isArtifactsMode" :key="effectiveProjectId" />
                 </KeepAlive>
             </div>
             <div v-show="isArtifactsMode" class="artifacts-browser-content">

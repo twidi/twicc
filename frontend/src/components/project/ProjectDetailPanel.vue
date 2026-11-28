@@ -47,6 +47,14 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    /**
+     * Whether the page shows this panel (`ProjectView` hides it with `v-show` in
+     * artifacts mode while `active` stays true). Only the statistics readers use it.
+     */
+    visible: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const dataStore = useDataStore()
@@ -433,6 +441,20 @@ function handleTabShortcut(event) {
     if (!targetTab) return
     switchToTab(targetTab)
 }
+
+// The panel is a weekly activity reader while it is active and visible (design
+// 2026-11-28-statistics-refresh-traffic §6). It mounts already active: `immediate`.
+let unregisterWeeklyReader = null
+function setWeeklyReader(on) {
+    if (on && !unregisterWeeklyReader) {
+        unregisterWeeklyReader = dataStore.registerWeeklyReader()
+    } else if (!on && unregisterWeeklyReader) {
+        unregisterWeeklyReader()
+        unregisterWeeklyReader = null
+    }
+}
+watch(() => isActive.value && props.visible, setWeeklyReader, { immediate: true })
+onBeforeUnmount(() => setWeeklyReader(false))
 
 onMounted(() => {
     window.addEventListener('twicc:tab-shortcut', handleTabShortcut)

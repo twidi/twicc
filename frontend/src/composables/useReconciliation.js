@@ -84,7 +84,12 @@ export function useReconciliation() {
         // after a real outage: a first connect loaded them fresh.
         const realReconnect = isReconnection || pendingRealReconnect
         pendingRealReconnect = false
-        if (realReconnect) store.markSubagentRowsAfterReconnect()
+        if (realReconnect) {
+            store.markSubagentRowsAfterReconnect()
+            // An `activity_updated` may have been lost during the outage: the
+            // displayed statistics views read now, the others on show (§7).
+            store.markStatisticsStale()
+        }
 
         // Items are now in sync — audit in-flight sends whose error frame
         // may have been lost while the WebSocket was down (send-failure
@@ -96,8 +101,9 @@ export function useReconciliation() {
      * Called when a `resync_required` frame keeps the page open (its "ask"
      * state): the server dropped frames, but no reload rebuilds the state. Run
      * the repairs of a reconnect that need no change-set (design §4.5.2): the
-     * sweep of the loaded sessions, their tool states, and the subagent rows
-     * without loaded items. Not the full reconciliation.
+     * sweep of the loaded sessions, their tool states, the subagent rows
+     * without loaded items, and the statistics views (§7). Not the full
+     * reconciliation.
      *
      * Coalesced (`createStatisticsRefresh`): one pass in flight, and one
      * trailing pass for the calls made during it.
@@ -116,6 +122,7 @@ export function useReconciliation() {
         }
         await store.refreshAllLoadedToolStates()
         store.markSubagentRowsAfterReconnect()
+        store.markStatisticsStale()
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
