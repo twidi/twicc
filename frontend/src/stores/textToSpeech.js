@@ -189,6 +189,8 @@ async function startPlayback(store, text, fields, { useCache, source, configId =
     store.playback = { text, status: 'loading', source, configId, owner, ...(identity ? { identity } : {}) }
 
     let opened
+    // The full download option is read once: the open step and the player must agree.
+    const fullDownload = store.fullDownload
     try {
         controller = new AbortController()
         // A settings test names its config: the backend keeps the run as its last test.
@@ -219,7 +221,7 @@ async function startPlayback(store, text, fields, { useCache, source, configId =
             ...(scriptId ? { script_id: scriptId } : {}),
             ...(origin ? { origin } : {}),
             ...(announcement ? { announcement } : {}),
-            ...(buffersSending(requestedFormat(fields), currentPlatform()) ? { buffered: true } : {}),
+            ...(buffersSending(requestedFormat(fields), currentPlatform(), fullDownload) ? { buffered: true } : {}),
         }
         const response = await store._openSpeech(body, controller.signal)
         if (!response.ok) {
@@ -245,7 +247,7 @@ async function startPlayback(store, text, fields, { useCache, source, configId =
     }
     controller = null
     currentAudio = { id: opened.audioId, store }
-    return new Promise(resolveStart => playOpened(store, mine, opened, { text, source, configId, owner, telemetryToken, ...(identity ? { identity } : {}) }, resolveStart))
+    return new Promise(resolveStart => playOpened(store, mine, opened, { text, source, configId, owner, telemetryToken, fullDownload, ...(identity ? { identity } : {}) }, resolveStart))
 }
 
 function backToIdle(store, mine) {
@@ -256,7 +258,7 @@ function backToIdle(store, mine) {
 }
 
 /** Play the open audio with the player of its type and platform, then run the ending step. */
-function playOpened(store, mine, { audioId, contentType }, { text, source, configId, owner, identity, telemetryToken }, resolveStart) {
+function playOpened(store, mine, { audioId, contentType }, { text, source, configId, owner, identity, telemetryToken, fullDownload = false }, resolveStart) {
     let started = false
     let finishing = false
     let resolveEnded
@@ -297,7 +299,7 @@ function playOpened(store, mine, { audioId, contentType }, { text, source, confi
     }
 
     const url = audioUrl(audioId)
-    const mode = playbackMode(contentType, currentPlatform())
+    const mode = playbackMode(contentType, currentPlatform(), fullDownload)
     // Only the 'pcm-stream' mode plays through the PCM context the click primed: suspend it.
     if (mode !== 'pcm-stream') pcmPlayer.stop()
     if (mode === 'media') {
@@ -348,6 +350,8 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
         adapt: null, // the text adaptation choice: null (on, first enabled provider), 'haiku', 'luna', 'openrouter' or 'off'
         models: [], // [{ id, name, voices: [string], pricing: { prompt, completion } }] from OpenRouter
         modelsStatus: 'idle', // 'idle' | 'loading' | 'loaded' | 'failed'
+        // Wait for the whole audio before playing (a device-local setting the settings store pushes here).
+        fullDownload: false,
         // source: 'message' | 'selection' | 'test' | null; configId: the config a settings test is about, else null.
         // owner: an automatic listener's activation token, or null for manual speech and idle.
         playback: { text: null, status: 'idle', source: null, configId: null, owner: null },
@@ -516,6 +520,11 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
             if (text === this.testText) return
             this.testText = text
             this._sendConfig()
+        },
+
+        /** Keep the device-local full download option (only `true` turns it on). */
+        setFullDownload(value) {
+            this.fullDownload = value === true
         },
 
         /**

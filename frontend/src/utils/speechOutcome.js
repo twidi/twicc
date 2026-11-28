@@ -40,15 +40,21 @@ export const BUFFERED_FORMATS = { ios: ['pcm', 'mp3'], safari: ['mp3'] }
 export const BUFFERED_SENDING = {}
 
 /**
- * Whether the speech open step asks for buffered sending: the platform buffers this format or asks for it.
+ * Whether the speech open step asks for buffered sending: the device option `fullDownload` asks for it,
+ * or the platform buffers this format or asks for it.
  * It reads the requested format: the open step asks before it knows the audio type.
  */
-export function buffersSending(responseFormat, platform) {
+export function buffersSending(responseFormat, platform, fullDownload = false) {
+    if (fullDownload) return true
     return Boolean(BUFFERED_FORMATS[platform]?.includes(responseFormat) || BUFFERED_SENDING[platform]?.includes(responseFormat))
 }
 
-/** 'buffered', 'pcm-stream' or 'media': the player for this audio type on this platform. */
-export function playbackMode(contentType, platform) {
+/**
+ * 'buffered', 'pcm-stream' or 'media': the player for this audio type on this platform.
+ * The device option `fullDownload` buffers every format.
+ */
+export function playbackMode(contentType, platform, fullDownload = false) {
+    if (fullDownload) return 'buffered'
     const format = isPcmType(contentType) ? 'pcm' : 'mp3'
     if (BUFFERED_FORMATS[platform]?.includes(format)) return 'buffered'
     return format === 'pcm' ? 'pcm-stream' : 'media'

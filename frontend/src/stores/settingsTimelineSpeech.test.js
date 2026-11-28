@@ -17,7 +17,7 @@ function settingsModule(t, saved = {}) {
     const modules = {
         pinia: { defineStore }, vue: Vue, '../constants': constants,
         '../utils/notificationSounds': { NOTIFICATION_SOUNDS: { NONE: 'none' } },
-        './textToSpeech': {}, '../providers': { getRegisteredProviders: () => [], getProviderHelpers: noop },
+        './textToSpeech': { useTextToSpeechStore: () => ({ setFullDownload() {} }) }, '../providers': { getRegisteredProviders: () => [], getProviderHelpers: noop },
         '../utils/theme': { setColorScheme: noop, setSystemSchemeChangeHandler: noop },
         '../utils/colorSchemeTransition': {}, '../utils/worktreePath': {}, '../utils/autoDeny': autoDeny, '../utils/publicOrigin': {},
         '../utils/originSettingsForm': {}, '../utils/compactHeight': { watchCompactHeight: noop },

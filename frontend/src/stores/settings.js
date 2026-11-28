@@ -96,6 +96,8 @@ export const SETTINGS_SCHEMA = {
     notifPeerBrowser: false,
     // Ids of the keyboard shortcuts the user turned off (disabled ids only; local to this device).
     disabledShortcuts: [],
+    // Wait for the whole speech audio before playing it (local to this device).
+    speechFullDownload: false,
     // --- Synced settings (defaults from backend, null as placeholder) ---
     defaultProvider: null,
     defaultLayoutId: null,
@@ -226,6 +228,7 @@ const SETTINGS_VALIDATORS = {
     notifPeerSound: (v) => Object.values(NOTIFICATION_SOUNDS).includes(v),
     notifPeerBrowser: (v) => typeof v === 'boolean',
     disabledShortcuts: (v) => Array.isArray(v) && v.every(x => typeof x === 'string'),
+    speechFullDownload: (v) => typeof v === 'boolean',
     externalNotificationTargets: (v) =>
         Array.isArray(v) && v.every(item =>
             item && typeof item === 'object'
@@ -521,6 +524,10 @@ export const useSettingsStore = defineStore('settings', {
         },
         setTimelineSpeechFinalOnly(value) {
             if (SETTINGS_VALIDATORS.timelineSpeechFinalOnly(value)) this.timelineSpeechFinalOnly = value
+        },
+        /** Wait for the whole speech audio before playing it (this device only). */
+        setSpeechFullDownload(value) {
+            if (SETTINGS_VALIDATORS.speechFullDownload(value)) this.speechFullDownload = value
         },
         setTimelineSummaryEnabled(value) {
             if (SETTINGS_VALIDATORS.timelineSummaryEnabled(value)) this.timelineSummaryEnabled = value
@@ -1358,6 +1365,8 @@ export function initSettings() {
     watchCompactHeight()
     // The classes on <html> follow the setting (and the system preference, in reducedMotion.js).
     watch(() => store.reduceEffects, applyReduceEffects, { immediate: true })
+    // One-way: the speech store reads the device-local full download option from here.
+    watch(() => store.speechFullDownload, value => useTextToSpeechStore().setFullDownload(value), { immediate: true })
 
     // Build the union of settings (generic + each provider's synced subset)
     // for the localStorage and outgoing-sync watchers. The function is invoked
@@ -1425,6 +1434,7 @@ export function initSettings() {
             notifPeerSound: store.notifPeerSound,
             notifPeerBrowser: store.notifPeerBrowser,
             disabledShortcuts: store.disabledShortcuts,
+            speechFullDownload: store.speechFullDownload,
             externalNotificationTargets: store.externalNotificationTargets,
             publicBaseUrl: store.publicBaseUrl,
             shareBaseUrl: store.shareBaseUrl,

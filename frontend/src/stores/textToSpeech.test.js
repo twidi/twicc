@@ -669,6 +669,68 @@ test('desktop safari asks for buffered sending for mp3 only', async () => {
     })
 })
 
+test('full download asks for buffered sending and plays pcm as a blob on desktop', async () => {
+    const pcmFields = { ...FIELDS, response_format: 'pcm' }
+    store.applyConfig(payload({ configs: [makeConfig('c1', { ...pcmFields, validated: { ...pcmFields } })] }))
+    store.setFullDownload(true)
+    let sent
+    store._openSpeech = async (body) => {
+        sent = body
+        return opened('a1', PCM_TYPE)
+    }
+    store._fetchAudio = async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
+    const pending = store.play('hello')
+    await until(() => fakePlayer.handlers)
+    assert.deepEqual(sent, { text: 'hello', kind: 'openrouter', ...pcmFields, cache: true, buffered: true })
+    assert.deepEqual(fakePcmPlayer.calls, [])
+    assert.equal(fakePlayer.calls[0].blob.type, 'audio/wav')
+    fakePlayer.handlers.onPlaying()
+    assert.equal((await pending).ok, true)
+})
+
+test('full download off keeps desktop pcm streaming without buffered sending', async () => {
+    const pcmFields = { ...FIELDS, response_format: 'pcm' }
+    store.applyConfig(payload({ configs: [makeConfig('c1', { ...pcmFields, validated: { ...pcmFields } })] }))
+    store.setFullDownload(false)
+    let sent
+    store._openSpeech = async (body) => {
+        sent = body
+        return opened('a1', PCM_TYPE)
+    }
+    const pending = store.play('hello')
+    await until(() => fakePcmPlayer.handlers)
+    assert.equal('buffered' in sent, false)
+    assert.deepEqual(fakePlayer.calls, [])
+    fakePcmPlayer.handlers.onPlaying()
+    assert.equal((await pending).ok, true)
+})
+
+test('a full download toggle during the open step keeps the mode the open step asked for', async () => {
+    const pcmFields = { ...FIELDS, response_format: 'pcm' }
+    store.applyConfig(payload({ configs: [makeConfig('c1', { ...pcmFields, validated: { ...pcmFields } })] }))
+    let sent
+    store._openSpeech = async (body) => {
+        sent = body
+        // The user turns the option on while the open step runs: this playback stays paced.
+        store.setFullDownload(true)
+        return opened('a1', PCM_TYPE)
+    }
+    const pending = store.play('hello')
+    await until(() => fakePcmPlayer.handlers)
+    assert.equal('buffered' in sent, false)
+    assert.deepEqual(fakePlayer.calls, [])
+    fakePcmPlayer.handlers.onPlaying()
+    assert.equal((await pending).ok, true)
+})
+
+test('setFullDownload keeps only a true boolean', () => {
+    assert.equal(store.fullDownload, false)
+    store.setFullDownload(true)
+    assert.equal(store.fullDownload, true)
+    store.setFullDownload('yes')
+    assert.equal(store.fullDownload, false)
+})
+
 // ── Script configs ───────────────────────────────────────
 
 /** Apply `configs` with `activeId`, start `play('hello')` and return the body it sends (then stop). */
@@ -774,6 +836,26 @@ test('stop aborts the buffered fetch', async () => {
         assert.deepEqual(endings, [])
         assert.deepEqual(released.map(([audioId]) => audioId), ['a1'])
     })
+})
+
+test('stop aborts the full download fetch on desktop', async () => {
+    store.setFullDownload(true)
+    let signal
+    store._openSpeech = async () => opened('a1', PCM_TYPE)
+    store._fetchAudio = (_url, fetchSignal) => {
+        signal = fetchSignal
+        return abortableRequest('download')(null, fetchSignal)
+    }
+    const pending = store.play('hello')
+    await until(() => signal)
+    store.stop()
+    assert.equal(signal.aborted, true)
+    assert.deepEqual(await pending, ABORTED)
+    await settle()
+    assert.deepEqual(fakePlayer.calls, [])
+    assert.deepEqual(fakePcmPlayer.calls, [])
+    assert.deepEqual(endings, [])
+    assert.deepEqual(released.map(([audioId]) => audioId), ['a1'])
 })
 
 // ── Ending ───────────────────────────────────────────────

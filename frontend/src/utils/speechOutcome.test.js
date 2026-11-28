@@ -128,6 +128,20 @@ test('buffersSending follows both tables', () => {
     }
 })
 
+test('full download buffers every format on every platform', () => {
+    const pcm = 'audio/pcm;rate=24000;channels=1'
+    for (const platform of ['desktop', 'android', 'safari', 'ios']) {
+        assert.equal(buffersSending('mp3', platform, true), true, platform)
+        assert.equal(buffersSending('pcm', platform, true), true, platform)
+        assert.equal(playbackMode('audio/mpeg', platform, true), 'buffered', platform)
+        assert.equal(playbackMode(pcm, platform, true), 'buffered', platform)
+    }
+    // Without it, the tables decide.
+    assert.equal(playbackMode('audio/mpeg', 'desktop'), 'media')
+    assert.equal(playbackMode('audio/mpeg', 'desktop', false), 'media')
+    assert.equal(buffersSending('pcm', 'desktop', false), false)
+})
+
 test('currentPlatform detects iOS, iPadOS and Android', () => {
     const nav = (userAgent, platform = '', maxTouchPoints = 0) => ({ userAgent, platform, maxTouchPoints })
     assert.equal(currentPlatform(nav('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone', 5)), 'ios')
