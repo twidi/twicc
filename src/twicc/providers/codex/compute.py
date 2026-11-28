@@ -197,6 +197,7 @@ from datetime import datetime
 from typing import ClassVar, NamedTuple
 
 import orjson
+from django.db.models import Q
 
 from twicc.core.content_storage.readers import effective_current, load_current, iter_matching_items
 from twicc.core.prepared_queries import PreparedValues
@@ -5350,17 +5351,23 @@ class CodexSessionCompute(BaseSessionCompute):
             return _EMPTY_TASK_TOOL_USES
         return [(call_id, True)]
 
+    def spawn_call_fact_filter(self) -> Q:
+        # The facts keep the qualified name (v1 bare, v2 ``collaboration__``): the spawn
+        # names the batch analysis also uses (``analyze_content``). A ``spawn_agent`` of any
+        # other namespace is not an agent spawn, though the prompt extractor reads the bare name.
+        return Q(data__tool_name__in=sorted(_SPAWN_AGENT_TOOL_NAMES))
+
     def extract_task_tool_use_prompts(
         self, parsed_json: dict
     ) -> list[tuple[str, str, bool]]:
         """Return ``[(call_id, prompt, is_background)]`` for ``spawn_agent`` calls.
 
         The prompt is the ``message`` field inside ``arguments`` (itself a
-        JSON string). Codex doesn't actually need the prompt-matching
-        path — the call_id ↔ agent_id link is direct via the
-        ``function_call_output`` — but the hook is wired generically by
-        the base ``create_agent_link_from_subagent`` /
-        ``create_agent_link_from_tool_use`` flows.
+        JSON string). Codex never links by prompt: its links come only from
+        direct evidence (the v1 ``function_call_output`` agent id, the v2
+        ``SubAgentActivity`` started event). The base prompt flows
+        (``create_agent_link_from_tool_use``, ``create_agent_link_from_subagent``)
+        are off for Codex (``rebuild_agent_prompt_links`` is False, no subagent marker).
         """
         if parsed_json.get("type") != _TYPE_RESPONSE_ITEM:
             return []

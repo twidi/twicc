@@ -338,3 +338,48 @@ def test_complete_replay_lookup_remains_in_memory_after_persisted_miss(session):
         assert history.lookup_tool_call('wanted', before_line=3)[1] == 2
         assert history.lookup_tool_call('wanted', before_line=2) is None
     assert len(queries) == 0
+
+
+@pytest.mark.parametrize("provider", ["claude_code", "codex"])
+def test_current_spawn_items_read_only_agent_calls(session, provider):
+    # A tree walk lists the spawn calls of every launcher: with current facts it must
+    # read the agent calls only, never every tool call of the session.
+    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
+    from tests.test_nested_agent_compute import entry, spawn
+
+    session.provider = provider
+    session.save(update_fields=["provider"])
+    if provider == "codex":
+        records = [*[call(f"exec{n}") for n in range(40)],
+                   call("v1", "spawn_agent", arguments='{"message":"one"}'),
+                   call("v2", "spawn_agent", namespace="collaboration", arguments='{"message":"two"}')]
+        compute = CodexSessionCompute()
+    else:
+        records = [*[entry("assistant", [{"type": "tool_use", "id": f"bash{n}", "name": "Bash",
+                                          "input": {"command": "ls"}}]) for n in range(40)],
+                   spawn("v1", "one"),
+                   entry("assistant", [{"type": "tool_use", "id": "v2", "name": "Task", "input": {"prompt": "two"}}])]
+        compute = ClaudeCodeSessionCompute()
+    persist(session, records, True)
+    with CaptureQueriesContext(connection) as queries:
+        spawns = list(compute._spawn_items(session.id))
+    assert [(item.line_num, id, prompt) for item, id, prompt, _ in spawns] == [(41, "v1", "one"), (42, "v2", "two")]
+    item_reads = [query for query in queries if 'FROM "core_sessionitem"' in query["sql"]]
+    assert len(item_reads) <= 2, [query["sql"] for query in item_reads]
+
+
+def test_a_codex_live_spawn_runs_no_prompt_recovery(session):
+    # A Codex replay keeps only direct links (``rebuild_agent_prompt_links`` is off): a live
+    # prompt recovery would read the tree for links the next replay drops.
+    from twicc.core.models import AgentLink, SessionType
+
+    compute = CodexSessionCompute()
+    child = Session.objects.create(id="resolution-child", project=session.project, provider="codex",
+                                   type=SessionType.SUBAGENT, parent_session=session, file_path="resolution-child.jsonl")
+    persist(child, [event("item_completed", thread_id="child", turn_id="t", completed_at_ms=0, item={
+        "type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "work", "text_elements": []}],
+    })], True)
+    records = [call("spawn", "spawn_agent", namespace="collaboration", arguments='{"message":"work"}')]
+    persist(session, records, True)
+    assert compute.create_agent_link_from_tool_use(session.id, session.items.get(line_num=1), records[0]) == []
+    assert not AgentLink.objects.exists()

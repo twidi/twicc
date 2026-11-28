@@ -634,3 +634,127 @@ def test_a_live_link_queues_its_root_with_the_days_of_its_items(tree):
     entries = list(StatisticsQueueEntry.objects.values_list("root_session_id", "daily_keys"))
     assert entries and all(root_id == root.id for root_id, _ in entries)
     assert all(keys is not None for _, keys in entries), entries
+
+
+def test_a_live_spawn_without_candidate_child_reads_no_other_launcher(tree, monkeypatch):
+    # Every subagent of the tree is already linked to another launcher: no child can
+    # match the new call, so no other launcher's history may be read (a whole-tree walk
+    # under the writer lock, seconds on a large tree).
+    root, owner, child, home = tree
+    seed(root, spawn("root_tool", "root work"))
+    AgentLink.objects.create(session=root, agent_id=child.id, tool_use_id="root_tool", tool_use_line_num=1)
+    calls = _count_resolver_reads(monkeypatch)
+    walked = _count_spawn_walks(monkeypatch)
+    result = live(owner, home, spawn("new_tool", "fresh work"))
+    assert result.agent_link_updates == []
+    assert root.id not in calls
+    assert walked == []
+
+
+def test_a_candidate_prompt_read_stops_at_the_first_user_message(tree, monkeypatch):
+    from twicc.core.content_storage import readers
+
+    root, owner, child, home = tree
+    seed(child, entry("user", "nested work"), *[entry("assistant", f"step {n}") for n in range(150)])
+    loaded = []
+    original = readers.load_current
+
+    def counted(items, *args, **kwargs):
+        loaded.extend(item.session_id for item in items)
+        return original(items, *args, **kwargs)
+
+    monkeypatch.setattr(readers, "load_current", counted)
+    result = live(owner, home, spawn())
+    assert [update.agent_id for update in result.agent_link_updates] == [child.id]
+    assert loaded.count(child.id) == 1
+
+
+def test_a_live_spawn_reads_no_child_already_linked_to_another_call(tree, monkeypatch):
+    # A launcher with many linked children without sidecars must not read every child's
+    # first prompt for each new call: none of them can take it.
+    from twicc.core.content_storage import readers
+
+    root, first, second, home = tree
+    seed(first, entry("user", "first work"))
+    seed(second, entry("user", "second work"))
+    live(root, home, spawn("t1", "first work"), ack(first.id, "t1"), spawn("t2", "second work"), ack(second.id, "t2"))
+    assert set(AgentLink.objects.values_list("agent_id", "tool_use_id")) == {(first.id, "t1"), (second.id, "t2")}
+    loaded = []
+    original = readers.load_current
+
+    def counted(items, *args, **kwargs):
+        loaded.extend(item.session_id for item in items)
+        return original(items, *args, **kwargs)
+
+    monkeypatch.setattr(readers, "load_current", counted)
+    result = live(root, home, spawn("t3", "third work"))
+    assert result.agent_link_updates == []
+    assert first.id not in loaded and second.id not in loaded
+
+
+def test_live_prompt_recovery_ignores_a_child_settled_on_another_call_like_a_replay(tree):
+    # ``linked`` answered its own call ``t1``: its equal first prompt cannot make the new
+    # call ambiguous. A full replay already decides so (it claims ``linked`` first).
+    root, linked, child, home = tree
+    seed(linked, entry("user", "nested work"))
+    seed(child, entry("user", "nested work"))
+    live(root, home, spawn("t1", "first work"), ack(linked.id, "t1"))
+    assert list(AgentLink.objects.values_list("agent_id", "tool_use_id")) == [(linked.id, "t1")]
+    result = live(root, home, spawn("t2", "nested work"))
+    assert [(update.agent_id, update.tool_use_id) for update in result.agent_link_updates] == [(child.id, "t2")]
+    compute(root)
+    assert set(AgentLink.objects.values_list("agent_id", "tool_use_id")) == {(linked.id, "t1"), (child.id, "t2")}
+
+
+def test_a_child_linked_to_the_same_call_stays_a_candidate_for_its_background_upgrade(tree):
+    root, _other, child, home = tree
+    seed(child, entry("user", "nested work"))
+    AgentLink.objects.create(session=root, agent_id=child.id, tool_use_id="t1", tool_use_line_num=1)
+    background = entry("assistant", [{"type": "tool_use", "id": "t1", "name": "Agent",
+                                      "input": {"prompt": "nested work", "run_in_background": True}}])
+    live(root, home, background)
+    assert AgentLink.objects.get(agent_id=child.id).is_background is True
+
+
+def _count_spawn_walks(monkeypatch):
+    walked = []
+    compute_class = type(get_compute())
+    original = compute_class._spawn_items
+
+    def counted(self, owner_id):
+        walked.append(owner_id)
+        return original(self, owner_id)
+
+    monkeypatch.setattr(compute_class, "_spawn_items", counted)
+    return walked
+
+
+def test_a_child_live_prompt_links_to_the_unique_launcher_call(tree, monkeypatch):
+    root, _sibling, child, home = tree
+    seed(root, spawn("root_tool", "nested work"))
+    walked = _count_spawn_walks(monkeypatch)
+    result = live(child, home, entry("user", "nested work", agentId=child.id))
+    assert [(update.agent_id, update.tool_use_id) for update in result.agent_link_updates] == [(child.id, "root_tool")]
+    # The launcher's calls are read once, then reused for the prompt match.
+    assert walked.count(root.id) == 1
+
+
+def test_a_candidate_matching_no_call_reads_no_other_launcher(tree, monkeypatch):
+    root, owner, child, home = tree
+    seed(child, entry("user", "other work"))
+    walked = _count_spawn_walks(monkeypatch)
+    result = live(owner, home, spawn("new_tool", "fresh work"))
+    assert result.agent_link_updates == []
+    assert root.id not in walked and child.id not in walked
+
+
+def test_a_candidate_with_launcher_metadata_needs_no_other_launcher(tree, monkeypatch):
+    root, owner, child, home = tree
+    path = home / child.file_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_suffix(".meta.json").write_bytes(orjson.dumps({"parentAgentId": owner.id}))
+    seed(child, entry("user", "nested work"))
+    walked = _count_spawn_walks(monkeypatch)
+    result = live(owner, home, spawn())
+    assert [update.agent_id for update in result.agent_link_updates] == [child.id]
+    assert root.id not in walked

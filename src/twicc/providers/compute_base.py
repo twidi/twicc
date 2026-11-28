@@ -43,7 +43,7 @@ from typing import Any, ClassVar, Literal, NamedTuple
 import orjson
 from django.core.exceptions import MultipleObjectsReturned
 from django.db import connection, transaction
-from django.db.models import F
+from django.db.models import F, Q
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_current_items, set_current_override
 from twicc.context_injection import (
@@ -1851,6 +1851,14 @@ class BaseSessionCompute:
         """Return ``[(tool_use_id, prompt, is_background)]`` for agent-spawning tool_uses."""
         raise NotImplementedError
 
+    def spawn_call_fact_filter(self) -> Q | None:
+        """Provider hook: a ``TOOL_CALL`` fact ``data`` filter for the calls that can spawn an agent.
+
+        It must keep every call that can spawn an agent: the source items are still
+        validated by :meth:`extract_task_tool_use_prompts`. ``None`` reads every call.
+        """
+        return None
+
     def extract_paths_from_tool_uses(self, parsed_json: dict) -> list[str]:
         """
         Return absolute file/directory paths referenced by tool_use blocks.
@@ -2447,7 +2455,8 @@ class BaseSessionCompute:
     def extract_queue_completion(self, parsed_json: dict):
         return None
 
-    # Full prompt recovery is opt-in: Codex already derives its links from v2 events.
+    # Prompt recovery is opt-in, in a replay and in a live slice alike: Codex derives its links
+    # from direct evidence only (v1 ``function_call_output`` agent id, v2 subagent events).
     rebuild_agent_prompt_links = False
 
     def create_agent_link_from_tool_result(
@@ -2591,7 +2600,8 @@ class BaseSessionCompute:
     def _spawn_items(self, owner_id: str):
         """Yield actual spawn blocks in transcript order, including uncomputed history."""
         matches = []
-        for item in iter_resolver_items(owner_id, HistoryFactKind.TOOL_CALL):
+        spawn_calls = self.spawn_call_fact_filter()
+        for item in iter_resolver_items(owner_id, HistoryFactKind.TOOL_CALL, data_filter=spawn_calls):
             try:
                 load_current([item])
                 parsed = orjson.loads(effective_current(item))
@@ -2704,12 +2714,16 @@ class BaseSessionCompute:
         return None
 
     def _recover_owned_agent_links(self, owner, tasks, claimed=(), pending_prompts=None,
-                                   known_owner_prompts=None, history=None):
+                                   known_owner_prompts=None, history=None, settled_children=False):
         """Resolve remaining tool ids by metadata, then unique prompt evidence.
 
         ``tasks`` maps tool id to (line, background, timestamp, prompt).
         The same matching policy serves live child/launcher recovery and full replay.
         ``pending_prompts`` supplies child messages not yet inserted by live sync.
+        ``settled_children`` leaves out of prompt matching the children already linked to another
+        call of this launcher: such a child can take none of ``tasks`` (``_create_recovered_agent_link``
+        keeps its link). A replay claims the directly linked ones first; a child it linked by prompt
+        has that call's prompt, so an equal new call has two equal calls and stays ambiguous there too.
         """
         root_id = owner.parent_session_id or owner.id
         metas = self.get_spawn_metas_for_tree(owner)
@@ -2743,16 +2757,17 @@ class BaseSessionCompute:
         # Keep the earliest real user message, independent of compute ordering.
         candidates = Session.objects.filter(parent_session_id=root_id, type=SessionType.SUBAGENT).exclude(
             id=owner.id).exclude(id__in=excluded)
+        if settled_children:
+            candidates = candidates.exclude(id__in=AgentLink.objects.filter(session_id=owner.id).exclude(
+                tool_use_id__in=list(tasks)).values("agent_id"))
         prompts = {}
-        # A metadata-free prompt must also be unique across possible launchers.
-        other_owner_ids = [root_id, *Session.objects.filter(parent_session_id=root_id).values_list("id", flat=True)]
-        foreign_prompts = {prompt for other in other_owner_ids if other != owner.id
-                           for _item, _tool, prompt, _background in self._spawn_items(other)}
         for child in candidates:
             info = metas.get(child.id)
             if info and (info.launcher_session_id != owner.id or info.tool_use_id is not None):
                 continue
-            for item in iter_current_items(child.items.order_by("line_num"), 100, 8 * 1024 * 1024):
+            # One item per page: the first user message is the first line of a Claude child, and
+            # about the tenth of a Codex one (still fewer reads than pages of 100).
+            for item in iter_current_items(child.items.order_by("line_num"), 1, 8 * 1024 * 1024):
                 try:
                     load_current([item])
                     parsed = orjson.loads(effective_current(item))
@@ -2764,6 +2779,21 @@ class BaseSessionCompute:
                     break
             if child.id not in prompts and pending_prompts and child.id in pending_prompts:
                 prompts[child.id] = pending_prompts[child.id].strip()
+        if not prompts:
+            # No child can match: the launcher histories below decide nothing (a whole-tree
+            # walk under the writer lock).
+            return links
+        foreign = None
+
+        def foreign_prompts():
+            # A metadata-free prompt must also be unique across possible launchers. Read
+            # every other launcher of the tree once, and only for a match that needs it.
+            nonlocal foreign
+            if foreign is None:
+                others = [root_id, *Session.objects.filter(parent_session_id=root_id).values_list("id", flat=True)]
+                foreign = {prompt for other in others if other != owner.id
+                           for _item, _tool, prompt, _background in self._spawn_items(other)}
+            return foreign
         # Live callers may supply only one new item. Count the whole launcher
         # transcript, including other spawn blocks inserted in the same batch.
         owner_prompts = (known_owner_prompts if known_owner_prompts is not None else
@@ -2774,7 +2804,7 @@ class BaseSessionCompute:
             matches = [agent_id for agent_id, text in prompts.items() if text == prompt]
             same_tools = [tu for tu, text in owner_prompts.items() if text == prompt]
             info = metas.get(matches[0]) if len(matches) == 1 else None
-            if prompt and len(matches) == len(same_tools) == 1 and (info or prompt not in foreign_prompts):
+            if prompt and len(matches) == len(same_tools) == 1 and (info or prompt not in foreign_prompts()):
                 add(matches[0], tool_id)
                 prompts.pop(matches[0])
         return links
@@ -2960,7 +2990,9 @@ class BaseSessionCompute:
             return None
         tasks = {tool_id: (item.line_num, background, item.timestamp, prompt)
                  for item, tool_id, prompt, background in self._spawn_items(owner.id)}
-        links = self._recover_owned_agent_links(owner, tasks, pending_prompts={agent_id: agent_prompt})
+        links = self._recover_owned_agent_links(
+            owner, tasks, pending_prompts={agent_id: agent_prompt},
+            known_owner_prompts={tool_id: prompt for tool_id, (_line, _background, _timestamp, prompt) in tasks.items()})
         for link in links:
             if link.agent_id == agent_id:
                 return self._create_recovered_agent_link(link)
@@ -2986,6 +3018,10 @@ class BaseSessionCompute:
         - :meth:`extract_user_message_text` to read the subagent's first
           user message for prompt comparison.
         """
+        if not self.rebuild_agent_prompt_links:
+            # A replay of such a provider keeps only its direct links (and drops the others):
+            # a live recovery would only add links the next replay removes.
+            return []
         task_prompts = self.extract_task_tool_use_prompts(parsed_json)
         if not task_prompts:
             return []
@@ -2995,7 +3031,7 @@ class BaseSessionCompute:
         tasks = {}
         for tu, prompt, background in task_prompts:
             tasks.setdefault(tu, (item.line_num, background, item.timestamp, prompt))
-        links = self._recover_owned_agent_links(owner, tasks, history=history)
+        links = self._recover_owned_agent_links(owner, tasks, history=history, settled_children=True)
         return [update for link in links if (update := self._create_recovered_agent_link(link)) is not None]
 
     # ------------------------------------------------------------------

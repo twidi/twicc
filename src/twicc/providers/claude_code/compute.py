@@ -18,6 +18,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
+from django.db.models import Q
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_matching_items, iter_current_items
 from twicc.context_injection import ATTACHMENTS_KEY, GOAL_CLEAR_ARGS, INSTRUCTION_BLOCK_MARKER, strip_context_blocks
@@ -2699,6 +2700,10 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 is_background = bool(isinstance(inputs, dict) and inputs.get('run_in_background'))
                 results.append((item['id'], is_background))
         return results
+
+    def spawn_call_fact_filter(self) -> Q:
+        # The facts keep the raw block name: exactly the names extract_task_tool_use_prompts accepts.
+        return Q(data__tool_name__in=sorted(AGENT_TOOL_NAMES))
 
     def extract_task_tool_use_prompts(
         self, parsed_json: dict

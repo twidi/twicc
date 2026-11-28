@@ -11,6 +11,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from django.db import connection, transaction
+from django.db.models import Q
 
 from twicc.core.content_storage.readers import effective_current, load_current
 from twicc.core.models import HistoryFactKind, Session, SessionHistoryFact, SessionItem
@@ -330,6 +331,7 @@ def facts_readiness(session_id: str) -> bool | None:
 
 def iter_resolver_items(
     session_id: str, kind: str | None, key: str | None = None, *, before_line: int = 2**63 - 1, oldest_first: bool = False,
+    data_filter: Q | None = None,
 ) -> Iterator[SessionItem]:
     """Read source candidates, with authoritative indexed absence for current sessions.
 
@@ -338,7 +340,11 @@ def iter_resolver_items(
     A stale session uses raw pages exclusively, even when partial facts exist.
     ``kind=None`` explicitly requests unsupported legacy evidence (Claude queues).
     Provider predicates still validate each source item.
+    ``data_filter`` narrows a keyless fact read to the facts whose ``data`` match it (a stale
+    session still reads raw pages): it must keep every fact the caller's predicate can accept.
     """
+    if data_filter is not None and (key is not None or kind is None):
+        raise ValueError("A fact data filter applies to a keyless fact read only")
     session = _readiness_session(session_id)
     if session is None:
         return
@@ -360,14 +366,15 @@ def iter_resolver_items(
             else:
                 lines = (fact.line_num for fact in iter_history_facts(session_id, kind, key, before_line=before_line))
         else:
-            # Spawn recovery needs all calls. Deduplicate several blocks on one
-            # source line, while paging by line rather than by fact occurrence.
+            # Spawn recovery needs all calls (or, with ``data_filter``, all spawn calls). Deduplicate
+            # several blocks on one source line, while paging by line rather than by fact occurrence.
             def source_lines():
                 cursor = before_line
                 while True:
-                    page = list(SessionHistoryFact.objects.filter(
-                        session_id=session_id, kind=kind, line_num__lt=cursor,
-                    ).order_by("-line_num").values_list("line_num", flat=True).distinct()[:_FACT_PAGE_SIZE])
+                    facts = SessionHistoryFact.objects.filter(session_id=session_id, kind=kind, line_num__lt=cursor)
+                    if data_filter is not None:
+                        facts = facts.filter(data_filter)
+                    page = list(facts.order_by("-line_num").values_list("line_num", flat=True).distinct()[:_FACT_PAGE_SIZE])
                     yield from page
                     if len(page) < _FACT_PAGE_SIZE:
                         return
