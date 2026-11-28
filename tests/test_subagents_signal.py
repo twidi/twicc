@@ -6,6 +6,7 @@ re-reads its row.
 """
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,14 @@ async def settle(window):
     await asyncio.gather(*subagents_signal._flushes)
 
 
+@pytest.fixture
+def signal_logs(caplog, monkeypatch):
+    """The module's records (the test settings disable existing loggers)."""
+    monkeypatch.setattr(subagents_signal.logger, "disabled", False)
+    caplog.set_level(logging.DEBUG, logger=subagents_signal.__name__)
+    return caplog
+
+
 def frames(sent, message_type):
     return [message["data"] for group, message in sent if group == "updates" and message["data"]["type"] == message_type]
 
@@ -114,8 +123,10 @@ def test_a_burst_coalesces_into_one_frame(sent, short_window):
     async def scenario():
         for session_id in ids:
             subagents_signal.note_subagent_changed(session_id)
-        # Notes from a worker thread join the same window.
-        await asyncio.to_thread(subagents_signal.note_subagent_changed, ids[0])
+        # A repeated id stays one entry.
+        subagents_signal.note_subagent_changed(ids[0])
+        # A note from a worker thread joins the same window.
+        await asyncio.to_thread(subagents_signal.note_subagent_changed, "agent-from-thread")
         await settle(short_window)
 
     run_loop(scenario)
@@ -123,7 +134,7 @@ def test_a_burst_coalesces_into_one_frame(sent, short_window):
     group, message = sent[0]
     assert group == "updates" and message["type"] == "broadcast"
     assert message["data"]["type"] == "subagents_changed"
-    assert message["data"]["session_ids"] == ids
+    assert message["data"]["session_ids"] == [*ids, "agent-from-thread"]
 
 
 def test_a_note_after_the_window_opens_the_next_frame(sent, short_window):
@@ -154,15 +165,59 @@ def test_roots_keep_todays_frame(project, sent, short_window):
     assert len(sent) == 1
 
 
-def test_no_loop_is_a_no_op_and_a_closed_loop_is_caught():
+def assert_idle():
+    assert subagents_signal._pending_ids == {}
+    assert subagents_signal._timer is None
+
+
+def test_no_loop_is_a_no_op_and_a_closed_loop_is_caught(signal_logs):
+    caplog = signal_logs
+
     subagents_signal.note_subagent_changed("a")
+    assert_idle()
+    assert caplog.records == []
 
     loop = asyncio.new_event_loop()
     subagents_signal.start_subagents_signal(loop)
     loop.close()
     subagents_signal.note_subagent_changed("a")
+    assert_idle()
+    assert [record.getMessage() for record in caplog.records] == [
+        "Subagents signal dropped: the event loop is closed",
+    ]
+    assert caplog.records[0].levelno == logging.DEBUG
+
     subagents_signal.stop_subagents_signal()
+    assert_idle()
     subagents_signal.stop_subagents_signal()
+    assert_idle()
+
+
+def test_a_failed_send_is_logged_and_the_next_window_still_works(monkeypatch, short_window, signal_logs):
+    caplog = signal_logs
+    sent = []
+    calls = 0
+
+    async def group_send(group, message):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("channel layer down")
+        sent.append((group, message))
+
+    monkeypatch.setattr(subagents_signal, "get_channel_layer", lambda: SimpleNamespace(group_send=group_send))
+
+    async def scenario():
+        subagents_signal.note_subagent_changed("lost")
+        await settle(short_window)
+        subagents_signal.note_subagent_changed("next")
+        await settle(short_window)
+
+    run_loop(scenario)
+    errors = [record for record in caplog.records if record.name == subagents_signal.__name__]
+    assert [record.getMessage() for record in errors] == ["Subagents signal could not be sent"]
+    assert errors[0].levelno == logging.ERROR and errors[0].exc_info[0] is RuntimeError
+    assert sent == [("updates", {"type": "broadcast", "data": {"type": "subagents_changed", "session_ids": ["next"]}})]
 
 
 def test_stop_drops_the_pending_ids(sent, short_window):
