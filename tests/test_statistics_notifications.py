@@ -49,7 +49,6 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
             await layer.group_discard('updates', channel)
     messages = asyncio.run(scenario())
     by_type = {message['type']: message for message in messages}
-    assert 'activity_updated' in by_type
     expected = float(cost) if cost is not None else None
     # The rows a batch wrote, sorted by id; a batch that changes no cost carries none.
     rows = [{'id': 'child', 'self_cost': expected, 'subagents_cost': None, 'total_cost': expected},

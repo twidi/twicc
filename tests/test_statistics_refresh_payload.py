@@ -152,6 +152,38 @@ def test_a_failure_after_a_committed_slice_still_notifies_its_rows_next_time(adm
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_failure_between_cost_slices_still_notifies_the_committed_slice_next_time(admitted, monkeypatch):
+    from twicc.core.models import Session
+    from twicc.providers import statistics_publication as publication
+
+    make_tree()
+    # One session per writer slice: the batch's two cost rows go in two transactions.
+    monkeypatch.setattr(publication, 'SESSION_PUBLICATION_LIMIT', 1)
+    original = publication._publish
+    slices = []
+
+    async def publish(function, /, *args):
+        if function is publication._session_slice:
+            slices.append(args[1][0].session_id)
+            if len(slices) == 2:
+                raise RuntimeError('second slice interrupted')
+        return await original(function, *args)
+    monkeypatch.setattr(publication, '_publish', publish)
+
+    async def runs(run):
+        first = await run(fails=True)
+        committed = await asyncio.to_thread(lambda: Session.objects.get(pk=slices[0]).total_cost)
+        return first, committed, await run()
+    first, committed, second = run_batches(runs)
+    assert not [message for message in first if message['type'] == 'statistics_updated']
+    # The first slice committed its row: the retry prepares it as unchanged, yet notifies it.
+    assert committed == Decimal('2.25')
+    assert slices[2:] == [slices[1]]
+    assert frame(second, 'statistics_updated')['sessions'] == [
+        row('child', 2.25, None, 2.25), row('root', None, 2.25, 2.25)]
+
+
+@pytest.mark.django_db(transaction=True)
 def test_a_failed_notification_keeps_the_ids_for_the_next_attempt(admitted, monkeypatch):
     from twicc.providers import statistics_publication as publication
 
