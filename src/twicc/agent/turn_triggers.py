@@ -180,6 +180,10 @@ class TurnTriggerTracker:
         self._add_pending(announcement)
         return announcement
 
+    def forget_pending(self, key: str) -> None:
+        """Drop a pending cause by key (no-op when absent): a repeated announcement of a decided fire."""
+        self._pending.pop(key, None)
+
     def note_task_started(self, task_id: str, *, main_owned: bool) -> None:
         """Record the owner of a task. A repeated ``task_started`` keeps the first record."""
         self._task_owners.setdefault(task_id, main_owned)

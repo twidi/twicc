@@ -185,7 +185,7 @@ def test_continue_root_activity_writes_nothing_for_other_sources(bridge):
     assert triggers() == []
     assert expected(agent) == set()
     assert agent._turn_trigger_expected == set()
-    assert agent._turn_trigger_standalone == set()
+    assert not agent._turn_trigger_standalone
     assert agent._turn_trigger_chosen == {}
 
 
@@ -330,7 +330,7 @@ def test_two_crons_one_opening_write_the_trigger_and_a_standalone_entry(bridge):
     asyncio.run(scenario())
     [start] = starts()
     assert expected(agent) == {"cron-1", "cron-2"}
-    assert agent._turn_trigger_standalone == {"cron-2"}
+    assert agent._turn_trigger_standalone == {"cron-2": agent.completion_controller.snapshot().turn_id}
     # Both lines in one slice: the opening trigger first, then the second cron inside the turn.
     meet_lines(agent, ("cron-1", "First prompt"), ("cron-2", "Second prompt"))
     first, second = triggers()
@@ -362,7 +362,7 @@ def test_cron_merged_into_open_turn_gets_its_own_entry(bridge):
     asyncio.run(scenario())
     [start] = starts()
     assert triggers() == []
-    assert agent._turn_trigger_standalone == {"cron-1"}
+    assert set(agent._turn_trigger_standalone) == {"cron-1"}
     meet_lines(agent, ("cron-1", "Run checks"))
     [trigger] = triggers()
     assert (trigger.data["source"], trigger.data["text"]) == (TriggerSource.CRON, "Run checks")
@@ -459,7 +459,33 @@ def test_wakeup_merged_into_held_turn_gets_its_own_entry(bridge):
     assert (trigger.data["source"], trigger.data["text"]) == (TriggerSource.WAKEUP, "Check the deploy")
 
 
-def test_standalone_expectation_survives_a_later_opening_until_written(bridge):
+def test_standalone_written_in_its_turn_is_forgotten_at_the_next_opening(bridge):
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        assert await root_activity(manager, agent)
+        announce_cron(agent, "cron-1")
+        await root_activity(manager, agent)
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+        await close_turn(manager, agent)
+        # The next opening forgets the written standalone line: the agent state stays bounded.
+        agent._turn_trigger_note_delivery("message-2", "again")
+        assert await root_activity(manager, agent)
+
+    asyncio.run(scenario())
+    first_start, second_start = starts()
+    [trigger] = triggers()
+    assert trigger.data["text"] == "Run checks"
+    assert first_start.occurred_at <= trigger.occurred_at < second_start.occurred_at
+    assert expected(agent) == set()
+    assert not agent._turn_trigger_standalone
+    assert agent._turn_trigger_expected == set()
+
+
+def test_unmet_standalone_ends_at_the_first_opening_of_a_later_turn(bridge):
+    """A standalone whose line the slice never met ends at the next opening: slices stop paying for it."""
     manager, agent = bridge
     lifecycle(agent)
 
@@ -471,21 +497,109 @@ def test_standalone_expectation_survives_a_later_opening_until_written(bridge):
         await close_turn(manager, agent)
         agent._turn_trigger_note_delivery("message-2", "again")
         assert await root_activity(manager, agent)
-        assert expected(agent) == {"cron-1"}
-        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
-        await close_turn(manager, agent)
-        # The next opening forgets the written standalone line: the agent state stays bounded.
-        agent._turn_trigger_note_delivery("message-3", "third")
-        assert await root_activity(manager, agent)
 
     asyncio.run(scenario())
-    first_start, second_start, _third_start = starts()
-    [trigger] = triggers()
-    assert trigger.data["text"] == "Run checks"
-    assert first_start.occurred_at <= trigger.occurred_at < second_start.occurred_at
-    assert expected(agent) == set()
-    assert agent._turn_trigger_standalone == set()
+    assert not LINE_EXPECTATIONS.has(agent.session_id)
+    assert not agent._turn_trigger_standalone
     assert agent._turn_trigger_expected == set()
+    meet_lines(agent, ("cron-1", "Late"))
+    assert triggers() == []
+
+
+def test_standalone_armed_at_an_opening_survives_that_opening(bridge):
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        assert await root_activity(manager, agent)
+        await close_turn(manager, agent)
+        announce_cron(agent, "cron-1")
+        agent._turn_trigger_note_delivery("message-2", "again")
+        assert await root_activity(manager, agent)
+        assert expected(agent) == {"cron-1"}
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+
+    asyncio.run(scenario())
+    _first_start, second_start = starts()
+    [trigger] = triggers()
+    assert trigger.occurred_at > second_start.occurred_at
+
+
+@pytest.mark.parametrize("written", [False, True])
+def test_repeated_started_of_a_standalone_writes_no_second_entry(bridge, written):
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        assert await root_activity(manager, agent)
+        announce_cron(agent, "cron-1")
+        await root_activity(manager, agent)
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+        if written:
+            assert len(await asyncio.to_thread(triggers)) == 1
+        # The CLI repeats ``started`` for the same command: ignored, nothing pending again.
+        announce_cron(agent, "cron-1")
+        assert not agent._turn_triggers._pending
+        await close_turn(manager, agent)
+        assert await root_activity(manager, agent)
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+
+    asyncio.run(scenario())
+    assert len(starts()) == 2
+    [trigger] = triggers()
+    assert trigger.occurred_at < starts()[1].occurred_at
+
+
+def test_repeated_started_of_a_chosen_trigger_writes_no_second_entry(bridge):
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        announce_cron(agent, "cron-1")
+        LINE_EXPECTATIONS.meet(agent.session_id, "cron-1", lambda: "Run checks")
+        agent._completion_activity()
+        agent._cancel_completion_timer()
+        # Repeated before the opening commits: the chosen cause is decided.
+        announce_cron(agent, "cron-1")
+        assert not agent._turn_triggers._pending
+        await root_activity(manager, agent)
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+
+    asyncio.run(scenario())
+    [start] = starts()
+    [trigger] = triggers()
+    assert trigger.occurred_at == start.occurred_at
+
+
+def test_standalone_committed_before_turn_started_still_sorts_after_it(bridge, monkeypatch):
+    """The +1 µs clamp: the slice can commit a losing-at-opening standalone before ``turn.started`` commits."""
+    from django.utils import timezone
+
+    manager, agent = bridge
+    lifecycle(agent)
+    frozen = timezone.now()
+
+    async def scenario():
+        announce_cron(agent, "cron-1")
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        # One clock reading for the opening and the standalone decision.
+        with monkeypatch.context() as patched:
+            patched.setattr(timezone, "now", lambda: frozen)
+            agent._completion_activity()
+        agent._cancel_completion_timer()
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+        assert await publish(manager, agent)
+
+    asyncio.run(scenario())
+    [start] = starts()
+    [trigger] = triggers()
+    assert trigger.pk < start.pk
+    assert start.occurred_at == frozen
+    assert trigger.occurred_at > start.occurred_at
+    ordered = sorted((start, trigger), key=lambda event: (event.occurred_at, event.pk))
+    assert ordered == [start, trigger]
 
 
 def test_process_end_discards_standalone_expectations(bridge):
@@ -497,12 +611,12 @@ def test_process_end_discards_standalone_expectations(bridge):
         assert await root_activity(manager, agent)
         announce_cron(agent, "cron-1")
         await root_activity(manager, agent)
-        assert agent._turn_trigger_standalone == {"cron-1"}
+        assert set(agent._turn_trigger_standalone) == {"cron-1"}
         await agent._transition_to_dead()
 
     asyncio.run(scenario())
     assert expected(agent) == set()
-    assert agent._turn_trigger_standalone == set()
+    assert not agent._turn_trigger_standalone
     assert agent._turn_trigger_expected == set()
     meet_lines(agent, ("cron-1", "Run checks"))
     assert triggers() == []
@@ -523,7 +637,7 @@ def test_background_task_merged_into_open_turn_writes_nothing(bridge):
     meet_lines(agent)
     assert len(starts()) == 1
     assert triggers() == []
-    assert agent._turn_trigger_standalone == set()
+    assert not agent._turn_trigger_standalone
 
 
 def test_cron_line_never_seen_before_next_opening_loses_trigger(bridge):

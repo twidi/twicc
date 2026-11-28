@@ -142,7 +142,8 @@ one filter family covers them and the chat can select by source.
   line is dated a few milliseconds before the turn opens (the cron line above: 30 ms before), so the line's own
   date is not used when it is earlier.
 - A standalone `cron` / `wakeup` entry (a fire that opens no turn, §6) is dated when the agent decides it, at
-  the root activity: strictly after the `turn.started` of the turn that holds it. The slice can commit it
+  the root activity: strictly after the `turn.started` of the turn that holds it (now, at least 1 µs after the
+  turn's opening date, for a same-clock reading). The slice can commit it
   before that `turn.started`, so its id can be lower; its date still sorts it inside the turn.
 - The feed and the frontend sort by `occurred_at`, then id. The entry's `occurred_at` is never earlier than the
   `turn.started` one (above), and its id is greater (it is inserted after `turn.started`, in the same
@@ -254,10 +255,16 @@ principle as the completion controller's restart causes, which are kept until ro
   - the trigger's expectation ends when its entry is committed, or when a later turn opens after the
     `turn.started` of its own turn is committed (an opening that comes while that publication is still pending
     keeps it, so a late publication still finds its text);
-  - a standalone expectation ends when its entry is committed, or at the end of the agent's process. A later
-    opening keeps it. The agent forgets, at each opening, the standalone lines already written.
+  - a standalone expectation ends when its entry is committed, at the first opening of a later turn (an
+    opening whose turn is not the turn it was armed in; written or not: its line was met long before), or at
+    the end of the agent's process. The opening that arms it keeps it. So a slice never keeps paying for an
+    unmet standalone;
+  - a repeated `command_lifecycle` `started` of a fire already decided (a standalone entry, a chosen trigger,
+    an armed line) is ignored: no pending cause, no second expectation, no second entry.
 - The slice and the transaction that creates `turn.started` read and update the expectation **inside their
   writer admission**. So exactly one of them writes the entry, and no window exists where neither does.
+- Standalone arming runs on the event loop, outside writer admission. Exactly one writer per uuid still holds:
+  only the slice writes armed lines, and the opening path writes only an unarmed chosen cause.
 - "Written" means **committed**. The chosen trigger (any source) and its expectation end only when the
   transaction that writes the entry commits. If that transaction rolls back (the `turn.started` publication or
   the slice is retried), they stay for the retry, like the existing restore of the opening state.
@@ -276,8 +283,8 @@ principle as the completion controller's restart causes, which are kept until ro
   (rare, live-only feature):
   - a backend restart between the cause and the write;
   - a `cron` or `wakeup` line that the slice meets before its announcement arrives;
-  - an opening `cron` or `wakeup` trigger whose line the slice does not meet before the next turn opens (a
-    standalone entry waits until the process end);
+  - a `cron` or `wakeup` line (opening trigger or standalone entry) that the slice does not meet before the
+    next turn opens;
   - a rare true opener among the ignored notifications (§4, "Excluded");
   - hybrid mode only: a class A delivery that the CLI queues during an open turn and starts after that turn
     closed (hybrid has no `command_lifecycle` to re-arm it);
@@ -351,9 +358,9 @@ Tool rows do not count as messages for this rule.
   - the pending causes since the last root activity (cleared at each root activity);
   - one expectation per pending `cron` / `wakeup` announcement (the trigger's ends at the first turn opening
     after its own `turn.started` is committed, at the latest; a standalone one ends at its commit or at the
-    process end);
-  - the agent's set of standalone line uuids (pruned of the written ones at each opening, cleared at the
-    process end): bounded by the fires of the process life;
+    first opening of a later turn, at the latest);
+  - the agent's map of standalone line uuids to the turn they were armed in (an opening ends those of earlier
+    turns; cleared at the process end): bounded by the fires of one turn;
   - the uuids of the in-flight TwiCC deliveries (each removed at its `command_lifecycle` `completed` or
     `cancelled`);
   - the owner records of the main-owned tasks (each removed at its `task_notification`, or when TwiCC stops
@@ -378,8 +385,12 @@ Tool rows do not count as messages for this rule.
   its `turn.started`, written once); its line met before the continue decision (written at the next slice); a
   cron pending with an ordinary or a class A opener (an entry inside the turn, after the opener); two crons
   before one opening (the first is the trigger, the second a standalone entry, each with its own text); a
-  wake-up merged into a held turn; a standalone expectation that survives a later opening; the process end
-  discards it; a `background_task` merged into an open turn still writes nothing.
+  wake-up merged into a held turn; a standalone armed at an opening survives that opening; a standalone never
+  met ends at the first opening of a later turn (the session then expects nothing); a written standalone is
+  forgotten at the next opening; the process end discards it; a repeated `started` of a standalone or of a
+  chosen trigger writes no second entry; a losing-at-opening standalone committed by the slice before its
+  `turn.started` (lower id, same clock reading) still sorts after it, by the +1 µs date; a `background_task`
+  merged into an open turn still writes nothing.
 - The slice writes an armed expectation whose text an earlier slice captured, also with an empty prompt; a
   slice with only unmet or unarmed expectations runs no statement.
 - Ordering: the entry is after `turn.started` in `occurred_at` and id.

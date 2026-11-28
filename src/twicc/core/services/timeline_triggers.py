@@ -101,9 +101,11 @@ class LineMeeting(NamedTuple):
 class LineExpectations:
     """Expected cron / wake-up prompt lines, per ``(session_id, line_uuid)`` (spec §6, "Writing"; §8).
 
-    Process-wide. One lock guards the state. Each entry ends at its commit, when its announcement is dropped,
-    at the next turn opening, or at the end of the agent's process (the agent calls :meth:`discard` /
-    :meth:`discard_many`).
+    Process-wide. One lock guards the state. Each entry ends at its commit, at a later turn opening (an opening
+    trigger after its ``turn.started`` committed; a standalone entry once its turn is over), when a non-``cron``
+    / ``wakeup`` announcement is dropped, or at the end of the agent's process (the agent calls :meth:`discard`
+    / :meth:`discard_many`). A dropped ``cron`` / ``wakeup`` announcement is not discarded: it becomes a
+    standalone entry, armed by the agent.
     """
 
     def __init__(self) -> None:
@@ -120,12 +122,6 @@ class LineExpectations:
         with self._lock:
             self._by_session.setdefault(session_id, {}).setdefault(line_uuid, _Expectation())
 
-    def expected_among(self, session_id: str, line_uuids: Iterable[str]) -> set[str]:
-        """The given lines the session still expects (the others ended, e.g. their entry committed)."""
-        with self._lock:
-            lines = self._by_session.get(session_id)
-            return set() if lines is None else {line_uuid for line_uuid in line_uuids if line_uuid in lines}
-
     def discard(self, session_id: str, line_uuid: str) -> None:
         """Stop expecting a line (no-op when not expected)."""
         self.discard_many(session_id, (line_uuid,))
@@ -140,6 +136,12 @@ class LineExpectations:
                 lines.pop(line_uuid, None)
             if not lines:
                 del self._by_session[session_id]
+
+    def is_armed(self, session_id: str, line_uuid: str) -> bool:
+        """Whether the line is expected and armed (its write is decided)."""
+        with self._lock:
+            expectation = self._by_session.get(session_id, {}).get(line_uuid)
+            return expectation is not None and expectation.write is not None
 
     def text_for(self, session_id: str, line_uuid: str) -> str | None:
         """The text the slice captured for an expected line, or None."""

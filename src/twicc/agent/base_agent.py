@@ -344,9 +344,9 @@ class BaseAgent(StopOriginMixin):
         self._turn_trigger_chosen: dict[str, TriggerCause] = {}
         # The expected prompt line uuids this agent registered in ``LINE_EXPECTATIONS``.
         self._turn_trigger_expected: set[str] = set()
-        # The expected lines of the ``cron`` / ``wakeup`` fires that opened no turn, armed as standalone entries
-        # (a subset of ``_turn_trigger_expected``). An opening keeps them; it forgets the ones already written.
-        self._turn_trigger_standalone: set[str] = set()
+        # line_uuid → the turn it was armed in, for the ``cron`` / ``wakeup`` fires that opened no turn, armed as
+        # standalone entries (a subset of ``_turn_trigger_expected``). The first opening of a later turn ends them.
+        self._turn_trigger_standalone: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # State machine
@@ -492,11 +492,21 @@ class BaseAgent(StopOriginMixin):
         self._turn_triggers.forget_delivery(token)
 
     def _turn_trigger_register(self, cause: TriggerCause | None) -> None:
-        """Expect the prompt line of a new pending ``cron`` / ``wakeup`` announcement (spec §6, "Writing")."""
+        """Expect the prompt line of a new pending ``cron`` / ``wakeup`` announcement (spec §6, "Writing").
+
+        A repeated ``started`` of a fire already decided (a standalone entry, a chosen trigger, an armed line) is
+        ignored and leaves no pending cause: one fire, one entry.
+        """
         if self.ephemeral or cause is None or not cause.line_uuid:
             return
         from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
 
+        line_uuid = cause.line_uuid
+        if (line_uuid in self._turn_trigger_standalone
+                or any(chosen.line_uuid == line_uuid for chosen in tuple(self._turn_trigger_chosen.values()))
+                or LINE_EXPECTATIONS.is_armed(self.session_id, line_uuid)):
+            self._turn_triggers.forget_pending(cause.key)
+            return
         LINE_EXPECTATIONS.expect(self.session_id, cause.line_uuid)
         self._turn_trigger_expected.add(cause.line_uuid)
 
@@ -509,7 +519,8 @@ class BaseAgent(StopOriginMixin):
 
         LINE_EXPECTATIONS.discard_many(self.session_id, uuids)
         self._turn_trigger_expected.difference_update(uuids)
-        self._turn_trigger_standalone.difference_update(uuids)
+        for line_uuid in uuids:
+            self._turn_trigger_standalone.pop(line_uuid, None)
 
     def _turn_trigger_arm_standalone(self, cause: TriggerCause, turn_id: str) -> None:
         """Arm a ``cron`` / ``wakeup`` fire that opened no turn as its own entry in ``turn_id`` (spec §6).
@@ -535,7 +546,7 @@ class BaseAgent(StopOriginMixin):
             occurred_at=occurred_at, cause=cause, storage_incarnation=incarnation, history_epoch=epoch,
         )
         if LINE_EXPECTATIONS.arm(self.session_id, cause.line_uuid, write):
-            self._turn_trigger_standalone.add(cause.line_uuid)
+            self._turn_trigger_standalone[cause.line_uuid] = turn_id
             self._turn_trigger_expected.add(cause.line_uuid)
 
     def _turn_trigger_root_activity(self, previous: CompletionSnapshot, snapshot: CompletionSnapshot) -> None:
@@ -556,18 +567,14 @@ class BaseAgent(StopOriginMixin):
             self._turn_trigger_arm_standalone(cause, snapshot.turn_id)
         if not opened:
             return
-        if self._turn_trigger_standalone:
-            from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
-
-            # Forget the standalone lines whose entry already committed: the agent state stays bounded.
-            self._turn_trigger_standalone = LINE_EXPECTATIONS.expected_among(
-                self.session_id, tuple(self._turn_trigger_standalone))
         # An opening ends every expectation of an earlier turn, armed or not. Kept: the new trigger's line, the
         # line of a chosen cause whose opening has not committed yet (its publication still needs the text;
-        # its on-commit cleanup, the slice or a later opening ends it), and the standalone lines (the slice or
-        # the process end ends them).
+        # its on-commit cleanup, the slice or a later opening ends it), and the standalone lines armed in this
+        # new turn. A standalone of an earlier turn ends here, written or not: its line was met long before, so
+        # the slices of the session stop paying for it.
         keep = {cause.line_uuid for cause in tuple(self._turn_trigger_chosen.values())}
-        keep.update(self._turn_trigger_standalone)
+        keep.update(line_uuid for line_uuid, turn_id in self._turn_trigger_standalone.items()
+                    if turn_id == snapshot.turn_id)
         if outcome.trigger is not None:
             keep.add(outcome.trigger.line_uuid)
         self._turn_trigger_discard(uuid for uuid in tuple(self._turn_trigger_expected) if uuid not in keep)
