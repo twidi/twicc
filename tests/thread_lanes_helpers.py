@@ -16,9 +16,10 @@ the shared settings dict stay on the in-memory database. So:
   read the in-memory database: data they read must exist before the copy, and
   they never see data written through a lane.
 
-Every test cancels and awaits its own tasks. At teardown the fixture closes
-every open lane, resets the module lanes, waits for the closes, and checks that
-no lane and no orphan is left.
+Every test cancels and awaits its own tasks, and closes its own lanes. At
+teardown the fixture resets the module lanes, fails the test if any other lane
+is still open (after closing it), waits for the closes, and checks that no
+orphan is left.
 """
 
 import gc
@@ -55,12 +56,18 @@ def lane_db(transactional_db, tmp_path, settings, monkeypatch):
 
     yield path
 
+    left: list[str] = []
     try:
+        # The module lanes (uploads, reindex, agent monitors) are closed by
+        # their resets: they are not a test's leak.
         thread_lanes.run_test_resets()
     finally:
-        # A failing reset must not leak lanes into later tests.
+        # Any other open lane is a leak of the test. Closed anyway, so that a
+        # failing test or reset does not leak lanes into later tests.
+        left = [lane.name for lane in thread_lanes._open_lanes]
         for lane in list(thread_lanes._open_lanes):
             thread_lanes.close_thread_lane(lane)
     assert thread_lanes.wait_closed_lanes(CLOSE_WAIT), "a closed lane's thread did not end"
+    assert left == [], f"lanes left open by the test: {left}"
     gc.collect()
     assert thread_lanes.thread_lane_report() == {"lanes": [], "orphans": []}
