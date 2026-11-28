@@ -53,3 +53,17 @@ export function agentForestCost(dataStore, nodes) {
     }
     return total
 }
+
+/**
+ * Toolbar total of a root's agents view: the root row's ``subagents_cost``
+ * when known — the backend's exact subtree sum of the root's agents, each
+ * counted once. ``buildAgentTree`` anchors an agent whose owner chain does not
+ * reach the root on the root itself, while an ancestor's total already includes
+ * it: the forest sum would count it twice. The forest sum is the fallback only
+ * when the root row gives no value (row not loaded, or no cost yet).
+ */
+export function agentToolbarCost(dataStore, rootId, nodes) {
+    const row = dataStore?.getSession?.(rootId)
+    if (row?.subagents_cost != null) return Number(row.subagents_cost)
+    return agentForestCost(dataStore, nodes)
+}

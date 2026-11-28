@@ -27,7 +27,7 @@ import SegmentedControl from '../ui/SegmentedControl.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
-import { agentForestCost } from '../../utils/agentTreeMetrics'
+import { agentToolbarCost } from '../../utils/agentTreeMetrics'
 import {
     bucketOfProcessState, computeTimeline, computeTreeGeometry, cumulativeSeconds, countBuckets, findSubtree, flattenTree, isoMs, parentOf, pruneTree,
     reuseUnchangedMap, reuseUnchangedNodes, reuseUnchangedTree,
@@ -175,7 +175,8 @@ const shownAgentTree = agentComputed(() => {
 const agentNodes = agentComputed(() => agentTree.value.flatMap(flattenTree), [])
 const agentIsRunning = (id) => !!store.getProcessState(id)
 const agentCounts = agentComputed(() => countBuckets(agentNodes.value.map(n => (agentIsRunning(n.id) ? 'working' : 'stopped'))))
-const agentTotalCost = agentComputed(() => agentForestCost(store, agentTree.value))
+// The root row's subagents cost (each agent once, an orphan-anchored one included), else the forest sum.
+const agentTotalCost = agentComputed(() => agentToolbarCost(store, props.sessionId, agentTree.value))
 // Nothing to show yet: the ``/subagents/`` snapshot never landed and no agent is cached. Once it has, an empty
 // list means "No subagent.".
 const agentsPending = agentComputed(() => !agentNodes.value.length && !store.areSubagentsLoaded(props.sessionId))

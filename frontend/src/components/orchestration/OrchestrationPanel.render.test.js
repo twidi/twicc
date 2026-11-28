@@ -179,6 +179,27 @@ test('a launcher card shows its own cost and its total as the subtree cost, coun
     assert.ok(!summary.includes('52.14'))
 })
 
+test('the toolbar total reads the root subagents_cost: an orphan-anchored agent is counted once', async t => {
+    const f = fixture(t, { agents: true }); await flush()
+    // ``orphan`` was launched by ``ghost``, an agent the index does not hold:
+    // the tree anchors it on the root, while ``branch`` (its grandparent) total
+    // already includes it. The forest sum is 1 + 10 + 4 = 15.
+    links.setAgentLink(f.local, 'root', 'spawn-branch', { ...f.local.agentLinkIndex.branch, metrics: { selfCost: 2, totalCost: 10 } })
+    links.setAgentLink(f.local, 'ghost', 'spawn-orphan', { agentId: 'orphan', rootSessionId: 'root',
+        startedAt: START, stoppedAt: END, metrics: { selfCost: 4, totalCost: 4 }, displayName: 'orphan' })
+    await flush()
+    assert.ok(f.store.getAgentTree('root').some(n => n.id === 'orphan'), 'the orphan is anchored on the root')
+    f.state.sessions.root.subagents_cost = 11
+    await flush()
+    const summary = text(descendants(f.root, n => n.props.class === 'osum')[0])
+    assert.ok(summary.includes('11.00'), summary)
+    assert.ok(!summary.includes('15.00'), summary)
+    // No root row value: the forest sum stays the fallback.
+    f.state.sessions.root.subagents_cost = null
+    await flush()
+    assert.ok(text(descendants(f.root, n => n.props.class === 'osum')[0]).includes('15.00'))
+})
+
 test('stopped session bars adjust at the next topology snapshot', async t => {
     const f = fixture(t); await flush(); const before = f.bar('branch')
     t.mock.timers.tick(30_000); await flush()

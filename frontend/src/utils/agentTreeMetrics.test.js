@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentOwnCost, agentSubtreeCost, agentForestCost } from './agentTreeMetrics.js'
+import { agentOwnCost, agentSubtreeCost, agentForestCost, agentToolbarCost } from './agentTreeMetrics.js'
 import * as metricsModule from './agentTreeMetrics.js'
 
 const storeWith = (rows = {}) => ({ getSession: id => rows[id] })
@@ -56,4 +56,17 @@ test('nothing known stays null instead of reading as free', () => {
     assert.equal(agentSubtreeCost(storeWith(), node('a', undefined, [node('b', undefined)])), null)
     assert.equal(agentForestCost(storeWith(), []), null)
     assert.equal(agentForestCost(storeWith(), [node('a', undefined)]), null)
+})
+
+test('the toolbar total is the root row subagents_cost when known, else the forest sum', () => {
+    // An orphan anchored on the root (its owner is missing) while its grandparent's
+    // total already includes it: the forest counts it twice, the root row once.
+    const orphan = node('orphan', { selfCost: 4, totalCost: 4 })
+    const forest = [node('gp', { selfCost: 1, totalCost: 5 }), orphan]
+    assert.equal(agentForestCost(storeWith(), forest), 9)
+    assert.equal(agentToolbarCost(storeWith({ root: { subagents_cost: 5 } }), 'root', forest), 5)
+    assert.equal(agentToolbarCost(storeWith({ root: { subagents_cost: '5.5' } }), 'root', forest), 5.5)
+    assert.equal(agentToolbarCost(storeWith({ root: { subagents_cost: null } }), 'root', forest), 9)
+    assert.equal(agentToolbarCost(storeWith(), 'root', forest), 9)
+    assert.equal(agentToolbarCost(storeWith(), 'root', []), null)
 })
