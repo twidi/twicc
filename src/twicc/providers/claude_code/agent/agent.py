@@ -1375,21 +1375,11 @@ class ClaudeCodeAgent(BaseAgent):
             mcp_servers_option = str(write_claude_mcp_config(self.session_id)) if _mcp_on else {}
             mcp_allowed_option = ["mcp__twicc"] if _mcp_on else []
 
-            # Claude Code 2.1.233 retired the todo/task tools (TodoWrite, Task*) on
-            # Opus 4.8, Sonnet 5, Fable 5 and every newer model. They are the only
-            # source feeding ``Session.tasks`` on this provider, so force them back
-            # on — without the flag the Tasks snapshot stays empty on current models.
-            env_option = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
-            if _mcp_on:
-                env_option["MCP_TOOL_TIMEOUT"] = "600000"
-            # Claude Code 2.1.285 stops a background Bash command after 30 minutes
-            # by default and 2 hours at most — before, it ran until it ended. Lift
-            # the ceiling the agent may request (foreground and background alike)
-            # to the timer maximum, ~24.8 days, so it can keep a long-running shell
-            # alive on purpose. The defaults stay (2 minutes foreground, 30 minutes
-            # background): raising them would let a hung foreground command block
-            # the turn just as long.
-            env_option["BASH_MAX_TIMEOUT_MS"] = "2147483647"
+            # The environment shared with the hybrid CLI (todo/task tools, Bash
+            # ceiling, MCP tool timeout): see ``FORCED_CLI_ENV``.
+            from ..constants import FORCED_CLI_ENV, MCP_CLI_ENV
+
+            env_option = {**FORCED_CLI_ENV, **(MCP_CLI_ENV if _mcp_on else {})}
             # TwiCC titles its sessions itself and ignores the CLI's ``ai-title``
             # entries: skip the small-model request that generates them (the
             # hybrid mode gets the same through ``-n``).

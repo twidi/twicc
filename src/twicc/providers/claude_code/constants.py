@@ -31,6 +31,27 @@ FORCED_CLI_SETTINGS: dict[str, bool] = {
     "idleCompaction": False,
 }
 
+# Environment every TwiCC-launched Claude Code process gets, SDK agent and hybrid CLI alike: what a
+# TwiCC feature depends on, whatever the launch path.
+#
+# ``CLAUDE_CODE_ENABLE_TODO_TOOLS`` — Claude Code 2.1.233 retired the todo/task tools (TodoWrite,
+# Task*) on Opus 4.8, Sonnet 5, Fable 5 and every newer model. They are the only source feeding
+# ``Session.tasks``, so they are forced back on (without it the Tasks tab stays empty).
+# ``BASH_MAX_TIMEOUT_MS`` — Claude Code 2.1.285 stops a background Bash command after 30 minutes by
+# default and 2 hours at most. The ceiling the agent may request is lifted to the timer maximum
+# (~24.8 days) so it can keep a long-running shell alive on purpose; the defaults stay (2 minutes
+# foreground, 30 minutes background).
+FORCED_CLI_ENV: dict[str, str] = {
+    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+    "BASH_MAX_TIMEOUT_MS": "2147483647",
+}
+
+# Added to :data:`FORCED_CLI_ENV` when TwiCC's own MCP server is wired: its long tools (waits on other
+# sessions) need up to 10 minutes.
+MCP_CLI_ENV: dict[str, str] = {
+    "MCP_TOOL_TIMEOUT": "600000",
+}
+
 
 class ClaudeCodeModelExtra(NamedTuple):
     """Capability flags carried in :attr:`ModelVersion.provider_extra` for Claude Code."""

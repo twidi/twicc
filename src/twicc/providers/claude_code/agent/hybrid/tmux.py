@@ -66,13 +66,23 @@ _HYBRID_STATIC_LAUNCH_ENV: dict[str, str] = {
 
 
 def _hybrid_launch_env() -> dict[str, str]:
-    """The forced launch vars: the static ones plus the configured provider homes.
+    """The forced launch vars: the static ones, the env shared with the SDK agent
+    (``FORCED_CLI_ENV``, plus ``MCP_CLI_ENV`` when TwiCC's MCP server is wired)
+    and the configured provider homes.
 
     The ``NAME=VALUE`` assignments win over the tmux server's frozen
     environment (the server keeps the env of whoever first started it), so a
     hybrid CLI always runs against this instance's ``CLAUDE_CONFIG_DIR`` & co.
     """
-    return {**_HYBRID_STATIC_LAUNCH_ENV, **provider_env_overlay()}
+    from twicc.mcp import mcp_enabled
+    from twicc.providers.claude_code.constants import FORCED_CLI_ENV, MCP_CLI_ENV
+
+    return {
+        **_HYBRID_STATIC_LAUNCH_ENV,
+        **FORCED_CLI_ENV,
+        **(MCP_CLI_ENV if mcp_enabled() else {}),
+        **provider_env_overlay(),
+    }
 
 
 def _purged_env_names() -> list[str]:
