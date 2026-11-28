@@ -1,6 +1,7 @@
 """Whole-tree state through the owner API and shared query boundary."""
 import asyncio
 from datetime import datetime, timedelta, UTC
+from decimal import Decimal
 
 import orjson
 import pytest
@@ -14,8 +15,10 @@ from twicc.core.models import (
     Session,
     SessionItem,
     SessionType,
+    Share,
     ToolResultLink,
 )
+from twicc.core.services.share_tokens import mint_token
 from twicc.core.session_queries import build_subagents_state
 from twicc.providers.claude_code.agent_runs import TERMINAL_NOTIFICATION_STATUSES
 from twicc.providers.helpers import get_provider_helpers
@@ -174,3 +177,25 @@ def test_codex_display_name_reads_the_v2_task_name():
     assert helpers.get_spawn_display_name(call("call_2", {"fork_context": True}), "call_2") is None
     # Another call's item never names this one.
     assert helpers.get_spawn_display_name(call("call_3", {"task_name": "other"}), "call_1") is None
+
+
+def test_owner_snapshot_metrics_carry_own_and_subagents_costs(tree):
+    root, launcher, child = tree
+    Session.objects.filter(id=launcher.id).update(
+        self_cost=Decimal("1.25"), subagents_cost=Decimal(0), total_cost=Decimal("1.25"),
+    )
+    response = asyncio.run(AsyncClient().get(f"/api/projects/{root.project_id}/sessions/{root.id}/subagents/"))
+    assert response.status_code == 200
+    rows = {row["agent_id"]: row for row in response.json()}
+    assert rows[launcher.id]["self_cost"] == 1.25
+    assert rows[launcher.id]["subagents_cost"] == 0.0  # A 0 stays 0, never null.
+    assert rows[launcher.id]["total_cost"] == 1.25
+    # A cost the compute never wrote stays null.
+    assert rows[child.id]["self_cost"] is None
+    assert rows[child.id]["subagents_cost"] is None
+    share = Share.objects.create(kind="session", session=root, token=mint_token(),
+        options={"mode": "live", "include_subagents": True})
+    shared = asyncio.run(AsyncClient().get(f"/share/{share.token}/api/subagents/")).json()
+    assert {row["agent_id"] for row in shared} == {launcher.id, child.id}
+    for row in shared:
+        assert not {"self_cost", "subagents_cost", "total_cost"} & row.keys()

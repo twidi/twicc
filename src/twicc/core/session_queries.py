@@ -384,9 +384,10 @@ def serialize_agent_links(
     serialized interactions (:func:`tree_interactions`). ``agent_stopped_at``
     (the agent's ``last_stopped_at``) is a display value only.
 
-    ``include_metrics`` adds the agent's own cost, turns and context usage, read
-    from the same row this already loads for the slug. Off by default: the share
-    view builds the very same payload and must not expose them.
+    ``include_metrics`` adds the agent's costs (total, own items, subagents),
+    turns and context usage, read from the same row this already loads for the
+    slug. Off by default: the share view builds the very same payload and must
+    not expose them.
     """
     from twicc.core.agent_runs import UNKNOWN_STATE, serialize_runs
     from twicc.core.models import Session
@@ -400,17 +401,21 @@ def serialize_agent_links(
         row[0]: row[1:]
         for row in Session.objects.filter(id__in=[link.agent_id for link in links])
         .values_list(
-            "id", "slug", "last_stopped_at", "total_cost", "user_message_count", "context_usage", "model", "provider",
+            "id", "slug", "last_stopped_at", "total_cost", "self_cost", "subagents_cost",
+            "user_message_count", "context_usage", "model", "provider",
         )
     }
     result = []
     for link in links:
-        slug, agent_stopped, total_cost, turns, context_usage, model, provider = subagents.get(
-            link.agent_id, (None, None, None, 0, None, None, None)
-        )
+        (
+            slug, agent_stopped, total_cost, self_cost, subagents_cost, turns, context_usage, model, provider,
+        ) = subagents.get(link.agent_id, (None, None, None, None, None, 0, None, None, None))
         state = run_states.get(link.agent_id, UNKNOWN_STATE)
         metrics = {} if not include_metrics else {
             "total_cost": float(total_cost) if total_cost is not None else None,
+            # The agent's own items, and its whole subtree below it.
+            "self_cost": float(self_cost) if self_cost is not None else None,
+            "subagents_cost": float(subagents_cost) if subagents_cost is not None else None,
             "user_message_count": turns,
             "context_usage": context_usage,
         }
