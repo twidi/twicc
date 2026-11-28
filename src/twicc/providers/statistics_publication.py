@@ -1,6 +1,7 @@
 """Publish prepared replacements through bounded background writer transactions."""
 import asyncio
 from decimal import Decimal
+from typing import NamedTuple
 
 from django.db import connection, transaction
 
@@ -9,6 +10,14 @@ from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.statistics_prepare import ActivityValues, PreparedTreeCosts
 
 SESSION_PUBLICATION_LIMIT = 256
+
+
+class NotifiedCosts(NamedTuple):
+    """The costs of one session as the database holds them when the batch is notified."""
+    id: str
+    self_cost: float | None
+    subagents_cost: float | None
+    total_cost: float | None
 
 
 class BackgroundInvalidated(RuntimeError):
@@ -156,8 +165,13 @@ async def publish_workflow_cost(workflow_id: int, cost: Decimal, phases_cost: di
 
 async def notify_statistics_published(
     root_ids: tuple[str, ...], project_ids: tuple[str, ...], workflow_owner_ids: tuple[str, ...],
+    sessions: tuple[NotifiedCosts, ...] = (), activity_project_ids: tuple[str, ...] = (),
 ) -> None:
-    """Notify clients after derived publication, before queue acknowledgement."""
+    """Notify clients after derived publication, before queue acknowledgement.
+
+    ``sessions``: the costs of the changed sessions, so clients apply them without a read.
+    ``activity_project_ids``: the projects of the batch's daily rows.
+    """
     from channels.layers import get_channel_layer
     from twicc.providers.db_writer import broadcast_session_updated, _broadcast_project_updated
 
@@ -173,5 +187,9 @@ async def notify_statistics_published(
     await layer.group_send('updates', {'type': 'broadcast', 'data': {
         'type': 'statistics_updated', 'root_ids': list(dict.fromkeys(root_ids)),
         'project_ids': list(dict.fromkeys(project_ids)),
+        # A raw NamedTuple goes out as an array: send each row as an object.
+        'sessions': [row._asdict() for row in sessions],
     }})
-    await layer.group_send('updates', {'type': 'broadcast', 'data': {'type': 'activity_updated'}})
+    await layer.group_send('updates', {'type': 'broadcast', 'data': {
+        'type': 'activity_updated', 'project_ids': list(dict.fromkeys(activity_project_ids)),
+    }})

@@ -1,0 +1,252 @@
+"""The statistics broadcasts carry the changed costs and the projects of the changed days."""
+import asyncio
+import threading
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from channels.layers import get_channel_layer
+from django.db import transaction
+
+NOW = datetime(2026, 10, 14, tzinfo=UTC)
+
+
+def make_tree(project_id='payload', root_id='root', child_id='child', *, root_cost=None, child_cost=Decimal('2.25'),
+              hidden=False):
+    """A root and its subagent, each with an item cost, queued for one batch."""
+    from twicc.core.models import Project, Session, SessionItem, StatisticsQueueEntry
+
+    project = Project.objects.get_or_create(id=project_id)[0]
+    root = Session.objects.create(id=root_id, project=project, provider='claude_code', file_path=root_id,
+        created_at=NOW, last_updated_at=NOW, user_message_count=1, hidden=hidden)
+    child = Session.objects.create(id=child_id, project=project, provider='claude_code', file_path=child_id,
+        parent_session=root, type='subagent', created_at=NOW, last_updated_at=NOW)
+    SessionItem.objects.create(session=root, line_num=1, timestamp=NOW, kind='user_message', cost=root_cost)
+    SessionItem.objects.create(session=child, line_num=1, cost=child_cost, timestamp=NOW)
+    StatisticsQueueEntry.objects.create(root_session_id=root.id)
+
+
+@pytest.fixture
+def admitted(monkeypatch):
+    """Run the writer functions on a plain thread; ``failures`` makes named calls raise once each."""
+    from twicc.providers import db_writer
+
+    failures = []
+
+    async def admitted(function, *args):
+        if function.__name__ in failures:
+            failures.remove(function.__name__)
+            raise RuntimeError(f'{function.__name__} interrupted')
+        return await asyncio.to_thread(function, *args)
+    monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    return failures
+
+
+async def receive_all(layer, channel):
+    messages = []
+    while True:
+        try:
+            messages.append((await asyncio.wait_for(layer.receive(channel), .05))['data'])
+        except TimeoutError:
+            return messages
+
+
+def run_batches(consumer_runs):
+    """Run ``consumer_runs(run)`` on one consumer; ``run()`` runs a fresh batch and returns its frames.
+
+    ``run(fails=True)`` expects the batch to raise and still returns the frames sent before.
+    """
+    from twicc.providers.statistics_queue import capture_queue
+    from twicc.providers.statistics_runtime import StatisticsConsumer
+
+    async def scenario():
+        layer = get_channel_layer()
+        channel = await layer.new_channel()
+        await layer.group_add('updates', channel)
+        consumer = StatisticsConsumer()
+
+        async def run(fails=False):
+            batch = await asyncio.to_thread(capture_queue)
+            if fails:
+                with pytest.raises(RuntimeError, match='interrupted'):
+                    await consumer.run_batch(batch)
+            else:
+                await consumer.run_batch(batch)
+            return await receive_all(layer, channel)
+        try:
+            return await consumer_runs(run)
+        finally:
+            await consumer.close()
+            await layer.group_discard('updates', channel)
+    return asyncio.run(scenario())
+
+
+def frame(messages, kind):
+    frames = [message for message in messages if message['type'] == kind]
+    assert len(frames) == 1, frames
+    return frames[0]
+
+
+def row(session_id, self_cost, subagents_cost, total_cost):
+    return {'id': session_id, 'self_cost': self_cost, 'subagents_cost': subagents_cost, 'total_cost': total_cost}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_statistics_updated_carries_the_rows_read_at_notification_time(admitted, monkeypatch):
+    from twicc.core.models import Session
+    from twicc.providers import statistics_publication as publication
+
+    make_tree(root_cost=Decimal('1.5'))
+    original = publication.publish_derived
+
+    async def publish_derived(**kwargs):
+        # A later write between the preparation and the notification: the payload follows the database.
+        await asyncio.to_thread(Session.objects.filter(pk='child').update, self_cost=Decimal(9))
+        await original(**kwargs)
+    monkeypatch.setattr(publication, 'publish_derived', publish_derived)
+
+    async def runs(run):
+        return await run()
+    messages = run_batches(runs)
+    updated = frame(messages, 'statistics_updated')
+    assert updated['root_ids'] == ['root']
+    assert updated['project_ids'] == ['payload']
+    assert updated['sessions'] == [row('child', 9.0, None, 2.25), row('root', 1.5, 2.25, 3.75)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_hidden_rows_are_left_out_of_the_payload(admitted):
+    make_tree(hidden=True)
+
+    async def runs(run):
+        return await run()
+    updated = frame(run_batches(runs), 'statistics_updated')
+    assert updated['sessions'] == [row('child', 2.25, None, 2.25)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failure_after_a_committed_slice_still_notifies_its_rows_next_time(admitted, monkeypatch):
+    from twicc.core.models import Session
+    from twicc.providers import statistics_publication as publication
+
+    make_tree()
+    original = publication.publish_derived
+    failed = []
+
+    async def publish_derived(**kwargs):
+        if not failed:
+            failed.append(True)
+            raise RuntimeError('derived publication interrupted')
+        await original(**kwargs)
+    monkeypatch.setattr(publication, 'publish_derived', publish_derived)
+
+    async def runs(run):
+        first = await run(fails=True)
+        # The tree costs are committed: the retry prepares no changed row.
+        assert await asyncio.to_thread(lambda: Session.objects.get(pk='root').total_cost) == Decimal('2.25')
+        return first, await run()
+    first, second = run_batches(runs)
+    assert not [message for message in first if message['type'] == 'statistics_updated']
+    assert frame(second, 'statistics_updated')['sessions'] == [
+        row('child', 2.25, None, 2.25), row('root', None, 2.25, 2.25)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failed_notification_keeps_the_ids_for_the_next_attempt(admitted, monkeypatch):
+    from twicc.providers import statistics_publication as publication
+
+    make_tree()
+    original = publication.notify_statistics_published
+    failed = []
+
+    async def notify(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise RuntimeError('notification interrupted')
+        await original(*args, **kwargs)
+    monkeypatch.setattr(publication, 'notify_statistics_published', notify)
+
+    async def runs(run):
+        return await run(fails=True), await run()
+    first, second = run_batches(runs)
+    assert not [message for message in first if message['type'] == 'statistics_updated']
+    assert frame(second, 'statistics_updated')['sessions'] == [
+        row('child', 2.25, None, 2.25), row('root', None, 2.25, 2.25)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_retry_after_the_notification_sends_no_row(admitted):
+    from twicc.core.models import StatisticsQueueEntry
+
+    make_tree()
+    admitted.append('_acknowledge')
+
+    async def runs(run):
+        first = await run(fails=True)
+        assert await asyncio.to_thread(StatisticsQueueEntry.objects.exists)
+        return first, await run()
+    first, second = run_batches(runs)
+    assert frame(first, 'statistics_updated')['sessions'] == [
+        row('child', 2.25, None, 2.25), row('root', None, 2.25, 2.25)]
+    assert frame(second, 'statistics_updated')['sessions'] == []
+    assert not StatisticsQueueEntry.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_activity_updated_carries_the_non_null_projects_of_the_daily_keys(admitted):
+    make_tree('beta', 'root-b', 'child-b')
+    make_tree('alpha', 'root-a', 'child-a')
+
+    async def runs(run):
+        return await run()
+    activity = frame(run_batches(runs), 'activity_updated')
+    assert activity == {'type': 'activity_updated', 'project_ids': ['alpha', 'beta']}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_every_daily_key_comes_with_its_global_key():
+    from twicc.core.models import Project, Session, SessionItem
+    from twicc.providers.contribution_revisions import DailyKey
+    from twicc.providers.live_aggregates import apply_contribution_changes, item_contributions, session_contribution
+    from twicc.providers.statistics_prepare import prepare_affected_days
+    from twicc.providers.statistics_queue import capture_queue
+
+    def assert_paired(keys):
+        keys = set(keys)
+        assert any(key.project_id is not None for key in keys)
+        for key in keys:
+            if key.project_id is not None:
+                assert DailyKey(None, key.provider, key.day) in keys, key
+
+    make_tree()
+    assert_paired(asyncio.run(asyncio.to_thread(prepare_affected_days, ('root',))))
+
+    project = Project.objects.create(id='hinted')
+    hinted = Session.objects.create(id='hinted', project=project, provider='codex', file_path='hinted',
+        created_at=NOW, user_message_count=1)
+    contribution = session_contribution(hinted)
+    with transaction.atomic():
+        SessionItem.objects.create(session=hinted, line_num=1, cost=Decimal(1), timestamp=NOW)
+        apply_contribution_changes([], item_contributions(hinted.items.all()),
+                                   before_sessions=[contribution], after_sessions=[contribution])
+    assert_paired(dict(capture_queue().root_daily_keys)['hinted'])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_notification_read_runs_on_the_statistics_reader(admitted, monkeypatch):
+    from twicc.providers import statistics_runtime
+
+    make_tree()
+    original = statistics_runtime.read_notified_costs
+    threads = []
+
+    def read_notified_costs(session_ids):
+        threads.append(threading.current_thread().name)
+        return original(session_ids)
+    monkeypatch.setattr(statistics_runtime, 'read_notified_costs', read_notified_costs)
+
+    async def runs(run):
+        return await run()
+    run_batches(runs)
+    assert len(threads) == 1
+    assert threads[0].startswith('statistics-reader')

@@ -36,7 +36,7 @@ def project_notifications(monkeypatch):
     from twicc import projects
     from twicc.providers import statistics_publication
     events = []
-    async def statistics_notification(*args):
+    async def statistics_notification(*args, **kwargs):
         pass
     # This fixture observes source lifecycle notifications only. Unified
     # publication notifications have their own serialized-value integration test.

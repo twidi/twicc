@@ -50,14 +50,20 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
     messages = asyncio.run(scenario())
     by_type = {message['type']: message for message in messages}
     assert 'activity_updated' in by_type
-    assert by_type['statistics_updated'] == {'type': 'statistics_updated', 'root_ids': ['root'], 'project_ids': ['notify']}
+    expected = float(cost) if cost is not None else None
+    # The rows a batch wrote, sorted by id; a batch that changes no cost carries none.
+    rows = [{'id': 'child', 'self_cost': expected, 'subagents_cost': None, 'total_cost': expected},
+            {'id': 'root', 'self_cost': None, 'subagents_cost': expected, 'total_cost': expected}] if cost else []
+    assert by_type['statistics_updated'] == {'type': 'statistics_updated', 'root_ids': ['root'],
+                                             'project_ids': ['notify'], 'sessions': rows}
+    # The batch still reads its daily rows: their project comes with the activity frame.
+    assert by_type['activity_updated'] == {'type': 'activity_updated', 'project_ids': ['notify']}
     assert by_type['session_updated']['session']['id'] == 'root'
     assert by_type['project_updated']['project']['id'] == 'notify'
     assert len([m for m in messages if m['type'] == 'session_updated']) == 1
     root.refresh_from_db()
     child.refresh_from_db()
     project.refresh_from_db()
-    expected = float(cost) if cost is not None else None
     assert by_type['session_updated']['session']['total_cost'] == expected
     assert by_type['session_updated']['session']['subagents_cost'] == expected
     assert by_type['project_updated']['project']['total_cost'] == expected
@@ -85,9 +91,9 @@ def test_workflow_notification_preserves_envelope_and_failure_retains_queue(monk
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
     original = statistics_publication.notify_statistics_published
 
-    async def notify(*args):
+    async def notify(*args, **kwargs):
         assert await asyncio.to_thread(StatisticsQueueEntry.objects.exists)
-        await original(*args)
+        await original(*args, **kwargs)
         raise RuntimeError('notification interrupted')
     monkeypatch.setattr(statistics_publication, 'notify_statistics_published', notify)
 

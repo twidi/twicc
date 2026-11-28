@@ -28,6 +28,21 @@ def _workflow_owners(workflow_ids):
     return tuple(Workflow.objects.filter(pk__in=workflow_ids).values_list('session_id', flat=True).distinct())
 
 
+def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[publication.NotifiedCosts, ...]:
+    """The current costs of the visible sessions among ``session_ids``, sorted by id.
+
+    0 stays 0 and NULL stays None. Only roots can be hidden: their subagents stay in.
+    """
+    from twicc.core.models import Session
+
+    def number(value):
+        return float(value) if value is not None else None
+    rows = Session.objects.filter(pk__in=session_ids, hidden=False).order_by('id').values_list(
+        'id', 'self_cost', 'subagents_cost', 'total_cost')
+    return tuple(publication.NotifiedCosts(sid, number(own), number(subagents), number(total))
+                 for sid, own, subagents, total in rows)
+
+
 def _acknowledge(max_id):
     with transaction.atomic():
         acknowledge_queue(max_id)
@@ -59,6 +74,9 @@ class StatisticsConsumer:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='statistics-reader')
         self._task = None
         self._closing = None
+        # The sessions whose costs a batch wrote and no notification carried yet: a batch can
+        # fail after a committed cost slice, and its retry no longer sees those rows as changed.
+        self._notify_pending: set[str] = set()
 
     def start(self) -> None:
         if self._task is not None or self._closing is not None:
@@ -108,6 +126,7 @@ class StatisticsConsumer:
             *(key for root in roots for key in hinted.get(root, ())),
         )))
         dailies = [(day, await self._read(prepare.prepare_daily, day)) for day in days]
+        self._notify_pending.update(row.session_id for row in tree.session_costs)
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
         projects = [(project, await self._read(prepare.prepare_project_cost, project))
                     for project in dict.fromkeys(tree.project_ids)]
@@ -117,7 +136,12 @@ class StatisticsConsumer:
         weeklies = [(week, await self._read(prepare.prepare_weekly, week)) for week in weeks]
         await publication.publish_derived(projects=tuple(projects), workflows=tuple(workflows), weeklies=tuple(weeklies))
         owners = await self._read(_workflow_owners, tree.workflow_ids)
-        await publication.notify_statistics_published(roots, tree.project_ids, owners)
+        # The values the database holds now, not the prepared ones: a later write may have won.
+        costs = await self._read(read_notified_costs, tuple(self._notify_pending)) if self._notify_pending else ()
+        activity = tuple(dict.fromkeys(day.project_id for day in days if day.project_id is not None))
+        await publication.notify_statistics_published(roots, tree.project_ids, owners, sessions=costs,
+                                                      activity_project_ids=activity)
+        self._notify_pending.clear()
         from twicc.providers.db_writer import publish_statistics_sync
         await publish_statistics_sync(_acknowledge, batch.max_id)
 
