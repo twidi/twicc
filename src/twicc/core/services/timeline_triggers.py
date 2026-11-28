@@ -102,10 +102,10 @@ class LineExpectations:
     """Expected cron / wake-up prompt lines, per ``(session_id, line_uuid)`` (spec §6, "Writing"; §8).
 
     Process-wide. One lock guards the state. Each entry ends at its commit, at a later turn opening (an opening
-    trigger after its ``turn.started`` committed; a standalone entry once its turn is over), when a non-``cron``
-    / ``wakeup`` announcement is dropped, or at the end of the agent's process (the agent calls :meth:`discard`
-    / :meth:`discard_many`). A dropped ``cron`` / ``wakeup`` announcement is not discarded: it becomes a
-    standalone entry, armed by the agent.
+    trigger after its ``turn.started`` committed; a standalone entry once its turn is over; never a line both
+    armed and met, which the next slice writes), or at the end of the agent's process (the agent calls
+    :meth:`discard` / :meth:`discard_many`). A dropped ``cron`` / ``wakeup`` announcement is not discarded: it
+    becomes a standalone entry, armed by the agent.
     """
 
     def __init__(self) -> None:

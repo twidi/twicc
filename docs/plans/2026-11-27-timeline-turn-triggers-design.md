@@ -256,9 +256,12 @@ principle as the completion controller's restart causes, which are kept until ro
     `turn.started` of its own turn is committed (an opening that comes while that publication is still pending
     keeps it, so a late publication still finds its text);
   - a standalone expectation ends when its entry is committed, at the first opening of a later turn (an
-    opening whose turn is not the turn it was armed in; written or not: its line was met long before), or at
-    the end of the agent's process. The opening that arms it keeps it. So a slice never keeps paying for an
-    unmet standalone;
+    opening whose turn is not the turn it was armed in: its line was written long before), or at the end of
+    the agent's process. The opening that arms it keeps it. So a slice never keeps paying for an unmet
+    standalone;
+  - an opening never ends an expectation that is both armed and met (standalone or trigger): its text is in
+    memory, and the next slice of the session writes it and ends it at its commit. It lives at most one slice
+    longer. The check is one locked in-memory call, no SQL;
   - a repeated `command_lifecycle` `started` of a fire already decided (a standalone entry, a chosen trigger,
     an armed line) is ignored: no pending cause, no second expectation, no second entry.
 - The slice and the transaction that creates `turn.started` read and update the expectation **inside their
@@ -284,7 +287,7 @@ principle as the completion controller's restart causes, which are kept until ro
   - a backend restart between the cause and the write;
   - a `cron` or `wakeup` line that the slice meets before its announcement arrives;
   - a `cron` or `wakeup` line (opening trigger or standalone entry) that the slice does not meet before the
-    next turn opens;
+    next turn opens (a line met and armed before that opening is kept and written);
   - a rare true opener among the ignored notifications (§4, "Excluded");
   - hybrid mode only: a class A delivery that the CLI queues during an open turn and starts after that turn
     closed (hybrid has no `command_lifecycle` to re-arm it);
@@ -358,7 +361,7 @@ Tool rows do not count as messages for this rule.
   - the pending causes since the last root activity (cleared at each root activity);
   - one expectation per pending `cron` / `wakeup` announcement (the trigger's ends at the first turn opening
     after its own `turn.started` is committed, at the latest; a standalone one ends at its commit or at the
-    first opening of a later turn, at the latest);
+    first opening of a later turn, at the latest; one both armed and met lives until the next slice commit);
   - the agent's map of standalone line uuids to the turn they were armed in (an opening ends those of earlier
     turns; cleared at the process end): bounded by the fires of one turn;
   - the uuids of the in-flight TwiCC deliveries (each removed at its `command_lifecycle` `completed` or
@@ -386,7 +389,9 @@ Tool rows do not count as messages for this rule.
   cron pending with an ordinary or a class A opener (an entry inside the turn, after the opener); two crons
   before one opening (the first is the trigger, the second a standalone entry, each with its own text); a
   wake-up merged into a held turn; a standalone armed at an opening survives that opening; a standalone never
-  met ends at the first opening of a later turn (the session then expects nothing); a written standalone is
+  met ends at the first opening of a later turn (the session then expects nothing); a standalone or an opening
+  trigger both armed and met with no slice before the next opening is kept and written once by the next slice;
+  a written standalone is
   forgotten at the next opening; the process end discards it; a repeated `started` of a standalone or of a
   chosen trigger writes no second entry; a losing-at-opening standalone committed by the slice before its
   `turn.started` (lower id, same clock reading) still sorts after it, by the +1 µs date; a `background_task`

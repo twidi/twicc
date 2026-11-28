@@ -484,6 +484,58 @@ def test_standalone_written_in_its_turn_is_forgotten_at_the_next_opening(bridge)
     assert agent._turn_trigger_expected == set()
 
 
+def test_standalone_met_before_its_arm_survives_the_next_opening_until_the_next_slice(bridge):
+    """Armed + met, but no slice committed before the next opening: the opening keeps it, the next slice writes it."""
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        assert await root_activity(manager, agent)
+        announce_cron(agent, "cron-1")
+        # The slice meets the line before the continue decision: nothing armed yet, nothing written.
+        await asyncio.to_thread(meet_lines, agent, ("cron-1", "Run checks"))
+        await root_activity(manager, agent)
+        await close_turn(manager, agent)
+        agent._turn_trigger_note_delivery("message-2", "again")
+        assert await root_activity(manager, agent)
+        assert expected(agent) == {"cron-1"}
+        await asyncio.to_thread(meet_lines, agent)
+
+    asyncio.run(scenario())
+    first_start, second_start = starts()
+    [trigger] = triggers()
+    assert trigger.data["text"] == "Run checks"
+    assert first_start.occurred_at <= trigger.occurred_at < second_start.occurred_at
+    assert expected(agent) == set()
+    meet_lines(agent, ("cron-1", "Run checks"))
+    assert len(triggers()) == 1
+
+
+def test_opening_trigger_met_after_its_arm_check_survives_the_next_opening(bridge):
+    """The slice met the line after the opening checked its text: armed on commit, written at the next slice."""
+    manager, agent = bridge
+    lifecycle(agent)
+
+    async def scenario():
+        announce_cron(agent, "cron-1")
+        assert await root_activity(manager, agent)
+        # The text lands after the commit path checked it, with no slice commit afterwards.
+        LINE_EXPECTATIONS.meet(agent.session_id, "cron-1", lambda: "Run checks")
+        await close_turn(manager, agent)
+        agent._turn_trigger_note_delivery("message-1", "hello")
+        assert await root_activity(manager, agent)
+        assert expected(agent) == {"cron-1"}
+        await asyncio.to_thread(meet_lines, agent)
+
+    asyncio.run(scenario())
+    first_start, _second_start = starts()
+    [trigger] = triggers()
+    assert trigger.data["text"] == "Run checks"
+    assert trigger.occurred_at == first_start.occurred_at
+    assert expected(agent) == set()
+
+
 def test_unmet_standalone_ends_at_the_first_opening_of_a_later_turn(bridge):
     """A standalone whose line the slice never met ends at the next opening: slices stop paying for it."""
     manager, agent = bridge

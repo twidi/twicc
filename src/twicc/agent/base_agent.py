@@ -569,12 +569,17 @@ class BaseAgent(StopOriginMixin):
             return
         # An opening ends every expectation of an earlier turn, armed or not. Kept: the new trigger's line, the
         # line of a chosen cause whose opening has not committed yet (its publication still needs the text;
-        # its on-commit cleanup, the slice or a later opening ends it), and the standalone lines armed in this
-        # new turn. A standalone of an earlier turn ends here, written or not: its line was met long before, so
-        # the slices of the session stop paying for it.
+        # its on-commit cleanup, the slice or a later opening ends it), the standalone lines armed in this new
+        # turn, and every line both armed and met (its text is in memory: the next slice of the session writes
+        # it and ends it at its commit). An unmet line of an earlier turn ends here, standalone or trigger: its
+        # line was written long before, so the slices of the session stop paying for it.
         keep = {cause.line_uuid for cause in tuple(self._turn_trigger_chosen.values())}
         keep.update(line_uuid for line_uuid, turn_id in self._turn_trigger_standalone.items()
                     if turn_id == snapshot.turn_id)
+        if self._turn_trigger_expected:
+            from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
+
+            keep.update(line_uuid for line_uuid, _meeting in LINE_EXPECTATIONS.ready(self.session_id))
         if outcome.trigger is not None:
             keep.add(outcome.trigger.line_uuid)
         self._turn_trigger_discard(uuid for uuid in tuple(self._turn_trigger_expected) if uuid not in keep)
