@@ -41,7 +41,7 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
     if (agents) {
         for (const [id, owner] of [['live', 'root'], ['branch', 'root'], ['finished', 'branch']]) {
             links.setAgentLink(local, owner, `spawn-${id}`, { agentId: id, rootSessionId: 'root',
-                startedAt: START, stoppedAt: END, metrics: { totalCost: 1, userMessageCount: 2 }, displayName: id })
+                startedAt: START, stoppedAt: END, metrics: { selfCost: 1, totalCost: 1, userMessageCount: 2 }, displayName: id })
         }
         state.processStates.live = { state: 'assistant_turn', synthetic: true }
     }
@@ -159,6 +159,24 @@ test('subagent link changes retain other cards and update the changed metrics', 
     assert.ok(f.text('live').includes('4.00'))
     assert.equal(f.updates.get('branch') ?? 0, 0)
     assert.equal(f.updates.get('finished') ?? 0, 0)
+})
+
+test('a launcher card shows its own cost and its total as the subtree cost, counted once', async t => {
+    const f = fixture(t, { agents: true }); await flush()
+    // Design §5.1 launcher: self 3.37, total 27.25 (its total already holds the child's 23.89).
+    links.setAgentLink(f.local, 'root', 'spawn-branch', { ...f.local.agentLinkIndex.branch, metrics: { selfCost: 3.37, totalCost: 27.25 } })
+    links.setAgentLink(f.local, 'branch', 'spawn-finished', { ...f.local.agentLinkIndex.finished, metrics: { selfCost: 23.89, totalCost: 23.89 } })
+    await flush()
+    const card = f.text('branch')
+    const own = descendants(f.instances.get('branch').$el.children[0], n => n.props.class === 'orch-cost')[0]
+    const sub = descendants(own, n => n.props.class === 'orch-cost-sub')[0]
+    assert.ok(text(own).replace(text(sub), '').includes('3.37'))
+    assert.ok(text(sub).includes('27.25'))
+    assert.ok(!card.includes('51.14'))
+    // Toolbar: live (1) + branch subtree (27.25), the nested agent never added on top.
+    const summary = text(descendants(f.root, n => n.props.class === 'osum')[0])
+    assert.ok(summary.includes('28.25'))
+    assert.ok(!summary.includes('52.14'))
 })
 
 test('stopped session bars adjust at the next topology snapshot', async t => {
