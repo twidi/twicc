@@ -1477,7 +1477,7 @@ class ClaudeCodeAgent(BaseAgent):
             await self._notify_state_change()
 
             # Start background message loop
-            self._message_loop_task = asyncio.create_task(
+            self._message_loop_task = self._spawn(
                 self._run_message_loop(),
                 name=f"claude_code-process-{self.session_id}",
             )

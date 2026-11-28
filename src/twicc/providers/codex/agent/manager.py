@@ -197,7 +197,7 @@ class CodexAgentManager(BaseAgentManager):
         if not title or not self._completion_lifecycle_is_current(agent, guard):
             return
 
-        task = asyncio.create_task(
+        task = agent._spawn(
             self._repush_codex_title_after_delay(session_id),
             name=f"codex-resume-title-reassert-{session_id}",
         )

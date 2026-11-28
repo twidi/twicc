@@ -13,11 +13,13 @@ The base manager is the ``Manager`` of tests/test_agent_start_failure.py,
 with the DB persistence of ``_register_and_start`` skipped.
 """
 
+import ast
 import asyncio
 import contextvars
 import logging
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -26,6 +28,7 @@ from asgiref.sync import SyncToAsync, sync_to_async
 
 from tests.agent_helpers import InitializedAgent
 from tests.test_agent_start_failure import Manager
+import twicc
 from twicc import thread_lanes
 from twicc.agent import base_agent, base_manager
 from twicc.agent.base_manager import BaseAgentManager
@@ -558,3 +561,284 @@ async def test_the_lane_db_reset_cancels_the_monitors(lane_db, settings):
     assert manager._timeout_monitor_task is None
     assert manager._cron_expiry_monitor_task is None
     assert _lane_names() == []
+
+
+# --- Agent tasks on the agent lane (wiring A.1-A.8) ----------------------------------------------------------
+
+
+def _lane_prefix(agent) -> str:
+    return f"{THREAD_NAME_PREFIX}{agent._thread_lane.name}"
+
+
+def _codex_agent(session_id: str = "codex-lane-0001"):
+    """A real ``CodexAgent`` (its ``BaseAgent.__init__`` opens the lane) over a fake SDK client."""
+    from twicc.providers.codex.agent.agent import CodexAgent
+
+    codex = SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=lambda method, params: {})))
+    return CodexAgent(
+        session_id=session_id, project_id="project", cwd="/tmp", settings=AgentSettings(),
+        codex=codex, thread=None,
+    )
+
+
+async def _record_lane_and_thread(record: dict) -> None:
+    record["lane"] = _current_lane()
+    record["thread"] = await sync_to_async(_thread_name)()
+
+
+async def test_turn_task_started_from_a_ws_lane_runs_on_the_agent_lane_and_survives_the_ws(lane_db):
+    agent = _codex_agent()
+    go = asyncio.Event()
+    seen: dict = {}
+
+    async def run_turn(text, images, **kwargs):
+        await asyncio.wait_for(go.wait(), WAIT)
+        await _record_lane_and_thread(seen)
+
+    agent._run_turn = run_turn
+    ws = open_thread_lane("ws")
+
+    async def from_the_ws():
+        agent._schedule_turn("hi", None)
+
+    await run_in_thread_lane(ws, from_the_ws())
+    # The connection ends while the turn still runs.
+    close_thread_lane(ws)
+    go.set()
+    await asyncio.wait_for(agent._turn_task, WAIT)
+
+    assert agent._turn_task.get_name() == f"codex-turn-{agent.session_id}"
+    assert seen["lane"] is agent._thread_lane
+    assert seen["thread"].startswith(_lane_prefix(agent))
+    assert thread_lane_report()["orphans"] == []
+    await asyncio.sleep(0)
+    agent._request_lane_close()
+    assert agent._thread_lane.closed
+
+
+async def test_sdk_reader_created_in_connect_runs_on_the_agent_lane(lane_db, monkeypatch, tmp_path):
+    from tests.test_agent_start_failure import make_started_claude_agent
+
+    seen: dict = {}
+    readers: list[asyncio.Task] = []
+
+    async def connect():
+        # The SDK starts its reader with a plain ``loop.create_task`` inside ``connect()``.
+        readers.append(asyncio.get_running_loop().create_task(_record_lane_and_thread(seen)))
+
+    agent = make_started_claude_agent(monkeypatch, str(tmp_path), connect=connect)
+    manager = _manager(monkeypatch)
+    ws = open_thread_lane("ws")
+
+    await run_in_thread_lane(ws, manager._register_and_start(agent, "hi", resume=True))
+    close_thread_lane(ws)
+    await asyncio.wait_for(asyncio.gather(*readers), WAIT)
+
+    assert seen["lane"] is agent._thread_lane
+    assert seen["thread"].startswith(_lane_prefix(agent))
+    assert agent._message_loop_task.get_name() == f"claude_code-process-{agent.session_id}"
+    await asyncio.wait_for(agent._message_loop_task, WAIT)
+    await asyncio.sleep(0)
+    agent._request_lane_close()
+    assert agent._thread_lane.closed
+
+
+async def test_codex_approval_from_a_plain_thread_runs_on_the_agent_lane(lane_db):
+    agent = _codex_agent()
+    agent._loop = asyncio.get_running_loop()
+    seen: dict = {}
+
+    async def approval_handler(method, params):
+        await _record_lane_and_thread(seen)
+        return {"decision": "accept"}
+
+    agent._async_approval_handler = approval_handler
+    responses: list[dict] = []
+
+    def sdk_reader() -> None:
+        # The Codex SDK reader is a plain ``threading.Thread``: its context is empty.
+        responses.append(agent._sync_approval_handler_impl("item/commandExecution/requestApproval", {}))
+
+    reader = threading.Thread(target=sdk_reader, name="codex-sdk-reader")
+    reader.start()
+    await asyncio.to_thread(reader.join, WAIT)
+
+    assert responses == [{"decision": "accept"}]
+    assert seen["lane"] is agent._thread_lane
+    assert seen["thread"].startswith(_lane_prefix(agent))
+    await asyncio.sleep(0)
+    agent._request_lane_close()
+    assert agent._thread_lane.closed
+
+
+async def test_codex_approval_bridge_with_lanes_off_awaits_the_handler_directly():
+    agent = _codex_agent()
+    assert agent._thread_lane is None
+    agent._loop = asyncio.get_running_loop()
+    tasks: list = []
+
+    async def approval_handler(method, params):
+        tasks.append(asyncio.current_task())
+        return {"decision": "accept"}
+
+    agent._async_approval_handler = approval_handler
+    responses: list[dict] = []
+    reader = threading.Thread(
+        target=lambda: responses.append(agent._sync_approval_handler_impl("item/commandExecution/requestApproval", {})),
+    )
+    reader.start()
+    await asyncio.to_thread(reader.join, WAIT)
+
+    assert responses == [{"decision": "accept"}]
+    # One task, the one ``run_coroutine_threadsafe`` creates: no lane child task.
+    [task] = tasks
+    assert task.get_coro().__qualname__ == "run_in_thread_lane"
+
+
+# --- The agent's death: no task spawned on its closed lane ---------------------------------------------------
+
+
+def _capture_lane_warnings(monkeypatch, caplog) -> None:
+    # The test logging config disables the ``twicc`` loggers and stops their propagation.
+    monkeypatch.setattr(thread_lanes.logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(thread_lanes.logger, "disabled", False)
+    monkeypatch.setattr(thread_lanes.logger, "propagate", False)
+    monkeypatch.setattr(thread_lanes.logger, "level", logging.WARNING)
+
+
+def _dying_claude_agent(monkeypatch, directory, disconnects: list):
+    """A started Claude agent (fake SDK) with its real death path: ``_transition_to_dead`` and the SDK shutdown."""
+    from tests.test_agent_start_failure import make_started_claude_agent
+
+    agent = make_started_claude_agent(monkeypatch, directory)
+    del agent._transition_to_dead
+    del agent._shutdown_sdk_client
+
+    async def disconnect():
+        disconnects.append(agent._thread_lane.closed)
+
+    agent._client_disconnect = disconnect
+    return agent
+
+
+async def test_claude_kill_and_error_deaths_spawn_nothing_on_the_closed_lane(lane_db, monkeypatch, tmp_path, caplog):
+    _capture_lane_warnings(monkeypatch, caplog)
+    manager = _manager(monkeypatch)
+    disconnects: list[bool] = []
+
+    # Normal death: a stop from a connection kills the agent.
+    killed = _dying_claude_agent(monkeypatch, str(tmp_path), disconnects)
+    with caplog.at_level(logging.WARNING):
+        await manager._register_and_start(killed, "hi", resume=True)
+        killed._client.disconnect = killed._client_disconnect
+        await asyncio.wait_for(killed._message_loop_task, WAIT)
+        ws = open_thread_lane("ws")
+        await run_in_thread_lane(ws, killed.kill("manual"))
+        close_thread_lane(ws)
+        await asyncio.sleep(0)
+    assert killed.state == AgentState.DEAD
+    assert killed._thread_lane.closed
+
+    # Error death: the message loop dies on an error, then shuts the SDK down in the same task.
+    failing = _dying_claude_agent(monkeypatch, str(tmp_path), disconnects)
+    fail = asyncio.Event()
+
+    async def message_loop():
+        await asyncio.wait_for(fail.wait(), WAIT)
+        await failing._handle_error("SDK error: boom", exc=RuntimeError("boom"))
+
+    failing._run_message_loop = message_loop
+    with caplog.at_level(logging.WARNING):
+        await manager._register_and_start(failing, "hi", resume=True)
+        failing._client.disconnect = failing._client_disconnect
+        fail.set()
+        await asyncio.wait_for(failing._message_loop_task, WAIT)
+        await asyncio.sleep(0)
+    assert failing.state == AgentState.DEAD
+    assert failing._thread_lane.closed
+
+    # Both SDK shutdowns ran with the agent lane still open: the error death's
+    # one runs after ``_transition_to_dead``, in the message loop, an agent task.
+    assert disconnects == [False, False]
+    assert [record for record in caplog.records if record.name == "twicc.thread_lanes"] == []
+
+
+# --- Every agent task goes through ``_spawn`` ----------------------------------------------------------------
+
+_SCANNED_FILES = (
+    "agent/base_agent.py",
+    "agent/base_manager.py",
+    "providers/claude_code/agent/agent.py",
+    "providers/claude_code/agent/hybrid/agent.py",
+    "providers/claude_code/agent/manager.py",
+    "providers/codex/agent/agent.py",
+    "providers/codex/agent/manager.py",
+)
+_TASK_CALLS = frozenset({"create_task", "ensure_future", "run_coroutine_threadsafe"})
+_LANE_CALLS = frozenset({"thread_lane_task", "run_in_thread_lane"})
+# The (b) sites of wiring A: a race or helper task awaited inside one call. It
+# stays on the caller's lane. (Enclosing function, call) -> reason.
+_RACE_ALLOWLIST = {
+    ("BaseAgent._transition_to_dead", "create_task"):
+        "the DEAD notify task, shield-looped until done before the lane close is requested",
+    ("BaseAgent._race_force", "ensure_future"):
+        "the raced wait and the force-kill wait, cancelled and awaited in the call's finally",
+    ("BaseAgentManager.shutdown", "create_task"):
+        "the per-agent shutdown stops, awaited with a timeout in the call, the rest cancelled",
+    ("BaseAgentManager._prepare_attachment_plan", "ensure_future"):
+        "an asyncio.to_thread prepare step (default executor), shielded and awaited in the call",
+    ("ClaudeCodeAgentManager._reconcile_inactive_title", "create_task"):
+        "an asyncio.to_thread JSONL rename (default executor), shield-looped in the call",
+    ("CodexAgent.interrupt_or_kill", "ensure_future"):
+        "the force-kill wait, raced with the turn task inside the call",
+}
+
+
+def _call_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def _task_calls(path: Path) -> list[tuple[str, str, int, ast.Call]]:
+    """Every task-creating call of ``path``: (enclosing function, call name, line, node)."""
+    found = []
+
+    def walk(node, scope: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                walk(child, (*scope, child.name))
+                continue
+            if isinstance(child, ast.Call) and _call_name(child) in _TASK_CALLS:
+                found.append((".".join(scope), _call_name(child), child.lineno, child))
+            walk(child, scope)
+
+    walk(ast.parse(path.read_text(), filename=str(path)), ())
+    return found
+
+
+async def test_every_agent_task_goes_through_spawn():
+    root = Path(twicc.__file__).parent
+    offenders = []
+    used = set()
+    lane_routed = []
+    for relative in _SCANNED_FILES:
+        for function, call, line, node in _task_calls(root / relative):
+            if function.endswith("._spawn"):
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Call) and _call_name(first) in _LANE_CALLS:
+                lane_routed.append((function, call))
+                continue
+            if (function, call) in _RACE_ALLOWLIST:
+                used.add((function, call))
+                continue
+            offenders.append(f"{relative}:{line} {function}: {call}")
+
+    assert offenders == [], "agent tasks must go through self._spawn / agent._spawn (or a lane call)"
+    assert used == set(_RACE_ALLOWLIST), f"stale allowlist entries: {set(_RACE_ALLOWLIST) - used}"
+    # The Codex approval bridge, run from the SDK reader thread, enters the agent lane.
+    assert lane_routed == [("CodexAgent._sync_approval_handler_impl", "run_coroutine_threadsafe")]

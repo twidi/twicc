@@ -1088,7 +1088,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         guard = self._completion_lifecycle_guard(agent)
         # Lifecycle callbacks can await nested death. DEAD drains journal tasks,
         # so this publication task must remain outside that journal task set.
-        task = asyncio.create_task(
+        task = agent._spawn(
             self._publish_hybrid_observations(agent, guard, terminal),
             name=f"hybrid-observations-{session_id}",
         )
@@ -1897,7 +1897,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 if current is asyncio.current_task():
                     del self._deferred_settings_tasks[agent.session_id]
 
-        self._deferred_settings_tasks[agent.session_id] = asyncio.create_task(
+        self._deferred_settings_tasks[agent.session_id] = agent._spawn(
             _apply(), name=self._deferred_settings_task_name(agent),
         )
 

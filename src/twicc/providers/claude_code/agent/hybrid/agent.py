@@ -348,7 +348,7 @@ class HybridClaudeAgent(BaseAgent):
             # rename() owns the guarded paste and preserves onboarding waits.
             await callback(self)
         self._on_delivered = on_delivered
-        self._first_paste_task = asyncio.create_task(
+        self._first_paste_task = self._spawn(
             self._first_paste(text, images, documents, content),
             name=f"hybrid-first-paste-{self.session_id}",
         )
@@ -596,7 +596,7 @@ class HybridClaudeAgent(BaseAgent):
     def _start_block_poll(self) -> None:
         if self._block_poll_task and not self._block_poll_task.done():
             return
-        self._block_poll_task = asyncio.create_task(
+        self._block_poll_task = self._spawn(
             self._poll_until_unblocked(), name=f"hybrid-block-poll-{self.session_id}",
         )
 
@@ -1035,7 +1035,7 @@ class HybridClaudeAgent(BaseAgent):
                 p = permission_update_to_dict(perm)
                 if p is not None and p.get("type") == "setMode" and p.get("mode") and p.get("destination") in (None, "session"):
                     self.agent_settings = self.agent_settings._replace(permission_mode=p["mode"])
-        asyncio.create_task(
+        self._spawn(
             self._finalize_gui_answer(pending, response),
             name=f"hybrid-gui-answer-{self.session_id}",
         )
@@ -1095,7 +1095,7 @@ class HybridClaudeAgent(BaseAgent):
         # waiting on the user must not count against the turn timeouts.
         self.last_pending_resolved_at = time.time()
         if mode != "detach":
-            asyncio.ensure_future(self._janitor_files(cleared, reap=(mode == "reap")))
+            self._spawn(self._janitor_files(cleared, reap=(mode == "reap")))
 
     async def _janitor_files(self, cleared: list[PendingRequest], *, reap: bool) -> None:
         for pending in cleared:
@@ -1129,7 +1129,7 @@ class HybridClaudeAgent(BaseAgent):
             self._pending_requests[nonce] = replace(pending, request_type="hybrid_terminal")
             await self._notify_state_change()
 
-        self._gui_expiry_tasks[nonce] = asyncio.create_task(
+        self._gui_expiry_tasks[nonce] = self._spawn(
             _expire(), name=f"hybrid-gui-expiry-{self.session_id}",
         )
 
@@ -1145,7 +1145,7 @@ class HybridClaudeAgent(BaseAgent):
     def _start_liveness_monitor(self) -> None:
         if self._liveness_task is not None and not self._liveness_task.done():
             return
-        self._liveness_task = asyncio.create_task(
+        self._liveness_task = self._spawn(
             self._liveness_loop(),
             name=f"hybrid-liveness-{self.session_id}",
         )
@@ -1376,7 +1376,7 @@ class HybridClaudeAgent(BaseAgent):
         previous = self._auto_paste_tasks.get(purpose)
         if previous is not None and not previous.done():
             previous.cancel()
-        self._auto_paste_tasks[purpose] = asyncio.create_task(
+        self._auto_paste_tasks[purpose] = self._spawn(
             self._run_auto_paste(commands),
             name=f"hybrid-auto-paste-{purpose}-{self.session_id}",
         )

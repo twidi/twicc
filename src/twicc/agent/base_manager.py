@@ -1668,7 +1668,7 @@ class BaseAgentManager:
                 await layer.group_send("updates", {"type": "broadcast", "data": frame})
         finally:
             if state == AgentState.USER_TURN:
-                task = asyncio.create_task(self.kill_agent(agent.session_id, reason="ephemeral-done"))
+                task = agent._spawn(self.kill_agent(agent.session_id, reason="ephemeral-done"))
                 self._ephemeral_cleanup_tasks.add(task)
                 task.add_done_callback(self._ephemeral_cleanup_done)
 
@@ -1714,7 +1714,7 @@ class BaseAgentManager:
             return
 
         # Inline attempt failed — schedule background retry.
-        task = asyncio.create_task(
+        task = agent._spawn(
             self._retry_flush_pending_title(agent, pending),
             name=f"pending-title-retry-{session_id}",
         )
@@ -1835,7 +1835,7 @@ class BaseAgentManager:
         # from this success (in particular when a retry succeeded after an
         # earlier inline-success verify was scheduled).
         self._cancel_pending_title_verify(session_id)
-        task = asyncio.create_task(
+        task = agent._spawn(
             self._verify_pending_title_after_delay(agent.provider, session_id, pending),
             name=f"pending-title-verify-{session_id}",
         )
@@ -2338,7 +2338,7 @@ class BaseAgentManager:
                 state, idle_since=idle_since, notified=notified, now=now, delay=delay,
             ):
                 continue
-            agent._shell_notice_task = asyncio.create_task(
+            agent._shell_notice_task = agent._spawn(
                 self.send_shell_notice(agent, now, reminder=reminder),
                 name=f"shell-notice-{agent.session_id}",
             )

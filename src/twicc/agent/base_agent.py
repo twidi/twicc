@@ -924,7 +924,7 @@ class BaseAgent(StopOriginMixin):
         return context
 
     def _completion_own_task(self, coroutine: Coroutine) -> asyncio.Task:
-        task = asyncio.create_task(coroutine, name=f"completion-{self.session_id}")
+        task = self._spawn(coroutine, name=f"completion-{self.session_id}")
         self._completion_tasks.add(task)
 
         def done(finished):
@@ -977,7 +977,7 @@ class BaseAgent(StopOriginMixin):
             if self._completion_pending_ending is not None and self._completion_pending_ending.candidate == candidate:
                 return
             self._completion_timer_candidate = candidate
-            self._completion_timer_task = asyncio.create_task(
+            self._completion_timer_task = self._spawn(
                 self._completion_wait(candidate), name=f"completion-timer-{self.session_id}",
             )
 
@@ -993,7 +993,7 @@ class BaseAgent(StopOriginMixin):
         self._cancel_completion_timer()
         self._completion_retry_deadline = deadline
         snapshot = next(iter(self._completion_pending_publications.values()))
-        self._completion_timer_task = asyncio.create_task(
+        self._completion_timer_task = self._spawn(
             self._completion_retry_wait(snapshot, delay), name=f"completion-retry-{self.session_id}",
         )
 
@@ -1846,13 +1846,13 @@ class BaseAgent(StopOriginMixin):
         if task is not None and not task.done():
             return
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             # No running loop (sync unit tests driving bookkeeping directly).
             # Nothing can be published without one; the next state change
             # carries the snapshot anyway.
             return
-        self._background_work_refresh_task = loop.create_task(
+        self._background_work_refresh_task = self._spawn(
             self._run_background_work_refresh(),
             name=f"background-work-refresh-{self.session_id}",
         )

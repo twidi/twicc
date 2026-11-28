@@ -38,6 +38,10 @@ class FakeAgent:
         self.stored = []
         self.send = AsyncMock(return_value=True)
 
+    def _spawn(self, coroutine, *, name=None):
+        # Agent tasks go through the agent's ``_spawn`` (its thread lane); this fake has no lane.
+        return asyncio.create_task(coroutine, name=name)
+
     def shell_notice_state(self):
         return self._state
 

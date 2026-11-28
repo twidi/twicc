@@ -83,6 +83,7 @@ from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.stop_errors import CRASH, codex_stop_error
+from twicc.thread_lanes import run_in_thread_lane
 
 from ..permission_modes import resolve_codex_turn_overrides
 from ..provider_errors import CodexUiRuntimeError
@@ -734,8 +735,8 @@ class CodexAgent(BaseAgent):
             self._work_dirs: list[str] | None = work_dirs
 
             # Captured lazily in ``start()`` — that's the first place we're
-            # guaranteed to be inside a running asyncio loop. The SDK's worker
-            # threads dispatch approval callbacks back to this loop via
+            # guaranteed to be inside a running asyncio loop. The SDK's reader
+            # thread dispatches approval callbacks back to this loop via
             # ``asyncio.run_coroutine_threadsafe``.
             self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -886,7 +887,7 @@ class CodexAgent(BaseAgent):
         self._resumed = resume
 
         # First place we're guaranteed to be inside a running loop. Captured
-        # so the SDK's worker threads can resume our coroutines back here
+        # so the SDK's reader thread can resume our coroutines back here
         # via ``asyncio.run_coroutine_threadsafe`` (see ``_sync_approval_handler``).
         self._loop = asyncio.get_running_loop()
 
@@ -1156,7 +1157,7 @@ class CodexAgent(BaseAgent):
         self.last_activity = time.time()
         self._current_turn = turn_handle
         self._current_turn_ready.set()
-        self._turn_task = asyncio.create_task(
+        self._turn_task = self._spawn(
             self._run_turn("", None, turn_handle=turn_handle),
             name=f"codex-turn-{self.session_id}",
         )
@@ -1175,7 +1176,7 @@ class CodexAgent(BaseAgent):
         if submission is not None:
             submission["scheduled"] = True
             submission["_delivery_future"] = asyncio.get_running_loop().create_future()
-        self._turn_task = asyncio.create_task(
+        self._turn_task = self._spawn(
             self._run_turn(
                 text, images, **({"completion_token": completion_token} if completion_token is not None else {}),
                 **({"submission": submission} if submission else {}), **_content_kwargs(content),
@@ -2110,7 +2111,7 @@ class CodexAgent(BaseAgent):
         if getattr(self, "ephemeral", False):
             task = self._ephemeral_subagent_task
             if task is None or task.done():
-                self._ephemeral_subagent_task = asyncio.create_task(
+                self._ephemeral_subagent_task = self._spawn(
                     self._watch_ephemeral_subagents(), name=f"ephemeral-children-{self.session_id}",
                 )
         self._logger.info(
@@ -2189,7 +2190,7 @@ class CodexAgent(BaseAgent):
                         self.session_id, " — retrying once" if retry_on_error else "", exc_info=True,
                     )
                     if retry_on_error:
-                        task = asyncio.create_task(
+                        task = self._spawn(
                             self._retry_subagents_stopped(tracked),
                             name=f"subagents-stopped-retry-{self.session_id}",
                         )
@@ -2352,7 +2353,7 @@ class CodexAgent(BaseAgent):
                                     {"diagnostic": str(e)}, cause=e) from e
         # Arm the safety net: end the synthetic turn after a generous delay if
         # the ``compacted`` line never lands (server-side failure).
-        self._compaction_timeout_task = asyncio.create_task(
+        self._compaction_timeout_task = self._spawn(
             self._compaction_safety_timeout(),
             name=f"codex-compact-timeout-{self.session_id}",
         )
@@ -2504,7 +2505,7 @@ class CodexAgent(BaseAgent):
                 raise
             raise CodexUiRuntimeError(f"/goal failed: {e}", "backend.codex.goalFailed", {"diagnostic": str(e)}, cause=e) from e
         if self._goal_monitor is not None and (self._turn_task is None or self._turn_task.done()):
-            self._turn_task = asyncio.create_task(self._run_goal_continuation(self._goal_monitor))
+            self._turn_task = self._spawn(self._run_goal_continuation(self._goal_monitor))
         await self._settle_after_command(settle_state, "goal_command_done")
 
     async def _run_goal_continuation(self, monitor: GoalContinuation) -> None:
@@ -3924,7 +3925,7 @@ class CodexAgent(BaseAgent):
         return response
 
     def _sync_approval_handler_impl(self, method: str, params: dict | None) -> dict:
-        """Called by the SDK from a worker thread (via ``asyncio.to_thread``).
+        """Called by the SDK from its reader thread (a plain ``threading.Thread``).
 
         Bridges the SDK's blocking expectation (``Callable -> dict``) to our
         async ``_await_pending_request``. Approvals we don't own (dynamic
@@ -3958,9 +3959,16 @@ class CodexAgent(BaseAgent):
             )
             return default_response_for(method)
 
-        coro = self._async_approval_handler(method, params)
         try:
-            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+            # The reader thread has an empty context, so the task created by
+            # ``run_coroutine_threadsafe`` has no lane: route the handler into
+            # the agent lane, as every other agent task.
+            future = asyncio.run_coroutine_threadsafe(
+                run_in_thread_lane(
+                    getattr(self, "_thread_lane", None), self._async_approval_handler(method, params),
+                ),
+                self._loop,
+            )
             return future.result()
         except (asyncio.CancelledError, concurrent.futures.CancelledError):
             # Pending future was cancelled (kill, transport teardown). The
@@ -4104,7 +4112,7 @@ class CodexAgent(BaseAgent):
             )
         if not isinstance(thread_id, str) or not thread_id or self._thread is None:
             return
-        task = asyncio.get_running_loop().create_task(self._send_auto_deny_reason(thread_id))
+        task = self._spawn(self._send_auto_deny_reason(thread_id))
         self._auto_deny_inject_tasks.add(task)
         task.add_done_callback(self._auto_deny_inject_tasks.discard)
 
