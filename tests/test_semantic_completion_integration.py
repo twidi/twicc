@@ -722,3 +722,73 @@ def test_failed_delivery_does_not_reopen_claimed_old_turn(bridge):
         if agent._completion_tasks:
             await asyncio.gather(*tuple(agent._completion_tasks))
     asyncio.run(scenario())
+
+
+def test_shell_ending_before_the_session_row_is_admitted_once_the_row_exists(bridge, caplog, monkeypatch):
+    """The shell decision waits for the row without an error, then the same candidate is admitted."""
+    from tests.test_completion_publication import _error_records, _manager_errors
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    row = Session.objects.get(pk=agent.session_id)
+    Session.objects.filter(pk=agent.session_id).delete()
+
+    async def scenario():
+        ticket, context = await pending(manager, agent)
+        assert context is not None and context.candidate == ticket
+        assert not await asyncio.to_thread(TimelineDecision.objects.exists)
+        retry = agent._completion_timer_task
+        assert retry is not None and agent._completion_timer_candidate == ticket
+        await asyncio.to_thread(row.save)
+        await asyncio.wait_for(retry, timeout=5)
+        if agent._completion_tasks:
+            await asyncio.gather(*tuple(agent._completion_tasks))
+        assert agent._completion_pending_ending is context
+        agent._cancel_completion_timer()
+        return context
+
+    context = asyncio.run(scenario())
+    decision = TimelineDecision.objects.get(kind='ending')
+    assert str(decision.pk) == context.id and decision.status == 'pending'
+    assert agent.completion_controller.is_open
+    assert not TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).exists()
+    assert _error_records(caplog) == []
+
+
+def test_shell_ending_waiting_behind_a_claim_retry_is_confirmed_after_it(bridge, caplog, monkeypatch):
+    """Turn 1 is claimed and turn 2 ends with shells, both before the row: the claim retry owns the timer."""
+    from tests.test_completion_publication import _error_records, _manager_errors
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    row = Session.objects.get(pk=agent.session_id)
+    Session.objects.filter(pk=agent.session_id).delete()
+
+    async def scenario():
+        first = open_candidate(manager, agent)
+        await manager._confirm_completion(agent, first)
+        assert first.turn_id in agent._completion_pending_publications
+        ticket, context = await pending(manager, agent)
+        assert ticket.turn_id != first.turn_id and context.candidate == ticket
+        # The claim retry owns the timer: the shell ending waits without a decision.
+        assert manager._unadmitted_endings[agent.session_id] == context.id
+        retry = agent._completion_timer_task
+        assert retry is not None and agent._completion_retry_deadline is not None
+        await asyncio.to_thread(row.save)
+        await asyncio.wait_for(retry, timeout=5)
+        reconfirm = agent._completion_timer_task
+        assert reconfirm is not None and reconfirm is not retry
+        await asyncio.wait_for(reconfirm, timeout=5)
+        if agent._completion_tasks:
+            await asyncio.gather(*tuple(agent._completion_tasks))
+        assert agent._completion_pending_ending is context
+        agent._cancel_completion_timer()
+        return first, context
+
+    first, context = asyncio.run(scenario())
+    endings = {str(decision.turn_id): decision for decision in TimelineDecision.objects.filter(kind='ending')}
+    assert endings[first.turn_id].status == 'accepted'
+    assert str(endings[context.snapshot.turn_id].pk) == context.id
+    assert endings[context.snapshot.turn_id].status == 'pending'
+    assert manager._unadmitted_endings == {}
+    assert _error_records(caplog) == []

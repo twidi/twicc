@@ -742,7 +742,10 @@ def record_verified_messages(session_id: str, *, refs: Sequence[VerifiedMessageR
     decisions and origins can hold them. Without it, the whole history is read.
     """
     try:
-        session = Session.objects.get(pk=session_id)
+        session = Session.objects.filter(pk=session_id).first()
+        if session is None:
+            # Verified before the watcher creates the row: the watcher records these messages on indexing.
+            return
         turns = _window_turns(session_id, window)
         saved = _current_saved_refs(session, _saved_ref_groups(session_id, window), turns=turns)
         invalid = {NativeMessageRef(**ref) for turn in turns if not _same_scope(turn, session)

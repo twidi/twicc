@@ -1230,3 +1230,27 @@ def test_the_turn_end_preparation_reads_what_its_turns_created(live_session, mon
     agent._completion_endings = {}
     calls.clear()
     assert asyncio.run(write()) == 'written' and calls == [None, None]
+
+
+def test_verified_messages_before_the_session_row_are_recorded_by_the_watcher(live_session, monkeypatch, caplog):
+    """The agent can verify a final before the watcher creates the row: the watcher records it on indexing."""
+    import logging
+
+    from twicc.core.services import timeline_messages
+
+    monkeypatch.setattr(logging.getLogger(timeline_messages.__name__), 'disabled', False)
+    caplog.set_level(logging.ERROR, logger=timeline_messages.__name__)
+    f = live_session
+    kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
+    ref = NativeMessageRef(kind, 'final', 'native-turn' if f.provider == 'codex' else None)
+    Session.objects.filter(pk=f.session.id).delete()
+    assert timeline_messages.record_verified_messages(
+        f.session.id, refs=verified(f, ref), timeline_since=f.boundary) is None
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert not TimelineEvent.objects.filter(session_id=f.session.id).exists()
+    # The watcher creates the row, then indexes the final with the runtime proof.
+    f.session.save()
+    f.append(f.message('final', 'Done'), verified_final_refs=verified(f, ref))
+    assert f.texts() == ['Done']
+    assert [event.kind for event in f.events()] == ['assistant_message.sent']
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]

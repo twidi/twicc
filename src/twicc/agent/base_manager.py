@@ -51,6 +51,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+# A completion that waits longer than this for its Session row logs one warning per turn.
+SESSION_ROW_WARNING_SECONDS = 60.0
+
+
+class SessionNotIndexedYet(Exception):
+    """The watcher has not created the Session row yet: an ending decision cannot be admitted.
+
+    ``TimelineDecision.session`` is a foreign key. A deferral, never a failure: the caller keeps
+    its retry, logs no error and admits the decision once the row exists.
+    ``turn_id`` names the deferred turn: an earlier publication can defer a later one's write.
+    """
+
+    def __init__(self, session_id: str, turn_id: str):
+        super().__init__(session_id, turn_id)
+        self.session_id = session_id
+        self.turn_id = turn_id
+
 # Async callback used to push agent state to clients (typically over WebSocket).
 BroadcastCallback = Callable[[AgentInfo], Coroutine[Any, Any, None]]
 
@@ -92,6 +110,10 @@ class BaseAgentManager:
     def __init__(self) -> None:
         self._agents: dict[str, BaseAgent] = {}
         self._completion_input_receipts: dict[str, asyncio.Future] = {}
+        # ``(session_id, turn_id)`` -> (first monotonic wait time, warned) while its Session row is missing.
+        self._session_row_waits: dict[tuple[str, str], tuple[float, bool]] = {}
+        # session_id -> id of the shell ending whose decision waits for the Session row.
+        self._unadmitted_endings: dict[str, str] = {}
         self._final_title_checks: dict[str, TitleCheckRun] = {}
         self._ephemeral_cleanup_tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
@@ -960,7 +982,12 @@ class BaseAgentManager:
                     needed.append(request)
                     partial = prepare_source_reads(agent.session_id, [request])
                     groups = partial.resolve(*request[:1], floor=request[1], ceiling=request[2])
-                    if not groups or any(_eligible_group(session, group, [ref]) for group in groups):
+                    if groups and session is None:
+                        # The watcher created the row and indexed sources during this preparation.
+                        # Keep the request: a proof without it would stay current under the row.
+                        session = Session.objects.filter(pk=agent.session_id).first()
+                    if not groups or session is None or any(
+                            _eligible_group(session, group, [ref]) for group in groups):
                         break
             return prepare_source_reads(agent.session_id, needed)
 
@@ -995,6 +1022,9 @@ class BaseAgentManager:
             return await self._persist_completion_admitted(agent, snapshot, input_context=input_context)
         try:
             return await self._completion_write(agent, admitted)
+        except SessionNotIndexedYet as deferred:
+            self._session_row_missing(agent, deferred.turn_id)
+            return False
         except Exception:
             logger.exception("Error persisting logical completion for %s", agent.session_id)
             return False
@@ -1025,6 +1055,9 @@ class BaseAgentManager:
                                             state=state, message_refs=message_refs, start_refs=start_refs,
                                             current_start_refs=current_start_refs,
                                             input_context=input_context)
+        except SessionNotIndexedYet:
+            # A deferral keeps the receipts pending: the retry commits them once the row exists.
+            raise
         except Exception:
             for token, item in agent._completion_inputs.items():
                 receipt = agent._completion_input_receipts.get(token)
@@ -1062,9 +1095,13 @@ class BaseAgentManager:
     def _store_completion_snapshot_admitted(
         self, agent: BaseAgent, snapshot: CompletionSnapshot, *, state: AgentState | None = None,
         message_refs: list | None = None, start_refs: list | None = None,
-        current_start_refs: list | None = None, input_context: list | None = None,
+        current_start_refs: list | None = None, input_context: list | None = None, admit_ending: bool = True,
     ) -> bool:
-        """Compose journal writes on the admitted worker thread, including DEAD."""
+        """Compose journal writes on the admitted worker thread, including DEAD.
+
+        ``admit_ending=False`` closes a claimed turn with its ending time but without its decision:
+        a dying agent whose Session row does not exist yet (``TimelineDecision.session`` is a foreign key).
+        """
         from django.utils import timezone
 
         from twicc.core.models import LogicalTurn
@@ -1090,8 +1127,9 @@ class BaseAgentManager:
         inputs = [(token, cursor, status) for token, (turn_id, cursor, status)
                   in tuple(agent._completion_inputs.items()) if turn_id == snapshot.turn_id]
         ending = agent._completion_endings.get(snapshot.turn_id) if snapshot.outcome == "normal" else None
+        decided = ending is not None and admit_ending
         with self._completion_transaction(agent):
-            if ending is not None:
+            if decided:
                 self._admit_ending_admitted(agent, ending, apply_claim=False)
                 # Admission can create and source-bind the captured open turn.
                 # Reuse that journal instead of reopening its old nullable scope.
@@ -1129,11 +1167,13 @@ class BaseAgentManager:
             if not journal_exists and snapshot.outcome is not None and state is not None:
                 stored = True
             if stored and snapshot.outcome is not None:
+                # Without its decision, nothing would ever resolve a final message obligation: write none.
                 event_id = record_logical_turn_boundary(agent=agent, snapshot=snapshot, kind=TimelineKind.TURN_ENDED,
-                    occurred_at=closed_at, background_work=ending.payload.get("background_work") if ending else agent.background_work_snapshot())
+                    occurred_at=closed_at, background_work=ending.payload.get("background_work") if ending else agent.background_work_snapshot(),
+                    with_ending=admit_ending)
                 if event_id is None:
                     raise RuntimeError("Logical turn ending event was not persisted")
-            if ending is not None:
+            if decided:
                 from twicc.core.services.timeline_decisions import accept_fallback, resolve_decision, fulfill_final_message_obligation
                 from twicc.core.models import TimelineDecision
 
@@ -1240,12 +1280,21 @@ class BaseAgentManager:
         if context is None:
             return
         if context.payload.get("target", {}).get("shells"):
+            not_indexed = False
             async with agent._completion_publication_lock:
                 task = asyncio.current_task()
                 agent._completion_publication_task = task
                 try:
                     status = await self._completion_write(agent,
                         lambda: asyncio.to_thread(self._admit_ending_admitted, agent, context))
+                except SessionNotIndexedYet as deferred:
+                    self._session_row_missing(agent, deferred.turn_id)
+                    self._unadmitted_endings[agent.session_id] = context.id
+                    not_indexed = True
+                else:
+                    self._session_row_found(agent, context.snapshot.turn_id)
+                    if self._unadmitted_endings.get(agent.session_id) == context.id:
+                        del self._unadmitted_endings[agent.session_id]
                     pending = agent._completion_pending_ending
                     if status == "canceled" and pending is not None and pending.id == context.id:
                         agent._completion_cancel_pending_ending("stale_snapshot")
@@ -1253,17 +1302,76 @@ class BaseAgentManager:
                 finally:
                     if agent._completion_publication_task is task:
                         agent._completion_publication_task = None
+            if not_indexed:
+                self._confirm_completion_later(agent, candidate)
             agent._completion_refresh()
             return
         await self._commit_completion(
             agent, lambda: agent._completion_claim_ending(context, reason="no_shells"),
         )
 
+    def _session_row_missing(self, agent: BaseAgent, turn_id: str) -> None:
+        """Log a deferral for a missing Session row: debug, and one warning per turn after a while."""
+        key = agent.session_id, turn_id
+        now = time.monotonic()
+        since, warned = self._session_row_waits.get(key, (now, False))
+        if not warned and now - since >= SESSION_ROW_WARNING_SECONDS:
+            logger.warning("Session row still missing for %s after %d s; completion waits",
+                           agent.session_id, int(now - since))
+            warned = True
+        else:
+            logger.debug("Completion for %s waits for its Session row", agent.session_id)
+        self._session_row_waits[key] = since, warned
+
+    def _session_row_found(self, agent: BaseAgent, turn_id: str) -> None:
+        if self._session_row_waits:
+            self._session_row_waits.pop((agent.session_id, turn_id), None)
+
+    def _forget_session_row_waits(self, session_id: str) -> None:
+        """A dead or stopped agent retries nothing: drop every wait of its session."""
+        # Managers built without ``__init__`` (tests) have neither map: nothing to forget.
+        getattr(self, "_unadmitted_endings", {}).pop(session_id, None)
+        waits = getattr(self, "_session_row_waits", {})
+        for key in [key for key in waits if key[0] == session_id]:
+            del waits[key]
+
+    def _resume_unadmitted_ending(self, agent: BaseAgent) -> None:
+        """Re-confirm a shell ending whose decision waits for the Session row, once no claim owns the timer.
+
+        A claim retry replaces the re-confirm timer, and the refresh after it never re-arms a
+        candidate whose ending is still pending: the decision worker owns those, but none exists yet.
+        """
+        ending_id = self._unadmitted_endings.get(agent.session_id)
+        context = agent._completion_pending_ending
+        if ending_id is None or agent._completion_pending_publications:
+            return
+        if context is None or context.id != ending_id:
+            del self._unadmitted_endings[agent.session_id]
+            return
+        agent._completion_refresh()
+        self._confirm_completion_later(agent, context.candidate)
+
+    def _confirm_completion_later(self, agent: BaseAgent, candidate: CompletionCandidate, delay: float = 1.0) -> None:
+        """Confirm the same candidate again after a deferral that decided nothing (no Session row yet)."""
+        timer = agent._completion_timer_task
+        if (agent.state == AgentState.DEAD or agent._stop_requested
+                or agent.completion_controller.candidate() != candidate
+                or (timer is not None and timer is not asyncio.current_task())):
+            # Another timer confirms this candidate, or a newer fact replaced it.
+            return
+
+        async def wait():
+            await asyncio.sleep(delay)
+            await agent._completion_wait(candidate)
+
+        agent._completion_timer_candidate = candidate
+        agent._completion_timer_task = agent._spawn(wait(), name=f"completion-timer-{agent.session_id}")
+
     def _admit_ending_admitted(self, agent: BaseAgent, context: EndingContext, *, apply_claim: bool = True) -> str:
         """Persist frozen facts and an earlier local race winner in one admission."""
         from datetime import timedelta
         from twicc.agent.semantic_types import DecisionRequest
-        from twicc.core.models import TimelineDecision, LogicalTurn
+        from twicc.core.models import TimelineDecision, LogicalTurn, Session
         from twicc.core.services.timeline_decisions import admit_decision, cancel_decision
 
         with self._completion_transaction(agent):
@@ -1278,6 +1386,9 @@ class BaseAgentManager:
                 if result and result.status == "canceled":
                     cancel_decision(decision_id=context.id, reason=result.reason)
                 return TimelineDecision.objects.get(pk=context.id).status
+            if not Session.objects.filter(pk=agent.session_id).exists():
+                # A fast first turn can end before the watcher creates the row.
+                raise SessionNotIndexedYet(agent.session_id, context.snapshot.turn_id)
             # Context belongs to the read phase. Explicit local endings need
             # no classifier evidence and retain their exact final obligation.
             live = agent.completion_controller.snapshot()
@@ -1350,9 +1461,17 @@ class BaseAgentManager:
         def cancel():
             from twicc.core.services.timeline_decisions import cancel_decision
 
-            with self._completion_transaction(agent):
-                self._admit_ending_admitted(agent, context, apply_claim=False)
-                cancel_decision(decision_id=context.id, reason=reason)
+            try:
+                with self._completion_transaction(agent):
+                    self._admit_ending_admitted(agent, context, apply_claim=False)
+                    cancel_decision(decision_id=context.id, reason=reason)
+            except SessionNotIndexedYet:
+                # Never admitted: no decision to cancel.
+                pass
+
+        if self._unadmitted_endings.get(agent.session_id) == context.id:
+            del self._unadmitted_endings[agent.session_id]
+        self._session_row_found(agent, context.snapshot.turn_id)
 
         await run_under_db_write_lock(lambda: asyncio.to_thread(cancel))
         ending = agent._completion_endings.get(context.snapshot.turn_id)
@@ -1463,9 +1582,11 @@ class BaseAgentManager:
         )
 
     async def _retry_completion(self, agent: BaseAgent, snapshot: CompletionSnapshot) -> bool:
-        return await self._commit_completion(
+        committed = await self._commit_completion(
             agent, lambda: agent._completion_pending_publications.get(snapshot.turn_id),
         )
+        self._resume_unadmitted_ending(agent)
+        return committed
 
     def _release_completion_publication(self, agent: BaseAgent, turn_id: str) -> EndingResolution | None:
         """Release all local publication ownership after its admitted effects settle."""
@@ -1518,6 +1639,10 @@ class BaseAgentManager:
                     agent._completion_retry_deadline = None
                 agent._completion_schedule_retry()
                 raise
+            except SessionNotIndexedYet as deferred:
+                # The claim stays owned: the retry below admits it once the row exists.
+                self._session_row_missing(agent, deferred.turn_id)
+                committed = False
             except Exception:
                 logger.exception("Error confirming logical completion for %s", agent.session_id)
                 committed = False
@@ -1527,6 +1652,7 @@ class BaseAgentManager:
             if not committed:
                 agent._completion_schedule_retry()
                 return False
+            self._session_row_found(agent, snapshot.turn_id)
             result = self._release_completion_publication(agent, snapshot.turn_id)
             if result is not None and result.status == "invalidated":
                 if agent.completion_controller.snapshot() == snapshot:
@@ -2017,6 +2143,9 @@ class BaseAgentManager:
         self, agent: BaseAgent, state: AgentState,
     ) -> None:
         """Admit a ProcessRun write; completion reuses the admitted implementation."""
+        if state == AgentState.DEAD and getattr(self, "_agents", {}).get(agent.session_id) in (agent, None):
+            # On the loop, never in the admitted thread. A replacement agent keeps its own waits.
+            self._forget_session_row_waits(agent.session_id)
         if agent.process_run is None:
             return
         write = (self._reconcile_dead_completion_admitted
@@ -2033,15 +2162,23 @@ class BaseAgentManager:
 
     def _reconcile_dead_completion_admitted(self, agent: BaseAgent, state: AgentState) -> None:
         """Keep valid claimed outcomes and interrupted later work before deleting the run."""
+        from twicc.core.models import Session
+
         pending = tuple(agent._completion_pending_publications.values())
         latest = agent.completion_controller.snapshot()
+        # A claim deferred for a missing Session row closes its turn without its decision: no
+        # retry runs once the agent is dead.
+        admit_ending = Session.objects.filter(pk=agent.session_id).exists()
+        if not admit_ending:
+            logger.debug("Dead agent %s closes its claimed turns before its Session row", agent.session_id)
         with self._completion_transaction(agent):
             for snapshot in pending:
                 next_state = (AgentState.ASSISTANT_TURN if latest.ordinal > snapshot.ordinal
                               else AgentState.USER_TURN)
-                self._store_completion_snapshot_admitted(agent, snapshot, state=next_state)
+                self._store_completion_snapshot_admitted(agent, snapshot, state=next_state,
+                                                         admit_ending=admit_ending)
             if latest.ordinal and latest.outcome is not None and latest not in pending:
-                self._store_completion_snapshot_admitted(agent, latest)
+                self._store_completion_snapshot_admitted(agent, latest, admit_ending=admit_ending)
             self._persist_process_run_transition_admitted(
                 agent, state, message_refs=agent._timeline_refs_for_turn(latest),
             )
@@ -2125,6 +2262,7 @@ class BaseAgentManager:
                 "Cleaning up dead agent for session %s", agent.session_id,
             )
             del self._agents[agent.session_id]
+            self._forget_session_row_waits(agent.session_id)
             ephemeral_runs.agent_ended(agent.session_id)
 
     async def _broadcast_session_updated(self, session_id: str) -> None:

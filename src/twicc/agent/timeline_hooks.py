@@ -77,17 +77,20 @@ def _provider_of(agent) -> str | None:
 
 def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: str,
                                  occurred_at: datetime, background_work: dict | None,
-                                 opening_scope: tuple[str | None, int | None] | None = None) -> int | None:
+                                 opening_scope: tuple[str | None, int | None] | None = None,
+                                 with_ending: bool = True) -> int | None:
     """Record a journal-owned boundary under the caller's writer admission.
 
     ``opening_scope``: for ``turn.started``, the ``(storage_incarnation, history_epoch)`` the caller gave to
     ``open_logical_turn``. The opening trigger is written with it (turn triggers spec §5).
+    ``with_ending=False``: the turn closes without its ending decision (a dead agent before its Session
+    row), so the boundary ignores the ending and writes no ``final_message`` obligation.
     """
     if not _enabled(agent):
         return None
     key = f"turn:{snapshot.turn_id}:{kind}"
     refs = agent._timeline_refs_for_turn(snapshot, start=kind == TimelineKind.TURN_STARTED)
-    ending = getattr(agent, "_completion_endings", {}).get(snapshot.turn_id)
+    ending = getattr(agent, "_completion_endings", {}).get(snapshot.turn_id) if with_ending else None
     if kind == TimelineKind.TURN_ENDED and ending is not None and snapshot.outcome == "normal":
         refs = ending.payload["boundary_refs"]
     data = {"message_refs": refs, "input_origins": agent._timeline_origins_for_refs(refs) or None}

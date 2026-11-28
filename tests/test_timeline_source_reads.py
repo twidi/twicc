@@ -467,3 +467,22 @@ def test_scan_cache_discards_blocks_beyond_its_row_or_byte_budget(source, monkey
     assert lines(prepared.resolve([source.ref('terminal')])) == [[1, 2]]
     assert decoded.count(prefix.current_content_id) == 2
     assert decoded.count(terminal.current_content_id) == 1
+
+
+@pytest.mark.parametrize('provider', ['claude_code', 'codex'])
+def test_absent_session_row_gives_an_empty_current_proof(provider):
+    """The agent persists its first fact before the watcher creates the Session row."""
+    module = api()
+    ref = NativeMessageRef('claude_uuid', 'first') if provider == 'claude_code' else (
+        NativeMessageRef('codex_client', 'first'))
+    prepared = module.prepare_source_reads('not-yet-indexed', [([ref], 0, None)])
+    assert prepared.session_id == 'not-yet-indexed'
+    assert prepared.resolve([ref], floor=0) == []
+    assert prepared.resolve([ref], floor=3, ceiling=9) == []
+    assert prepared.is_current()
+    with module.prepared_source_reads(prepared):
+        assert module.current_source_reads('not-yet-indexed') is prepared
+    Session.objects.create(id='not-yet-indexed', provider=provider,
+        project=Project.objects.create(id='late-project'), storage_incarnation=str(uuid4()))
+    # The row's scope replaces the absent one: the empty proof is stale.
+    assert not prepared.is_current()

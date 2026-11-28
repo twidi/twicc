@@ -86,7 +86,10 @@ def _prepare_decision_reads(row):
             requests.append(request)
             partial = prepare_source_reads(row.session_id, [request])
             groups = partial.resolve(request[0], floor=floor, ceiling=request[2])
-            if not groups or any(_eligible_group(session, group, [final]) for group in groups):
+            if groups and session is None:
+                # The watcher created the row and indexed sources during this preparation.
+                session = Session.objects.filter(pk=row.session_id).first()
+            if not groups or session is None or any(_eligible_group(session, group, [final]) for group in groups):
                 break
     if row.kind == 'ending' and not payload.get('evidence_captured'):
         requests.extend(([ref], floor, None) for ref in tools)

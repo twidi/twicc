@@ -61,10 +61,11 @@ def _request_key(refs, floor, ceiling):
 
 
 class _SourceReads:
-    def __init__(self, session, locator, watermark):
+    def __init__(self, session, locator, watermark, *, session_id=None):
+        # ``session`` is ``None`` before the watcher creates the row: no scope, no source to read.
         self.session = session
-        self.session_id = session.id
-        self.scope = _scope(session)
+        self.session_id = session.id if session is not None else session_id
+        self.scope = _scope(session) if session is not None else None
         self.locator = locator
         self.watermark = watermark
         self.records = {}
@@ -329,7 +330,12 @@ def prepare_source_reads(session_id, requests, *, misses=None):
     open), starts from a partial proof: only newer items are read, even after a restart cleared the
     process-local locator.
     """
-    session = Session.objects.only('id', 'provider', 'storage_incarnation', 'history_epoch').get(pk=session_id)
+    session = Session.objects.filter(pk=session_id).only(
+        'id', 'provider', 'storage_incarnation', 'history_epoch').first()
+    if session is None:
+        # An agent persists its first facts before the watcher creates the row: nothing is indexed yet.
+        # The empty proof stays current until the row exists (``is_current`` compares the scope).
+        return _SourceReads(None, None, 0, session_id=session_id)
     requests = [(tuple(refs), floor, ceiling) for refs, floor, ceiling in requests]
     with _locator_lock:
         key = session.id, _scope(session)

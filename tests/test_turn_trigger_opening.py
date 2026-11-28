@@ -841,3 +841,30 @@ def test_dead_drain_handles_the_opening_before_the_discard(bridge, source):
         assert expected(agent) == set()
     assert agent._turn_trigger_chosen == {}
 
+
+def test_trigger_opening_before_the_session_row_writes_trigger_with_turn_started(bridge):
+    """The first turn of a new session opens before the watcher creates the Session row."""
+    from uuid import uuid4
+
+    from twicc.agent.completion_types import NativeMessageRef
+    from twicc.core.models import Session
+
+    manager, agent = bridge
+    Session.objects.filter(pk=agent.session_id).delete()
+    token = str(uuid4())
+
+    async def scenario():
+        agent._turn_trigger_note_delivery(token, "<twicc-cron-restart>restore")
+        agent._completion_input_pending(token)
+        agent._timeline_reserve_input(token, NativeMessageRef("codex_client", token))
+        agent._completion_input_settled(token, "accepted")
+        assert await root_activity(manager, agent)
+
+    asyncio.run(scenario())
+    [start] = starts()
+    [trigger] = triggers()
+    assert trigger.data["source"] == TriggerSource.CRON_RESTORE
+    assert trigger.session_id == start.session_id == agent.session_id
+    assert trigger.occurred_at == start.occurred_at
+    assert trigger.pk > start.pk
+    assert agent._turn_trigger_chosen == {}

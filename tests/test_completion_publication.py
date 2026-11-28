@@ -1077,3 +1077,261 @@ def test_worker_entry_race_preserves_history_without_obsolete_process_write(brid
             assert [call.args[0].state for call in manager._broadcast_info.await_args_list] == [AgentState.DEAD]
         agent._cancel_completion_timer()
     asyncio.run(scenario())
+
+
+# ``Agent._logger`` is the logger of its class module: this test module.
+_ERROR_LOGGERS = ("twicc.agent.base_manager", __name__, "twicc.core.services.timeline_messages")
+
+
+def _manager_errors(monkeypatch, caplog):
+    """Re-enable the completion loggers: ``settings_test`` disables existing loggers."""
+    import logging
+
+    for name in _ERROR_LOGGERS:
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+        caplog.set_level(logging.ERROR, logger=name)
+
+
+def _error_records(caplog):
+    import logging
+
+    return [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def _deliver_first_input(agent):
+    """Open the first turn on an accepted delivery, like an agent started by TwiCC."""
+    token = str(uuid4())
+    agent._completion_input_pending(token)
+    agent._timeline_reserve_input(token, NativeMessageRef("codex_client", token))
+    agent._completion_input_settled(token, "accepted")
+    agent._completion_activity()
+    agent._cancel_completion_timer()
+    return token, agent.completion_controller.snapshot()
+
+
+def _assert_first_turn_persisted(agent, token, snapshot):
+    from twicc.core.models import LogicalTurnInput
+
+    opened_at = agent._completion_openings[snapshot.turn_id][0]
+    turn = LogicalTurn.objects.get(pk=snapshot.turn_id)
+    assert turn.opened_at == opened_at
+    [start] = TimelineEvent.objects.filter(kind=TimelineKind.TURN_STARTED)
+    assert start.session_id == agent.session_id
+    assert start.occurred_at == opened_at
+    assert LogicalTurnInput.objects.filter(pk=token, turn_id=snapshot.turn_id, status="accepted").exists()
+    receipt = agent._completion_input_receipts[token]
+    assert receipt.done() and receipt.result().turn_id == snapshot.turn_id
+    assert snapshot.turn_id in agent._completion_opened_ids
+
+
+def test_first_fact_snapshot_persists_before_the_session_row(bridge, caplog, monkeypatch):
+    """The agent writes its first facts before the watcher creates the Session row."""
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    Session.objects.filter(pk=agent.session_id).delete()
+
+    async def scenario():
+        token, snapshot = _deliver_first_input(agent)
+        assert await manager._persist_completion(agent, snapshot)
+        return token, snapshot
+
+    token, snapshot = asyncio.run(scenario())
+    _assert_first_turn_persisted(agent, token, snapshot)
+    assert _error_records(caplog) == []
+
+
+def test_session_row_created_during_preparation_redoes_the_preparation(bridge, caplog, monkeypatch):
+    """The watcher creates the row between the empty proof and writer admission."""
+    from twicc.core.services import timeline_source_reads
+    from twicc.providers import db_writer
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    project = Project.objects.get(pk="completion-p")
+    Session.objects.filter(pk=agent.session_id).delete()
+    prepared = []
+    original_prepare = timeline_source_reads.prepare_source_reads
+    original_admission = db_writer.run_under_db_write_lock
+
+    def recording_prepare(session_id, requests, **kwargs):
+        result = original_prepare(session_id, requests, **kwargs)
+        prepared.append(result.scope)
+        return result
+
+    async def admission_after_row(factory, **kwargs):
+        if not await asyncio.to_thread(Session.objects.filter(pk=agent.session_id).exists):
+            await asyncio.to_thread(Session.objects.create, id=agent.session_id, project=project, provider="codex")
+        return await original_admission(factory, **kwargs)
+
+    async def scenario():
+        token, snapshot = _deliver_first_input(agent)
+        with patch.object(timeline_source_reads, "prepare_source_reads", side_effect=recording_prepare), \
+                patch("twicc.agent.base_manager.run_under_db_write_lock", side_effect=admission_after_row):
+            assert await manager._persist_completion(agent, snapshot)
+        return token, snapshot
+
+    token, snapshot = asyncio.run(scenario())
+    assert prepared[0] is None
+    assert prepared[-1] == ("codex", None, 0)
+    _assert_first_turn_persisted(agent, token, snapshot)
+    assert _error_records(caplog) == []
+
+
+def test_ending_before_the_session_row_is_admitted_once_the_row_exists(bridge, caplog, monkeypatch):
+    """A fast first turn ends before the watcher creates the row: the claim waits, then commits once."""
+    from twicc.core.models import TimelineDecision
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    project = Project.objects.get(pk="completion-p")
+    Session.objects.filter(pk=agent.session_id).delete()
+
+    async def scenario():
+        ticket = open_candidate(manager, agent)
+        await manager._confirm_completion(agent, ticket)
+        assert not await asyncio.to_thread(TimelineDecision.objects.exists)
+        assert not await asyncio.to_thread(lambda: TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).exists())
+        # The claim stays owned by its retry.
+        assert ticket.turn_id in agent._completion_pending_publications
+        retry = agent._completion_timer_task
+        assert retry is not None
+        await asyncio.to_thread(Session.objects.create, id=agent.session_id, project=project, provider="codex")
+        await asyncio.wait_for(retry, timeout=5)
+        if agent._completion_tasks:
+            await asyncio.gather(*tuple(agent._completion_tasks))
+        return ticket
+
+    ticket = asyncio.run(scenario())
+    decision = TimelineDecision.objects.get(kind="ending")
+    assert decision.status == "accepted" and decision.applied_at is not None
+    assert TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).count() == 1
+    assert LogicalTurn.objects.get(pk=ticket.turn_id).outcome == "normal"
+    assert ProcessRun.objects.get(pk=agent.process_run.pk).state == AgentState.USER_TURN.value
+    assert agent._completion_pending_publications == {}
+    assert _error_records(caplog) == []
+
+
+def test_dead_agent_before_the_session_row_closes_its_claimed_turn(bridge, caplog, monkeypatch):
+    """No retry runs once the agent is dead: its claim closes the turn without a decision."""
+    from twicc.core.models import TimelineDecision
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    process_id = agent.process_run.pk
+    Session.objects.filter(pk=agent.session_id).delete()
+
+    async def scenario():
+        ticket = open_candidate(manager, agent)
+        await manager._confirm_completion(agent, ticket)
+        assert ticket.turn_id in agent._completion_pending_publications
+        agent.kill_reason = "manual"
+        await agent._transition_to_dead()
+        if agent._completion_tasks:
+            await asyncio.gather(*tuple(agent._completion_tasks))
+        return ticket
+
+    ticket = asyncio.run(scenario())
+    assert _error_records(caplog) == []
+    assert not TimelineDecision.objects.exists()
+    assert not ProcessRun.objects.filter(pk=process_id).exclude(state=AgentState.DEAD.value).exists()
+    turn = LogicalTurn.objects.get(pk=ticket.turn_id)
+    assert turn.outcome == "normal" and turn.closed_at is not None
+    [end] = TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED)
+    # No decision resolves a final message obligation: the boundary records none (the schema's null).
+    assert end.data.get("final_message") is None
+    assert TimelineEvent.objects.filter(kind=TimelineKind.PROCESS_ENDED).count() == 1
+    assert agent._completion_pending_publications == {}
+    assert manager._session_row_waits == {} and manager._unadmitted_endings == {}
+
+
+def test_a_missing_session_row_warns_once_per_turn(bridge, caplog, monkeypatch):
+    import logging
+
+    from twicc.agent import base_manager
+
+    manager, agent = bridge
+    monkeypatch.setattr(logging.getLogger("twicc.agent.base_manager"), "disabled", False)
+    caplog.set_level(logging.DEBUG, logger="twicc.agent.base_manager")
+    monkeypatch.setattr(base_manager, "SESSION_ROW_WARNING_SECONDS", 0.0)
+    for _ in range(3):
+        manager._session_row_missing(agent, "turn-1")
+    manager._session_row_missing(agent, "turn-2")
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [f"Session row still missing for {agent.session_id} after 0 s; completion waits"] * 2
+    manager._session_row_found(agent, "turn-1")
+    assert list(manager._session_row_waits) == [(agent.session_id, "turn-2")]
+
+
+@pytest.mark.parametrize("provider", [Provider.CODEX, Provider.CLAUDE_CODE])
+@pytest.mark.parametrize("outcome", ["ended", "provider_error"])
+@pytest.mark.parametrize("native_final", [True, False])
+@pytest.mark.parametrize("row_first", [True, False])
+def test_exceptional_ending_before_the_session_row_keeps_the_final_message(
+        bridge, content_row_factory, caplog, monkeypatch, provider, outcome, native_final, row_first):
+    """An exceptional ending before the row records its final as with a row whose sources are not indexed yet."""
+    from datetime import timedelta
+
+    from tests.test_timeline_message_associations import index
+    from twicc.core.services.timeline_messages import record_indexed_messages
+
+    manager, agent = bridge
+    _manager_errors(monkeypatch, caplog)
+    agent.provider = provider
+    Session.objects.filter(pk=agent.session_id).update(provider=provider.value)
+    row = Session.objects.get(pk=agent.session_id)
+    if not row_first:
+        Session.objects.filter(pk=agent.session_id).delete()
+    final = (NativeMessageRef("codex_item", "answer", "physical-1") if provider == Provider.CODEX
+             else NativeMessageRef("claude_uuid", "answer"))
+    since = timezone.now() - timedelta(minutes=1)
+
+    async def scenario():
+        _deliver_first_input(agent)
+        assert await manager._persist_completion(agent, agent.completion_controller.snapshot())
+        agent._timeline_observe_message(final, role="assistant")
+        agent.completion_controller.provider_ended(asyncio.get_running_loop().time(), final_ref=final)
+        snapshot = agent._completion_terminate(outcome)
+        assert list(snapshot.final_refs) == [final]
+        assert await manager._persist_completion(agent, snapshot)
+
+    asyncio.run(scenario())
+    if not row_first:
+        row.save()
+    index(agent, content_row_factory, final, 1, "answer", final=native_final)
+    record_indexed_messages(agent.session_id, new_line_nums=[1], timeline_since=since,
+                            verified_final_refs=manager.timeline_verified_message_refs(agent.session_id))
+    from twicc.core.models import TimelineDecision
+
+    texts = [event.data["text"] for event in TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT)]
+    decided = [(row.status, row.payload.get("message_refs")) for row in TimelineDecision.objects.filter(kind="message")]
+    # The same result with the row first: the watcher records the final once it indexes it.
+    if provider == Provider.CODEX:
+        assert (texts, decided) == (["answer"], [])
+    else:
+        # A Claude final waits for its message classification.
+        assert texts == [] and len(decided) == 1
+        assert decided[0][0] == "pending" and final._asdict() in decided[0][1]
+    assert _error_records(caplog) == []
+
+
+def test_a_deferral_waits_on_the_deferred_turn_and_death_forgets_the_waits(bridge):
+    """An earlier publication can defer a later turn's write: the wait names the deferred turn."""
+    from twicc.agent.base_manager import SessionNotIndexedYet
+
+    manager, agent = bridge
+    deferred_turn = str(uuid4())
+
+    async def scenario():
+        _deliver_first_input(agent)
+        snapshot = agent.completion_controller.snapshot()
+        with patch.object(manager, "_completion_write", side_effect=SessionNotIndexedYet(agent.session_id, deferred_turn)):
+            assert not await manager._persist_completion(agent, snapshot)
+        assert list(manager._session_row_waits) == [(agent.session_id, deferred_turn)]
+        manager._session_row_missing(agent, snapshot.turn_id)
+        manager._unadmitted_endings[agent.session_id] = "ending"
+        manager._bind_completion_callbacks(agent)
+        agent.kill_reason = "manual"
+        await agent._transition_to_dead()
+
+    asyncio.run(scenario())
+    assert manager._session_row_waits == {} and manager._unadmitted_endings == {}
