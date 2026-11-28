@@ -647,8 +647,13 @@ async def test_codex_approval_from_a_plain_thread_runs_on_the_agent_lane(lane_db
     agent = _codex_agent()
     agent._loop = asyncio.get_running_loop()
     seen: dict = {}
+    entered = asyncio.Event()
+    go = asyncio.Event()
 
     async def approval_handler(method, params):
+        seen["task"] = asyncio.current_task()
+        entered.set()
+        await asyncio.wait_for(go.wait(), WAIT)
         await _record_lane_and_thread(seen)
         return {"decision": "accept"}
 
@@ -661,13 +666,21 @@ async def test_codex_approval_from_a_plain_thread_runs_on_the_agent_lane(lane_db
 
     reader = threading.Thread(target=sdk_reader, name="codex-sdk-reader")
     reader.start()
+    await asyncio.wait_for(entered.wait(), WAIT)
+
+    # The handler is an agent task: a close requested while the approval waits leaves the lane open.
+    assert seen["task"] in agent._lane_tasks
+    assert seen["task"].get_name() == f"codex-approval-{agent.session_id}"
+    agent._request_lane_close()
+    assert not agent._thread_lane.closed
+
+    go.set()
     await asyncio.to_thread(reader.join, WAIT)
+    await asyncio.sleep(0)
 
     assert responses == [{"decision": "accept"}]
     assert seen["lane"] is agent._thread_lane
     assert seen["thread"].startswith(_lane_prefix(agent))
-    await asyncio.sleep(0)
-    agent._request_lane_close()
     assert agent._thread_lane.closed
 
 
@@ -690,9 +703,10 @@ async def test_codex_approval_bridge_with_lanes_off_awaits_the_handler_directly(
     await asyncio.to_thread(reader.join, WAIT)
 
     assert responses == [{"decision": "accept"}]
-    # One task, the one ``run_coroutine_threadsafe`` creates: no lane child task.
+    # One task, the one ``run_coroutine_threadsafe`` creates, awaits the handler: no agent task.
     [task] = tasks
-    assert task.get_coro().__qualname__ == "run_in_thread_lane"
+    assert task.get_coro().__qualname__ == "CodexAgent._approval_on_agent_lane"
+    assert agent._lane_tasks == set()
 
 
 # --- The agent's death: no task spawned on its closed lane ---------------------------------------------------
@@ -765,33 +779,32 @@ async def test_claude_kill_and_error_deaths_spawn_nothing_on_the_closed_lane(lan
 
 # --- Every agent task goes through ``_spawn`` ----------------------------------------------------------------
 
-_SCANNED_FILES = (
-    "agent/base_agent.py",
-    "agent/base_manager.py",
-    "providers/claude_code/agent/agent.py",
-    "providers/claude_code/agent/hybrid/agent.py",
-    "providers/claude_code/agent/manager.py",
-    "providers/codex/agent/agent.py",
-    "providers/codex/agent/manager.py",
-)
-_TASK_CALLS = frozenset({"create_task", "ensure_future", "run_coroutine_threadsafe"})
+# Every module of the agent code: ``agent/`` and each provider's ``agent/``, recursively.
+_SCANNED_PATTERNS = ("agent/**/*.py", "providers/*/agent/**/*.py")
+# Process-wide (c) sites, not agent tasks: the hooks watcher's tasks inherit its root's lane.
+_EXEMPT_FILES = frozenset({"providers/claude_code/agent/hybrid/hooks_watcher.py"})
+_TASK_CALLS = frozenset({"create_task", "ensure_future", "run_coroutine_threadsafe", "Task"})
 _LANE_CALLS = frozenset({"thread_lane_task", "run_in_thread_lane"})
 # The (b) sites of wiring A: a race or helper task awaited inside one call. It
-# stays on the caller's lane. (Enclosing function, call) -> reason.
+# stays on the caller's lane. (Enclosing function, call) -> (expected count, reason).
 _RACE_ALLOWLIST = {
-    ("BaseAgent._transition_to_dead", "create_task"):
-        "the DEAD notify task, shield-looped until done before the lane close is requested",
-    ("BaseAgent._race_force", "ensure_future"):
-        "the raced wait and the force-kill wait, cancelled and awaited in the call's finally",
-    ("BaseAgentManager.shutdown", "create_task"):
-        "the per-agent shutdown stops, awaited with a timeout in the call, the rest cancelled",
-    ("BaseAgentManager._prepare_attachment_plan", "ensure_future"):
-        "an asyncio.to_thread prepare step (default executor), shielded and awaited in the call",
-    ("ClaudeCodeAgentManager._reconcile_inactive_title", "create_task"):
-        "an asyncio.to_thread JSONL rename (default executor), shield-looped in the call",
-    ("CodexAgent.interrupt_or_kill", "ensure_future"):
-        "the force-kill wait, raced with the turn task inside the call",
+    ("BaseAgent._transition_to_dead", "create_task"): (
+        1, "the DEAD notify task, shield-looped until done before the lane close is requested"),
+    ("BaseAgent._race_force", "ensure_future"): (
+        2, "the raced wait and the force-kill wait, cancelled and awaited in the call's finally"),
+    ("BaseAgentManager.shutdown", "create_task"): (
+        1, "the per-agent shutdown stops, awaited with a timeout in the call, the rest cancelled"),
+    ("BaseAgentManager._prepare_attachment_plan", "ensure_future"): (
+        1, "an asyncio.to_thread prepare step (default executor), shielded and awaited in the call"),
+    ("ClaudeCodeAgentManager._reconcile_inactive_title", "create_task"): (
+        1, "an asyncio.to_thread JSONL rename (default executor), shield-looped in the call"),
+    ("CodexAgent.interrupt_or_kill", "ensure_future"): (
+        1, "the force-kill wait, raced with the turn task inside the call"),
 }
+# The Codex approval bridge, called from the SDK reader thread: the coroutine it
+# hands to ``run_coroutine_threadsafe`` enters the agent lane through ``_spawn``.
+_BRIDGE = ("CodexAgent._sync_approval_handler_impl", "run_coroutine_threadsafe")
+_BRIDGE_COROUTINE = "_approval_on_agent_lane"
 
 
 def _call_name(call: ast.Call) -> str | None:
@@ -803,42 +816,57 @@ def _call_name(call: ast.Call) -> str | None:
     return None
 
 
-def _task_calls(path: Path) -> list[tuple[str, str, int, ast.Call]]:
-    """Every task-creating call of ``path``: (enclosing function, call name, line, node)."""
-    found = []
+def _scopes(tree: ast.AST):
+    """Yield (enclosing function, node) for every node of ``tree``."""
 
-    def walk(node, scope: tuple[str, ...]) -> None:
+    def walk(node, scope: tuple[str, ...]):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                walk(child, (*scope, child.name))
+                yield (".".join((*scope, child.name)), child)
+                yield from walk(child, (*scope, child.name))
                 continue
-            if isinstance(child, ast.Call) and _call_name(child) in _TASK_CALLS:
-                found.append((".".join(scope), _call_name(child), child.lineno, child))
-            walk(child, scope)
+            yield (".".join(scope), child)
+            yield from walk(child, scope)
 
-    walk(ast.parse(path.read_text(), filename=str(path)), ())
-    return found
+    yield from walk(tree, ())
+
+
+def _scanned_modules(root: Path) -> list[str]:
+    return sorted({str(path.relative_to(root)) for pattern in _SCANNED_PATTERNS for path in root.glob(pattern)})
 
 
 async def test_every_agent_task_goes_through_spawn():
     root = Path(twicc.__file__).parent
+    modules = _scanned_modules(root)
+    assert "providers/codex/agent/agent.py" in modules
+    assert "providers/claude_code/agent/hybrid/agent.py" in modules
+    assert _EXEMPT_FILES <= set(modules)
     offenders = []
-    used = set()
+    counts: dict[tuple[str, str], int] = {}
     lane_routed = []
-    for relative in _SCANNED_FILES:
-        for function, call, line, node in _task_calls(root / relative):
-            if function.endswith("._spawn"):
+    spawning_bridge = False
+    for relative in modules:
+        if relative in _EXEMPT_FILES:
+            continue
+        tree = ast.parse((root / relative).read_text(), filename=relative)
+        for function, node in _scopes(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            call = _call_name(node)
+            if function == f"CodexAgent.{_BRIDGE_COROUTINE}" and call == "_spawn":
+                spawning_bridge = True
+            if call not in _TASK_CALLS:
                 continue
             first = node.args[0] if node.args else None
-            if isinstance(first, ast.Call) and _call_name(first) in _LANE_CALLS:
+            if isinstance(first, ast.Call) and _call_name(first) in _LANE_CALLS | {_BRIDGE_COROUTINE}:
                 lane_routed.append((function, call))
                 continue
             if (function, call) in _RACE_ALLOWLIST:
-                used.add((function, call))
+                counts[(function, call)] = counts.get((function, call), 0) + 1
                 continue
-            offenders.append(f"{relative}:{line} {function}: {call}")
+            offenders.append(f"{relative}:{node.lineno} {function}: {call}")
 
     assert offenders == [], "agent tasks must go through self._spawn / agent._spawn (or a lane call)"
-    assert used == set(_RACE_ALLOWLIST), f"stale allowlist entries: {set(_RACE_ALLOWLIST) - used}"
-    # The Codex approval bridge, run from the SDK reader thread, enters the agent lane.
-    assert lane_routed == [("CodexAgent._sync_approval_handler_impl", "run_coroutine_threadsafe")]
+    assert counts == {pair: count for pair, (count, _reason) in _RACE_ALLOWLIST.items()}
+    assert lane_routed == [_BRIDGE]
+    assert spawning_bridge, f"CodexAgent.{_BRIDGE_COROUTINE} must run the handler through self._spawn"

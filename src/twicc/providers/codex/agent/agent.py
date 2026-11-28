@@ -27,7 +27,7 @@ import re
 import subprocess
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Coroutine
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -83,7 +83,7 @@ from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.stop_errors import CRASH, codex_stop_error
-from twicc.thread_lanes import run_in_thread_lane
+from twicc.thread_lanes import await_like_direct
 
 from ..permission_modes import resolve_codex_turn_overrides
 from ..provider_errors import CodexUiRuntimeError
@@ -3960,13 +3960,8 @@ class CodexAgent(BaseAgent):
             return default_response_for(method)
 
         try:
-            # The reader thread has an empty context, so the task created by
-            # ``run_coroutine_threadsafe`` has no lane: route the handler into
-            # the agent lane, as every other agent task.
             future = asyncio.run_coroutine_threadsafe(
-                run_in_thread_lane(
-                    getattr(self, "_thread_lane", None), self._async_approval_handler(method, params),
-                ),
+                self._approval_on_agent_lane(self._async_approval_handler(method, params)),
                 self._loop,
             )
             return future.result()
@@ -3992,6 +3987,20 @@ class CodexAgent(BaseAgent):
                 method, exc, exc_info=True,
             )
             return default_response_for(method)
+
+    async def _approval_on_agent_lane(self, handler: Coroutine[Any, Any, dict]) -> dict:
+        """Await the approval ``handler`` as an agent task, on the loop.
+
+        The SDK reader thread has an empty context, so the task that
+        ``run_coroutine_threadsafe`` creates has no lane. With a lane, the
+        handler runs through ``_spawn``: on the agent lane, kept in
+        ``_lane_tasks``, so the lane stays open while the approval waits.
+        Without a lane (lanes off, agents built with ``__new__``), the handler
+        is awaited directly, as before.
+        """
+        if getattr(self, "_thread_lane", None) is None:
+            return await handler
+        return await await_like_direct(self._spawn(handler, name=f"codex-approval-{self.session_id}"))
 
     async def _async_approval_handler(
         self, method: str, params: dict | None,
