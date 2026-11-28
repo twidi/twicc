@@ -19,6 +19,18 @@ function deferred() {
     return { promise, resolve }
 }
 
+// The store passes `updateSessionFromServer` as `applyRow`; this stand-in
+// merges the row and records each call with its request start.
+function rowApplier(sessions) {
+    const calls = []
+    const applyRow = (row, requestStartedAt) => {
+        calls.push({ row, requestStartedAt })
+        sessions[row.id] = { ...sessions[row.id], ...row }
+    }
+    return { applyRow, calls }
+}
+const refuseRow = () => { throw new Error('applyRow must not run') }
+
 test('applies the mute state immediately and merges the PATCH response', async () => {
     const sessions = {
         session_1: {
@@ -30,7 +42,9 @@ test('applies the mute state immediately and merges the PATCH response', async (
     }
     let resolveRequest
     const request = new Promise(resolve => { resolveRequest = resolve })
+    let requestedAt = null
     const apiFetch = async (url, options) => {
+        requestedAt = performance.now()
         assert.equal(url, '/api/projects/project_1/sessions/session_1/')
         assert.equal(options.method, 'PATCH')
         assert.deepEqual(options.headers, { 'Content-Type': 'application/json' })
@@ -41,12 +55,20 @@ test('applies the mute state immediately and merges the PATCH response', async (
             json: async () => ({ mute_on_user_turn: true, title: 'From server' }),
         }
     }
+    const { applyRow, calls } = rowApplier(sessions)
 
-    const pending = applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true)
+    const calledAt = performance.now()
+    const pending = applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true, applyRow)
     assert.equal(sessions.session_1.mute_on_user_turn, true)
     resolveRequest()
     await pending
 
+    // The response goes through applyRow, with the session id and the time
+    // taken just before the PATCH.
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].row, { id: 'session_1', mute_on_user_turn: true, title: 'From server' })
+    assert.equal(typeof calls[0].requestStartedAt, 'number')
+    assert.ok(calls[0].requestStartedAt >= calledAt && calls[0].requestStartedAt <= requestedAt)
     assert.deepEqual(sessions.session_1, {
         id: 'session_1',
         project_id: 'project_1',
@@ -69,7 +91,7 @@ test('restores the prior mute state when PATCH fails', async () => {
     })
 
     await assert.rejects(
-        applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true),
+        applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true, refuseRow),
         { message: 'Request failed' },
     )
 
@@ -100,20 +122,25 @@ test('serializes PATCHes while preserving the latest optimistic state', async ()
         }
     }
 
+    const { applyRow, calls } = rowApplier(sessions)
+
     const firstPending = applySessionMuteOnUserTurn(
-        sessions, apiFetch, 'project_1', 'session_1', true,
+        sessions, apiFetch, 'project_1', 'session_1', true, applyRow,
     )
     const secondPending = applySessionMuteOnUserTurn(
-        sessions, apiFetch, 'project_1', 'session_1', false,
+        sessions, apiFetch, 'project_1', 'session_1', false, applyRow,
     )
 
     assert.equal(sessions.session_1.mute_on_user_turn, false)
     assert.deepEqual(requestedValues, [true])
 
+    const firstSettledAt = performance.now()
     gates[0].resolve()
     await firstPending
     await Promise.resolve()
 
+    // The older response is not the latest request: applyRow does not run.
+    assert.deepEqual(calls, [])
     assert.deepEqual(requestedValues, [true, false])
     assert.equal(sessions.session_1.mute_on_user_turn, false)
     assert.equal(sessions.session_1.title, 'Before responses')
@@ -121,6 +148,10 @@ test('serializes PATCHes while preserving the latest optimistic state', async ()
     gates[1].resolve()
     await secondPending
 
+    // The queued request takes its start inside persist(), when it is sent.
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].row, { id: 'session_1', mute_on_user_turn: false, title: 'Second response' })
+    assert.ok(calls[0].requestStartedAt >= firstSettledAt)
     assert.deepEqual(sessions.session_1, {
         id: 'session_1',
         mute_on_user_turn: false,
@@ -153,11 +184,12 @@ test('does not roll back a newer optimistic state when an older PATCH fails', as
         }
     }
 
+    const { applyRow } = rowApplier(sessions)
     const firstPending = applySessionMuteOnUserTurn(
-        sessions, apiFetch, 'project_1', 'session_1', true,
+        sessions, apiFetch, 'project_1', 'session_1', true, applyRow,
     )
     const secondPending = applySessionMuteOnUserTurn(
-        sessions, apiFetch, 'project_1', 'session_1', true,
+        sessions, apiFetch, 'project_1', 'session_1', true, applyRow,
     )
 
     assert.equal(requestCount, 1)
@@ -185,7 +217,7 @@ test('removes an optimistic mute key when the first PATCH fails', async () => {
     })
 
     await assert.rejects(
-        applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true),
+        applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true, refuseRow),
         { message: 'Request failed' },
     )
 
@@ -202,7 +234,7 @@ test('failed mute updates retain backend message identity through rollback and l
         ui_message: { key: 'backend.websocket.session_missing', params: { session_id: 'session_1' } },
     }) })
     let failure
-    await assert.rejects(applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true), error => {
+    await assert.rejects(applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true, refuseRow), error => {
         failure = error
         return error instanceof Error && error.code === 'session_not_found'
     })
@@ -218,7 +250,7 @@ test('empty mute-error payload retains the local fallback across locale changes'
     context.after(() => { i18n.global.locale.value = previousLocale })
     i18n.global.locale.value = 'en'
     let failure
-    await assert.rejects(applySessionMuteOnUserTurn({}, async () => ({ ok: false, json: async () => ({}) }), 'p', 's', true), error => {
+    await assert.rejects(applySessionMuteOnUserTurn({}, async () => ({ ok: false, json: async () => ({}) }), 'p', 's', true, refuseRow), error => {
         failure = error
         return error.message === i18n.global.t('session.notifications.errors.update')
     })

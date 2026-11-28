@@ -33,9 +33,14 @@ function getMuteUpdateState(sessions, sessionId) {
  * @param {string} projectId
  * @param {string} sessionId
  * @param {boolean} value
+ * @param {(row: object, requestStartedAt: number) => void} applyRow - Writes the
+ *        PATCH response row (`{ id, ...response }`) into the store. The store
+ *        passes `updateSessionFromServer`: this module has no store import on
+ *        purpose. `requestStartedAt` is the `performance.now()` time taken just
+ *        before this PATCH was sent (requests are queued).
  * @throws {Error} If the update fails
  */
-export async function applySessionMuteOnUserTurn(sessions, apiFetch, projectId, sessionId, value) {
+export async function applySessionMuteOnUserTurn(sessions, apiFetch, projectId, sessionId, value, applyRow) {
     const session = sessions[sessionId]
     const { sessionStates, state } = getMuteUpdateState(sessions, sessionId)
     const requestId = state.latestRequestId + 1
@@ -47,6 +52,7 @@ export async function applySessionMuteOnUserTurn(sessions, apiFetch, projectId, 
 
     const persist = async () => {
         try {
+            const requestStartedAt = performance.now()
             const response = await apiFetch(
                 `/api/projects/${projectId}/sessions/${sessionId}/`,
                 {
@@ -65,7 +71,7 @@ export async function applySessionMuteOnUserTurn(sessions, apiFetch, projectId, 
                 ? updatedSession.mute_on_user_turn
                 : value
             if (requestId === state.latestRequestId) {
-                sessions[sessionId] = { ...sessions[sessionId], ...updatedSession }
+                applyRow({ id: sessionId, ...updatedSession }, requestStartedAt)
             }
         } catch (error) {
             const currentSession = sessions[sessionId]

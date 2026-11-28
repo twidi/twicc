@@ -6,6 +6,7 @@ import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 import { applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
+import { recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
 const action = name => {
@@ -24,7 +25,7 @@ function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true
     const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
         apiFetch: response, fetch: response, sessionsLoadInFlight: new Map(),
         syncBaseline: { sessionMtime: (_, local) => local }, isWorkspaceProjectId: () => false,
-        FIRST_SESSIONS_PAGE_SIZE: 30 }
+        FIRST_SESSIONS_PAGE_SIZE: 30, recordedCostsFor, rowCosts }
     const names = ['updateSession', 'async loadSessions', 'async loadStickySessions', 'async loadSessionById',
         'async refreshSessionRecord', 'async renameSession']
     const actions = new Function(...Object.keys(deps), `return { ${names.map(action).join('')} }`)(...Object.values(deps))

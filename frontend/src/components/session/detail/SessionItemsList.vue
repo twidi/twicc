@@ -900,13 +900,15 @@ const apiBaseUrl = computed(() => {
 async function loadSubagentSession() {
     try {
         const url = `${apiBaseUrl.value}/`
+        const requestStartedAt = performance.now()
         const response = await apiFetch(url)
         if (!response.ok) {
             console.error('Failed to load subagent session:', response.status)
             return null
         }
         const sessionData = await response.json()
-        store.addSession(sessionData)
+        // An HTTP row: a statistics payload applied during the request keeps its costs.
+        store.updateSessionFromServer(sessionData, { requestStartedAt })
         return sessionData
     } catch (error) {
         console.error('Failed to load subagent session:', error)

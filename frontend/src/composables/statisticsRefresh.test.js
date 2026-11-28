@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 const module = await import('./statisticsRefresh.js').catch(() => ({}))
 
@@ -28,23 +29,37 @@ for (const target of ['home', 'daily']) {
     })
 }
 
-test('statistics refresh updates loaded root snapshots and separately loaded child records', async () => {
-    const refreshed = []
+// useWebSocket.js cannot be imported under Node (browser-only wiring at module
+// scope): cut the `statistics_updated` case out of its source, as
+// wsAgentDispatch.test.js does.
+const wsSource = readFileSync(new URL('./useWebSocket.js', import.meta.url), 'utf8')
+function wsCase(type) {
+    const start = wsSource.indexOf(`case '${type}': {`)
+    assert.notEqual(start, -1, `case ${type} not found`)
+    return wsSource.slice(start, wsSource.indexOf("            case '", start + 1))
+}
+
+test('statistics_updated applies the pushed costs and reads nothing', () => {
+    const code = wsCase('statistics_updated')
+    const calls = []
     const store = {
-        sessions: {
-            root: { id: 'root', project_id: 'project' },
-            child: { id: 'child', parent_session_id: 'root', total_cost: 1 },
-            empty: { id: 'empty', parent_session_id: 'root', total_cost: 1 },
-            other: { id: 'other', parent_session_id: 'elsewhere', total_cost: 1 },
-        },
-        localState: { agentLoaded: { root: true }, sessions: { child: { itemsFetched: true } } },
-        async fetchSubagentsState(project, root) { refreshed.push([project, root]) },
-        async refreshSessionRecord(id) { this.sessions[id].total_cost = 7 },
+        applyStatisticsCosts: (...args) => calls.push(['applyStatisticsCosts', args]),
+        refreshSessionRecord: (...args) => calls.push(['refreshSessionRecord', args]),
+        fetchSubagentsState: (...args) => calls.push(['fetchSubagentsState', args]),
+        sessions: { root: { id: 'root', project_id: 'p' }, child: { id: 'child', parent_session_id: 'root' } },
+        localState: { agentLoaded: { root: true } },
     }
-    await module.refreshStatisticsSessions(store, ['root'])
-    assert.deepEqual(refreshed, [['project', 'root']])
-    assert.equal(store.sessions.child.total_cost, 7)
-    assert.equal(store.sessions.empty.total_cost, 7)
-    assert.equal(store.sessions.other.total_cost, 1)
-    assert.deepEqual(Object.keys(store.sessions), ['root', 'child', 'empty', 'other'])
+    const run = new Function('store', 'msg', `switch (msg.type) { ${code} }`)
+    const sessions = [{ id: 'child', self_cost: 1, subagents_cost: 0, total_cost: 1 }]
+    run(store, { type: 'statistics_updated', root_ids: ['root'], project_ids: ['p'], sessions })
+    assert.deepEqual(calls, [['applyStatisticsCosts', [sessions]]])
+
+    calls.length = 0
+    run(store, { type: 'statistics_updated', root_ids: ['root'], project_ids: ['p'] })
+    assert.deepEqual(calls, [['applyStatisticsCosts', [[]]]])
+})
+
+test('the per-root statistics fan-out is gone', () => {
+    assert.equal(module.refreshStatisticsSessions, undefined)
+    assert.doesNotMatch(wsSource, /refreshStatisticsSessions/)
 })

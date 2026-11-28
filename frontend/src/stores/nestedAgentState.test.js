@@ -8,6 +8,7 @@ import {
 } from '../utils/agentLinkIndex.js'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 import { withAutoDenyDeadlines } from '../utils/autoDeny.js'
 import { createVisualItemsViews } from '../utils/visualItemsViews.js'
 import {
@@ -65,7 +66,7 @@ function makeStore({ fetches = [] } = {}) {
         sweepPendingRequestDrafts: async () => {}, liveDraftKey: (a, b) => `${a}:${b}`, getToolHelpers: () => null,
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
-        applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate,
+        applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts,
     }
     const methods = new Function(...Object.keys(deps), `return { ${ACTIONS.map(action).join('')} }`)(...Object.values(deps))
     const store = Object.assign(methods, {

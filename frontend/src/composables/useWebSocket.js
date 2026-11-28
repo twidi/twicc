@@ -3,7 +3,6 @@ import { configureTelemetry, setTelemetryEpoch, reportClient } from '../utils/te
 import { localUiMessage } from '../i18n/uiMessages.js'
 import { remoteUiMessage } from '../i18n/remoteMessages.js'
 import { useSummariesStore } from '../stores/summaries'
-import { refreshStatisticsSessions } from './statisticsRefresh.js'
 import { handleAgentEvent } from '../utils/agentLinkIndex'
 import { isLaunchedEphemeral } from '../utils/ephemeralSessions'
 // frontend/src/composables/useWebSocket.js
@@ -1724,8 +1723,8 @@ export function useWebSocket() {
                 break
             }
             case 'statistics_updated': {
-                refreshStatisticsSessions(store, msg.root_ids || [])
-                    .catch(error => console.error('Failed to refresh statistics:', error))
+                // The payload carries the changed costs: apply them, read nothing.
+                store.applyStatisticsCosts(msg.sessions || [])
                 break
             }
             case 'workflow_changed': {

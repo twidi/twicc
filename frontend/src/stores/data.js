@@ -9,6 +9,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEv
 import { setEventSegmentExpanded } from '../utils/chatEvents/segments.js'
 import { orderCompactItems } from '../utils/chatEvents/placement.js'
 import { refreshStatisticsHome } from '../composables/statisticsRefresh.js'
+import { recordStatisticsCosts, recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 import {
     buildProjectActivityIndex,
     computeProjectDisplayName,
@@ -1888,8 +1889,34 @@ export const useDataStore = defineStore('data', {
         },
         // Backend rows are authoritative evidence that a browser draft is real.
         // Local partial updates retain draft state through updateSession instead.
-        updateSessionFromServer(session) {
-            this.updateSession({ ...session, draft: false })
+        // `requestStartedAt` is the `performance.now()` time taken just before
+        // the HTTP request of this row. A `statistics_updated` payload applied
+        // after that time holds newer costs than the response: its three cost
+        // values replace the row's (row rule), the other fields apply. Without
+        // a start time (no HTTP request), the row's own costs apply.
+        updateSessionFromServer(session, { requestStartedAt } = {}) {
+            const recorded = requestStartedAt != null ? recordedCostsFor(session.id, requestStartedAt) : null
+            this.updateSession({ ...session, ...(recorded ? rowCosts(recorded) : {}), draft: false })
+        },
+        /**
+         * Apply the costs of a `statistics_updated` payload.
+         *
+         * Records every row (in the store or not) for `updateSessionFromServer`,
+         * then patches the three cost fields of the rows already in the store,
+         * with the row rule (0 shown as null). Never creates a row and never
+         * sends a partial row through `updateSession` (its side effects, and its
+         * `||= {}` would create a phantom row).
+         * @param {Array<{id: string, self_cost: ?number, subagents_cost: ?number, total_cost: ?number}>} rows
+         */
+        applyStatisticsCosts(rows) {
+            recordStatisticsCosts(rows)
+            const present = rows.filter(row => this.sessions[row?.id])
+            if (!present.length) return
+            this.$patch(state => {
+                for (const row of present) {
+                    Object.assign(state.sessions[row.id], rowCosts(row))
+                }
+            })
         },
         /**
          * Remove a session from the store by id.
@@ -2699,7 +2726,9 @@ export const useDataStore = defineStore('data', {
          * @param {Object} options
          * @param {number|null} options.beforeMtime - Pagination cursor (null = from the most recent)
          * @param {number|null} options.limit - Page size (null = the server's default page size)
-         * @returns {Promise<{sessions: Array, has_more: boolean}>}
+         * @returns {Promise<{sessions: Array, has_more: boolean, requestStartedAt: number}>}
+         *          `requestStartedAt`: `performance.now()` just before the request,
+         *          for `updateSessionFromServer`.
          * @private
          */
         async _fetchSessionsPage(projectId, { beforeMtime = null, limit = null } = {}) {
@@ -2737,13 +2766,14 @@ export const useDataStore = defineStore('data', {
             }
 
             const url = params.toString() ? `${baseUrl}?${params}` : baseUrl
+            const requestStartedAt = performance.now()
             const res = await apiFetch(url)
 
             if (!res.ok) {
                 throw localUiError('session.data.errors.sessions', { status: res.status })
             }
 
-            return await res.json()
+            return { ...(await res.json()), requestStartedAt }
         },
 
         /**
@@ -2813,7 +2843,7 @@ export const useDataStore = defineStore('data', {
                     }
 
                     // Update store
-                    this.updateSessionFromServer(fresh)
+                    this.updateSessionFromServer(fresh, { requestStartedAt: data.requestStartedAt })
                 }
 
                 state.sessionsFetched = true
@@ -2907,6 +2937,7 @@ export const useDataStore = defineStore('data', {
          */
         async loadStickySessions() {
             try {
+                const requestStartedAt = performance.now()
                 const res = await apiFetch('/api/sessions/?pinned=1&unread=1&has_process=1')
                 if (!res.ok) {
                     console.error('Failed to load sticky sessions:', res.status, res.statusText)
@@ -2914,7 +2945,7 @@ export const useDataStore = defineStore('data', {
                 }
                 const data = await res.json()
                 for (const session of data.sessions) {
-                    this.updateSessionFromServer(session)
+                    this.updateSessionFromServer(session, { requestStartedAt })
                 }
             } catch (error) {
                 console.error('Failed to load sticky sessions:', error)
@@ -2935,6 +2966,7 @@ export const useDataStore = defineStore('data', {
                 return this.sessions[sessionId]
             }
             try {
+                const requestStartedAt = performance.now()
                 const response = await fetch(`/api/sessions/${sessionId}/`)
                 if (response.status === 404) {
                     return null
@@ -2943,7 +2975,7 @@ export const useDataStore = defineStore('data', {
                     throw localUiError('session.data.errors.session', { status: response.status })
                 }
                 const session = await response.json()
-                this.updateSessionFromServer(session)
+                this.updateSessionFromServer(session, { requestStartedAt })
                 return this.sessions[session.id]
             } catch (error) {
                 console.error(`Failed to load session ${sessionId}:`, error)
@@ -3385,12 +3417,13 @@ export const useDataStore = defineStore('data', {
                 ? `/api/projects/${session.project_id}/sessions/${parentSessionId}/subagent/${sessionId}/`
                 : `/api/sessions/${sessionId}/`
             try {
+                const requestStartedAt = performance.now()
                 const res = await apiFetch(url)
                 if (!res.ok) {
                     console.error('Failed to refresh session record:', sessionId, res.status, res.statusText)
                     return false
                 }
-                this.updateSessionFromServer(await res.json())
+                this.updateSessionFromServer(await res.json(), { requestStartedAt })
                 return true
             } catch (error) {
                 console.error('Failed to refresh session record:', sessionId, error)
@@ -6276,6 +6309,7 @@ export const useDataStore = defineStore('data', {
             }
 
             try {
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
@@ -6291,7 +6325,7 @@ export const useDataStore = defineStore('data', {
                 }
 
                 const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession })
+                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
 
             } catch (error) {
                 // Rollback on error
@@ -6324,6 +6358,7 @@ export const useDataStore = defineStore('data', {
             }
 
             try {
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
@@ -6339,7 +6374,7 @@ export const useDataStore = defineStore('data', {
                 }
 
                 const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession })
+                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
 
             } catch (error) {
                 // Rollback on error
@@ -6535,6 +6570,7 @@ export const useDataStore = defineStore('data', {
             }
 
             try {
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
@@ -6550,7 +6586,7 @@ export const useDataStore = defineStore('data', {
                 }
 
                 const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession })
+                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
 
             } catch (error) {
                 // Rollback on error
@@ -6646,6 +6682,7 @@ export const useDataStore = defineStore('data', {
             }
 
             try {
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
@@ -6661,7 +6698,7 @@ export const useDataStore = defineStore('data', {
                 }
 
                 const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession })
+                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
 
             } catch (error) {
                 // Rollback on error
@@ -6689,6 +6726,7 @@ export const useDataStore = defineStore('data', {
             }
 
             try {
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
@@ -6704,7 +6742,7 @@ export const useDataStore = defineStore('data', {
                 }
 
                 const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession })
+                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
 
             } catch (error) {
                 // Rollback on error
@@ -6723,7 +6761,8 @@ export const useDataStore = defineStore('data', {
          * @throws {Error} If the update fails
          */
         async setSessionMuteOnUserTurn(projectId, sessionId, value) {
-            return applySessionMuteOnUserTurn(this.sessions, apiFetch, projectId, sessionId, value)
+            return applySessionMuteOnUserTurn(this.sessions, apiFetch, projectId, sessionId, value,
+                (row, at) => this.updateSessionFromServer(row, { requestStartedAt: at }))
         },
 
         // Draft messages actions

@@ -117,5 +117,5 @@ test('store action setSessionTreeDetached is optimistic, patches and rolls back'
     const data = readFileSync(new URL('../../../stores/data.js', import.meta.url), 'utf8')
     assert.match(data, /async setSessionTreeDetached\(projectId, sessionId, value\) \{\s*\/\/ Optimistic update\s*const session = this\.sessions\[sessionId\]\s*const oldValue = session\?\.tree_detached\s*if \(session\) \{\s*session\.tree_detached = value\s*\}/)
     assert.match(data, /body: JSON\.stringify\(\{ tree_detached: value \}\)/)
-    assert.match(data, /this\.updateSessionFromServer\(\{ id: sessionId, \.\.\.updatedSession \}\)\s*\} catch \(error\) \{\s*\/\/ Rollback on error\s*if \(session && oldValue !== undefined\) \{\s*session\.tree_detached = oldValue\s*\}\s*throw error/)
+    assert.match(data, /this\.updateSessionFromServer\(\{ id: sessionId, \.\.\.updatedSession \}, \{ requestStartedAt \}\)\s*\} catch \(error\) \{\s*\/\/ Rollback on error\s*if \(session && oldValue !== undefined\) \{\s*session\.tree_detached = oldValue\s*\}\s*throw error/)
 })
