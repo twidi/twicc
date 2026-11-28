@@ -46,8 +46,6 @@ test('statistics_updated applies the pushed costs and reads nothing', () => {
         applyStatisticsCosts: (...args) => calls.push(['applyStatisticsCosts', args]),
         refreshSessionRecord: (...args) => calls.push(['refreshSessionRecord', args]),
         fetchSubagentsState: (...args) => calls.push(['fetchSubagentsState', args]),
-        sessions: { root: { id: 'root', project_id: 'p' }, child: { id: 'child', parent_session_id: 'root' } },
-        localState: { agentLoaded: { root: true } },
     }
     const run = new Function('store', 'msg', `switch (msg.type) { ${code} }`)
     const sessions = [{ id: 'child', self_cost: 1, subagents_cost: 0, total_cost: 1 }]
