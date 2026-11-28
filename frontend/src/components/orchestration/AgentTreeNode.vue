@@ -20,7 +20,7 @@ import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { getProviderHelpers } from '../../providers'
 import { getAgentDisplay } from '../../utils/agentLabel'
-import { agentCost, agentSubtreeCost } from '../../utils/agentTreeMetrics'
+import { agentOwnCost, agentSubtreeCost } from '../../utils/agentTreeMetrics'
 import { formatDate, formatDuration } from '../../utils/date'
 import { agentModelLabel, BUCKET_BORDER_COLORS, flattenTree } from '../../utils/orchestrationView'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
@@ -69,7 +69,8 @@ const provider = visibleComputed(() => store.getSessionProvider(props.sessionId)
 const modelLabel = visibleComputed(() => agentModelLabel(store.getSession(props.node.id)?.model ?? entry.value?.model))
 
 // ── Numbers ─────────────────────────────────────────────────────────────────
-const ownCost = visibleComputed(() => agentCost(store, props.node.id, entry.value?.metrics))
+// Own cost = the agent's own items; Σ = its total, which already includes every agent it launched.
+const ownCost = visibleComputed(() => agentOwnCost(store, props.node.id, entry.value?.metrics))
 const cumulativeCost = visibleComputed(() => agentSubtreeCost(store, props.node))
 
 const turnsLabel = visibleComputed(() => {

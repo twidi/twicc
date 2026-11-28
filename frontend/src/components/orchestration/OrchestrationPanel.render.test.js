@@ -154,7 +154,7 @@ test('subagent clock ticks leave fixed stopped cards untouched while working dur
 
 test('subagent link changes retain other cards and update the changed metrics', async t => {
     const f = fixture(t, { agents: true }); await flush(); f.updates.clear()
-    links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, metrics: { totalCost: 4, userMessageCount: 2 } })
+    links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, metrics: { selfCost: 4, totalCost: 4, userMessageCount: 2 } })
     await flush()
     assert.ok(f.text('live').includes('4.00'))
     assert.equal(f.updates.get('branch') ?? 0, 0)
@@ -191,7 +191,7 @@ test('subagent stop restart and live session metrics remain reactive', async t =
     t.mock.timers.tick(60_000); await flush()
     assert.equal(f.text('live'), stopped)
     assert.equal(f.updates.get('live') ?? 0, 0)
-    f.state.sessions.live = { total_cost: 7, user_message_count: 9, context_usage: 350, model: { family: 'opus', version: '4.7' } }
+    f.state.sessions.live = { self_cost: 7, total_cost: 7, user_message_count: 9, context_usage: 350, model: { family: 'opus', version: '4.7' } }
     await flush()
     assert.ok(f.text('live').includes('7.00'))
     assert.ok(f.text('live').includes('35%'))
@@ -240,8 +240,8 @@ test('hidden subagent cards suspend store calculations and resume with current d
     f.toggle('branch'); await flush()
     f.props.active = false; await flush(); f.updates.clear()
     const before = f.text('live'), treeReads = f.treeReads, sessionReads = f.sessionReads, panelUpdates = f.panelUpdates
-    f.state.sessions.live = { total_cost: 8, context_usage: 450 }
-    links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, displayName: 'Updated agent', metrics: { totalCost: 6 } })
+    f.state.sessions.live = { self_cost: 8, total_cost: 8, context_usage: 450 }
+    links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, displayName: 'Updated agent', metrics: { selfCost: 6, totalCost: 6 } })
     links.setAgentLink(f.local, 'root', 'spawn-new', { agentId: 'new', rootSessionId: 'root', startedAt: START })
     delete f.state.processStates.live
     await flush(); t.mock.timers.tick(60_000); await flush()
@@ -251,10 +251,12 @@ test('hidden subagent cards suspend store calculations and resume with current d
     assert.equal(f.sessionReads, sessionReads)
     assert.equal(f.panelUpdates, panelUpdates)
     // A second event verifies that hidden computeds drop their previous subscriptions.
+    f.state.sessions.live.self_cost = 10
     f.state.sessions.live.total_cost = 10
     await flush()
     assert.equal(f.updates.size, 0)
     assert.equal(f.sessionReads, sessionReads)
+    f.state.sessions.live.self_cost = 8
     f.state.sessions.live.total_cost = 8
     f.props.active = true; await flush()
     assert.ok(f.text('live').includes('8.00'))
@@ -283,7 +285,7 @@ test('switching to sessions suspends the mounted subagent view and retains scrol
     content.scrollTop = 120
     await f.switchView('sessions'); f.updates.clear()
     const agent = f.instances.get('live'), before = f.text('live'), treeReads = f.treeReads
-    f.state.sessions.live = { total_cost: 9 }
+    f.state.sessions.live = { self_cost: 9, total_cost: 9 }
     await flush()
     assert.equal(f.text('live'), before)
     assert.equal(f.updates.size, 0)
@@ -348,7 +350,7 @@ test('a live link discovered during the first refresh receives historical metric
     links.clearAgentLinks(f.local, 'root'); links.clearAgentLinks(f.local, 'branch')
     const pending = deferred()
     const snapshot = [{ agent_id: 'late', owner_session_id: 'root', tool_use_id: 'spawn-late', started_at: START,
-        stopped_at: END, display_name: 'Late agent', total_cost: 12, user_message_count: 2, context_usage: 300 }]
+        stopped_at: END, display_name: 'Late agent', self_cost: 12, total_cost: 12, user_message_count: 2, context_usage: 300 }]
     let reads = 0
     f.store.fetchSubagentsState = async () => {
         const token = links.beginAgentFetch(f.local, 'root')
