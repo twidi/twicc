@@ -32,6 +32,7 @@ from twicc.summaries.sources import (
 from twicc.speech_rules import SPEECH_IDENTIFIER_RULES, SPEECH_NEVER_SAID, speech_language_reminder, speech_language_rule
 from twicc.synced_settings import read_synced_settings
 from twicc.core.ui_messages import UiMessageError, ui_message, ui_message_text
+from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -439,7 +440,8 @@ async def acquire_summary(
     if key is not None:
         _runs[key] = run
     if run.state == 'running':
-        run.task = asyncio.create_task(run.generate(), name='message-summary')
+        # Shared by its requesters and outlives each of them: one lane per run.
+        run.task = thread_lane_task('message-summary', run.generate(), task_name='message-summary')
         _tasks.add(run.task)
         run.task.add_done_callback(run.task_done)
     return handle

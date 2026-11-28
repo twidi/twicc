@@ -19,6 +19,7 @@ import os
 from asgiref.sync import sync_to_async
 
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.thread_lanes import thread_lane_task
 from twicc.trust import TrustResolution, effective_trust, load_trust_rows
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,8 @@ def _schedule_projection(coro, label: str) -> None:
         except Exception:
             logger.exception("Trust projection failed (%s)", label)
 
-    task = asyncio.create_task(_run())
+    # Outlives its caller (a request, the drop watcher, the backfill): its own lane.
+    task = thread_lane_task("trust-projection", _run())
     _projection_tasks.add(task)
     task.add_done_callback(_projection_tasks.discard)
 

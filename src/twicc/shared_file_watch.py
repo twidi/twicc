@@ -48,6 +48,8 @@ from pathlib import Path
 
 from watchfiles import Change, DefaultFilter, awatch
 
+from twicc.thread_lanes import thread_lane_task
+
 logger = logging.getLogger(__name__)
 
 FileChange = tuple[Change, str]
@@ -112,7 +114,8 @@ class SharedWatch:
         if first.done():
             first.result()  # a construction error (missing directory, watch limit) is raised here
         self.running = True
-        self._task = asyncio.create_task(self._run(changes, first), name="twicc-shared-file-watch")
+        # A process-wide dispatcher: its own lane, not the caller's.
+        self._task = thread_lane_task("shared-file-watch", self._run(changes, first), task_name="twicc-shared-file-watch")
 
     async def _run(self, changes: AsyncIterator[set[FileChange]], first: asyncio.Future) -> None:
         failure = None

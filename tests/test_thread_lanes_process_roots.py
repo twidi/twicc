@@ -1,8 +1,10 @@
-"""Thread lanes of the process roots: orchestrator tasks and the writer path.
+"""Thread lanes of the process roots: orchestrator tasks, the writer path and the background roots.
 
 Design: docs/plans/2026-11-27-shared-thread-lanes-design.md, section 4.2 (rows
 "Provider orchestrator tasks", "DB writer task", "Provider hot toggles",
-"Session-change consumer"). Every test uses the ``lane_db`` fixture
+"Session-change consumer", "Startup tasks in cli/run.py", "Native TTS sessions",
+"Share exports coordinator", "Search indexing sweep", "Claude title publication
+workers", "Uploads"). Every test uses the ``lane_db`` fixture
 (tests/thread_lanes_helpers.py): lanes on, lane threads on a WAL file, and a
 leak check at teardown (no open lane, no orphan).
 
@@ -11,16 +13,20 @@ caller's lane would run its sync calls on ``twicc-lane-foreign``. Its body is
 replaced by a probe that records the thread of a ``sync_to_async`` call.
 """
 
+import ast
 import asyncio
+import contextvars
 import logging
 import threading
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
 from asgiref.sync import SyncToAsync, sync_to_async
 
+from twicc import thread_lanes
 from twicc.core.enums import Provider
 from twicc.logging_context import ProviderFilter, current_provider
 from twicc.thread_lanes import (
@@ -192,6 +198,126 @@ async def _mcp_events_delivery(recorder, monkeypatch, tmp_path):
     return runtime.close
 
 
+async def _search_indexing(recorder, monkeypatch, tmp_path):
+    from twicc import search_indexing_task
+
+    monkeypatch.setattr(search_indexing_task, "_shutting_down", False)
+    monkeypatch.setattr(search_indexing_task, "_indexing_run_lock", None)
+    monkeypatch.setattr(search_indexing_task, "_indexing_tasks", [])
+    monkeypatch.setattr(search_indexing_task, "start_search_index_task", recorder.probe)
+    await search_indexing_task.kick_off_search_indexing()
+
+
+async def _search_reindex(recorder, monkeypatch, tmp_path):
+    from twicc import search_indexing_task
+
+    monkeypatch.setattr(search_indexing_task, "_shutting_down", False)
+    monkeypatch.setattr(search_indexing_task, "_indexing_run_lock", None)
+    monkeypatch.setattr(search_indexing_task, "_indexing_tasks", [])
+    monkeypatch.setattr(search_indexing_task, "_pending_reindex_ids", set())
+    monkeypatch.setattr(search_indexing_task, "_session_reindex_task", None)
+    monkeypatch.setattr(search_indexing_task.search, "is_initialized", lambda: True)
+    monkeypatch.setattr(search_indexing_task, "_index_session", recorder.probe)
+    search_indexing_task.request_session_reindex("session-to-reindex")
+
+
+async def _message_summary(recorder, monkeypatch, tmp_path):
+    from twicc.summaries import service
+
+    source = SimpleNamespace(eligible=True, unavailable_reason=None, source_key=None, purpose="test")
+    monkeypatch.setattr(service, "_prepare", lambda *_args, **_kwargs: (source, "model", "policy", {}, None))
+    monkeypatch.setattr(service._SummaryRun, "generate", recorder.probe)
+    handle = await service.acquire_summary({})
+    return lambda: service.release_summary(handle.id)
+
+
+async def _trust_projection(recorder, monkeypatch, tmp_path):
+    from twicc.core.services import trust
+
+    trust._schedule_projection(recorder.probe(), "probe")
+
+
+async def _inline_export_coordinator(recorder, monkeypatch, tmp_path):
+    from twicc.inline_artifacts import share_exports
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(share_exports, "reconcile_inline_exports", nothing)
+    monkeypatch.setattr(share_exports.InlineExportCoordinator, "_load_live_shares", nothing)
+    monkeypatch.setattr(share_exports.InlineExportCoordinator, "_run", recorder.probe)
+    await share_exports.InlineExportCoordinator().start()
+
+
+async def _shared_file_watch(recorder, monkeypatch, tmp_path):
+    from twicc import shared_file_watch
+
+    generators = []
+
+    def fake_awatch(*_roots, **_kwargs):
+        async def changes():
+            yield set()
+
+        generator = changes()
+        generators.append(generator)
+        return generator
+
+    monkeypatch.setattr(shared_file_watch, "awatch", fake_awatch)
+    monkeypatch.setattr(shared_file_watch.SharedWatch, "_run", recorder.probe)
+    await shared_file_watch.SharedWatch([tmp_path]).start()
+
+    async def cleanup():
+        for generator in generators:
+            await generator.aclose()
+
+    return cleanup
+
+
+SESSION_ID = "abcdef12-3456-7890-abcd-ef1234567890"
+
+
+def _title_publication_worker(monkeypatch):
+    from twicc.providers.claude_code.title_publication import TitlePublicationWorker
+
+    decision = SimpleNamespace(session_id=SESSION_ID)
+    coordinator = SimpleNamespace(current_decision=lambda _sid: decision)
+    hooks = SimpleNamespace(resolve_process=lambda _sid: None)
+    return TitlePublicationWorker(coordinator, hooks), decision
+
+
+async def _claude_title_publication(recorder, monkeypatch, tmp_path):
+    from twicc.providers.claude_code.title_publication import TitlePublicationWorker
+
+    monkeypatch.setattr(TitlePublicationWorker, "_run", recorder.probe)
+    worker, decision = _title_publication_worker(monkeypatch)
+    worker.request_publication(decision)
+
+
+async def _question_live_set(recorder, monkeypatch, tmp_path):
+    from twicc.core.services import question_live_set
+
+    monkeypatch.setattr(question_live_set, "removal_task", recorder.probe)
+    question_live_set.schedule_removal("session", "request")
+
+
+async def _tts_native_expire(recorder, monkeypatch, tmp_path):
+    from twicc.tts import native_sessions
+
+    monkeypatch.setattr(native_sessions, "DISCONNECT_TTL", 0)
+    registry = native_sessions.NativeSessionRegistry()
+    session = registry.open("client", ("binding",))
+    registry.expire = recorder.probe
+    # The expiry timer is armed inside the foreign lane: its task must not run there.
+    session.disconnect()
+    return session.close
+
+
+async def _uploads(recorder, monkeypatch, tmp_path):
+    from twicc.uploads.locks import run_guarded
+
+    await run_guarded(recorder.probe(), label="probe")
+
+
 # (id, case, the lanes the probes run on in order, the provider tag they keep or None)
 ROOTS = [
     ("orchestrator-task", _orchestrator_task, ["orchestrator_task_probe"], "codex"),
@@ -215,6 +341,16 @@ ROOTS = [
     ),
     ("mcp-events-writer", _mcp_events_writer, ["mcp-events-writer"], None),
     ("mcp-events-delivery", _mcp_events_delivery, ["mcp-events-delivery"], None),
+    ("search-indexing", _search_indexing, ["search-indexing"], None),
+    ("search-reindex", _search_reindex, ["search-reindex"], None),
+    ("message-summary", _message_summary, ["message-summary"], None),
+    ("trust-projection", _trust_projection, ["trust-projection"], None),
+    ("inline-export-coordinator", _inline_export_coordinator, ["inline-export-coordinator"], None),
+    ("shared-file-watch", _shared_file_watch, ["shared-file-watch"], None),
+    ("claude-title-publication", _claude_title_publication, [f"claude-title-publication:{SESSION_ID[:8]}"], None),
+    ("question-live-set", _question_live_set, ["question-live-set"], None),
+    ("tts-native-expire", _tts_native_expire, ["tts-native-expire"], None),
+    ("uploads", _uploads, ["uploads"], None),
 ]
 
 
@@ -382,3 +518,162 @@ async def test_consumer_lane_outlives_a_pass_started_during_the_drain(lane_db, t
     first_seen, late_seen = recorder.seen
     assert (first_seen.thread_name, first_seen.thread_ident) == (late_seen.thread_name, late_seen.thread_ident)
     assert thread_lane_report()["orphans"] == []
+
+
+# The lane of each task ``run_server`` starts (wiring B.1). ``check_shared_thread_connection``
+# stays a plain task: it checks the shared thread's own connection.
+RUN_SERVER_LANES = {
+    "title-auto", "logical-turn-cleanup", "data-backups", "timeline-decision", "search-orchestrator",
+    "price-sync", "quota-wakeup", "content-maintenance", "peer-purge", "tmux-cleanup", "upload-cleanup",
+    "composer-attachments-cleanup", "last-used-flush", "share-view-flush", "denial-flush", "telemetry",
+    "version-check", "trust-backfill", "icon-discovery", "tips-watcher", "help-watcher", "heartbeat",
+    "drop-watcher", "mcp-task", "artifacts-watcher", "hybrid-hooks-watcher",
+}
+
+
+def _called_name(call: ast.Call) -> str | None:
+    function = call.func
+    if isinstance(function, ast.Attribute):
+        return function.attr
+    if isinstance(function, ast.Name):
+        return function.id
+    return None
+
+
+async def test_run_server_creates_no_plain_task_but_the_connection_check():
+    import twicc
+
+    # Read, not imported: importing the module loads the environment and sets Django up.
+    tree = ast.parse((Path(twicc.__file__).parent / "cli" / "run.py").read_text())
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    # ``_run_server`` when the runtime diagnostic wraps the server in ``run_server``.
+    server = functions.get("_run_server") or functions["run_server"]
+    calls = [node for node in ast.walk(server) if isinstance(node, ast.Call)]
+
+    plain = [call for call in calls if _called_name(call) in ("create_task", "ensure_future")]
+    assert [_called_name(call.args[0]) for call in plain] == ["check_shared_thread_connection"]
+
+    lanes = [call for call in calls if _called_name(call) == "thread_lane_task"]
+    names = [call.args[0].value for call in lanes if isinstance(call.args[0], ast.Constant)]
+    assert len(names) == len(lanes), "every startup lane has a literal name"
+    assert sorted(names) == sorted(RUN_SERVER_LANES)
+
+
+async def test_title_publication_and_question_live_set_start_from_an_empty_context(lane_db, monkeypatch):
+    from twicc.core.services import question_live_set
+    from twicc.providers.claude_code.title_publication import TitlePublicationWorker
+
+    marker = contextvars.ContextVar("caller_marker")
+    recorder = Recorder(expected=2)
+    monkeypatch.setattr(TitlePublicationWorker, "_run", recorder.probe)
+    monkeypatch.setattr(question_live_set, "removal_task", recorder.probe)
+    worker, decision = _title_publication_worker(monkeypatch)
+    foreign = open_thread_lane("foreign")
+
+    async def from_the_foreign_lane():
+        marker.set("caller")
+        worker.request_publication(decision)
+        question_live_set.schedule_removal("session", "request")
+        await asyncio.wait_for(recorder.complete.wait(), WAIT)
+        await asyncio.wait_for(asyncio.gather(*recorder.tasks), WAIT)
+
+    try:
+        await run_in_thread_lane(foreign, from_the_foreign_lane())
+    finally:
+        close_thread_lane(foreign)
+
+    title_task, removal = recorder.tasks
+    assert title_task.get_name() == f"claude-title-{SESSION_ID}"
+    expected = {title_task: f"claude-title-publication:{SESSION_ID[:8]}", removal: "question-live-set"}
+    for task, lane_name in expected.items():
+        context = task.get_context()
+        # An empty context plus the lane: neither the caller's contextvars nor its lane.
+        assert marker not in context
+        lane = context[SyncToAsync.thread_sensitive_context]
+        assert lane.name == lane_name and lane is not foreign
+        assert lane.closed
+
+
+class _FakeLayer:
+    async def new_channel(self, prefix):
+        return f"{prefix}probe"
+
+    async def group_add(self, group, channel):
+        return None
+
+    async def group_discard(self, group, channel):
+        return None
+
+
+async def test_native_tts_session_tasks_share_the_session_lane_and_close_with_it(lane_db, monkeypatch):
+    from twicc.tts import native_sessions, native_timeline
+
+    recorder = Recorder(expected=3)
+    monkeypatch.setattr(native_sessions.NativeSession, "_prepare", recorder.probe)
+    monkeypatch.setattr(native_timeline.TimelineListener, "_watch", recorder.probe)
+    monkeypatch.setattr(native_timeline, "get_channel_layer", _FakeLayer)
+    foreign = open_thread_lane("foreign")
+    sessions = []
+
+    async def from_the_foreign_lane():
+        # Opened from a connection lane: the session's lane is its own.
+        session = native_sessions.NativeSessionRegistry().open("client", ("binding",))
+        sessions.append(session)
+        session._reserve({"generation": 1, "reading_id": "reading"}, {}, {})
+        session.coordinator._spawn(recorder.probe())
+        await session.coordinator._subscribe()
+        await asyncio.wait_for(recorder.complete.wait(), WAIT)
+        await asyncio.wait_for(asyncio.gather(*recorder.tasks), WAIT)
+        assert not session._thread_lane.closed
+        await session.close()
+
+    try:
+        await run_in_thread_lane(foreign, from_the_foreign_lane())
+    finally:
+        close_thread_lane(foreign)
+
+    [session] = sessions
+    lane = session._thread_lane
+    assert lane.name == "tts-native" and lane is not foreign
+    assert [task.get_name() for task in recorder.tasks] == [
+        "native-tts-prepare", "native-timeline", "native-timeline-updates",
+    ]
+    first, *others = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}tts-native_")
+    for observed in others:
+        assert (observed.thread_name, observed.thread_ident) == (first.thread_name, first.thread_ident)
+    assert lane.closed
+    assert thread_lane_report()["orphans"] == []
+
+
+async def test_run_guarded_runs_on_the_uploads_lane_with_an_empty_context(lane_db):
+    from twicc.uploads import locks
+
+    marker = contextvars.ContextVar("caller_marker")
+    recorder = Recorder(expected=2)
+    foreign = open_thread_lane("foreign")
+
+    async def from_the_foreign_lane():
+        marker.set("caller")
+        for _ in range(2):
+            await locks.run_guarded(recorder.probe(), label="probe")
+
+    try:
+        await run_in_thread_lane(foreign, from_the_foreign_lane())
+    finally:
+        close_thread_lane(foreign)
+
+    lane = locks.uploads_lane()
+    assert lane.name == "uploads" and not lane.closed
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}uploads_")
+    assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
+    for task in recorder.tasks:
+        context = task.get_context()
+        assert marker not in context
+        assert context[SyncToAsync.thread_sensitive_context] is lane
+    # One process-wide lane, never closed: only the test reset closes it.
+    assert lane in thread_lanes._open_lanes
+    thread_lanes.run_test_resets()
+    assert lane.closed
+    assert locks.uploads_lane() is not lane

@@ -17,9 +17,10 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import Context
 from threading import Lock
 from typing import Any, NamedTuple
+
+from twicc.thread_lanes import thread_lane_task
 
 from .title_control import TitleControlError, rename_running_session
 from .title_sync import ObservationResult, SourceCursor, TitleDecision, TitleObservation, TitleSyncCoordinator
@@ -125,7 +126,10 @@ class TitlePublicationWorker:
         self._queued[sid] = decision
         self._wakes.setdefault(sid, asyncio.Event()).set()
         if sid not in self._tasks:
-            self._tasks[sid] = asyncio.create_task(self._run(sid), name=f"claude-title-{sid}", context=Context())
+            # From an empty context, on purpose, in its own lane: the caller's lane ends before it.
+            self._tasks[sid] = thread_lane_task(
+                f"claude-title-publication:{sid[:8]}", self._run(sid), task_name=f"claude-title-{sid}", fresh=True,
+            )
 
     def notify_process_ready(self, session_id: str, process_token: str) -> None:
         if not self._on_owner_loop():

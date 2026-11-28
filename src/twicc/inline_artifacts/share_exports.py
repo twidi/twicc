@@ -37,6 +37,7 @@ from twicc.inline_artifacts.share_selection import (
 )
 from twicc.paths import get_share_snapshot_dir, get_shares_dir
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.thread_lanes import thread_lane_task
 
 _COPY_ID = re.compile(r'[0-9a-f]{32}\Z')
 _guard = threading.RLock()
@@ -774,7 +775,10 @@ class InlineExportCoordinator:
             for share_id in ids:
                 self._reservations[share_id] = reserve_inline_exports(share_id)
         self._wake.set()
-        self._worker = asyncio.create_task(self._run(), name='inline-export-coordinator')
+        # A process-wide worker: its own lane, not the caller's.
+        self._worker = thread_lane_task(
+            'inline-export-coordinator', self._run(), task_name='inline-export-coordinator',
+        )
 
     async def stop(self):
         self._accepting = False

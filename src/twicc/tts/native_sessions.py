@@ -9,6 +9,7 @@ from uuid import uuid4
 from asgiref.sync import sync_to_async
 
 from twicc.summaries import service as summaries
+from twicc.thread_lanes import close_thread_lane, open_thread_lane, spawn_in_thread_lane, thread_lane_task
 from twicc.tts.native_protocol import parse_native_command
 from twicc.tts.service import SpeechError, open_speech
 from twicc.tts.streams import get_stream, release_stream, retain_stream
@@ -34,9 +35,12 @@ class NativeSession:
         self.listening, self.playback, self.error = None, None, None
         self.pending_count = 0
         self.configuration_available = None
+        # The session's own lane, for all its tasks: they outlive each connection.
+        # Opened before the listener, which spawns its tasks there; closed at the end of ``close``.
+        self._thread_lane = open_thread_lane('tts-native')
         from twicc.tts.native_timeline import TimelineListener
 
-        self.coordinator = TimelineListener(self)
+        self.coordinator = TimelineListener(self, thread_lane=self._thread_lane)
         self.owned_audio: set[str] = set()
         self.released_audio: set[str] = set()
         self.preparation = None
@@ -120,7 +124,8 @@ class NativeSession:
             self._heartbeat_timer.cancel()
             self._heartbeat_timer = None
         self._expiry_timer = asyncio.get_running_loop().call_later(
-            DISCONNECT_TTL, lambda: asyncio.create_task(self.registry.expire()))
+            # Registry-wide, and it can close this session: its own lane, not the session's.
+            DISCONNECT_TTL, lambda: thread_lane_task('tts-native-expire', self.registry.expire()))
         self._wake.set()
 
     def _matches(self, command):
@@ -168,7 +173,9 @@ class NativeSession:
                    'automatic': automatic, **metadata}
         self.playback = reading
         self._usage_token = usage_token
-        task = asyncio.create_task(self._prepare(reading, request, policy=policy), name='native-tts-prepare')
+        task = spawn_in_thread_lane(
+            self._thread_lane, self._prepare(reading, request, policy=policy), name='native-tts-prepare',
+        )
         self.preparation = task
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -405,11 +412,15 @@ class NativeSession:
                     timer.cancel()
             self.registry.sessions.pop(self.id, None)
             self._wake.set()
-        if self.coordinator:
-            await self.coordinator.close()
-        tasks = [task for task in self._tasks if task is not asyncio.current_task()]
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            if self.coordinator:
+                await self.coordinator.close()
+            tasks = [task for task in self._tasks if task is not asyncio.current_task()]
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            # The session's tasks have ended: its lane closes with it.
+            close_thread_lane(self._thread_lane)
 
 
 class NativeSessionRegistry:

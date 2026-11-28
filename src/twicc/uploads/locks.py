@@ -12,7 +12,9 @@ Design: docs/plans/2026-09-28-file-upload-design.md (§5.4).
 - The **runner** (:func:`run_guarded`) starts a guarded operation as a task in
   a fresh :class:`contextvars.Context` (so it does not inherit the request's
   asgiref ``ThreadSensitiveContext``, whose executor Django shuts down when the
-  request ends), keeps a strong reference until it is done, logs its
+  request ends), on the process-wide ``uploads`` thread lane
+  (:func:`uploads_lane`: the sync parts of all uploads run there in order, as
+  on the shared thread before), keeps a strong reference until it is done, logs its
   exception, and awaits it through :func:`asyncio.shield`. A client disconnect
   cancels only the awaiting view, never the operation: the operation always
   ends under its lock, and no cleanup code runs in parallel with its worker
@@ -25,13 +27,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import logging
 import weakref
 from collections.abc import Coroutine, Iterator
 from typing import Any, TypeVar
 
 from twicc.paths import get_uploads_dir
+from twicc.thread_lanes import ThreadLane, close_thread_lane, open_thread_lane, register_test_reset, spawn_in_thread_lane
 from twicc.uploads import store
 
 logger = logging.getLogger(__name__)
@@ -135,15 +137,37 @@ def was_logged(exc: BaseException) -> bool:
     return getattr(exc, _LOGGED_ATTR, False)
 
 
+_uploads_lane: ThreadLane | None = None
+
+
+def uploads_lane() -> ThreadLane | None:
+    """The process-wide ``uploads`` lane, opened on first use and never closed; ``None`` when lanes are off.
+
+    Only an open lane is cached: lanes turned on later get one at the next call.
+    """
+    global _uploads_lane
+    if _uploads_lane is None or _uploads_lane.closed:
+        _uploads_lane = open_thread_lane("uploads")
+    return _uploads_lane
+
+
+@register_test_reset
+def _reset_uploads_lane() -> None:
+    """Close the process-wide lane between tests (the ``lane_db`` teardown)."""
+    global _uploads_lane
+    lane, _uploads_lane = _uploads_lane, None
+    close_thread_lane(lane)
+
+
 async def run_guarded(coro: Coroutine[Any, Any, T], *, label: str) -> T:
     """Run a guarded operation to its end, whatever happens to the caller.
 
-    The coroutine runs as a task in a fresh context, referenced until done,
+    The coroutine runs as a task in a fresh context on the ``uploads`` lane, referenced until done,
     its exception logged once. The caller awaits it through ``asyncio.shield``:
     a cancellation of the caller (a client disconnect) propagates to the caller
     only; the task goes on. Its result is returned, its exception re-raised.
     """
-    task = asyncio.create_task(coro, context=contextvars.Context())
+    task = spawn_in_thread_lane(uploads_lane(), coro, fresh=True)
     _GUARDED_TASKS.add(task)
 
     def _on_done(t: asyncio.Task) -> None:

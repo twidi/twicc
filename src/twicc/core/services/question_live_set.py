@@ -45,6 +45,7 @@ from twicc.providers.codex.question_rules import (
     snapshot_of,
     tombstone_proves,
 )
+from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -375,7 +376,8 @@ def _end_removal(session_id: str, request_id: str) -> None:
 
 def schedule_removal(session_id: str, request_id: str) -> None:
     """Start the removal task of ``request_id``; runs on the bound loop."""
-    task = asyncio.get_running_loop().create_task(removal_task(session_id, request_id))
+    # From an empty context (see ``check_send_end``), in its own lane: not the shared thread.
+    task = thread_lane_task("question-live-set", removal_task(session_id, request_id), fresh=True)
     _removal_tasks.add(task)
     task.add_done_callback(_removal_tasks.discard)
 

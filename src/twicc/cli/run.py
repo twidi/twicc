@@ -122,6 +122,7 @@ from twicc.version_check_task import start_version_check_task, stop_version_chec
 from twicc.tips_manifest import init_manifest, start_tips_watcher_task  # noqa: E402
 from twicc.help_manifest import init_manifest as init_help_manifest, start_help_watcher_task  # noqa: E402
 from twicc.title_auto_task import start_title_auto_task  # noqa: E402
+from twicc.thread_lanes import thread_lane_task  # noqa: E402
 from twicc.core.services.timeline_signal import start_timeline_signal, stop_timeline_signal  # noqa: E402
 
 
@@ -368,16 +369,18 @@ async def run_server(port: int):
 
     # Start before provider watchers can submit live requests. The runner owns
     # no boot scan; initial sync does not request automatic title checks.
-    title_auto_task = asyncio.create_task(start_title_auto_task(shutdown_event))
-    logical_turn_cleanup_task = asyncio.create_task(start_logical_turn_cleanup_task(shutdown_event))
+    # Each startup task is a process root: it runs its sync calls on its own
+    # thread lane (twicc.thread_lanes), not on the shared thread.
+    title_auto_task = thread_lane_task("title-auto", start_title_auto_task(shutdown_event))
+    logical_turn_cleanup_task = thread_lane_task("logical-turn-cleanup", start_logical_turn_cleanup_task(shutdown_event))
     # Back up the data dir root files on each change. Its catch-up scan covers
     # the startup writes made since the startup scan of ``main()``.
     from twicc.data_backups_watcher import run_data_backups_watcher
-    data_backups_task = asyncio.create_task(run_data_backups_watcher())
+    data_backups_task = thread_lane_task("data-backups", run_data_backups_watcher())
     # The signal needs the loop before any writer (compute, watcher, hooks) can request one.
     start_timeline_signal(asyncio.get_running_loop())
     from twicc.timeline_decision_task import start_timeline_decision_task
-    timeline_decision_task = asyncio.create_task(start_timeline_decision_task(shutdown_event))
+    timeline_decision_task = thread_lane_task("timeline-decision", start_timeline_decision_task(shutdown_event))
     # Install the synchronous decision wakeup before provider ingress starts.
     await asyncio.sleep(0)
     inline_exports = None
@@ -430,63 +433,65 @@ async def run_server(port: int):
         # The background search-indexing task it spawns (and any hot-toggle
         # re-trigger) is tracked via ``get_active_indexing_tasks`` so we
         # can stop every live run cleanly below.
-        search_orchestrator_task = asyncio.create_task(
+        search_orchestrator_task = thread_lane_task(
+            "search-orchestrator",
             _orchestrate_global_search(orchestrators, shutdown_event, search_index_ready, request_shutdown)
         )
 
         # Cross-provider periodic tasks
-        price_sync_task = asyncio.create_task(start_price_sync_task(shutdown_event))
-        quota_wakeup_task = asyncio.create_task(start_quota_wakeup_task(shutdown_event))
-        content_maintenance_task = asyncio.create_task(
+        price_sync_task = thread_lane_task("price-sync", start_price_sync_task(shutdown_event))
+        quota_wakeup_task = thread_lane_task("quota-wakeup", start_quota_wakeup_task(shutdown_event))
+        content_maintenance_task = thread_lane_task(
+            "content-maintenance",
             start_content_maintenance_task(shutdown_event, compute_work=orchestrators.compute_work)
         )
-        peer_purge_task = asyncio.create_task(start_peer_purge_task(shutdown_event))
-        tmux_cleanup_task = asyncio.create_task(start_tmux_cleanup_task(shutdown_event))
-        upload_cleanup_task = asyncio.create_task(start_upload_cleanup_task(shutdown_event))
-        composer_attachments_cleanup_task = asyncio.create_task(
-            start_composer_attachments_cleanup_task(shutdown_event)
+        peer_purge_task = thread_lane_task("peer-purge", start_peer_purge_task(shutdown_event))
+        tmux_cleanup_task = thread_lane_task("tmux-cleanup", start_tmux_cleanup_task(shutdown_event))
+        upload_cleanup_task = thread_lane_task("upload-cleanup", start_upload_cleanup_task(shutdown_event))
+        composer_attachments_cleanup_task = thread_lane_task(
+            "composer-attachments-cleanup", start_composer_attachments_cleanup_task(shutdown_event)
         )
-        last_used_flush_task = asyncio.create_task(start_last_used_flush_task(shutdown_event))
-        share_view_flush_task = asyncio.create_task(start_share_view_flush_task(shutdown_event))
-        denial_flush_task = asyncio.create_task(start_denial_flush_task(shutdown_event))
-        telemetry_task = asyncio.create_task(start_telemetry_task(shutdown_event))
-        version_check_task = asyncio.create_task(start_version_check_task())
+        last_used_flush_task = thread_lane_task("last-used-flush", start_last_used_flush_task(shutdown_event))
+        share_view_flush_task = thread_lane_task("share-view-flush", start_share_view_flush_task(shutdown_event))
+        denial_flush_task = thread_lane_task("denial-flush", start_denial_flush_task(shutdown_event))
+        telemetry_task = thread_lane_task("telemetry", start_telemetry_task(shutdown_event))
+        version_check_task = thread_lane_task("version-check", start_version_check_task())
 
         # One-shot trust backfill: settle every not-yet-imported project's trust
         # from the provider configs (seed + projection + broadcast). Runs in the
         # server loop (NOT blocking boot) because each settled project may spawn
         # a short-lived Codex app-server for the config projection.
         from twicc.core.services.trust import backfill_unimported_trust
-        trust_backfill_task = asyncio.create_task(backfill_unimported_trust())
+        trust_backfill_task = thread_lane_task("trust-backfill", backfill_unimported_trust())
         # One-shot project-icon discovery sweep (the "initial sync" of icons): every
         # project's anchor + repo favicon/logo, applied silently and broadcast live.
         # Runs in the server loop (not blocking boot) — icons appearing a moment
         # after startup is fine. Cheap after the first run (manifests short-circuit).
         from twicc.project_icons import discover_all_project_icons
-        icon_discovery_task = asyncio.create_task(discover_all_project_icons())
+        icon_discovery_task = thread_lane_task("icon-discovery", discover_all_project_icons())
         # Dev-only: re-scan the tips dir every 10 s and broadcast on change.
         # The task short-circuits to a no-op outside TWICC_DEBUG so this is a
         # zero-cost coroutine in production.
-        tips_watcher_task = asyncio.create_task(start_tips_watcher_task(shutdown_event))
-        help_watcher_task = asyncio.create_task(start_help_watcher_task(shutdown_event))
+        tips_watcher_task = thread_lane_task("tips-watcher", start_tips_watcher_task(shutdown_event))
+        help_watcher_task = thread_lane_task("help-watcher", start_help_watcher_task(shutdown_event))
 
         # CLI drop-request plumbing (cf. docs/archives/superpowers/specs/2026-05-17-cli-session-create-design.md)
         from twicc.heartbeat import heartbeat_loop
         from twicc.drop_requests_watcher import get_drop_requests_watcher
 
-        heartbeat_task = asyncio.create_task(heartbeat_loop())
-        drop_watcher_task = asyncio.create_task(get_drop_requests_watcher().start())
+        heartbeat_task = thread_lane_task("heartbeat", heartbeat_loop())
+        drop_watcher_task = thread_lane_task("drop-watcher", get_drop_requests_watcher().start())
 
         # TwiCC's own MCP server (/mcp): keeps the streamable-HTTP session manager
         # alive until shutdown. Disabled by TWICC_NO_MCP (the task returns early).
         from twicc.mcp.endpoint import start_mcp_task
-        mcp_task = asyncio.create_task(start_mcp_task(shutdown_event))
+        mcp_task = thread_lane_task("mcp-task", start_mcp_task(shutdown_event))
 
         # Per-session artifacts presence tracking (powers the session's Artifacts
         # tab). Filesystem-only, so it starts immediately like the drop watcher —
         # no dependency on the initial JSONL sync.
         from twicc.artifacts_watcher import get_artifacts_watcher
-        artifacts_watcher_task = asyncio.create_task(get_artifacts_watcher().start())
+        artifacts_watcher_task = thread_lane_task("artifacts-watcher", get_artifacts_watcher().start())
 
         # Hybrid CLI sessions: adopt tmux survivors FIRST (their claude outlives
         # TwiCC restarts), then start the hook-events watcher — its boot scan
@@ -510,7 +515,7 @@ async def run_server(port: int):
                 await get_agent_manager_registry().get(Provider.CLAUDE_CODE).adopt_running_hybrid_sessions()
             except Exception:
                 logger.exception("Hybrid boot adoption failed")
-            hybrid_hooks_watcher_task = asyncio.create_task(get_hybrid_hooks_watcher().start())
+            hybrid_hooks_watcher_task = thread_lane_task("hybrid-hooks-watcher", get_hybrid_hooks_watcher().start())
 
         def handle_signal(signum, frame):
             logger.info("Received signal %s, initiating shutdown...", signum)
@@ -521,7 +526,8 @@ async def run_server(port: int):
 
         # The WebSocket consumers no longer close the shared thread's connection
         # before each message: check it periodically instead. Created here, under
-        # the shutdown sequence that stops it, whatever ends the server.
+        # the shutdown sequence that stops it, whatever ends the server. A plain
+        # task, not a thread lane: it checks the shared thread's own connection.
         from twicc.db_connections import check_shared_thread_connection
         shared_connection_check_task = None
         try:

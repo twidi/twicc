@@ -24,6 +24,7 @@ from twicc.core.services.timeline_filters import TimelineFilter, match_q
 from twicc.projects import expand_project_ids_with_worktrees, project_scope_ids
 from twicc.summaries import service as summaries
 from twicc.synced_settings import read_synced_settings
+from twicc.thread_lanes import ThreadLane, spawn_in_thread_lane
 from twicc.tts.config import SPEECH_FIELDS, openrouter_api_key, read_tts_config, script_config_validated
 from twicc.tts.peer_speech import (
     DEFAULT_PEER_TEXTS, announcement_parts, context_session, fill_peer_text, is_peer_speech_row, peer_speech_sentence,
@@ -177,8 +178,10 @@ def _shown_boundaries(session_ids):
 class TimelineListener:
     """One activation and one offer. It opens no pending audio."""
 
-    def __init__(self, session, *, clock=timezone.now):
+    def __init__(self, session, *, clock=timezone.now, thread_lane: ThreadLane | None = None):
         self.session, self.clock = session, clock
+        #: The native session's lane: every listener task runs there (``None``: lanes off).
+        self._thread_lane = thread_lane
         self.active = None
         self.pending, self.seen = [], set()
         self.boundaries, self.final_boundaries, self.shown = {}, {}, {}
@@ -213,7 +216,7 @@ class TimelineListener:
         self._caught_up, self._epoch = False, 0
 
     def _spawn(self, coroutine):
-        task = asyncio.create_task(coroutine, name='native-timeline')
+        task = spawn_in_thread_lane(self._thread_lane, coroutine, name='native-timeline')
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(self._task_done)
@@ -377,7 +380,9 @@ class TimelineListener:
             channel = await layer.new_channel('native.tts.')
             await layer.group_add('updates', channel)
             self._channel = channel
-            self._watcher = asyncio.create_task(self._watch(layer, channel), name='native-timeline-updates')
+            self._watcher = spawn_in_thread_lane(
+                self._thread_lane, self._watch(layer, channel), name='native-timeline-updates',
+            )
             if previous_watcher and previous_watcher is not asyncio.current_task():
                 previous_watcher.cancel()
                 await asyncio.gather(previous_watcher, return_exceptions=True)

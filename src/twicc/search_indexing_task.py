@@ -47,6 +47,7 @@ from twicc.core.models import Session, SessionType
 from twicc.core.serializers import session_compute_ready
 from twicc.providers.helpers import get_provider_helpers
 from twicc.startup_progress import broadcast_startup_progress
+from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +285,8 @@ async def kick_off_search_indexing() -> None:
     # Prune done tasks before appending so the list doesn't grow without
     # bound (each restart of the indexing task adds an entry).
     _indexing_tasks[:] = [t for t in _indexing_tasks if not t.done()]
-    _indexing_tasks.append(asyncio.create_task(_runner()))
+    # Shared, lock-serialized work that outlives its caller: its own lane.
+    _indexing_tasks.append(thread_lane_task("search-indexing", _runner()))
 
 
 def request_session_reindex(session_id: str) -> asyncio.Task | None:
@@ -323,7 +325,8 @@ def request_session_reindex(session_id: str) -> asyncio.Task | None:
             finally:
                 await buffer.drain()
 
-    task = asyncio.create_task(runner())
+    # Shared by every requester and outlives each of them: its own lane.
+    task = thread_lane_task("search-reindex", runner())
     _session_reindex_task = task
     _indexing_tasks[:] = [item for item in _indexing_tasks if not item.done()]
     _indexing_tasks.append(task)
