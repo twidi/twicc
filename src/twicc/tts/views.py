@@ -8,7 +8,8 @@ A speech goes through four steps (design: ``docs/plans/2026-10-30-tts-streaming-
   arrive; a long text is sent in parts (:mod:`twicc.tts.parts`); a small model can adapt the
   text for speech first (:mod:`twicc.tts.adapt`);
 - read (``GET /api/tts/audio/<id>/``): stream the audio bytes as they arrive, at the
-  playback pace for a paced stream (a 410 once the speech failed);
+  playback pace for a paced stream unless ``?buffered=1`` unpaces it (a 410 once the
+  speech failed);
 - ending (``GET /api/tts/audio/<id>/ending/``): how the speech ended;
 - release (``DELETE /api/tts/audio/<id>/``): drop the audio id; a running upstream call stops.
 
@@ -159,7 +160,9 @@ async def tts_audio(request, audio_id: str):
     """GET /api/tts/audio/<id>/ — read the audio. DELETE — release it.
 
     A plain read streams the audio from its start, as it arrives (at the playback
-    pace for a paced stream). A ``Range`` read (with ``RANGE_ANSWER == "partial"``)
+    pace for a paced stream). With ``?buffered=1``, it unpaces the stream first
+    (``AudioStream.unpace``): every received byte comes at once, and the answer
+    carries ``X-TwiCC-TTS-Unpaced: 1``. A ``Range`` read (with ``RANGE_ANSWER == "partial"``)
     answers the deliverable bytes from its offset, after waiting for the first one.
 
     A read of a failed speech is a 410: Chrome retries a cut read, and given the
@@ -180,9 +183,14 @@ async def tts_audio(request, audio_id: str):
             return _cut()
         requested = parse_range(request.headers.get("Range")) if RANGE_ANSWER == "partial" else None
         if requested is None:
+            unpaced = request.GET.get("buffered") == "1"
+            if unpaced:
+                stream.unpace()
             response = StreamingHttpResponse(_audio_body(stream, 0, None), content_type=stream.content_type)
             if stream.state == "complete":
                 response["Content-Length"] = str(len(stream.data))
+            if unpaced:
+                response["X-TwiCC-TTS-Unpaced"] = "1"
             return _audio_headers(response)
         start, end = requested
         await stream.wait_for_more(start)

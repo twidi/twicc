@@ -784,6 +784,50 @@ def test_a_paced_read_delivers_the_audio_as_the_playback_advances(client, upstre
     assert asyncio.run(scenario()) == PACED_AUDIO
 
 
+def test_a_buffered_read_gets_the_whole_received_audio_at_once(client, upstream, fast_pacing):
+    async def scenario():
+        upstream.pump.send("set_headers", PACED_TYPE, "gen-1")
+        upstream.pump.send("pace")
+        upstream.pump.send("append", PACED_AUDIO)
+        audio_id = await _open_id(client)
+        stream = get_stream(audio_id)
+        assert stream.deliverable() < len(PACED_AUDIO)  # the pace holds most of the received audio
+        response = await _within(client.get(_audio_path(audio_id) + "?buffered=1"))
+        assert response.status_code == 200
+        assert response["X-TwiCC-TTS-Unpaced"] == "1"
+        assert stream.paced is False
+        chunks = aiter(response.streaming_content)
+        received = b""
+        # The stream still runs: every received byte comes now, without a wait for a pace step (0.05 s).
+        async with asyncio.timeout(0.03):
+            while len(received) < len(PACED_AUDIO):
+                received += await anext(chunks)
+        upstream.pump.send("finish")
+        rest = await _within(_collect(chunks))
+        return received, rest
+
+    received, rest = asyncio.run(scenario())
+    assert received == PACED_AUDIO
+    assert rest == b""
+
+
+def test_a_plain_read_has_no_unpaced_header(client, upstream, fast_pacing):
+    async def scenario():
+        upstream.pump.send("set_headers", PACED_TYPE, "gen-1")
+        upstream.pump.send("pace")
+        upstream.pump.send("append", PACED_AUDIO)
+        upstream.pump.send("finish")
+        audio_id = await _open_id(client)
+        stream = get_stream(audio_id)
+        response = await _read(client, audio_id)
+        assert response.status_code == 200
+        assert not response.has_header("X-TwiCC-TTS-Unpaced")
+        assert stream.paced is True
+        await response.streaming_content.aclose()
+
+    asyncio.run(scenario())
+
+
 def _received_paced_stream(content_type: str, seconds: float) -> streams.AudioStream:
     """A paced stream (not registered: no timer) whose generation is *seconds* of audio ahead."""
     stream = streams.AudioStream({"model": "test"})

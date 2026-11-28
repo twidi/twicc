@@ -18,7 +18,8 @@ stream (a split speech) delivers its audio at most ``PACE_MARGIN`` seconds ahead
 of its playback position, and the pump waits before a next part while more than
 ``LOOKAHEAD_SECONDS`` of audio is ahead: a stop then spares the parts not sent.
 Both need the byte rate of the audio; when it is unknown, the speech is neither
-paced nor held.
+paced nor held. A read that asks for the whole audio unpaces the stream for good
+(``AudioStream.unpace``): it then delivers every received byte, and holds no part.
 
 The paced limit advances by whole ``PACE_STEP`` steps, never continuously. A
 continuous limit grows by one byte every few microseconds (48,000 B/s for 24 kHz
@@ -89,6 +90,8 @@ class AudioStream:
         self.generation_ids: list[str] = []  # the non-empty ids of every part, in order
         self.parts_sent = 0
         self.paced = False
+        # A read asked for unpaced delivery: no later ``pace()`` paces the stream.
+        self._unpaced = False
         self.state = "opening"
         self.error: str | None = None
         self.ui_message: dict | None = None
@@ -182,8 +185,23 @@ class AudioStream:
         self._end("complete", "ok")
 
     def pace(self) -> None:
-        """Deliver the audio at the playback pace, and hold the next parts by the lookahead."""
+        """Deliver the audio at the playback pace, and hold the next parts by the lookahead.
+
+        Nothing changes after ``unpace()``.
+        """
+        if self._unpaced:
+            return
         self.paced = True
+
+    def unpace(self) -> None:
+        """Deliver every received byte, and send the next parts without the lookahead, for good.
+
+        A read that asks for the whole audio calls it. The waiting readers and the pump
+        waiting for the lookahead wake up.
+        """
+        self._unpaced = True
+        self.paced = False
+        self._wake()
 
     def fail(self, error: SpeechError) -> None:
         self._expect("fail", *_LIVE_STATES)
@@ -264,13 +282,24 @@ class AudioStream:
                 pass
 
     async def wait_for_lookahead(self) -> None:
-        """Before a next part: wait while more than LOOKAHEAD_SECONDS of audio is ahead."""
-        elapsed = self._playback_seconds()
-        if elapsed is None:
-            return
-        ahead = len(self.data) / self._rate - elapsed
-        if ahead > LOOKAHEAD_SECONDS:
-            await asyncio.sleep(ahead - LOOKAHEAD_SECONDS)
+        """Before a next part: wait while more than LOOKAHEAD_SECONDS of audio is ahead.
+
+        Every change of the stream (``unpace()`` among them) ends the wait early: the audio
+        ahead is then measured again.
+        """
+        while True:
+            elapsed = self._playback_seconds()
+            if elapsed is None:
+                return
+            ahead = len(self.data) / self._rate - elapsed
+            if ahead <= LOOKAHEAD_SECONDS:
+                return
+            more = self._more
+            try:
+                async with asyncio.timeout(ahead - LOOKAHEAD_SECONDS):
+                    await more.wait()
+            except TimeoutError:
+                pass
 
     def touch(self) -> None:
         """Re-arm the safety timer: it counts from the last activity."""

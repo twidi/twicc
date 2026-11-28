@@ -1040,6 +1040,59 @@ def test_wait_for_lookahead_sleeps_until_the_audio_ahead_drops_below_the_lookahe
     asyncio.run(scenario())
 
 
+def test_unpace_delivers_everything_received(fast_pacing):
+    async def scenario():
+        stream = _paced_stream(PCM_TYPE)
+        stream.append(b"\x00" * 8000)  # 4 s of audio, far past the 0.1 s margin
+        assert stream.deliverable() < len(stream.data)
+        stream.unpace()
+        assert stream.paced is False
+        assert stream.deliverable() == len(stream.data)
+
+    asyncio.run(scenario())
+
+
+def test_pace_after_unpace_does_nothing(fast_pacing):
+    async def scenario():
+        stream = AudioStream(LABEL)
+        stream.begin_part()
+        stream.set_headers(PCM_TYPE, None)
+        stream.unpace()
+        stream.pace()
+        assert stream.paced is False
+
+    asyncio.run(scenario())
+
+
+def test_unpace_wakes_a_paced_reader(fast_pacing):
+    async def scenario():
+        stream = _paced_stream(PCM_TYPE)
+        stream.append(b"\x00" * 2000)
+        offset = stream.deliverable() + 100  # a received byte held by the pace
+        assert offset < len(stream.data)
+        reader = asyncio.create_task(stream.wait_for_more(offset))
+        await _settle()
+        assert not reader.done()
+        stream.unpace()
+        await _returns_at_once(reader)
+        assert stream.deliverable() > offset
+
+    asyncio.run(scenario())
+
+
+def test_unpace_wakes_a_pump_waiting_for_the_lookahead(fast_pacing):
+    async def scenario():
+        stream = _paced_stream(PCM_TYPE)
+        stream.append(b"\x00" * 1000)  # 0.5 s of audio, 0.3 s past the 0.2 s lookahead
+        pump = asyncio.create_task(stream.wait_for_lookahead())
+        await asyncio.sleep(0.01)
+        assert not pump.done()
+        stream.unpace()
+        await _returns_at_once(pump)
+
+    asyncio.run(scenario())
+
+
 def test_wait_for_lookahead_returns_at_once_when_not_paced(fast_pacing):
     async def scenario():
         stream = AudioStream(LABEL)

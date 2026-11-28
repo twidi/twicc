@@ -154,6 +154,28 @@ async def test_native_http_stream_and_ending_enforce_session_ownership(settings,
     await native_sessions.registry.shutdown()
 
 
+async def test_a_native_buffered_read_is_unpaced(settings, monkeypatch):
+    from unittest.mock import AsyncMock
+    from twicc.tts.service import OpenedSpeech
+    from twicc.tts.streams import stream_from_bytes
+    from tests.test_native_tts_sessions import manual
+    settings.TWICC_PASSWORD_HASH = 'password'
+    cookie, _ = await authenticated_cookie('password')
+    client = AsyncClient()
+    client.cookies[settings.SESSION_COOKIE_NAME] = cookie.session_key
+    owner = native_sessions.registry.open(str(uuid4()), (cookie.session_key, cookie.get('auth_fingerprint')))
+    stream = stream_from_bytes(b'owned audio', 'audio/mpeg', label={})
+    monkeypatch.setattr(native_sessions, 'open_speech', AsyncMock(return_value=OpenedSpeech(stream.id, stream.content_type)))
+    await owner.apply(manual())
+    await owner.preparation
+    path = f'/api/tts/native/{owner.id}/audio/{stream.id}/'
+    response = await client.get(path + '?buffered=1', headers={'X-TwiCC-TTS-Session': owner.secret})
+    assert response.status_code == 200
+    assert response['X-TwiCC-TTS-Unpaced'] == '1'
+    assert b''.join([chunk async for chunk in response.streaming_content]) == b'owned audio'
+    await native_sessions.registry.shutdown()
+
+
 async def test_public_origin_gate_rejects_foreign_websocket_origin(settings):
     from twicc.asgi import application
     settings.TWICC_PASSWORD_HASH = ''
