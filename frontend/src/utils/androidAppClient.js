@@ -5,7 +5,7 @@ import { setAndroidTelemetry } from './telemetryClient.js'
 
 const RESPONSE_CHANNEL = 'twicc.android.response'
 const REQUEST_CHANNEL = 'twicc.android.request'
-const TTS_COMMANDS = new Set(['tts.attach', 'tts.state', 'tts.acknowledge', 'tts.manual', 'tts.listen', 'tts.set_muted', 'tts.disable', 'tts.skip', 'tts.stop_all'])
+const TTS_COMMANDS = new Set(['tts.attach', 'tts.state', 'tts.acknowledge', 'tts.manual', 'tts.listen', 'tts.set_muted', 'tts.disable', 'tts.skip', 'tts.stop_all', 'tts.preferences', 'tts.set_preferences'])
 const DOCUMENT_COMMANDS = new Set([...TTS_COMMANDS, 'locale.set'])
 
 /** The page uses one client for either native transport. No user-agent detection. */

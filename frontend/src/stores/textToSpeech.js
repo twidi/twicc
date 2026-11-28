@@ -51,6 +51,17 @@ let pageHideTargets = new WeakSet()
 let modelsGeneration = 0
 const nativeClients = new WeakMap()
 
+/** The preferences of a native answer `{ preferences: { fullDownload } }`, or null when it carries none. */
+function nativePreferencesOf(response) {
+    const fullDownload = response?.preferences?.fullDownload
+    return typeof fullDownload === 'boolean' ? { fullDownload } : null
+}
+
+/** The text of a failed native preference answer (the client already localizes `error.message`). */
+function nativePreferencesFailure(response) {
+    return response?.error?.message || i18n.global.t('session.speech.errors.unavailable')
+}
+
 const ABORTED = Object.freeze({ ok: false, aborted: true })
 const BACKEND_STATES = new Set(['complete', 'failed', 'running', 'unknown'])
 // The ending request gives up after this delay: no answer, which the end table handles.
@@ -352,6 +363,10 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
         modelsStatus: 'idle', // 'idle' | 'loading' | 'loaded' | 'failed'
         // Wait for the whole audio before playing (a device-local setting the settings store pushes here).
         fullDownload: false,
+        // The same option in the Android app with native speech, owned by the app: null until read, else { fullDownload }.
+        nativePreferences: null,
+        nativePreferencesStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported'
+        nativePreferencesError: null, // the text of the last failed read or write, else null
         // source: 'message' | 'selection' | 'test' | null; configId: the config a settings test is about, else null.
         // owner: an automatic listener's activation token, or null for manual speech and idle.
         playback: { text: null, status: 'idle', source: null, configId: null, owner: null },
@@ -525,6 +540,45 @@ export const useTextToSpeechStore = defineStore('textToSpeech', {
         /** Keep the device-local full download option (only `true` turns it on). */
         setFullDownload(value) {
             this.fullDownload = value === true
+        },
+
+        /** Read the native speech preferences (native mode only). */
+        async loadNativePreferences() {
+            const client = nativeClients.get(this)?.client
+            if (!this.nativeMode || !client) return
+            if (!client.supportsPreferences()) {
+                this.nativePreferencesStatus = 'unsupported'
+                return
+            }
+            this.nativePreferencesStatus = 'loading'
+            this.nativePreferencesError = null
+            const response = await client.preferences()
+            if (nativeClients.get(this)?.client !== client) return
+            const preferences = nativePreferencesOf(response)
+            if (preferences) {
+                this.nativePreferences = preferences
+                this.nativePreferencesStatus = 'ready'
+            } else {
+                this.nativePreferencesError = nativePreferencesFailure(response)
+                this.nativePreferencesStatus = 'failed'
+            }
+        },
+
+        /** Save the native full download option. True when the app saved it; the app's answer is kept. */
+        async setNativeFullDownload(value) {
+            const client = nativeClients.get(this)?.client
+            if (!this.nativeMode || !client?.supportsPreferences()) return false
+            const response = await client.setPreferences({ fullDownload: value === true })
+            if (nativeClients.get(this)?.client !== client) return false
+            const preferences = nativePreferencesOf(response)
+            if (!preferences) {
+                this.nativePreferencesError = nativePreferencesFailure(response)
+                return false
+            }
+            this.nativePreferences = preferences
+            this.nativePreferencesStatus = 'ready'
+            this.nativePreferencesError = null
+            return true
         },
 
         /**

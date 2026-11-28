@@ -9977,7 +9977,9 @@ var Hg = "twicc.android.response", Ug = "twicc.android.request", Wg = /* @__PURE
 	"tts.set_muted",
 	"tts.disable",
 	"tts.skip",
-	"tts.stop_all"
+	"tts.stop_all",
+	"tts.preferences",
+	"tts.set_preferences"
 ]), Gg = /* @__PURE__ */ new Set([...Wg, "locale.set"]);
 function Kg(e, { timeoutMs: t = 1500 } = {}) {
 	let n = /* @__PURE__ */ new Map(), r = /* @__PURE__ */ new Set(), i = Math.random().toString(36).slice(2), a = 0, o = !1, s = null, c = {}, l = typeof e.TwiccAndroid?.postMessage == "function" ? e.TwiccAndroid : null;

@@ -9969,7 +9969,9 @@ var Vg = "twicc.android.response", Hg = "twicc.android.request", Ug = /* @__PURE
 	"tts.set_muted",
 	"tts.disable",
 	"tts.skip",
-	"tts.stop_all"
+	"tts.stop_all",
+	"tts.preferences",
+	"tts.set_preferences"
 ]), Wg = /* @__PURE__ */ new Set([...Ug, "locale.set"]);
 function Gg(e, { timeoutMs: t = 1500 } = {}) {
 	let n = /* @__PURE__ */ new Map(), r = /* @__PURE__ */ new Set(), i = Math.random().toString(36).slice(2), a = 0, o = !1, s = null, c = {}, l = typeof e.TwiccAndroid?.postMessage == "function" ? e.TwiccAndroid : null;
@@ -10244,6 +10246,9 @@ function Qg({ appClient: e, document: t, timers: n = globalThis, fetchImpl: r = 
 		stopAll() {
 			return x(), b("stop_all");
 		},
+		supportsPreferences: () => e.supports("nativeTtsPreferences"),
+		preferences: () => b("preferences"),
+		setPreferences: ({ fullDownload: e }) => b("set_preferences", { fullDownload: e }),
 		detach() {
 			a = !1, u++, _(), t.removeEventListener("visibilitychange", y), x(), m.clear(), h.clear();
 		}

@@ -184,6 +184,34 @@ test('cachedSpeechFailureChangesLanguage across native catch boundaries', async 
     } finally { f.client.detach(); i18n.global.locale.value = 'en' }
 })
 
+test('speech preferences go through the bridge and follow the app capability', async () => {
+    const calls = [], capabilities = new Set()
+    let failure = null
+    const appClient = {
+        supports: capability => capabilities.has(capability),
+        request(command, args) {
+            calls.push({ command, args })
+            if (failure) return Promise.reject(failure)
+            return Promise.resolve({ preferences: { fullDownload: args.fullDownload ?? false } })
+        },
+    }
+    const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+    const client = createNativeTtsClient({ appClient, document, timers: { setTimeout() { return 1 }, clearTimeout() {} } })
+    assert.equal(client.supportsPreferences(), false)
+    capabilities.add('nativeTtsPreferences')
+    assert.equal(client.supportsPreferences(), true)
+    assert.deepEqual(await client.preferences(), { preferences: { fullDownload: false } })
+    assert.deepEqual(calls[0], { command: 'tts.preferences', args: {} })
+    assert.deepEqual(await client.setPreferences({ fullDownload: true }), { preferences: { fullDownload: true } })
+    assert.deepEqual(calls[1], { command: 'tts.set_preferences', args: { fullDownload: true } })
+    const { localUiError } = await import('../i18n/uiMessages.js')
+    failure = localUiError('common.android.errors.unreachable')
+    const answer = await client.setPreferences({ fullDownload: false })
+    assert.equal(answer.accepted, false)
+    assert.equal(answer.error.uiMessage.key, 'common.android.errors.unreachable')
+    assert.equal(answer.error.message, failure.message)
+})
+
 test('unattached speech failure retains a live local identity', async () => {
     const { i18n, loadLocaleMessages } = await import('../i18n/index.js')
     await loadLocaleMessages('fr')

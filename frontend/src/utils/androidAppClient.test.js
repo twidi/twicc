@@ -122,6 +122,20 @@ test('WebView waits for committed injection then freezes its document token acro
     f.reply({ protocol: 1, id: f.sent[1].id, ok: true, state: {} }); await next; f.client.close()
 })
 
+test('WebView speech preference commands carry the document token', async () => {
+    const f = fixture(true)
+    for (const [index, [command, args]] of [['tts.preferences', {}], ['tts.set_preferences', { fullDownload: true }]].entries()) {
+        const pending = f.client.request(command, args)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        assert.equal(f.sent[index].command, command)
+        assert.equal(f.sent[index].documentToken, 'committed-document')
+        f.reply({ protocol: 1, id: f.sent[index].id, ok: true, state: { preferences: { fullDownload: true } } })
+        assert.deepEqual(await pending, { preferences: { fullDownload: true } })
+    }
+    assert.equal(f.sent[1].fullDownload, true)
+    f.client.close()
+})
+
 for (const webview of [false, true]) test(`transport exceptions offer recovery without exposing bridge internals (${webview})`, async () => {
     const f = fixture(webview)
     const transport = webview ? f.window.TwiccAndroid : f.window

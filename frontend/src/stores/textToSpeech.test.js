@@ -731,6 +731,91 @@ test('setFullDownload keeps only a true boolean', () => {
     assert.equal(store.fullDownload, false)
 })
 
+// ── Native speech preferences ────────────────────────────
+
+/** Attach a fake native client: `answers` are the preference answers, in order. */
+async function attachPreferenceClient({ supports = true, answers = [] } = {}) {
+    const sent = []
+    const client = {
+        subscribe: () => () => {},
+        attach: async () => true,
+        state: () => null,
+        detach() {},
+        supportsPreferences: () => supports,
+        async preferences() { sent.push(['preferences']); return answers.shift() },
+        async setPreferences(values) { sent.push(['setPreferences', values]); return answers.shift() },
+    }
+    await store.attachNative(client)
+    return sent
+}
+
+test('native preferences start idle and stay untouched outside native mode', async () => {
+    assert.equal(store.nativePreferences, null)
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    assert.equal(store.nativePreferencesError, null)
+    await store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'idle')
+    assert.equal(await store.setNativeFullDownload(true), false)
+    assert.equal(store.nativePreferences, null)
+})
+
+test('an app without the preference capability reads as unsupported', async () => {
+    const sent = await attachPreferenceClient({ supports: false })
+    await store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'unsupported')
+    assert.equal(store.nativePreferences, null)
+    assert.equal(await store.setNativeFullDownload(true), false)
+    assert.deepEqual(sent, [])
+})
+
+test('loadNativePreferences reads the native value', async () => {
+    let answer
+    const sent = await attachPreferenceClient({ answers: [new Promise(resolve => { answer = resolve })] })
+    const pending = store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'loading')
+    answer({ preferences: { fullDownload: true } })
+    await pending
+    assert.deepEqual(sent, [['preferences']])
+    assert.equal(store.nativePreferencesStatus, 'ready')
+    assert.equal(store.nativePreferences.fullDownload, true)
+    assert.equal(store.nativePreferencesError, null)
+    // The web path value is a separate setting.
+    assert.equal(store.fullDownload, false)
+})
+
+test('a failed native read keeps the error text', async () => {
+    await attachPreferenceClient({ answers: [{ accepted: false, error: { message: 'x' } }] })
+    await store.loadNativePreferences()
+    assert.equal(store.nativePreferencesStatus, 'failed')
+    assert.equal(store.nativePreferencesError, 'x')
+    assert.equal(store.nativePreferences, null)
+})
+
+test('setNativeFullDownload stores the native answer, and a failure keeps the previous value', async () => {
+    const sent = await attachPreferenceClient({ answers: [
+        { preferences: { fullDownload: true } },
+        { preferences: { fullDownload: false } },
+        { accepted: false, error: { message: 'write failed' } },
+        { preferences: { fullDownload: false } },
+    ] })
+    await store.loadNativePreferences()
+    // The native value wins over the requested one.
+    assert.equal(await store.setNativeFullDownload(true), true)
+    assert.equal(store.nativePreferences.fullDownload, false)
+    store.nativePreferences = { fullDownload: true }
+    assert.equal(await store.setNativeFullDownload(false), false)
+    assert.equal(store.nativePreferences.fullDownload, true)
+    assert.equal(store.nativePreferencesError, 'write failed')
+    assert.equal(await store.setNativeFullDownload(false), true)
+    assert.equal(store.nativePreferences.fullDownload, false)
+    assert.equal(store.nativePreferencesError, null)
+    assert.deepEqual(sent.slice(1), [
+        ['setPreferences', { fullDownload: true }],
+        ['setPreferences', { fullDownload: false }],
+        ['setPreferences', { fullDownload: false }],
+    ])
+})
+
 // ── Script configs ───────────────────────────────────────
 
 /** Apply `configs` with `activeId`, start `play('hello')` and return the body it sends (then stop). */

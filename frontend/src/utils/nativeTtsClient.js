@@ -154,6 +154,10 @@ export function createNativeTtsClient({ appClient, document, timers = globalThis
                 : operationId ? { operationId } : {})
         },
         stopAll() { abortOperations(); return command('stop_all') },
+        // Device-local speech preferences: `{ preferences: { fullDownload } }` or `{ accepted: false, error }`.
+        supportsPreferences: () => appClient.supports('nativeTtsPreferences'),
+        preferences: () => command('preferences'),
+        setPreferences: ({ fullDownload }) => command('set_preferences', { fullDownload }),
         detach() {
             attached = false; epoch++; clearPoll()
             document.removeEventListener('visibilitychange', visibility)
