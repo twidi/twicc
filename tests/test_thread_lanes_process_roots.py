@@ -23,7 +23,13 @@ from asgiref.sync import SyncToAsync, sync_to_async
 
 from twicc.core.enums import Provider
 from twicc.logging_context import ProviderFilter, current_provider
-from twicc.thread_lanes import THREAD_NAME_PREFIX, close_thread_lane, open_thread_lane, run_in_thread_lane
+from twicc.thread_lanes import (
+    THREAD_NAME_PREFIX,
+    close_thread_lane,
+    open_thread_lane,
+    run_in_thread_lane,
+    thread_lane_report,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -319,3 +325,60 @@ async def test_event_deliveries_share_one_lane_per_runtime(lane_db, monkeypatch,
     assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
     assert recorder.tasks[0] is not recorder.tasks[1]
     assert lane.closed
+
+
+async def test_consumer_lane_outlives_a_pass_started_during_the_drain(lane_db, tmp_path):
+    from watchfiles import Change
+
+    from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
+    from twicc.providers.session_change_queue import MigrationRelease
+    from twicc.providers.sessions_watcher import SessionChangeResult
+
+    watcher = ClaudeCodeSessionsWatcher()
+    recorder = Recorder(expected=2)
+    path = tmp_path / "session.jsonl"
+    first_entered, release_first, release_late = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def process(change, filename, layer):
+        if not recorder.seen:
+            first_entered.set()
+            await release_first.wait()
+        else:
+            # The late pass makes its sync call after the drain has ended.
+            await release_late.wait()
+        await recorder.probe()
+        return SessionChangeResult("drained", watcher._queue.source_generation(path), 0)
+
+    def release_during_the_drain(_task):
+        # A failed release whose admission predates a later event schedules the
+        # path again on the closed queue, and starts a consumer pass.
+        release = MigrationRelease("session", path, "failed", False, "migration failed", 1)
+        watcher.notify_migration_released(release, event_token=0)
+
+    watcher._process_change = process
+    watcher._channel_layer = object()  # A running watcher keeps its layer until the drain ends.
+    watcher.prepare_start()
+    lane = watcher._consumer_lane
+    watcher._enqueue(path, Change.modified)
+    first = watcher._consumer_task
+    await asyncio.wait_for(first_entered.wait(), WAIT)
+    # Added before the drain waits on the first pass: runs before the drain resumes.
+    first.add_done_callback(release_during_the_drain)
+    watcher.stop_watcher()
+    drain = asyncio.create_task(watcher._drain_changes())
+    await asyncio.sleep(0)
+    release_first.set()
+    await asyncio.wait_for(drain, WAIT)
+    watcher._channel_layer = None
+
+    late = watcher._consumer_task
+    assert late is not first and not late.done()
+    assert not lane.closed
+    release_late.set()
+    await asyncio.wait_for(late, WAIT)
+    await asyncio.sleep(0)
+
+    assert lane.closed
+    first_seen, late_seen = recorder.seen
+    assert (first_seen.thread_name, first_seen.thread_ident) == (late_seen.thread_name, late_seen.thread_ident)
+    assert thread_lane_report()["orphans"] == []

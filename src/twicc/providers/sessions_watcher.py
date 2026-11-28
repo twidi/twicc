@@ -1522,9 +1522,8 @@ class BaseSessionsWatcher:
     async def _drain_changes(self) -> None:
         """Shield admitted callbacks from repeated producer cancellation.
 
-        Closes the consumer lane once the consumer has drained. The closed
-        lane stays referenced: a consumer started after it runs in a new
-        lane, closed when that consumer ends (see ``spawn_in_thread_lane``).
+        Closes the consumer lane once the consumer has drained (see
+        :meth:`_close_consumer_lane`).
         """
         for task in self._wake_tasks:
             task.cancel()
@@ -1536,7 +1535,7 @@ class BaseSessionsWatcher:
             tasks.append(self._consumer_task)
         if not tasks:
             self._pending_source_releases.clear()
-            close_thread_lane(self._consumer_lane)
+            self._close_consumer_lane()
             return
         drain = asyncio.gather(*tasks, return_exceptions=True)
         cancelled = False
@@ -1546,12 +1545,27 @@ class BaseSessionsWatcher:
             except asyncio.CancelledError:
                 cancelled = True
         drain.result()
-        close_thread_lane(self._consumer_lane)
+        self._close_consumer_lane()
         self._pending_source_releases.clear()
         self._pending_launcher_lookups.clear()
         self._launcher_resolver_task = None
         if cancelled:
             raise asyncio.CancelledError
+
+    def _close_consumer_lane(self) -> None:
+        """Close the consumer lane now, or when the consumer that runs ends.
+
+        A release can schedule a path on the closed queue during the drain
+        and start a consumer pass the drain did not wait for: that pass keeps
+        the lane until it ends. The closed lane stays referenced: a consumer
+        started after the close runs in a new lane, closed when that consumer
+        ends (see ``spawn_in_thread_lane``).
+        """
+        consumer = self._consumer_task
+        if consumer is not None and not consumer.done():
+            consumer.add_done_callback(lambda _task, lane=self._consumer_lane: close_thread_lane(lane))
+        else:
+            close_thread_lane(self._consumer_lane)
 
     def _ensure_consumer(self) -> None:
         if self._consumer_task is None or self._consumer_task.done():
