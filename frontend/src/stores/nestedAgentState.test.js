@@ -522,6 +522,21 @@ test('fetchSubagentsState applied: the existing rows of every agent of the respo
     assert.equal(store.sessions.norow, undefined, 'no row is created')
     assert.equal(store.sessions.child.id, 'child')
 })
+test('fetchSubagentsState applied: an entry patches only the cost keys it carries (older backend)', async () => {
+    resetStatisticsCosts()
+    const store = makeStore({ fetches: [okResponse([
+        { ...snapshotEntry('child', { owner: 'root', running: false }), total_cost: 7 },
+        { ...snapshotEntry('zero', { owner: 'root', running: false }), subagents_cost: 0 },
+        snapshotEntry('bare', { owner: 'root', running: false }),
+    ])] })
+    store.sessions.child = rowOf('child', 1.5, 2, 3.5)
+    store.sessions.zero = rowOf('zero', 1, 2, 3)
+    store.sessions.bare = rowOf('bare', 1, 2, 3)
+    await store.fetchSubagentsState('p', 'root')
+    assert.deepEqual(rowCostsOf(store.sessions.child), [1.5, 2, 7], 'self_cost and subagents_cost are kept')
+    assert.deepEqual(rowCostsOf(store.sessions.zero), [1, null, 3], 'a present key keeps the row rule')
+    assert.deepEqual(rowCostsOf(store.sessions.bare), [1, 2, 3], 'an entry without cost keys patches nothing')
+})
 test('fetchSubagentsState applied: a payload newer than the request reaches the rows through the adjusted response', async () => {
     resetStatisticsCosts()
     const response = deferred()

@@ -5755,11 +5755,21 @@ export const useDataStore = defineStore('data', {
                     if (!this.localState.agentRunStates[agentId]) this.removeSyntheticProcessState(agentId)
                 }
                 // A direct patch, like `applyStatisticsCosts`: never a partial row
-                // through `updateSession`, never a new row.
-                const rows = agents.filter(agent => this.sessions[agent.agent_id] && Object.hasOwn(agent, 'total_cost'))
+                // through `updateSession`, never a new row. Only the cost keys the
+                // entry carries: an older backend sends no `self_cost` /
+                // `subagents_cost`, and a missing key must not null a correct row value.
+                const costKeys = ['self_cost', 'subagents_cost', 'total_cost']
+                const rows = agents.filter(agent => this.sessions[agent.agent_id]
+                    && costKeys.some(key => Object.hasOwn(agent, key)))
                 if (rows.length) {
                     this.$patch(state => {
-                        for (const agent of rows) Object.assign(state.sessions[agent.agent_id], rowCosts(agent))
+                        for (const agent of rows) {
+                            const costs = rowCosts(agent)
+                            const row = state.sessions[agent.agent_id]
+                            for (const key of costKeys) {
+                                if (Object.hasOwn(agent, key)) row[key] = costs[key]
+                            }
+                        }
                     })
                 }
             }
