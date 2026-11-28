@@ -2757,8 +2757,9 @@ export const useDataStore = defineStore('data', {
         /**
          * `activity_updated`: read `/api/home/` now if a weekly reader is
          * displayed, else on show. Then tell the daily graphs
-         * (`twicc:activity-updated`, `detail.projectIds`: the projects of the batch).
-         * @param {string[]} projectIds
+         * (`twicc:activity-updated`, `detail.projectIds`: the projects of the batch,
+         * or null when unknown — an older backend — which concerns every graph).
+         * @param {?string[]} projectIds
          */
         onActivityUpdated(projectIds) {
             // No `.catch`: `_fetchHomeData` catches every error, so `loadHomeData()` never rejects.

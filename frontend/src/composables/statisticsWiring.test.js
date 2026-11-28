@@ -235,6 +235,22 @@ test('the global graph ignores a signal with no project; a signal without detail
     global.app.unmount()
 })
 
+test('a signal without project ids (older backend) concerns every graph', async () => {
+    for (const overrides of [{ projectId: '_all' }, { projectId: 'p' }, { projectId: 'ws:w', projectIds: ['a'] },
+        { projectId: 'ws:e', projectIds: [] }]) {
+        const graph = mountGraph({ ...overrides, active: true })
+        await settle()
+        assert.equal(graph.calls.length, 1, `${overrides.projectId}: the first mount reads`)
+        graph.window.dispatchEvent(activity(null))
+        await settle()
+        assert.equal(graph.calls.length, 2, `${overrides.projectId}: null project ids`)
+        graph.window.dispatchEvent(new CustomEvent('twicc:activity-updated', { detail: {} }))
+        await settle()
+        assert.equal(graph.calls.length, 3, `${overrides.projectId}: absent project ids`)
+        graph.app.unmount()
+    }
+})
+
 test('twicc:statistics-stale reads at once when displayed, on activation when hidden', async () => {
     const graph = mountGraph({ active: true })
     await settle()

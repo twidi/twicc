@@ -77,6 +77,12 @@ test('onActivityUpdated reads while displayed and dispatches one event with the 
     assert.deepEqual(events, [{ type: 'twicc:activity-updated', detail: { projectIds: ['p1', 'p2'] } }])
 })
 
+test('onActivityUpdated forwards null project ids (older backend) to the event', () => {
+    const { store, events } = makeStore()
+    store.onActivityUpdated(null)
+    assert.deepEqual(events, [{ type: 'twicc:activity-updated', detail: { projectIds: null } }])
+})
+
 test('onActivityUpdated without a displayed reader reads nothing but still dispatches the event', () => {
     const { store, events } = makeStore()
     store.onActivityUpdated([])

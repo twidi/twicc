@@ -1722,8 +1722,9 @@ export function useWebSocket() {
             }
             case 'activity_updated': {
                 // The store reads the weekly activity only while it is displayed,
-                // then tells the daily graphs (`twicc:activity-updated`).
-                store.onActivityUpdated(msg.project_ids || [])
+                // then tells the daily graphs (`twicc:activity-updated`). An older
+                // backend sends no `project_ids`: null, so every graph is concerned.
+                store.onActivityUpdated(msg.project_ids ?? null)
                 break
             }
             case 'statistics_updated': {

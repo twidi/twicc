@@ -27,6 +27,12 @@ test('activity_updated only hands the project ids to store.onActivityUpdated', (
     assert.deepEqual(calls, [['onActivityUpdated', [['p1', 'p2']]]])
 
     calls.length = 0
-    run(store, window, console, { type: 'activity_updated' })
+    run(store, window, console, { type: 'activity_updated', project_ids: [] })
     assert.deepEqual(calls, [['onActivityUpdated', [[]]]])
+
+    // An older backend sends no `project_ids`: null (unknown projects), not an
+    // empty list, so every graph treats the signal as concerned.
+    calls.length = 0
+    run(store, window, console, { type: 'activity_updated' })
+    assert.deepEqual(calls, [['onActivityUpdated', [null]]])
 })
