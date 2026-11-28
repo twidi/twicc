@@ -139,19 +139,18 @@ def _parse_task_notification(xml_str: str) -> ParsedTaskNotification:
     )
 
 
-def _is_misrouted_task_result(stripped_xml: str) -> bool:
-    """True when a notification stored as a Monitor terminal re-routes to a task result.
+def parse_stored_notification(stripped_xml: str) -> ParsedTaskNotification | None:
+    """Re-parse the preserved original of an item stored as a Monitor terminal.
 
     Used by the repair pass in ``_transform_inline_provider``: ``stripped_xml``
     is a preserved original (already ``lstrip``-ped, starts with the
-    ``<task-notification>`` tag) of an item previously rewritten as a Monitor
-    terminal; re-run the routing to decide whether it must be restored.
+    ``<task-notification>`` tag). ``None`` without a closing tag.
     """
     close_idx = stripped_xml.rfind(_TASK_NOTIFICATION_CLOSE_TAG)
     if close_idx == -1:
-        return False
+        return None
     xml_str = stripped_xml[:close_idx + len(_TASK_NOTIFICATION_CLOSE_TAG)]
-    return _parse_task_notification(xml_str).is_task_result
+    return _parse_task_notification(xml_str)
 
 
 class TaskNotificationText(NamedTuple):

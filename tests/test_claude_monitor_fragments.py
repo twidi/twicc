@@ -199,3 +199,102 @@ def test_unresolved_tick_does_not_look_for_an_agent_sidecar(db, monkeypatch):
                  "message": {"role": "user", "content": _notification("x", task_id="unknown-task")}}
     compute_batch(_records() + [user_tick], session_id=SESSION)
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Terminal notifications: the stream's last event can ride on them
+# ---------------------------------------------------------------------------
+
+
+def _terminal_xml(status: str, event: str | None) -> str:
+    event_tag = f"<event>{event}</event>\n" if event is not None else ""
+    return (
+        f"<task-notification>\n<task-id>{TASK_ID}</task-id>\n<tool-use-id>{MONITOR_ID}</tool-use-id>\n"
+        f"<status>{status}</status>\n<summary>Monitor \"watch the suite\" stream ended</summary>\n"
+        f"{event_tag}</task-notification>"
+    )
+
+
+def _terminal(shape: str, status: str, event: str | None) -> dict:
+    if shape == "attachment":
+        record = _attachment_tick("end", "unused", 9)
+        record["attachment"]["prompt"] = _terminal_xml(status, event)
+        return record
+    return {"type": "user", "uuid": "end", "sessionId": SESSION, "_srcLine": 9,
+            "message": {"role": "user", "content": _terminal_xml(status, event)}}
+
+
+@pytest.mark.parametrize("shape", ["attachment", "user"])
+@pytest.mark.parametrize("status,event,is_error", [
+    ("completed", "both idle", False),
+    ("failed", "ERROR: JAVA_HOME is not set", True),
+    ("completed", None, False),
+])
+def test_terminal_keeps_its_last_event(db, shape, status, event, is_error):
+    computed = compute_batch(_records()[:2] + [_terminal(shape, status, event)], session_id=SESSION)
+    block = computed.current(9)["message"]["content"][0]
+    assert block["content"] == status and block["is_error"] is is_error
+    assert block["twiccMonitorTerminal"] is True
+    if event is None:
+        assert "twiccMonitorEvent" not in block
+    else:
+        assert block["twiccMonitorEvent"] == event
+    links = computed.links(MONITOR_ID)
+    assert [link.tool_result_line_num for link in links] == [2, 3]
+    assert links[-1].extra == '{"is_terminated":true}'
+    # The error text stays the status, never the event.
+    assert links[-1].error == (status if is_error else None)
+
+
+def _stored_pre_patch_terminal(shape: str, xml: str) -> dict:
+    """A terminal row as stored before ``twiccMonitorEvent`` existed."""
+    row = {"type": "user", "uuid": "end", "sessionId": SESSION, "_srcLine": 9, "twiccMonitorTerminal": True,
+           "message": {"role": "user", "content": [{
+               "type": "tool_result", "tool_use_id": MONITOR_ID, "content": "completed",
+               "is_error": False, "twiccMonitorTerminal": True,
+           }]}}
+    if shape == "attachment":
+        original = _attachment_tick("end", "unused", 9)
+        original["attachment"]["prompt"] = xml
+        original.pop("_srcLine")
+        row["twiccOriginalEntry"] = orjson.dumps(original).decode()
+    else:
+        row["twiccOriginalContent"] = xml
+    return row
+
+
+@pytest.mark.parametrize("shape", ["attachment", "user"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_recompute_backfills_the_event_of_a_stored_terminal(db, shape, times):
+    row = _stored_pre_patch_terminal(shape, _terminal_xml("completed", "both idle"))
+    computed = compute_batch(_records()[:2] + [row], session_id=SESSION, times=times)
+    current = computed.current(9)
+    assert current["message"]["content"][0]["twiccMonitorEvent"] == "both idle"
+    assert current["message"]["content"][0]["content"] == "completed"
+    assert current["twiccMonitorTerminal"] is True
+    assert [link.tool_result_line_num for link in computed.links(MONITOR_ID)] == [2, 3]
+
+
+@pytest.mark.parametrize("shape", ["attachment", "user"])
+def test_recompute_leaves_a_stored_terminal_without_event_alone(db, shape):
+    row = _stored_pre_patch_terminal(shape, _terminal_xml("completed", None))
+    computed = compute_batch(_records()[:2] + [row], session_id=SESSION)
+    assert "twiccMonitorEvent" not in computed.current(9)["message"]["content"][0]
+
+
+@pytest.mark.parametrize("shape", ["attachment", "user"])
+def test_recompute_still_restores_a_misrouted_task_result(db, shape):
+    """An agent completion once stored as a Monitor terminal becomes its task result again."""
+    xml = (
+        "<task-notification>\n<task-id>agent-1</task-id>\n<tool-use-id>toolu_agent</tool-use-id>\n"
+        "<status>completed</status>\n<summary>Agent done</summary>\n<result>the report</result>\n"
+        "</task-notification>"
+    )
+    row = _stored_pre_patch_terminal(shape, xml)
+    row["message"]["content"][0]["tool_use_id"] = "toolu_agent"
+    computed = compute_batch([row], session_id=SESSION)
+    current = computed.current(9)
+    assert "twiccMonitorTerminal" not in current
+    block = current["message"]["content"][0]
+    assert block["tool_use_id"] == "toolu_agent" and block["content"] == "the report"
+    assert "twiccMonitorEvent" not in block

@@ -124,10 +124,10 @@ from .notifications import (
     ParsedTaskNotification,  # noqa: F401 - compatibility re-export
     _extract_task_notification_fields,  # noqa: F401 - compatibility re-export
     _parse_task_notification,
-    _is_misrouted_task_result,
     MONITOR_STARTED_PREFIX,
     MONITOR_STARTED_RE,
     parse_queue_completion,
+    parse_stored_notification,
 )
 from .subagent_meta import read_subagent_meta, read_subagent_metas, subagents_dir_for_file
 
@@ -1809,15 +1809,18 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # current routing, restore the original in place and fall through
         # so the normal branches re-run. Live lines never carry these keys,
         # so this only fires on recompute.
+        # A terminal stored before ``twiccMonitorEvent`` existed gets its
+        # stream's last <event> back from the same preserved original (one
+        # parse, already needed by the routing check).
         if parsed_json.get('twiccMonitorTerminal'):
             original_content = parsed_json.get('twiccOriginalContent')
             original_entry = parsed_json.get('twiccOriginalEntry')
+            stored_note = None
             if isinstance(original_content, str):
                 orig_stripped = original_content.lstrip()
-                if (
-                    orig_stripped.startswith(_TASK_NOTIFICATION_TAG)
-                    and _is_misrouted_task_result(orig_stripped)
-                ):
+                if orig_stripped.startswith(_TASK_NOTIFICATION_TAG):
+                    stored_note = parse_stored_notification(orig_stripped)
+                if stored_note is not None and stored_note.is_task_result:
                     message = parsed_json.get('message')
                     if isinstance(message, dict):
                         message['content'] = original_content
@@ -1838,10 +1841,25 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 if (
                     isinstance(restored_prompt, str)
                     and restored_prompt.lstrip().startswith(_TASK_NOTIFICATION_TAG)
-                    and _is_misrouted_task_result(restored_prompt.lstrip())
                 ):
+                    stored_note = parse_stored_notification(restored_prompt.lstrip())
+                if stored_note is not None and stored_note.is_task_result:
                     parsed_json.clear()
                     parsed_json.update(restored)
+            if (
+                stored_note is not None
+                and not stored_note.is_task_result
+                and stored_note.event
+                and parsed_json.get('twiccMonitorTerminal')
+            ):
+                for block in get_message_content_list(parsed_json, 'user') or ():
+                    if (
+                        isinstance(block, dict)
+                        and block.get('twiccMonitorTerminal')
+                        and 'twiccMonitorEvent' not in block
+                    ):
+                        block['twiccMonitorEvent'] = stored_note.event
+                        return orjson.dumps(parsed_json).decode('utf-8')
 
         entry_type = parsed_json.get('type')
 
@@ -1947,13 +1965,18 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             if note.tool_use_id and note.status:
                                 is_error = note.status != 'completed'
                                 parsed_json['twiccOriginalContent'] = content
-                                message['content'] = [{
+                                block = {
                                     'type': 'tool_result',
                                     'tool_use_id': note.tool_use_id,
                                     'content': note.status,
                                     'is_error': is_error,
                                     'twiccMonitorTerminal': True,
-                                }]
+                                }
+                                if note.event:
+                                    # A Monitor's last event can ride on its
+                                    # terminal notification, never sent as a tick.
+                                    block['twiccMonitorEvent'] = note.event
+                                message['content'] = [block]
                                 parsed_json['twiccMonitorTerminal'] = True
                                 if note.task_id:
                                     self._monitor_task_to_tool_use_id.get(
@@ -2118,16 +2141,20 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                                 # while the top-level copy lets compute_link_extra flip
                                 # ToolResultLink.extra to {"is_terminated": true} so the
                                 # spinner stops without counting result rows.
+                                block = {
+                                    'type': 'tool_result',
+                                    'tool_use_id': terminal_tool_use_id,
+                                    'content': terminal_status,
+                                    'is_error': is_error,
+                                    'twiccMonitorTerminal': True,
+                                }
+                                if note.event:
+                                    # Same last event as the user_message variant.
+                                    block['twiccMonitorEvent'] = note.event
                                 parsed_json['type'] = 'user'
                                 parsed_json['message'] = {
                                     'role': 'user',
-                                    'content': [{
-                                        'type': 'tool_result',
-                                        'tool_use_id': terminal_tool_use_id,
-                                        'content': terminal_status,
-                                        'is_error': is_error,
-                                        'twiccMonitorTerminal': True,
-                                    }],
+                                    'content': [block],
                                 }
                                 parsed_json['twiccMonitorTerminal'] = True
                                 # Whole-entry snapshot (not a single content field) — the attachment
