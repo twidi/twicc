@@ -63,7 +63,7 @@ Spec §8 asks for a measure after each phase. The owner asked for no active test
 **Interfaces:**
 - `_extra_usage_lock = threading.Lock()` (add `import threading`). Only the `prev = ...get(...)` and the assignment run under it; the DB and settings reads stay outside.
 
-- [ ] **Step 1:** `test_two_concurrent_evaluations_fire_the_alert_once`: patch `usage_task._find_extra_usage_ref` (returns a sentinel) and `_extra_usage_recently_active` (returns `True`) and `read_synced_settings` (returns `{}`); replace `_extra_usage_prev_active` with a `dict` subclass seeded `{p: False}` whose `get` waits on `threading.Barrier(2, timeout=0.5)` and swallows `BrokenBarrierError`; snapshot = `SimpleNamespace(extra_usage_is_enabled=True)`; call `usage_task._evaluate_extra_usage_start.func(provider, snapshot)` (the sync function under `@sync_to_async`) from two threads. Assert exactly one non-`None` result.
+- [ ] **Step 1:** `test_two_concurrent_evaluations_fire_the_alert_once`: patch `usage_task._find_extra_usage_ref` (returns a sentinel) and `_extra_usage_recently_active` (returns `True`) and `read_synced_settings` (returns `{}`); replace `_extra_usage_prev_active` with a `dict` subclass seeded `{p: False}` whose `get` reads the value, then waits on `threading.Barrier(2, timeout=0.5)` and swallows `BrokenBarrierError`; snapshot = `SimpleNamespace(extra_usage_is_enabled=True)`; call `usage_task._evaluate_extra_usage_start.func(provider, snapshot)` (the sync function under `@sync_to_async`) from two threads. Assert exactly one non-`None` result.
 - [ ] **Step 2:** Run. Expected: FAIL (two results).
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run it and `uv run pytest tests/ -k usage`. Expected: PASS.

@@ -1,6 +1,6 @@
 # Thread lanes: move work off asgiref's shared thread
 
-Status: design, not implemented.
+Status: implemented on branch feature/thread-lanes (not merged).
 
 "Thread lane" is the term of this document. It is not a send lane (`agent/send_lanes.py`).
 
@@ -103,7 +103,8 @@ lane's thread, in order, as today on the shared thread. Different lanes run at t
 - `ThreadLaneExecutor(ThreadPoolExecutor)`, `max_workers=1`, thread name `twicc-lane-<name>`. It references its
   `ThreadLaneStats`, never its `ThreadLane`. Around each call:
   - `log_slow('lane_queue', ...)` and `log_slow('lane_run', ...)` (`twicc/sync_diagnostics.py`), with the lane
-    name;
+    name and the provider tag (`current_provider`) of the submitting task, read at submit time: these logs run on
+    the lane thread outside the call's own context;
   - `close_if_broken()` after the call (`twicc/db_connections.py`): a connection left inside a transaction is
     closed, as in `compute_executor.run_compute_sync`. No code keeps a transaction open across two
     `sync_to_async` calls (inventory, H3).
@@ -148,15 +149,17 @@ lane's thread, in order, as today on the shared thread. Different lanes run at t
 | Process-wide monitors started lazily by a caller: the manager timeout monitor (`base_manager.py:2186-2195`), the Claude cron expiry monitor (`claude_code/agent/manager.py:1184`) | one each | `thread_lane_task` at their start, so they never run on the lane of the first caller |
 | Native TTS sessions: session tasks and timers (`tts/native_sessions.py:123`, `:171`) and the refresh loop | `tts-native`, one per native session | opened with the native session, closed when it ends; its tasks through `spawn_in_thread_lane`. They survive reconnects. |
 | Startup tasks in `cli/run.py` (title auto, logical turn cleanup, data backups, timeline decision, search orchestrator, price sync, quota wakeup, content maintenance, peer purge, tmux cleanup, upload cleanup, composer attachments cleanup, last-used flush, share view flush, denial flush, telemetry, version check, trust backfill, icon discovery, tips and help watchers, heartbeat, drop watcher, MCP task, artifacts watcher, hybrid hooks watcher) | one each | `asyncio.create_task(...)` becomes `thread_lane_task(name, ...)` |
-| Provider orchestrator tasks (sessions watchers, compute coordinators, ...) | one per task, named after the task | `BaseOrchestrator._create_task` calls `thread_lane_task` inside `ctx.run(...)` of its provider-tagged context: the task's `copy_context()` then copies the tag |
+| Provider orchestrator tasks (sessions watchers, compute coordinators, ...) | `<provider>:<coroutine qualified name>`, one per task | `BaseOrchestrator._create_task` calls `thread_lane_task` inside `ctx.run(...)` of its provider-tagged context: the task's `copy_context()` then copies the tag |
 | Share exports coordinator (`inline_exports.start()`), trust projection tasks (`core/services/trust.py:48`) | one each | `thread_lane_task` at their start. The usage and statuspage tasks start through `BaseOrchestrator._create_task` (row above). |
 | DB writer task (`providers/db_writer.py:742`) | `db-writer` | `thread_lane_task`. The statistics consumer it starts (`:2552`) gets its own lane (`statistics`). |
 | Provider hot toggles: `OrchestratorRegistry.schedule_finish_start` (`orchestrator.py:426`), its search kick (`:448`), `schedule_finish_shutdown` (`:515`) | `provider-start:<p>`, `provider-kick:<p>`, `provider-stop:<p>` | `thread_lane_task` called inside `ctx.run(...)` of `_provider_context()` (keeps the provider log tag): started from a WebSocket or `/mcp` caller, they outlive it |
-| Session-change consumer (`providers/sessions_watcher.py:1539`, restarted from the Claude title worker and from the DB writer) | `session-change-consumer` | `thread_lane_task` |
-| Search indexing sweep (`search_indexing_task.py:287` `kick_off_search_indexing`), search reindex runner (`search_indexing_task.py:326`), summary runs (`summaries/service.py:442`) | `search-indexing`, `search-reindex`, one per summary run | `thread_lane_task`: shared, lock-serialized work that outlives its callers |
+| Session-change consumer (`BaseSessionsWatcher._ensure_consumer`, restarted from the Claude title worker and from the DB writer) | `session-change-consumer:<provider>`, one per watcher lifecycle | The consumer ends when its queue is idle and restarts at the next change: every pass of a lifecycle uses the watcher's `_consumer_lane`. `prepare_start` opens it; a never-started watcher (`process_path`) or a pass after a drain opens it at its first `_ensure_consumer`. Each pass runs through `spawn_in_thread_lane`. `_drain_changes` closes it, or, when a pass started during the drain still runs, the end of that pass closes it. A closed lane is dropped (`_consumer_lane = None`): the next pass opens a fresh lane, closed by the next drain. |
+| Search indexing sweep (`search_indexing_task.py` `kick_off_search_indexing`), summary runs (`summaries/service.py`) | `search-indexing` per call, one per summary run | `thread_lane_task`: shared, lock-serialized work that outlives its callers |
+| Search reindex runner (`search_indexing_task.request_session_reindex`) | `search-reindex`, one persistent module lane (`_reindex_lane`) | Opened on first use (`_reindex_runner_lane`); every runner runs on it through `spawn_in_thread_lane`. `stop_search_index_task` closes it, or the end of the runner that still runs closes it; the module drops it first, so a later runner opens a fresh lane. The test reset closes it too. |
+| MCP events delivery (`mcp/events/runtime.py` `EventsRuntime`) | `mcp-events-delivery`, one per runtime | `start` opens it; each delivery runs on it through `spawn_in_thread_lane`. `close` closes it after it cancels and awaits the deliveries: no delivery starts after the stop request. The writer's re-creation (`_ensure_writer`, also from a request) uses `thread_lane_task("mcp-events-writer", ...)`: it outlives that request's lane. |
 | Claude title publication workers (`claude_code/title_publication.py:128`), question live set task (`core/services/question_live_set.py:378`) | one each | `thread_lane_task(..., fresh=True)`: they start from an empty context on purpose |
 | Codex approval bridge: `run_coroutine_threadsafe` from the SDK reader thread (`codex/agent/agent.py:3956`) | the agent's lane | that plain thread has an empty context (it would fall back to the shared thread): the scheduled coroutine wraps the handler in `run_in_thread_lane(self._thread_lane, ...)` |
-| Uploads (`uploads/locks.py:run_guarded`) | `uploads`, one process-wide lane, never closed | `run_guarded` already runs its task in a fresh `contextvars.Context()` on purpose (`:146`, docstring `:12-16`): it uses `spawn_in_thread_lane(UPLOADS_LANE, ..., fresh=True)` instead, still detached from the request. The sync parts of all uploads run in order on it, as today on the shared thread. |
+| Uploads (`uploads/locks.py:run_guarded`) | `uploads`, one process-wide lane, never closed | `run_guarded` already runs its task in a fresh `contextvars.Context()` on purpose (docstring at the top of `uploads/locks.py`): it uses `spawn_in_thread_lane(uploads_lane(), ..., fresh=True)` instead, still detached from the request. The sync parts of all uploads run in order on it, as today on the shared thread. |
 
 Stays on the shared thread: `check_shared_thread_connection` (it checks the shared thread's own connection),
 startup code before the server, and any task started outside a lane.
@@ -164,13 +167,31 @@ startup code before the server, and any task started outside a lane.
 ### 4.3 Lane lifetime
 
 Each lane has one owner that closes it: the root's coroutine (`finally`), `thread_lane_task`, the agent's
-end, the native TTS session's end. `UPLOADS_LANE` is the exception: never closed, opened on first use (the
-setting and the in-memory-DB check are read at call time, not at import). `close_thread_lane(lane)`:
+end, the native TTS session's end.
+
+Persistent lanes serve many tasks in turn. Each one opens on first use (the setting and the in-memory-DB check
+are read at call time, not at import):
+
+| Lane | Holder | Closed by |
+|---|---|---|
+| `uploads` | `uploads_lane()` (`uploads/locks.py`) | never in production; the test reset |
+| `session-change-consumer:<provider>` | the watcher's `_consumer_lane`, one per lifecycle | `_drain_changes`, or the end of a pass still running then; the lane is then dropped |
+| `search-reindex` | `search_indexing_task._reindex_lane` | `stop_search_index_task`, or the end of the runner still running then; the module drops it at the stop. The test reset |
+| `mcp-events-delivery` | `EventsRuntime.delivery_lane`, one per runtime | `EventsRuntime.close`, after the deliveries are cancelled |
+
+`close_thread_lane(lane)`:
 
 1. pops the lane's executor from `SyncToAsync.context_to_thread_executor` (on the loop, no lock taken);
-2. hands the executor to a dedicated join thread, as `ThreadSensitiveContext.__aexit__` does
+2. a lane that ran no call has no thread (the executor starts it at the first submit): its executor shuts down
+   inline, with no join thread. Most WebSocket and `/mcp` lanes close idle;
+3. otherwise it hands the executor to a dedicated join thread, as `ThreadSensitiveContext.__aexit__` does
    (`asgiref/sync.py:140-163`): it submits `connections.close_all` (it runs after the calls already queued, on
    the lane thread), then `shutdown(wait=True)`. The loop never waits.
+
+Tests: `wait_closed_lanes(timeout)` waits for the join threads. `register_test_reset(function)` registers a
+function that closes a module lane (uploads, reindex) or cancels a lazy monitor; `run_test_resets()` runs them.
+The `lane_db` fixture (`tests/thread_lanes_helpers.py`) runs the resets at teardown, fails the test on any other
+lane left open, closes it, waits for the closes, and checks that no orphan is left.
 
 A task of the lane that is still running after the close (a child that outlives its root) keeps working: its
 next `sync_to_async` gets asgiref's own executor for the closed lane (`:472-478`), the fallback that tasks
