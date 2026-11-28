@@ -784,7 +784,10 @@ def test_a_paced_read_delivers_the_audio_as_the_playback_advances(client, upstre
     assert asyncio.run(scenario()) == PACED_AUDIO
 
 
-def test_a_buffered_read_gets_the_whole_received_audio_at_once(client, upstream, fast_pacing):
+def test_a_buffered_read_gets_the_whole_received_audio_at_once(client, upstream, fast_pacing, monkeypatch):
+    # A 1 s pace step: a paced read would wait for it, far past the 0.5 s bound below.
+    monkeypatch.setattr(streams, "PACE_STEP", 1.0)
+
     async def scenario():
         upstream.pump.send("set_headers", PACED_TYPE, "gen-1")
         upstream.pump.send("pace")
@@ -798,8 +801,8 @@ def test_a_buffered_read_gets_the_whole_received_audio_at_once(client, upstream,
         assert stream.paced is False
         chunks = aiter(response.streaming_content)
         received = b""
-        # The stream still runs: every received byte comes now, without a wait for a pace step (0.05 s).
-        async with asyncio.timeout(0.03):
+        # The stream still runs: every received byte comes now, without a wait for a pace step (1 s).
+        async with asyncio.timeout(0.5):
             while len(received) < len(PACED_AUDIO):
                 received += await anext(chunks)
         upstream.pump.send("finish")

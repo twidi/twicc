@@ -815,6 +815,19 @@ async def _returns_at_once(awaitable) -> None:
     await _within(awaitable, 0.02)
 
 
+@pytest.fixture
+def slow_pacing(monkeypatch):
+    """Pacing with a 1 s step: a test that must not wait for a step can use a wide bound."""
+    monkeypatch.setattr(streams, "PACE_MARGIN", 0.1)
+    monkeypatch.setattr(streams, "PACE_STEP", 1.0)
+    monkeypatch.setattr(streams, "LOOKAHEAD_SECONDS", 0.2)
+
+
+async def _returns_before_a_slow_wait(awaitable) -> None:
+    """Await *awaitable*: it must not wait for a 1 s step (``slow_pacing``) or a lookahead of 1 s or more."""
+    await _within(awaitable, 0.5)
+
+
 def test_parts_sum_their_generation_time():
     async def scenario():
         stream = AudioStream(LABEL)
@@ -1064,31 +1077,31 @@ def test_pace_after_unpace_does_nothing(fast_pacing):
     asyncio.run(scenario())
 
 
-def test_unpace_wakes_a_paced_reader(fast_pacing):
+def test_unpace_wakes_a_paced_reader(slow_pacing):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
-        offset = stream.deliverable() + 100  # a received byte held by the pace
+        offset = stream.deliverable() + 100  # a received byte held by the pace until the 1 s step
         assert offset < len(stream.data)
         reader = asyncio.create_task(stream.wait_for_more(offset))
         await _settle()
         assert not reader.done()
         stream.unpace()
-        await _returns_at_once(reader)
+        await _returns_before_a_slow_wait(reader)
         assert stream.deliverable() > offset
 
     asyncio.run(scenario())
 
 
-def test_unpace_wakes_a_pump_waiting_for_the_lookahead(fast_pacing):
+def test_unpace_wakes_a_pump_waiting_for_the_lookahead(slow_pacing):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
-        stream.append(b"\x00" * 1000)  # 0.5 s of audio, 0.3 s past the 0.2 s lookahead
+        stream.append(b"\x00" * 8000)  # 4 s of audio, 3.8 s past the 0.2 s lookahead
         pump = asyncio.create_task(stream.wait_for_lookahead())
         await asyncio.sleep(0.01)
         assert not pump.done()
         stream.unpace()
-        await _returns_at_once(pump)
+        await _returns_before_a_slow_wait(pump)
 
     asyncio.run(scenario())
 
