@@ -61,6 +61,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Latest aliases the CLI refuses with a ``[1m]`` suffix on a live model switch:
+# ``haiku`` is a setting that switches models in plan mode, and such a setting
+# "has no 1M form" (``set_model('haiku[1m]')`` fails, while
+# ``claude-haiku-5-5[1m]`` is accepted). The model's full name carries the 1M
+# window instead.
+_ALIASES_WITHOUT_1M_FORM = frozenset({"haiku"})
+
 # The Messages API's ``stop_reason`` vocabulary, split by what it says about
 # the turn: four values end it (the model has stopped talking, whether it
 # finished, ran out of room, or declined) and two leave it open. Both sets
@@ -513,6 +520,8 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
         - Latest aliases (``"opus"``, ``"sonnet"``) are passed through (the CLI resolves them).
         - Versioned aliases (``"opus-4.5"``) are resolved to their ``full_name``.
         - Appends ``"[1m]"`` when ``context_max`` is 1M and the model supports it.
+          A latest alias the CLI gives no 1M form (``_ALIASES_WITHOUT_1M_FORM``)
+          goes out under its ``full_name`` then.
 
         Returns ``None`` for an empty input.
         """
@@ -533,6 +542,8 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
             base = mv.full_name
             supports_1m = mv.provider_extra.supports_1m
         if context_max == 1_000_000 and supports_1m:
+            if mv is not None and mv.latest and mv.model in _ALIASES_WITHOUT_1M_FORM:
+                base = mv.full_name
             return f"{base}[1m]"
         return base
 
