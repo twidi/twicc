@@ -14,10 +14,10 @@ test('snapshot keeps full Markdown and previews only the first text line', () =>
 
 test('the event kind determines the role independently of payload fields', () => {
     assert.deepEqual(describeMessageSnapshot('user_message.sent', { text: 'Hello', role: 'assistant' }), {
-        role: 'user', text: 'Hello', excerpt: 'Hello', expandable: true, hasMoreLines: false,
+        role: 'user', text: 'Hello', plain: false, excerpt: 'Hello', expandable: true, hasMoreLines: false,
     })
     assert.deepEqual(describeMessageSnapshot('assistant_message.sent', { text: 'Done', role: 'user' }), {
-        role: 'assistant', text: 'Done', excerpt: 'Done', expandable: true, hasMoreLines: false,
+        role: 'assistant', text: 'Done', plain: false, excerpt: 'Done', expandable: true, hasMoreLines: false,
     })
 })
 
@@ -39,7 +39,7 @@ test('a long single line has no character cutoff; the layout clips it', () => {
 test('unknown kinds and malformed payloads have safe empty fallbacks', () => {
     for (const kind of ['turn.ended', 'constructor', null]) {
         assert.deepEqual(describeMessageSnapshot(kind, { text: 'Not a snapshot' }), {
-            role: null, text: '', excerpt: '', expandable: false, hasMoreLines: false,
+            role: null, text: '', plain: false, excerpt: '', expandable: false, hasMoreLines: false,
         })
     }
     for (const data of [null, undefined, [], 'text', {}, { text: 42 }, { text: ' \n\t' }]) {
@@ -90,4 +90,16 @@ test('turn triggers show their text like a user message', () => {
     const vm = describeMessageSnapshot('turn_trigger.received', { source: 'cron', text: 'Check the build\nthen report' })
     assert.deepEqual([vm.role, vm.excerpt, vm.hasMoreLines], ['user', 'Check the build…', true])
     assert.equal(describeMessageSnapshot('turn_trigger.received', { source: 'unknown' }).expandable, false)
+})
+
+test('a background task summary is plain text: no Markdown, the excerpt is its raw first line', () => {
+    // The CLI writes this summary: a sentence, or the bare shell command; never Markdown.
+    const text = 'cd /tmp && npm test 2>&1 | tail -30 # *not* _italic_\nsecond line'
+    const vm = describeMessageSnapshot('turn_trigger.received', { source: 'background_task', text })
+    assert.deepEqual([vm.plain, vm.text, vm.excerpt, vm.hasMoreLines], [true, text, 'cd /tmp && npm test 2>&1 | tail -30 # *not* _italic_…', true])
+    const sentence = describeMessageSnapshot('turn_trigger.received', { source: 'background_task', text: 'Background command "x" completed (exit code 0)' })
+    assert.deepEqual([sentence.excerpt, sentence.hasMoreLines], ['Background command "x" completed (exit code 0)', false])
+    // Every other text stays Markdown.
+    assert.equal(describeMessageSnapshot('turn_trigger.received', { source: 'cron', text: 'x' }).plain, false)
+    assert.equal(describeMessageSnapshot('assistant_message.sent', { text: 'x' }).plain, false)
 })

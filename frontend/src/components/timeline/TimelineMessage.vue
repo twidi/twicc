@@ -18,6 +18,8 @@ const expanded = defineModel('expanded', { type: Boolean, default: false })
 const vm = computed(() => describeMessageSnapshot(props.kind, props.data))
 // The summary takes the place of the original text.
 const bodyText = computed(() => props.summary?.view === 'summary' ? props.summary.entry?.text : vm.value.text)
+// A plain text (a background task summary) is shown as typed; a summary of it is Markdown like every summary.
+const plainBody = computed(() => vm.value.plain && props.summary?.view !== 'summary')
 const instanceId = useId()
 const regionId = computed(() => props.contentId ?? `timeline-message-${instanceId}`)
 const previewRef = ref(null)
@@ -84,7 +86,8 @@ watch(() => props.eventId, () => { expanded.value = false }, { flush: 'sync' })
             class="timeline-message-body"
         >
             <MessageSummaryControls v-if="summary?.hasSummary" :summary="summary" />
-            <MarkdownContent v-if="bodyText" :source="bodyText" />
+            <p v-if="bodyText && plainBody" class="timeline-message-plain">{{ bodyText }}</p>
+            <MarkdownContent v-else-if="bodyText" :source="bodyText" />
             <button type="button" class="timeline-message-control timeline-message-close" @click="toggle">{{ $t('timeline.message.close') }}</button>
         </div>
     </div>
@@ -131,6 +134,13 @@ watch(() => props.eventId, () => { expanded.value = false }, { flush: 'sync' })
     font: inherit;
     color: var(--wa-color-text-quiet);
     cursor: pointer;
+}
+
+/* A plain text keeps its line breaks and spaces, and wraps like the Markdown body. */
+.timeline-message-plain {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .timeline-message-close {

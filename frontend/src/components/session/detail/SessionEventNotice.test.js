@@ -122,6 +122,18 @@ test('a turn trigger notice with a text opens it like the Timeline: label toggle
     assert.match(text(body), /Then report\./)
 })
 
+test('a background task notice opens its summary as plain text, not Markdown', async t => {
+    const summary = 'cd /tmp && npm test 2>&1 | tail -30\n*kept* as typed'
+    const root = await mount(t, event('turn_trigger.received', { actor: 'system', data: { source: 'background_task', text: summary } }))
+    const byClass = name => descendants(root, n => String(n.props.class ?? '').split(' ').includes(name))
+    byClass('timeline-message-label')[0].props.onClick()
+    await flush()
+    const [plain] = byClass('timeline-message-plain')
+    assert.ok(plain, 'the summary is a plain text block')
+    assert.equal(text(plain), summary)
+    assert.equal(descendants(root, n => n.type === 'article').length, 0, 'no Markdown renderer')
+})
+
 test('a turn trigger notice without a text, and other notices, keep a plain line', async t => {
     for (const data of [event('turn_trigger.received', { actor: 'system', data: { source: 'unknown' } }), event('title.changed', { data: { old: 'a', new: 'b' } })]) {
         const root = await mount(t, data)

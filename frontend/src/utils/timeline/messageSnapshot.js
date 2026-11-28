@@ -40,13 +40,23 @@ export function shownMessageText(kind, data) {
     return typeof data.text === 'string' ? data.text : ''
 }
 
+/**
+ * Whether the text is shown as typed, not as Markdown: the summary of a background task, written by the CLI (a
+ * sentence with the task description, or the bare shell command), where Markdown would eat `*`, `_` and quotes.
+ */
+function isPlainText(kind, data) {
+    return kind === 'turn_trigger.received' && isPlainObject(data) && data.source === 'background_task'
+}
+
 /** Describe only saved message events. The kind identifies the role; the event origin does not. */
 export function describeMessageSnapshot(kind, data) {
     const role = Object.hasOwn(TEXT_ROLES, kind) ? TEXT_ROLES[kind] : null
     const text = shownMessageText(kind, data)
+    const plain = isPlainText(kind, data)
     const expandable = text.trim().length > 0
-    const lines = expandable ? plainText(markdown.parse(text, {})).split(/\n+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean) : []
+    const source = !expandable ? '' : plain ? text : plainText(markdown.parse(text, {}))
+    const lines = source.split(/\n+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean)
     const hasMoreLines = lines.length > 1
     const excerpt = (lines[0] ?? '') + (hasMoreLines ? '…' : '')
-    return { role, text, excerpt, expandable, hasMoreLines }
+    return { role, text, plain, excerpt, expandable, hasMoreLines }
 }
