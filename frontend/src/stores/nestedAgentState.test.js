@@ -546,3 +546,80 @@ test('fetchSubagentsState discarded: the response patches no row', async () => {
     await second
     assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
 })
+test('fetchSubagentsState failed (HTTP error, then network error): the response patches no row', async () => {
+    resetStatisticsCosts()
+    const store = makeStore({ fetches: [
+        { ok: false, status: 500, json: async () => [costed('child', [7, 0, 7])] },
+        () => { throw new Error('network down') },
+    ] })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    const error = console.error
+    console.error = () => {}
+    try {
+        await store.fetchSubagentsState('p', 'root')
+        assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
+        await store.fetchSubagentsState('p', 'root')
+        assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
+    } finally {
+        console.error = error
+    }
+    assert.deepEqual(store.urls, [SUBAGENTS_URL, SUBAGENTS_URL])
+})
+test('fetchSubagentsState failed after the response was read (applyAgentSnapshot throws): no row is patched', async () => {
+    resetStatisticsCosts()
+    const boom = () => { throw new Error('apply failed') }
+    const store = makeStore({ fetches: [okResponse([costed('child', [7, 0, 7])])], overrides: { applyAgentSnapshot: boom } })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    const error = console.error
+    console.error = () => {}
+    try {
+        await store.fetchSubagentsState('p', 'root')
+    } finally {
+        console.error = error
+    }
+    assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
+})
+test('fetchSubagentsState re-issue takes its own start: an earlier payload keeps the re-issue costs, a later one replaces them', async () => {
+    resetStatisticsCosts()
+    const first = deferred()
+    const store = makeStore({ fetches: [() => first.promise, () => {
+        // Recorded while the re-issue is in flight: after its start.
+        recordStatisticsCosts([{ id: 'late', self_cost: 0, subagents_cost: 6, total_cost: 6 }])
+        return okResponse([costed('between', [9, 0, 9]), costed('late', [1, 1, 2])])
+    }] })
+    const work = store.fetchSubagentsState('p', 'root')
+    // Recorded after the first request start, before the re-issue start.
+    recordStatisticsCosts([{ id: 'between', self_cost: 3, subagents_cost: 0, total_cost: 3 }])
+    await new Promise(done => setTimeout(done, 2))
+    clearAgentLinks(store.localState, 'unrelated')
+    first.resolve(okResponse([costed('between', [1, 1, 2])]))
+    await work
+    assert.deepEqual(store.urls, [SUBAGENTS_URL, SUBAGENTS_URL], 'the discarded read was re-issued')
+    const { between, late } = store.localState.agentLinkIndex
+    assert.deepEqual([between.metrics.selfCost, between.metrics.subagentsCost, between.metrics.totalCost], [9, 0, 9])
+    assert.deepEqual([late.metrics.selfCost, late.metrics.subagentsCost, late.metrics.totalCost], [0, 6, 6])
+})
+test('fetchSubagentsState: a payload recorded after the first start replaces a response of that first request', async () => {
+    resetStatisticsCosts()
+    const first = deferred()
+    const store = makeStore({ fetches: [() => first.promise] })
+    const work = store.fetchSubagentsState('p', 'root')
+    recordStatisticsCosts([{ id: 'between', self_cost: 3, subagents_cost: 0, total_cost: 3 }])
+    first.resolve(okResponse([costed('between', [1, 1, 2])]))
+    await work
+    const { between } = store.localState.agentLinkIndex
+    assert.deepEqual([between.metrics.selfCost, between.metrics.subagentsCost, between.metrics.totalCost], [3, 0, 3])
+})
+test('fetchSubagentsState applied: the row patch never calls updateSession', async () => {
+    resetStatisticsCosts()
+    const store = makeStore({ fetches: [okResponse([costed('child', [0, 3, 3]), costed('other', [4, 0, 4])])] })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    store.sessions.other = rowOf('other', 1, 0, 1)
+    let updates = 0
+    const updateSession = store.updateSession
+    store.updateSession = function (...args) { updates++; return updateSession.apply(this, args) }
+    await store.fetchSubagentsState('p', 'root')
+    assert.deepEqual(rowCostsOf(store.sessions.child), [null, 3, 3])
+    assert.deepEqual(rowCostsOf(store.sessions.other), [4, null, 4])
+    assert.equal(updates, 0)
+})
