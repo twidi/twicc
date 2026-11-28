@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Question answers in the timeline** — When you answer an agent's question, the timeline and the chat now keep what you chose or typed for each question.
 - **Peer messaging in the timeline** — Pairing requests and messages exchanged with your peers now appear in the timeline.
 - **Timeline auto TTS** — Automatic reading of the timeline now also tells you when a session waits for you (a question, an approval…), when a compaction you asked for is done, and announces the events of the messaging system between peers.
+- **Text to speech: whole audio first** — A new option in Settings → Text to Speech waits for the whole audio before playing, to avoid pauses in long readings (thanks to @dguerizec).
 - **Alphabetical project order** — Sort your projects by name in Settings → General. Thanks to @kaviskicorporation for the contribution and @tchirou for the request.
 - **Android app: share to TwiCC** — Share files or text from any app to a TwiCC session.
 - **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
