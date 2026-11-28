@@ -25,7 +25,7 @@ from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.prompts import first_non_command_prompt
 from twicc.mcp.oauth import storage
 from twicc.paths import get_data_dir
-from twicc.thread_lanes import thread_lane_task
+from twicc.thread_lanes import close_thread_lane, open_thread_lane, spawn_in_thread_lane, thread_lane_task
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +186,8 @@ class EventsRuntime:
         self.emission_sink = post_emission
         self.delivery = DeliveryService(self)
         self.delivery_tasks = set()
+        # One lane for every delivery of this runtime's life: opened by start, closed by close.
+        self.delivery_lane = None
 
     def add(self, snapshot):
         self.commands.put(AddCommand(snapshot))
@@ -202,6 +204,7 @@ class EventsRuntime:
     async def start(self):
         """Start consumers; even a failed initial load is supervised."""
         self.loop = asyncio.get_running_loop()
+        self.delivery_lane = open_thread_lane("mcp-events-delivery")
         self._ensure_writer()
         self.supervisor_task = asyncio.create_task(self._supervise(), name="mcp-events-supervisor")
         try:
@@ -277,6 +280,8 @@ class EventsRuntime:
             task.cancel()
         if deliveries:
             await asyncio.gather(*deliveries, return_exceptions=True)
+        # No delivery starts after the stop request.
+        close_thread_lane(self.delivery_lane)
         if self.loop is None:
             return
         try:
@@ -729,7 +734,8 @@ class EventsRuntime:
         with self.emission_lock:
             if self.stop_requested.is_set():
                 return
-            task = thread_lane_task("mcp-events-delivery", self.delivery.deliver(emission), task_name="mcp-event-delivery")
+            # Scheduled from the worker thread: spawned here, on the loop.
+            task = spawn_in_thread_lane(self.delivery_lane, self.delivery.deliver(emission), name="mcp-event-delivery")
             self.delivery_tasks.add(task)
             task.add_done_callback(self._delivery_finished)
             # A queued emission dropped at shutdown also drops its turn writes.

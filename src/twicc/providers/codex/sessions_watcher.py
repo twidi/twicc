@@ -127,6 +127,8 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
     discriminated solely by that field.
     """
 
+    consumer_lane_name = 'session-change-consumer:codex'
+
     def __init__(self) -> None:
         super().__init__()
         # Resolved at instantiation (``get_watcher()`` creates the singleton

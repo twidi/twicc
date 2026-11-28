@@ -87,6 +87,8 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
     directory referenced by the project disappears.
     """
 
+    consumer_lane_name = 'session-change-consumer:claude_code'
+
     def __init__(self) -> None:
         super().__init__()
         # Resolved at instantiation (``get_watcher()`` creates the singleton

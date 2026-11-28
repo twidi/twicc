@@ -16,6 +16,7 @@ import logging
 import threading
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 from asgiref.sync import SyncToAsync, sync_to_async
@@ -29,18 +30,25 @@ pytestmark = pytest.mark.asyncio
 WAIT = 5
 
 
-def _observe() -> tuple[str, str | None]:
-    """Run on the sync thread: its name and the provider tag a log record gets there."""
+class Observed(NamedTuple):
+    thread_name: str
+    thread_ident: int
+    provider: str | None
+
+
+def _observe() -> Observed:
+    """Run on the sync thread: its name and ident, and the provider tag a log record gets there."""
     record = logging.LogRecord("probe", logging.INFO, __file__, 0, "probe", None, None)
     ProviderFilter().filter(record)
-    return threading.current_thread().name, record.provider
+    thread = threading.current_thread()
+    return Observed(thread.name, thread.ident, record.provider)
 
 
 class Recorder:
     """Collects what each probe saw: the sync thread, the provider tag and the probe's task."""
 
     def __init__(self, expected: int) -> None:
-        self.seen: list[tuple[str, str]] = []
+        self.seen: list[Observed] = []
         self.tasks: list[asyncio.Task] = []
         self.expected = expected
         self.complete = asyncio.Event()
@@ -55,6 +63,11 @@ class Recorder:
 async def orchestrator_task_probe(recorder: Recorder) -> None:
     """A module-level coroutine: ``_create_task`` names its lane after this qualified name."""
     await recorder.probe()
+
+
+async def _until(predicate: Callable[[], bool]) -> None:
+    while not predicate():
+        await asyncio.sleep(0.01)
 
 
 def _registry():
@@ -118,14 +131,26 @@ async def _statistics(recorder, monkeypatch, tmp_path):
     return consumer.close
 
 
+def _watcher_class(watcher_path: str):
+    from importlib import import_module
+
+    module_name, class_name = watcher_path.rsplit(".", 1)
+    return getattr(import_module(module_name), class_name)
+
+
+async def _shut_down_watcher(watcher) -> None:
+    watcher.stop_watcher()
+    await watcher._drain_changes()
+
+
 def _session_change_consumer(watcher_path: str) -> Case:
     async def case(recorder, monkeypatch, tmp_path):
-        from importlib import import_module
-
-        module_name, class_name = watcher_path.rsplit(".", 1)
-        watcher_class = getattr(import_module(module_name), class_name)
+        watcher_class = _watcher_class(watcher_path)
         monkeypatch.setattr(watcher_class, "_consume_changes", recorder.probe)
-        watcher_class()._ensure_consumer()
+        watcher = watcher_class()
+        watcher.prepare_start()
+        watcher._ensure_consumer()
+        return lambda: _shut_down_watcher(watcher)
 
     return case
 
@@ -137,12 +162,28 @@ async def _mcp_events_writer(recorder, monkeypatch, tmp_path):
     EventsRuntime(data_dir=str(tmp_path))._ensure_writer()
 
 
-async def _mcp_events_delivery(recorder, monkeypatch, tmp_path):
+def _post_from_a_plain_thread(runtime, emission) -> None:
+    """Post as the events worker does: from a plain thread, whose context is empty."""
+    poster = threading.Thread(target=runtime.post_emission, args=(emission,))
+    poster.start()
+    poster.join(WAIT)
+
+
+async def _started_runtime(recorder, monkeypatch, tmp_path):
     from twicc.mcp.events.runtime import EventsRuntime
 
+    # No events worker thread: the test posts the emissions itself.
+    monkeypatch.setattr(EventsRuntime, "_start_worker", lambda self: None)
     runtime = EventsRuntime(data_dir=str(tmp_path))
     monkeypatch.setattr(runtime.delivery, "deliver", recorder.probe)
-    runtime._start_delivery(SimpleNamespace(state_writes=()))
+    await runtime.start()
+    return runtime
+
+
+async def _mcp_events_delivery(recorder, monkeypatch, tmp_path):
+    runtime = await _started_runtime(recorder, monkeypatch, tmp_path)
+    _post_from_a_plain_thread(runtime, SimpleNamespace(state_writes=()))
+    return runtime.close
 
 
 # (id, case, the lanes the probes run on in order, the provider tag they keep or None)
@@ -193,10 +234,10 @@ async def test_root_runs_on_its_named_lane(lane_db, monkeypatch, tmp_path, case,
         close_thread_lane(foreign)
 
     assert len(recorder.seen) == len(lanes)
-    for (thread_name, tag), lane in zip(recorder.seen, lanes):
-        assert thread_name.startswith(f"{THREAD_NAME_PREFIX}{lane}_"), (thread_name, lane)
+    for observed, lane in zip(recorder.seen, lanes):
+        assert observed.thread_name.startswith(f"{THREAD_NAME_PREFIX}{lane}_"), (observed, lane)
         if provider is not None:
-            assert tag == provider
+            assert observed.provider == provider
 
 
 async def test_orchestrator_task_keeps_the_provider_tag(lane_db):
@@ -220,6 +261,61 @@ async def test_orchestrator_task_keeps_the_provider_tag(lane_db):
     finally:
         close_thread_lane(foreign)
 
-    [(thread_name, tag)] = recorder.seen
-    assert thread_name.startswith(f"{THREAD_NAME_PREFIX}orchestrator_task_probe_")
-    assert tag == "claude_code"
+    [observed] = recorder.seen
+    assert observed.thread_name.startswith(f"{THREAD_NAME_PREFIX}orchestrator_task_probe_")
+    assert observed.provider == "claude_code"
+
+
+@pytest.mark.parametrize("watcher_path", [
+    "twicc.providers.claude_code.sessions_watcher.ClaudeCodeSessionsWatcher",
+    "twicc.providers.codex.sessions_watcher.CodexSessionsWatcher",
+])
+async def test_consumer_bursts_share_one_lane_per_watcher_lifecycle(lane_db, tmp_path, watcher_path):
+    from twicc.providers.sessions_watcher import SessionChangeResult
+
+    watcher = _watcher_class(watcher_path)()
+    recorder = Recorder(expected=2)
+    path = tmp_path / "session.jsonl"
+
+    async def process(change, filename, layer):
+        await recorder.probe()
+        return SessionChangeResult("drained", watcher._queue.source_generation(path), path.stat().st_size)
+
+    watcher._process_change = process
+    watcher.prepare_start()
+    lane = watcher._consumer_lane
+    consumers = []
+    for burst in (b"{}\n", b"{}\n{}\n"):
+        path.write_bytes(burst)
+        await asyncio.wait_for(watcher.process_path(path), WAIT)
+        # The consumer ends when its queue is idle: the next burst restarts it.
+        consumers.append(watcher._consumer_task)
+        await asyncio.wait_for(watcher._consumer_task, WAIT)
+    await _shut_down_watcher(watcher)
+
+    assert consumers[0] is not consumers[1]
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}{watcher.consumer_lane_name}_")
+    assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
+    assert lane.closed and watcher._consumer_lane is lane
+
+
+async def test_event_deliveries_share_one_lane_per_runtime(lane_db, monkeypatch, tmp_path):
+    recorder = Recorder(expected=2)
+    runtime = await _started_runtime(recorder, monkeypatch, tmp_path)
+    lane = runtime.delivery_lane
+    try:
+        for count in (1, 2):
+            # One delivery at a time: the second starts after the first ended.
+            _post_from_a_plain_thread(runtime, SimpleNamespace(state_writes=()))
+            await asyncio.wait_for(_until(lambda count=count: len(recorder.tasks) == count), WAIT)
+            await asyncio.wait_for(recorder.tasks[-1], WAIT)
+        assert not lane.closed
+    finally:
+        await runtime.close()
+
+    first, second = recorder.seen
+    assert first.thread_name.startswith(f"{THREAD_NAME_PREFIX}mcp-events-delivery_")
+    assert (first.thread_name, first.thread_ident) == (second.thread_name, second.thread_ident)
+    assert recorder.tasks[0] is not recorder.tasks[1]
+    assert lane.closed

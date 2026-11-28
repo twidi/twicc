@@ -65,7 +65,7 @@ from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarg
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.shared_file_watch import watch_directory
 from twicc.sync_diagnostics import log_slow, sync_timing_context
-from twicc.thread_lanes import thread_lane_task
+from twicc.thread_lanes import ThreadLane, close_thread_lane, open_thread_lane, spawn_in_thread_lane
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.subagent_roots import resolve_flat_parent_id
 from twicc.workspaces import auto_add_project_to_workspaces
@@ -477,6 +477,10 @@ class BaseSessionsWatcher:
     # evaluated at import (the provider home is configurable per instance).
     projects_dir: Path
 
+    # The consumer's lane name. Each provider subclass adds its provider:
+    # ``session-change-consumer:<provider>``.
+    consumer_lane_name = 'session-change-consumer'
+
     def __init__(self) -> None:
         self.timeline_since = timezone.now()
         self._stop_event: asyncio.Event | None = None
@@ -488,6 +492,8 @@ class BaseSessionsWatcher:
         self._channel_layer = None
         self._queue = SessionChangeQueue()
         self._consumer_task: asyncio.Task | None = None
+        # One lane per lifecycle for every consumer pass (see ``_ensure_consumer``).
+        self._consumer_lane: ThreadLane | None = None
         self._wake_tasks: set[asyncio.Task] = set()
         from twicc.providers.launcher_lookup import LauncherLookupResolver
         self._launcher_resolver = LauncherLookupResolver(on_resolved=self._broadcast_resolved_launcher_links)
@@ -1424,7 +1430,12 @@ class BaseSessionsWatcher:
         The previous lifecycle must have drained. Preparation admits pending
         notifications without starting a consumer before search is ready.
         Calling this again at watcher startup preserves those notifications.
+
+        It also opens the lifecycle's consumer lane, closed by
+        :meth:`_drain_changes` once the consumer has drained.
         """
+        if self._consumer_lane is None or self._consumer_lane.closed:
+            self._consumer_lane = open_thread_lane(self.consumer_lane_name)
         if not self._queue.closed:
             return
         if (not self._queue.idle or self._channel_layer is not None
@@ -1509,7 +1520,12 @@ class BaseSessionsWatcher:
                 self._channel_layer = None
 
     async def _drain_changes(self) -> None:
-        """Shield admitted callbacks from repeated producer cancellation."""
+        """Shield admitted callbacks from repeated producer cancellation.
+
+        Closes the consumer lane once the consumer has drained. The closed
+        lane stays referenced: a consumer started after it runs in a new
+        lane, closed when that consumer ends (see ``spawn_in_thread_lane``).
+        """
         for task in self._wake_tasks:
             task.cancel()
         tasks = list(self._wake_tasks)
@@ -1520,6 +1536,7 @@ class BaseSessionsWatcher:
             tasks.append(self._consumer_task)
         if not tasks:
             self._pending_source_releases.clear()
+            close_thread_lane(self._consumer_lane)
             return
         drain = asyncio.gather(*tasks, return_exceptions=True)
         cancelled = False
@@ -1529,28 +1546,23 @@ class BaseSessionsWatcher:
             except asyncio.CancelledError:
                 cancelled = True
         drain.result()
+        close_thread_lane(self._consumer_lane)
         self._pending_source_releases.clear()
         self._pending_launcher_lookups.clear()
         self._launcher_resolver_task = None
         if cancelled:
             raise asyncio.CancelledError
 
-    def _consumer_lane_name(self) -> str:
-        """The consumer's lane name: ``session-change-consumer:<provider>``.
-
-        The base class has no compute (tests drive it directly): its lane has no provider suffix.
-        """
-        try:
-            provider = self.get_compute().provider.value
-        except NotImplementedError:
-            return 'session-change-consumer'
-        return f'session-change-consumer:{provider}'
-
     def _ensure_consumer(self) -> None:
         if self._consumer_task is None or self._consumer_task.done():
-            # Also re-created from other roots (Claude title worker, DB writer): its own lane.
-            self._consumer_task = thread_lane_task(
-                self._consumer_lane_name(), self._consume_changes(), task_name='session-change-consumer',
+            # The consumer ends when its queue is idle and restarts at the next
+            # change: every pass of a lifecycle runs on the same lane. A consumer
+            # started before any lifecycle (``process_path`` on a watcher never
+            # started) opens that lane here; the next drain closes it.
+            if self._consumer_lane is None:
+                self._consumer_lane = open_thread_lane(self.consumer_lane_name)
+            self._consumer_task = spawn_in_thread_lane(
+                self._consumer_lane, self._consume_changes(), name='session-change-consumer',
             )
 
     def _enqueue(self, path: Path, change: Change) -> None:
