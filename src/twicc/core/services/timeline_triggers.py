@@ -5,9 +5,10 @@ kept", §8 performance rules).
 
 A ``cron`` / ``wakeup`` announcement does not carry its prompt: the prompt is only in the JSONL line named by its
 ``command_uuid``. The agent records that uuid in :data:`LINE_EXPECTATIONS` when the announcement becomes pending.
-The live slice (:func:`capture_trigger_lines`) meets the line and either keeps its text for the turn-opening
-transaction, or, when the agent already armed the expectation (``turn.started`` committed without the text),
-writes the entry itself. The expectation ends when the entry commits ("Written means committed").
+The live slice (:func:`capture_trigger_lines`) meets the line and keeps its text, for the turn-opening
+transaction or for itself. Once the agent armed the expectation (``turn.started`` committed without the text, or a
+fire that opens no turn: a standalone entry), the next slice that finds the text writes the entry. The expectation
+ends when the entry commits ("Written means committed").
 """
 
 from __future__ import annotations
@@ -80,14 +81,18 @@ def record_turn_trigger(write: TriggerWrite, *, text: str | None) -> TimelineEve
 
 
 class _Expectation(NamedTuple):
-    """One expected prompt line: its text once the slice met it, and the write once the agent armed it."""
+    """One expected prompt line: its text once the slice met it, and the write once the agent armed it.
+
+    ``met`` tells a line met with an empty prompt (``text`` None) from a line not met yet.
+    """
 
     text: str | None = None
+    met: bool = False
     write: TriggerWrite | None = None
 
 
 class LineMeeting(NamedTuple):
-    """An armed line met by the slice: write the entry with ``text``."""
+    """An armed line whose text the slice holds: write the entry with ``text``."""
 
     write: TriggerWrite
     text: str | None
@@ -97,7 +102,8 @@ class LineExpectations:
     """Expected cron / wake-up prompt lines, per ``(session_id, line_uuid)`` (spec §6, "Writing"; §8).
 
     Process-wide. One lock guards the state. Each entry ends at its commit, when its announcement is dropped,
-    or at the next turn opening (the agent calls :meth:`discard` / :meth:`discard_many`).
+    at the next turn opening, or at the end of the agent's process (the agent calls :meth:`discard` /
+    :meth:`discard_many`).
     """
 
     def __init__(self) -> None:
@@ -113,6 +119,12 @@ class LineExpectations:
         """Start expecting a line. An existing expectation keeps its text and write."""
         with self._lock:
             self._by_session.setdefault(session_id, {}).setdefault(line_uuid, _Expectation())
+
+    def expected_among(self, session_id: str, line_uuids: Iterable[str]) -> set[str]:
+        """The given lines the session still expects (the others ended, e.g. their entry committed)."""
+        with self._lock:
+            lines = self._by_session.get(session_id)
+            return set() if lines is None else {line_uuid for line_uuid in line_uuids if line_uuid in lines}
 
     def discard(self, session_id: str, line_uuid: str) -> None:
         """Stop expecting a line (no-op when not expected)."""
@@ -135,18 +147,23 @@ class LineExpectations:
             expectation = self._by_session.get(session_id, {}).get(line_uuid)
             return None if expectation is None else expectation.text
 
-    def arm(self, session_id: str, line_uuid: str, write: TriggerWrite) -> None:
-        """Hand the write to the slice: it writes the entry when it meets the line. No-op when not expected."""
+    def arm(self, session_id: str, line_uuid: str, write: TriggerWrite) -> bool:
+        """Hand the write to the slice: the next slice that holds the line's text writes the entry.
+
+        Returns whether the line was armed: a line no longer expected is a no-op (False).
+        """
         with self._lock:
             lines = self._by_session.get(session_id)
-            if lines is not None and line_uuid in lines:
-                lines[line_uuid] = lines[line_uuid]._replace(write=write)
+            if lines is None or line_uuid not in lines:
+                return False
+            lines[line_uuid] = lines[line_uuid]._replace(write=write)
+            return True
 
     def meet(self, session_id: str, line_uuid: str, text_of: Callable[[], str]) -> LineMeeting | None:
-        """The slice met a line. Unexpected → None. Not armed → keep its text, None. Armed → the meeting.
+        """The slice met a line: keep its text. Unexpected or not armed → None. Armed → the meeting.
 
-        ``text_of`` runs only for an expected line. An armed write is handed out at every call: the expectation
-        ends only when the slice transaction commits, so a rolled-back slice gets it again at its retry.
+        ``text_of`` runs only for an expected line. The slice writes through :meth:`ready`, which also hands out
+        the armed lines met by an earlier slice.
         """
         with self._lock:
             lines = self._by_session.get(session_id)
@@ -154,10 +171,24 @@ class LineExpectations:
             if expectation is None:
                 return None
             text = text_of() or None
-            if expectation.write is None:
-                lines[line_uuid] = expectation._replace(text=text)
-                return None
-            return LineMeeting(write=expectation.write, text=text)
+            lines[line_uuid] = expectation._replace(text=text, met=True)
+            return None if expectation.write is None else LineMeeting(write=expectation.write, text=text)
+
+    def ready(self, session_id: str) -> tuple[tuple[str, LineMeeting], ...]:
+        """The session's armed lines whose text a slice already captured, in expectation order.
+
+        A ready write is handed out at every call: the expectation ends only when the slice transaction commits,
+        so a rolled-back slice gets it again at its retry.
+        """
+        with self._lock:
+            lines = self._by_session.get(session_id)
+            if lines is None:
+                return ()
+            return tuple(
+                (line_uuid, LineMeeting(write=expectation.write, text=expectation.text))
+                for line_uuid, expectation in lines.items()
+                if expectation.met and expectation.write is not None
+            )
 
 
 LINE_EXPECTATIONS = LineExpectations()
@@ -184,21 +215,22 @@ def capture_trigger_lines(session_id: str, records: Sequence[tuple]) -> None:
     """Match the slice's parsed ``(item, parsed)`` records against the session's expected lines.
 
     In memory only, and skipped at once when the session expects nothing (spec §8). Call inside the slice
-    transaction, which already holds the writer: an armed line is written there once, and its expectation ends
-    on commit; a rollback keeps it armed for the retry.
+    transaction, which already holds the writer. Every armed line whose text is captured is written there once,
+    whether this batch or an earlier slice met it ("armed + text present → written at the next slice"); its
+    expectation ends on commit, and a rollback keeps it armed for the retry.
     """
     if not LINE_EXPECTATIONS.has(session_id):
         return
-    # One write per call: a uuid met twice in the batch is skipped. Each slice commits its own transaction,
-    # which discards the expectation, so a later slice never meets a written uuid again.
+    # A uuid met twice in the batch is parsed once.
     met: set[str] = set()
     for _item, parsed in records:
         line_uuid = parsed.get("uuid") if isinstance(parsed, dict) else None
         if not line_uuid or line_uuid in met:
             continue
         met.add(line_uuid)
-        meeting = LINE_EXPECTATIONS.meet(session_id, line_uuid, lambda parsed=parsed: prompt_text(parsed))
-        if meeting is None:
-            continue
+        LINE_EXPECTATIONS.meet(session_id, line_uuid, lambda parsed=parsed: prompt_text(parsed))
+    # One write per uuid per call. Each slice commits its own transaction, which discards the expectation, so a
+    # later slice never writes a committed uuid again.
+    for line_uuid, meeting in LINE_EXPECTATIONS.ready(session_id):
         record_turn_trigger(meeting.write, text=meeting.text)
         transaction.on_commit(lambda line_uuid=line_uuid: LINE_EXPECTATIONS.discard(session_id, line_uuid))

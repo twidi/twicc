@@ -191,6 +191,52 @@ def test_rolled_back_slice_keeps_the_armed_write_for_the_retry(session, django_c
     assert not LINE_EXPECTATIONS.has(session.id)
 
 
+def test_armed_line_already_met_is_written_at_the_next_slice(session, django_capture_on_commit_callbacks):
+    """Armed + text present → written at the next slice, even when that slice does not meet the line."""
+    LINE_EXPECTATIONS.expect(session.id, "u1")
+    # Met before the arming: the text is kept, nothing is written.
+    capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("u1", "Scheduled check"))])
+    assert trigger_events(session) == []
+    cause = TriggerCause(source=TriggerSource.CRON, line_uuid="u1", key="u1")
+    LINE_EXPECTATIONS.arm(session.id, "u1", make_write(session, cause))
+
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [(SimpleNamespace(line_num=2), user_line("other", "Not the prompt"))])
+
+    (event,) = trigger_events(session)
+    assert event.data["text"] == "Scheduled check"
+    assert not LINE_EXPECTATIONS.has(session.id)
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [])
+    assert len(trigger_events(session)) == 1
+
+
+def test_armed_line_met_with_an_empty_prompt_is_written_without_text(session, django_capture_on_commit_callbacks):
+    LINE_EXPECTATIONS.expect(session.id, "u1")
+    capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("u1", "   "))])
+    cause = TriggerCause(source=TriggerSource.WAKEUP, line_uuid="u1", key="u1")
+    LINE_EXPECTATIONS.arm(session.id, "u1", make_write(session, cause))
+
+    with django_capture_on_commit_callbacks(execute=True):
+        capture_trigger_lines(session.id, [])
+
+    (event,) = trigger_events(session)
+    assert event.data["source"] == "wakeup"
+    assert "text" not in event.data
+    assert not LINE_EXPECTATIONS.has(session.id)
+
+
+def test_capture_with_only_unmet_expectations_makes_no_query(session, django_assert_num_queries):
+    record = armed_cron(session)  # Armed, never met.
+    LINE_EXPECTATIONS.expect(session.id, "u2")
+    capture_trigger_lines(session.id, [(SimpleNamespace(line_num=1), user_line("u2", "Met, not armed"))])
+
+    with django_assert_num_queries(0):
+        capture_trigger_lines(session.id, [(record[0], user_line("other", "Not the prompt"))])
+
+    assert trigger_events(session) == []
+
+
 def test_empty_prompt_text_is_absent(session, django_capture_on_commit_callbacks):
     LINE_EXPECTATIONS.expect(session.id, "u1")
     context_only = "<twicc:context>\nsession: abc\n</twicc:context>\n"
