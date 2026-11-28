@@ -256,9 +256,13 @@ def capture_pane(session_id: str) -> str | None:
 # always does). Edit-diff rules use "╌" and box borders start/end with
 # "╭"/"╮"/"╰"/"╯" — none match. Checked with search(), not match(): the
 # first alternative is ^-anchored, the second matches at end of line.
+# A title too long for the pane is cut with an ellipsis and keeps a SINGLE
+# trailing dash (" Fix the… ─"), whatever the width — verified on CLI
+# 2.1.332 at 80 and 160 columns: the third alternative accepts exactly that
+# cut form ("…", one space, one dash at the end of the line).
 # The bare chevron may be followed by a non-breaking space (\xa0), which
 # \s covers in unicode mode.
-_COMPOSER_BORDER_RE = re.compile(r"^\s*─{4,}|─{2,}\s*$")
+_COMPOSER_BORDER_RE = re.compile(r"^\s*─{4,}|─{2,}\s*$|… ─\s*$")
 _EMPTY_COMPOSER_RE = re.compile(r"^❯\s*$")
 
 
