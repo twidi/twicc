@@ -105,7 +105,10 @@ Its rule "do not route subagents into the top-level session list" still holds.
   the same values twice, or none, is harmless.
 - Size: a normal batch carries 1 to 3 rows (< 400 bytes). A repricing or a
   compute-version bump of a large tree can carry thousands of rows once (about
-  2 MB for the whole database): still far below today's fan-out.
+  2 MB for the whole database): still far below today's fan-out. The row dicts
+  are built on the statistics reader thread, and `sessions` goes out in frames
+  of at most 1,000 rows; every frame repeats the batch's `root_ids` and
+  `project_ids`, and all of them precede `activity_updated`.
 
 ### 4.2 Frontend: apply the costs
 
