@@ -67,6 +67,17 @@ test('applyStatisticsCosts patches only the rows in the store, with the row rule
     assert.deepEqual(updateCalls, [], 'no partial row goes through updateSession')
 })
 
+test('several statistics_updated frames: the rows of every frame are patched and recorded', () => {
+    const { store } = fixture({ sessions: { a: { ...copy(base), id: 'a' }, b: { ...copy(base), id: 'b' } } })
+    const requestStartedAt = performance.now()
+    store.applyStatisticsCosts([{ id: 'a', self_cost: 4, subagents_cost: 0, total_cost: 4 }])
+    store.applyStatisticsCosts([{ id: 'b', self_cost: 5, subagents_cost: 1, total_cost: 6 }])
+    assert.deepEqual([store.sessions.a.self_cost, store.sessions.a.subagents_cost, store.sessions.a.total_cost], [4, null, 4])
+    assert.deepEqual([store.sessions.b.self_cost, store.sessions.b.subagents_cost, store.sessions.b.total_cost], [5, 1, 6])
+    assert.deepEqual(statisticsCosts.recordedCostsFor('a', requestStartedAt), { self_cost: 4, subagents_cost: 0, total_cost: 4 })
+    assert.deepEqual(statisticsCosts.recordedCostsFor('b', requestStartedAt), { self_cost: 5, subagents_cost: 1, total_cost: 6 })
+})
+
 test('a payload for an absent session, then an older response: the row gets the payload costs and the other fields', () => {
     const { store } = fixture({ sessions: {} })
     const requestStartedAt = performance.now()

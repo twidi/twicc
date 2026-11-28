@@ -57,6 +57,17 @@ test('statistics_updated applies the pushed costs and reads nothing', () => {
     assert.deepEqual(calls, [['applyStatisticsCosts', [[]]]])
 })
 
+test('a payload split into several statistics_updated frames applies the rows of every frame', () => {
+    const code = wsCase('statistics_updated')
+    const calls = []
+    const store = { applyStatisticsCosts: (...args) => calls.push(args) }
+    const run = new Function('store', 'msg', `switch (msg.type) { ${code} }`)
+    const frames = [[{ id: 'a', self_cost: 1, subagents_cost: 0, total_cost: 1 }],
+        [{ id: 'b', self_cost: 2, subagents_cost: 0, total_cost: 2 }]]
+    for (const sessions of frames) run(store, { type: 'statistics_updated', root_ids: ['root'], project_ids: ['p'], sessions })
+    assert.deepEqual(calls, frames.map(sessions => [sessions]))
+})
+
 test('the per-root statistics fan-out is gone', () => {
     assert.equal(module.refreshStatisticsSessions, undefined)
     assert.doesNotMatch(wsSource, /refreshStatisticsSessions/)

@@ -274,7 +274,10 @@ def test_the_notification_read_runs_on_the_statistics_reader(admitted, monkeypat
 
     def read_notified_costs(session_ids):
         threads.append(threading.current_thread().name)
-        return original(session_ids)
+        rows = original(session_ids)
+        # The payload dicts are built here, on the reader thread.
+        assert rows and all(type(row) is dict for row in rows)
+        return rows
     monkeypatch.setattr(statistics_runtime, 'read_notified_costs', read_notified_costs)
 
     async def runs(run):
@@ -282,3 +285,53 @@ def test_the_notification_read_runs_on_the_statistics_reader(admitted, monkeypat
     run_batches(runs)
     assert len(threads) == 1
     assert threads[0].startswith('statistics-reader')
+
+
+def test_read_notified_costs_builds_the_payload_dicts(db):
+    """The rows leave the reader thread as payload dicts: the event loop converts nothing."""
+    from twicc.core.models import Session
+    from twicc.providers.statistics_runtime import read_notified_costs
+
+    make_tree()
+    Session.objects.filter(pk='root').update(self_cost=Decimal('1.5'), subagents_cost=Decimal(0),
+                                             total_cost=Decimal('1.5'))
+    rows = read_notified_costs(('root', 'child', 'missing'))
+    assert all(type(row) is dict for row in rows)
+    assert list(rows) == [row('child', None, None, None), row('root', 1.5, 0.0, 1.5)]
+
+
+def test_a_large_payload_is_split_into_frames_of_at_most_1000_rows(monkeypatch):
+    """2,500 rows: three ``statistics_updated`` frames, each row once, each frame with the same ids."""
+    from twicc.providers import db_writer
+    from twicc.providers import statistics_publication as publication
+
+    sent = []
+
+    class Layer:
+        async def group_send(self, group, message):
+            sent.append((group, message['data']))
+
+    async def broadcast(_id):
+        pass
+    monkeypatch.setattr('channels.layers.get_channel_layer', lambda: Layer())
+    monkeypatch.setattr(db_writer, 'broadcast_session_updated', broadcast)
+    monkeypatch.setattr(db_writer, '_broadcast_project_updated', broadcast)
+    rows = tuple(row(f's{index:05d}', 1.0, None, 1.0) for index in range(2500))
+
+    asyncio.run(publication.notify_statistics_published(('root', 'root'), ('p',), (), sessions=rows,
+                                                        activity_project_ids=('p',)))
+    frames = [data for _group, data in sent if data['type'] == 'statistics_updated']
+    assert [len(data['sessions']) for data in frames] == [1000, 1000, 500]
+    for data in frames:
+        assert data['root_ids'] == ['root'] and data['project_ids'] == ['p']
+    sent_rows = [session for data in frames for session in data['sessions']]
+    # The very dicts read on the reader thread: no conversion on the loop.
+    assert len(sent_rows) == len(rows) and all(a is b for a, b in zip(sent_rows, rows))
+    assert [data['type'] for _group, data in sent][-1] == 'activity_updated'
+
+    sent.clear()
+    asyncio.run(publication.notify_statistics_published(('root',), ('p',), (), sessions=rows[:1000]))
+    assert [len(data['sessions']) for _group, data in sent if data['type'] == 'statistics_updated'] == [1000]
+    sent.clear()
+    asyncio.run(publication.notify_statistics_published(('root',), ('p',), ()))
+    assert [data['sessions'] for _group, data in sent if data['type'] == 'statistics_updated'] == [[]]

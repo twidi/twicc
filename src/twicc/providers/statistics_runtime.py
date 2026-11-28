@@ -28,9 +28,12 @@ def _workflow_owners(workflow_ids):
     return tuple(Workflow.objects.filter(pk__in=workflow_ids).values_list('session_id', flat=True).distinct())
 
 
-def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[publication.NotifiedCosts, ...]:
+def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[dict, ...]:
     """The current costs of the visible sessions among ``session_ids``, sorted by id.
 
+    Each row is the ``statistics_updated`` payload dict (``id``, ``self_cost``,
+    ``subagents_cost``, ``total_cost``), built here on the reader thread: tens of
+    thousands of rows must not be converted on the event loop.
     0 stays 0 and NULL stays None. Only roots can be hidden: their subagents stay in.
     """
     from twicc.core.models import Session
@@ -39,8 +42,8 @@ def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[publication.Notif
         return float(value) if value is not None else None
     rows = Session.objects.filter(pk__in=session_ids, hidden=False).order_by('id').values_list(
         'id', 'self_cost', 'subagents_cost', 'total_cost')
-    return tuple(publication.NotifiedCosts(sid, number(own), number(subagents), number(total))
-                 for sid, own, subagents, total in rows)
+    return tuple({'id': sid, 'self_cost': number(own), 'subagents_cost': number(subagents),
+                  'total_cost': number(total)} for sid, own, subagents, total in rows)
 
 
 def _acknowledge(max_id):

@@ -1,7 +1,6 @@
 """Publish prepared replacements through bounded background writer transactions."""
 import asyncio
 from decimal import Decimal
-from typing import NamedTuple
 
 from django.db import connection, transaction
 
@@ -10,14 +9,10 @@ from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.statistics_prepare import ActivityValues, PreparedTreeCosts
 
 SESSION_PUBLICATION_LIMIT = 256
-
-
-class NotifiedCosts(NamedTuple):
-    """The costs of one session as the database holds them when the batch is notified."""
-    id: str
-    self_cost: float | None
-    subagents_cost: float | None
-    total_cost: float | None
+#: Most cost rows in one ``statistics_updated`` frame. The in-memory channel layer
+#: deep-copies a message once per member of ``updates``, on the event loop: a
+#: bounded frame bounds each copy, and the loop runs other work between frames.
+STATISTICS_FRAME_ROWS = 1000
 
 
 class BackgroundInvalidated(RuntimeError):
@@ -165,11 +160,14 @@ async def publish_workflow_cost(workflow_id: int, cost: Decimal, phases_cost: di
 
 async def notify_statistics_published(
     root_ids: tuple[str, ...], project_ids: tuple[str, ...], workflow_owner_ids: tuple[str, ...],
-    sessions: tuple[NotifiedCosts, ...] = (), activity_project_ids: tuple[str, ...] = (),
+    sessions: tuple[dict, ...] = (), activity_project_ids: tuple[str, ...] = (),
 ) -> None:
     """Notify clients after derived publication, before queue acknowledgement.
 
     ``sessions``: the costs of the changed sessions, so clients apply them without a read.
+    The payload dicts of ``read_notified_costs``, sent as they are (built on the reader
+    thread, never on the loop). More than ``STATISTICS_FRAME_ROWS`` rows go out in
+    several ``statistics_updated`` frames, each with the same ``root_ids`` and ``project_ids``.
     ``activity_project_ids``: the projects of the batch's daily rows.
     """
     from channels.layers import get_channel_layer
@@ -184,12 +182,16 @@ async def notify_statistics_published(
         await layer.group_send('updates', {'type': 'broadcast', 'data': {
             'type': 'workflow_changed', 'session_id': owner_id,
         }})
-    await layer.group_send('updates', {'type': 'broadcast', 'data': {
-        'type': 'statistics_updated', 'root_ids': list(dict.fromkeys(root_ids)),
-        'project_ids': list(dict.fromkeys(project_ids)),
-        # A raw NamedTuple goes out as an array: send each row as an object.
-        'sessions': [row._asdict() for row in sessions],
-    }})
+    unique_roots = list(dict.fromkeys(root_ids))
+    unique_projects = list(dict.fromkeys(project_ids))
+    # One frame even without a row: ``root_ids`` and ``project_ids`` keep their meaning.
+    for start in range(0, max(len(sessions), 1), STATISTICS_FRAME_ROWS):
+        if start:
+            await asyncio.sleep(0)
+        await layer.group_send('updates', {'type': 'broadcast', 'data': {
+            'type': 'statistics_updated', 'root_ids': unique_roots, 'project_ids': unique_projects,
+            'sessions': list(sessions[start:start + STATISTICS_FRAME_ROWS]),
+        }})
     await layer.group_send('updates', {'type': 'broadcast', 'data': {
         'type': 'activity_updated', 'project_ids': list(dict.fromkeys(activity_project_ids)),
     }})
