@@ -192,8 +192,8 @@ async function fetchDailyActivity() {
 
 // The graph reads only while displayed: `active` and the document is visible
 // (design 2026-11-28-statistics-refresh-traffic §8). Every read trigger but a
-// user action goes through `requestRead`: a hidden graph marks itself stale
-// and reads once when it becomes displayed.
+// user action and a `projectId` change goes through `requestRead`: a hidden
+// graph marks itself stale and reads once when it becomes displayed.
 const isDisplayed = () => props.active && isDocumentVisible()
 let stale = false
 

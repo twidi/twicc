@@ -92,8 +92,7 @@ function mountGraph({ window = new EventTarget(), gated = false, ...overrides } 
 const settle = async () => { await nextTick(); await tick(); await tick() }
 const activity = projectIds => new CustomEvent('twicc:activity-updated', { detail: { projectIds } })
 
-test('mounted real graph script refreshes on activity events and removes its listeners on unmount', async t => {
-    t.after(() => setDocumentVisibleForTests(null))
+test('mounted real graph script refreshes on activity events and removes its listeners on unmount', async () => {
     const graph = mountGraph({ active: true, gated: true })
     await settle()
     assert.deepEqual(graph.calls, ['/api/projects/p/daily-activity/'])
@@ -209,6 +208,15 @@ test('a project or workspace graph ignores a signal for none of its projects', a
     await settle()
     assert.equal(workspace.calls.length, 2, 'a shared project concerns the workspace graph')
     workspace.app.unmount()
+
+    const empty = mountGraph({ projectId: 'ws:e', projectIds: [], active: true })
+    await settle()
+    assert.equal(empty.calls.length, 1, 'the first mount reads')
+    empty.window.dispatchEvent(activity(['a']))
+    empty.window.dispatchEvent(activity([]))
+    await settle()
+    assert.equal(empty.calls.length, 1, 'a workspace graph with no project ignores every signal')
+    empty.app.unmount()
 })
 
 test('the global graph ignores a signal with no project; a signal without detail is concerned', async () => {
