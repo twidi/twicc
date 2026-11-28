@@ -9,7 +9,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEv
 import { setEventSegmentExpanded } from '../utils/chatEvents/segments.js'
 import { orderCompactItems } from '../utils/chatEvents/placement.js'
 import { refreshStatisticsHome } from '../composables/statisticsRefresh.js'
-import { recordStatisticsCosts, recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
+import { metricsCosts, recordStatisticsCosts, recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
 import {
     buildProjectActivityIndex,
     computeProjectDisplayName,
@@ -21,7 +21,7 @@ import { getRootSessions } from '../utils/rootSessions.js'
 import { getUnreadMemos } from '../utils/unreadMemos.js'
 import { getTreeRootWindows } from '../utils/treeRootWindows.js'
 import { getArchivedProjectIds, getWorktreeIdsByParent } from '../utils/projectScopes.js'
-import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun } from '../utils/agentLinkIndex'
+import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
 import { createEphemeralActions, createSendFailureActions, ephemeralFields, serializeDraftSession, isLaunchedEphemeral } from '../utils/ephemeralSessions'
@@ -1906,10 +1906,19 @@ export const useDataStore = defineStore('data', {
          * with the row rule (0 shown as null). Never creates a row and never
          * sends a partial row through `updateSession` (its side effects, and its
          * `||= {}` would create a phantom row).
+         *
+         * Also patches the cost metrics of the agents of the orchestration view
+         * (`patchAgentCosts`), with the snapshot rule (0 stays 0): a snapshot
+         * agent id is a Session id.
          * @param {Array<{id: string, self_cost: ?number, subagents_cost: ?number, total_cost: ?number}>} rows
          */
         applyStatisticsCosts(rows) {
             recordStatisticsCosts(rows)
+            const agentCosts = new Map()
+            for (const row of rows) {
+                if (row?.id && this.localState.agentLinkIndex[row.id]) agentCosts.set(row.id, metricsCosts(row))
+            }
+            if (agentCosts.size) patchAgentCosts(this.localState, agentCosts)
             const present = rows.filter(row => this.sessions[row?.id])
             if (!present.length) return
             this.$patch(state => {
@@ -5460,6 +5469,13 @@ export const useDataStore = defineStore('data', {
          * error), discarded again — every stored run state of the root is applied,
          * including the ones kept because their live stamp beat the snapshot.
          *
+         * Costs (design 2026-11-28-statistics-refresh-traffic, §4.4): an agent
+         * whose `statistics_updated` costs were recorded at or after the request
+         * start takes the recorded values in the response (its other keys, turns
+         * and context, still apply). On the `applied` outcome only, the existing
+         * rows of every agent of the response get these costs (row rule), the
+         * agents the snapshot skipped for a live stamp included.
+         *
          * @param {string} projectId - The project ID
          * @param {string} sessionId - The root session ID
          * @param {Object} [options]
@@ -5478,11 +5494,17 @@ export const useDataStore = defineStore('data', {
                 .filter(([, entry]) => entry.rootSessionId === sessionId).map(([agentId]) => agentId)
             const previous = rootRunIds()
             let outcome = 'failed'
+            let agents = []
             const refusal = captureRefusalTarget(id => this.sessions?.[id], sessionId)
             try {
+                // One start per request: a re-issue takes its own.
+                const requestStartedAt = performance.now()
                 const response = await apiFetch(`/api/projects/${projectId}/sessions/${sessionId}/subagents/`)
                 if (response.ok) {
-                    const agents = await response.json()
+                    agents = (await response.json()).map(agent => {
+                        const recorded = recordedCostsFor(agent.agent_id, requestStartedAt)
+                        return recorded ? { ...agent, ...recorded } : agent
+                    })
                     // Checked here: ``applyAgentSnapshot`` returns [] for a discard
                     // and for an empty tree alike.
                     if (this.localState.agentFetches[sessionId] !== token.generation) {
@@ -5513,6 +5535,14 @@ export const useDataStore = defineStore('data', {
                 // A run state the snapshot deleted leaves no phantom "working" state.
                 for (const agentId of previous) {
                     if (!this.localState.agentRunStates[agentId]) this.removeSyntheticProcessState(agentId)
+                }
+                // A direct patch, like `applyStatisticsCosts`: never a partial row
+                // through `updateSession`, never a new row.
+                const rows = agents.filter(agent => this.sessions[agent.agent_id] && Object.hasOwn(agent, 'total_cost'))
+                if (rows.length) {
+                    this.$patch(state => {
+                        for (const agent of rows) Object.assign(state.sessions[agent.agent_id], rowCosts(agent))
+                    })
                 }
             }
             for (const agentId of rootRunIds()) this.applyAgentRunState(agentId)

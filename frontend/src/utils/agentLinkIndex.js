@@ -1,3 +1,5 @@
+import { metricsCosts } from './statisticsCosts.js'
+
 // Shared owner-view/share-view agent cache. Roots identify trees; owners identify transcripts.
 // ``agentLoaded`` marks the roots whose ``/subagents/`` snapshot has landed, so a
 // consumer can tell "this tree has no agent" from "we don't know yet".
@@ -198,13 +200,34 @@ export function applyAgentSnapshot(state, root, agents, token) {
             // The agent's last used model ({raw, family, version}), as the session header shows it.
             model: agent.model ?? null,
             // Owner payload only (never shared): the agent's own numbers, for a
-            // tree node that has no Session row loaded.
+            // tree node that has no Session row loaded. Costs keep the snapshot
+            // rule (0 stays 0).
             metrics: Object.hasOwn(agent, 'total_cost')
-                ? { totalCost: agent.total_cost, userMessageCount: agent.user_message_count, contextUsage: agent.context_usage }
+                ? { ...metricsCosts(agent), userMessageCount: agent.user_message_count, contextUsage: agent.context_usage }
                 : undefined,
         }, false))
     }
     return applied
+}
+// The live costs of a ``statistics_updated`` payload (design
+// 2026-11-28-statistics-refresh-traffic, §5): ``costsById`` maps an agent id to
+// ``{selfCost, subagentsCost, totalCost}``. They merge into the entry's
+// ``metrics`` (created when the entry has none yet, a live link before its
+// first snapshot). Equal values keep the stored object. Changed values replace
+// it in both maps that hold it, so ``buildAgentTree`` rebuilds only that node
+// and its ancestors' wrappers. No ``agentRevisions`` stamp: a live stamp would
+// make the next snapshot skip the agent's turns, context and model.
+export function patchAgentCosts(state, costsById) {
+    for (const [agentId, costs] of costsById) {
+        const entry = state.agentLinkIndex[agentId]
+        if (!entry) continue
+        const metrics = { ...entry.metrics, ...costs }
+        if (entry.metrics && sameValue(entry.metrics, metrics)) continue
+        const value = { ...entry, metrics }
+        state.agentLinkIndex[agentId] = value
+        const map = state.agentLinks[entry.ownerSessionId]
+        if (map?.[entry.toolUseId]?.agentId === agentId) map[entry.toolUseId] = value
+    }
 }
 export function rootAgentToolLine(state, root, agentId) {
     const seen = new Set()

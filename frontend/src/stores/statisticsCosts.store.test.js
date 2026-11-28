@@ -13,6 +13,7 @@ import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 import { noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
 import * as statisticsCosts from '../utils/statisticsCosts.js'
+import { agentLinkState, patchAgentCosts, setAgentLink } from '../utils/agentLinkIndex.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
 const action = name => {
@@ -36,13 +37,13 @@ function fixture({ sessions = { s: copy(base) }, apiFetch = async () => { throw 
     statisticsCosts.resetStatisticsCosts()
     const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
         recordStatisticsCosts: statisticsCosts.recordStatisticsCosts, recordedCostsFor: statisticsCosts.recordedCostsFor,
-        rowCosts: statisticsCosts.rowCosts, apiFetch: (...args) => apiFetch(...args),
-        i18n: { global: { t: key => key } }, useSettingsStore: () => ({ isAutoUnpinOnArchive: false }) }
+        rowCosts: statisticsCosts.rowCosts, metricsCosts: statisticsCosts.metricsCosts, patchAgentCosts,
+        apiFetch: (...args) => apiFetch(...args), i18n: { global: { t: key => key } }, useSettingsStore: () => ({ isAutoUnpinOnArchive: false }) }
     const names = ['addSession', 'applyStatisticsCosts', 'async setSessionArchived']
     const actions = new Function(...Object.keys(deps), `return { ${names.map(action).join('')} }`)(...Object.values(deps))
     const updateCalls = []
     const useFixture = defineStore(`statistics-costs-${storeCount++}`, {
-        state: () => ({ sessions, localState: { agentRunStates: {}, sessions: {} } }),
+        state: () => ({ sessions, localState: { ...agentLinkState(), sessions: {} } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
             tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {},
         },
@@ -154,14 +155,14 @@ test('each request of a split first page uses its own start: a payload between t
     }
     const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate,
         recordStatisticsCosts: statisticsCosts.recordStatisticsCosts, recordedCostsFor: statisticsCosts.recordedCostsFor,
-        rowCosts: statisticsCosts.rowCosts, apiFetch, localUiError: key => new Error(key),
+        rowCosts: statisticsCosts.rowCosts, metricsCosts: statisticsCosts.metricsCosts, patchAgentCosts, apiFetch, localUiError: key => new Error(key),
         ALL_PROJECTS_ID: '__all__', isWorkspaceProjectId: () => false, extractWorkspaceId: () => null,
         sessionsLoadInFlight: new Map(), syncBaseline: { sessionMtime: (_, local) => local }, FIRST_SESSIONS_PAGE_SIZE: 30 }
     // `loadSessions` runs to the next JSDoc: its slice holds `_doLoadSessions` (and `mergePage`).
     const names = ['addSession', 'applyStatisticsCosts', 'async _fetchSessionsPage', 'async loadSessions']
     const actions = new Function(...Object.keys(deps), `return { ${names.map(action).join('')} }`)(...Object.values(deps))
     const useFixture = defineStore(`statistics-costs-${storeCount++}`, {
-        state: () => ({ sessions: {}, localState: { agentRunStates: {}, sessions: {}, projects: { p: {
+        state: () => ({ sessions: {}, localState: { ...agentLinkState(), sessions: {}, projects: { p: {
             sessionsFetched: false, sessionsLoading: false, sessionsLoadingError: false,
             hasMoreSessions: true, oldestSessionMtime: null } } } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
@@ -201,4 +202,25 @@ test('each request of a split first page uses its own start: a payload between t
     // Second page: started after the payload, it applies its own costs.
     assert.deepEqual(
         [store.sessions.b.self_cost, store.sessions.b.subagents_cost, store.sessions.b.total_cost], [9, null, 9])
+})
+
+test('applyStatisticsCosts patches the agent metrics with the snapshot rule, creates missing metrics, writes no stamp', () => {
+    const { store } = fixture()
+    const state = store.localState
+    setAgentLink(state, 'root', 'ta', { agentId: 'a', rootSessionId: 'root', startedAt: null })
+    setAgentLink(state, 'root', 'tb', { agentId: 'b', rootSessionId: 'root', startedAt: null,
+        metrics: { selfCost: 1, subagentsCost: 0, totalCost: 1, userMessageCount: 2, contextUsage: 3 } }, false)
+    const revisions = copy(state.agentRevisions), revision = state.agentRevision
+    store.applyStatisticsCosts([
+        { id: 'a', self_cost: 0, subagents_cost: 0, total_cost: 0 },
+        { id: 'b', self_cost: 2, subagents_cost: 0, total_cost: 2 },
+        { id: 'absent', self_cost: 5, subagents_cost: 0, total_cost: 5 },
+    ])
+    assert.deepEqual(copy(state.agentLinkIndex.a.metrics), { selfCost: 0, subagentsCost: 0, totalCost: 0 })
+    assert.deepEqual(copy(state.agentLinkIndex.b.metrics),
+        { selfCost: 2, subagentsCost: 0, totalCost: 2, userMessageCount: 2, contextUsage: 3 })
+    assert.strictEqual(state.agentLinks.root.tb, state.agentLinkIndex.b)
+    assert.equal(state.agentLinkIndex.absent, undefined)
+    assert.deepEqual(copy(state.agentRevisions), revisions)
+    assert.equal(state.agentRevision, revision)
 })

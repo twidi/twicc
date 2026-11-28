@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs'
 import {
     agentLinkState, beginAgentFetch, applyAgentSnapshot, markAgentStopped, markAgentIdle, staleSyntheticAgentIds,
     setAgentLink, clearAgentLinks, handleAgentEvent, runStateFromPayload, interactionFromPayload, setAgentRunState,
-    setAgentInteraction, dropRootAgentState, effectiveAgentRun,
+    setAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts,
 } from '../utils/agentLinkIndex.js'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
-import { recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
+import { metricsCosts, recordStatisticsCosts, recordedCostsFor, resetStatisticsCosts, rowCosts } from '../utils/statisticsCosts.js'
 import { withAutoDenyDeadlines } from '../utils/autoDeny.js'
 import { createVisualItemsViews } from '../utils/visualItemsViews.js'
 import {
@@ -50,7 +50,7 @@ const okResponse = agents => ({ ok: true, json: async () => agents })
  * A fake store: the sliced actions bound to a plain ``this``. ``fetches`` is a
  * queue of responses (or functions returning one) served in order to ``apiFetch``.
  */
-function makeStore({ fetches = [] } = {}) {
+function makeStore({ fetches = [], overrides = {} } = {}) {
     const urls = []
     const apiFetch = async url => {
         urls.push(url)
@@ -67,6 +67,7 @@ function makeStore({ fetches = [] } = {}) {
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
         applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts,
+        metricsCosts, patchAgentCosts, ...overrides,
     }
     const methods = new Function(...Object.keys(deps), `return { ${ACTIONS.map(action).join('')} }`)(...Object.values(deps))
     const store = Object.assign(methods, {
@@ -467,4 +468,81 @@ test('a same-state process refresh that changes the working label or tools recom
     assert.equal(recomputes, 1, 'an identical refresh does not recompute')
     store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { ...extra, active_tools: [], last_started_tool_id: null })
     assert.equal(recomputes, 2)
+})
+
+// The snapshot follows the statistics-payload rule and feeds the rows
+// (design 2026-11-28-statistics-refresh-traffic, §4.4).
+const costed = (agent, [self, subagents, total], { turns = 1, context = 10, owner = 'root' } = {}) => ({
+    ...snapshotEntry(agent, { owner, running: false }), self_cost: self, subagents_cost: subagents, total_cost: total,
+    user_message_count: turns, context_usage: context,
+})
+const rowOf = (id, self, subagents, total) => ({ id, project_id: 'p', parent_session_id: 'root', self_cost: self, subagents_cost: subagents, total_cost: total })
+const rowCostsOf = row => [row.self_cost, row.subagents_cost, row.total_cost]
+
+test('fetchSubagentsState: a payload recorded after the request start replaces the agent costs before applyAgentSnapshot', async () => {
+    resetStatisticsCosts()
+    const response = deferred()
+    const seen = []
+    const spy = (state, root, agents, token) => { seen.push(agents.map(agent => ({ ...agent }))); return applyAgentSnapshot(state, root, agents, token) }
+    const store = makeStore({ fetches: [() => response.promise], overrides: { applyAgentSnapshot: spy } })
+    // ``older`` was recorded long before the request: the response keeps its own costs.
+    recordStatisticsCosts([{ id: 'older', self_cost: 8, subagents_cost: 8, total_cost: 16 }], performance.now() - 60_000)
+    const work = store.fetchSubagentsState('p', 'root')
+    recordStatisticsCosts([{ id: 'child', self_cost: 0, subagents_cost: 5, total_cost: 5 }])
+    response.resolve(okResponse([costed('child', [1, 1, 2], { turns: 3, context: 40 }), costed('older', [9, 0, 9], { turns: 2, context: 20 })]))
+    await work
+    assert.equal(seen.length, 1)
+    const [child, older] = seen[0]
+    assert.deepEqual([child.self_cost, child.subagents_cost, child.total_cost], [0, 5, 5])
+    assert.deepEqual([child.user_message_count, child.context_usage], [3, 40], 'the other keys of the entry are kept')
+    assert.deepEqual([older.self_cost, older.subagents_cost, older.total_cost], [9, 0, 9])
+    assert.deepEqual(store.localState.agentLinkIndex.child.metrics,
+        { selfCost: 0, subagentsCost: 5, totalCost: 5, userMessageCount: 3, contextUsage: 40 })
+    assert.deepEqual(store.localState.agentLinkIndex.older.metrics,
+        { selfCost: 9, subagentsCost: 0, totalCost: 9, userMessageCount: 2, contextUsage: 20 })
+})
+test('fetchSubagentsState applied: the existing rows of every agent of the response get their costs (row rule), a live-stamped agent included', async () => {
+    resetStatisticsCosts()
+    const response = deferred()
+    const store = makeStore({ fetches: [() => response.promise] })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    store.sessions.live = rowOf('live', 1, 0, 1)
+    const childRow = store.sessions.child
+    const work = store.fetchSubagentsState('p', 'root')
+    // A live link after the request start: the snapshot skips this agent's link.
+    store.setAgentLink('root', 'spawn-live', 'live', true, 10, null, null, T1, null, 'root')
+    response.resolve(okResponse([costed('child', [0, 3, 3]), costed('live', [4, 0, 4]), costed('norow', [2, 0, 2])]))
+    await work
+    assert.equal(store.localState.agentLinkIndex.live.metrics, undefined, 'the snapshot skipped the live-stamped link')
+    assert.strictEqual(store.sessions.child, childRow, 'patched in place')
+    assert.deepEqual(rowCostsOf(store.sessions.child), [null, 3, 3])
+    assert.deepEqual(rowCostsOf(store.sessions.live), [4, null, 4])
+    assert.equal(store.sessions.norow, undefined, 'no row is created')
+    assert.equal(store.sessions.child.id, 'child')
+})
+test('fetchSubagentsState applied: a payload newer than the request reaches the rows through the adjusted response', async () => {
+    resetStatisticsCosts()
+    const response = deferred()
+    const store = makeStore({ fetches: [() => response.promise] })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    const work = store.fetchSubagentsState('p', 'root')
+    recordStatisticsCosts([{ id: 'child', self_cost: 6, subagents_cost: 0, total_cost: 6 }])
+    response.resolve(okResponse([costed('child', [1, 1, 2])]))
+    await work
+    assert.deepEqual(rowCostsOf(store.sessions.child), [6, null, 6])
+})
+test('fetchSubagentsState discarded: the response patches no row', async () => {
+    resetStatisticsCosts()
+    const older = deferred(), newer = deferred()
+    const store = makeStore({ fetches: [() => older.promise, () => newer.promise] })
+    store.sessions.child = rowOf('child', 1, 1, 2)
+    const first = store.fetchSubagentsState('p', 'root')
+    const second = store.fetchSubagentsState('p', 'root')
+    older.resolve(okResponse([costed('child', [7, 0, 7])]))
+    await first
+    assert.deepEqual(store.urls, [SUBAGENTS_URL, SUBAGENTS_URL], 'the discarded read is not re-issued')
+    assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
+    newer.resolve(okResponse([]))
+    await second
+    assert.deepEqual(rowCostsOf(store.sessions.child), [1, 1, 2])
 })

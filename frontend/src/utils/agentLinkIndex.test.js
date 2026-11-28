@@ -5,7 +5,7 @@ import {
     agentLinkState, setAgentLink, clearAgentLinks, markAgentStopped, markAgentIdle, beginAgentFetch, applyAgentSnapshot,
     rootAgentToolLine, staleSyntheticAgentIds, handleAgentEvent, buildAgentTree, hasTreeAgents,
     runKey, runStateFromPayload, interactionFromPayload, setAgentRunState, setAgentInteraction, dropRootAgentState,
-    effectiveAgentRun,
+    effectiveAgentRun, patchAgentCosts,
 } from './agentLinkIndex.js'
 
 const start = '2026-09-07T01:00:00Z'
@@ -370,4 +370,70 @@ test('null and undefined fields are not the same value: a null model replaces an
     const second = setAgentLink(state, 'root', 't', { agentId: 'child', rootSessionId: 'root', startedAt: start, model: null }, false)
     assert.notEqual(second, first)
     assert.equal(state.agentLinkIndex.child.model, null)
+})
+
+// Live agent costs from the statistics payload (design 2026-11-28-statistics-refresh-traffic, §4.4, §5).
+const costs = (selfCost, subagentsCost, totalCost) => ({ selfCost, subagentsCost, totalCost })
+const owned = { agent_id: 'child', owner_session_id: 'root', tool_use_id: 't', tool_use_line_num: 60, started_at: start, is_background: true }
+
+test('applyAgentSnapshot maps the three costs into the metrics with the snapshot rule (0 stays 0)', () => {
+    const state = agentLinkState()
+    snapshot(state, [{ ...owned, self_cost: 0, subagents_cost: null, total_cost: 0, user_message_count: 2, context_usage: 30 }])
+    assert.deepEqual(state.agentLinkIndex.child.metrics,
+        { selfCost: 0, subagentsCost: null, totalCost: 0, userMessageCount: 2, contextUsage: 30 })
+    snapshot(state, [{ ...owned, self_cost: 1.5, subagents_cost: 2, total_cost: 3.5, user_message_count: 2, context_usage: 30 }])
+    assert.deepEqual(state.agentLinkIndex.child.metrics,
+        { selfCost: 1.5, subagentsCost: 2, totalCost: 3.5, userMessageCount: 2, contextUsage: 30 })
+})
+test('applyAgentSnapshot: an entry without costs (share payload) has no metrics', () => {
+    const state = agentLinkState()
+    snapshot(state, [owned])
+    assert.equal(state.agentLinkIndex.child.metrics, undefined)
+})
+
+test('patchAgentCosts creates the metrics of an entry that has none, in both maps', () => {
+    const state = agentLinkState()
+    const before = setAgentLink(state, 'root', 't', { agentId: 'child', rootSessionId: 'root', startedAt: start })
+    patchAgentCosts(state, new Map([['child', costs(0, 0, 0)]]))
+    const after = state.agentLinkIndex.child
+    assert.notEqual(after, before)
+    assert.equal(state.agentLinks.root.t, after)
+    assert.deepEqual(after.metrics, costs(0, 0, 0))
+    assert.equal(after.agentId, 'child')
+    assert.equal(after.startedAt, start)
+})
+test('patchAgentCosts keeps the entry object when the costs are equal', () => {
+    const state = agentLinkState()
+    const entry = setAgentLink(state, 'root', 't', { agentId: 'child', rootSessionId: 'root', startedAt: start,
+        metrics: { ...costs(1, 0, 1), userMessageCount: 2, contextUsage: 3 } }, false)
+    patchAgentCosts(state, new Map([['child', costs(1, 0, 1)]]))
+    assert.equal(state.agentLinkIndex.child, entry)
+    assert.equal(state.agentLinks.root.t, entry)
+})
+test('patchAgentCosts replaces a changed entry in both maps, keeps the other metrics and writes no revision stamp', () => {
+    const state = agentLinkState()
+    const entry = setAgentLink(state, 'root', 't', { agentId: 'child', rootSessionId: 'root', startedAt: start,
+        metrics: { ...costs(1, 0, 1), userMessageCount: 2, contextUsage: 3 } }, false)
+    const sibling = setAgentLink(state, 'root', 'u', { agentId: 'sibling', rootSessionId: 'root', startedAt: start }, false)
+    const revisions = { ...state.agentRevisions }, revision = state.agentRevision
+    patchAgentCosts(state, new Map([['child', costs(2, 3, 5)], ['absent', costs(1, 1, 1)]]))
+    const after = state.agentLinkIndex.child
+    assert.notEqual(after, entry)
+    assert.equal(state.agentLinks.root.t, after)
+    assert.deepEqual(after.metrics, { ...costs(2, 3, 5), userMessageCount: 2, contextUsage: 3 })
+    assert.equal(state.agentLinkIndex.sibling, sibling, 'an agent not in the map keeps its object')
+    assert.equal(state.agentLinkIndex.absent, undefined, 'no entry is created')
+    assert.deepEqual(state.agentRevisions, revisions)
+    assert.equal(state.agentRevision, revision)
+})
+test('after patchAgentCosts, a snapshot started before the patch still applies the turns and the context', () => {
+    const state = agentLinkState()
+    snapshot(state, [{ ...owned, self_cost: 1, subagents_cost: 0, total_cost: 1, user_message_count: 1, context_usage: 10 }])
+    const token = beginAgentFetch(state, 'root')
+    patchAgentCosts(state, new Map([['child', costs(2, 0, 2)]]))
+    const applied = applyAgentSnapshot(state, 'root',
+        [{ ...owned, self_cost: 2, subagents_cost: 0, total_cost: 2, user_message_count: 4, context_usage: 40 }], token)
+    assert.equal(applied.length, 1)
+    assert.deepEqual(state.agentLinkIndex.child.metrics,
+        { ...costs(2, 0, 2), userMessageCount: 4, contextUsage: 40 })
 })

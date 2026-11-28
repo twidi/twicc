@@ -331,7 +331,8 @@ function syncNow() {
 watch([() => props.active, hasWorkingNode], syncNow, { immediate: true })
 
 // Refreshing the agent view re-reads the ``/subagents/`` snapshot: the tree itself is live over the
-// WebSocket, but the per-agent numbers it carries (cost, turns, context, model) only move with a read.
+// WebSocket, and so are the per-agent costs (``statistics_updated`` patches them), but the other
+// per-agent numbers it carries (turns, context, model) only move with a read.
 // A counter: the activation read, the "agents appeared" read and a click can overlap.
 const agentReads = ref(0)
 let agentReadIncludesAgents = false
