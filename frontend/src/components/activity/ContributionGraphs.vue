@@ -13,6 +13,7 @@ import { apiFetch } from '../../utils/api'
 import { ALL_PROJECTS_ID } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useStartupPolling } from '../../composables/useStartupPolling'
+import { isDocumentVisible } from '../../utils/statisticsReaders.js'
 import ActivityDashboard from './ActivityDashboard.vue'
 import ContributionGraph from './ContributionGraph.vue'
 import ContributionSparklines from './ContributionSparklines.vue'
@@ -33,6 +34,11 @@ const props = defineProps({
     projectIds: {
         type: Array,
         default: null,
+    },
+    /** Whether the page shows this graph (its panel is active and visible, its tab is shown). */
+    active: {
+        type: Boolean,
+        default: true,
     },
 })
 
@@ -184,17 +190,59 @@ async function fetchDailyActivity() {
     }
 }
 
-onMounted(() => {
-    window.addEventListener('twicc:activity-updated', refreshDailyActivity)
+// The graph reads only while displayed: `active` and the document is visible
+// (design 2026-11-28-statistics-refresh-traffic §8). Every read trigger but a
+// user action goes through `requestRead`: a hidden graph marks itself stale
+// and reads once when it becomes displayed.
+const isDisplayed = () => props.active && isDocumentVisible()
+let stale = false
+
+function requestRead() {
+    if (isDisplayed()) {
+        refreshDailyActivity()
+    } else {
+        stale = true
+    }
+}
+
+watch(isDisplayed, displayed => {
+    if (!displayed || !stale) return
+    stale = false
     refreshDailyActivity()
 })
-onUnmounted(() => window.removeEventListener('twicc:activity-updated', refreshDailyActivity))
+
+// `detail.projectIds`: the projects of the batch's daily keys. Every daily
+// change comes with its global key, so the global graph is concerned as soon as
+// one project is listed. An event without `detail` is concerned.
+function isConcerned(event) {
+    const changed = event.detail?.projectIds
+    if (!changed) return true
+    if (!props.projectIds && props.projectId === ALL_PROJECTS_ID) return changed.length > 0
+    const own = props.projectIds ?? [props.projectId]
+    return changed.some(id => own.includes(id))
+}
+
+function onActivityUpdated(event) {
+    if (isConcerned(event)) requestRead()
+}
+
+onMounted(() => {
+    window.addEventListener('twicc:activity-updated', onActivityUpdated)
+    window.addEventListener('twicc:statistics-stale', requestRead)
+    requestRead()
+})
+onUnmounted(() => {
+    window.removeEventListener('twicc:activity-updated', onActivityUpdated)
+    window.removeEventListener('twicc:statistics-stale', requestRead)
+})
+// A hidden graph never changes project (the panel is keyed by project) and the
+// provider filter is a user action on a displayed graph: both read directly.
 watch(() => props.projectId, refreshDailyActivity)
-watch(() => props.projectIds, refreshDailyActivity)
+watch(() => props.projectIds, requestRead)
 watch(selectedProvider, refreshDailyActivity)
 
 // Poll daily activity during startup so charts update as sessions are indexed
-useStartupPolling(refreshDailyActivity)
+useStartupPolling(requestRead)
 </script>
 
 <template>

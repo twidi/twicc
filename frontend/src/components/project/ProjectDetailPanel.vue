@@ -487,7 +487,11 @@ onBeforeUnmount(() => {
 
             <wa-tab-panel name="stats">
                 <ProjectTabNavList :project-id="projectId" />
-                <ContributionGraphs :project-id="projectId" :project-ids="statsProjectIds" />
+                <ContributionGraphs
+                    :project-id="projectId"
+                    :project-ids="statsProjectIds"
+                    :active="isActive && visible && activeTab === 'stats'"
+                />
             </wa-tab-panel>
 
             <wa-tab-panel name="files">
