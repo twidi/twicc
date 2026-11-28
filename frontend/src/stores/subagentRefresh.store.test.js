@@ -40,9 +40,11 @@ let storeCount = 0
 function fixture({ sessions = {}, localSessions = {}, agentLoaded = {}, staleSubagentRows = {} } = {}) {
     resetStatisticsCosts()
     // Each GET waits until the test answers it: `requests` holds the pending ones.
-    const requests = []
+    const requests = [], log = []
     const apiFetch = url => new Promise(resolve => {
-        requests.push({ url, id: url.split('/').filter(Boolean).pop(), resolve })
+        const id = url.split('/').filter(Boolean).pop()
+        log.push(id)
+        requests.push({ url, id, resolve })
     })
     const subagentChangeTimes = moduleValue('subagentChangeTimes')
     const subagentRowReads = moduleValue('subagentRowReads')
@@ -71,7 +73,7 @@ function fixture({ sessions = {}, localSessions = {}, agentLoaded = {}, staleSub
         request.resolve({ ok: true, json: async () => ({ ...copy(store.sessions[id] ?? subagent(id)), ...changes }) })
         await flush()
     }
-    return { store, requests, respond, toolStateCalls, subagentChangeTimes, subagentRowReads }
+    return { store, requests, log, respond, toolStateCalls, subagentChangeTimes, subagentRowReads }
 }
 
 test('subagents_changed re-reads only the rows in the store, at most 4 in flight', async () => {
@@ -112,6 +114,31 @@ test('a change during a read schedules one trailing read per id, then the id is 
     await flush()
     assert.equal(requests.length, 1, 'a later change reads again')
     await respond('a')
+})
+
+test('a re-announce while the read waits for a slot arms no trailing read; after its GET started, it does', async () => {
+    const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']
+    const { store, requests, log, respond } = fixture({
+        sessions: { r1: root('r1'), ...Object.fromEntries(ids.map(id => [id, subagent(id)])) } })
+    const done = store.refreshSubagentRows(ids)
+    await flush()
+    assert.deepEqual(requests.map(request => request.id), ['a1', 'a2', 'a3', 'a4'], 'a5 and a6 wait for a slot')
+    // Before its GET starts: the queued GET will read the change.
+    store.refreshSubagentRows(['a5'])
+    await flush()
+    await respond('a1')
+    await respond('a2')
+    assert.deepEqual(requests.map(request => request.id), ['a3', 'a4', 'a5', 'a6'])
+    // After its GET started: one trailing read.
+    store.refreshSubagentRows(['a6'])
+    await respond('a5')
+    await respond('a6')
+    assert.deepEqual(requests.map(request => request.id), ['a3', 'a4', 'a6'])
+    for (const id of ['a3', 'a4', 'a6']) await respond(id)
+    await done
+    assert.equal(log.filter(id => id === 'a5').length, 1, 'exactly one GET for the id re-announced while queued')
+    assert.equal(log.filter(id => id === 'a6').length, 2, 'one trailing GET for the id re-announced after its start')
+    assert.deepEqual(requests, [])
 })
 
 test('a remembered id whose row enters the store within 60 s is read once more; after 60 s it is not', async () => {

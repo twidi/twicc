@@ -2,6 +2,7 @@
 
 import { useDataStore } from '../stores/data'
 import { sweepLoadedSessions } from './reconcileSweep'
+import { createStatisticsRefresh } from './statisticsRefresh'
 
 const MAX_RETRIES = 5
 // Pause before attempt N+1 is RETRY_BASE_DELAY_MS * 2^(N-1): a failed attempt is often a network
@@ -14,6 +15,9 @@ let needsReconcileAfter = false
 // included): the run in progress must still do the reconnect-only post-steps.
 // Sticky until those steps use it.
 let pendingRealReconnect = false
+// `onResyncKept` coalesced (one pass in flight, one trailing): a burst of
+// "ask" frames runs the repairs once, plus once for the frames during it.
+let resyncPasses = null
 
 export function useReconciliation() {
     const store = useDataStore()
@@ -94,8 +98,18 @@ export function useReconciliation() {
      * the repairs of a reconnect that need no change-set (design §4.5.2): the
      * sweep of the loaded sessions, their tool states, and the subagent rows
      * without loaded items. Not the full reconciliation.
+     *
+     * Coalesced (`createStatisticsRefresh`): one pass in flight, and one
+     * trailing pass for the calls made during it.
+     * @returns {Promise<void>}
      */
-    async function onResyncKept() {
+    function onResyncKept() {
+        resyncPasses ||= createStatisticsRefresh(runResyncPass)
+        return resyncPasses()
+    }
+
+    /** One pass of `onResyncKept`. */
+    async function runResyncPass() {
         const sweepFailed = await sweepLoadedSessions(store)
         if (sweepFailed.length) {
             console.warn('Resync sweep: coverage still incomplete for', sweepFailed)

@@ -9,6 +9,7 @@ import { DISPLAY_LEVEL, INITIAL_ITEMS_COUNT } from '../constants.js'
 import { userMessageText, userMessageAttachmentCount } from '../providers/codex/canonical.js'
 import { attachmentMatchKey, attachmentCountForMessage, matchableUserMessage } from '../utils/attachmentStrip.js'
 import { sweepLoadedSessions } from '../composables/reconcileSweep.js'
+import { createStatisticsRefresh } from '../composables/statisticsRefresh.js'
 import {
     applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason, noteUnavailableReasonUpdate,
 } from '../utils/sessionAvailability.js'
@@ -86,8 +87,8 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     const optimistic = { kind: 'user_message', _optimisticCreatedAtMs: Date.parse('2026-10-08T06:23:49Z') }
     setParsedContent(optimistic, payload('Hello'))
     store.localState.optimisticMessages.s = optimistic
-    const reconciliation = new Function('useDataStore', 'sweepLoadedSessions', 'console',
-        `${reconcileSource}; return useReconciliation()`)(() => store, sweepLoadedSessions, quiet)
+    const reconciliation = new Function('useDataStore', 'sweepLoadedSessions', 'createStatisticsRefresh', 'console',
+        `${reconcileSource}; return useReconciliation()`)(() => store, sweepLoadedSessions, createStatisticsRefresh, quiet)
     return { store, requests, calls, reconciliation, respond(fn) { respond = fn } }
 }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
@@ -533,4 +534,22 @@ test('onResyncKept runs the sweep, the tool states and the marks, not the full r
     assert.equal(reconciliation.onResyncKept.length, 0)
     await reconciliation.onResyncKept()
     assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect'])
+})
+
+test('a burst of onResyncKept calls runs one pass in flight and one trailing pass', async () => {
+    const { store, calls, reconciliation } = fixture({ fetched: true })
+    const gate = deferred()
+    const refreshAllLoadedToolStates = store.refreshAllLoadedToolStates
+    store.refreshAllLoadedToolStates = async () => { await gate.promise; return refreshAllLoadedToolStates() }
+    const first = reconciliation.onResyncKept()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, ['refreshSessionRecord:s'], 'the first pass is in flight')
+    // Two more "ask" frames while the first pass runs.
+    const burst = [first, reconciliation.onResyncKept(), reconciliation.onResyncKept()]
+    gate.resolve()
+    await Promise.all(burst)
+    assert.deepEqual(calls, [
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+    ], 'one pass in flight, one trailing pass for the two calls during it')
 })

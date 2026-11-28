@@ -3503,20 +3503,30 @@ export const useDataStore = defineStore('data', {
         /**
          * Read one subagent row (`refreshSessionRecord`) with the house
          * coalescing rule (`createStatisticsRefresh`): one read in flight per
-         * id, one trailing read when a request lands during it. The coalescer of
-         * an id is dropped once no caller waits on it.
+         * id, one trailing read when a request lands during it. A request that
+         * lands while the read still waits for a slot (its GET has not started)
+         * arms no trailing read: the queued GET will see the change. The
+         * coalescer of an id is dropped once no caller waits on it.
          * @param {string} sessionId
          * @returns {Promise<void>} never rejects (`refreshSessionRecord` catches).
          */
         _readSubagentRow(sessionId) {
             let entry = subagentRowReads.coalescers.get(sessionId)
             if (!entry) {
-                entry = { waiting: 0, refresh: createStatisticsRefresh(
-                    () => this._limitSubagentRowRead(() => this.refreshSessionRecord(sessionId))) }
+                entry = { waiting: 0, queued: false, promise: null }
+                entry.refresh = createStatisticsRefresh(async () => {
+                    entry.queued = true
+                    await this._limitSubagentRowRead(() => {
+                        // The GET starts now (synchronously, in `refreshSessionRecord`).
+                        entry.queued = false
+                        return this.refreshSessionRecord(sessionId)
+                    })
+                })
                 subagentRowReads.coalescers.set(sessionId, entry)
             }
+            if (!entry.queued) entry.promise = entry.refresh()
             entry.waiting++
-            return entry.refresh().finally(() => {
+            return entry.promise.finally(() => {
                 if (--entry.waiting === 0 && subagentRowReads.coalescers.get(sessionId) === entry) {
                     subagentRowReads.coalescers.delete(sessionId)
                 }

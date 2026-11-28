@@ -140,19 +140,16 @@ test('handleResyncRequired returns its action: reload, defer, then null while th
     assert.equal(handleResyncRequired('queue_full'), null, 'a pending deferred reload does nothing')
 })
 
-test('handleResyncRequired returns ask inside the cooldown, and a failed toast import is caught', async context => {
+test('handleResyncRequired returns ask inside the cooldown, without an unhandled rejection', async context => {
     const page = stubPage(context, { lastReload: Date.now() - 1000 })
     let unhandled = null
     const onUnhandled = reason => { unhandled = reason }
     process.on('unhandledRejection', onUnhandled)
     context.after(() => process.off('unhandledRejection', onUnhandled))
-    // Under Node the extensionless `import('../composables/useToast')` fails:
-    // it stands for a failed chunk load in the browser.
     assert.equal(handleResyncRequired('queue_full'), 'ask')
     assert.equal(page.reloads, 0)
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(unhandled, null)
-    assert.equal(page.errors.length, 1)
 })
 
 test('the toast import failure is caught (cut source, rejecting import)', async () => {
