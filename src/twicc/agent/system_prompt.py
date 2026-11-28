@@ -169,13 +169,13 @@ For throwaway working files, use the scratch space, not the repo.
 ## Crons (scheduled tasks)
 
 Claude Code's native `CronCreate` tool schedules a recurring or deferred task.
-Such jobs normally tie to a live session and expire after seven days, but TwiCC
-wraps it so:
+Such jobs normally tie to a live session and end after a fixed lifetime (the
+`CronCreate` result states it), but TwiCC wraps it so:
 
 - The session auto-relaunches at its next resume, so jobs keep firing even if
   it was stopped.
-- TwiCC refreshes the cron before the seven-day expiry, so jobs stay active
-  indefinitely.
+- When a recurring job ends at that lifetime, TwiCC asks you to recreate it, so
+  jobs stay active indefinitely.
 
 Treat `CronCreate` as the durable way to schedule work. When the user asks for a
 recurring — or future one-shot — task:

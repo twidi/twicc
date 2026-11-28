@@ -219,7 +219,7 @@ def test_process_row_of_another_backend_is_not_barrier(project, target):
 
 def test_recurring_cron_past_the_cli_window_is_barrier(project, target):
     with_cron = hidden(project, "old-cron", target)
-    make_cron(with_cron, created_at=timezone.now() - SessionCron.CLAUDE_RECURRING_MAX_AGE - timedelta(days=1))
+    make_cron(with_cron, created_at=timezone.now() - SessionCron.CLAUDE_LEGACY_RECURRING_MAX_AGE - timedelta(days=1))
     assert select_hidden_descendants(target.id, set()) == []
 
 

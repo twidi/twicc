@@ -237,8 +237,8 @@ def _capture_original_file(input_data: dict, tool_use_id: str) -> None:
 
 # Type aliases for cron change callbacks
 CronCreatedCallback = Callable[
-    [str, str, str, bool, str, "datetime", "datetime"],
-    # session_id, cron_id, cron_expr, recurring, prompt, created_at, next_fire
+    [str, str, str, bool, str, "datetime", "datetime", "datetime | None"],
+    # session_id, cron_id, cron_expr, recurring, prompt, created_at, next_fire, expires_at
     Coroutine[Any, Any, None],
 ]
 CronDeletedCallback = Callable[
@@ -525,9 +525,15 @@ class ClaudeCodeAgent(BaseAgent):
             recurring = tool_response.get("recurring", True)
             prompt = tool_input.get("prompt", "")
 
-            from twicc.core.models import cron_occurrences
+            from twicc.core.models import SessionCron, cron_occurrences
 
             created_at = datetime.now(tz=UTC)
+            # The CLI reports the lifetime it gives a recurring job (``maxAgeMs``,
+            # CLI 2.1.330+) and ends the job at the first fire past it.
+            expires_at = (
+                SessionCron.recurring_expires_at(created_at, tool_response.get("maxAgeMs"))
+                if recurring else None
+            )
 
             # Compute next fire time from the cron expression (always required)
             try:
@@ -552,18 +558,19 @@ class ClaudeCodeAgent(BaseAgent):
                 return
 
             self._logger.info(
-                "Cron job created for session %s: id=%s, cron=%s, recurring=%s, next_fire=%s",
+                "Cron job created for session %s: id=%s, cron=%s, recurring=%s, next_fire=%s, expires_at=%s",
                 self.session_id,
                 job_id,
                 cron_expr,
                 recurring,
                 next_fire,
+                expires_at,
             )
 
             try:
                 await self._on_cron_created(
                     self.session_id, job_id, cron_expr, recurring,
-                    prompt, created_at, next_fire,
+                    prompt, created_at, next_fire, expires_at,
                 )
             except Exception as e:
                 self._logger.error("Error in on_cron_created callback for session %s: %s", self.session_id, e)

@@ -1794,9 +1794,9 @@ class SessionCron(models.Model):
     - ``CronCreate`` / ``CronDelete`` are the Claude SDK PostToolUse
       hooks that drive insert/delete (see
       ``providers/claude_code/agent/manager.py``).
-    - The auto-expiry rule, the jitter model, and the
-      :attr:`CLAUDE_RECURRING_MAX_AGE` ceiling all match the Claude CLI
-      semantics — they are *not* generic cron semantics.
+    - The auto-expiry rule, the jitter model, and the per-row
+      :attr:`expires_at` lifetime all match the Claude CLI semantics — they
+      are *not* generic cron semantics.
     - The ``last_fire`` / ``expired_at`` cached properties exist to
       mirror the CLI's own auto-deletion timer.
 
@@ -1811,8 +1811,17 @@ class SessionCron(models.Model):
     :class:`Session` table yet when a cron row is created.
     """
 
-    CLAUDE_RECURRING_MAX_AGE = timedelta(days=7)
-    """Recurring crons auto-delete after this delay — matches the Claude CLI's own auto-delete window."""
+    CLAUDE_LEGACY_RECURRING_MAX_AGE = timedelta(days=7)
+    """Lifetime of a recurring job whose ``CronCreate`` result names none.
+
+    Since CLI 2.1.330 the result carries ``maxAgeMs`` (30 days by default) and
+    the CLI keeps that value with the job. A job without it — created by an
+    older CLI — keeps the CLI's former 7-day limit, on resume too.
+    """
+
+    CLAUDE_RECURRING_JITTER_FRACTION = 0.5
+    CLAUDE_RECURRING_JITTER_CAP = timedelta(minutes=30)
+    """The CLI delays each recurring fire by up to this fraction of the cron period, capped."""
 
     provider = models.CharField(max_length=50)  # Backend provider (see Provider enum)
     cron_id = models.CharField(max_length=100, unique=True)
@@ -1823,6 +1832,11 @@ class SessionCron(models.Model):
     prompt = models.TextField()
     created_at = models.DateTimeField()
     next_fire = models.DateTimeField()
+    # Recurring only: ``created_at`` plus the lifetime the CLI reported for the
+    # job (see :meth:`recurring_expires_at`). The first fire at or after it is
+    # the job's last. NULL on a one-shot, and on a recurring job the CLI never
+    # ends (``maxAgeMs`` of 0).
+    expires_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [
@@ -1860,26 +1874,38 @@ class SessionCron(models.Model):
     JITTER_SAFETY_MARGIN = timedelta(minutes=1)
     """Margin added after the CLI's jitter to ensure the last fire has completed (Claude CLI-specific)."""
 
+    @classmethod
+    def recurring_expires_at(cls, created_at: datetime, max_age_ms: object) -> datetime | None:
+        """The ``expires_at`` of a recurring job, from the ``maxAgeMs`` its ``CronCreate`` result reported.
+
+        Mirrors the CLI: a number is the job's lifetime and ``0`` means the job
+        never ends; no number (a CLI before 2.1.330) means the former 7-day
+        limit, which the CLI still applies to such a job.
+        """
+        if isinstance(max_age_ms, bool) or not isinstance(max_age_ms, int | float) or max_age_ms < 0:
+            return created_at + cls.CLAUDE_LEGACY_RECURRING_MAX_AGE
+        if max_age_ms == 0:
+            return None
+        return created_at + timedelta(milliseconds=max_age_ms)
+
     @cached_property
     def last_fire(self) -> datetime | None:
         """Timestamp at which the Claude CLI will fire this cron for the last time before auto-deleting it.
 
         Only meaningful for recurring crons. Returns the first cron
-        occurrence that falls at or after
-        ``created_at + CLAUDE_RECURRING_MAX_AGE`` (7 days). This is the
-        fire that triggers the CLI's age check and causes deletion.
-        Tied to Claude CLI behaviour — another provider would need its
-        own equivalent.
+        occurrence that falls at or after :attr:`expires_at`. The CLI
+        checks the job's age at each fire and deletes it at the first fire
+        at or past its lifetime. Tied to Claude CLI behaviour — another
+        provider would need its own equivalent.
 
-        Returns ``None`` for non-recurring crons or if the cron
-        expression is unparseable.
+        Returns ``None`` for non-recurring crons, for a job the CLI never
+        ends, or if the cron expression is unparseable.
         """
-        if not self.recurring:
+        if not self.recurring or self.expires_at is None:
             return None
-        deadline = self.created_at + self.CLAUDE_RECURRING_MAX_AGE
         try:
             for occurrence in cron_occurrences(self.cron_expr, self.created_at):
-                if occurrence >= deadline:
+                if occurrence >= self.expires_at:
                     return occurrence
         except Exception:
             pass
@@ -1890,13 +1916,13 @@ class SessionCron(models.Model):
         """Timestamp after which this recurring cron has certainly finished its last fire.
 
         Computed as: ``last_fire + jitter_max + safety_margin``. The
-        Claude CLI adds a random jitter of 10% of the cron period
-        (capped at 15 minutes) to each fire; we add
+        Claude CLI delays each recurring fire by up to
+        :attr:`CLAUDE_RECURRING_JITTER_FRACTION` of the cron period, capped
+        at :attr:`CLAUDE_RECURRING_JITTER_CAP`; we add
         :attr:`JITTER_SAFETY_MARGIN` on top. Tied to Claude CLI
         behaviour.
 
-        Returns ``None`` for non-recurring crons or if
-        :attr:`last_fire` cannot be computed.
+        Returns ``None`` when :attr:`last_fire` is ``None``.
         """
         if self.last_fire is None:
             return None
@@ -1907,9 +1933,9 @@ class SessionCron(models.Model):
             second = next(it)
             period = second - first
         except Exception:
-            # Can't compute period — use max jitter (15 min) as fallback
-            period = timedelta(hours=3)  # 10% of 3h = 18min > 15min cap → will use cap
-        jitter_max = min(period * 0.1, timedelta(minutes=15))
+            # Can't compute the period: assume the largest jitter.
+            period = self.CLAUDE_RECURRING_JITTER_CAP / self.CLAUDE_RECURRING_JITTER_FRACTION
+        jitter_max = min(period * self.CLAUDE_RECURRING_JITTER_FRACTION, self.CLAUDE_RECURRING_JITTER_CAP)
         return self.last_fire + jitter_max + self.JITTER_SAFETY_MARGIN
 
     def is_restored_on_resume(self, now: datetime | None = None) -> bool:
@@ -1918,9 +1944,9 @@ class SessionCron(models.Model):
         Since CLI 2.1.110 (``--resume``/``--continue`` "resurrects unexpired
         scheduled tasks"), resuming replays the transcript's ``CronCreate``
         calls and re-arms every job that is not expired yet, keeping its
-        original id **and** ``created_at`` — so the 7-day window is *not*
-        extended. Jobs past that window are dropped and only Claude can bring
-        them back (which is what :func:`~twicc.providers.claude_code.cron_restart._build_restart_message`
+        original id, ``created_at`` **and** lifetime — so the window is *not*
+        extended. Jobs past :attr:`expires_at` are dropped and only Claude can
+        bring them back (which is what :func:`~twicc.providers.claude_code.cron_restart._build_restart_message`
         asks for).
 
         Same predicate as :meth:`active_q`, evaluated on one row.
@@ -1928,15 +1954,16 @@ class SessionCron(models.Model):
         if now is None:
             now = datetime.now(tz=UTC)
         if self.recurring:
-            return self.created_at > now - self.CLAUDE_RECURRING_MAX_AGE
+            return self.expires_at is None or self.expires_at > now
         return self.next_fire > now
 
     @classmethod
     def active_q(cls, now: datetime) -> Q:
         """Return the filter that keeps the crons not expired at ``now``."""
         return (
-            # Recurring: created less than 7 days ago
-            Q(recurring=True, created_at__gt=now - cls.CLAUDE_RECURRING_MAX_AGE)
+            # Recurring: within the lifetime the CLI gave it, or without one
+            Q(recurring=True, expires_at__isnull=True)
+            | Q(recurring=True, expires_at__gt=now)
             # One-shot: fire time not yet passed
             | Q(recurring=False, next_fire__gt=now)
         )
@@ -1945,7 +1972,7 @@ class SessionCron(models.Model):
     def has_active_for_session(cls, session_id: str, provider: Provider) -> bool:
         """Check if ``session_id`` has any non-expired cron jobs for ``provider``.
 
-        Recurring crons expire after CLAUDE_RECURRING_MAX_AGE (7 days, matching CLI behavior).
+        Recurring crons expire at :attr:`expires_at` (the lifetime the CLI gave them).
         One-shot crons expire after their fire time passes.
         """
         now = datetime.now(tz=UTC)

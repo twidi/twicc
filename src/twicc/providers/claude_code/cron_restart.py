@@ -9,8 +9,9 @@ Relaunching the *process* is the part only TwiCC can do; re-arming the jobs is
 mostly the CLI's job now. Since CLI 2.1.110 a resume replays the transcript and
 resurrects every unexpired job with its original id and ``created_at``
 (:meth:`SessionCron.is_restored_on_resume`). So the message we send on resume
-asks Claude to recreate *only* the recurring jobs that went past the CLI's
-7-day window — asking for the others would double them. The rows of the
+asks Claude to recreate *only* the recurring jobs that went past the lifetime
+the CLI gave them (:attr:`SessionCron.expires_at`) — asking for the others
+would double them. The rows of the
 resurrected ones are re-parented onto the new run by
 :func:`reattach_crons_and_purge_old_runs` so the expiry monitor keeps renewing
 them.
@@ -97,9 +98,9 @@ class RestorableCrons(NamedTuple):
     ``created_at``. Claude must be told they are back so it does not create a
     duplicate that fires alongside them.
 
-    ``to_recreate`` — recurring crons past the CLI's 7-day window. The CLI drops
-    them on resume, so only a fresh ``CronCreate`` brings them back (which also
-    resets the window).
+    ``to_recreate`` — recurring crons past their CLI lifetime
+    (:attr:`SessionCron.expires_at`). The CLI drops them on resume, so only a
+    fresh ``CronCreate`` brings them back (which also starts a new lifetime).
 
     One-shot crons whose fire time has passed are in neither list: they are dead
     on both sides, and recreating them would schedule the next match a year
@@ -119,7 +120,7 @@ def _split_restorable_crons(session_id: str) -> RestorableCrons:
 
     Synchronous (DB access) — call from a thread. Deliberately reads every row
     instead of :meth:`SessionCron.active_for_session`: a recurring cron that
-    went past its 7 days while the process was dead must still bring the
+    went past its lifetime while the process was dead must still bring the
     session back, it just needs recreating rather than resurrecting.
     """
     from twicc.core.models import SessionCron
@@ -550,7 +551,7 @@ def _build_restart_message(restored: list[dict], to_recreate: list[dict]) -> str
     - ``restored``: jobs the resumed CLI re-armed by itself. Claude is told they
       are back precisely so it does *not* recreate them — a second CronCreate
       would fire alongside the restored job instead of replacing it.
-    - ``to_recreate``: recurring jobs past the CLI's 7-day window, dropped on
+    - ``to_recreate``: recurring jobs past their CLI lifetime, dropped on
       resume. Only Claude can bring them back.
     """
     parts = ["<twicc-cron-restart>", "This session was just resumed.\n"]
@@ -568,7 +569,8 @@ def _build_restart_message(restored: list[dict], to_recreate: list[dict]) -> str
     if to_recreate:
         one = len(to_recreate) == 1
         parts.append(
-            f"The cron job{'' if one else 's'} below reached the 7-day expiry and "
+            f"The cron job{'' if one else 's'} below reached the end of "
+            f"{'its' if one else 'their'} Claude Code lifetime and "
             f"{'was' if one else 'were'} dropped. Recreate "
             f"{'it' if one else 'each of them'} using CronCreate, with the exact "
             f"schedule and prompt shown.\n"
@@ -591,7 +593,7 @@ def _build_restart_message(restored: list[dict], to_recreate: list[dict]) -> str
 def _build_renewal_message(crons_data: list[dict]) -> str:
     """Build the user message asking Claude to delete and recreate expired cron jobs.
 
-    Used when the process is alive but crons have reached their 7-day expiry.
+    Used when the process is alive but crons have reached the end of their CLI lifetime.
     The CLI may or may not have auto-deleted them yet, so we ask Claude to
     delete them first (if they still exist) before recreating.
 

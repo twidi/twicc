@@ -6,7 +6,7 @@ cron with its original id and ``created_at``. Three rules follow:
 - :meth:`SessionCron.is_restored_on_resume` — the predicate the CLI applies.
 - :func:`_split_restorable_crons` — who brings each cron back: the CLI on its
   own (``restored``), or a fresh ``CronCreate`` from Claude (``to_recreate``,
-  recurring crons past the 7-day window). A resume must never ask for a cron
+  recurring crons past their CLI lifetime). A resume must never ask for a cron
   the CLI already re-armed: the new job fires *alongside* the old one.
 - :func:`reattach_crons_and_purge_old_runs` — the rows of the re-armed crons
   move to the new run instead of cascading away with the old one, so the expiry
@@ -34,7 +34,10 @@ from twicc.providers.claude_code.cron_restart import (
 )
 
 SESSION_ID = "sess-cron-resume"
-OVER_7_DAYS = SessionCron.CLAUDE_RECURRING_MAX_AGE + timedelta(hours=1)
+# What CLI 2.1.330+ reports in a recurring CronCreate result (``maxAgeMs``).
+CLI_MAX_AGE_MS = 30 * 24 * 3600 * 1000
+OVER_7_DAYS = SessionCron.CLAUDE_LEGACY_RECURRING_MAX_AGE + timedelta(hours=1)
+OVER_30_DAYS = timedelta(days=30, hours=1)
 
 
 @pytest.fixture
@@ -65,9 +68,10 @@ def _run(state=AgentState.DEAD, started_at=None):
     )
 
 
-def _cron(run, cron_id, *, recurring=True, age=timedelta(0), next_fire=None):
+def _cron(run, cron_id, *, recurring=True, age=timedelta(0), next_fire=None, max_age_ms=CLI_MAX_AGE_MS):
     created_at = djtz.now() - age
     return SessionCron.objects.create(
+        expires_at=SessionCron.recurring_expires_at(created_at, max_age_ms) if recurring else None,
         provider=Provider.CLAUDE_CODE.value,
         cron_id=cron_id,
         session_id=SESSION_ID,
@@ -86,8 +90,25 @@ def test_fresh_recurring_cron_is_restored_by_the_cli(transactional_db):
     assert _cron(_run(), "fresh").is_restored_on_resume() is True
 
 
-def test_recurring_cron_past_seven_days_is_not(transactional_db):
-    assert _cron(_run(), "old", age=OVER_7_DAYS).is_restored_on_resume() is False
+def test_recurring_cron_past_its_cli_lifetime_is_not(transactional_db):
+    assert _cron(_run(), "old", age=OVER_30_DAYS).is_restored_on_resume() is False
+
+
+def test_recurring_cron_past_seven_days_is_restored_within_its_lifetime(transactional_db):
+    """CLI 2.1.330+ gives recurring jobs 30 days: 7 days is no longer the limit."""
+    assert _cron(_run(), "week-old", age=OVER_7_DAYS).is_restored_on_resume() is True
+
+
+def test_legacy_recurring_cron_past_seven_days_is_not(transactional_db):
+    """A job created by an older CLI (no ``maxAgeMs``) keeps the 7-day limit."""
+    cron = _cron(_run(), "legacy", age=OVER_7_DAYS, max_age_ms=None)
+    assert cron.is_restored_on_resume() is False
+
+
+def test_recurring_cron_without_cli_lifetime_is_always_restored(transactional_db):
+    """``maxAgeMs`` 0 means the CLI never ends the job."""
+    cron = _cron(_run(), "forever", age=timedelta(days=400), max_age_ms=0)
+    assert cron.is_restored_on_resume() is True
 
 
 def test_pending_one_shot_is_restored(transactional_db):
@@ -106,7 +127,7 @@ def test_split_routes_each_cron_to_its_owner(transactional_db):
     """Age decides who brings a cron back; a fired one-shot never comes back."""
     run = _run()
     _cron(run, "fresh")
-    _cron(run, "old", age=OVER_7_DAYS)
+    _cron(run, "old", age=OVER_30_DAYS)
     _cron(run, "pending", recurring=False, next_fire=djtz.now() + timedelta(hours=1))
     _cron(run, "fired", recurring=False, next_fire=djtz.now() - timedelta(hours=1))
 
@@ -171,10 +192,10 @@ def test_message_carries_both_sections():
 
 # --- _prepare_restarts ------------------------------------------------------
 
-def test_prepare_restarts_keeps_a_session_past_seven_days(session):
+def test_prepare_restarts_keeps_a_session_past_its_cli_lifetime(session):
     """The whole point: age must not decide whether the session comes back."""
     run = _run()
-    _cron(run, "old", age=OVER_7_DAYS)
+    _cron(run, "old", age=OVER_30_DAYS)
 
     assert _prepare_restarts() == [SESSION_ID]
     assert ProcessRun.objects.filter(pk=run.pk).exists()
@@ -195,7 +216,7 @@ def test_reattach_moves_the_restored_crons_to_the_current_run(transactional_db):
     old = _run(started_at=djtz.now() - timedelta(minutes=5))
     current = _run(state=AgentState.USER_TURN)
     _cron(old, "kept")
-    _cron(old, "expired", age=OVER_7_DAYS)
+    _cron(old, "expired", age=OVER_30_DAYS)
     _cron(current, "recreated")
 
     reattached, deleted = reattach_crons_and_purge_old_runs(SESSION_ID, current.pk)

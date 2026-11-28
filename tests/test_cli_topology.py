@@ -352,7 +352,7 @@ def test_topology_cron_count_keeps_recurring_past_the_cli_window(project):
     make_recurring_cron(
         "cron-old",
         "A",
-        created_at=timezone.now() - SessionCron.CLAUDE_RECURRING_MAX_AGE - timedelta(hours=1),
+        created_at=timezone.now() - SessionCron.CLAUDE_LEGACY_RECURRING_MAX_AGE - timedelta(hours=1),
     )
 
     data = build_topology(root, include_processes=False)

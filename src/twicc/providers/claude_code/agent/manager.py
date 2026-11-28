@@ -145,7 +145,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     provider: ClassVar[Provider] = Provider.CLAUDE_CODE
 
     # Cron expiry check cadence (seconds). Detects recurring crons auto-deleted
-    # by the CLI after their 7-day window without forcing a tighter timeout loop.
+    # by the CLI at the end of their lifetime without forcing a tighter timeout loop.
     CRON_EXPIRY_MONITOR_INTERVAL = 60
 
     def __init__(self) -> None:
@@ -1518,7 +1518,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     # ------------------------------------------------------------------
 
     async def _run_cron_expiry_monitor(self) -> None:
-        """Background task that detects recurring crons auto-deleted by the CLI after 7 days.
+        """Background task that detects recurring crons auto-deleted by the CLI at the end of their lifetime.
 
         Runs every 60 seconds. For each active agent, checks if any recurring crons
         have passed their computed expiry time (last_fire + jitter + margin).
@@ -1711,6 +1711,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         prompt: str,
         created_at: datetime,
         next_fire: datetime,
+        expires_at: datetime | None,
     ) -> None:
         """Persist a newly created cron job to the database and broadcast the update."""
         from twicc.core.enums import Provider
@@ -1734,6 +1735,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     prompt=prompt,
                     created_at=created_at,
                     next_fire=next_fire,
+                    expires_at=expires_at,
                 )
             )
         )
