@@ -74,6 +74,15 @@ parte é gerada quando a reprodução precisa dela, com cerca de um minuto de an
 começa rapidamente, e parar a leitura evita gerar e pagar pelo restante. As transições
 entre as partes podem ser audíveis.
 
+A opção **Esperar o áudio inteiro antes de tocar**, em **Configurações → Leitura em voz
+alta**, baixa o áudio inteiro antes de tocá-lo. Ela vale apenas para este navegador ou,
+no aplicativo Android com leitura nativa, para o aplicativo. O som não pausa mais por
+causa de um áudio atrasado. Mas ele só começa quando o texto inteiro é gerado, e parar
+a leitura não economiza mais o restante: o texto inteiro é gerado e pago. Se uma parte
+posterior falhar, nada é tocado. A opção não remove as transições dentro do próprio
+áudio. Um aplicativo Android antigo mostra a opção desativada. Com um servidor TwiCC
+antigo, o aplicativo continua tocando o áudio conforme ele chega.
+
 ## Ler uma seleção
 
 Selecione texto no chat ou no visualizador de arquivos. O widget flutuante mostra o
@@ -224,6 +233,7 @@ piper --model ~/voices/en_US-lessac-medium.onnx --output-raw
 ## Limitações conhecidas
 
 - No iPhone ou iPad (e no Safari para MP3), o áudio é baixado
-  por inteiro antes de ser reproduzido. O som começa mais tarde.
+  por inteiro antes de ser reproduzido. O som começa mais tarde. A opção **Esperar o
+  áudio inteiro antes de tocar** aplica o mesmo comportamento em todos os lugares.
 - No Android, uma leitura longa em PCM ou WAV pode parar logo após o bloqueio
   da tela. O navegador congela a página.

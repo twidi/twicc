@@ -75,6 +75,15 @@ wird erzeugt, wenn die Wiedergabe ihn braucht, etwa eine Minute im Voraus: Der T
 und ein Stopp erzeugt (und bezahlt) den Rest nicht. Die Übergänge zwischen den Teilen können hörbar
 sein.
 
+Die Option **Vor der Wiedergabe auf das ganze Audio warten** unter **Einstellungen →
+Sprachausgabe** lädt das ganze Audio herunter, bevor es abgespielt wird. Sie gilt nur für
+diesen Browser, in der Android-App mit nativer Sprachausgabe für die App. Der Ton pausiert
+dann nie wegen verspäteter Audiodaten. Er startet aber erst, wenn der ganze Text erzeugt
+ist, und ein Stopp spart den Rest nicht mehr: Der ganze Text wird erzeugt und bezahlt.
+Schlägt ein späterer Teil fehl, wird nichts abgespielt. Die Übergänge im Audio selbst
+entfernt die Option nicht. Eine ältere Android-App zeigt die Option deaktiviert an. Mit
+einem älteren TwiCC-Server spielt die App das Audio weiter ab, sobald es eintrifft.
+
 ## Eine Auswahl vorlesen
 
 Markiere Text im Chat oder im Dateibetrachter: Das schwebende Widget zeigt die
@@ -220,6 +229,7 @@ piper --model ~/voices/en_US-lessac-medium.onnx --output-raw
 ## Bekannte Einschränkungen
 
 - Auf einem iPhone oder iPad (und in Safari für MP3) wird das Audio vor dem Abspielen vollständig
-  heruntergeladen: Der Ton startet später.
+  heruntergeladen: Der Ton startet später. Die Option **Vor der Wiedergabe auf das ganze
+  Audio warten** bringt dieses Verhalten überallhin.
 - Unter Android kann ein langes Vorlesen in PCM (oder WAV) kurz nach dem Sperren des Bildschirms
   stoppen: Der Browser friert die Seite ein.

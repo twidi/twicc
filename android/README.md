@@ -688,6 +688,29 @@ Existing voices, adaptation, summary generation, announcements, scripts, cache,
 and streaming remain server-controlled. One reading uses one `audio_id` and one
 forward stream. Individual readings provide no pause, seek, retry, or replay.
 
+### Full download
+
+**Wait for the whole audio before playing** (Settings > Text to Speech) is a
+native preference of the app. The app stores it in the `tts_platform`
+SharedPreferences file, under the `full_download` key. Both engines and every
+saved instance share it. The page reads and writes it with the
+`tts.preferences` and `tts.set_preferences` commands. `appState()` advertises
+it with the `nativeTtsPreferences` capability.
+
+With the preference on, each audio read asks for `?buffered=1`. A server that
+answers `X-TwiCC-TTS-Unpaced: 1` sends the audio unpaced. The app then
+downloads the whole body into a temporary file in its cache directory, plays
+it from there, and deletes it. The service removes files left by a process
+death when it starts. A local write failure (full disk) reports its own error.
+An older server ignores `buffered=1` and sends no header: the app plays the
+audio progressively, as without the preference. An older APK lacks the
+capability: the page shows the option disabled, with "Update the Android app
+to use this option."
+
+A focus still held from the previous reading stays held during the download.
+Otherwise, the app requests focus when the audio is ready, so other media keeps
+playing during the download.
+
 ### Android settings
 
 Activation requires enabled app notifications and the **Speech** notification

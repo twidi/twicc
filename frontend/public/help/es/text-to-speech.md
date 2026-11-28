@@ -74,6 +74,16 @@ parte se genera cuando la reproducción la necesita, con un minuto de antelació
 empieza rápido, y una detención no genera (ni paga) el resto. Las uniones
 entre partes pueden oírse.
 
+La opción **Esperar a tener todo el audio antes de reproducir**, en **Configuración →
+Texto a voz**, descarga todo el audio antes de reproducirlo. Solo se aplica a este
+navegador o, en la aplicación de Android con voz nativa, a la aplicación. El sonido
+ya no se pausa por un audio que llega tarde. Pero empieza solo cuando todo el texto
+está generado, y una detención ya no ahorra el resto: todo el texto se genera y se
+paga. Si falla una parte posterior, no se reproduce nada. La opción no elimina las
+uniones dentro del propio audio. Una aplicación de Android antigua muestra la opción
+desactivada. Con un servidor TwiCC antiguo, la aplicación sigue reproduciendo el audio
+a medida que llega.
+
 ## Leer una selección
 
 Selecciona texto en el chat o en el visor de archivos: el widget flotante muestra el
@@ -224,6 +234,7 @@ piper --model ~/voices/en_US-lessac-medium.onnx --output-raw
 ## Límites conocidos
 
 - En un iPhone o un iPad (y en Safari para MP3), el audio se descarga
-  completo antes de reproducirse: el sonido empieza más tarde.
+  completo antes de reproducirse: el sonido empieza más tarde. La opción **Esperar a
+  tener todo el audio antes de reproducir** aplica el mismo comportamiento en todas partes.
 - En Android, una lectura larga en PCM (o WAV) puede detenerse poco después de que la pantalla
   se bloquee: el navegador congela la página.

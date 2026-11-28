@@ -74,6 +74,16 @@ partie est générée quand la lecture en a besoin, environ une minute à l'avan
 démarre rapidement, et un arrêt ne génère pas (ni ne fait payer) le reste. Les raccords
 entre les parties peuvent être audibles.
 
+L'option **Attendre tout l'audio avant la lecture**, dans **Paramètres → Synthèse
+vocale**, télécharge tout l'audio avant de le lire. Elle s'applique à ce navigateur
+uniquement ou, dans l'application Android avec la synthèse vocale native, à
+l'application. Le son ne fait alors plus de pause pour un audio en retard. Mais il
+démarre seulement une fois tout le texte généré, et un arrêt n'économise plus le
+reste : tout le texte est généré et payé. Si une partie suivante échoue, rien n'est
+lu. L'option ne supprime pas les raccords à l'intérieur de l'audio. Une ancienne
+application Android affiche l'option désactivée. Avec un ancien serveur TwiCC,
+l'application lit toujours l'audio à mesure qu'il arrive.
+
 ## Lire une sélection
 
 Sélectionnez du texte dans le chat ou dans la visionneuse de fichiers : le widget flottant affiche le
@@ -223,6 +233,7 @@ piper --model ~/voices/en_US-lessac-medium.onnx --output-raw
 ## Limites connues
 
 - Sur un iPhone ou un iPad (et dans Safari pour le MP3), l'audio est téléchargé
-  en entier avant la lecture : le son démarre plus tard.
+  en entier avant la lecture : le son démarre plus tard. L'option **Attendre tout
+  l'audio avant la lecture** applique ce même comportement partout.
 - Sur Android, une longue lecture en PCM (ou WAV) peut s'arrêter peu après le verrouillage
   de l'écran : le navigateur gèle la page.
