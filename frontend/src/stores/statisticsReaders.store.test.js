@@ -7,6 +7,7 @@
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { effectScope } from 'vue'
 import { createReaderKind, setDocumentVisibleForTests } from '../utils/statisticsReaders.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -93,4 +94,16 @@ test('each store has its own weekly kind', () => {
     second.markStatisticsStale()
     assert.equal(first.loads, 0)
     assert.equal(second.loads, 0)
+})
+
+test('a first registerWeeklyReader() inside a component scope survives its unmount', () => {
+    const { store } = makeStore()
+    const component = effectScope()
+    const unregister = component.run(() => store.registerWeeklyReader())
+    unregister()
+    component.stop()
+    store.markStatisticsStale()
+    assert.equal(store.loads, 0)
+    store.registerWeeklyReader()
+    assert.equal(store.loads, 1, 'the next reader still reads on show')
 })

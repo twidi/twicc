@@ -11,7 +11,7 @@
 // `isPageActive()` (it requires window focus: a visible second screen would
 // stop updating).
 
-import { ref, watch } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 
 // One listener for the whole app. Without a `document` (tests) it reads as visible.
@@ -48,11 +48,13 @@ export function createReaderKind(onShow) {
     const isDisplayed = () => registrations.value > 0 && isDocumentVisible()
 
     // Sync: the read on show starts in the same tick as the change that shows the kind.
-    watch(isDisplayed, displayed => {
+    // Detached scope: the kind is often created during a component's setup or
+    // mount (a lazy store kind), and must not stop when that component unmounts.
+    effectScope(true).run(() => watch(isDisplayed, displayed => {
         if (!displayed || !stale) return
         stale = false
         onShow()
-    }, { flush: 'sync' })
+    }, { flush: 'sync' }))
 
     return {
         /** Register one reader; the returned function unregisters it (once). */

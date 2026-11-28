@@ -208,6 +208,7 @@ const subagentRowReads = { coalescers: new Map(), active: 0, queue: [] }
 const weeklyReaderKinds = new WeakMap()
 function weeklyReaderKind(store) {
     if (!weeklyReaderKinds.has(store)) {
+        // `loadHomeData()` never rejects (`_fetchHomeData` catches every error).
         weeklyReaderKinds.set(store, createReaderKind(() => store.loadHomeData()))
     }
     return weeklyReaderKinds.get(store)
@@ -2758,6 +2759,7 @@ export const useDataStore = defineStore('data', {
          * @param {string[]} projectIds
          */
         onActivityUpdated(projectIds) {
+            // No `.catch`: `_fetchHomeData` catches every error, so `loadHomeData()` never rejects.
             weeklyReaderKind(this).onSignal(() => this.loadHomeData())
             window.dispatchEvent(new CustomEvent('twicc:activity-updated', { detail: { projectIds } }))
         },
@@ -2767,6 +2769,7 @@ export const useDataStore = defineStore('data', {
          * tell the daily graphs (`twicc:statistics-stale`).
          */
         markStatisticsStale() {
+            // No `.catch`: `_fetchHomeData` catches every error, so `loadHomeData()` never rejects.
             weeklyReaderKind(this).onSignal(() => this.loadHomeData())
             window.dispatchEvent(new CustomEvent('twicc:statistics-stale'))
         },

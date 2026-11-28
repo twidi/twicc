@@ -5,7 +5,7 @@
 
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { watch, nextTick } from 'vue'
+import { watch, nextTick, effectScope } from 'vue'
 import { createReaderKind, isDocumentVisible, setDocumentVisibleForTests } from './statisticsReaders.js'
 
 afterEach(() => setDocumentVisibleForTests(null))
@@ -95,4 +95,18 @@ test('a watch on isDocumentVisible() fires on setDocumentVisibleForTests', async
     await nextTick()
     stop()
     assert.deepEqual(seen, [false, true])
+})
+
+test('a kind created inside a component scope keeps its show watcher after that scope stops', () => {
+    const scope = effectScope()
+    const { kind, counts, read } = scope.run(() => kindWithCounters())
+    scope.run(() => kind.register())()
+    scope.stop()
+    kind.onSignal(read)
+    kind.register()
+    assert.deepEqual(counts, { shows: 1, reads: 0 }, 'a later registration still reads on show')
+    setDocumentVisibleForTests(false)
+    kind.onSignal(read)
+    setDocumentVisibleForTests(true)
+    assert.deepEqual(counts, { shows: 2, reads: 0 }, 'a later document show still reads')
 })
