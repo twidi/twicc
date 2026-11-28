@@ -22,6 +22,12 @@ test('recordedCostsFor returns the values only for a request started before the 
     assert.equal(module.recordedCostsFor('other', 50), null)
 })
 
+test('a record made at the request start time counts as after (tie rule)', () => {
+    module.resetStatisticsCosts()
+    module.recordStatisticsCosts([{ id: 's', self_cost: 1, subagents_cost: 0, total_cost: 1 }], 100)
+    assert.deepEqual(module.recordedCostsFor('s', 100), { self_cost: 1, subagents_cost: 0, total_cost: 1 })
+})
+
 test('a later record replaces the earlier one, and reset forgets every record', () => {
     module.resetStatisticsCosts()
     module.recordStatisticsCosts([{ id: 's', self_cost: 1, subagents_cost: 2, total_cost: 3 }], 100)
