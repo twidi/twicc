@@ -79,10 +79,12 @@ Die Option **Vor der Wiedergabe auf das ganze Audio warten** unter **Einstellung
 Sprachausgabe** lädt das ganze Audio herunter, bevor es abgespielt wird. Sie gilt nur für
 diesen Browser, in der Android-App mit nativer Sprachausgabe für die App. Der Ton pausiert
 dann nie wegen verspäteter Audiodaten. Er startet aber erst, wenn der ganze Text erzeugt
-ist, und ein Stopp spart den Rest nicht mehr: Der ganze Text wird erzeugt und bezahlt.
+ist. Ein Stopp während des Downloads stoppt die Erzeugung weiterhin. Sobald der Ton startet,
+ist der ganze Text bereits erzeugt und bezahlt: Ein Stopp spart dann nichts mehr.
 Schlägt ein späterer Teil fehl, wird nichts abgespielt. Die Übergänge im Audio selbst
 entfernt die Option nicht. Eine ältere Android-App zeigt die Option deaktiviert an. Mit
-einem älteren TwiCC-Server spielt die App das Audio weiter ab, sobald es eintrifft.
+einem älteren TwiCC-Server spielt die Android-App das Audio ab, sobald es eintrifft, wie
+ohne die Option.
 
 ## Eine Auswahl vorlesen
 

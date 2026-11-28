@@ -78,11 +78,12 @@ La opción **Esperar a tener todo el audio antes de reproducir**, en **Configura
 Texto a voz**, descarga todo el audio antes de reproducirlo. Solo se aplica a este
 navegador o, en la aplicación de Android con voz nativa, a la aplicación. El sonido
 ya no se pausa por un audio que llega tarde. Pero empieza solo cuando todo el texto
-está generado, y una detención ya no ahorra el resto: todo el texto se genera y se
-paga. Si falla una parte posterior, no se reproduce nada. La opción no elimina las
+está generado. Una detención durante la descarga sigue deteniendo la generación. Una vez
+que empieza el sonido, todo el texto ya está generado y pagado: una detención ya no
+ahorra nada. Si falla una parte posterior, no se reproduce nada. La opción no elimina las
 uniones dentro del propio audio. Una aplicación de Android antigua muestra la opción
-desactivada. Con un servidor TwiCC antiguo, la aplicación sigue reproduciendo el audio
-a medida que llega.
+desactivada. Con un servidor TwiCC antiguo, la aplicación de Android reproduce el audio
+a medida que llega, como sin la opción.
 
 ## Leer una selección
 

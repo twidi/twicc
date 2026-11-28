@@ -78,11 +78,12 @@ L'option **Attendre tout l'audio avant la lecture**, dans **Paramètres → Synt
 vocale**, télécharge tout l'audio avant de le lire. Elle s'applique à ce navigateur
 uniquement ou, dans l'application Android avec la synthèse vocale native, à
 l'application. Le son ne fait alors plus de pause pour un audio en retard. Mais il
-démarre seulement une fois tout le texte généré, et un arrêt n'économise plus le
-reste : tout le texte est généré et payé. Si une partie suivante échoue, rien n'est
+démarre seulement une fois tout le texte généré. Un arrêt pendant le téléchargement
+arrête toujours la génération. Une fois le son démarré, tout le texte est déjà généré
+et payé : un arrêt n'économise alors plus rien. Si une partie suivante échoue, rien n'est
 lu. L'option ne supprime pas les raccords à l'intérieur de l'audio. Une ancienne
 application Android affiche l'option désactivée. Avec un ancien serveur TwiCC,
-l'application lit toujours l'audio à mesure qu'il arrive.
+l'application Android lit l'audio à mesure qu'il arrive, comme sans l'option.
 
 ## Lire une sélection
 

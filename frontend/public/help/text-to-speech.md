@@ -82,11 +82,12 @@ The option **Wait for the whole audio before playing**, in **Settings → Text
 to Speech**, downloads the whole audio before it plays. It applies to this
 browser only, or, in the Android app with native speech, to the app. The
 sound then never pauses for late audio. But it starts only when the whole
-text is generated, and a stop no longer saves the rest: the whole text is
-generated and paid for. If a later part fails, nothing plays. The option does
-not remove the seams inside the audio. An older Android app shows the option
-disabled. With an older TwiCC server, the app still plays the audio as it
-arrives.
+text is generated. A stop during the download still stops the generation. Once
+the sound starts, the whole text is already generated and paid for: a stop then
+saves nothing. If a later part fails, nothing plays. The option does not remove
+the seams inside the audio. An older Android app shows the option disabled.
+With an older TwiCC server, the Android app plays the audio as it arrives, as
+without the option.
 
 ## Reading a selection
 
@@ -239,6 +240,6 @@ piper --model ~/voices/en_US-lessac-medium.onnx --output-raw
 
 - On an iPhone or an iPad (and in Safari for MP3), the audio is downloaded
   whole before it plays: the sound starts later. The option **Wait for the
-  whole audio before playing** applies the same behaviour everywhere.
+  whole audio before playing** applies the same behavior everywhere.
 - On Android, a long reading in PCM (or WAV) can stop shortly after the screen
   locks: the browser freezes the page.

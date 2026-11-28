@@ -77,11 +77,12 @@ entre as partes podem ser audíveis.
 A opção **Esperar o áudio inteiro antes de tocar**, em **Configurações → Leitura em voz
 alta**, baixa o áudio inteiro antes de tocá-lo. Ela vale apenas para este navegador ou,
 no aplicativo Android com leitura nativa, para o aplicativo. O som não pausa mais por
-causa de um áudio atrasado. Mas ele só começa quando o texto inteiro é gerado, e parar
-a leitura não economiza mais o restante: o texto inteiro é gerado e pago. Se uma parte
+causa de um áudio atrasado. Mas ele só começa quando o texto inteiro é gerado. Parar
+a leitura durante o download ainda interrompe a geração. Depois que o som começa, o
+texto inteiro já foi gerado e pago: parar a leitura não economiza mais nada. Se uma parte
 posterior falhar, nada é tocado. A opção não remove as transições dentro do próprio
 áudio. Um aplicativo Android antigo mostra a opção desativada. Com um servidor TwiCC
-antigo, o aplicativo continua tocando o áudio conforme ele chega.
+antigo, o aplicativo Android toca o áudio conforme ele chega, como sem a opção.
 
 ## Ler uma seleção
 
