@@ -16,7 +16,18 @@ from twicc.core.enums import ItemKind
 from twicc.providers.claude_code.compute import get_compute
 from tests.test_claude_code_mode_compute import compute_batch, compute_live
 
-pytestmark = pytest.mark.usefixtures("metadata_rows")
+pytestmark = pytest.mark.usefixtures("metadata_rows", "fresh_live_maps")
+
+
+@pytest.fixture
+def fresh_live_maps():
+    """The live compute is a process singleton: no test sees another one's maps."""
+    compute = get_compute()
+    for name in compute.live_state_maps:
+        getattr(compute, name).clear()
+    yield
+    for name in compute.live_state_maps:
+        getattr(compute, name).clear()
 
 SESSION = "monitor-fragments"
 MONITOR_ID = "toolu_monitor_1"
@@ -298,3 +309,202 @@ def test_recompute_still_restores_a_misrouted_task_result(db, shape):
     block = current["message"]["content"][0]
     assert block["tool_use_id"] == "toolu_agent" and block["content"] == "the report"
     assert "twiccMonitorEvent" not in block
+
+
+# ---------------------------------------------------------------------------
+# Live after a backend restart: the in-memory task map is empty, the Monitor
+# start is read back from the stored links (spec of _resolve_monitor_task)
+# ---------------------------------------------------------------------------
+
+
+def _restart_then_append(tmp_path, records, later, session_id=SESSION):
+    """Ingest ``records`` live, forget the in-memory maps (a restart), then ingest ``later``."""
+    from tests.live_sync_helpers import drain_live_sync
+    from tests.test_claude_code_mode_compute import Computed
+
+    from django.conf import settings
+
+    from twicc.core.models import Session
+
+    computed = compute_live(records, tmp_path, session_id=session_id)
+    # A session the live process knows is computed at the current version.
+    Session.objects.filter(id=session_id).update(compute_version=settings.CLAUDE_CODE_COMPUTE_VERSION)
+    compute = get_compute()
+    compute._monitor_task_to_tool_use_id.pop(session_id, None)
+    compute._monitor_task_misses.pop(session_id, None)
+    path = tmp_path / f"{session_id}.jsonl"
+    with path.open("ab") as fh:
+        fh.write(b"".join(orjson.dumps(record) + b"\n" for record in later))
+    drain_live_sync(compute, computed.session, path)
+    return Computed(computed.session, records + later)
+
+
+def test_ticks_after_a_restart_find_their_monitor(db, tmp_path):
+    records = _records()
+    computed = _restart_then_append(tmp_path, records[:2], records[2:5])
+    assert [link.tool_result_line_num for link in computed.links(MONITOR_ID)] == [2, 3, 4, 5]
+    assert computed.current(3)["message"]["content"][0]["tool_use_id"] == MONITOR_ID
+
+
+def test_subagent_ticks_after_a_restart_find_their_monitor(db, tmp_path):
+    records = _subagent_records(SUBAGENT_STARTED)
+    computed = _restart_then_append(tmp_path, records[:2], records[2:5], session_id=SUBAGENT)
+    assert [link.tool_result_line_num for link in computed.links(MONITOR_ID)] == [2, 3, 4, 5]
+
+
+def test_the_newest_matching_monitor_wins_and_others_are_not_confused(db, tmp_path):
+    other_id, other_task = "toolu_monitor_2", "b9uk442vv"
+    records = _records()[:2] + [
+        {"type": "assistant", "uuid": "a2", "sessionId": SESSION, "_srcLine": 10, "message": {
+            "role": "assistant", "id": "msg_2", "model": "claude-sonnet-5-5", "content": [
+                {"type": "tool_use", "id": other_id, "name": "Monitor", "input": {"command": "tail"}},
+            ]}},
+        {"type": "user", "uuid": "u2", "sessionId": SESSION, "_srcLine": 11,
+         "message": {"role": "user", "content": [
+             {"type": "tool_result", "tool_use_id": other_id,
+              "content": f"Monitor started (task {other_task}, timeout 600000ms)."},
+         ]}},
+    ]
+    later = [_attachment_tick("t5", "first 1", 12), _attachment_tick("t6", "other 1", 13, task_id=other_task)]
+    computed = _restart_then_append(tmp_path, records, later)
+    assert [link.tool_result_line_num for link in computed.links(MONITOR_ID)] == [2, 5]
+    assert [link.tool_result_line_num for link in computed.links(other_id)] == [4, 6]
+
+
+def test_an_unknown_task_is_looked_up_once(db, tmp_path, monkeypatch):
+    import twicc.providers.claude_code.compute as compute_module
+
+    calls = []
+    real = compute_module._stored_monitor_start
+    monkeypatch.setattr(compute_module, "_stored_monitor_start",
+                        lambda *args: calls.append(args) or real(*args))
+    later = [_attachment_tick("x1", "a", 20, task_id="ghost"), _attachment_tick("x2", "b", 21, task_id="ghost")]
+    computed = _restart_then_append(tmp_path, _records()[:2], later)
+    assert len(calls) == 1
+    assert computed.current(20)["type"] == "attachment" and computed.current(21)["type"] == "attachment"
+
+
+def test_batch_never_reads_stored_starts(db, monkeypatch):
+    """Batch replays the whole session: its map is complete, a miss is final."""
+    import twicc.providers.claude_code.compute as compute_module
+
+    def forbidden(*args):
+        raise AssertionError("batch must not read stored Monitor starts")
+
+    monkeypatch.setattr(compute_module, "_stored_monitor_start", forbidden)
+    records = _records()
+    compute_batch([records[0], records[2], records[1]], session_id=SESSION)
+
+
+def test_a_miss_on_a_session_not_computed_yet_is_not_remembered(db, tmp_path):
+    """Lines ingested raw at startup have no links until the batch computes them: retry later."""
+    from tests.live_sync_helpers import drain_live_sync
+    from twicc.core.models import Session, ToolResultLink
+
+    records = _records()
+    computed = compute_live(records[:2], tmp_path, session_id=SESSION)
+    compute = get_compute()
+    compute._monitor_task_to_tool_use_id.pop(SESSION, None)
+    links = list(ToolResultLink.objects.filter(session_id=SESSION).values())
+    ToolResultLink.objects.filter(session_id=SESSION).delete()
+    Session.objects.filter(id=SESSION).update(compute_version=None)
+    path = tmp_path / f"{SESSION}.jsonl"
+
+    def append(record):
+        with path.open("ab") as fh:
+            fh.write(orjson.dumps(record) + b"\n")
+        drain_live_sync(compute, computed.session, path)
+
+    from tests.test_claude_code_mode_compute import Computed
+
+    append(records[2])
+    assert Computed(computed.session, records[:3]).current(3)["type"] == "attachment"
+    assert TASK_ID not in compute._monitor_task_misses.get(SESSION, ())
+    # The background batch then links the start and makes the session current.
+    ToolResultLink.objects.bulk_create(ToolResultLink(**row) for row in links)
+    from django.conf import settings
+
+    Session.objects.filter(id=SESSION).update(compute_version=settings.CLAUDE_CODE_COMPUTE_VERSION)
+    append(_attachment_tick("t9", "tick 9", 9))
+    later = Computed(computed.session, records[:3] + [_attachment_tick("t9", "tick 9", 9)])
+    assert later.current(9)["message"]["content"][0]["tool_use_id"] == MONITOR_ID
+
+
+@pytest.mark.parametrize("shape", ["attachment", "user"])
+def test_a_tick_after_the_terminal_stays_unlinked_live_as_in_batch(db, tmp_path, shape):
+    """The late tick lands in a later slice, once the start's links are stored."""
+    from tests.live_sync_helpers import drain_live_sync
+    from tests.test_claude_code_mode_compute import Computed
+
+    records = _records()[:3] + [_terminal(shape, "completed", None), _attachment_tick("late", "late", 10)]
+    first = compute_live(records[:4], tmp_path, session_id=SESSION)
+    path = tmp_path / f"{SESSION}.jsonl"
+    with path.open("ab") as fh:
+        fh.write(orjson.dumps(records[4]) + b"\n")
+    drain_live_sync(get_compute(), first.session, path)
+    live = Computed(first.session, records)
+    assert live.current(10)["type"] == "attachment"
+    live_links = [link.tool_result_line_num for link in live.links(MONITOR_ID)]
+    get_compute()._monitor_task_misses.clear()
+    from twicc.core.models import Session
+
+    Session.objects.filter(id=SESSION).delete()
+    batch = compute_batch(records, session_id=SESSION)
+    assert batch.current(10)["type"] == "attachment"
+    assert live_links == [link.tool_result_line_num for link in batch.links(MONITOR_ID)] == [2, 3, 4]
+
+
+def test_remembered_misses_are_bounded_per_session():
+    compute = get_compute()
+    for index in range(compute._MONITOR_MISSES_CAP + 1):
+        compute._remember_monitor_miss("bounded", f"task-{index}")
+    assert len(compute._monitor_task_misses["bounded"]) == 1
+
+
+def test_a_background_command_terminal_remembers_nothing(db, tmp_path):
+    """Far more frequent than Monitor ends: no entry to forget, no miss recorded (copied every slice)."""
+    bash_end = {
+        "type": "user", "uuid": "bash-end", "sessionId": SESSION, "_srcLine": 3,
+        "message": {"role": "user", "content": (
+            "<task-notification>\n<task-id>bgbash1</task-id>\n<tool-use-id>toolu_bash</tool-use-id>\n"
+            "<status>completed</status>\n<summary>Background command \"build\" completed</summary>\n"
+            "</task-notification>"
+        )},
+    }
+    compute_live(_records()[:2] + [bash_end], tmp_path, session_id=SESSION)
+    assert not get_compute()._monitor_task_misses.get(SESSION)
+
+
+def test_a_session_not_computed_yet_is_not_looked_up_again_until_it_is(db, tmp_path, monkeypatch):
+    from django.conf import settings
+
+    import twicc.providers.claude_code.compute as compute_module
+    from tests.live_sync_helpers import drain_live_sync
+    from twicc.core.models import Session, ToolResultLink
+
+    records = _records()
+    computed = compute_live(records[:2], tmp_path, session_id=SESSION)
+    compute = get_compute()
+    compute._monitor_task_to_tool_use_id.pop(SESSION, None)
+    links = list(ToolResultLink.objects.filter(session_id=SESSION).values())
+    ToolResultLink.objects.filter(session_id=SESSION).delete()
+    Session.objects.filter(id=SESSION).update(compute_version=None)
+    calls = []
+    real = compute_module._stored_monitor_start
+    monkeypatch.setattr(compute_module, "_stored_monitor_start", lambda *args: calls.append(args) or real(*args))
+    path = tmp_path / f"{SESSION}.jsonl"
+
+    def append(record):
+        with path.open("ab") as fh:
+            fh.write(orjson.dumps(record) + b"\n")
+        drain_live_sync(compute, computed.session, path)
+
+    append(_attachment_tick("s1", "one", 3))
+    append(_attachment_tick("s2", "two", 4))
+    assert len(calls) == 1
+    ToolResultLink.objects.bulk_create(ToolResultLink(**row) for row in links)
+    Session.objects.filter(id=SESSION).update(compute_version=settings.CLAUDE_CODE_COMPUTE_VERSION)
+    append(_attachment_tick("s3", "three", 5))
+    assert len(calls) == 2
+    assert not compute._monitor_task_stale_misses.get(SESSION)
+    assert compute._monitor_task_to_tool_use_id[SESSION][TASK_ID] == MONITOR_ID

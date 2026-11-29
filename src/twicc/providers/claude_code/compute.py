@@ -18,7 +18,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
-from django.db.models import Q
+from django.db.models import Min, Q
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_matching_items, iter_current_items
 from twicc.context_injection import ATTACHMENTS_KEY, GOAL_CLEAR_ARGS, INSTRUCTION_BLOCK_MARKER, strip_context_blocks
@@ -38,7 +38,9 @@ from twicc.core.models import (
 from twicc.paths import get_artifacts_dir
 from twicc.pricing import calculate_line_context_usage
 from twicc.provider_homes import claude_plans_dir, claude_projects_dir
-from twicc.providers.history_facts import HistoryFact, HistoryFactContext, HistoryFactKind, iter_resolver_items
+from twicc.providers.history_facts import (
+    HistoryFact, HistoryFactContext, HistoryFactKind, facts_readiness, iter_resolver_items,
+)
 from twicc.providers.live_sync import WorkflowTimelineSignal
 from twicc.providers.compute_base import (
     _EMPTY_ANALYSIS,
@@ -750,6 +752,80 @@ def _user_text_length(content) -> int:
 # =============================================================================
 
 
+class MonitorStart(NamedTuple):
+    """The task a Monitor call's result line starts: ``from_text`` when read from its text."""
+    task_id: str
+    tool_use_id: str
+    from_text: bool
+
+
+def _monitor_start(parsed_json: dict) -> MonitorStart | None:
+    """The Monitor task a result line starts, or ``None``.
+
+    The task id is ``toolUseResult.taskId`` when the line has one (top-level
+    sessions), else the ``Monitor started (task <id>, …`` text of a
+    non-error result (subagent files never carry ``toolUseResult``).
+    """
+    blocks = get_message_content_list(parsed_json, 'user')
+    if not blocks:
+        return None
+    tool_use_result = parsed_json.get('toolUseResult')
+    task_id = tool_use_result.get('taskId') if isinstance(tool_use_result, dict) else None
+    for block in blocks:
+        if (
+            not isinstance(block, dict)
+            or block.get('type') != 'tool_result'
+            or not isinstance(block.get('tool_use_id'), str)
+        ):
+            continue
+        if isinstance(task_id, str) and task_id:
+            return MonitorStart(task_id, block['tool_use_id'], False)
+        if block.get('is_error'):
+            continue
+        content = block.get('content')
+        if isinstance(content, list):
+            content = next(
+                (part.get('text') for part in content
+                 if isinstance(part, dict) and part.get('type') == 'text'),
+                None,
+            )
+        # ``startswith`` first: this runs on every tool_result line.
+        if not isinstance(content, str) or not content.startswith(MONITOR_STARTED_PREFIX):
+            continue
+        match = MONITOR_STARTED_RE.match(content)
+        if match is not None:
+            return MonitorStart(match.group(1), block['tool_use_id'], True)
+    return None
+
+
+def _stored_monitor_start(session_id: str, task_id: str, before_line: int) -> str | None:
+    """The Monitor call of ``task_id`` among the session's stored Monitor starts, newest first.
+
+    A Monitor call's first linked result is its start line (indexed on
+    ``(session, tool_name)``); only those lines are read, until one names
+    ``task_id``.
+    """
+    starts = (
+        ToolResultLink.objects
+        .filter(session_id=session_id, tool_name=MONITOR_TOOL_NAME, tool_result_line_num__lt=before_line)
+        .values('tool_use_id')
+        .annotate(start_line=Min('tool_result_line_num'))
+        .order_by('-start_line')
+    )
+    for row in starts:
+        item = SessionItem.objects.filter(session_id=session_id, line_num=row['start_line']).first()
+        if item is None:
+            continue
+        try:
+            load_current([item])
+            start = _monitor_start(orjson.loads(effective_current(item)))
+        except (orjson.JSONDecodeError, ValueError):
+            continue
+        if start is not None and start.task_id == task_id and start.tool_use_id == row['tool_use_id']:
+            return start.tool_use_id
+    return None
+
+
 class ClaudeCodeSessionCompute(BaseSessionCompute):
     """
     Concrete compute pipeline for Claude Code sessions.
@@ -790,11 +866,20 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         "_code_mode_tool_names",
         "_repl_eval_to_tool_use_id",
         "_early_results",
+        "_monitor_task_misses",
+        "_monitor_task_stale_misses",
     )
 
     def __init__(self) -> None:
         super().__init__()
         self._monitor_task_to_tool_use_id: dict[str, dict[str, str]] = {}
+        # Live only: {session id: task ids whose ticks must not look for their
+        # Monitor: found in no complete stored history, or already terminated}
+        # (see _resolve_monitor_task). Bounded per session.
+        self._monitor_task_misses: dict[str, set[str]] = {}
+        # Live only: task ids missed while their session was not computed yet,
+        # retried once it is (see _resolve_monitor_task).
+        self._monitor_task_stale_misses: dict[str, set[str]] = {}
         # Per-process in-memory task state, indexed by session_id (see
         # _SessionTaskState). Reconstructed lazily on the first
         # transform_inline that needs it (see _rebuild_state_if_missing).
@@ -1452,48 +1537,70 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     def _index_monitor_task(self, parsed_json: dict, session_id: str) -> None:
         """Index a Monitor result's task id → tool_use id (no content rewrite).
 
-        The task id is ``toolUseResult.taskId`` when the line has one (top-level
-        sessions), else the ``Monitor started (task <id>, …`` text of a
-        non-error result (subagent files never carry ``toolUseResult``).
         Keyed by the TwiCC ``session_id`` of the compute hooks, like the other
         live state maps (a subagent's lines carry the parent's ``sessionId``).
         """
-        blocks = get_message_content_list(parsed_json, 'user')
-        if not blocks:
+        start = _monitor_start(parsed_json)
+        if start is None:
             return
-        tool_use_result = parsed_json.get('toolUseResult')
-        task_id = tool_use_result.get('taskId') if isinstance(tool_use_result, dict) else None
-        for block in blocks:
-            if (
-                not isinstance(block, dict)
-                or block.get('type') != 'tool_result'
-                or not isinstance(block.get('tool_use_id'), str)
-            ):
-                continue
-            if not isinstance(task_id, str) or not task_id:
-                if block.get('is_error'):
-                    continue
-                content = block.get('content')
-                if isinstance(content, list):
-                    content = next(
-                        (part.get('text') for part in content
-                         if isinstance(part, dict) and part.get('type') == 'text'),
-                        None,
-                    )
-                # ``startswith`` first: this runs on every tool_result line.
-                if not isinstance(content, str) or not content.startswith(MONITOR_STARTED_PREFIX):
-                    continue
-                match = MONITOR_STARTED_RE.match(content)
-                if match is None:
-                    continue
-                # A task id is unique: the first result naming it is its
-                # Monitor's, a later text echo must not steal its ticks.
-                self._monitor_task_to_tool_use_id.setdefault(session_id, {}).setdefault(
-                    match.group(1), block['tool_use_id'],
-                )
-                return
-            self._monitor_task_to_tool_use_id.setdefault(session_id, {})[task_id] = block['tool_use_id']
-            return
+        task_map = self._monitor_task_to_tool_use_id.setdefault(session_id, {})
+        if start.from_text:
+            # A task id is unique: the first result naming it is its Monitor's,
+            # a later text echo must not steal its ticks.
+            task_map.setdefault(start.task_id, start.tool_use_id)
+        else:
+            task_map[start.task_id] = start.tool_use_id
+
+    _MONITOR_MISSES_CAP = 256
+
+    def _resolve_monitor_task(self, session_id: str, task_id: str, line_num: int, *, live: bool) -> str | None:
+        """The Monitor tool_use id of ``task_id``: the map, else (live only) the stored Monitor starts.
+
+        Batch replays the whole session, so its map is complete. Live, the map
+        is empty for a Monitor started before a backend restart (an adopted
+        hybrid CLI, a CLI outside TwiCC, lines written while TwiCC was down):
+        its start is read back from the session's Monitor links, newest first.
+        A task id found nowhere is remembered, so its later ticks cost nothing,
+        but only once the session's links are complete (computed at the current
+        version): lines ingested raw at startup get their links later.
+        """
+        mapped = self._monitor_task_to_tool_use_id.get(session_id, {}).get(task_id)
+        if mapped is not None or not live:
+            return mapped
+        if task_id in self._monitor_task_misses.get(session_id, ()):
+            return None
+        if task_id in self._monitor_task_stale_misses.get(session_id, ()):
+            # Missed while the session was not computed: retry only once it is
+            # (one readiness read per slice, not the whole lookup per tick).
+            if not facts_readiness(session_id):
+                return None
+            self._monitor_task_stale_misses.pop(session_id, None)
+        found = _stored_monitor_start(session_id, task_id, line_num)
+        if found is None:
+            if facts_readiness(session_id):
+                self._remember_monitor_miss(session_id, task_id)
+            else:
+                self._monitor_task_stale_misses.setdefault(session_id, set()).add(task_id)
+            return None
+        self._monitor_task_to_tool_use_id.setdefault(session_id, {})[task_id] = found
+        return found
+
+    def _forget_monitor_task(self, session_id: str, task_id: str, *, live: bool) -> None:
+        """A terminal: its Monitor's stream is over, a late tick stays unlinked, live as in batch.
+
+        Only a Monitor this process indexed is remembered as over (a
+        background-command terminal, far more frequent, has no entry), and
+        only live: batch never looks the stored starts up.
+        """
+        if self._monitor_task_to_tool_use_id.get(session_id, {}).pop(task_id, None) is not None and live:
+            self._remember_monitor_miss(session_id, task_id)
+
+    def _remember_monitor_miss(self, session_id: str, task_id: str) -> None:
+        """No later live tick of ``task_id`` looks for its Monitor (bounded per session)."""
+        misses = self._monitor_task_misses.setdefault(session_id, set())
+        if len(misses) >= self._MONITOR_MISSES_CAP:
+            misses.clear()
+        misses.add(task_id)
 
     # ------------------------------------------------------------------
     # Code Mode (design doc 2026-11-28-claude-code-mode-display-design.md)
@@ -1979,19 +2086,17 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                                 message['content'] = [block]
                                 parsed_json['twiccMonitorTerminal'] = True
                                 if note.task_id:
-                                    self._monitor_task_to_tool_use_id.get(
-                                        session_id, {}
-                                    ).pop(note.task_id, None)
+                                    self._forget_monitor_task(
+                                        session_id, note.task_id, live=in_memory_items is not None,
+                                    )
                                 return orjson.dumps(parsed_json).decode('utf-8')
 
                             # --- Monitor task notification fragment ---
                             # No <tool-use-id> in the XML, but <task-id> resolvable
                             # via the session-scoped map and <event> present.
                             if note.task_id and note.event:
-                                mapped = (
-                                    self._monitor_task_to_tool_use_id
-                                    .get(session_id, {})
-                                    .get(note.task_id)
+                                mapped = self._resolve_monitor_task(
+                                    session_id, note.task_id, line_num, live=in_memory_items is not None,
                                 )
                                 if mapped:
                                     parsed_json['twiccOriginalContent'] = content
@@ -2169,9 +2274,9 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                                 # Purge the per-task map entry: this Monitor's stream is
                                 # complete, no more fragments will arrive.
                                 if isinstance(terminal_task_id, str):
-                                    self._monitor_task_to_tool_use_id.get(
-                                        session_id, {}
-                                    ).pop(terminal_task_id, None)
+                                    self._forget_monitor_task(
+                                        session_id, terminal_task_id, live=in_memory_items is not None,
+                                    )
 
                                 return orjson.dumps(parsed_json).decode('utf-8')
 
@@ -2180,10 +2285,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                             # <tool-use-id>, the Monitor call is found through
                             # the session-scoped <task-id> map.
                             if note.task_id and note.event:
-                                mapped = (
-                                    self._monitor_task_to_tool_use_id
-                                    .get(session_id, {})
-                                    .get(note.task_id)
+                                mapped = self._resolve_monitor_task(
+                                    session_id, note.task_id, line_num, live=in_memory_items is not None,
                                 )
                                 if mapped:
                                     original_entry = orjson.dumps(parsed_json).decode('utf-8')
