@@ -277,8 +277,11 @@ def close_thread_lane(lane: ThreadLane | None) -> None:
 
 def _join_lane_executor(executor: ThreadPoolExecutor, name: str) -> None:
     try:
-        # Runs on the lane thread, after the calls already queued.
-        executor.submit(connections.close_all)
+        # Runs on the lane thread, after the calls already queued. Lane
+        # maintenance, not a caller's call: submitted past the measuring
+        # ``ThreadLaneExecutor.submit``, it stays out of the lane stats and of
+        # the slow-call logs (it would show there with no provider).
+        ThreadPoolExecutor.submit(executor, connections.close_all)
         executor.shutdown(wait=True)
     except Exception:
         logger.exception("Thread lane %s: close failed", name)

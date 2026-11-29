@@ -732,6 +732,9 @@ async def test_log_slow_carries_the_provider_of_the_submitting_task(lane_db, mon
             await spawn_in_thread_lane(lane, tagged())
     finally:
         close_thread_lane(lane)
+    # The lane's own close runs on its thread too: once it is over, nothing it
+    # does may show as a slow call without the caller's provider.
+    assert await asyncio.to_thread(wait_closed_lanes, WAIT)
     messages = [record.getMessage() for record in caplog.records if "lane=slow-provider" in record.getMessage()]
     assert any("operation=lane_queue" in message for message in messages)
     assert any("operation=lane_run" in message for message in messages)
