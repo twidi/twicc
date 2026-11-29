@@ -2,12 +2,25 @@
 
 import asyncio
 import os
+import tempfile
 
 import pytest
 
 from twicc import help_manifest, tips_manifest
 
 PAGE = "---\ntitle: {title}\n---\nBody\n"
+
+
+def _atomic_write(path, text: str) -> None:
+    """Write as an editor saving a page does: a temp file renamed over the target.
+
+    ``Path.write_text`` truncates, then writes: a watcher tick between the two
+    sees an empty page, a change of its own, and scans once more.
+    """
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
 
 
 @pytest.mark.parametrize("module, interval, assets", [
@@ -36,11 +49,11 @@ def test_the_dev_watcher_parses_again_only_when_a_page_changes(tmp_path, monkeyp
         try:
             await asyncio.sleep(0.3)
             assert len(scans) == 1  # the first tick only (a page may have changed since the boot scan)
-            page.write_text(PAGE.format(title="Renamed page"))
+            _atomic_write(page, PAGE.format(title="Renamed page"))
             await asyncio.sleep(0.2)
             assert len(scans) == 2
             assert module.get_manifest()["first-page"].title == "Renamed page"
-            (tmp_path / "second-page.md").write_text(PAGE.format(title="Second"))
+            _atomic_write(tmp_path / "second-page.md", PAGE.format(title="Second"))
             await asyncio.sleep(0.2)
             assert len(scans) == 3 and set(module.get_manifest()) == {"first-page", "second-page"}
         finally:

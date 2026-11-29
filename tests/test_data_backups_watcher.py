@@ -157,15 +157,31 @@ def test_without_a_covered_change_nothing_reaches_the_event_loop(monkeypatch):
 
     monkeypatch.setattr(anyio.to_thread, "run_sync", counted)
 
+    async def quiet_count(quiet: float = 0.3, timeout: float = 5.0) -> int:
+        """The watch round trips once none came for ``quiet`` seconds."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        count = len(watch_calls)
+        while True:
+            await asyncio.sleep(quiet)
+            if len(watch_calls) == count:
+                return count
+            assert asyncio.get_running_loop().time() < deadline, "the watch never settled"
+            count = len(watch_calls)
+
     async def scenario():
         task = await _start_synced()
-        await asyncio.sleep(0.3)  # the sentinel's backup (its folder in the root) is a change too
-        calls = len(watch_calls)
+        # The sentinel's backup (its folder in the root) is a change too: wait
+        # until its round trip is over, however late it runs.
+        calls = await quiet_count()
         await asyncio.sleep(0.5)  # 50 steps of 10 ms without any change
         assert len(watch_calls) == calls  # the Rust watch never came back to the loop
         (_root() / "settings.json").write_bytes(b'{"publicBaseUrl": "https://x"}')
         await _wait_for(lambda: len(_versions("settings.json")) == 1)
-        assert len(watch_calls) == calls + 1
+        # Two round trips, once settled: the covered change, then its own backup
+        # (written in a folder of the root). The loop backs the file up before
+        # it starts the next watch, so the count lags the version: wait for it.
+        await _wait_for(lambda: len(watch_calls) > calls)
+        assert await quiet_count() == calls + 2
         await _stop(task)
 
     asyncio.run(scenario())
