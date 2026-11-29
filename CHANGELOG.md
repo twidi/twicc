@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Android app: share to TwiCC** — Share files or text from any app to a TwiCC session.
 - **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
 - **Clear options in the message box** — The Clear button now has an arrow. It lets you clear only the text, only the attachments, or only the settings. The button itself works as before.
+- **Claude Code's Code Mode (experimental)** — Support for Claude Code's new experimental Code Mode: its sessions display and resume like any other. It stays off unless you enable it in Claude Code.
 
 ### Changed
 
