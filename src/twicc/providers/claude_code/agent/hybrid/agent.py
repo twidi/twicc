@@ -322,6 +322,10 @@ class HybridClaudeAgent(BaseAgent):
         # prompt-free via --add-dir.
         work_dirs = await self._resolve_and_create_work_dirs()
         hybrid_dir = await asyncio.to_thread(get_session_hybrid_dir, self.session_id)
+        # The interactive CLI asks to trust each --add-dir that no trusted entry
+        # covers, and nobody answers in tmux: trust their roots (TwiCC's own
+        # artifacts/, scratch/ and hybrid/ dirs), once for every session.
+        await self._trust_own_dirs()
         code_mode = await self._resume_needs_code_mode() if resume else False
         argv = build_argv(
             session_id=self.session_id,
@@ -428,6 +432,24 @@ class HybridClaudeAgent(BaseAgent):
                 self.kill_reason = "startup-failed"
                 await asyncio.to_thread(hybrid_tmux.kill_session, self.session_id)
                 await self._transition_to_dead()
+
+    async def _trust_own_dirs(self) -> None:
+        """Trust the roots of TwiCC's own ``--add-dir`` dirs in the CLI; a failure only logs (the dialog shows).
+
+        The roots come from :mod:`twicc.paths`, never from the add-dirs: a user
+        directory added later must not make its parent trusted.
+        """
+        from twicc.paths import get_artifacts_dir, get_hybrid_dir, get_scratch_dir
+        from twicc.providers.claude_code.trust import ensure_own_dirs_trusted
+
+        roots = [str(get_artifacts_dir()), str(get_scratch_dir()), str(get_hybrid_dir())]
+        try:
+            written = await asyncio.to_thread(ensure_own_dirs_trusted, roots)
+        except Exception:
+            logger.exception("Could not trust TwiCC's own dirs for hybrid session %s", self.session_id)
+            return
+        if written:
+            logger.info("Hybrid session %s: trusted TwiCC's own dirs %s in the CLI", self.session_id, written)
 
     async def _withhold_chrome(self) -> None:
         """Launch without Chrome and record it: the session's ``claude_in_chrome`` becomes False in the DB.

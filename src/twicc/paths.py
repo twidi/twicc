@@ -459,13 +459,18 @@ def get_session_scratch_dir(session_id: str) -> Path:
     return get_scratch_dir() / session_id
 
 
+def get_hybrid_dir() -> Path:
+    """Return the hybrid CLI mode root (``<data_dir>/hybrid/``), one folder per session."""
+    return get_data_dir() / "hybrid"
+
+
 def get_session_hybrid_dir(session_id: str) -> Path:
     """Per-session runtime files for hybrid CLI mode (addendum file, attachments).
 
     The whole directory is passed to the CLI via ``--add-dir`` so attachment
     reads never trigger permission prompts.
     """
-    path = get_data_dir() / "hybrid" / session_id
+    path = get_hybrid_dir() / session_id
     path.mkdir(parents=True, exist_ok=True)
     return path
 
