@@ -69,6 +69,9 @@ installWaMotionStyles()
 // wa-tooltip / wa-popover: no anchor lookup while detached (see utils/detachedAnchorGuard.js).
 import { installDetachedAnchorGuard } from './utils/detachedAnchorGuard'
 installDetachedAnchorGuard()
+// wa-progress-ring: offset from its own CSS, no forced style read per update (see utils/progressRingCssOffset.js).
+import { installProgressRingCssOffset } from './utils/progressRingCssOffset'
+installProgressRingCssOffset()
 import '@awesome.me/webawesome/dist/components/progress-bar/progress-bar.js'
 import '@awesome.me/webawesome/dist/components/progress-ring/progress-ring.js'
 import '@awesome.me/webawesome/dist/components/option/option.js'
