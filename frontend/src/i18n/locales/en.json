@@ -4005,7 +4005,7 @@
     "backend.claude.sdk_error": "SDK error: {diagnostic}",
     "backend.claude.message_loop_error": "Unexpected error in message loop: {diagnostic}",
     "backend.claude.first_paste_failed": "First paste failed: {diagnostic}",
-    "backend.claude.hybrid_cli_refused": "Claude Code refused to resume this session: {diagnostic}",
+    "backend.claude.hybrid_stopped_before_delivery": "The message was not delivered: Claude Code stopped before it was ready.",
     "backend.claude.hybrid_composer_busy": "The Claude CLI is showing a dialog or has text typed in its composer — resolve it in the Claude CLI terminal, then send again.",
     "backend.claude.attachments_with_command": "Attachments cannot be sent with a command",
     "backend.claude.attachment_path_whitespace": "Attachments cannot be referenced in hybrid mode from {path}: the TwiCC data directory path contains whitespace, which the Claude CLI file references do not support. Send the files from a non-hybrid session, or use a data directory without whitespace.",

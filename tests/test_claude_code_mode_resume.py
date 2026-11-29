@@ -48,7 +48,7 @@ def test_hybrid_resume_argv_carries_env():
 
 @pytest.mark.django_db(transaction=True)
 def test_session_needs_code_mode_reads_the_session_file(tmp_path, monkeypatch):
-    import twicc.provider_homes as provider_homes
+    from twicc import provider_homes
 
     monkeypatch.setattr(provider_homes, "claude_projects_dir", lambda: tmp_path)
     project = Project.objects.create(id="-tmp-cm")
@@ -82,41 +82,6 @@ def test_result_errors_surface_as_diagnostic():
         session_id="s", result="boom", errors=[REFUSAL],
     )
     assert result_error_diagnostic(with_result) == "boom"
-
-
-def test_hybrid_refused_resume_sets_error(monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
-
-    screen = (
-        "This session was started in Code Mode (experimental), which is off, so it can't be resumed.\n"
-        "To resume it, run:\n  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume x\n\n"
-        "Pane is dead (status 1, Sat Nov 28 19:55:22 2026)\n"
-    )
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "capture_pane", lambda session_id: screen)
-    agent = HybridClaudeAgent("s-hybrid", "project", "/tmp", AgentSettings())
-    asyncio.run(agent._record_start_refusal())
-    assert agent.error_ui_message["key"] == "backend.claude.hybrid_cli_refused"
-    assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume x" in agent.error_ui_message["params"]["diagnostic"]
-    assert "Pane is dead" not in agent.error_ui_message["params"]["diagnostic"]
-
-
-def test_hybrid_unrelated_exit_sets_no_error(monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
-
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "capture_pane", lambda session_id: "bye\n")
-    agent = HybridClaudeAgent("s-hybrid", "project", "/tmp", AgentSettings())
-    asyncio.run(agent._record_start_refusal())
-    assert agent.error_ui_message is None
-
-
-def test_hybrid_code_mode_dialog_is_not_a_refusal(monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
-
-    screen = "  Code Mode (experimental)\n  ❯ No, start without it\n    Yes, turn on Code Mode\n"
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "capture_pane", lambda session_id: screen)
-    agent = HybridClaudeAgent("s-hybrid", "project", "/tmp", AgentSettings())
-    asyncio.run(agent._record_start_refusal())
-    assert agent.error_ui_message is None
 
 
 @pytest.mark.parametrize(("resume", "needs", "expected"), [(True, True, True), (True, False, False), (False, True, False)])

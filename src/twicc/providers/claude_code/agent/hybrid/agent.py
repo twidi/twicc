@@ -33,7 +33,8 @@ from claude_agent_sdk import PermissionResultAllow
 from twicc.agent.base_agent import BaseAgent, StateChangeCallback
 from twicc.agent.completion_types import CompletionSnapshot, NativeMessageRef
 from twicc.agent.exceptions import SendDeliveryError
-from twicc.agent.states import AgentInfo, AgentState, PendingRequest
+from twicc.agent.start_failure import classify_start_failure
+from twicc.agent.states import AGENT_START_FAILED_KILL_REASON, AgentInfo, AgentState, PendingRequest
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
@@ -107,6 +108,11 @@ class HybridClaudeAgent(BaseAgent):
         self.agent_pid: int | None = None
         self._untrusted = False
         self._first_paste_task: asyncio.Task[None] | None = None
+        # The first message's paste: started (it may have reached the CLI,
+        # its send can only be "uncertain"), then landed. A death before the
+        # start never received it: the send is rejected, the user can retry.
+        self._first_paste_started = False
+        self._first_paste_landed = False
         # Called once the first paste landed (composer attachments: the
         # release of the delivered staging entries), never otherwise.
         self._on_delivered: Callable[[], Any] | None = None
@@ -373,8 +379,10 @@ class HybridClaudeAgent(BaseAgent):
             ready = await self._wait_until_composer_ready()
             if self.state == AgentState.DEAD:
                 return
+            self._first_paste_started = True
             await asyncio.to_thread(hybrid_tmux.paste_text, self.session_id, full_text)
             pasted = True
+            self._first_paste_landed = True
             if self.state == AgentState.DEAD:
                 return
             if self._completion_start_token is not None:
@@ -394,9 +402,6 @@ class HybridClaudeAgent(BaseAgent):
             logger.exception(
                 "First paste failed for hybrid session %s", self.session_id,
             )
-            if not pasted and self._completion_start_token is not None:
-                # Never delivered: not a turn cause.
-                self._turn_trigger_forget_delivery(self._completion_start_token)
             if self.state != AgentState.DEAD:
                 self.error = f"First paste failed: {e}"
                 self.error_ui_message = (
@@ -404,6 +409,22 @@ class HybridClaudeAgent(BaseAgent):
                     or (getattr(e.args[0], "ui_message", None) if e.args else None)
                     or ui_message("backend.claude.first_paste_failed", {"diagnostic": str(e)})
                 )
+            if not pasted and self._completion_start_token is not None:
+                # Not a turn cause. Never pasted: a rejected send the user can
+                # retry, with this failure as its report. A paste that started
+                # (then failed, e.g. on Enter) may have reached the CLI: uncertain.
+                self._turn_trigger_forget_delivery(self._completion_start_token)
+                if self._first_paste_started:
+                    self._completion_input_settled(self._completion_start_token, "uncertain")
+                else:
+                    self._completion_input_settled(
+                        self._completion_start_token, "rejected",
+                        failure=e if isinstance(e, SendDeliveryError) else SendDeliveryError(
+                            f"First paste failed: {e}", ui_message=self.error_ui_message
+                            or ui_message("backend.claude.first_paste_failed", {"diagnostic": str(e)}),
+                        ),
+                    )
+            if self.state != AgentState.DEAD:
                 self.kill_reason = "startup-failed"
                 await asyncio.to_thread(hybrid_tmux.kill_session, self.session_id)
                 await self._transition_to_dead()
@@ -419,6 +440,13 @@ class HybridClaudeAgent(BaseAgent):
             self.session_id,
         )
         self.agent_settings = self.agent_settings._replace(claude_in_chrome=False)
+
+        from twicc.pending_agent_settings import replace_pending_agent_settings
+
+        # A new session has no row yet: the watcher creates it from the pending
+        # bundle, which must not bring Chrome back (the next send would then
+        # restart the CLI to "apply" it, and drop it again).
+        replace_pending_agent_settings(self.session_id, claude_in_chrome=False)
 
         from channels.layers import get_channel_layer
 
@@ -1080,22 +1108,46 @@ class HybridClaudeAgent(BaseAgent):
 
         return await session_needs_code_mode(self.session_id)
 
-    _START_REFUSAL_MARKER = "can't be resumed"
+    # Under ``start_failure.DIAGNOSTIC_MAX_CHARS``, which would cut the end.
+    _START_EXIT_DIAGNOSTIC_MAX = 480
 
-    async def _record_start_refusal(self) -> None:
-        """Turn the refusal a CLI printed before exiting at start into the agent error."""
+    async def _record_start_exit(self) -> None:
+        """Report a CLI that exited while starting, before it got the first message.
+
+        Its last screen lines (e.g. a Code Mode session resumed with Code Mode
+        off, a refused flag) become the start failure: the agent error, and
+        the report of the first send, rejected since never delivered (the
+        user can retry it).
+        """
+        if self._first_paste_landed:
+            return
         try:
             screen = await asyncio.to_thread(hybrid_tmux.capture_pane, self.session_id)
         except Exception:
             logger.exception("Capture of the exited CLI failed for hybrid session %s", self.session_id)
+            screen = ""
+        if self._first_paste_landed or self.state == AgentState.DEAD:
+            # The paste landed, or another path reached DEAD, during the capture.
             return
-        if not screen or self._START_REFUSAL_MARKER not in screen:
-            return
-        lines = [line.strip() for line in screen.splitlines() if line.strip() and not line.startswith("Pane is dead")]
-        diagnostic = "\n".join(lines[-6:])
-        logger.warning("Hybrid CLI refused to start for session %s: %s", self.session_id, diagnostic)
-        self.error = f"Claude Code refused to resume: {diagnostic}"
-        self.error_ui_message = ui_message("backend.claude.hybrid_cli_refused", {"diagnostic": diagnostic})
+        lines = [
+            line.strip() for line in (screen or "").splitlines()
+            if line.strip() and not line.startswith("Pane is dead")
+        ]
+        diagnostic = "\n".join(lines[-6:]) or "the CLI exited without output"
+        if len(diagnostic) > self._START_EXIT_DIAGNOSTIC_MAX:
+            # Keep the end: the remedy line (e.g. "To resume it, run: …") comes last.
+            diagnostic = "…" + diagnostic[-(self._START_EXIT_DIAGNOSTIC_MAX - 1):]
+        failure = classify_start_failure(RuntimeError(diagnostic), directory=self.cwd, provider=self.provider)
+        logger.warning("Hybrid CLI exited while starting for session %s: %s", self.session_id, diagnostic)
+        self.error = str(failure)
+        self.error_ui_message = failure.ui_message
+        self.kill_reason = AGENT_START_FAILED_KILL_REASON
+        if self._completion_start_token is not None:
+            if self._first_paste_started:
+                # The paste was in flight when the CLI died: it may have got it.
+                self._completion_input_settled(self._completion_start_token, "uncertain")
+            else:
+                self._completion_input_settled(self._completion_start_token, "rejected", failure=failure)
 
     def _clear_pendings_for_tools(self, tool_names: tuple[str, ...]) -> None:
         """Reap only the pendings of ``tool_names`` (prompts answered in the TUI)."""
@@ -1231,9 +1283,10 @@ class HybridClaudeAgent(BaseAgent):
                     # setter would capture the stale context of the request that started it as the stopper.
                     self.kill_reason = "cli-exit"
                 if self.state == AgentState.STARTING and self.kill_reason == "cli-exit":
-                    # A CLI that exits while starting printed why (e.g. a Code Mode
-                    # session resumed with Code Mode off): keep it before the pane goes.
-                    await self._record_start_refusal()
+                    # A CLI that exits while starting printed why: keep it before the pane goes.
+                    await self._record_start_exit()
+                    if self.state == AgentState.DEAD:
+                        return
                 self._clear_all_pendings("delete")
                 if self._first_paste_task is not None:
                     self._first_paste_task.cancel()
@@ -1295,6 +1348,20 @@ class HybridClaudeAgent(BaseAgent):
         if self.state == AgentState.DEAD:
             return
         self.kill_reason = reason
+        if (
+            self.state == AgentState.STARTING
+            and not self._first_paste_started
+            and self._completion_start_token is not None
+        ):
+            # Stopped (start timeout, user stop, shutdown…) before the first
+            # message was pasted: never delivered, the user can retry it.
+            self._completion_input_settled(
+                self._completion_start_token, "rejected",
+                failure=SendDeliveryError(
+                    "The message was not delivered: Claude Code stopped before it was ready",
+                    ui_message=ui_message("backend.claude.hybrid_stopped_before_delivery"),
+                ),
+            )
         if self._first_paste_task is not None:
             self._first_paste_task.cancel()
         if self._liveness_task is not None:

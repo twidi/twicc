@@ -180,7 +180,7 @@ Non-goals:
 Shared rules for every step below:
 
 - A **synthetic line** is a line with `isVirtual: true`. A **nested id** starts with `repl_` or `toolu_cc_`. Both conditions are required to rewrite a nested result.
-- Every per-session map is keyed by the TwiCC `session_id` **parameter** of the compute hooks, never by `parsed_json['sessionId']` (subagent lines carry the parent's `sessionId`; `_transform_inline_provider` already reassigns a local `session_id` from the line in its Monitor branches — the new code must not use that local).
+- Every per-session map is keyed by the TwiCC `session_id` **parameter** of the compute hooks, never by `parsed_json['sessionId']` (subagent lines carry the parent's `sessionId`; `_transform_inline_provider` already reassigns a local `session_id` from the line in its Monitor branches — the new code must not use that local). *Later change: the Monitor map now uses the parameter too, and those reassignments are gone.*
 - Every rewrite keeps the original in `twiccOriginalContent` / `twiccOriginalEntry`, sets a marker, and is idempotent: a recompute runs `transform_inline` on the stored, already-rewritten content (`compute_base.py`, recompute path), so a marked line is left as is (only the maps are fed from it).
 
 ### 5.1 Line classification (`compute.py`, `compute_item_kind`)
@@ -309,7 +309,7 @@ New helper `session_uses_code_mode(session) -> bool` (`providers/claude_code/`):
 - New sessions: unchanged (§10).
 - The helper reads a file: callers run it with `asyncio.to_thread` (the agent start path is async).
 - Refusal display, SDK: the refusal comes back as a `ResultMessage` with `subtype: "error_during_execution"`, `result: None` and `errors: ["Failed to resume session: …"]` (verified: the CLI writes the text both to stderr and to the result's `errors`). The SDK agent error branch today shows only `msg.result` (`backend.claude.reported_unknown_error` here); it must use `"\n".join(msg.errors)` as the diagnostic when `msg.result` is empty. This is generic: every refusal reason of §2.3 then shows its CLI text.
-- Refusal display, hybrid: the interactive CLI prints the refusal (ending with `To resume it, run: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume <id>`) and exits with status 1 (verified). The pane stays inspectable (`remain-on-exit on`), but the liveness loop (`agent/hybrid/agent.py`, CLI exit branch) kills the tmux session with no error. New: before `kill_session`, when the CLI exited within its start phase (state `STARTING`), capture the pane; if it holds `can't be resumed` (and the exit is a plain `cli-exit`, not a kill), set `error` / `error_ui_message` (`backend.claude.hybrid_cli_refused`, the last non-empty lines of the pane as a parameter).
+- Refusal display, hybrid: the interactive CLI prints the refusal (ending with `To resume it, run: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume <id>`) and exits with status 1 (verified). The pane stays inspectable (`remain-on-exit on`), but the liveness loop (`agent/hybrid/agent.py`, CLI exit branch) kills the tmux session with no error. New: before `kill_session`, when the CLI exited within its start phase (state `STARTING`), capture the pane; if it holds `can't be resumed` (and the exit is a plain `cli-exit`, not a kill), set `error` / `error_ui_message` (`backend.claude.hybrid_cli_refused`, the last non-empty lines of the pane as a parameter). *Superseded: every CLI exit during start before the first paste is now a start failure (`backend.agent.startFailed.start_failed`, the pane lines as its diagnostic), and its first send is rejected so the user can retry it; `backend.claude.hybrid_cli_refused` is gone. Tests: `tests/test_hybrid_start_failure.py`.*
 
 The SDK stream then carries nested `tool_use` blocks (`toolu_cc_…`) as assistant messages, and `can_use_tool` receives nested tool names. The live paths of the SDK agent (active tools, streamed tool input, approvals) must tolerate them; the implementation plan includes a live check.
 
@@ -332,7 +332,7 @@ They are plain tool_use/tool_result pairs with native names, rendered by the exi
 
 ### 6.3 i18n and bundles
 
-- New keys for the result component labels (logs, value, error) and the backend message `backend.claude.hybrid_cli_refused` (§5.7), in every catalog (`frontend/src/i18n/locales/*.json`), per `docs/internationalization.md`.
+- New keys for the result component labels (logs, value, error) and the backend message `backend.claude.hybrid_cli_refused` (§5.7, since removed), in every catalog (`frontend/src/i18n/locales/*.json`), per `docs/internationalization.md`.
 - `ReplResultContent.vue` is reachable from the share-session bundle: run `cd frontend && npm run build` after the change (CLAUDE.md, "Not HMR'd bundles").
 
 ## 7. Hybrid composer readiness (defect found during the live test)

@@ -600,8 +600,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         del self._agents[session_id]
 
                     elif agent.state == AgentState.USER_TURN:
+                        # What applies to the running process: the clamped mode
+                        # (a restart keeps ``settings``, the new start clamps).
+                        applied = await self._hybrid_trust_clamped(agent, settings)
                         changes = provider_helpers.classify_agent_settings_changes(
-                            agent.agent_settings, settings,
+                            agent.agent_settings, applied,
                             categories=self._settings_categories_for(agent),
                         )
                         has_startup_changes = bool(changes[AgentSettingCategory.STARTUP])
@@ -620,7 +623,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                 session_id, changes[AgentSettingCategory.STARTUP],
                                 agent.background_shell_count(),
                             )
-                            await agent.apply_live_settings(settings)
+                            await agent.apply_live_settings(applied)
                             delivered = False
                             if has_content:
                                 provider_admission = True
@@ -697,7 +700,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             return False
                         else:
                             # Only live/idle changes → apply on the live agent
-                            await agent.apply_live_settings(settings)
+                            await agent.apply_live_settings(applied)
                             delivered = False
                             if has_content:
                                 provider_admission = True
@@ -1112,6 +1115,31 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     # ------------------------------------------------------------------
     # Factory hook (Claude Code agent construction)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _hybrid_trust_clamped(agent: BaseAgent, settings: AgentSettings) -> AgentSettings:
+        """``settings`` with the permission mode a hybrid start would really use.
+
+        The hybrid agent clamps the permission mode of an untrusted project at
+        start, in memory only (trust is never a session field), and the mode is
+        a startup setting there: compared unclamped, every send would restart
+        the CLI to "apply" a mode it clamps again. Trust is read live (it can
+        change mid-run, both ways), and only when the modes differ: the only
+        case where the clamp can change the decision.
+        """
+        if not getattr(agent, "is_hybrid", False) or settings.permission_mode == agent.agent_settings.permission_mode:
+            return settings
+
+        def _clamp() -> str | None:
+            from twicc.core.services.trust import clamp_permission_mode_for_untrusted, project_is_untrusted
+
+            if not project_is_untrusted(agent.project_id):
+                return settings.permission_mode
+            return clamp_permission_mode_for_untrusted(Provider.CLAUDE_CODE, settings.permission_mode)
+
+        # Off the shared asgiref thread: the trust lookup reads every project row.
+        mode = await asyncio.to_thread(_clamp)
+        return settings if mode == settings.permission_mode else settings._replace(permission_mode=mode)
 
     @staticmethod
     def _settings_categories_for(agent: BaseAgent) -> dict | None:
@@ -1937,8 +1965,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             ),
         )
 
+        applied = await self._hybrid_trust_clamped(agent, requested_settings)
         changes = provider_helpers.classify_agent_settings_changes(
-            agent.agent_settings, requested_settings,
+            agent.agent_settings, applied,
             categories=self._settings_categories_for(agent),
         )
         if not any(changes.values()):
@@ -1961,7 +1990,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 agent.background_shell_count(),
             )
             if changes[AgentSettingCategory.LIVE] or changes[AgentSettingCategory.IDLE]:
-                await agent.apply_live_settings(requested_settings)
+                await agent.apply_live_settings(applied)
             return
 
         if changes[AgentSettingCategory.STARTUP]:
@@ -2022,7 +2051,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 changes[AgentSettingCategory.LIVE],
                 changes[AgentSettingCategory.IDLE],
             )
-            await agent.apply_live_settings(requested_settings)
+            await agent.apply_live_settings(applied)
 
 
 def get_claude_code_agent_manager() -> ClaudeCodeAgentManager:

@@ -4005,7 +4005,7 @@
     "backend.claude.sdk_error": "Erro do SDK: {diagnostic}",
     "backend.claude.message_loop_error": "Erro inesperado no processamento de mensagens: {diagnostic}",
     "backend.claude.first_paste_failed": "Falha ao colar a primeira mensagem: {diagnostic}",
-    "backend.claude.hybrid_cli_refused": "O Claude Code recusou retomar esta sessão: {diagnostic}",
+    "backend.claude.hybrid_stopped_before_delivery": "A mensagem não foi entregue: o Claude Code parou antes de ficar pronto.",
     "backend.claude.hybrid_composer_busy": "A CLI do Claude mostra um diálogo ou contém texto no campo de mensagem — resolva a situação no terminal da CLI do Claude e envie novamente.",
     "backend.claude.attachments_with_command": "Não é possível enviar anexos com um comando",
     "backend.claude.attachment_path_whitespace": "Não é possível referenciar anexos no modo híbrido a partir de {path}: o caminho do diretório de dados do TwiCC contém espaços em branco, que as referências de arquivo da CLI do Claude não aceitam. Envie os arquivos de uma sessão sem modo híbrido ou use um diretório de dados sem espaços em branco.",

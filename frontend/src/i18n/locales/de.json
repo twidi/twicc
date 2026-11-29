@@ -4005,7 +4005,7 @@
     "backend.claude.sdk_error": "SDK-Fehler: {diagnostic}",
     "backend.claude.message_loop_error": "Unerwarteter Fehler in der Nachrichtenschleife: {diagnostic}",
     "backend.claude.first_paste_failed": "Erstes Einfügen fehlgeschlagen: {diagnostic}",
-    "backend.claude.hybrid_cli_refused": "Claude Code hat die Fortsetzung dieser Sitzung abgelehnt: {diagnostic}",
+    "backend.claude.hybrid_stopped_before_delivery": "Die Nachricht wurde nicht zugestellt: Claude Code wurde beendet, bevor es bereit war.",
     "backend.claude.hybrid_composer_busy": "Die Claude CLI zeigt einen Dialog an oder in ihrem Eingabefeld steht getippter Text — löse das im Claude-CLI-Terminal und sende dann erneut.",
     "backend.claude.attachments_with_command": "Anhänge können nicht zusammen mit einem Befehl gesendet werden",
     "backend.claude.attachment_path_whitespace": "Anhänge können im Hybrid-Modus nicht von {path} referenziert werden: Der Pfad des TwiCC-Datenverzeichnisses enthält Leerzeichen, die Dateiverweise der Claude CLI nicht unterstützen. Sende die Dateien aus einer Nicht-Hybrid-Sitzung oder verwende ein Datenverzeichnis ohne Leerzeichen.",
