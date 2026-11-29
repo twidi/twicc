@@ -172,3 +172,59 @@ def test_kill_tmux_targets_both_suffixed_sockets_when_hybrid_is_on(devctl, monke
         ["/usr/bin/tmux", "-L", terminal_socket, "kill-server"],
         ["/usr/bin/tmux", "-L", hybrid_socket, "kill-server"],
     ]
+
+
+# --fresh-providers: the fresh Claude home skips the CLI's first-run screens
+
+
+@pytest.fixture
+def fresh(devctl, tmp_path, monkeypatch):
+    main = tmp_path / "main-claude.json"
+    monkeypatch.setattr(devctl, "main_instance_claude_config", lambda: main)
+    monkeypatch.setattr(devctl, "main_instance_codex_home", lambda: tmp_path / "no-codex")
+    return devctl, main, tmp_path / devctl.PROVIDER_HOMES_DIR_NAME / "claude" / ".claude.json"
+
+
+def test_a_fresh_claude_home_gets_the_onboarding_and_the_main_theme(fresh):
+    import json
+    import stat
+
+    devctl, main, seeded = fresh
+    main.write_text(json.dumps({"theme": "light-daltonized", "hasCompletedOnboarding": True, "oauthAccount": {"x": 1},
+                                "projects": {"/p": {"hasTrustDialogAccepted": True}}}))
+    devctl.setup_fresh_provider_homes()
+    # Only what skips the first-run screens: no account, no project trust.
+    assert json.loads(seeded.read_text()) == {"hasCompletedOnboarding": True, "theme": "light-daltonized"}
+    assert stat.S_IMODE(seeded.stat().st_mode) == 0o600
+
+
+def test_without_a_readable_main_config_the_onboarding_alone_is_seeded(fresh):
+    import json
+
+    devctl, main, seeded = fresh
+    main.write_text("{broken")
+    devctl.setup_fresh_provider_homes()
+    assert json.loads(seeded.read_text()) == {"hasCompletedOnboarding": True}
+
+
+def test_a_home_configured_before_the_seeding_gets_it_once(fresh):
+    import json
+
+    devctl, main, seeded = fresh
+    seeded.parent.mkdir(parents=True)
+    devctl.ENV_FILE.write_text(f"CLAUDE_CONFIG_DIR={seeded.parent}\nCLAUDE_SECURESTORAGE_CONFIG_DIR=\n")
+    devctl.setup_fresh_provider_homes()
+    assert json.loads(seeded.read_text()) == {"hasCompletedOnboarding": True}
+    seeded.write_text('{"numStartups": 3}')  # the CLI rewrote it since
+    devctl.setup_fresh_provider_homes()
+    assert seeded.read_text() == '{"numStartups": 3}'
+
+
+def test_a_home_configured_elsewhere_is_left_alone(fresh, tmp_path):
+    devctl, main, seeded = fresh
+    elsewhere = tmp_path / "my-claude"
+    elsewhere.mkdir()
+    devctl.ENV_FILE.write_text(f"CLAUDE_CONFIG_DIR={elsewhere}\n")
+    devctl.setup_fresh_provider_homes()
+    assert not (elsewhere / ".claude.json").exists()
+    assert not seeded.exists()

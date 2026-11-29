@@ -15,6 +15,7 @@ The backend process receives TWICC_DATA_DIR so it uses the same paths.
 """
 import glob
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -715,6 +716,43 @@ def apply_worktree_env_catalog(frontend_port: int) -> None:
     print(f"  Applied {', '.join(sorted(values))} from {WORKTREE_ENV_DIR_NAME}/ (vite port {frontend_port})")
 
 
+def main_instance_claude_config() -> Path:
+    """The main instance's Claude CLI global config (``.claude.json``).
+
+    The main data dir's ``.env`` may relocate ``CLAUDE_CONFIG_DIR``; otherwise
+    it is the CLI's default ``~/.claude.json``.
+    """
+    configured = load_env_file(DEFAULT_DATA_DIR / ".env").get("CLAUDE_CONFIG_DIR")
+    return Path(configured) / ".claude.json" if configured else Path.home() / ".claude.json"
+
+
+def seed_fresh_claude_config(claude_home: Path) -> None:
+    """Give a fresh Claude home the config that skips the CLI's first-run screens.
+
+    Without a ``.claude.json``, the interactive CLI (hybrid mode) opens on its
+    onboarding (the theme picker) and nobody answers it in tmux: the start times
+    out. ``hasCompletedOnboarding`` alone reaches the composer (verified on CLI
+    2.1.332); the main instance's ``theme`` comes along so the TUI looks the
+    same. Nothing else: project trust stays the human decision TwiCC writes, and
+    the login is shared (see :func:`setup_fresh_provider_homes`). An existing
+    file is never touched.
+    """
+    target = claude_home / ".claude.json"
+    if target.exists():
+        return
+    seed: dict = {"hasCompletedOnboarding": True}
+    try:
+        main = json.loads(main_instance_claude_config().read_bytes())
+    except (OSError, ValueError):
+        main = None
+    if isinstance(main, dict) and isinstance(main.get("theme"), str):
+        seed["theme"] = main["theme"]
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(seed, handle, indent=2)
+    print(f"  Seeded {target}: {', '.join(seed)}")
+
+
 def main_instance_codex_home() -> Path:
     """Where the developer's real Codex login lives.
 
@@ -744,20 +782,28 @@ def setup_fresh_provider_homes() -> None:
     - Codex has no such split — ``auth.json`` lives in ``CODEX_HOME`` — so the
       login and config files are copied.
 
+    The fresh Claude home gets a minimal ``.claude.json``
+    (:func:`seed_fresh_claude_config`), else the interactive CLI of hybrid mode
+    stops on its first-run screens.
+
     Idempotent and conservative: a ``.env`` that already configures any
     provider home is left untouched, so a manual value always wins.
     """
-    configured = provider_home_env(load_env_file())
-    if configured:
-        print(f"  Provider homes already in .env ({', '.join(sorted(configured))}), left as is")
-        return
-
     homes_dir = DATA_DIR / PROVIDER_HOMES_DIR_NAME
     claude_home = homes_dir / "claude"
     codex_home = homes_dir / "codex"
+    configured = provider_home_env(load_env_file())
+    if configured:
+        print(f"  Provider homes already in .env ({', '.join(sorted(configured))}), left as is")
+        # A home devctl created before it seeded the CLI's config gets it now.
+        if configured.get("CLAUDE_CONFIG_DIR") == str(claude_home) and claude_home.is_dir():
+            seed_fresh_claude_config(claude_home)
+        return
+
     for path in (claude_home, codex_home):
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(0o700)
+    seed_fresh_claude_config(claude_home)
 
     source_codex = main_instance_codex_home()
     copied, missing = [], []
