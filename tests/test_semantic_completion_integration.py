@@ -778,7 +778,14 @@ def test_shell_ending_waiting_behind_a_claim_retry_is_confirmed_after_it(bridge,
         await asyncio.wait_for(retry, timeout=5)
         reconfirm = agent._completion_timer_task
         assert reconfirm is not None and reconfirm is not retry
-        await asyncio.wait_for(reconfirm, timeout=5)
+        # Each re-confirm that still meets no row (a timer firing before the
+        # save lands, under load) defers again on a new timer: follow the chain
+        # until the ending is admitted, not a fixed number of hops.
+        deadline = asyncio.get_running_loop().time() + 10
+        while manager._unadmitted_endings.get(agent.session_id) == context.id:
+            timer = agent._completion_timer_task
+            assert timer is not None and asyncio.get_running_loop().time() < deadline
+            await asyncio.wait_for(timer, timeout=5)
         if agent._completion_tasks:
             await asyncio.gather(*tuple(agent._completion_tasks))
         assert agent._completion_pending_ending is context

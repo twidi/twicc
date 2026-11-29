@@ -92,6 +92,10 @@ def pytest_configure(config):
     if not settings.configured:
         settings.configure()
     django.setup()
+    # Every statement waits on a shared-cache table lock (see the module).
+    from tests import shared_cache_locks
+
+    shared_cache_locks.install()
 
 
 @pytest.fixture(autouse=True, scope="session")
