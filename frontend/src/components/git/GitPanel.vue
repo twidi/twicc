@@ -28,6 +28,7 @@ import { useDataStore } from '../../stores/data'
 import { useSplitDividerDragFlag } from '../../composables/useSplitDividerDragFlag'
 import { PROCESS_STATE } from '../../constants'
 import { deriveGitRoots, getWorktreeParent } from '../../utils/projectRoots'
+import { diffTokenFor, indexDiffRecord, shouldRefetchIndexDiff, splitIndexFilesPayload } from '../../utils/gitIndexDiffRefresh.js'
 
 const emit = defineEmits(['navigate', 'index-status'])
 
@@ -613,7 +614,7 @@ async function handleGitAction(action, { path }) {
         console.error(`Git ${action} error:`, e)
     }
 
-    await refreshIndexFiles()
+    await refreshIndexFiles({ forceDiff: true })
 }
 
 function doSearch(query) {
@@ -672,6 +673,7 @@ watch(displayTree, (tree) => {
         if (selectedFile.value && !props.routeOwner) showTransientFileGone(selectedFile.value)
         clearSelectedFile()
         diffData.value = null
+        lastIndexDiff = null
         return
     }
 
@@ -681,17 +683,44 @@ watch(displayTree, (tree) => {
     }
 })
 
+// Change tokens of the last index fetch that asked for them (see
+// utils/gitIndexDiffRefresh.js), with the URL they belong to. Plain variables,
+// not refs: nothing renders them.
+let lastDiffTokens = null           // { indexUrl, tokens } | null
+// The last successful index diff fetch: { url, token } | null.
+let lastIndexDiff = null
+
+function indexFilesUrl({ withDiffTokens = false } = {}) {
+    return appendGitDir(`${apiPrefix.value}/git-index-files/${withDiffTokens ? '?diff_tokens=1' : ''}`)
+}
+
+function indexFileDiffUrl(file) {
+    return appendGitDir(`${apiPrefix.value}/git-index-file-diff/?path=${encodeURIComponent(file)}`)
+}
+
+/** The open file's token from the last index fetch of the current root, or null. */
+function currentDiffToken(file) {
+    if (!lastDiffTokens || lastDiffTokens.indexUrl !== indexFilesUrl({ withDiffTokens: true })) return null
+    return diffTokenFor(lastDiffTokens.tokens, file)
+}
+
 /**
  * Fetch index files from the dedicated endpoint and store them in indexFilesData.
  * Returns whether the stored data changed. Throws on network errors.
+ *
+ * `withDiffTokens` also asks for the per-file change tokens (pane refreshes
+ * only; the tab-label refresh does not need them) and stores them in
+ * lastDiffTokens, or clears it when the fetch gives none.
  */
-async function fetchIndexFiles() {
-    const url = appendGitDir(`${apiPrefix.value}/git-index-files/`)
+async function fetchIndexFiles({ withDiffTokens = false } = {}) {
+    const url = indexFilesUrl({ withDiffTokens })
+    if (withDiffTokens) lastDiffTokens = null
     const res = await apiFetch(url)
     if (!res.ok) return false
-    const newData = (await res.json()) || null
+    const { data: newData, diffTokens } = splitIndexFilesPayload((await res.json()) || null)
     // The selected root may have changed while the request was in flight.
-    if (url !== appendGitDir(`${apiPrefix.value}/git-index-files/`)) return false
+    if (url !== indexFilesUrl({ withDiffTokens })) return false
+    if (withDiffTokens) lastDiffTokens = { indexUrl: url, tokens: diffTokens }
     // Only update the ref if the data actually changed — avoids
     // unnecessary re-renders of the file tree when nothing changed.
     if (JSON.stringify(newData) === JSON.stringify(indexFilesData.value)) return false
@@ -702,8 +731,12 @@ async function fetchIndexFiles() {
 /**
  * Refresh index files (tree + stats) and the open file's diff.
  * Lightweight alternative to re-fetching the entire git log.
+ *
+ * The diff is fetched again only when the open file's change token moved
+ * (see utils/gitIndexDiffRefresh.js), or on any doubt. `forceDiff` (user
+ * actions: Refresh, stage/unstage/discard) always fetches it.
  */
-async function refreshIndexFiles({ silent = false } = {}) {
+async function refreshIndexFiles({ silent = false, forceDiff = false } = {}) {
     // Only show loading state if we have no data yet — avoids flashing
     // the tree empty when refreshing with existing content visible.
     // Background polling passes silent:true so the empty "No changes" state
@@ -713,16 +746,21 @@ async function refreshIndexFiles({ silent = false } = {}) {
     if (isInitialLoad) commitFilesLoading.value = true
     let treeChanged = false
     try {
-        treeChanged = await fetchIndexFiles()
+        treeChanged = await fetchIndexFiles({ withDiffTokens: true })
     } catch {
-        // Silently ignore — index data just stays stale
+        // Silently ignore — index data just stays stale (and no token is
+        // known, so the diff below is fetched as before)
     } finally {
         if (isInitialLoad) commitFilesLoading.value = false
     }
 
-    // Re-fetch the diff for the currently selected file (if any)
+    // Re-fetch the diff for the currently selected file (if any), unless its
+    // token says it did not change since the last fetch.
     if (selectedFile.value) {
-        fetchDiff(selectedFile.value)
+        const file = selectedFile.value
+        if (forceDiff || shouldRefetchIndexDiff(lastIndexDiff, indexFileDiffUrl(file), currentDiffToken(file))) {
+            fetchDiff(file)
+        }
         // Scroll to the selected file so it's visible after tree refresh
         if (treeChanged) {
             await nextTick()
@@ -770,6 +808,8 @@ const selectedFilePath = computed(() => {
 
 /** Fetch diff data for a file. */
 async function fetchDiff(file) {
+    // Until this fetch succeeds, the next index refresh fetches the diff again.
+    lastIndexDiff = null
     if (!file) {
         diffData.value = null
         diffLoading.value = false
@@ -785,8 +825,14 @@ async function fetchDiff(file) {
 
     try {
         let url
+        // The file's token now, from an index fetch made before this request:
+        // if the file changes in between, the next token differs and the diff
+        // is fetched again. Accepted gap: HEAD moving away and back to the same
+        // blob within this window (A→B→A) leaves the B diff until the next change.
+        let record = null
         if (isViewingIndex.value) {
-            url = appendGitDir(`${apiPrefix.value}/git-index-file-diff/?path=${encodeURIComponent(file)}`)
+            url = indexFileDiffUrl(file)
+            record = indexDiffRecord(url, currentDiffToken(file))
         } else {
             url = appendGitDir(`${apiPrefix.value}/git-commit-file-diff/${selectedCommit.value.hash}/?path=${encodeURIComponent(file)}`)
         }
@@ -798,15 +844,20 @@ async function fetchDiff(file) {
             diffError.value = remoteUiMessage(data, data.error || localUiMessage('git.errors.loadDiff'))
             diffTooLarge.value = !!data.too_large
             diffData.value = null
+            // "Too large" depends only on the file size, which the token covers.
+            // Any other error is fetched again on the next refresh.
+            lastIndexDiff = data.too_large ? record : null
             return
         }
 
+        lastIndexDiff = record
         // Only update if the diff content actually changed — avoids
         // unnecessary MergeView destroy/recreate when nothing changed.
         if (data.original !== diffData.value?.original || data.modified !== diffData.value?.modified || data.binary !== diffData.value?.binary || data.image !== diffData.value?.image) {
             diffData.value = data
         }
     } catch {
+        lastIndexDiff = null
         diffError.value = localUiMessage('git.errors.network')
         diffData.value = null
     } finally {
@@ -872,6 +923,7 @@ async function fetchGitLog() {
                 indexFilesData.value = null
                 commitFilesData.value = null
                 diffData.value = null
+                lastIndexDiff = null
                 diffError.value = null
                 return
             }
@@ -994,6 +1046,7 @@ watch(
             indexFilesData.value = null
             commitFilesData.value = null
             diffData.value = null
+            lastIndexDiff = null
             diffError.value = null
             if (selectedRootKey.value !== null) {
                 syncingFromRoute = true
@@ -1018,6 +1071,7 @@ watch(
             indexFilesData.value = null
             commitFilesData.value = null
             diffData.value = null
+            lastIndexDiff = null
             diffError.value = null
             if (selectedRootKey.value !== routeRootKey) {
                 syncingFromRoute = true
@@ -1201,6 +1255,7 @@ watch(effectiveGitDirectory, (newDir, oldDir) => {
     indexFilesData.value = null
     commitFilesData.value = null
     diffData.value = null
+    lastIndexDiff = null
     diffError.value = null
     branches.value = []
     hasMore.value = false
@@ -1256,7 +1311,9 @@ watch(
 // shouldPoll), poll in the background so the data stays live without the user
 // pressing Refresh. Two loops share that gate:
 //   - every 5s:  the change tree & the open file's diff (refreshIndexFiles) —
-//                exactly what the "Refresh" options-menu item triggers.
+//                what the "Refresh" options-menu item triggers, except that
+//                the diff is fetched again only when the file's change token
+//                moved (the menu item always fetches it).
 //   - every 30s: the commit list / selector & the header HEAD/branch
 //                (refreshGitLog) — so a commit landed in the background appears.
 // Each tick runs silently. We never poll a historical commit (immutable) and
@@ -1657,7 +1714,7 @@ onMounted(() => {
                         :context-menu-mode="contextMenuMode"
                         :git-directory="effectiveGitDirectory"
                         @file-select="handleFileSelect"
-                        @refresh="refreshIndexFiles()"
+                        @refresh="refreshIndexFiles({ forceDiff: true })"
                         @option-select="handleOptionsSelect"
                         @git-stage="handleGitAction('git-stage', $event)"
                         @git-unstage="handleGitAction('git-unstage', $event)"

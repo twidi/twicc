@@ -11,6 +11,7 @@ from django.http import Http404, JsonResponse
 
 from twicc.core.models import Project, Session
 from twicc.core.ui_messages import ui_error, ui_message_text
+from twicc.git import read_only_git_env
 from twicc.roots import allowed_base_dirs
 
 NODE_THRESHOLD = 200  # Max cumulative nodes before stopping expansion
@@ -111,6 +112,7 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
             capture_output=True,
             text=True,
             timeout=5,
+            env=read_only_git_env(),
         )
         if result.returncode == 0:
             git_root = result.stdout.strip()
@@ -134,6 +136,7 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
                 capture_output=True,
                 text=True,
                 timeout=5,
+                env=read_only_git_env(),
             )
             ignored = set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()
             return set(abs_paths) - ignored
@@ -275,6 +278,7 @@ def search_files(dir_path, query, max_results=50, show_hidden=False, show_ignore
             capture_output=True,
             text=True,
             timeout=10,
+            env=read_only_git_env(),
         )
         if result.returncode == 0:
             file_paths = [line for line in result.stdout.strip().split("\n") if line]

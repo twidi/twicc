@@ -3172,12 +3172,19 @@ async def git_index_files(request, project_id, session_id=None):
         }
 
     Returns ``null`` if there are no uncommitted changes.
+
+    Query params:
+        diff_tokens: ``1`` adds ``"diff_tokens": {path: token}`` (one change
+            token per file, see ``twicc.git._build_diff_tokens``). The Git
+            panel sends it to re-fetch the open file's diff only when that
+            file changed. The tab-label refresh does not need it.
     """
     from twicc.git import get_index_files
 
     requested_git_dir = request.GET.get("git_dir")
+    with_diff_tokens = request.GET.get("diff_tokens") == "1"
     git_directory = await _resolve_session_git_directory(project_id, session_id, requested_git_dir=requested_git_dir)
-    result = await asyncio.to_thread(get_index_files, git_directory)
+    result = await asyncio.to_thread(get_index_files, git_directory, with_diff_tokens=with_diff_tokens)
 
     return JsonResponse(_with_ui_message(result), safe=False)
 

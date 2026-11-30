@@ -47,6 +47,52 @@ _WORKTREE_ADD_TIMEOUT = 60
 
 
 # ---------------------------------------------------------------------------
+# Running git
+# ---------------------------------------------------------------------------
+
+
+def read_only_git_env() -> dict[str, str]:
+    """Environment for a git command that only reads the repository.
+
+    It is the inherited backend environment (``PATH``, ``HOME``, git config,
+    ...), exactly what a plain ``subprocess.run`` passes, plus
+    ``GIT_OPTIONAL_LOCKS=0``. Without that variable a read such as
+    ``git status`` may take ``.git/index.lock`` to write back its refreshed
+    stat cache. The Git panel runs it every few seconds while an agent works,
+    and an agent's concurrent ``git add``/``git commit`` then fails with
+    ``index.lock: File exists``. Built at call time, so a later change to
+    ``os.environ`` is seen, as with an inherited environment.
+
+    Commands that write (``add``, ``restore``, ``worktree add``) do not use it:
+    they take the index lock anyway, the variable changes nothing for them.
+
+    Trade-off (the same as VS Code's): as ``status`` no longer stores its
+    refreshed stat cache, it re-hashes the stat-dirty files on each run until
+    some git write refreshes the index.
+    """
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def _run_read_only_git(
+    git_directory: str,
+    args: list[str],
+    *,
+    text: bool = True,
+    input: str | None = None,
+    timeout: float = _GIT_TIMEOUT,
+) -> subprocess.CompletedProcess:
+    """Run ``git -C <git_directory> <args>`` for a read: no optional lock."""
+    return subprocess.run(
+        ["git", "-C", git_directory, *args],
+        input=input,
+        capture_output=True,
+        text=text,
+        timeout=timeout,
+        env=read_only_git_env(),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Failure messages
 # ---------------------------------------------------------------------------
 
@@ -189,12 +235,7 @@ def get_current_branch(git_directory: str) -> str | None:
     so we fall back to the abbreviated commit hash).
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["rev-parse", "--abbrev-ref", "HEAD"])
         if result.returncode == 0:
             branch = result.stdout.strip()
             if branch and branch != "HEAD":
@@ -212,12 +253,9 @@ def get_branches(git_directory: str) -> list[str]:
     The current branch (if any) is always first in the list.
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "for-each-ref", "--sort=-committerdate",
-             "--format=%(refname:short)", "refs/heads"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
+        result = _run_read_only_git(
+            git_directory,
+            ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"],
         )
         if result.returncode != 0:
             return []
@@ -235,12 +273,7 @@ def get_branches(git_directory: str) -> list[str]:
 def get_commit_timestamp(git_directory: str, rev: str) -> int:
     """Return the committer timestamp (Unix seconds) of ``rev``, or 0 if unknown."""
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "log", "-1", "--format=%ct", rev, "--"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["log", "-1", "--format=%ct", rev, "--"])
         if result.returncode != 0:
             return 0
         return int(result.stdout.strip() or 0)
@@ -278,12 +311,7 @@ def list_worktrees(git_directory: str) -> list[WorktreeInfo]:
     fails. Entries are blank-line separated in the porcelain format.
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "worktree", "list", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["worktree", "list", "--porcelain"])
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return []
     if result.returncode != 0:
@@ -476,12 +504,7 @@ def _parse_git_log_line(line: str) -> dict | None:
 def _get_head_hash(git_directory: str) -> str | None:
     """Return the abbreviated HEAD commit hash, or None on failure."""
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["rev-parse", "--short", "HEAD"])
         if result.returncode == 0:
             return result.stdout.strip()
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -521,15 +544,9 @@ def get_commit_detail(git_directory: str, commit_hash: str) -> dict:
     fmt = _FIELD_SEP.join(["%h", "%s", "%cd", "%ad", "%an", "%ae", "%cn", "%ce"]) + "%x00%b"
 
     try:
-        result = subprocess.run(
-            [
-                "git", "-C", git_directory,
-                "show", "--no-patch", f"--pretty=format:{fmt}", "--date=iso",
-                commit_hash,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
+        result = _run_read_only_git(
+            git_directory,
+            ["show", "--no-patch", f"--pretty=format:{fmt}", "--date=iso", commit_hash],
         )
     except subprocess.TimeoutExpired:
         raise GitError(ui_message_text("Git show timed out", 'backend.git.git_show_timeout'))
@@ -626,12 +643,7 @@ def _parse_index_files(git_directory: str) -> list[dict] | None:
     Returns None if no changes or on failure.
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "status", "--porcelain", "-uall"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["status", "--porcelain", "-uall"])
         if result.returncode != 0:
             return None
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -693,11 +705,21 @@ def _parse_index_files(git_directory: str) -> list[dict] | None:
 _NUMSTAT_UNTRACKED_MAX_BYTES = 1_000_000
 
 
-def _parse_numstat_z(stdout: str) -> dict[str, tuple[int | None, int | None]]:
+def _parse_numstat_z(
+    stdout: str,
+    head_blobs: dict[str, str] | None = None,
+) -> dict[str, tuple[int | None, int | None]]:
     """Parse NUL-terminated ``--numstat -z`` output into ``path -> (add, del)``.
 
     Binary files map to ``(None, None)``. A rename has an empty path field
     followed by two extra NUL fields (old, new); it is keyed by the new path.
+
+    The output may also hold ``--raw`` records (``:<src mode> <dst mode>
+    <src id> <dst id> <status>``, then one path, or two for a rename/copy).
+    They are skipped. When *head_blobs* is given, it receives
+    ``path -> <src id>`` for each of them, keyed by the new path: with
+    ``git diff HEAD`` the source side is the blob at ``HEAD`` (all zeros when
+    ``HEAD`` has no such path).
     """
     stats: dict[str, tuple[int | None, int | None]] = {}
     tokens = stdout.split("\x00")
@@ -706,6 +728,15 @@ def _parse_numstat_z(stdout: str) -> dict[str, tuple[int | None, int | None]]:
         rec = tokens[i]
         if not rec:
             i += 1
+            continue
+        if rec.startswith(":"):
+            meta = rec[1:].split(" ")
+            status = meta[4] if len(meta) >= 5 else ""
+            path_count = 2 if status[:1] in ("R", "C") else 1
+            path = tokens[i + path_count] if i + path_count < len(tokens) else ""
+            if head_blobs is not None and path and len(meta) >= 5:
+                head_blobs[path] = meta[2]
+            i += 1 + path_count
             continue
         parts = rec.split("\t", 2)
         if len(parts) < 3:
@@ -726,36 +757,45 @@ def _parse_numstat_z(stdout: str) -> dict[str, tuple[int | None, int | None]]:
     return stats
 
 
-def _get_numstat_vs_head(git_directory: str) -> dict[str, tuple[int | None, int | None]]:
-    """``path -> (additions, deletions)`` for tracked changes vs ``HEAD``.
+class _HeadDiff(NamedTuple):
+    """Tracked changes vs ``HEAD``, from one ``git diff HEAD`` call.
 
-    A single ``git diff HEAD --numstat -z`` — combines staged + unstaged changes
-    (the file's total diff against the last commit). Returns ``{}`` on failure
-    (e.g. a repo with no commits yet).
+    ``numstat``: ``path -> (additions, deletions)``. ``head_blobs``:
+    ``path -> blob id at HEAD`` (all zeros when ``HEAD`` has no such path).
     """
+
+    numstat: dict[str, tuple[int | None, int | None]]
+    head_blobs: dict[str, str]
+
+
+def _get_diff_vs_head(git_directory: str) -> _HeadDiff:
+    """Line counts and ``HEAD`` blob ids for tracked changes vs ``HEAD``.
+
+    A single ``git diff HEAD --raw --numstat --no-abbrev -z`` — combines staged
+    + unstaged changes (the file's total diff against the last commit). The
+    ``--raw`` records cost git nothing more (it reads the ``HEAD`` tree anyway)
+    and give each file's ``HEAD`` blob id. Returns empty maps on failure (e.g.
+    a repo with no commits yet).
+    """
+    head_blobs: dict[str, str] = {}
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "diff", "HEAD", "--numstat", "-z"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
+        result = _run_read_only_git(
+            git_directory, ["diff", "HEAD", "--raw", "--numstat", "--no-abbrev", "-z"],
         )
         if result.returncode != 0:
-            return {}
+            return _HeadDiff({}, {})
     except (subprocess.TimeoutExpired, FileNotFoundError):
-        return {}
-    return _parse_numstat_z(result.stdout)
+        return _HeadDiff({}, {})
+    numstat = _parse_numstat_z(result.stdout, head_blobs)
+    return _HeadDiff(numstat, head_blobs)
 
 
 def _get_commit_numstat(git_directory: str, commit_hash: str) -> dict[str, tuple[int | None, int | None]]:
     """``path -> (additions, deletions)`` for the files changed by a commit."""
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "diff-tree", "--no-commit-id",
-             "--numstat", "--root", "-r", "-z", commit_hash],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
+        result = _run_read_only_git(
+            git_directory,
+            ["diff-tree", "--no-commit-id", "--numstat", "--root", "-r", "-z", commit_hash],
         )
         if result.returncode != 0:
             return {}
@@ -784,9 +824,13 @@ def _count_untracked_lines(git_directory: str, path: str) -> int | None:
     return count
 
 
-def _attach_line_stats(files: list[dict], git_directory: str) -> None:
-    """Annotate each (non-conflict) index file with ``additions``/``deletions``."""
-    numstat = _get_numstat_vs_head(git_directory)
+def _attach_line_stats(files: list[dict], git_directory: str) -> dict[str, str]:
+    """Annotate each (non-conflict) index file with ``additions``/``deletions``.
+
+    Returns the ``path -> HEAD blob id`` map read by the same git call, for
+    :func:`_build_diff_tokens`.
+    """
+    numstat, head_blobs = _get_diff_vs_head(git_directory)
     for f in files:
         if f.get("conflicted"):
             continue
@@ -800,15 +844,102 @@ def _attach_line_stats(files: list[dict], git_directory: str) -> None:
             f["additions"] = adds
         if dels is not None:
             f["deletions"] = dels
+    return head_blobs
 
 
-def get_index_files(git_directory: str) -> dict | None:
+# A file changed less than this long ago gets no change token (racy-git rule).
+# Timestamps have a granularity: a kernel tick (~4 ms on Linux < 6.13), 1 s on
+# HFS+, 2 s on FAT/exFAT, more on some NFS/9p/bind mounts. A same-size rewrite
+# in the same tick as the stat keeps inode, size, mtime and ctime: the token
+# would not move and the diff would stay stale for good. 3 s is above the
+# coarsest of these. A file in that window keeps the periodic re-fetch.
+_RACY_MARGIN_NS = 3_000_000_000
+
+
+def _now_ns() -> int:
+    """Wall clock in nanoseconds, the clock file timestamps use (patched in tests)."""
+    return time.time_ns()
+
+
+def _disk_identity(abs_path: str) -> str | None:
+    """Identity of the working-tree file read by :func:`get_index_file_diff`.
+
+    ``"missing"`` when nothing is there. None when it cannot be stat'ed, or
+    when it changed less than :data:`_RACY_MARGIN_NS` ago (or has a future
+    timestamp): its identity could still hide a write. Otherwise inode, size,
+    mtime and ctime (nanoseconds): a write changes mtime and ctime, a replace
+    by rename (editors, ``rsync``) changes the inode, and no tool can set ctime
+    back, so ``touch -r``/``cp -p`` that keep mtime and size are still seen.
+    ``os.stat`` follows a symlink, as the read does.
+    """
+    try:
+        st = os.stat(abs_path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except OSError:
+        return None
+    if _now_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _RACY_MARGIN_NS:
+        return None
+    return f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+
+
+def _diff_token(f: dict, git_directory: str, head_blobs: dict[str, str]) -> str | None:
+    """Change token of one index file, or None when it cannot be built safely."""
+    if f.get("conflicted"):
+        return None
+    path = f["path"]
+    disk = _disk_identity(os.path.join(git_directory, path))
+    if disk is None:
+        return None
+    if f.get("unstaged_status") == "untracked" and not f.get("staged_status"):
+        # HEAD cannot hold an untracked path without status reporting another
+        # entry for it first. A listed untracked file that is not on disk is
+        # a path this code cannot read (quoted by git): no token.
+        if disk == "missing":
+            return None
+        head = "untracked"
+    else:
+        head = head_blobs.get(path)
+        if head is None:
+            # No diff record for a listed change (e.g. staged, then reverted on
+            # disk, or a path quoted by git): the HEAD side is unknown.
+            return None
+    return "|".join((f.get("staged_status") or "-", f.get("unstaged_status") or "-", head, disk))
+
+
+def _build_diff_tokens(files: list[dict], git_directory: str, head_blobs: dict[str, str]) -> dict[str, str]:
+    """``path -> change token`` for the files whose diff the panel may show.
+
+    :func:`get_index_file_diff` returns ``HEAD:<path>`` and the file on disk.
+    The token covers both (the ``HEAD`` blob id and :func:`_disk_identity`),
+    plus the staged/unstaged statuses. The client re-fetches an open diff only
+    when its token changes, or when the file has no token (conflicts and the
+    cases :func:`_diff_token` cannot cover keep the periodic re-fetch). When git
+    lists a path twice, the first entry wins, as in :func:`_build_file_tree`.
+    """
+    tokens: dict[str, str] = {}
+    seen: set[str] = set()
+    for f in files:
+        path = f["path"]
+        if path in seen:
+            continue
+        seen.add(path)
+        token = _diff_token(f, git_directory, head_blobs)
+        if token is not None:
+            tokens[path] = token
+    return tokens
+
+
+def get_index_files(git_directory: str, *, with_diff_tokens: bool = False) -> dict | None:
     """Return working-tree changed files as stats + file tree.
 
     Returns a dict with:
     - ``stats``: ``{modified, added, deleted, conflicted}`` counts
     - ``tree``: file tree in the same format as the directory-tree API, each file
       node also carrying ``additions``/``deletions`` line counts where known
+    - ``diff_tokens`` (only with *with_diff_tokens*): ``path -> change token``,
+      see :func:`_build_diff_tokens`. Kept out of the tree so that a token
+      change alone does not change the tree the client renders.
 
     Returns None if there are no changes.
     """
@@ -816,15 +947,18 @@ def get_index_files(git_directory: str) -> dict | None:
     if not files:
         return None
 
-    _attach_line_stats(files, git_directory)
+    head_blobs = _attach_line_stats(files, git_directory)
 
-    return {
+    result = {
         "stats": _compute_stats(files),
         "tree": {
             **_build_file_tree(files, root_name="Uncommitted files"),
             "name_ui_message": ui_message("backend.git.uncommitted_files"),
         },
     }
+    if with_diff_tokens:
+        result["diff_tokens"] = _build_diff_tokens(files, git_directory, head_blobs or {})
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -839,10 +973,7 @@ def _parse_commit_files(git_directory: str, commit_hash: str) -> list[dict]:
 
     Raises GitError on failure.
     """
-    cmd = [
-        "git",
-        "-C",
-        git_directory,
+    args = [
         "diff-tree",
         "--no-commit-id",
         "--name-status",
@@ -852,12 +983,7 @@ def _parse_commit_files(git_directory: str, commit_hash: str) -> list[dict]:
     ]
 
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, args)
     except subprocess.TimeoutExpired:
         raise GitError(ui_message_text("Git diff-tree timed out", 'backend.git.git_diff-tree_timeout'))
     except FileNotFoundError:
@@ -963,19 +1089,16 @@ def get_git_log(git_directory: str, branch: str | None = None) -> dict:
     Raises:
         GitError: If the git command fails.
     """
-    cmd = [
-        "git",
-        "-C",
-        git_directory,
+    args = [
         "log",
         "--exclude=refs/stash",
         "--exclude=refs/remotes/*/HEAD",
     ]
     if branch:
-        cmd.append(branch)
+        args.append(branch)
     else:
-        cmd.append("--all")
-    cmd += [
+        args.append("--all")
+    args += [
         f"-{_GIT_LOG_FETCH_LIMIT}",
         f"--pretty=format:{_GIT_LOG_FORMAT}",
         "--date=iso",
@@ -983,12 +1106,7 @@ def get_git_log(git_directory: str, branch: str | None = None) -> dict:
     ]
 
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, args)
     except subprocess.TimeoutExpired:
         raise GitError(ui_message_text("Git log timed out", 'backend.git.git_log_timeout'))
     except FileNotFoundError:
@@ -1044,11 +1162,7 @@ def _git_show(git_directory: str, ref_and_path: str) -> tuple[str | None, bool, 
           or the git command fails for another reason.
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "show", ref_and_path],
-            capture_output=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["show", ref_and_path], text=False)
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return None, False, None
 
@@ -1371,7 +1485,11 @@ class GitProcessStream:
 
 
 def _spawn_git(git_directory: str, args: list[str], *, accepted_returncodes=(0,)) -> GitProcessStream:
-    """Start ``git -C <dir> <args>`` and return its stdout as a stream."""
+    """Start ``git -C <dir> <args>`` and return its stdout as a stream.
+
+    Every caller streams a read (``cat-file blob``, ``diff``, ``show``), so the
+    process gets :func:`read_only_git_env`.
+    """
     try:
         proc = subprocess.Popen(
             ["git", "-C", git_directory, *args],
@@ -1379,6 +1497,7 @@ def _spawn_git(git_directory: str, args: list[str], *, accepted_returncodes=(0,)
             stderr=subprocess.DEVNULL,
             bufsize=_STREAM_CHUNK_SIZE,
             start_new_session=True,
+            env=read_only_git_env(),
         )
     except FileNotFoundError:
         raise GitError(ui_message_text("Git is not installed or not in PATH", 'backend.git.not_installed'))
@@ -1395,13 +1514,7 @@ def blob_exists_at_ref(git_directory: str, ref: str, file_path: str) -> bool:
     validate_path_in_repo(git_directory, file_path)
 
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "cat-file", "--batch-check"],
-            input=f"{ref}:{file_path}\n",
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["cat-file", "--batch-check"], input=f"{ref}:{file_path}\n")
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
 
@@ -1426,12 +1539,7 @@ def is_tracked(git_directory: str, file_path: str) -> bool:
     validate_path_in_repo(git_directory, file_path)
 
     try:
-        result = subprocess.run(
-            ["git", "-C", git_directory, "ls-files", "--error-unmatch", "--", file_path],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = _run_read_only_git(git_directory, ["ls-files", "--error-unmatch", "--", file_path])
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
     return result.returncode == 0

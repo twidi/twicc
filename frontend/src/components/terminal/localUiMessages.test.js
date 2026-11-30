@@ -146,6 +146,8 @@ test('file and Git request fallbacks stay reactive and preserve server prose', a
         imageSrc: Vue.ref(null), currentContent: Vue.ref(''), resolvedApiPrefix: Vue.ref('/api'), props: {},
         diffData: Vue.ref(null), diffLoading: Vue.ref(false), diffTooLarge: Vue.ref(false),
         isViewingIndex: Vue.ref(true), appendGitDir: url => url, apiPrefix: Vue.ref('/api'),
+        lastIndexDiff: null, indexFileDiffUrl: file => `/api/git-index-file-diff/?path=${file}`,
+        currentDiffToken: () => null, indexDiffRecord: () => null,
     }
     const fetchFile = extractedFunction('files/FilePane.vue', 'fetchFileContent', dependencies)
     const fetchDiff = extractedFunction('git/GitPanel.vue', 'fetchDiff', dependencies)
