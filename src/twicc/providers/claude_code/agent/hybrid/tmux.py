@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import time
 
+from twicc.agent_launcher import configure_agent_launcher
 from twicc.paths import ENV_SECRET_KEYS
 from twicc.core.ui_messages import ui_message_text
 from twicc.provider_homes import provider_env_overlay
@@ -102,6 +103,10 @@ def launch_command(argv: list[str]) -> str:
     forced launch vars are set authoritatively.
     """
     forced = _hybrid_launch_env()
+    launcher = configure_agent_launcher(lambda: argv[0], forced)
+    if launcher:
+        argv = [launcher, *argv[1:]]
+
     unsets: list[str] = []
     for var in _purged_env_names():
         # A forced var is set below; never also unset it (it would be ambiguous

@@ -1137,7 +1137,7 @@ class CodexAgentManager(BaseAgentManager):
             raise ValueError("prepared_attachments are only finished by a new session, never by a resume")
         # Keep synchronous question widgets, but remove async questions from
         # every model exposed to this agent and its native subagents.
-        config = await make_codex_config(cwd=cwd, disable_async_questions=True)
+        config = await make_codex_config(cwd=cwd, disable_async_questions=True, use_agent_launcher=True)
         if ephemeral:
             config.config_overrides = (*config.config_overrides, "features.plugins=false")
         codex = TwiccAsyncCodex(config=config)

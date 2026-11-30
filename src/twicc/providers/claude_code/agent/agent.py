@@ -53,12 +53,14 @@ from twicc.agent.shell_notice import (
 from twicc.agent.start_failure import classify_start_failure
 from twicc.agent.states import AGENT_START_FAILED_KILL_REASON, build_background_work
 from twicc.agent.turn_triggers import TurnTriggerTracker
+from twicc.agent_launcher import configure_agent_launcher
 from twicc.context_injection import apply_goal_instruction, apply_pending_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.pending_session_attributes import read_system_prompt_addendum
+from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 from twicc.providers.claude_code.notifications import MONITOR_STARTED_RE
 from twicc.providers.helpers import AgentSettings
@@ -1396,7 +1398,9 @@ class ClaudeCodeAgent(BaseAgent):
 
             env_option.update(provider_env_overlay())
 
+            launcher = configure_agent_launcher(resolve_bundled_binary, env_option)
             options = ClaudeAgentOptions(
+                cli_path=launcher,
                 system_prompt=system_prompt_option,
                 cwd=self.cwd,
                 add_dirs=work_dirs,

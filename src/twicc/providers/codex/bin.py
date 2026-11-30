@@ -19,6 +19,7 @@ from typing import NamedTuple
 import orjson
 from openai_codex import CodexConfig
 
+from twicc.agent_launcher import configure_agent_launcher
 from twicc.server_env import strip_django_settings_env
 
 from .runtime import (
@@ -89,7 +90,13 @@ def _codex_env() -> dict[str, str]:
     return env
 
 
-async def make_codex_config(*, cwd: str | None = None, disable_async_questions: bool = False, **extra) -> CodexConfig:
+async def make_codex_config(
+    *,
+    cwd: str | None = None,
+    disable_async_questions: bool = False,
+    use_agent_launcher: bool = False,
+    **extra,
+) -> CodexConfig:
     """Ensure the runtime is present, then build a ``CodexConfig`` for it.
 
     Async because the first call may trigger the one-time runtime download
@@ -116,9 +123,11 @@ async def make_codex_config(*, cwd: str | None = None, disable_async_questions: 
             *extra.get("config_overrides", ()),
             f"model_catalog_json={orjson.dumps(str(catalog_path)).decode()}",
         )
+    env = _codex_env()
+    launcher = configure_agent_launcher(codex_binary_path, env) if use_agent_launcher else None
     return CodexConfig(
-        codex_bin=str(codex_binary_path()),
-        env=_codex_env(),
+        codex_bin=launcher or str(codex_binary_path()),
+        env=env,
         cwd=cwd,
         **extra,
     )
