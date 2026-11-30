@@ -24,17 +24,43 @@ goal helpers and ``inject_user_message`` additionally call
 app-server RPCs have no generated SDK wrapper (only their notifications are
 generated). See the memory ``reference_codex_sdk_update_procedure.md`` for the
 upgrade checklist (these attribute paths must hold).
+
+MEMORY: each SDK client routes app-server notifications through its
+``MessageRouter``, which keeps a turn's events until every subscriber of the
+turn has read them. Three private-API measures keep that bounded:
+
+- ``turn_with_policy`` starts turns through ``_start_turn(for_handle=True)`` and
+  gives the subscription to the ``AsyncTurnHandle``, as the SDK's own
+  ``AsyncThread.turn`` does. The low-level ``turn_start()`` adds a hidden
+  consumer that TwiCC never reads, so no event of the turn was ever released.
+- ``fail_all`` (run by the reader thread when the transport closes) gets an
+  exception without traceback, and each place that stores it then gets its
+  own copy. The traceback holds the reader's frames, and so the client; a
+  shared object also collects the frames of every consumer that raises it.
+  Each live turn subscription stores that exception in its turn state, and
+  the global ``weakref.finalize`` registry keeps that state alive: a closed
+  client was never freed. ``TwiccAsyncCodex.close`` also drops the
+  router state of completed turns and of hidden consumers.
+- the turn-less notification queue (read only by ``next_notification()``,
+  never called by TwiCC) keeps only its newest ``GLOBAL_NOTIFICATION_BACKLOG``
+  items, without ever blocking the reader thread.
 """
 
 from __future__ import annotations
 
+import copy
 import logging
+import queue
+import traceback
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, RunInput
+from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, CodexConfig, RunInput
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
-from openai_codex.errors import CodexError
+from openai_codex._message_router import MessageRouter
+from openai_codex.client import CodexClient
+from openai_codex.errors import CodexError, TransportClosedError
 from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
@@ -208,10 +234,15 @@ class TwiccAsyncThread(AsyncThread):
             sandbox_policy=sandbox_policy,
             service_tier=service_tier,
         )
-        turn = await self._codex._client.turn_start(
-            self.id, wire_input, params=params,
+        # The SDK's own ``AsyncThread.turn`` path: the subscription opened with
+        # the ``turn/start`` request goes to the handle, so the handle is the
+        # turn's only consumer. The low-level ``turn_start()`` would register a
+        # second, hidden consumer that nothing reads: the router would then keep
+        # every event of the turn for the client's life (see the module doc).
+        started, subscription = await self._codex._client._start_turn(
+            self.id, wire_input, params=params, for_handle=True,
         )
-        return AsyncTurnHandle(self._codex, self.id, turn.turn.id)
+        return AsyncTurnHandle(self._codex, self.id, started.turn.id, _subscription=subscription)
 
     # ------------------------------------------------------------------
     # Goal RPCs (``thread/goal/{get,set,clear}``)
@@ -382,8 +413,234 @@ class TwiccAsyncThread(AsyncThread):
         )
 
 
+# Turn-less notifications (``account/rateLimits/updated``, ``thread/status/changed``,
+# ...) a client keeps for ``next_notification()``. TwiCC reads turn streams, the
+# goal route and approval requests, never this queue: past this count the
+# oldest item is dropped.
+GLOBAL_NOTIFICATION_BACKLOG = 64
+
+
+class _DroppingNotificationQueue(queue.Queue):
+    """A ``queue.Queue`` that keeps only its newest ``max_items`` items.
+
+    ``put`` never blocks: for ``queue.Queue`` the queue has no size limit
+    (``maxsize`` 0), and its storage is a ``deque(maxlen=max_items)`` that
+    drops the oldest item. Never use ``Queue(maxsize=...)`` here: once full, it
+    blocks the SDK's single reader thread, so every response, turn event and
+    approval request of the client.
+    """
+
+    def __init__(self, max_items: int) -> None:
+        self._max_items = max_items
+        super().__init__()
+
+    def _init(self, maxsize: int) -> None:
+        self.queue = deque(maxlen=self._max_items)
+
+
+def _drop_tracebacks(exc: BaseException) -> None:
+    """Clear the traceback of ``exc`` and of every exception chained to it or grouped in it.
+
+    Messages, types, causes, contexts and groups stay: only the frames go.
+    """
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        item.__traceback__ = None
+        pending.extend(linked for linked in (item.__cause__, item.__context__) if linked is not None)
+        if isinstance(item, BaseExceptionGroup):
+            pending.extend(item.exceptions)
+
+
+def _detached_copy(exc: BaseException) -> BaseException:
+    """A copy of ``exc`` with the same type, arguments, attributes, cause and context, and no traceback.
+
+    Falls back to ``exc`` itself for an exception that its own arguments cannot rebuild.
+    The copies share the cause and context objects. That is safe: ``_drop_tracebacks``
+    cleared their frames, and nobody raises them, so no frame attaches to them later.
+    Raising a copy inside an ``except`` block sets that copy's own ``__context__`` only.
+    """
+    try:
+        clone = copy.copy(exc)
+    except Exception:
+        return exc
+    if type(clone) is not type(exc):
+        return exc
+    clone.__cause__ = exc.__cause__
+    clone.__context__ = exc.__context__
+    clone.__suppress_context__ = exc.__suppress_context__
+    clone.__traceback__ = None
+    return clone
+
+
+def _replace_in_queue(items: queue.Queue, exc: BaseException) -> None:
+    """Replace every ``exc`` waiting in ``items`` by its own detached copy.
+
+    The copies are made outside the queue's mutex (see the lock-order rule in
+    ``install_router_hygiene``); a consumer may take ``exc`` in between.
+    """
+    with items.mutex:
+        count = sum(1 for item in items.queue if item is exc)
+    if not count:
+        return
+    copies = [_detached_copy(exc) for _ in range(count)]
+    with items.mutex:
+        for index, item in enumerate(items.queue):
+            if item is exc and copies:
+                items.queue[index] = copies.pop()
+
+
+def _is_reply_write_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` is an I/O error of ``CodexClient._write_message`` (the answer to a server request).
+
+    It happens when ``close()`` shuts the app-server's stdin while the reader
+    thread answers an approval: a broken pipe or a write to a closed file.
+    """
+    if not isinstance(exc, (OSError, ValueError)):
+        return False
+    frame_tb = exc.__traceback__
+    while frame_tb is not None:
+        code = frame_tb.tb_frame.f_code
+        if code.co_name == "_write_message" and frame_tb.tb_frame.f_globals.get("__name__") == "openai_codex.client":
+            return True
+        frame_tb = frame_tb.tb_next
+    return False
+
+
+def install_router_hygiene(client: CodexClient) -> None:
+    """Bound the turn-less queue of ``client`` and detach its transport failure from its frames.
+
+    Call it before the client starts (its reader thread uses both). A second
+    call does nothing. When the transport closes, the reader thread passes the
+    exception it caught to ``MessageRouter.fail_all``, which stores that one
+    object in every turn state, request waiter, goal route and queue. Its
+    traceback holds the reader's frames, so ``client``. A turn subscription
+    still alive then (a handle built but never streamed, a low-level consumer)
+    has a ``weakref.finalize`` entry that holds its turn state, and the
+    finalize registry is a GC root: the closed client, its approval handler
+    (the whole agent) and every buffered event stayed in memory until the
+    process ended.
+
+    So the wrapper clears the traceback first, then gives each place that
+    received the exception its own copy, without traceback. A consumer that
+    raises its copy attaches its own frames (its turn handle, the request's
+    client) to that copy only: a copy stored for a consumer that never reads
+    it stays free of frames.
+    """
+    router = client._router
+    if getattr(router, "_twicc_hygiene_installed", False):
+        return
+    router._twicc_hygiene_installed = True
+    router._global_notifications = _DroppingNotificationQueue(GLOBAL_NOTIFICATION_BACKLOG)
+    fail_all = router.fail_all
+
+    def fail_all_without_tracebacks(exc: BaseException) -> None:
+        if _is_reply_write_failure(exc):
+            # ``close()`` shut stdin while an approval answer was being written: expected.
+            logger.debug("Codex SDK reader thread stopped: the server-request answer could not be written (%r)", exc)
+        elif not isinstance(exc, TransportClosedError):
+            # Not a plain transport close (an approval handler bug, an invalid
+            # JSON-RPC line, ...): keep its frames in the log before they go.
+            # Logged as text: a log record that keeps ``exc_info`` keeps the frames.
+            logger.warning(
+                "Codex SDK reader thread stopped on an unexpected error:\n%s",
+                "".join(traceback.format_exception(exc)).rstrip(),
+            )
+        _drop_tracebacks(exc)
+        # LOCK ORDER: never hold ``router._lock`` while taking a goal route's
+        # ``_condition`` or a queue's mutex, and make the copies outside every
+        # lock. A goal route can hold its ``_condition`` when a GC pass runs a
+        # turn-subscription finalizer, which takes ``router._lock``: the
+        # reverse order would deadlock the reader thread and its callers. The
+        # original ``fail_all`` follows the same rule. A consumer may read the
+        # shared exception before its copy lands: that costs memory, not
+        # correctness. Every loop over a router container iterates a list: a GC
+        # pass (any allocation) can run a finalizer that prunes ``_turn_states``.
+        with router._lock:
+            # Taken before ``fail_all`` clears these registries.
+            waiters = [*list(router._response_waiters.values()), *list(router._login_notifications.values())]
+            goal_routes = list(router._goal_operations.values())
+        fail_all(exc)
+        with router._lock:
+            pending_threads = [
+                thread_id for thread_id, failure in list(router._pending_turn_requests.items()) if failure is exc
+            ]
+            turn_slots = [
+                (state, index)
+                for state in list(router._turn_states.values())
+                for index, event in list(state.events.items())
+                if event is exc
+            ]
+        pending_copies = [_detached_copy(exc) for _ in pending_threads]
+        turn_copies = [_detached_copy(exc) for _ in turn_slots]
+        with router._lock:
+            for thread_id, clone in zip(pending_threads, pending_copies, strict=True):
+                if router._pending_turn_requests.get(thread_id) is exc:
+                    router._pending_turn_requests[thread_id] = clone
+            for (state, index), clone in zip(turn_slots, turn_copies, strict=True):
+                if state.events.get(index) is exc:
+                    state.events[index] = clone
+        for waiter in (*waiters, router._global_notifications):
+            _replace_in_queue(waiter, exc)
+        for goal_route in goal_routes:
+            clone = _detached_copy(exc)
+            with goal_route._condition:
+                if goal_route._failure is exc:
+                    goal_route._failure = clone
+            _replace_in_queue(goal_route._notifications, exc)
+
+    router.fail_all = fail_all_without_tracebacks
+
+
+def release_router_state(client: CodexClient) -> None:
+    """Drop what the router of a closed ``client`` keeps for consumers that will never read it.
+
+    Closes the hidden low-level turn consumers (their ``weakref.finalize``
+    entries go with them), forgets the completed turn states and empties the
+    turn-less queue. A turn still streaming keeps its state: a late
+    ``fail_all`` must still reach its consumer, which would block forever
+    otherwise. Live handles keep their own state object, so their stream
+    behaves as before. The router stays usable if the client restarts.
+    """
+    router = getattr(client, "_router", None)
+    if not isinstance(router, MessageRouter):
+        return
+    with router._lock:
+        hidden_consumers = list(router._turn_notifications.values())
+    for subscription in hidden_consumers:
+        subscription.close()
+    with router._lock:
+        for turn_id, state in list(router._turn_states.items()):
+            if state.completed:
+                del router._turn_states[turn_id]
+    while True:
+        try:
+            router._global_notifications.get_nowait()
+        except queue.Empty:
+            break
+
+
 class TwiccAsyncCodex(AsyncCodex):
-    """``AsyncCodex`` whose ``*_with_policy`` methods return :class:`TwiccAsyncThread`."""
+    """``AsyncCodex`` whose ``*_with_policy`` methods return :class:`TwiccAsyncThread`.
+
+    Every TwiCC client that runs turns is one, so the router hygiene (see the
+    module doc) applies to all of them: interactive agents and hermetic calls.
+    """
+
+    def __init__(self, config: CodexConfig | None = None) -> None:
+        super().__init__(config=config)
+        install_router_hygiene(self._client._sync)
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            # Also on cancellation: CodexAgent bounds the close with a timeout.
+            release_router_state(self._client._sync)
 
     async def thread_set_name(
         self,

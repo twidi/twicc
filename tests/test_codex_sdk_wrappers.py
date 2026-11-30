@@ -233,12 +233,35 @@ def test_thread_set_name_does_not_resume_rollout() -> None:
     codex._client.thread_resume.assert_not_awaited()
 
 
+def _started_turn(turn_id: str = "turn-id") -> tuple[SimpleNamespace, object]:
+    """What ``AsyncCodexClient._start_turn`` returns: the response and the handle's subscription."""
+    return SimpleNamespace(turn=SimpleNamespace(id=turn_id)), object()
+
+
+def test_turn_gives_the_start_subscription_to_the_handle() -> None:
+    # The turn's only consumer is the handle TwiCC streams: a hidden low-level
+    # consumer would keep every event of the turn in memory.
+    started, subscription = _started_turn()
+
+    async def scenario():
+        codex = _mock_codex()
+        codex._client._start_turn.return_value = (started, subscription)
+        handle = await TwiccAsyncThread(codex, "thread-id").turn_with_policy([TextInput("test")])
+        return codex, handle
+
+    codex, handle = asyncio.run(scenario())
+    assert codex._client._start_turn.await_args.kwargs["for_handle"] is True
+    codex._client.turn_start.assert_not_called()
+    codex._client._subscribe_turn_notifications.assert_not_called()
+    assert handle.id == "turn-id"
+    assert handle.thread_id == "thread-id"
+    assert handle._subscription is subscription
+
+
 def test_turn_forwards_auto_review() -> None:
     async def scenario() -> TwiccAsyncCodex:
         codex = _mock_codex()
-        codex._client.turn_start.return_value = SimpleNamespace(
-            turn=SimpleNamespace(id="turn-id"),
-        )
+        codex._client._start_turn.return_value = _started_turn()
         thread = TwiccAsyncThread(codex, "thread-id")
 
         await thread.turn_with_policy(
@@ -249,22 +272,20 @@ def test_turn_forwards_auto_review() -> None:
         return codex
 
     codex = asyncio.run(scenario())
-    params = codex._client.turn_start.await_args.kwargs["params"]
+    params = codex._client._start_turn.await_args.kwargs["params"]
     assert params.approvals_reviewer is ApprovalsReviewer.auto_review
 
 
 def test_turn_forwards_fast_service_tier() -> None:
     async def scenario() -> TwiccAsyncCodex:
         codex = _mock_codex()
-        codex._client.turn_start.return_value = SimpleNamespace(
-            turn=SimpleNamespace(id="turn-id"),
-        )
+        codex._client._start_turn.return_value = _started_turn()
         thread = TwiccAsyncThread(codex, "thread-id")
         await thread.turn_with_policy([TextInput("test")], service_tier="priority")
         return codex
 
     codex = asyncio.run(scenario())
-    params = codex._client.turn_start.await_args.kwargs["params"]
+    params = codex._client._start_turn.await_args.kwargs["params"]
     assert params.service_tier == "priority"
 
 
@@ -450,11 +471,10 @@ def test_thread_settings_update_requires_a_setting() -> None:
 def test_turn_start_forwards_native_client_message_id():
     async def run():
         codex = _mock_codex()
-        codex._client.turn_start.return_value = SimpleNamespace(turn=SimpleNamespace(id="turn"))
-        codex._client._subscribe_turn_notifications = Mock()
+        codex._client._start_turn.return_value = _started_turn("turn")
         thread = TwiccAsyncThread(codex, "thread")
         await thread.turn_with_policy([TextInput("hello")], client_user_message_id="submission-1")
-        return codex._client.turn_start.await_args.kwargs["params"]
+        return codex._client._start_turn.await_args.kwargs["params"]
     assert asyncio.run(run()).client_user_message_id == "submission-1"
 
 
