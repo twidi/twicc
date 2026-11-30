@@ -9,7 +9,8 @@ import { initStaticBrowserToolbar } from './utils/staticBrowserToolbar'
 initStaticBrowserToolbar()
 
 // Web Awesome base styles and its default theme (the only one used)
-import '@awesome.me/webawesome/dist/styles/webawesome.css';
+// webawesome.css without its layout utilities (see the file's comment).
+import './styles/webawesome-without-layout.css'
 import '@awesome.me/webawesome/dist/styles/themes/default.css'
 // Light neutral steps tinted with the accent hue (SPA only; the canvas does not follow, see surfaces.css).
 import './styles/neutral-tint.css'

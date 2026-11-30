@@ -425,3 +425,64 @@ wa-tag {
 }
 
 </style>
+
+<style>
+/* The Web Awesome layout utilities this component uses (cluster, flank, stack), copied from
+   @awesome.me/webawesome/dist/styles/utilities/layout.css, which the app no longer loads (see
+   styles/webawesome-without-layout.css). Same layer and same specificity; the class-substring
+   selectors (`[class*='wa-stack']`, also true for `wa-stack-wrap`) become the class names used
+   here, and the rules for variants nothing uses (`:start`, `:end`, frame, grid, split) are left
+   out. styles/webawesomeWithoutLayout.test.js pins both sides. */
+@layer wa-utilities {
+    :is(.wa-cluster, .wa-flank, .wa-stack, .wa-stack-wrap) > * {
+        margin-block: 0;
+        margin-inline: 0;
+    }
+
+    :where(.wa-cluster, .wa-flank, .wa-stack, .wa-stack-wrap) {
+        gap: var(--wa-space-m);
+    }
+
+    .wa-cluster {
+        display: flex;
+    }
+
+    :where(.wa-cluster) {
+        align-items: center;
+        justify-content: flex-start;
+        flex-wrap: wrap;
+    }
+
+    .wa-flank {
+        display: flex;
+
+        --content-percentage: initial;
+        --flank-size: initial;
+    }
+
+    .wa-flank:not(.wa-flank\:end) > :first-child {
+        flex-basis: var(--flank-size, auto);
+        flex-grow: 1;
+    }
+    .wa-flank:not(.wa-flank\:end) > :last-child {
+        flex-basis: 0;
+        flex-grow: 999;
+        min-inline-size: var(--content-percentage, 50%);
+    }
+
+    :where(.wa-flank) {
+        align-items: center;
+        flex-wrap: wrap;
+    }
+
+    :is(.wa-stack, .wa-stack-wrap) {
+        display: flex;
+        flex-direction: column;
+    }
+
+    :where(.wa-stack, .wa-stack-wrap) {
+        align-items: stretch;
+        justify-content: flex-start;
+    }
+}
+</style>

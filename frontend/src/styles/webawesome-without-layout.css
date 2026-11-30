@@ -1,0 +1,23 @@
+/* Web Awesome's webawesome.css, minus utilities/layout.css (the same imports, in the same order).
+   layout.css styles `[class*='wa-cluster'] > *`, `[class*='wa-flank'] > :first-child`, … : with
+   these class-substring selectors, ANY class change on an element restyles its whole subtree
+   (measured: a class toggle on <body> cost ~100-190 ms on the session page, ~0.1 ms without them).
+   The only user of the layout classes, ActivityDashboard.vue, carries an exact copy of the rules
+   it uses, keyed on its own class names (same layer, same specificity).
+   Keep in sync with node_modules/@awesome.me/webawesome/dist/styles/{webawesome,utilities}.css
+   (styles/webawesomeWithoutLayout.test.js checks it). */
+@import url('@awesome.me/webawesome/dist/styles/layers.css');
+@import url('@awesome.me/webawesome/dist/styles/native.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/fouce.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/visually-hidden.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/scroll-lock.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/placeholder.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/align-items.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/justify-content.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/flex-wrap.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/border-radius.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/gap.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/text.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/size.css');
+@import url('@awesome.me/webawesome/dist/styles/utilities/variants.css');
+@import url('@awesome.me/webawesome/dist/styles/themes/default.css');
