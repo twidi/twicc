@@ -10,6 +10,7 @@ import {
 } from '../utils/projectActivity.js'
 import { createWorkspaceMembership, getArchivedProjectIds, getWorktreeIdsByParent } from '../utils/projectScopes.js'
 import { observeStageRuns } from '../utils/stageRuns.js'
+import { getProjectLists } from '../utils/projectLists.js'
 import { useRailRecentProjects } from './useRailRecentProjects.js'
 
 // Execute production getters in Pinia without the full stores' browser imports.
@@ -20,10 +21,10 @@ const projectGetter = dataSource.match(/^        getProject:.*$/m)[0]
 // The project list order setting; the rail must stay by activity whatever its value.
 const projectSort = { isSortProjectsAlphabetically: false }
 const projectGetters = new Function('buildProjectActivityIndex', 'createProjectActivityComparator',
-    'createProjectListComparator', 'useSettingsStore', 'getArchivedProjectIds', 'getWorktreeIdsByParent',
+    'createProjectListComparator', 'useSettingsStore', 'getArchivedProjectIds', 'getWorktreeIdsByParent', 'getProjectLists',
     `return { ${dataSource.slice(dataStart, dataEnd)} ${projectGetter} }`,
 )(buildProjectActivityIndex, createProjectActivityComparator, createProjectListComparator, () => projectSort,
-    getArchivedProjectIds, getWorktreeIdsByParent)
+    getArchivedProjectIds, getWorktreeIdsByParent, getProjectLists)
 const workspaceSource = readFileSync(new URL('../stores/workspaces.js', import.meta.url), 'utf8')
 const workspaceStart = workspaceSource.indexOf('    getters: {') + '    getters: '.length
 const workspaceEnd = workspaceSource.indexOf('\n    actions:', workspaceStart)

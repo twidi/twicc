@@ -1,10 +1,7 @@
 import { computed, onScopeDispose, ref } from 'vue'
+import { retainList } from '../utils/retain.js'
 
 const RECENT_WINDOW_SECONDS = 7 * 24 * 60 * 60
-
-function retainList(previous, next) {
-    return previous?.length === next.length && next.every((item, index) => item === previous[index]) ? previous : next
-}
 
 /**
  * Recent top-level projects and their selectable workspaces for SidebarRail.

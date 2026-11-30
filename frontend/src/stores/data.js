@@ -22,6 +22,7 @@ import { getRootSessions } from '../utils/rootSessions.js'
 import { getUnreadMemos } from '../utils/unreadMemos.js'
 import { getTreeRootWindows } from '../utils/treeRootWindows.js'
 import { getArchivedProjectIds, getWorktreeIdsByParent } from '../utils/projectScopes.js'
+import { getProjectLists } from '../utils/projectLists.js'
 import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
@@ -1007,20 +1008,22 @@ export const useDataStore = defineStore('data', {
         projectListComparator() {
             return createProjectListComparator(useSettingsStore().isSortProjectsAlphabetically, this.projectActivityById)
         },
+        // The three ordered project lists keep their array while the order and the
+        // membership do not change (utils/projectLists.js): an activity update that
+        // moves no project re-renders none of their consumers. Shared arrays: never mutate.
         // Includes every raw project object for aggregates and uniqueness checks.
-        getProjects(state) {
-            return Object.values(state.projects).sort(this.projectListComparator)
+        getProjects() {
+            return getProjectLists(this).all()
         },
         // Top-level lists inherit cached worktree activity before UI visibility filters.
         getListableProjects() {
-            return this.getProjects.filter(project => !project.worktree_of)
+            return getProjectLists(this).listable()
         },
         // Worktree rows retain their own activity; ordered like the project lists.
-        getWorktreesOf(state) {
-            const comparator = this.projectListComparator
-            return (projectId) => Object.values(state.projects)
-                .filter(project => project.worktree_of === projectId)
-                .sort(comparator)
+        // The function itself is stable: it reads nothing until called.
+        getWorktreesOf() {
+            const lists = getProjectLists(this)
+            return (projectId) => lists.worktreesOf(projectId)
         },
         // Ids of the archived projects; reads `archived` only, never activity (retained `Set`).
         archivedProjectIds: (state) => getArchivedProjectIds(state),

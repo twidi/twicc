@@ -9,6 +9,7 @@ import {
     createProjectActivityComparator,
     createProjectListComparator,
 } from '../utils/projectActivity.js'
+import { getProjectLists } from '../utils/projectLists.js'
 
 // Execute the real project getters with Pinia. The full store has browser-only
 // dependencies and extensionless imports that Node cannot load.
@@ -20,8 +21,10 @@ assert.ok(start >= 0 && end > start)
 const sortSetting = { isSortProjectsAlphabetically: false }
 const getters = new Function(
     'buildProjectActivityIndex', 'createProjectActivityComparator', 'createProjectListComparator', 'useSettingsStore',
+    'getProjectLists',
     `return { ${source.slice(start, end)} }`,
-)(buildProjectActivityIndex, createProjectActivityComparator, createProjectListComparator, () => sortSetting)
+)(buildProjectActivityIndex, createProjectActivityComparator, createProjectListComparator, () => sortSetting,
+    getProjectLists)
 const useProjectStore = defineStore('project-activity-test', {
     state: () => ({ projects: {} }),
     getters,
