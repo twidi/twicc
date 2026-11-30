@@ -30,6 +30,7 @@ from pathlib import Path
 import httpx
 import orjson
 
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.models import UsageSnapshot
 
 from .credentials import (
@@ -369,7 +370,7 @@ async def fetch_and_save_usage(allow_refresh: bool = True) -> UsageSnapshot | No
     from twicc.core.enums import Provider
     from twicc.providers.db_writer import _CreateUsageSnapshotJob, submit_async_job
 
-    raw = await asyncio.to_thread(_fetch_usage_raw_blocking, allow_refresh)
+    raw = await EXTERNAL_WAITS.run(_fetch_usage_raw_blocking, allow_refresh)
     if raw is None:
         return None
 

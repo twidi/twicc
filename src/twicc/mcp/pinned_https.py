@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from twicc.blocking_waits import DNS_WAITS
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,7 +28,7 @@ class PinnedResponse(NamedTuple):
 
 async def _resolve_address(hostname, port):
     """Validate every DNS answer before selecting the first address."""
-    addresses = await asyncio.to_thread(socket.getaddrinfo, hostname, port, type=socket.SOCK_STREAM)
+    addresses = await DNS_WAITS.run(socket.getaddrinfo, hostname, port, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise NonGlobalAddressError("HTTPS requires global addresses")
     return addresses[0][4][0]

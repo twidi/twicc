@@ -575,9 +575,7 @@ async def register_thread_with_codex(session_id: str, rollout_path: Path) -> Non
     the rollout.
     """
 
-    from openai_codex import AsyncCodex
-
-    from .sdk_wrappers import resume_excluding_turns
+    from .sdk_wrappers import TwiccAsyncCodex, resume_excluding_turns
 
     record = _first_record(rollout_path)
     payload = record.get("payload") if record else {}
@@ -595,7 +593,7 @@ async def register_thread_with_codex(session_id: str, rollout_path: Path) -> Non
         model_provider = DEFAULT_MODEL_PROVIDER
     thread_config = registration_thread_config(configured_mcp_server_names())
     config = await make_codex_config(cwd=cwd)
-    async with AsyncCodex(config=config) as codex:
+    async with TwiccAsyncCodex(config=config) as codex:
         # Only the registration side effect counts: ask for no turns, else the
         # whole thread history is decoded in this process for nothing.
         await resume_excluding_turns(

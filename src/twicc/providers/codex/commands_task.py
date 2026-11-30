@@ -170,12 +170,12 @@ async def _sync_to_database() -> dict[str, int]:
     # startup, but the module itself may be imported earlier).
     from asgiref.sync import sync_to_async
 
-    from openai_codex.async_client import AsyncCodexClient
     from openai_codex.generated.v2_all import PluginReconcileResponse, SkillsListResponse
 
     from twicc.core.enums import Provider
     from twicc.core.models import Project
     from twicc.providers.codex.bin import make_codex_config
+    from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodexClient
     from twicc.providers.db_writer import _ApplyDesiredCommandsJob, submit_async_job
 
     # --- 1. Pick every Codex project we can scan ---
@@ -201,7 +201,7 @@ async def _sync_to_database() -> dict[str, int]:
     # is a safe neutral choice that exists on every platform.
     config = await make_codex_config(cwd=str(Path.home()))
 
-    async with AsyncCodexClient(config=config) as client:
+    async with TwiccAsyncCodexClient(config=config) as client:
         await client.initialize()
         # initialize() does not wait for remote plugins. Reconcile their
         # bundles and installed inventory before replacing the saved catalogue.

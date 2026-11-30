@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import orjson
 from twicc import presence
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.android_push import storage
 from twicc.android_push.messages import bounded_payload
 
@@ -110,7 +111,7 @@ async def send(kind: str, title_ui_message: dict, body_ui_message: dict, *, path
 
 
 async def _send_one(device: dict, payload: dict):
-    await asyncio.to_thread(_post, device, payload)
+    await EXTERNAL_WAITS.run(_post, device, payload)
 
 
 def _post(device: dict, payload: dict):

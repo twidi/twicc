@@ -20,6 +20,7 @@ from openai_codex.generated.v2_all import (
     SandboxMode,
 )
 
+from twicc.blocking_waits import CODEX_WAITS
 from twicc.provider_homes import codex_home
 from twicc.providers.codex import hermetic_catalog
 from twicc.providers.codex.bin import make_codex_config
@@ -198,7 +199,7 @@ class HermeticCodexResult(NamedTuple):
 
 
 async def _catalog_for(model: str, variant: str) -> Path:
-    return await asyncio.to_thread(hermetic_catalog.ensure_catalog, codex_binary_path(), model, variant)
+    return await CODEX_WAITS.run(hermetic_catalog.ensure_catalog, codex_binary_path(), model, variant)
 
 
 async def _prepare(model, *, catalog_variant, catalog_path, extra_config_overrides) -> HermeticCodexPlan:

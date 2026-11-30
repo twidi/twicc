@@ -9,6 +9,7 @@ import orjson
 from django.db import close_old_connections
 from django.http import HttpRequest, HttpResponse
 
+from twicc.blocking_waits import COMMAND_WAITS, REPLY_WAITS, WaitPool
 from twicc.core.services.attachments.inline import INLINE_MAX_REQUEST_BYTES
 from twicc.log_redaction import redact_for_log
 from twicc.request_origin import origin_scope, rpc_origin
@@ -91,6 +92,15 @@ def _validate_body(spec, body) -> tuple[bool, dict | None]:
     return True, None
 
 
+def invocation_pool(argv: list[str]) -> WaitPool:
+    """The pool that runs ``argv`` in-process: polls for a session reply never delay short commands."""
+    # Only command words and options: after ``--`` come free values (a prompt, ids).
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    waits_for_reply = any(token in ("wait-reply", "--wait-reply") or token.startswith("--wait-reply=")
+                          for token in options)
+    return REPLY_WAITS if waits_for_reply else COMMAND_WAITS
+
+
 def _run_invoke(argv: list[str]):
     # The invoker runs sync command logic (ORM reads / drop-file + poll) in this
     # worker thread. Bracket with close_old_connections() so per-thread DB
@@ -165,12 +175,12 @@ async def dispatch(request: HttpRequest, command_path: str) -> HttpResponse:
     loop = asyncio.get_running_loop()
     token = transport.backend_loop.set(loop)
     # The caller is the API token behind the call (None without a token record). A read-only cookie
-    # call writes no event, so it sets no origin. ``to_thread`` copies the context, and backend-mode
+    # call writes no event, so it sets no origin. ``WaitPool.run`` copies the context, and backend-mode
     # ``submit`` forwards the carrier into the drop payload.
     origin = None if scope == RPC_SCOPE_READ else rpc_origin(getattr(request, "rpc_token_id", None))
     try:
         with origin_scope(origin):
-            result = await asyncio.to_thread(_run_invoke, argv)
+            result = await invocation_pool(argv).run(_run_invoke, argv)
     except Exception:
         # An exception reaching here is unexpected: invoke() already converts
         # Click/Typer failures into an InvocationResult. Anything else (ORM

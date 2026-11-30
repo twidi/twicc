@@ -46,7 +46,7 @@ from twicc.request_origin import (
     RequestOrigin, mcp_external_origin, mcp_session_origin, mcp_token_origin, origin_scope,
 )
 from twicc.rpc.generator import render_argv
-from twicc.rpc.views import _run_invoke
+from twicc.rpc.views import _run_invoke, invocation_pool
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ async def execute_prepared(prepared: PreparedTool, *, session_id: str | None,
     try:
         if on_start is not None:
             on_start()
-        result = await asyncio.to_thread(_run_invoke, argv)
+        result = await invocation_pool(argv).run(_run_invoke, argv)
     finally:
         transport.backend_loop.reset(tok_loop)
         forced_session_id.reset(tok_sid)

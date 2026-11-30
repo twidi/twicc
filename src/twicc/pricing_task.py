@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.pricing import extract_provider_prices, fetch_openrouter_models
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ async def sync_all_providers() -> dict[str, dict[str, int]]:
     """
     logger.info("Running initial price sync (cross-provider)...")
     try:
-        extracted = await asyncio.to_thread(_fetch_and_extract_all_blocking)
+        extracted = await EXTERNAL_WAITS.run(_fetch_and_extract_all_blocking)
     except Exception as e:  # noqa: BLE001 — startup robustness; logged below
         logger.warning(
             "Initial price sync fetch failed: %s. "
@@ -147,7 +148,7 @@ async def start_price_sync_task(stop_event: asyncio.Event) -> None:
                 break
 
             try:
-                extracted = await asyncio.to_thread(_fetch_and_extract_all_blocking)
+                extracted = await EXTERNAL_WAITS.run(_fetch_and_extract_all_blocking)
             except Exception as e:  # noqa: BLE001 — keep loop alive across transient errors
                 logger.error("Price sync fetch failed: %s", e, exc_info=True)
                 continue

@@ -87,7 +87,13 @@ from twicc.thread_lanes import await_like_direct
 
 from ..permission_modes import resolve_codex_turn_overrides
 from ..provider_errors import CodexUiRuntimeError
-from ..sdk_wrappers import TwiccAsyncCodex, TwiccAsyncThread, service_tier_from_fast_mode, steer_with_message_id
+from ..sdk_wrappers import (
+    TwiccAsyncCodex,
+    TwiccAsyncThread,
+    TwiccAsyncTurnHandle,
+    service_tier_from_fast_mode,
+    steer_with_message_id,
+)
 from .active_tools import active_tool_from_item
 from .approvals import (
     ELICITATION_METHOD,
@@ -2520,7 +2526,7 @@ class CodexAgent(BaseAgent):
             async for event in stream:
                 if event.method == "turn/started":
                     self._completion_activity()
-                    self._current_turn = AsyncTurnHandle(self._codex, self._thread.id, event.payload.turn.id)
+                    self._current_turn = TwiccAsyncTurnHandle(self._codex, self._thread.id, event.payload.turn.id)
                     self._current_turn_ready.set()
                 elif event.method == "turn/completed":
                     terminal_outcome = _enum_value(event.payload.turn.status)

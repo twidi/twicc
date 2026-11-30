@@ -8,7 +8,6 @@ so the host can show the user the true resolved destination before they consent.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import ipaddress
 import socket
@@ -18,6 +17,7 @@ from collections.abc import Awaitable, Callable
 import httpx
 import orjson
 from django.http import HttpResponseNotAllowed, JsonResponse
+from twicc.blocking_waits import DNS_WAITS
 from twicc.core.ui_messages import UiMessageError
 
 # Cloud instance metadata endpoints (IMDS) — the sole unconditional hard-block:
@@ -75,8 +75,9 @@ Resolver = Callable[[str, int], Awaitable[list[str]]]
 
 
 async def _default_resolver(host: str, port: int) -> list[str]:
-    loop = asyncio.get_running_loop()
-    infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    # Not ``loop.getaddrinfo``: it runs on the default executor, and a slow or broken
+    # DNS server would hold its threads (see ``twicc.blocking_waits``).
+    infos = await DNS_WAITS.run(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
     ips: list[str] = []
     for *_unused, sockaddr in infos:
         ip = sockaddr[0]

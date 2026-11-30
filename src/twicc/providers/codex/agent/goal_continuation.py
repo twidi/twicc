@@ -8,6 +8,7 @@ private-API adapter here, outside the vendored package, for re-vendoring audits.
 from __future__ import annotations
 
 import asyncio
+import queue
 import re
 from collections.abc import AsyncIterator
 
@@ -19,6 +20,7 @@ from openai_codex.generated.v2_all import ThreadGoalStatus, TurnSteerParams, Tur
 from openai_codex.models import Notification
 
 from ..provider_errors import CodexUiRuntimeError
+from ..sdk_wrappers import AsyncWaiters
 
 # Only explicit server rejections prove that retrying cannot duplicate input.
 _TURN_MISMATCH = re.compile(r"expected active turn id `[^`]+` but found `[^`]+`")
@@ -33,11 +35,57 @@ class _GoalRoute(_GoalOperationState):
         return False
 
 
+class _GoalNotifications(queue.Queue):
+    """The goal route's notification queue, which also wakes its asyncio reader.
+
+    Every ``put`` (a routed notification, ``fail``, the close marker) runs
+    ``_put`` under the queue mutex.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.async_waiters = AsyncWaiters()
+
+    def _put(self, item) -> None:
+        super()._put(item)
+        self.async_waiters.wake_all()
+
+
+async def _next_goal_item(notifications: _GoalNotifications) -> Notification | BaseException:
+    """``notifications.get()`` without a thread: the coroutine sleeps while the queue is empty.
+
+    Every call suspends at least once, before it takes an item (as
+    ``sdk_wrappers.next_turn_event``): a buffered backlog never drains in one
+    loop slice, and a cancellation loses no item.
+    """
+    suspended = False
+    while True:
+        if suspended:
+            try:
+                return notifications.get_nowait()
+            except queue.Empty:
+                pass
+        with notifications.mutex:
+            waiter = None if notifications._qsize() else notifications.async_waiters.add()
+        if waiter is None:
+            await asyncio.sleep(0)
+        else:
+            try:
+                await waiter
+            except BaseException:
+                with notifications.mutex:
+                    notifications.async_waiters.discard(waiter)
+                raise
+        suspended = True
+
+
 class GoalContinuation:
     def __init__(self, codex: AsyncCodex, thread_id: str) -> None:
         self.codex = codex
         self.thread_id = thread_id
-        self.state = _GoalRoute(thread_id=thread_id)
+        # A whole goal can last hours: its stream waits without a thread, never on
+        # the default executor (see ``sdk_wrappers``, "WAITS").
+        self.state = _GoalRoute(thread_id=thread_id, _notifications=_GoalNotifications())
         self.state.activate_turn_routing()
         codex._client._sync._router._register_goal(self.state)
         self.closed = False
@@ -50,8 +98,15 @@ class GoalContinuation:
         self.closed = True
         self.codex._client.unregister_goal_operation(self.state)
         self.state.finish()
-        # Cancelling to_thread does not stop a blocking queue.get(). Wake it.
+        # Ends a stream still waiting for a notification: it raises the close marker.
         self.state.wake_notification_reader()
+
+    async def _next_notification(self) -> Notification:
+        """``_GoalOperationState.next_notification`` without a thread."""
+        item = await _next_goal_item(self.state._notifications)
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
     async def steer(self, turn_input: RunInput, *, client_user_message_id: str | None = None) -> TurnSteerResponse:
         deadline = asyncio.get_running_loop().time() + GOAL_STEER_WAIT_SECONDS
@@ -103,7 +158,7 @@ class GoalContinuation:
         terminal = False
         try:
             while True:
-                event = await asyncio.to_thread(self.state.next_notification)
+                event = await self._next_notification()
                 if event.method == "turn/started":
                     active_turn = event.payload.turn.id
                 elif event.method == "turn/completed" and active_turn == event.payload.turn.id:

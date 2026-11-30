@@ -95,14 +95,14 @@ async def _write_value(root: str, value: str | None) -> None:
     failed projection degrades (Codex won't load project layers) but never
     blocks the session.
     """
-    from openai_codex.async_client import AsyncCodexClient
+    from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodexClient
     from openai_codex.generated.v2_all import ConfigWriteResponse
 
     from twicc.providers.codex.bin import make_codex_config
 
     config = await make_codex_config(cwd=str(Path.home()))
     try:
-        async with _write_lock, AsyncCodexClient(config=config) as client:
+        async with _write_lock, TwiccAsyncCodexClient(config=config) as client:
             await client.initialize()
             await client.request(
                 "config/batchWrite",

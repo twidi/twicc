@@ -61,7 +61,6 @@ async def ensure_twicc_plugin_installed() -> None:
         )
         return
 
-    from openai_codex.async_client import AsyncCodexClient
     from openai_codex.errors import InvalidRequestError
     from openai_codex.generated.v2_all import (
         MarketplaceAddResponse,
@@ -75,6 +74,7 @@ async def ensure_twicc_plugin_installed() -> None:
         get_marketplace_dir,
     )
     from twicc.providers.codex.bin import make_codex_config
+    from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodexClient
 
     marketplace_dir = get_marketplace_dir().resolve()
 
@@ -83,7 +83,7 @@ async def ensure_twicc_plugin_installed() -> None:
     config = await make_codex_config(cwd=str(Path.home()))
 
     try:
-        async with AsyncCodexClient(config=config) as client:
+        async with TwiccAsyncCodexClient(config=config) as client:
             await client.initialize()
 
             # 1. Register the marketplace in ``<codex home>/config.toml``.

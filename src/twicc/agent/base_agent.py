@@ -47,6 +47,7 @@ from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.approval_timeout import read_approval_timeout
 from twicc.backend_stop import backend_stop_requested, is_external_exit_status
 from twicc.context_injection import clear_context, reconcile, reset_baseline
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
 from twicc.providers.stop_errors import CRASH
@@ -2458,6 +2459,5 @@ class BaseAgent(StopOriginMixin):
                 except psutil.NoSuchProcess:
                     pass
 
-        # Run in thread executor for complete isolation from async context
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, _do_kill)
+        # Off the event loop, and off the default executor: ``wait_procs`` can wait 2 s.
+        await EXTERNAL_WAITS.run(_do_kill)

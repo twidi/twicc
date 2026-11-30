@@ -10,6 +10,8 @@ from contextlib import suppress
 
 import orjson
 
+from twicc.blocking_waits import EXTERNAL_WAITS
+
 
 class ComputeStopFlag:
     """An advisory byte avoids locks that a terminated worker can retain.
@@ -128,7 +130,7 @@ class ComputeResultStream:
         self.stop_admission()
         self.sender.close()
         if self.started:
-            await asyncio.to_thread(self.thread.join, 1)
+            await EXTERNAL_WAITS.run(self.thread.join, 1)
             if self.thread.is_alive():
                 raise RuntimeError(f'Compute receiver {self.run_id} did not stop after worker exit')
         else:

@@ -20,6 +20,7 @@ from contextlib import suppress
 from asgiref.sync import sync_to_async
 from django.conf import settings
 
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionType
 from twicc.orchestrator import BaseOrchestrator
@@ -103,7 +104,7 @@ class CodexOrchestrator(BaseOrchestrator):
         self._sync_stop_event = threading.Event()
 
         self._sync_task: asyncio.Task | None = None
-        # Future of the initial-sync producer thread (asyncio.to_thread).
+        # Future of the initial-sync producer thread (EXTERNAL_WAITS.run).
         # shutdown() awaits it so the thread is really finished, not just
         # the wrapping coroutine cancelled.
         self._sync_thread_future: asyncio.Future | None = None
@@ -204,7 +205,7 @@ class CodexOrchestrator(BaseOrchestrator):
 
         if self._sync_task is not None:
             await _cancel_task(self._sync_task, "Codex initial sync task")
-        # asyncio.to_thread does not kill the producer thread on cancel —
+        # EXTERNAL_WAITS.run does not kill the producer thread on cancel —
         # only awaiting its future proves the thread actually stopped (it
         # cooperates via _sync_stop_event, set above). Block here so the
         # provider does not reach the "stopped" phase with a live thread
@@ -373,8 +374,9 @@ class CodexOrchestrator(BaseOrchestrator):
         # Keep an explicit reference to the producer thread future so
         # shutdown() can wait for the *real* thread end, not just this
         # coroutine being cancelled.
+        # Minutes on a large history: off the default executor.
         self._sync_thread_future = asyncio.ensure_future(
-            asyncio.to_thread(
+            EXTERNAL_WAITS.run(
                 sync_all,
                 sync_queue,
                 on_session_progress=on_session_progress,

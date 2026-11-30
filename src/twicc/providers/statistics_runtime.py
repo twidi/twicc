@@ -8,6 +8,7 @@ from functools import partial
 
 from django.db import connections, transaction
 
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.providers import statistics_prepare as prepare
 from twicc.providers import statistics_publication as publication
 from twicc.providers.statistics_queue import QueueBatch, acknowledge_queue, capture_queue, install_queue_wakeup
@@ -159,7 +160,7 @@ class StatisticsConsumer:
         try:
             await self._read(_close_connections)
         finally:
-            await asyncio.to_thread(self._executor.shutdown, wait=True)
+            await EXTERNAL_WAITS.run(self._executor.shutdown, wait=True)
 
     async def close(self) -> None:
         if self._closing is None:

@@ -11,7 +11,6 @@ Mirrors the shape of ``twicc.providers.claude_code.bin`` (same function name
 
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -19,6 +18,7 @@ from typing import NamedTuple
 import orjson
 from openai_codex import CodexConfig
 
+from twicc.blocking_waits import CODEX_WAITS
 from twicc.agent_launcher import configure_agent_launcher
 from twicc.server_env import strip_django_settings_env
 
@@ -118,7 +118,7 @@ async def make_codex_config(
     if disable_async_questions:
         from .interactive_catalog import ensure_catalog
 
-        catalog_path = await asyncio.to_thread(ensure_catalog, codex_binary_path())
+        catalog_path = await CODEX_WAITS.run(ensure_catalog, codex_binary_path())
         extra["config_overrides"] = (
             *extra.get("config_overrides", ()),
             f"model_catalog_json={orjson.dumps(str(catalog_path)).decode()}",

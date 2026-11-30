@@ -45,6 +45,7 @@ from twicc.providers.compute_ipc import ComputeResultStream, ComputeStatusSender
 from twicc.providers.compute_selection import (
     COMPUTE_MAX_FAILURES, COMPUTE_MIN_SOURCE_AGE_SECONDS, COMPUTE_STATUS_POLL_SECONDS, compute_retry_deadline,
 )
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.enums import Provider
 from twicc.logging_context import current_provider
 from twicc.startup_progress import broadcast_startup_progress
@@ -263,20 +264,20 @@ async def stop_compute_worker(ctx: ComputeContext) -> None:
         logger.warning(f"stop_compute_worker: failed to send stop signal to queue: {e}")
 
     # Wait for worker process to exit gracefully, then terminate if needed.
-    # join() runs off the event loop (asyncio.to_thread) so the DB writer
+    # join() runs off the event loop (EXTERNAL_WAITS) so the DB writer
     # keeps draining while we wait — terminate()/kill() are non-blocking
     # signals and stay on the loop.
     if ctx.process is not None and ctx.process.is_alive():
         logger.info(f"stop_compute_worker: waiting for worker process (PID: {ctx.process.pid}) to exit...")
-        await asyncio.to_thread(ctx.process.join, 2.0)
+        await EXTERNAL_WAITS.run(ctx.process.join, 2.0)
         if ctx.process.is_alive():
             logger.warning("stop_compute_worker: worker process still alive, terminating...")
             ctx.process.terminate()
-            await asyncio.to_thread(ctx.process.join, 1.0)
+            await EXTERNAL_WAITS.run(ctx.process.join, 1.0)
             if ctx.process.is_alive():
                 logger.error("stop_compute_worker: worker process did not terminate, killing...")
                 ctx.process.kill()
-                await asyncio.to_thread(ctx.process.join, 0.5)
+                await EXTERNAL_WAITS.run(ctx.process.join, 0.5)
         else:
             logger.info("stop_compute_worker: worker process exited gracefully")
     else:

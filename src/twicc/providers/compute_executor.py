@@ -12,6 +12,7 @@ from time import perf_counter
 from asgiref.sync import sync_to_async
 from django.db import connections
 
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.db_connections import close_if_broken
 from twicc.sync_diagnostics import log_slow
 
@@ -67,7 +68,7 @@ async def stop_compute_executor() -> None:
             try:
                 await asyncio.get_running_loop().run_in_executor(executor, connections.close_all)
             finally:
-                await asyncio.to_thread(executor.shutdown, wait=True)
+                await EXTERNAL_WAITS.run(executor.shutdown, wait=True)
 
         _shutdown_task = asyncio.create_task(close_and_join())
 
@@ -147,7 +148,7 @@ async def stop_compute_application_executor() -> None:
             try:
                 await asyncio.get_running_loop().run_in_executor(executor, close_compute_application_connection)
             finally:
-                await asyncio.to_thread(executor.shutdown, wait=True)
+                await EXTERNAL_WAITS.run(executor.shutdown, wait=True)
 
         _application_shutdown_task = asyncio.create_task(close_and_join())
 

@@ -23,6 +23,7 @@ from twicc.core.content_storage.compaction_repair import (
     prepare_repair, publish_repair, read_repair_state, repair_candidates, repair_session_page,
     write_repair_done, write_repair_hint,
 )
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.db_connections import close_if_broken
 from twicc.core.content_storage.lifecycle import active_session_ids, set_root_promotion_wakeup
 from twicc.core.content_storage.maintenance_cache import MaintenanceSessionCache
@@ -1472,7 +1473,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
         # Submitted read/CPU work can outlive cancellation. Drain it before teardown.
         async def close():
             await loop.run_in_executor(executor, connections.close_all)
-            await asyncio.to_thread(executor.shutdown, wait=True)
+            await EXTERNAL_WAITS.run(executor.shutdown, wait=True)
         close_task = asyncio.create_task(close())
         try:
             while not close_task.done():

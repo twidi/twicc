@@ -378,7 +378,7 @@ def test_register_thread_resumes_once_with_the_rollout_cwd(tmp_path, monkeypatch
     async def fake_config(*, cwd):
         return SimpleNamespace(cwd=cwd)
 
-    monkeypatch.setattr("openai_codex.AsyncCodex", FakeCodex)
+    monkeypatch.setattr("twicc.providers.codex.sdk_wrappers.TwiccAsyncCodex", FakeCodex)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.make_codex_config", fake_config)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.configured_mcp_server_names", lambda: ["chrome"])
 
@@ -421,7 +421,7 @@ def test_register_thread_keeps_the_rollout_model_provider(tmp_path, monkeypatch)
     async def fake_config(*, cwd):
         return SimpleNamespace(cwd=cwd)
 
-    monkeypatch.setattr("openai_codex.AsyncCodex", FakeCodex)
+    monkeypatch.setattr("twicc.providers.codex.sdk_wrappers.TwiccAsyncCodex", FakeCodex)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.make_codex_config", fake_config)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.configured_mcp_server_names", list)
 
@@ -432,13 +432,13 @@ def test_register_thread_keeps_the_rollout_model_provider(tmp_path, monkeypatch)
 
 def _register_on_the_wire(tmp_path, monkeypatch, *, runtime_version: str) -> list:
     """Run ``register_thread_with_codex`` through a real unstarted SDK client."""
-    from openai_codex import AsyncCodex
+    from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodex
 
     rollout = tmp_path / "rollout.jsonl"
     rollout.write_bytes(orjson.dumps(_session_meta()) + b"\n")
     sent: list = []
 
-    class WireCodex(AsyncCodex):
+    class WireCodex(TwiccAsyncCodex):
         def __init__(self, config):
             super().__init__()
             self._initialized = True
@@ -453,7 +453,7 @@ def _register_on_the_wire(tmp_path, monkeypatch, *, runtime_version: str) -> lis
     async def fake_config(*, cwd):
         return SimpleNamespace(cwd=cwd)
 
-    monkeypatch.setattr("openai_codex.AsyncCodex", WireCodex)
+    monkeypatch.setattr("twicc.providers.codex.sdk_wrappers.TwiccAsyncCodex", WireCodex)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.make_codex_config", fake_config)
     monkeypatch.setattr("twicc.providers.codex.rollout_migration.configured_mcp_server_names", list)
 

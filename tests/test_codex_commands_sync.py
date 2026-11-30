@@ -62,7 +62,7 @@ def catalogue(monkeypatch, tmp_path):
         })
 
     client.request.side_effect = request
-    monkeypatch.setattr("openai_codex.async_client.AsyncCodexClient", lambda **kwargs: client)
+    monkeypatch.setattr("twicc.providers.codex.sdk_wrappers.TwiccAsyncCodexClient", lambda **kwargs: client)
     monkeypatch.setattr("twicc.providers.codex.bin.make_codex_config", AsyncMock())
     # Keep the real database writer operation; replace only its queue transport.
     monkeypatch.setattr(

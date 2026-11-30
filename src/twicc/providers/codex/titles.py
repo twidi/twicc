@@ -17,7 +17,6 @@ import asyncio
 import logging
 from typing import NamedTuple
 
-from openai_codex import AsyncCodex
 from django.db import transaction
 
 from twicc.core.enums import Provider
@@ -161,7 +160,7 @@ async def read_title_from_codex(thread_id: str) -> str | None:
     """
     config = await make_codex_config()
     try:
-        async with AsyncCodex(config=config) as codex:
+        async with TwiccAsyncCodex(config=config) as codex:
             cursor: str | None = None
             while True:
                 page = await codex.thread_list(
@@ -192,7 +191,7 @@ async def bulk_sync_titles_from_codex() -> dict[str, str]:
     config = await make_codex_config()
     titles: dict[str, str] = {}
     try:
-        async with AsyncCodex(config=config) as codex:
+        async with TwiccAsyncCodex(config=config) as codex:
             cursor: str | None = None
             while True:
                 page = await codex.thread_list(

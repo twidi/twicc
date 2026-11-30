@@ -44,21 +44,40 @@ turn has read them. Three private-API measures keep that bounded:
 - the turn-less notification queue (read only by ``next_notification()``,
   never called by TwiCC) keeps only its newest ``GLOBAL_NOTIFICATION_BACKLOG``
   items, without ever blocking the reader thread.
+
+WAITS: the SDK's async classes run every blocking wait through
+``asyncio.to_thread``, on asyncio's default executor (``min(32, CPUs + 4)``
+threads for the whole process). A turn stream waits there for each event, so
+for the whole turn; an RPC waits there until the app-server answers. Enough
+Codex work at once queued every other ``to_thread`` job of TwiCC behind it.
+Two private-API measures keep Codex off that executor:
+
+- a turn stream waits without a thread. ``install_router_hygiene`` gives the
+  router a :class:`_TurnCondition` (same lock), which also resolves asyncio
+  futures when the SDK notifies it. :class:`TwiccAsyncTurnHandle` streams with
+  :func:`next_turn_event`, which reads ``_TurnSubscription._cursor`` /
+  ``_closed`` / ``_state`` and ``_TurnState.next_event`` / ``completed``.
+  ``GoalContinuation`` does the same for the goal route queue.
+- :class:`TwiccAsyncCodexClient` runs every other blocking call (its
+  ``_call_sync``) on the dedicated ``twicc.blocking_waits.CODEX_WAITS`` pool.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import queue
+import threading
 import traceback
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, CodexConfig, RunInput
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
-from openai_codex._message_router import MessageRouter
+from openai_codex._message_router import MessageRouter, _TurnSubscription
+from openai_codex.async_client import AsyncCodexClient
 from openai_codex.client import CodexClient
 from openai_codex.errors import CodexError, TransportClosedError
 from openai_codex.generated.v2_all import (
@@ -75,11 +94,15 @@ from openai_codex.generated.v2_all import (
     ThreadResumeResponse,
     ThreadSetNameResponse,
     ThreadStartParams,
+    TurnCompletedNotification,
     TurnStartParams,
     TurnSteerParams,
     TurnSteerResponse,
 )
+from openai_codex.models import Notification
 from pydantic import BaseModel, ConfigDict
+
+from twicc.blocking_waits import CODEX_WAITS
 
 
 logger = logging.getLogger(__name__)
@@ -197,10 +220,22 @@ async def steer_with_message_id(
 
 
 class TwiccAsyncThread(AsyncThread):
-    """``AsyncThread`` with ``turn_with_policy`` for fine-grained per-turn overrides."""
+    """``AsyncThread`` with ``turn_with_policy`` for fine-grained per-turn overrides.
+
+    Its turns return a :class:`TwiccAsyncTurnHandle` (a stream without a thread).
+    """
 
     initial_model: str | None = None
     start_response: Any = None
+
+    async def turn(self, input: RunInput, **options: Any) -> TwiccAsyncTurnHandle:
+        """The SDK's ``turn`` (and so ``run``), with a handle that streams without a thread.
+
+        The inherited method returns a plain ``AsyncTurnHandle``, whose stream
+        waits on the default executor. Its subscription moves to the TwiCC handle.
+        """
+        handle = await super().turn(input, **options)
+        return TwiccAsyncTurnHandle(handle._codex, handle.thread_id, handle.id, _subscription=handle._subscription)
 
     async def turn_with_policy(
         self,
@@ -242,7 +277,7 @@ class TwiccAsyncThread(AsyncThread):
         started, subscription = await self._codex._client._start_turn(
             self.id, wire_input, params=params, for_handle=True,
         )
-        return AsyncTurnHandle(self._codex, self.id, started.turn.id, _subscription=subscription)
+        return TwiccAsyncTurnHandle(self._codex, self.id, started.turn.id, _subscription=subscription)
 
     # ------------------------------------------------------------------
     # Goal RPCs (``thread/goal/{get,set,clear}``)
@@ -530,12 +565,18 @@ def install_router_hygiene(client: CodexClient) -> None:
     raises its copy attaches its own frames (its turn handle, the request's
     client) to that copy only: a copy stored for a consumer that never reads
     it stays free of frames.
+
+    It also gives the router a :class:`_TurnCondition`, so that a turn stream
+    waits for its next event without a thread (see :func:`next_turn_event`).
     """
     router = client._router
     if getattr(router, "_twicc_hygiene_installed", False):
         return
     router._twicc_hygiene_installed = True
     router._global_notifications = _DroppingNotificationQueue(GLOBAL_NOTIFICATION_BACKLOG)
+    # Same lock: every router method takes ``_lock`` or ``_turn_condition`` by attribute at
+    # call time, and no thread waits on the original condition before the client starts.
+    router._turn_condition = _TurnCondition(router._lock)
     fail_all = router.fail_all
 
     def fail_all_without_tracebacks(exc: BaseException) -> None:
@@ -624,15 +665,169 @@ def release_router_state(client: CodexClient) -> None:
             break
 
 
+# ---------------------------------------------------------------------------
+# Waits off the default executor (see the module doc, "WAITS")
+# ---------------------------------------------------------------------------
+
+
+def _resolve_waiter(waiter: asyncio.Future) -> None:
+    if not waiter.done():
+        waiter.set_result(None)
+
+
+class AsyncWaiters:
+    """asyncio futures that any thread resolves when the state they wait on changes.
+
+    Not thread-safe by itself: its owner calls every method under its own lock,
+    the same lock that guards the waited state. A coroutine checks the state and
+    calls :meth:`add` under that lock, and every change of the state calls
+    :meth:`wake_all` under it too: no wakeup gets lost in between.
+    """
+
+    __slots__ = ("_waiters",)
+
+    def __init__(self) -> None:
+        self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
+
+    def __len__(self) -> int:
+        return len(self._waiters)
+
+    def add(self) -> asyncio.Future:
+        """A new future of the running loop, resolved by the next :meth:`wake_all`."""
+        loop = asyncio.get_running_loop()
+        waiter = loop.create_future()
+        self._waiters.append((loop, waiter))
+        return waiter
+
+    def discard(self, waiter: asyncio.Future) -> None:
+        """Forget ``waiter`` (its coroutine was cancelled). No-op once woken."""
+        self._waiters = [entry for entry in self._waiters if entry[1] is not waiter]
+
+    def wake_all(self) -> None:
+        """Resolve every waiter, from any thread, and forget them all."""
+        waiters, self._waiters = self._waiters, []
+        for loop, waiter in waiters:
+            try:
+                loop.call_soon_threadsafe(_resolve_waiter, waiter)
+            except RuntimeError:
+                pass   # its loop is closed: nothing awaits that future any more
+
+
+class _TurnCondition(threading.Condition):
+    """The router's turn condition, which also wakes the asyncio turn streams.
+
+    The SDK notifies it, under the router lock, at every change a turn stream
+    waits for: a routed turn event, ``fail_all``, a closed subscription.
+    """
+
+    def __init__(self, lock: threading.RLock) -> None:
+        super().__init__(lock)
+        self.async_waiters = AsyncWaiters()
+
+    def notify(self, n: int = 1) -> None:
+        super().notify(n)   # raises, as before, when the caller does not hold the lock
+        self.async_waiters.wake_all()
+
+    def notify_all(self) -> None:
+        # CPython's ``notify_all`` calls ``notify``, which already woke the waiters: this
+        # second wake finds an empty list. It stays so that no wakeup depends on that detail.
+        super().notify_all()
+        self.async_waiters.wake_all()
+
+
+async def next_turn_event(subscription: _TurnSubscription) -> Notification:
+    """``subscription.next()`` without a thread: the coroutine sleeps while the turn has no new event.
+
+    ``_TurnSubscription.next`` blocks while its cursor is at the end of the turn
+    events, the subscription is open and the turn is not completed. Under the
+    router lock, this checks that same condition. When ``next`` would not
+    block, it runs it (it returns the event or raises exactly as before).
+    Otherwise it awaits a future that the router's :class:`_TurnCondition`
+    resolves at the next change.
+
+    Every call suspends at least once: an event already buffered is taken only
+    after an ``asyncio.sleep(0)``. A backlog of thousands of events then never
+    drains in one loop slice (the consumers do not always suspend). The
+    suspension comes before ``next``: a cancellation there loses no event.
+    """
+    condition = subscription._router._turn_condition
+    if not isinstance(condition, _TurnCondition):
+        raise TypeError(
+            "This Codex client's router has no async wakeups: build it as a TwiccAsyncCodex "
+            "(install_router_hygiene), never wait for a turn event on a thread.",
+        )
+    suspended = False
+    while True:
+        with condition:
+            state = subscription._state
+            ready = subscription._closed or state.completed or subscription._cursor != state.next_event
+            if ready and suspended:
+                return subscription.next()
+            waiter = None if ready else condition.async_waiters.add()
+        if waiter is None:
+            await asyncio.sleep(0)
+        else:
+            try:
+                await waiter
+            except BaseException:
+                with condition:
+                    condition.async_waiters.discard(waiter)
+                raise
+        suspended = True
+
+
+class TwiccAsyncTurnHandle(AsyncTurnHandle):
+    """``AsyncTurnHandle`` whose stream waits for events without a thread.
+
+    The SDK's ``stream()`` runs each blocking ``_TurnSubscription.next`` through
+    ``asyncio.to_thread``: one default-executor thread for the whole turn. This
+    is the same loop, with :func:`next_turn_event` for the wait. ``run()`` (inherited) reads
+    this stream.
+    """
+
+    __slots__ = ()
+
+    async def stream(self) -> AsyncIterator[Notification]:
+        await self._codex._ensure_initialized()
+        try:
+            while True:
+                event = await next_turn_event(self._subscription)
+                yield event
+                if (
+                    event.method == "turn/completed"
+                    and isinstance(event.payload, TurnCompletedNotification)
+                    and event.payload.turn.id == self.id
+                ):
+                    break
+        finally:
+            self._subscription.close()
+
+
+class TwiccAsyncCodexClient(AsyncCodexClient):
+    """``AsyncCodexClient`` whose blocking calls run on ``CODEX_WAITS``, not the default executor.
+
+    Each in-flight call holds one thread until the app-server answers. Above
+    the pool's limit, Codex calls queue behind each other only.
+    """
+
+    async def _call_sync(self, fn, /, *args, **kwargs):
+        return await CODEX_WAITS.run(fn, *args, **kwargs)
+
+
 class TwiccAsyncCodex(AsyncCodex):
     """``AsyncCodex`` whose ``*_with_policy`` methods return :class:`TwiccAsyncThread`.
 
     Every TwiCC client that runs turns is one, so the router hygiene (see the
     module doc) applies to all of them: interactive agents and hermetic calls.
+    Its RPCs run on ``CODEX_WAITS`` and its turn streams wait without a
+    thread (see the module doc, "WAITS").
     """
 
     def __init__(self, config: CodexConfig | None = None) -> None:
         super().__init__(config=config)
+        # ``AsyncCodex.__init__`` builds a plain ``AsyncCodexClient``. Nothing has
+        # started yet (no process, no thread): replace it by TwiCC's client.
+        self._client = TwiccAsyncCodexClient(config=config)
         install_router_hygiene(self._client._sync)
 
     async def close(self) -> None:

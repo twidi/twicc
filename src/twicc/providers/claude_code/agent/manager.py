@@ -23,6 +23,7 @@ from twicc.agent import (
 from twicc.agent.exceptions import AgentStartError, SessionUnavailableError
 from twicc.agent.completion_types import CompletionInput, CompletionSnapshot
 from twicc.core.enums import Provider
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.ui_messages import ui_message_text
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.request_origin import capture_origin, system_marker
@@ -445,7 +446,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             await self._ingest_title_available(session_id)
             if coordinator.current_decision(session_id) != decision or self._resolve_title_process(session_id) is not None:
                 return
-            write = asyncio.create_task(asyncio.to_thread(rename_session_in_jsonl, session_id, decision.title))
+            write = asyncio.create_task(EXTERNAL_WAITS.run(rename_session_in_jsonl, session_id, decision.title))
             try:
                 await asyncio.shield(write)
             except asyncio.CancelledError:

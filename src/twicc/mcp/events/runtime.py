@@ -14,6 +14,7 @@ from django.db.models import Case, F, UUIDField, Value, When
 from django.db.models.functions import Greatest
 
 from twicc.agent.states import AgentState
+from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.cli import _twicc_info
 from twicc.cli._drop_request import transport
 from twicc.cli._wait_reply import POLL_INTERVAL_SECONDS, _SessionWait
@@ -274,7 +275,7 @@ class EventsRuntime:
             with suppress(asyncio.CancelledError):
                 await self.supervisor_task
         if self.thread is not None and self.thread.ident is not None:
-            await asyncio.to_thread(self.thread.join, 5)
+            await EXTERNAL_WAITS.run(self.thread.join, 5)
         deliveries = tuple(self.delivery_tasks)
         for task in deliveries:
             task.cancel()

@@ -29,7 +29,6 @@ instead of surfacing a missing-binary error.
 
 from __future__ import annotations
 
-import asyncio
 import fcntl
 import hashlib
 import logging
@@ -41,6 +40,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from twicc.blocking_waits import CODEX_WAITS
 from twicc.core.ui_messages import ui_message_text
 
 logger = logging.getLogger(__name__)
@@ -334,5 +334,8 @@ def ensure_codex_runtime_sync() -> Path:
 
 
 async def ensure_codex_runtime() -> Path:
-    """Async wrapper: run the (blocking) provisioning in a worker thread."""
-    return await asyncio.to_thread(ensure_codex_runtime_sync)
+    """Async wrapper: run the (blocking) provisioning on the Codex wait pool.
+
+    A download (or another process holding the store lock) can take minutes.
+    """
+    return await CODEX_WAITS.run(ensure_codex_runtime_sync)
