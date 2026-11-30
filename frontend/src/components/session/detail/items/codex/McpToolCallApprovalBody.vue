@@ -131,7 +131,7 @@ usePendingRequestSubmitShortcut((e) => {
             </wa-button>
             <AppTooltip :for="denyButtonId">{{ $t('session.approval.mcpDenyHint') }}</AppTooltip>
 
-            <wa-button-group :label="$t('session.approval.approve')">
+            <wa-button-group class="button-group--accent" :label="$t('session.approval.approve')">
                 <wa-button
                     :id="approveButtonId"
                     ref="approveButtonRef"

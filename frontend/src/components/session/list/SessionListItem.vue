@@ -35,6 +35,7 @@ import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useDragHover } from '../../../composables/useDragHover'
 import { isSessionLinkDragActive, startSessionLinkDrag, useSessionLinkTarget } from '../../../composables/useSessionLinkDrag.js'
 import { buildSessionLinkMarkdown } from '../../../utils/sessionLink.js'
+import { registerSelectedActiveRow } from '../../../utils/sidebarSelectedActiveRows.js'
 import ProjectBadge from '../../project/ProjectBadge.vue'
 import ProjectMark from '../../project/ProjectMark.vue'
 import ProcessIndicator from '../../ui/ProcessIndicator.vue'
@@ -435,6 +436,11 @@ function canStartLinkDrag() {
 // without move enters multi-select.
 const linkArmed = ref(false)
 let linkArmPoint = null
+
+// The open row drawn as selected (multi-select or armed link drag): exactly the row the
+// wrapper's `sidebar-row-wrapper--selected` and the button's `sidebar-row--active` classes
+// both mark. The session list counts these mounted rows to tint its gliding ink.
+registerSelectedActiveRow(() => (selected.value || linkArmed.value) && showActiveStyle.value)
 let lastTouchPoint = null
 let linkDragStarted = false
 let mouseGesture = null

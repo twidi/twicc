@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
                     {{ $t('session.approval.cancelTurn') }}
                 </wa-button>
                 <AppTooltip v-if="supportsCancelTurn" :for="cancelTurnButtonId">{{ $t('session.approval.cancelTurnHint') }}</AppTooltip>
-                <wa-button-group :label="$t('session.approval.approve')">
+                <wa-button-group class="button-group--accent" :label="$t('session.approval.approve')">
                     <wa-button
                         :id="approveButtonId"
                         ref="approveButtonRef"

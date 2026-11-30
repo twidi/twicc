@@ -103,7 +103,12 @@ const props = defineProps({
         type: Function,
         default: null
     },
-    /** Optional (item) => class value, bound on each row wrapper. */
+    /**
+     * Optional (item, neighbors) => class value, bound on each row wrapper.
+     * `neighbors` is `{ next }`: the item of the row rendered right after this one (null
+     * for the last rendered row), so a row can carry classes about its next sibling (CSS
+     * cannot look at a next sibling without :has()). Also part of the row's memo key.
+     */
     itemClass: {
         type: Function,
         default: null
@@ -124,11 +129,11 @@ const props = defineProps({
     }
 })
 
-function rowMemo(item, index, key) {
+function rowMemo(item, index, key, neighbors) {
     // Without an explicit contract, keep the normal dynamic-slot behavior.
     if (!props.itemMemo) return [{}]
     return [item, index, key, props.minItemHeight, props.itemMinHeight?.(item) ?? null,
-        normalizeClass(props.itemClass?.(item)), JSON.stringify(normalizeStyle(props.itemStyle?.(item))),
+        normalizeClass(props.itemClass?.(item, neighbors)), JSON.stringify(normalizeStyle(props.itemStyle?.(item))),
         ...props.itemMemo(item, index)]
 }
 
@@ -407,6 +412,11 @@ const renderedItems = computed(() => {
         key: props.itemKey(item),
     }))
 })
+
+/** The item of the row rendered right after the row at `position` (null for the last one). */
+function renderedNeighbors(position) {
+    return { next: renderedItems.value[position + 1]?.item ?? null }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Event Emission
@@ -819,8 +829,9 @@ defineExpose({
         @scroll.passive="onScroll"
     >
         <!-- Optional content placed before everything else (e.g. a list's gliding ink,
-             which must be the root's first child) -->
-        <slot name="before" />
+             which must be the root's first child). `rendered`: the rows rendered now
+             ({ item, index, key }), for content that depends on them. -->
+        <slot name="before" :rendered="renderedItems" />
 
         <!-- Spacer before rendered items -->
         <div
@@ -830,13 +841,13 @@ defineExpose({
 
         <!-- Rendered items -->
         <VirtualScrollerItem
-            v-for="{ item, index, key } in renderedItems"
+            v-for="({ item, index, key }, position) in renderedItems"
             :key="key"
-            v-memo="rowMemo(item, index, key)"
+            v-memo="rowMemo(item, index, key, renderedNeighbors(position))"
             :item-key="key"
             :estimated-height="minItemHeight"
             :min-height="itemMinHeight ? itemMinHeight(item) : null"
-            :class="itemClass ? itemClass(item) : null"
+            :class="itemClass ? itemClass(item, renderedNeighbors(position)) : null"
             :style="itemStyle ? itemStyle(item) : null"
         >
             <slot :item="item" :index="index" />

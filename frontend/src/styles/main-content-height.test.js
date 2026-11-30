@@ -25,7 +25,7 @@ test('mobile sidebar drawer: no slide under reduced motion, it fades in instead'
     assert.ok(block, 'a mobile block with the reduced-motion rules')
     const css = block[0]
     assert.match(css, /:root\.reduce-motion \.sidebar \{\s*transition: none;/)
-    assert.match(css, /:checked\) \.sidebar \{\s*animation: sidebar-drawer-fade-in/)
+    assert.match(css, /\.sidebar-toggle-checked\.sidebar-toggle-checked \.sidebar \{\s*animation: sidebar-drawer-fade-in/)
     // The drawer stays off-screen at rest. Reduced-motion rules change only its entrance.
     assert.ok(!/visibility/.test(css), 'the closed drawer is never hidden')
     assert.ok(!/\.sidebar \{[^}]*opacity/.test(css), 'no opacity at rest on the drawer')

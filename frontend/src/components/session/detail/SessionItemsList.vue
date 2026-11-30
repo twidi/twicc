@@ -57,6 +57,7 @@ import { getProviderLabel, getProviderHelpers } from '../../../providers'
 import { registerSessionLinkComposer, sessionLinkDrag } from '../../../composables/useSessionLinkDrag.js'
 import { SHORTCUT } from '../../../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../../../utils/shortcutGate'
+import { chatRowClasses } from '../../../utils/chatRowClasses.js'
 
 // All states should animate for the bottom process indicator
 const BOTTOM_INDICATOR_ANIMATE_STATES = ['assistant_turn', 'user_turn', 'dead']
@@ -614,7 +615,11 @@ watch(displayItems, (next, previous) => {
 }, { flush: 'pre' })
 // End event structural scroll transaction.
 
-const rowClass = item => exits.exitClass(item) ?? groupReveal.itemClass(item) ?? entrance.itemClass(item)
+// Row wrapper classes: the motion classes, plus what the row and the next rendered row
+// render (chatRowClasses.js; the options mirror the slot template below).
+const chatRowOptions = { events: true, headShown: item => item.isExpanded || groupReveal.isHeadLeaving(item.lineNum) }
+const rowClass = (item, neighbors) => [exits.exitClass(item) ?? groupReveal.itemClass(item) ?? entrance.itemClass(item),
+    chatRowClasses(item, neighbors, chatRowOptions)]
 const rowStyle = item => exits.exitStyle(item) ?? groupReveal.itemStyle(item) ?? entrance.itemStyle(item)
 
 // Store actions feeding the entrances. Separate from the stream-swap listener below

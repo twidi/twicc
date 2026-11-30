@@ -52,6 +52,6 @@ test('4. the pill lights up in the accent on hover, on keyboard focus and while 
 
 test('5. the open toggle still pulls the item below it up (the rule that targeted the checked switch now targets the button)', () => {
     const item = norm(read('components/session/detail/SessionItem.vue'))
-    assert.ok(item.includes('.group-toggle[aria-expanded="true"]:not(:has(+.session-item > .json-view:first-child)) { margin-bottom: calc(var(--card-spacing) * -1/4); z-index: 1; }'))
+    assert.ok(item.includes('.group-toggle[aria-expanded="true"]:not(.session-item.json-view:first-child) { margin-bottom: calc(var(--card-spacing) * -1/4); z-index: 1; }'))
     assert.ok(!item.includes('wa-switch:state(checked)'))
 })

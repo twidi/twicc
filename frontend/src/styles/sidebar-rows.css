@@ -199,14 +199,17 @@ html.wa-dark .sidebar-row-list > .glide-ink {
 /* While an arrival keeps every row hidden (.list-arriving, 5c: two frames, up to 300ms
    when the list first scrolls to an off-screen open row), the ink hides too: it is not a
    row, and would show alone on a blank list. It shows at once when the cascade starts
-   (the ready transition list has no opacity). (0,3,0): above motion.css's ready rule. */
-.sidebar-row-list:has(> .list-arriving) > .glide-ink {
+   (the ready transition list has no opacity). (0,3,0): above motion.css's ready rule.
+   `.glide-ink--arriving` is set by the list from its rendered rows' classes (SessionList.vue,
+   ArtifactBookmarkList.vue). */
+.sidebar-row-list > .glide-ink.glide-ink--arriving {
     opacity: 0;
 }
 /* Open and multi-selected: the lit row used to show its gradient over the multi-select
    fill (brand-fill-quiet); the row's background is now transparent, so the ink carries
-   that base under its gradient. */
-.sidebar-row-list:has(.sidebar-row-wrapper--selected .sidebar-row--active) > .glide-ink {
+   that base under its gradient. `.glide-ink--selected-active`: a mounted row is open and drawn
+   as selected (SessionList.vue); the class is doubled to keep the former rule's (0,4,0). */
+.sidebar-row-list > .glide-ink.glide-ink--selected-active.glide-ink--selected-active {
     background: var(--glide-ink-bg), var(--wa-color-brand-fill-quiet);
 }
 /* Open and multi-selected: the selection ring stays on the row, over the ink. (0,4,1):

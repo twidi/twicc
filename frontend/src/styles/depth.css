@@ -114,7 +114,7 @@
    separates solid segments with a 1px see-through gap, which shows whatever lies behind
    (the session list scrolling under the sidebar's New session button). No gap; the arrow
    carries the separator instead, a translucent light line on its own color. */
-:where(wa-button-group:has(> wa-button[appearance='accent']))::part(base) {
+:where(wa-button-group.button-group--accent)::part(base) {
     gap: 0;
 }
 :where(wa-button-group > wa-dropdown > wa-button[slot='trigger'][appearance='accent'])::part(base) {

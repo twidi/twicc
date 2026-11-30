@@ -8,7 +8,7 @@ const { t, n, locale } = useI18n()
  * search filtering, keyboard navigation. Each session item is rendered
  * by SessionListItem, which owns its own store lookups (computed).
  */
-import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount, onMounted, onActivated, onDeactivated, unref } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount, onMounted, onActivated, onDeactivated, unref, provide, reactive, normalizeClass } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDataStore, ALL_PROJECTS_ID } from '../../../stores/data'
 import { useWorkspacesStore } from '../../../stores/workspaces'
@@ -367,6 +367,20 @@ const exits = useListExit({
 })
 const { displayItems } = exits
 const rowClass = (session) => exits.exitClass(session) ?? cascade.itemClass(session)
+
+// The gliding ink's own state classes, from what the rows render (a class on the ink: a
+// `:has()` on the list made every DOM mutation of the page restyle it):
+// - arriving: a rendered row carries `list-arriving` (the same rowClass the scroller binds);
+// - selected-active: a mounted row is both open and drawn as selected (SessionListItem
+//   registers itself here while its wrapper and button carry those two classes).
+const selectedActiveRows = reactive(new Set())
+provide('sidebarSelectedActiveRows', selectedActiveRows) // utils/sidebarSelectedActiveRows.js SELECTED_ACTIVE_ROWS_KEY
+function inkClass(rendered) {
+    return {
+        'glide-ink--arriving': rendered.some(row => normalizeClass(rowClass(row.item)).split(' ').includes('list-arriving')),
+        'glide-ink--selected-active': selectedActiveRows.size > 0,
+    }
+}
 const rowStyle = (session) => exits.exitStyle(session) ?? cascade.itemStyle(session)
 
 // Gliding open-row fill (visual refresh step 6a-bis, design:
@@ -984,7 +998,7 @@ defineExpose({
             @scroll="onScrollerScroll"
             @keydown="handleListKeydown"
         >
-            <template #before><span ref="inkRef" class="glide-ink" aria-hidden="true"></span></template>
+            <template #before="{ rendered }"><span ref="inkRef" class="glide-ink" :class="inkClass(rendered)" aria-hidden="true"></span></template>
             <template #default="{ item: session, index }">
                 <SidebarListSeparator
                     v-if="separatorBeforeIds.has(session.id)"

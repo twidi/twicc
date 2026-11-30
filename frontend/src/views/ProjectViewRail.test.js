@@ -34,8 +34,10 @@ test('effective state and CSS expose exactly one reopen control across the break
         assert.equal(railVisible || floatingVisible, true)
         assert.equal(railVisible && floatingVisible, false)
     }
-    for (const [breakpoint, condition] of [['>=', ':checked'], ['<', ':not(:checked)']]) {
-        const selector = `.project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox${condition})`
+    // The wrapper's `.sidebar-toggle-checked` class mirrors the checkbox (`checked` ref).
+    assert.ok(source.includes(`'sidebar-toggle-checked': checked`))
+    for (const [breakpoint, condition] of [['>=', '.sidebar-toggle-checked.sidebar-toggle-checked'], ['<', ':not(.sidebar-toggle-checked.sidebar-toggle-checked)']]) {
+        const selector = `.project-view-wrapper[data-rail-when-closed="hidden"]${condition}`
         const media = css.lastIndexOf(`@media (width ${breakpoint} 640px)`, css.indexOf(selector))
         assert.ok(media >= 0)
         const openBrace = css.indexOf('{', media)
@@ -158,7 +160,7 @@ test('floating surfaces, mobile geometry, and conditional footer replace old con
     const toggleRules = [...css.matchAll(/\.sidebar-toggle \{([^}]*)}/g)].map(match => match[1])
     for (const rule of toggleRules) assert.doesNotMatch(rule, /transition|transform|translate/)
     assert.match(script, /const hasSidebarFooter = computed\(\(\) => !!\(\(quotaHasUsage.value && quotaComputed.value\) \|\| unauthenticatedProviders.value.length\)\)/)
-    assert.match(source, /<wa-divider v-if="hasSidebarFooter"><\/wa-divider>\s*<div v-if="hasSidebarFooter" v-show="sidebarOpen" class="sidebar-footer">/)
+    assert.match(source, /<wa-divider v-if="hasSidebarFooter" :class="\{ 'sidebar-footer-divider--usage': quotaHasUsage && quotaComputed \}"><\/wa-divider>\s*<div v-if="hasSidebarFooter" v-show="sidebarOpen" class="sidebar-footer">/)
     assert.match(source, /'sidebar--no-footer': !hasSidebarFooter/)
     assert.match(css, /\.sidebar--no-footer \{\s*padding-bottom: var\(--panel-gap\);/)
     assert.match(css, /@container sidebar \(width <= 50px\) \{[\s\S]*?\.sidebar-header \{\s*visibility: hidden;/)

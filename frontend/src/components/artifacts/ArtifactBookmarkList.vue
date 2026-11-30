@@ -15,7 +15,7 @@
 // exposed, focus-search emitted on ArrowUp from the top). The rows on screen cascade
 // in when a scope's list arrives, and a new bookmark enters alone, like sessions
 // (useListCascade; design: docs/plans/2026-09-29-accent-glow-design.md §17.4).
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount, normalizeClass } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
@@ -514,6 +514,12 @@ const exits = useListExit({
 const { displayItems } = exits
 const entryClass = (b) => exits.exitClass(b) ?? cascade.itemClass(b)
 const entryStyle = (b) => exits.exitStyle(b) ?? cascade.itemStyle(b)
+// The gliding ink hides while an entry carries `list-arriving` (the same entryClass the
+// entries bind): a class on the ink, a `:has()` on the list made every DOM mutation of the
+// page restyle it.
+function inkClass() {
+    return { 'glide-ink--arriving': displayItems.value.some(b => normalizeClass(entryClass(b)).split(' ').includes('list-arriving')) }
+}
 
 // Gliding open-row fill (visual refresh step 6a-bis, design:
 // docs/plans/2026-09-29-sidebar-row-glide-design.md): the open row's lit look is an ink,
@@ -590,7 +596,7 @@ defineExpose({ handleKeyNavigation })
             @pointercancel="endSmoothOnTouchPan"
             @pointerdown.self="endSmooth"
         >
-            <span ref="inkRef" class="glide-ink" aria-hidden="true"></span>
+            <span ref="inkRef" class="glide-ink" :class="inkClass()" aria-hidden="true"></span>
             <!-- One element per bookmark, holding its separator and its row, so
                  both enter together (the cascade's classes land here). -->
             <div

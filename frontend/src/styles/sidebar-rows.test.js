@@ -239,9 +239,9 @@ test('6. lists with an ink: the ink carries the lit look, the open row hands it 
         'border-color': 'transparent',
         'box-shadow': 'none',
     })
-    const arriving = rule(rules, ['.sidebar-row-list:has(> .list-arriving) > .glide-ink'])
+    const arriving = rule(rules, ['.sidebar-row-list > .glide-ink.glide-ink--arriving'])
     assert.deepEqual(arriving.decls, { opacity: '0' })
-    const selectedInk = rule(rules, ['.sidebar-row-list:has(.sidebar-row-wrapper--selected .sidebar-row--active) > .glide-ink'])
+    const selectedInk = rule(rules, ['.sidebar-row-list > .glide-ink.glide-ink--selected-active.glide-ink--selected-active'])
     assert.deepEqual(selectedInk.decls, { background: 'var(--glide-ink-bg), var(--wa-color-brand-fill-quiet)' })
     const selectedRing = rule(rules, ['.sidebar-row-list[data-glide-ready] .sidebar-row-wrapper--selected .sidebar-row--active::part(base)'])
     assert.deepEqual(selectedRing.decls, {

@@ -1749,7 +1749,7 @@ function openPeerInbox() {
 
 <template>
     <div class="project-view-wrapper"
-         :class="{ 'project-view-wrapper--peer': peerSystemConfigured }"
+         :class="{ 'project-view-wrapper--peer': peerSystemConfigured, 'sidebar-toggle-checked': checked }"
          :data-rail-when-closed="settingsStore.isSidebarRailVisibleWhenClosed ? 'visible' : 'hidden'">
         <!-- Hidden checkbox for pure CSS sidebar toggle -->
         <input type="checkbox" id="sidebar-toggle-state" class="sidebar-toggle-checkbox" :checked="checked" @change="handleSidebarToggle"/>
@@ -1793,7 +1793,7 @@ function openPeerInbox() {
 
             <!-- Sidebar -->
         <aside slot="start" class="sidebar" :class="{ 'sidebar--no-footer': !hasSidebarFooter }">
-            <div class="sidebar-header">
+            <div class="sidebar-header" :class="{ 'sidebar-header--list-has-items': hasDisplayedItems }">
                 <div class="sidebar-header-row">
                     <wa-dropdown
                         ref="selectorEl"
@@ -2064,7 +2064,7 @@ function openPeerInbox() {
                 />
             </div>
 
-            <wa-divider></wa-divider>
+            <wa-divider :class="{ 'sidebar-list-divider--list-has-items': hasDisplayedItems }"></wa-divider>
 
             <div class="sidebar-sessions" :data-has-items="hasDisplayedItems">
                 <!-- Multi-select mode: in-flow action bar above the list -->
@@ -2132,7 +2132,7 @@ function openPeerInbox() {
                 <!-- In single project mode: split button (main action + dropdown for other projects) -->
                 <wa-button-group
                     v-if="!isArtifactsMode && !isAllProjectsMode"
-                    class="new-session-split-button"
+                    class="new-session-split-button button-group--accent"
                     :label="$t('project.sessions.actions')"
                 >
                     <!-- Main button: creates session in current project. On a
@@ -2202,7 +2202,7 @@ function openPeerInbox() {
                 <AppTooltip v-if="isAllProjectsMode" for="new-session-all-projects-button">{{ $t('project.sessions.create') }}</AppTooltip>
             </div>
 
-            <wa-divider v-if="hasSidebarFooter"></wa-divider>
+            <wa-divider v-if="hasSidebarFooter" :class="{ 'sidebar-footer-divider--usage': quotaHasUsage && quotaComputed }"></wa-divider>
 
             <div v-if="hasSidebarFooter" v-show="sidebarOpen" class="sidebar-footer">
                 <div v-if="quotaHasUsage && quotaComputed" ref="usageBlockRef" class="sidebar-footer-usage panel-card">
@@ -2807,12 +2807,13 @@ wa-dropdown-item:hover .row-menu-trigger,
    header→list divider is redundant: hide it and drop the header's bottom padding
    so the header sits flush against the list. The empty state ("No sessions" /
    "No bookmarks…") keeps both for structure. The divider stays in the DOM
-   (display:none), so the header's `+ wa-divider +` adjacency still matches. */
-.sidebar > wa-divider:has(+ .sidebar-sessions[data-has-items="true"]) {
+   (display:none). The classes come from hasDisplayedItems, the value of `data-has-items`;
+   doubled (and `div.`) to keep the specificity of the former :has() rules. */
+.sidebar > wa-divider.sidebar-list-divider--list-has-items.sidebar-list-divider--list-has-items {
     display: none;
 }
 
-.sidebar-header:has(+ wa-divider + .sidebar-sessions[data-has-items="true"]) {
+div.sidebar-header.sidebar-header--list-has-items.sidebar-header--list-has-items {
     padding-bottom: 0;
 }
 
@@ -3032,8 +3033,9 @@ wa-dropdown-item:hover .row-menu-trigger,
     padding: var(--wa-space-xs) var(--wa-space-s);
 }
 
-/* The card floats on its own: the separators that framed the old flat block go. */
-.sidebar > wa-divider:has(+ .sidebar-footer > .sidebar-footer-usage) {
+/* The card floats on its own: the separators that framed the old flat block go (the class is set
+   when the footer shows the usage card; doubled to keep the former rule's specificity). */
+.sidebar > wa-divider.sidebar-footer-divider--usage.sidebar-footer-divider--usage {
     display: none;
 }
 
@@ -3509,11 +3511,15 @@ html.wa-dark .usage-burn-chip-danger {
     }
 }
 
+/* `.sidebar-toggle-checked` on the wrapper mirrors the hidden checkbox (the `checked` ref,
+   synced on every checkbox write). The class is doubled to keep the specificity of the former
+   `:has(.sidebar-toggle-checkbox:checked)`: a :has() on this wrapper made every DOM mutation of
+   the page restyle the whole view. */
 /* Desktop: checked means the sidebar is closed. */
 @media (width >= 640px) {
     /* Keep the closed panel clipped. When open, the list keeps its own clip;
        the opaque divider/main layers mask other ordinary sidebar overflow. */
-    .project-view-wrapper:has(.sidebar-toggle-checkbox:not(:checked)) .project-view::part(start) {
+    .project-view-wrapper:not(.sidebar-toggle-checked.sidebar-toggle-checked) .project-view::part(start) {
         overflow: visible;
     }
 
@@ -3521,35 +3527,35 @@ html.wa-dark .usage-burn-chip-danger {
         left: calc(var(--sidebar-toggle-offset) + var(--panel-gap));
         bottom: calc(var(--sidebar-toggle-offset) + var(--panel-gap));
     }
-    .project-view-wrapper:has(.sidebar-toggle-checkbox:checked) .project-view {
+    .project-view-wrapper.sidebar-toggle-checked.sidebar-toggle-checked .project-view {
         grid-template-columns: 0 var(--divider-width) auto !important;
         &::part(divider) {
             opacity: 0;
             pointer-events: none;
         }
     }
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:checked) {
+    .project-view-wrapper[data-rail-when-closed="hidden"].sidebar-toggle-checked.sidebar-toggle-checked {
         --rail-width: 0px;
     }
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:checked) .sidebar-rail {
+    .project-view-wrapper[data-rail-when-closed="hidden"].sidebar-toggle-checked.sidebar-toggle-checked .sidebar-rail {
         overflow: hidden;
         visibility: hidden;
     }
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:checked) .sidebar-toggle {
+    .project-view-wrapper[data-rail-when-closed="hidden"].sidebar-toggle-checked.sidebar-toggle-checked .sidebar-toggle {
         visibility: visible;
     }
 }
 
 /* Mobile: unchecked means the sidebar is closed. */
 @media (width < 640px) {
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:not(:checked)) {
+    .project-view-wrapper[data-rail-when-closed="hidden"]:not(.sidebar-toggle-checked.sidebar-toggle-checked) {
         --rail-width: 0px;
     }
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:not(:checked)) .sidebar-rail {
+    .project-view-wrapper[data-rail-when-closed="hidden"]:not(.sidebar-toggle-checked.sidebar-toggle-checked) .sidebar-rail {
         overflow: hidden;
         visibility: hidden;
     }
-    .project-view-wrapper[data-rail-when-closed="hidden"]:has(.sidebar-toggle-checkbox:not(:checked)) .sidebar-toggle {
+    .project-view-wrapper[data-rail-when-closed="hidden"]:not(.sidebar-toggle-checked.sidebar-toggle-checked) .sidebar-toggle {
         visibility: visible;
     }
 }
@@ -3633,7 +3639,7 @@ html.wa-dark .usage-burn-chip-danger {
     }
 
     /* Open drawer: restore its position and enable the backdrop. */
-    .project-view-wrapper:has(.sidebar-toggle-checkbox:checked)  {
+    .project-view-wrapper.sidebar-toggle-checked.sidebar-toggle-checked {
         .sidebar {
             transform: translateX(0);
         }
@@ -3656,7 +3662,7 @@ html.wa-dark .usage-burn-chip-danger {
     :root.reduce-motion .sidebar {
         transition: none;
     }
-    :root.reduce-motion .project-view-wrapper:has(.sidebar-toggle-checkbox:checked) .sidebar {
+    :root.reduce-motion .project-view-wrapper.sidebar-toggle-checked.sidebar-toggle-checked .sidebar {
         animation: sidebar-drawer-fade-in var(--transition-duration) ease;
     }
     @keyframes sidebar-drawer-fade-in {

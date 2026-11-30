@@ -120,21 +120,21 @@ async function focusMessageLabel() {
 
 <style>
 /* A group toggle ("2 tools") keeps its own margin (GroupToggle.vue): it counts in the room of the run, on both sides. */
-.session-items .virtual-scroller-item:has(> .group-toggle:last-child) + .virtual-scroller-item .session-event-notice--first {
+.session-items .virtual-scroller-item.chat-row--toggle-last.chat-row--toggle-last + .virtual-scroller-item .session-event-notice--first {
     padding-block-start: calc(var(--card-spacing) - var(--wa-space-s));
 }
-.session-items .virtual-scroller-item:has(+ .virtual-scroller-item > .group-toggle:first-child) .session-event-notice--last {
+.session-items .virtual-scroller-item.chat-row--next-toggle-first.chat-row--next-toggle-first.chat-row--next-toggle-first .session-event-notice--last {
     padding-block-end: calc(var(--card-spacing) - var(--wa-space-s));
 }
 
 /* Before a user message, half the room: the message's own top margin adds the rest. */
-.session-items .virtual-scroller-item:has(+ .virtual-scroller-item .session-item[data-kind="user_message"]) .session-event-notice--last {
+.session-items .virtual-scroller-item.chat-row--next-user.chat-row--next-user.chat-row--next-user .session-event-notice--last {
     padding-block-end: calc(var(--card-spacing) / 2);
 }
 
 /* A user message after a notice sits at the distance of a first message, not the larger one it keeps after the
    agent's blocks (SessionItem.vue). */
-.session-items .virtual-scroller-item:has(.session-event-notice) + .virtual-scroller-item .session-item[data-kind="user_message"] {
+.session-items .virtual-scroller-item.chat-row--notice + .virtual-scroller-item .session-item[data-kind="user_message"] {
     margin-top: calc(var(--card-spacing) - var(--main-shadow-size));
 }
 </style>

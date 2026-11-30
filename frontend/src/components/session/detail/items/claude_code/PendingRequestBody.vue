@@ -1233,7 +1233,7 @@ usePendingRequestDraft({
 
         <!-- Submit (full) + dropdown: Submit partially / Cancel -->
         <div class="pending-request-actions">
-            <wa-button-group :label="$t('session.questions.submitAnswers')">
+            <wa-button-group class="button-group--accent" :label="$t('session.questions.submitAnswers')">
                 <wa-button
                     :id="submitQuestionsButtonId"
                     variant="brand"

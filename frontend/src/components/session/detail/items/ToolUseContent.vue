@@ -926,6 +926,16 @@ const isWorkflow = computed(() => props.name === 'Workflow')
 const workflowRunId = computed(() => dataStore.getWorkflowLink(props.sessionId, props.toolId))
 const viewWorkflowButtonId = computed(() => `view-workflow-${props.toolId}`)
 
+// Whether the summary's right block renders a wa-button: the three branches of the
+// template that render one (View Agent + Stop agent, View Workflow, View in Files), with
+// their exact v-if conditions. It sets `.item-details--summary-button` on the card, which
+// the header rules of SessionItem.vue key on (a class: a :has() test on the card would make
+// every DOM mutation of the page restyle every shadow part).
+const hasSummaryButton = computed(() =>
+    (isAgentCard.value && !isAgentSpawnPending.value && !!agentId.value)
+    || (isWorkflow.value && !props.parentSessionId && !!workflowRunId.value)
+    || !!canViewInFilesTab.value)
+
 /** Open the Workflows tab focused on this run. */
 function navigateToWorkflow() {
     if (!workflowRunId.value) return
@@ -954,7 +964,7 @@ startResultFetch()
 </script>
 
 <template>
-    <wa-details ref="toolUseDetailsRef" :open="isOpen" :style="instantOpen ? { '--show-duration': '0ms', '--hide-duration': '0ms' } : null" class="item-details tool-use" icon-placement="start" @wa-show.self="onToolUseOpen" @wa-hide.self="onToolUseClose" @wa-after-hide.self="onToolUseAfterHide">
+    <wa-details ref="toolUseDetailsRef" :open="isOpen" :style="instantOpen ? { '--show-duration': '0ms', '--hide-duration': '0ms' } : null" class="item-details tool-use" :class="{ 'item-details--summary-button': hasSummaryButton }" icon-placement="start" @wa-show.self="onToolUseOpen" @wa-hide.self="onToolUseClose" @wa-after-hide.self="onToolUseAfterHide">
         <div slot="summary" class="items-details-summary">
             <div class="items-details-summary-left">
                 <strong v-if="isTask && displayName" class="items-details-summary-name">{{ displayName.name }}<span v-if="displayName.namespace" class="items-details-summary-quiet"> ({{ displayName.namespace }})</span></strong>

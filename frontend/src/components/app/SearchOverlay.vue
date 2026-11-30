@@ -702,7 +702,7 @@ defineExpose({ open })
 
             <!-- Results list -->
             <div v-else-if="results.length > 0" v-scroll-shadow ref="resultsRef" class="search-results">
-                <span ref="resultsInkRef" class="glide-ink" aria-hidden="true"></span>
+                <span ref="resultsInkRef" class="glide-ink" :class="{ 'glide-ink--visited': !!results[selectedIndex] && visitedSessionIds.has(results[selectedIndex].session_id) }" aria-hidden="true"></span>
                 <div
                     v-for="(result, index) in results"
                     :key="result.session_id"
@@ -928,8 +928,9 @@ defineExpose({ open })
 }
 
 /* A visited card is dimmed with its selected background: the ink sits behind the card,
-   so it is dimmed by its own rule (beats the ready rule's opacity). */
-.search-results[data-glide-ready]:has(> .search-result-card.selected.visited) > .glide-ink {
+   so it is dimmed by its own rule (beats the ready rule's opacity). The ink's class mirrors the
+   selected card's `visited` class; repeated to keep the former rule's specificity. */
+.search-results[data-glide-ready] > .glide-ink.glide-ink--visited.glide-ink--visited.glide-ink--visited {
     opacity: 0.5;
 }
 

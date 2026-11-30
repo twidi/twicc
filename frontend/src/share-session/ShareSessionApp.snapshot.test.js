@@ -152,6 +152,7 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
             startedAt: Vue.ref(null), phaseId: Vue.ref(0) }) },
         '../stores/data': { useDataStore }, '../stores/settings': { useSettingsStore: () => settings },
         '../utils/parsedContent': parsed,
+        '../utils/chatRowClasses.js': await import('../utils/chatRowClasses.js'),
         '../utils/scrollerLoadWindow.js': await import('../utils/scrollerLoadWindow.js'),
         './shims/shareApi': shareApi,
         '../utils/attachmentStrip': await import('../utils/attachmentStrip.js'),

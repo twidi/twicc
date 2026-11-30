@@ -11,6 +11,7 @@ import { useChatReveal } from '../composables/useChatReveal.js'
 import { useDataStore } from '../stores/data'          // aliased → dataStoreShim
 import { useSettingsStore } from '../stores/settings'  // aliased → settingsStoreShim
 import { getParsedContent, hasContent } from '../utils/parsedContent'
+import { chatRowClasses } from '../utils/chatRowClasses.js'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../utils/scrollerLoadWindow.js'
 import { isSessionNotReadyError } from './shims/shareApi'
 import { ATTACHMENT_SHARE_MODE } from '../utils/attachmentStrip'
@@ -171,6 +172,10 @@ function onShareScroll() {
 }
 
 function toggleGroup(head) { store.toggleExpandedGroup(props.sessionId, head) }
+// What each row and the next rendered row render (chatRowClasses.js): no session event
+// branch here, and a group head shows its item only when expanded (the slot below).
+const chatRowOptions = { events: false, headShown: item => item.isExpanded }
+const rowClass = (item, neighbors) => chatRowClasses(item, neighbors, chatRowOptions)
 
 // The reused components inject these; provide the media rewrite + the tool-result
 // fetch seam (both share-mode). parentSessionId routes subagent tool-results.
@@ -263,6 +268,7 @@ const {
             ref="scrollerRef"
             :items="visualItems"
             :item-key="(item) => item.lineNum"
+            :item-class="rowClass"
             :min-item-height="MIN_ITEM"
             :buffer="5000"
             :unload-buffer="10000"

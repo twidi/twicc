@@ -214,7 +214,7 @@ test('every list site: ink first child, composable with getItems, positioned row
         const sfc = read(site.file)
         const { open, child } = firstChildOf(templateOf(sfc), site.container)
         assert.match(open, new RegExp(`ref="${site.ref}"`), `${site.file}: container ref`)
-        assert.match(child, /^<span ref="\w+" class="glide-ink[^"]*" aria-hidden="true">$/, `${site.file}: ink first child`)
+        assert.match(child, /^<span ref="\w+" class="glide-ink[^"]*"(?: :class="[^">]*")? aria-hidden="true">$/, `${site.file}: ink first child`)
         const inkRef = child.match(/ref="(\w+)"/)[1]
         const script = scriptOf(sfc)
         const call = script.slice(script.indexOf('useGlideInk({'), script.indexOf('\n})', script.indexOf('useGlideInk({')))
@@ -298,7 +298,8 @@ test('CommandPalette: navEpoch bumped in goBack\'s nextTick, next to the re-high
 
 test('SearchOverlay: a visited selected card dims the ink', () => {
     const rules = parseCss(styleOf(read('../components/app/SearchOverlay.vue')))
-    const dim = rule(rules, ['.search-results[data-glide-ready]:has(> .search-result-card.selected.visited) > .glide-ink'])
+    // The ink's class mirrors the selected card's `visited` (hasStateClasses.test.js).
+    const dim = rule(rules, ['.search-results[data-glide-ready] > .glide-ink.glide-ink--visited.glide-ink--visited.glide-ink--visited'])
     assert.deepEqual(dim.decls, { opacity: '0.5' })
 })
 
@@ -388,7 +389,7 @@ function glideCallOf(script) {
 
 test('VirtualScroller: a `before` slot, first child of the scroller root', () => {
     const template = templateOf(read('../components/virtual-scroller/VirtualScroller.vue'))
-    const slotAt = template.indexOf('<slot name="before" />')
+    const slotAt = template.indexOf('<slot name="before" :rendered="renderedItems" />')
     const spacerAt = template.indexOf('virtual-scroller-spacer-before')
     assert.ok(slotAt >= 0, 'the before slot')
     assert.ok(slotAt < spacerAt, 'before the first spacer')
@@ -400,7 +401,7 @@ test('VirtualScroller: a `before` slot, first child of the scroller root', () =>
 test('SessionList: the ink in the scroller\'s before slot, controller on the open row\'s base part', () => {
     const sfc = read('../components/session/list/SessionList.vue')
     const template = templateOf(sfc)
-    assert.match(template, /<template #before><span ref="inkRef" class="glide-ink" aria-hidden="true"><\/span><\/template>/)
+    assert.match(template, /<template #before="\{ rendered \}"><span ref="inkRef" class="glide-ink" :class="inkClass\(rendered\)" aria-hidden="true"><\/span><\/template>/)
     assert.match(template, /class="session-list sidebar-row-list"/)
     const script = scriptOf(sfc)
     assert.match(script, /import \{ activeRowBase, entranceOffset(, [\w, ]+)? \} from '\.\.\/\.\.\/\.\.\/utils\/sidebarRows'/)
@@ -420,7 +421,7 @@ test('ArtifactBookmarkList: the ink first child of the positioned list, controll
     const sfc = read('../components/artifacts/ArtifactBookmarkList.vue')
     const { open, child } = firstChildOf(templateOf(sfc), 'bookmark-list sidebar-row-list')
     assert.match(open, /ref="listRef"/)
-    assert.equal(child, '<span ref="inkRef" class="glide-ink" aria-hidden="true">')
+    assert.equal(child, '<span ref="inkRef" class="glide-ink" :class="inkClass()" aria-hidden="true">')
     const script = scriptOf(sfc)
     assert.match(script, /import \{ activeRowBase, entranceOffset(, [\w, ]+)? \} from '\.\.\/\.\.\/utils\/sidebarRows'/)
     const call = glideCallOf(script)

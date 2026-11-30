@@ -138,7 +138,7 @@ defineExpose({ open, close })
             </wa-button>
 
             <!-- Split button: Send + dropdown for target selection -->
-            <wa-button-group :label="$t('terminal.snippets.sendOptions')">
+            <wa-button-group class="button-group--accent" :label="$t('terminal.snippets.sendOptions')">
                 <wa-button variant="brand"  class="send-main-btn" :disabled="sendDisabled" @click="handleSend">
                     {{ $t('terminal.snippets.send') }}
                 </wa-button>

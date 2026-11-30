@@ -221,7 +221,7 @@ function toggleJsonView() {
         <div><!-- all non-content stuff must be in this div for complex css rules of content stuff assuming they always start at 2nd place-->
             <!-- Detail toggle button for conversation mode (on assistant_message when collapsed,
                  or on first visible item of block when detailed) -->
-            <div v-if="showDetailToggle" class="detail-toggle-wrapper">
+            <div v-if="showDetailToggle" class="detail-toggle-wrapper" :class="{ 'detail-toggle-wrapper--comments': blockCommentsCount > 0 }">
                 <wa-button
                     :id="`detail-toggle-${sessionId}-${detailToggleFor}`"
                     class="detail-toggle"
@@ -432,7 +432,7 @@ function toggleJsonView() {
     gap: var(--wa-space-s);
     scale: 0.6;
     transform-origin: top right;
-    &:has(.detail-toggle-comments) {
+    &.detail-toggle-wrapper--comments {
         right: calc(-1 * var(--wa-space-l));
     }
 }
@@ -520,9 +520,6 @@ function toggleJsonView() {
 
 <style>
 
-.session-item:has(.json-view:first-child) {
-    padding-top: var(--wa-space-s) !important;
-}
 
 .session-items-list {
     container-type: inline-size;
@@ -716,8 +713,10 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 /* Style assistant messages in parts, the whole looking like a wa-card
    But as we have many items, the first one handles the top, the last one handles the bottom, and all have left/right sides
  */
+/* Row classes (utils/chatRowClasses.js) replace the former :has() tests on the rows. A class is
+   repeated to keep the specificity of the :has() it replaces, so the cascade does not change. */
 .session-items {
-    .virtual-scroller-item:not(:has(.session-item[data-kind="user_message"])) {
+    .virtual-scroller-item:not(.chat-row--user.chat-row--user) {
 
         /* define our own properties */
         /* No card chrome: the assistant block sits straight on the session background
@@ -793,9 +792,9 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 
         }
     }
-    .virtual-scroller-item:has(.session-item[data-kind="user_message"]),
-    .virtual-scroller-item:has(.day-separator) {
-        + .virtual-scroller-item:not(:has(.session-item[data-kind="user_message"])) {
+    .virtual-scroller-item.chat-row--user.chat-row--user,
+    .virtual-scroller-item.chat-row--day {
+        + .virtual-scroller-item:not(.chat-row--user.chat-row--user) {
             /* First non-user after a user message (or a day separator, which
                breaks the direct user→assistant adjacency) */
             .session-item.is-block-start, .group-toggle.is-block-start {
@@ -812,13 +811,13 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
         }
     }
 
-    .virtual-scroller-item:not(:has(.session-item[data-kind="user_message"])) {
+    .virtual-scroller-item:not(.chat-row--user.chat-row--user) {
         /* Last non-user wih nothing after */
-        &:not(:has(+ .virtual-scroller-item)),
+        &.chat-row--last,
         /* Last non-user before a user message */
-        &:has(+ .virtual-scroller-item .session-item[data-kind="user_message"]),
+        &.chat-row--next-user.chat-row--next-user.chat-row--next-user,
         /* Last non-user before a day separator (which precedes the next block) */
-        &:has(+ .virtual-scroller-item .day-separator)
+        &.chat-row--next-day.chat-row--next-day
         {
             .session-item.is-block-end, .group-toggle.is-block-end {
                 --content-card-end-item: 1;
@@ -838,15 +837,15 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
         }
     }
 
-    .virtual-scroller-item:has(.session-item[data-kind="user_message"]) {
-        + .virtual-scroller-item:has( > .day-separator) {
+    .virtual-scroller-item.chat-row--user.chat-row--user {
+        + .virtual-scroller-item.chat-row--day {
             .day-separator {
                 margin-top: calc(-1 * (var(--card-spacing) - var(--main-shadow-size)) / 2);
             }
         }
     }
-    .virtual-scroller-item:has(> .day-separator) {
-        &:has(+ .virtual-scroller-item .session-item[data-kind="user_message"]) {
+    .virtual-scroller-item.chat-row--day {
+        &.chat-row--next-user.chat-row--next-user.chat-row--next-user {
             .day-separator {
                 margin-bottom: calc(-1 * (var(--card-spacing) - var(--main-shadow-size)) / 2);
             }
@@ -953,13 +952,11 @@ wa-details.item-details {
         -webkit-user-select: text;
         user-select: text;
     }
-    &:has(.items-details-summary-right > wa-button) {
+    /* `.item-details--summary-button`: the summary's right block holds a button (set by
+       ToolUseContent.vue, hasSummaryButton). */
+    &.item-details--summary-button {
         &::part(header) {
             padding-block: var(--header-padding);
-        }
-    }
-    &:has(.items-details-summary-right wa-button) {
-        &::part(header) {
             padding-right: var(--header-padding);
         }
     }
@@ -1000,12 +997,12 @@ wa-details.item-details {
        line and drops them underneath. A zero basis keeps the line unbroken and
        lets the left block take whatever is left. Rows whose right block holds a
        button keep the historical wrapping — the `row-gap` rule below styles it. */
-    &:not(:has(.items-details-summary-right wa-button)) {
+    &:not(.item-details--summary-button) {
         .items-details-summary-left {
             flex: 1 1 0;
         }
     }
-    &:has(.items-details-summary-right > wa-button) {
+    &.item-details--summary-button {
         .items-details-summary {
             row-gap: var(--wa-space-s);
         }
@@ -1040,7 +1037,10 @@ wa-details.item-details {
 }
 
 /* checked "toggles" (usually) before wa-details must have some removed space to keep spacing harmonious */
-.group-toggle[aria-expanded="true"]:not(:has(+.session-item > .json-view:first-child)) {
+/* The :not() never excludes anything: it keeps the specificity (0,5,0) of the former
+   `:not(:has(+ .session-item > .json-view:first-child))`, which never matched either (SessionItem's
+   JSON view is always its second child, after the toggles' div). */
+.group-toggle[aria-expanded="true"]:not(.session-item.json-view:first-child) {
     margin-bottom: calc(var(--card-spacing) * -1/4);
     z-index: 1;
 }
