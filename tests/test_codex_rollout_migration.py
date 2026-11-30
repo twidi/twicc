@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import orjson
 import pytest
 
+from tests.codex_wire_helpers import record_wire_requests
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.providers.codex.background_compute import (
@@ -388,6 +389,8 @@ def test_register_thread_resumes_once_with_the_rollout_cwd(tmp_path, monkeypatch
     assert calls["resume"] == ("thread-1", {
         "cwd": expected_cwd,
         "config": {"mcp_servers": {"chrome": {"enabled": False}}},
+        # Registration uses no turn: never ask for the thread history.
+        "include_turns": False,
         # ``_session_meta()`` carries no model_provider (like the 2025 rollouts):
         # the resume names the default one explicitly.
         "model_provider": "openai",
@@ -425,6 +428,58 @@ def test_register_thread_keeps_the_rollout_model_provider(tmp_path, monkeypatch)
     asyncio.run(register_thread_with_codex("thread-1", rollout))
 
     assert calls["resume"]["model_provider"] == "azure"
+
+
+def _register_on_the_wire(tmp_path, monkeypatch, *, runtime_version: str) -> list:
+    """Run ``register_thread_with_codex`` through a real unstarted SDK client."""
+    from openai_codex import AsyncCodex
+
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_bytes(orjson.dumps(_session_meta()) + b"\n")
+    sent: list = []
+
+    class WireCodex(AsyncCodex):
+        def __init__(self, config):
+            super().__init__()
+            self._initialized = True
+            sent.append(record_wire_requests(self._client._sync, runtime_version=runtime_version))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            pass
+
+    async def fake_config(*, cwd):
+        return SimpleNamespace(cwd=cwd)
+
+    monkeypatch.setattr("openai_codex.AsyncCodex", WireCodex)
+    monkeypatch.setattr("twicc.providers.codex.rollout_migration.make_codex_config", fake_config)
+    monkeypatch.setattr("twicc.providers.codex.rollout_migration.configured_mcp_server_names", list)
+
+    asyncio.run(register_thread_with_codex("thread-1", rollout))
+    [requests] = sent
+    return requests
+
+
+def test_register_thread_asks_for_no_turns_on_the_wire(tmp_path, monkeypatch):
+    # Only the registration side effect is used; the turns would be decoded
+    # in TwiCC's process for nothing.
+    sent = _register_on_the_wire(tmp_path, monkeypatch, runtime_version="0.170.0")
+
+    assert [method for method, _params in sent] == ["thread/resume"]
+    assert sent[0][1]["threadId"] == "thread-1"
+    assert sent[0][1]["excludeTurns"] is True
+
+
+def test_register_thread_retries_with_turns_when_the_runtime_rejects_exclude_turns(tmp_path, monkeypatch):
+    monkeypatch.setattr("twicc.providers.codex.sdk_wrappers._exclude_turns_fallback_logged", False)
+
+    sent = _register_on_the_wire(tmp_path, monkeypatch, runtime_version="0.140.0")
+
+    assert [method for method, _params in sent] == ["thread/resume"]
+    assert "excludeTurns" not in sent[0][1]
+    assert sent[0][1]["modelProvider"] == "openai"
 
 
 @pytest.mark.django_db(transaction=True)

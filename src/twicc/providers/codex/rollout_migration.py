@@ -577,6 +577,8 @@ async def register_thread_with_codex(session_id: str, rollout_path: Path) -> Non
 
     from openai_codex import AsyncCodex
 
+    from .sdk_wrappers import resume_excluding_turns
+
     record = _first_record(rollout_path)
     payload = record.get("payload") if record else {}
     if not isinstance(payload, dict):
@@ -594,7 +596,17 @@ async def register_thread_with_codex(session_id: str, rollout_path: Path) -> Non
     thread_config = registration_thread_config(configured_mcp_server_names())
     config = await make_codex_config(cwd=cwd)
     async with AsyncCodex(config=config) as codex:
-        await codex.thread_resume(session_id, cwd=cwd, config=thread_config, model_provider=model_provider)
+        # Only the registration side effect counts: ask for no turns, else the
+        # whole thread history is decoded in this process for nothing.
+        await resume_excluding_turns(
+            lambda exclude_turns: codex.thread_resume(
+                session_id,
+                cwd=cwd,
+                config=thread_config,
+                include_turns=False if exclude_turns else None,
+                model_provider=model_provider,
+            )
+        )
     logger.info("Registered Codex thread %s in Codex's state DB via thread/resume", session_id)
 
 

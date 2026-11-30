@@ -6,8 +6,10 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import orjson
 import pytest
 from openai_codex import TextInput
+from openai_codex.errors import CodexError, InvalidParamsError, TransportClosedError
 from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
@@ -21,6 +23,8 @@ from openai_codex.generated.v2_all import (
     WorkspaceWriteSandboxPolicy,
 )
 
+from tests.codex_wire_helpers import record_wire_requests
+from twicc.providers.codex import sdk_wrappers
 from twicc.providers.codex.sdk_wrappers import (
     TwiccAsyncCodex,
     TwiccAsyncThread,
@@ -108,6 +112,111 @@ def test_thread_resume_forwards_standard_service_tier() -> None:
     codex = asyncio.run(scenario())
     params = codex._client.thread_resume.await_args.args[1]
     assert params.service_tier == "default"
+
+
+def _wire_codex(*, runtime_version: str) -> tuple[TwiccAsyncCodex, list]:
+    """A real unstarted SDK client whose sent requests are recorded."""
+    codex = TwiccAsyncCodex()
+    codex._ensure_initialized = AsyncMock()
+    sent = record_wire_requests(codex._client._sync, runtime_version=runtime_version)
+    return codex, sent
+
+
+def test_thread_resume_asks_for_no_turns_on_the_wire() -> None:
+    # Without ``excludeTurns`` the app-server returns the whole thread history
+    # in one JSON line (hundreds of MB for a long session) that TwiCC decodes
+    # and drops: only the thread id is used.
+    codex, sent = _wire_codex(runtime_version="0.170.0")
+
+    thread = asyncio.run(codex.thread_resume_with_policy("thread-id", service_tier="default"))
+
+    assert thread.id == "thread-id"
+    assert len(sent) == 1
+    method, params = sent[0]
+    assert method == "thread/resume"
+    assert params["threadId"] == "thread-id"
+    assert params["excludeTurns"] is True
+
+
+@pytest.fixture
+def fresh_exclude_turns_fallback_log(monkeypatch):
+    monkeypatch.setattr(sdk_wrappers, "_exclude_turns_fallback_logged", False)
+
+
+@pytest.mark.usefixtures("fresh_exclude_turns_fallback_log")
+def test_thread_resume_retries_with_turns_when_the_runtime_rejects_exclude_turns(monkeypatch) -> None:
+    # The SDK refuses ``excludeTurns`` client-side, before sending anything,
+    # when the runtime reports a version older than its minimum.
+    codex, sent = _wire_codex(runtime_version="0.140.0")
+    # A mock, not ``caplog``: other tests reconfigure logging and disable this logger.
+    logger = Mock()
+    monkeypatch.setattr(sdk_wrappers, "logger", logger)
+
+    first = asyncio.run(codex.thread_resume_with_policy("thread-id", service_tier="default"))
+    second = asyncio.run(codex.thread_resume_with_policy("thread-id", service_tier="default"))
+
+    assert (first.id, second.id) == ("thread-id", "thread-id")
+    assert [method for method, _params in sent] == ["thread/resume", "thread/resume"]
+    for _method, params in sent:
+        assert "excludeTurns" not in params
+        # The retry keeps every other setting.
+        assert params["serviceTier"] == "default"
+    # Logged once per process, not on every resume.
+    assert logger.warning.call_count == 1
+    assert "excludeTurns" in logger.warning.call_args.args[0]
+
+
+_GATE_MESSAGE = (
+    "thread/resume with excludeTurns: Codex CLI 0.151.0 or newer is required; "
+    "reported version is '0.140.0'. Configure CodexConfig.codex_bin with a supported CLI."
+)
+
+
+def _caused_by(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CodexError("thread/resume failed"),
+        # A server-side rejection is not the SDK's runtime gate: never resend.
+        InvalidParamsError(-32602, "unknown field `excludeTurns`"),
+        _caused_by(InvalidParamsError(-32602, _GATE_MESSAGE), ValueError("unsupported")),
+        # Same text and cause as the gate, but not a bare ``CodexError``.
+        _caused_by(TransportClosedError(_GATE_MESSAGE), ValueError("unsupported")),
+        # The gate's text without its ``ValueError`` cause.
+        CodexError(_GATE_MESSAGE),
+        # A gate-shaped error about another field.
+        _caused_by(CodexError("thread/resume with otherField: unsupported."), ValueError("unsupported")),
+        # The reader's undecodable-line error: a bare ``CodexError`` from a
+        # ``JSONDecodeError`` (a ``ValueError``). A retry would wait on a dead reader.
+        _caused_by(
+            CodexError("Invalid JSON-RPC line: '{\"excludeTurns\": tru'"),
+            orjson.JSONDecodeError("unexpected character", '{"excludeTurns": tru', 17),
+        ),
+    ],
+    ids=[
+        "plain",
+        "server-rejection",
+        "server-error-gate-text",
+        "codex-error-subclass",
+        "no-value-error-cause",
+        "other-field",
+        "invalid-json-line",
+    ],
+)
+def test_thread_resume_does_not_retry_other_errors(error) -> None:
+    async def scenario() -> TwiccAsyncCodex:
+        codex = _mock_codex()
+        codex._client.thread_resume.side_effect = error
+        with pytest.raises(type(error)):
+            await codex.thread_resume_with_policy("thread-id")
+        return codex
+
+    codex = asyncio.run(scenario())
+    assert codex._client.thread_resume.await_count == 1
 
 
 def test_thread_set_name_does_not_resume_rollout() -> None:

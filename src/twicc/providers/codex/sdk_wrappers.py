@@ -28,10 +28,13 @@ upgrade checklist (these attribute paths must hold).
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, RunInput
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
+from openai_codex.errors import CodexError
 from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
@@ -43,6 +46,7 @@ from openai_codex.generated.v2_all import (
     ThreadGoal,
     ThreadGoalMutationOrigin,
     ThreadResumeParams,
+    ThreadResumeResponse,
     ThreadSetNameResponse,
     ThreadStartParams,
     TurnStartParams,
@@ -51,6 +55,8 @@ from openai_codex.generated.v2_all import (
 )
 from pydantic import BaseModel, ConfigDict
 
+
+logger = logging.getLogger(__name__)
 
 CODEX_FAST_SERVICE_TIER = "priority"
 CODEX_STANDARD_SERVICE_TIER = "default"
@@ -61,6 +67,57 @@ def service_tier_from_fast_mode(fast_mode: bool | None) -> str | None:
     if fast_mode is None:
         return None
     return CODEX_FAST_SERVICE_TIER if fast_mode else CODEX_STANDARD_SERVICE_TIER
+
+
+_exclude_turns_fallback_logged = False
+
+# Start of the message ``CodexClient.request`` builds for its runtime gate:
+# ``f"{method} with {', '.join(supplied_fields)}: {exc}. ..."``. For
+# ``thread/resume`` the only gated field is ``excludeTurns``.
+_EXCLUDE_TURNS_GATE_PREFIX = "thread/resume with excludeTurns: "
+
+
+def _runtime_rejects_exclude_turns(exc: CodexError) -> bool:
+    """Whether ``exc`` is the SDK's client-side runtime gate on ``excludeTurns``.
+
+    ``CodexClient.request`` checks the runtime version before it sends a
+    ``thread/resume`` that carries ``excludeTurns``, and raises a bare
+    ``CodexError`` chained from a ``ValueError``. Nothing reached the
+    app-server, so a retry without the field is safe. Nothing else matches:
+    not server-side errors (``JsonRpcError`` subclasses), not a closed
+    transport, and not the reader's ``Invalid JSON-RPC line`` error (also a
+    bare ``CodexError`` from a ``ValueError``), after which a retry would wait
+    on a dead reader.
+    """
+    return (
+        type(exc) is CodexError
+        and isinstance(exc.__cause__, ValueError)
+        and str(exc).startswith(_EXCLUDE_TURNS_GATE_PREFIX)
+    )
+
+
+async def resume_excluding_turns[T](resume: Callable[[bool], Awaitable[T]]) -> T:
+    """Run a ``thread/resume`` that asks for no turns, with a fallback for old runtimes.
+
+    Without ``excludeTurns`` the app-server returns the whole thread history
+    (every turn and item) in one JSON-RPC line, which the SDK decodes and
+    validates in TwiCC's process: hundreds of MB and seconds of CPU under the
+    GIL for a long session. TwiCC uses only the thread id. ``excludeTurns``
+    changes the response only, never the model context.
+
+    ``resume(True)`` must send the flag; ``resume(False)`` must omit it. The
+    fallback runs only when the SDK refuses the flag for the runtime version.
+    """
+    try:
+        return await resume(True)
+    except CodexError as exc:
+        if not _runtime_rejects_exclude_turns(exc):
+            raise
+        global _exclude_turns_fallback_logged
+        if not _exclude_turns_fallback_logged:
+            _exclude_turns_fallback_logged = True
+            logger.warning("Codex runtime does not accept excludeTurns, resuming with full history: %s", exc)
+        return await resume(False)
 
 
 # Provenance of every goal mutation TwiCC sends. Both callers (``/goal <objective>``
@@ -397,18 +454,24 @@ class TwiccAsyncCodex(AsyncCodex):
         """Resume an existing thread with fine-grained approval/sandbox.
 
         The resumed thread's model is sticky server-side; leave ``model``
-        unset to keep whichever model the thread was started with.
+        unset to keep whichever model the thread was started with. The
+        response carries no turns (see :func:`resume_excluding_turns`).
         """
         await self._ensure_initialized()
-        params = ThreadResumeParams(
-            thread_id=thread_id,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            config=config,
-            cwd=cwd,
-            model=model,
-            sandbox=sandbox,
-            service_tier=service_tier,
-        )
-        resumed = await self._client.thread_resume(thread_id, params)
+
+        async def resume(exclude_turns: bool) -> ThreadResumeResponse:
+            params = ThreadResumeParams(
+                thread_id=thread_id,
+                approval_policy=approval_policy,
+                approvals_reviewer=approvals_reviewer,
+                config=config,
+                cwd=cwd,
+                exclude_turns=True if exclude_turns else None,
+                model=model,
+                sandbox=sandbox,
+                service_tier=service_tier,
+            )
+            return await self._client.thread_resume(thread_id, params)
+
+        resumed = await resume_excluding_turns(resume)
         return TwiccAsyncThread(self, resumed.thread.id)
