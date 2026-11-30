@@ -65,7 +65,7 @@ function manage() { window.dispatchEvent(new CustomEvent('twicc:open-mcp-manager
              fields below become set-once configuration — so it leads, like
              the Peers section's manager button. -->
         <template v-if="hasActions">
-            <div class="setting-group">
+            <div class="setting-group settings-before-divider">
                 <wa-button size="small" variant="neutral" appearance="accent" @click="manage">
                     <wa-icon name="plug" slot="start"></wa-icon>
                     <span class="mcp-action-label">

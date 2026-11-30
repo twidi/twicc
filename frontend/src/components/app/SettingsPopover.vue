@@ -1428,7 +1428,7 @@ function onChangelogClose() {
                                 {{ resolveUiMessage(interfaceLocaleCompatibility) }}
                             </wa-callout>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.externalAddress.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
                             <div class="setting-input-apply-row">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example URL. -->
@@ -1491,7 +1491,7 @@ function onChangelogClose() {
                                 size="small"
                             ></wa-slider>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.keepRailVisible.label') }}</label>
                             <wa-switch
                                 :checked="sidebarRailVisibleWhenClosed"
@@ -1515,7 +1515,7 @@ function onChangelogClose() {
                                 >{{ option.label }}</wa-option>
                             </wa-select>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.showCosts.label') }}</label>
                             <wa-switch
                                 :checked="showCosts"
@@ -1533,7 +1533,7 @@ function onChangelogClose() {
                             >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
                             <span class="setting-group-hint">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.worktreeDirectory.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon><HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
                             <div class="setting-input-apply-row">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder preserves the worktree template syntax. -->
@@ -1627,7 +1627,7 @@ function onChangelogClose() {
                                 </div>
                             </div>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.providers.defaultProvider.label') }}</label>
                             <wa-select
                                 :value.prop="defaultProvider"
@@ -1778,7 +1778,7 @@ function onChangelogClose() {
                              configuration — so they lead. Before that the section
                              is a setup form and they lead nowhere: the manager
                              cannot even add a peer without an address. -->
-                        <div v-if="hasPeerActions" class="setting-group peer-actions">
+                        <div v-if="hasPeerActions" class="setting-group peer-actions settings-before-divider">
                             <wa-button size="small" variant="neutral" appearance="accent" @click="openPeersManager">
                                 <wa-icon name="user-group" slot="start"></wa-icon>
                                 <span class="peer-action-label">
@@ -1920,7 +1920,7 @@ function onChangelogClose() {
                                 size="small"
                             >{{ $t('settings.sessions.timestamps.showTime') }}</wa-switch>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.sessions.autoUnpinOnArchive.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
                             <wa-switch
                                 :checked="autoUnpinOnArchive"
@@ -1953,7 +1953,7 @@ function onChangelogClose() {
                                 size="small"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('session.list.activeAcrossProjects.label') }}</label>
                             <wa-switch
                                 :checked="showActiveAcrossFilters"
@@ -2221,7 +2221,7 @@ function onChangelogClose() {
                                 {{ $t('settings.usage.fiveHourQuota.hint', enabledProviders.size) }}
                             </span>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.usage.extraUsageNotification.label') }}</label>
                             <wa-switch
                                 :checked="notifyOnExtraUsageStart"
@@ -3097,8 +3097,13 @@ wa-popover > wa-divider {
 
 /* Balance the space around a divider: the last child of a group carries a bottom
    margin (handed to every post-label sibling, or the switch row's own), which
-   would add to the divider margin on the "before" side only. */
-.settings-sections .settings-section :is(.setting-group, .settings-switches):has(+ wa-divider) {
+   would add to the divider margin on the "before" side only.
+   The template marks every group directly followed by a <wa-divider> with
+   `.settings-before-divider` (here and in the child section components). Never
+   write this as `:has(+ wa-divider) > :last-child`: a :has() outside the subject
+   compound, with a class-less subject, makes Chrome restyle the whole document
+   on every DOM childList mutation anywhere (~100 ms each on a long session). */
+.settings-sections .settings-section .settings-before-divider {
     margin-bottom: 0;
     > :last-child {
         margin-bottom: 0;

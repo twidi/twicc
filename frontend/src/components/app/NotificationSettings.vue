@@ -448,7 +448,7 @@ defineExpose({ sync })
         </div>
 
         <!-- A peer needs you -->
-        <div class="setting-group">
+        <div class="setting-group settings-before-divider">
             <label class="setting-group-label">{{ $t('settings.notifications.peer.label') }}</label>
             <wa-select v-if="!isAndroidApp"
                 :value.prop="peerSound"

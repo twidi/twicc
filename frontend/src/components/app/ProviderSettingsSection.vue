@@ -168,7 +168,7 @@ function onOrchestrationToggle(event) {
         <!-- Hybrid mode default (Claude Code only): new sessions start in hybrid
              mode. Drafts only — existing sessions are never enforced. Hidden while
              the hybrid feature flag is off (the whole feature is dormant). -->
-        <div v-if="provider === 'claude_code' && settingsStore.isClaudeHybridEnabled" class="setting-group">
+        <div v-if="provider === 'claude_code' && settingsStore.isClaudeHybridEnabled" class="setting-group settings-before-divider">
             <label class="setting-group-label">{{ $t('settings.providers.hybridMode') }}</label>
             <wa-switch
                 :checked="settingsStore.isClaudeHybridDefault"
@@ -201,9 +201,10 @@ function onOrchestrationToggle(event) {
 
         <!-- Permission defaults — plain selects (concrete defaults, no sentinel). -->
         <div
-            v-for="row in permissionRows"
+            v-for="(row, idx) in permissionRows"
             :key="row.field"
             class="setting-group"
+            :class="{ 'settings-before-divider': idx === permissionRows.length - 1 }"
         >
             <label class="setting-group-label">{{ row.label }}</label>
             <wa-select
@@ -239,7 +240,7 @@ function onOrchestrationToggle(event) {
 
         <wa-divider></wa-divider>
 
-        <div class="setting-group">
+        <div class="setting-group settings-before-divider">
             <label class="setting-group-label">{{ $t('settings.presets.label') }}</label>
             <span class="setting-group-hint">
                 {{ $t('settings.presets.hint', { provider: helpers.constructor.label }) }}
