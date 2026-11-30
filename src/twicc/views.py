@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import re
+import time
 from bisect import bisect_left
 from datetime import datetime, timedelta
 from itertools import islice
@@ -15,8 +16,8 @@ from django.conf import settings
 from django.db import IntegrityError
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect, JsonResponse
 from django.utils import timezone
-from django.utils.cache import get_conditional_response
-from django.utils.http import quote_etag
+from django.utils.cache import get_conditional_response, patch_vary_headers
+from django.utils.http import parse_etags, quote_etag
 
 from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
@@ -3044,6 +3045,61 @@ async def file_create(request, project_id, session_id=None):
     return JsonResponse(_with_ui_message(result))
 
 
+# Conditional responses of the Git panel polls (design
+# docs/plans/2026-11-30-git-panel-cached-polling-design.md §4).
+_GIT_FAILURE_LOG_INTERVAL_S = 600
+_git_failure_logged_at = None  # time.monotonic() of the last failure log line, or None
+
+
+def _git_body_etag(content):
+    """The ``ETag`` of a Git panel body: a digest of the exact bytes sent."""
+    return f'"g1-{hashlib.blake2b(content, digest_size=16).hexdigest()}"'
+
+
+def conditional_git_response(request, response):
+    """Add an ``ETag`` to a Git panel 200, or answer 304 when the client already has that body.
+
+    The view built ``response`` exactly as before (same git work, same body).
+    The ``ETag`` digests ``response.content``, so a 304 means a byte-identical
+    body. ``get_conditional_response`` compares ``If-None-Match`` weakly: the
+    gzip middleware turns the ``ETag`` of a compressed body into ``W/"…"``,
+    and the client sends that form back. ``Cache-Control: no-store``: only the
+    client code sends conditions, the browser never stores these bodies.
+
+    ``Vary: Accept-Encoding`` is set before the compare, so a 304 carries the
+    ``Vary`` of the gzipped 200 it stands for.
+
+    Responses other than 200, and requests other than GET or HEAD, are
+    returned untouched. ``If-None-Match: *`` gets the 200: a 304 only answers
+    a digest the client holds. Any failure returns the response without
+    ``ETag`` or ``Cache-Control`` and with its own ``Vary`` (today's response).
+    Off with ``settings.GIT_ETAG_ENABLED``.
+    """
+    global _git_failure_logged_at
+    if not settings.GIT_ETAG_ENABLED or response.status_code != 200 or request.method not in ("GET", "HEAD"):
+        return response
+    vary = response.get("Vary")
+    try:
+        etag = _git_body_etag(response.content)
+        response["ETag"] = etag
+        response["Cache-Control"] = "no-store"
+        patch_vary_headers(response, ("Accept-Encoding",))
+        if parse_etags(request.headers.get("If-None-Match", "")) == ["*"]:
+            return response
+        return get_conditional_response(request, etag=etag, response=response)
+    except Exception:
+        response.headers.pop("ETag", None)
+        response.headers.pop("Cache-Control", None)
+        response.headers.pop("Vary", None)
+        if vary is not None:
+            response["Vary"] = vary
+        now = time.monotonic()
+        if _git_failure_logged_at is None or now - _git_failure_logged_at >= _GIT_FAILURE_LOG_INTERVAL_S:
+            _git_failure_logged_at = now
+            logger.exception("git conditional response failed; sending the full response")
+        return response
+
+
 async def git_log(request, project_id, session_id=None):
     """GET /api/projects/<id>/[sessions/<session_id>/]git-log/
 
@@ -3096,7 +3152,7 @@ async def git_log(request, project_id, session_id=None):
 
     if current_branch:
         result["current_branch"] = current_branch
-    return JsonResponse(_with_ui_message(result))
+    return conditional_git_response(request, JsonResponse(_with_ui_message(result)))
 
 
 async def _resolve_session_git_directory(project_id, session_id=None, *, requested_git_dir=None):
@@ -3186,7 +3242,7 @@ async def git_index_files(request, project_id, session_id=None):
     git_directory = await _resolve_session_git_directory(project_id, session_id, requested_git_dir=requested_git_dir)
     result = await asyncio.to_thread(get_index_files, git_directory, with_diff_tokens=with_diff_tokens)
 
-    return JsonResponse(_with_ui_message(result), safe=False)
+    return conditional_git_response(request, JsonResponse(_with_ui_message(result), safe=False))
 
 
 async def git_commit_detail(request, project_id, commit_hash, session_id=None):

@@ -4,7 +4,7 @@ import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 const { t } = useI18n()
 
-import { ref, computed, watch, nextTick, provide, onMounted, onUnmounted, onActivated, onDeactivated, useId } from 'vue'
+import { ref, computed, watch, nextTick, provide, onMounted, onUnmounted, onActivated, onDeactivated, useId, toRaw } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { useSettingsStore } from '../../stores/settings'
 import { useFileBrowserLayout } from '../../composables/useFileBrowserLayout'
@@ -29,6 +29,7 @@ import { useSplitDividerDragFlag } from '../../composables/useSplitDividerDragFl
 import { PROCESS_STATE } from '../../constants'
 import { deriveGitRoots, getWorktreeParent } from '../../utils/projectRoots'
 import { diffTokenFor, indexDiffRecord, shouldRefetchIndexDiff, splitIndexFilesPayload } from '../../utils/gitIndexDiffRefresh.js'
+import { GIT_VALIDATOR_KIND, appliedRecord, canSkipApply, conditionalGitFetch, createGitValidators, validatedBody } from '../../utils/gitConditionalFetch.js'
 
 const emit = defineEmits(['navigate', 'index-status'])
 
@@ -690,6 +691,22 @@ let lastDiffTokens = null           // { indexUrl, tokens } | null
 // The last successful index diff fetch: { url, token } | null.
 let lastIndexDiff = null
 
+// Conditional polls (utils/gitConditionalFetch.js, design
+// docs/plans/2026-11-30-git-panel-cached-polling-design.md §5): this panel's
+// validators of the pane index, label index and git-log responses. Per
+// instance: a validator's `applied` record holds this panel's own objects.
+const gitValidators = createGitValidators()
+// Incremented by every in-place write of the panel state (a write that keeps
+// the objects' identity). A 304 takes its fast path only when no such write
+// happened since its validated body was applied. A new in-place writer must
+// increment it too. Plain variable: nothing renders it.
+let inPlaceEpoch = 0
+
+/** FileTreePanel spliced a deleted node out of the shown tree, in place. */
+function handleTreeDeletedInPlace() {
+    inPlaceEpoch += 1
+}
+
 function indexFilesUrl({ withDiffTokens = false } = {}) {
     return appendGitDir(`${apiPrefix.value}/git-index-files/${withDiffTokens ? '?diff_tokens=1' : ''}`)
 }
@@ -711,16 +728,38 @@ function currentDiffToken(file) {
  * `withDiffTokens` also asks for the per-file change tokens (pane refreshes
  * only; the tab-label refresh does not need them) and stores them in
  * lastDiffTokens, or clears it when the fetch gives none.
+ *
+ * The request is conditional (utils/gitConditionalFetch.js): a 304 is handled
+ * as the identical 200 it stands for, with the body of the validator it was
+ * sent with (`sent`), never the kind's current validator.
  */
 async function fetchIndexFiles({ withDiffTokens = false } = {}) {
     const url = indexFilesUrl({ withDiffTokens })
     if (withDiffTokens) lastDiffTokens = null
-    const res = await apiFetch(url)
-    if (!res.ok) return false
-    const { data: newData, diffTokens } = splitIndexFilesPayload((await res.json()) || null)
+    const kind = withDiffTokens ? GIT_VALIDATOR_KIND.PANE_INDEX : GIT_VALIDATOR_KIND.LABEL_INDEX
+    const response = await conditionalGitFetch(apiFetch, gitValidators, kind, url)
+    if (response.failed) return false
+    // The validator of the body this response stands for (null: 200 without ETag).
+    const validator = response.notModified ? response.sent : response.validator
+    let payload = null  // { data, diffTokens }; parsed only when needed for a 304
+    if (!response.notModified) {
+        payload = splitIndexFilesPayload(response.body || null)
+        if (validator) validator.tokens = payload.diffTokens
+    }
     // The selected root may have changed while the request was in flight.
     if (url !== indexFilesUrl({ withDiffTokens })) return false
-    if (withDiffTokens) lastDiffTokens = { indexUrl: url, tokens: diffTokens }
+    if (withDiffTokens) lastDiffTokens = { indexUrl: url, tokens: payload ? payload.diffTokens : validator.tokens }
+    const state = { indexFilesData }
+    // A 304 whose body the panel state still holds: nothing to parse or compare.
+    if (!payload && canSkipApply(validator, state, inPlaceEpoch, toRaw)) return false
+    if (!payload) payload = splitIndexFilesPayload(validatedBody(validator) || null)
+    const changed = applyIndexFilesData(payload.data)
+    if (validator) validator.applied = appliedRecord(state, inPlaceEpoch, toRaw)
+    return changed
+}
+
+/** Store a fresh index payload's data. Returns whether the stored data changed. */
+function applyIndexFilesData(newData) {
     // Only update the ref if the data actually changed — avoids
     // unnecessary re-renders of the file tree when nothing changed.
     if (JSON.stringify(newData) === JSON.stringify(indexFilesData.value)) return false
@@ -984,13 +1023,22 @@ async function refreshGitLog({ silent = false } = {}) {
     if (!silent) refreshing.value = true
 
     try {
-        const res = await apiFetch(apiUrl.value)
+        // Conditional (utils/gitConditionalFetch.js): a 304 is handled as the
+        // identical 200 it stands for, with the body of the validator it was
+        // sent with (`sent`), never the kind's current validator.
+        const response = await conditionalGitFetch(apiFetch, gitValidators, GIT_VALIDATOR_KIND.GIT_LOG, apiUrl.value)
 
-        if (!res.ok) {
+        if (response.failed) {
             return
         }
 
-        const data = await res.json()
+        // The validator of the body this response stands for (null: 200 without ETag).
+        const validator = response.notModified ? response.sent : response.validator
+        const state = { entries, branches, indexFilesData, currentBranch, headCommitHash, hasMore }
+        // A 304 whose body the panel state still holds: nothing to parse or compare.
+        if (response.notModified && canSkipApply(validator, state, inPlaceEpoch, toRaw)) return
+
+        const data = response.notModified ? validatedBody(validator) : response.body
         const newEntries = data.entries || []
         if (JSON.stringify(newEntries) !== JSON.stringify(entries.value)) {
             entries.value = newEntries
@@ -1006,6 +1054,7 @@ async function refreshGitLog({ silent = false } = {}) {
             indexFilesData.value = newIndexFiles
         }
         hasMore.value = data.has_more || false
+        if (validator) validator.applied = appliedRecord(state, inPlaceEpoch, toRaw)
     } catch {
         // Silently ignore — existing data stays visible
     } finally {
@@ -1715,6 +1764,7 @@ onMounted(() => {
                         :git-directory="effectiveGitDirectory"
                         @file-select="handleFileSelect"
                         @refresh="refreshIndexFiles({ forceDiff: true })"
+                        @deleted="handleTreeDeletedInPlace"
                         @option-select="handleOptionsSelect"
                         @git-stage="handleGitAction('git-stage', $event)"
                         @git-unstage="handleGitAction('git-unstage', $event)"

@@ -452,6 +452,13 @@ TMUX_CLEANUP_ENABLED = os.environ.get("TWICC_NO_TMUX_CLEANUP", "").strip().lower
 # setting at call time and stays off on an in-memory database.
 THREAD_LANES_ENABLED = os.environ.get("TWICC_NO_THREAD_LANES", "").strip().lower() not in ("1", "true", "yes")
 
+# Conditional responses of the Git panel polls (design
+# docs/plans/2026-11-30-git-panel-cached-polling-design.md): ``git-index-files``
+# and ``git-log`` send an ``ETag`` (digest of the exact body) and answer 304 to
+# an ``If-None-Match`` that names it. Set TWICC_NO_GIT_ETAG=1 to send today's
+# responses (no ``ETag``, no 304; the rollback switch; read once at startup).
+GIT_ETAG_ENABLED = os.environ.get("TWICC_NO_GIT_ETAG", "").strip().lower() not in ("1", "true", "yes")
+
 # Once the startup work ends (every provider's initial sync and compute), one full
 # garbage collection, then ``gc.freeze()``: later full collections skip the startup
 # heap (``twicc.startup_heap``). Set TWICC_NO_GC_FREEZE=1 to keep the default GC.

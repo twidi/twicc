@@ -225,6 +225,9 @@ const emit = defineEmits([
     // Git modes only: the owner (GitPanel) knows the revision being viewed, so
     // it builds the download URL. In files mode the panel handles it itself.
     'download', 'download-diff',
+    // Git mode only: a deleted node was spliced out of the shown tree in place.
+    // GitPanel counts in-place writes of its state (conditional polls).
+    'deleted',
 ])
 
 // ─── Mobile overlay state ────────────────────────────────────────────────────
@@ -1308,6 +1311,7 @@ function onDeleted({ path }) {
     const found = findNodeInTree(path)
     if (found && found.parent) {
         found.parent.children.splice(found.index, 1)
+        if (props.mode === 'git') emit('deleted', { path })
     } else {
         emit('refresh')
     }
