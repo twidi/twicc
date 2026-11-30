@@ -361,6 +361,46 @@ def test_direct_dead_transition_cancels_candidate():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("bound", [False, True])
+def test_persistent_ending_without_confirmation_callback_warns_once(monkeypatch, caplog, bound):
+    """A persistent agent cannot confirm its own ending: the dead end is logged once, not silent."""
+    import logging
+
+    monkeypatch.setattr(logging.getLogger(__name__), "disabled", False)
+    caplog.set_level(logging.WARNING, logger=__name__)
+    confirmed = []
+
+    async def confirm(agent, candidate):
+        confirmed.append(candidate)
+
+    async def scenario():
+        agent = Agent("unbound", "p", "/tmp", AgentSettings())
+        agent.completion_controller.delay_seconds = 0.0
+        if bound:
+            agent._completion_confirm_callback = confirm
+        agent._set_state(AgentState.ASSISTANT_TURN)
+        for _ in range(2):
+            agent._completion_activity()
+            agent._completion_provider_ended()
+            assert agent.completion_controller.candidate() is not None
+            await agent._completion_timer_task
+            assert agent.state == AgentState.ASSISTANT_TURN
+            assert agent.completion_controller.is_open
+        return agent
+
+    agent = asyncio.run(scenario())
+    warnings = [record.getMessage() for record in caplog.records
+                if record.levelno == logging.WARNING and record.name == __name__]
+    if bound:
+        assert len(confirmed) == 2
+        assert warnings == []
+    else:
+        assert warnings == [(
+            f"Completion for {agent.session_id} cannot be confirmed: no confirmation callback is bound; "
+            "the agent stays in assistant_turn"
+        )]
+
+
 @pytest.mark.parametrize("provider", ["claude_code", "codex"])
 def test_actual_root_work_still_uses_sdk_interrupt(provider):
     from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent

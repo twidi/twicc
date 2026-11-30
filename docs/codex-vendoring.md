@@ -67,6 +67,17 @@ with the runtime already downloaded. The local Responses endpoint verifies
 new threads, app-server restarts with durable thread resume, native subagents,
 and every bundled model advertising async questions, without any remote model call.
 
+On each Codex update, also run the other real-binary tests with the same opt-in:
+
+```bash
+TWICC_CODEX_INTEGRATION=1 uv run pytest tests/test_codex_migration_integration.py \
+  tests/test_ephemeral_codex_runtime.py tests/test_codex_goal_steering_integration.py
+```
+
+They check the rollout migration, the ephemeral transcript boundary, the approval
+bridge, attachments, native subagent holds, goal follow-ups and the confirmed
+turn completion. They run in temporary homes, without any remote model call.
+
 ## Local patches
 
 Deliberate divergences from the pristine upstream tree. Re-apply them after every re-vendor (a `diff -rq <pristine> src/openai_codex` against the current version's pristine tree finds them all), and drop each one once upstream ships the fix.

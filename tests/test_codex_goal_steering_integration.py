@@ -20,6 +20,7 @@ from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.runtime import codex_binary_path, is_runtime_ready
 from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodex
 from twicc.providers.helpers import AgentSettings
+from tests.agent_helpers import assert_ending_confirmed_after_delay
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("TWICC_CODEX_INTEGRATION") != "1" or not is_runtime_ready(),
@@ -110,6 +111,17 @@ supports_websockets = false
             agent._broadcast_stream_event = AsyncMock()
             agent._notify_state_change = AsyncMock()
             agent._try_arm_subagent_hold = AsyncMock(return_value=False)
+            # No session row exists: skip the DB-backed context delta.
+            agent._reconcile_context = AsyncMock()
+
+            async def confirm_completion(agent_, candidate):
+                # Minimal stand-in for the manager confirmation: claim the due ending, then settle.
+                # The real one also publishes the turn journal through the DB writer.
+                if agent_.completion_controller.claim_due(candidate, asyncio.get_running_loop().time()) is not None:
+                    agent_._set_state(AgentState.USER_TURN)
+                    await agent_._notify_state_change()
+
+            agent._completion_confirm_callback = confirm_completion
             await agent.run_goal_command("Keep checking progress until the user clears the goal")
             _, first_gate = await asyncio.to_thread(requests.get, True, 10)
             first_turn = agent._goal_monitor.state.current_turn()
@@ -128,7 +140,7 @@ supports_websockets = false
             auto_release.set()
             third_gate.set()
             await asyncio.wait_for(agent._turn_task, 10)
-            assert agent.state == AgentState.USER_TURN
+            await assert_ending_confirmed_after_delay(agent)
         finally:
             for gate in gates:
                 gate.set()

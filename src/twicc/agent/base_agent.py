@@ -295,6 +295,8 @@ class BaseAgent(StopOriginMixin):
         self._completion_last_queued: CompletionSnapshot | None = None
         self._completion_persist_callback: Callable | None = None
         self._completion_confirm_callback: Callable | None = None
+        # One warning per agent when a persistent ending has no confirmation callback.
+        self._completion_unconfirmed_warned = False
         self._completion_end_callback: Callable | None = None
         self._completion_retry_callback: Callable | None = None
         self._completion_pending_publications: dict[str, CompletionSnapshot] = {}
@@ -1105,6 +1107,14 @@ class BaseAgent(StopOriginMixin):
                 if snapshot is not None:
                     self._set_state(AgentState.USER_TURN)
                     await self._notify_state_change()
+            elif not self._completion_unconfirmed_warned:
+                # Only the manager confirms a persistent ending (it publishes the journal).
+                # Without its callback, the agent keeps ASSISTANT_TURN forever.
+                self._completion_unconfirmed_warned = True
+                self._logger.warning(
+                    "Completion for %s cannot be confirmed: no confirmation callback is bound; "
+                    "the agent stays in assistant_turn", self.session_id,
+                )
         except asyncio.CancelledError:
             cancelled = True
             raise

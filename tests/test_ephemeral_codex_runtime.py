@@ -14,6 +14,7 @@ from twicc.providers.codex.runtime import codex_binary_path, is_runtime_ready
 from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodex
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
+from tests.agent_helpers import assert_ending_confirmed_after_delay
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.skipif(
     os.environ.get("TWICC_CODEX_INTEGRATION") != "1" or not is_runtime_ready(),
@@ -40,6 +41,10 @@ def test_runtime_ephemeral_transcript_and_final_answer(tmp_path, spawn_child):
                 child_requested.set()
                 if not release_child.wait(30):
                     return
+            elif spawn_child and len(requests) > 1:
+                # A spawned thread can still be idle before its first request.
+                # End the root turn only once its child is active.
+                child_requested.wait(10)
             if spawn_child and len(requests) == 1:
                 items = [
                     {
@@ -107,6 +112,7 @@ supports_websockets=false
                 env={"HOME": str(home), "CODEX_HOME": str(codex_home)},
             )
         )
+        agent = None
         try:
             session = await codex.thread_start_with_policy(cwd=str(tmp_path), ephemeral=True)
             agent = CodexAgent(
@@ -115,25 +121,34 @@ supports_websockets=false
             agent._broadcast_stream_event = AsyncMock()
             agent._broadcast_process_label = AsyncMock()
             agent._notify_state_change = AsyncMock()
-            turn = await session.turn("Return the final answer after your work.")
+            agent._reconcile_context = AsyncMock()
             events = []
-            async for event in turn.stream():
+            handle_stream_event = agent._handle_stream_event
+
+            async def record_stream_event(event):
                 events.append(event)
-                await agent._handle_stream_event(event)
+                await handle_stream_event(event)
+
+            agent._handle_stream_event = record_stream_event
+            # The real agent loop drives the turn, so its physical end feeds the completion controller.
+            await agent.start("Return the final answer after your work.", AsyncMock(), resume=False)
+            await agent._turn_task
             assert agent.ephemeral_final_text == "Verified final answer."
             assert agent.ephemeral_usage.get("cost_usd", 0) > 0, [(e.method, type(e.payload).__name__) for e in events]
             if spawn_child:
+                from twicc.agent import AgentState
+
                 assert agent._live_subagents, "No actual provider-created subagent"
-                # A spawned thread can still be idle before its first request.
-                # Hold its response until the test observes an active child.
-                assert await asyncio.to_thread(child_requested.wait, 10), "Child never requested the local model"
-                assert await agent._try_arm_subagent_hold() is True
+                assert child_requested.is_set(), "Child never requested the local model"
+                # The root turn ended while its child runs: the hold keeps the turn open, with no candidate.
+                assert agent._subagent_hold_active is True
+                assert agent.state == AgentState.ASSISTANT_TURN
+                assert agent.completion_controller.candidate() is None
                 child_ids = list(agent._live_subagents)
                 release_child.set()
                 await asyncio.wait_for(agent._ephemeral_subagent_task, 5)
-                from twicc.agent import AgentState
-
-                assert agent.state == AgentState.USER_TURN
+            await assert_ending_confirmed_after_delay(agent)
+            if spawn_child:
                 assert len(requests) >= 3
                 for child_id in child_ids:
                     child = await codex._client.thread_read(child_id)
@@ -144,6 +159,9 @@ supports_websockets=false
         finally:
             release_child.set()
             await codex.close()
+            if agent and agent._turn_task and not agent._turn_task.done():
+                agent._turn_task.cancel()
+                await asyncio.gather(agent._turn_task, return_exceptions=True)
 
     try:
         asyncio.run(asyncio.wait_for(run(), 30))
@@ -301,8 +319,8 @@ supports_websockets=false
                     assert "LOCAL_FAILURE_MARKER" in agent.error
                     assert "LOCAL_FAILURE_MARKER" not in caplog.text
                 else:
-                    assert agent.state == AgentState.USER_TURN
                     assert agent.ephemeral_final_text == "CONTROL_FINAL_MARKER"
+                    await assert_ending_confirmed_after_delay(agent)
             if mode == "approval":
                 outputs = [
                     item.get("output", "")
