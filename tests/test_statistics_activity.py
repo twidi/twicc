@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 from django.db import connection, connections
+from django.db.models import Q
 from django.test.utils import CaptureQueriesContext
 from twicc.core.models import DailyActivity, Project, Session, SessionItem
 
@@ -157,3 +158,85 @@ def test_daily_values_match_a_plain_reading_of_the_day():
             for day in (11, 12, 13):
                 key = DailyKey(project, provider, date(2026, 10, day))
                 assert tuple(read('prepare_daily', key)[0]) == plain(key), key
+
+
+def test_grouped_days_read_each_day_once_with_the_values_of_one_key_reads():
+    """Every key of a provider's day comes from one read of that day (a ``FILTER`` per project)."""
+    from twicc.providers.contribution_revisions import DailyKey
+    a, b, hidden = root('a'), root('b', project='q'), root('hidden', project='q', hidden=True)
+    codex = root('codex', provider='codex')
+    line = 0
+    for owner in (a, b, hidden, codex):
+        for day, kind, cost in ((11, 'user_message', None), (12, 'user_message', Decimal('0.5')),
+                                (12, 'assistant_message', Decimal('2.25')), (13, 'assistant_message', Decimal(4))):
+            line += 1
+            SessionItem.objects.create(session=owner, line_num=line, content='{}', kind=kind, cost=cost,
+                                       timestamp=datetime(2026, 10, day, 12, tzinfo=UTC))
+    keys = tuple(DailyKey(project, provider, date(2026, 10, day)) for provider in ('claude_code', 'codex')
+                 for day in (11, 12, 13) for project in (None, 'p', 'q'))
+    grouped, queries = read('prepare_dailies', keys)
+    assert [key for key, _ in grouped] == list(keys)
+    assert all(values == read('prepare_daily', key)[0] for key, values in grouped)
+    selects = [sql for sql in queries if sql.startswith('SELECT')]
+    assert len(selects) == 3 * 2 * 3  # Three reads per provider and day, whatever the number of its keys.
+    assert dict(grouped)[DailyKey('q', 'claude_code', date(2026, 10, 12))] == (1, 0, Decimal('5.5'))
+
+
+def test_prepared_aggregates_run_the_statement_of_aggregate():
+    """A constant ``values()`` adds no ``GROUP BY``: the prepared reads are the ``aggregate()`` statements."""
+    from django.db.models import Sum
+
+    from twicc.core.query_hints import unindexed
+    from twicc.providers.contribution_revisions import DailyKey
+
+    a = root('a')
+    item(a, 12, Decimal('1.25'))
+    day = date(2026, 10, 12)
+    _, queries = read('prepare_dailies', (DailyKey(None, 'claude_code', day), DailyKey('p', 'claude_code', day)))
+    start, end = DailyActivity.date_range(day)
+    items = SessionItem.objects.filter(timestamp__gte=start, timestamp__lt=end).alias(
+        day_provider=unindexed('session__provider')).filter(day_provider='claude_code').filter(cost__isnull=False)
+    with CaptureQueriesContext(connection) as expected:
+        items.aggregate(v0=Sum('cost'), v1=Sum('cost', filter=Q(session__project_id='p')))
+    assert expected.captured_queries[0]['sql'] in queries
+    assert not any('GROUP BY' in sql for sql in queries)
+    _, queries = read('prepare_weeklies', (DailyKey('p', 'claude_code', date(2026, 10, 12)),))
+    with CaptureQueriesContext(connection) as expected:
+        DailyActivity.objects.filter(project_id='p', provider='claude_code', date__gte=date(2026, 10, 12),
+                                     date__lt=date(2026, 10, 19)).aggregate(
+            messages=Sum('user_message_count'), sessions=Sum('session_count'), cost=Sum('cost'))
+    assert expected.captured_queries[0]['sql'] in queries
+    assert read('prepare_weeklies', ())[0] == ()
+
+
+def test_project_cost_reads_only_the_project_index():
+    a = root('a')
+    a.total_cost = Decimal('1.5')
+    a.save()
+    value, queries = read('prepare_project_cost', 'p')
+    assert value == Decimal('1.5')
+    cost_sql, = [sql for sql in queries if 'SUM(' in sql]
+    with connection.cursor() as cursor:
+        cursor.execute('EXPLAIN QUERY PLAN ' + cost_sql)
+        plan = ' '.join(row[3] for row in cursor.fetchall())
+    assert 'COVERING INDEX idx_session_project_type_cost' in plan, plan
+
+
+def test_day_keys_in_any_order_share_one_shape():
+    """The global key first, then projects by id: one prepared shape per number of projects."""
+    from twicc.providers import statistics_prepare
+    from twicc.providers.contribution_revisions import DailyKey
+    a, b = root('a'), root('b', project='q')
+    item(a, 12, Decimal('1.25'))
+    item(b, 12, Decimal(2))
+    day = date(2026, 10, 12)
+    keys = [DailyKey(None, 'claude_code', day), DailyKey('p', 'claude_code', day), DailyKey('q', 'claude_code', day)]
+    statistics_prepare._DAY_SHAPES.clear()
+    first, _ = read('prepare_dailies', tuple(keys))
+    second, _ = read('prepare_dailies', tuple(reversed(keys)))
+    assert list(statistics_prepare._DAY_SHAPES) == [(True, False, False)]
+    assert dict(first) == dict(second)
+    assert dict(first)[DailyKey('q', 'claude_code', day)] == (1, 0, Decimal(2))
+    assert [key for key, _ in second] == list(reversed(keys))
+    read('prepare_dailies', (DailyKey('q', 'claude_code', day), DailyKey('p', 'claude_code', day)))
+    assert list(statistics_prepare._DAY_SHAPES) == [(True, False, False), (False, False)]

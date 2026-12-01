@@ -1,10 +1,12 @@
 """Publish prepared replacements through bounded background writer transactions."""
 import asyncio
+from datetime import date
 from decimal import Decimal
 
 from django.db import connection, transaction
 
 from twicc.core.models import DailyActivity, Project, Session, WeeklyActivity, Workflow
+from twicc.core.prepared_queries import PreparedList, PreparedUpdate, PreparedValues
 from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.statistics_prepare import ActivityValues, PreparedTreeCosts
 
@@ -25,10 +27,34 @@ async def _publish(function, /, *args):
     return await publish_statistics_sync(function, *args)
 
 
+# The writes of every batch, under the writer lock, compiled once (``twicc.core.prepared_queries``).
+_IDENTITIES = PreparedValues(
+    lambda ids: Session.objects.filter(pk__in=ids).order_by().values_list('id', 'storage_incarnation'),
+    ids=PreparedList(str),
+)
+_ACTIVITY_FIELDS = tuple(ActivityValues._fields)
+
+
+def _activity_rows(model):
+    """The row update of one key: a project's, and the global one (no project, ``IS NULL``)."""
+    return (
+        PreparedUpdate(lambda project, provider, day: model.objects.filter(project_id=project, provider=provider, date=day),
+                       _ACTIVITY_FIELDS, project='\0prepared-project', provider='\0prepared-provider',
+                       day=date(2000, 1, 3)),
+        PreparedUpdate(lambda provider, day: model.objects.filter(project__isnull=True, provider=provider, date=day),
+                       _ACTIVITY_FIELDS, provider='\0prepared-provider', day=date(2000, 1, 3)),
+    )
+
+
+_ACTIVITY_ROWS = {DailyActivity: _activity_rows(DailyActivity), WeeklyActivity: _activity_rows(WeeklyActivity)}
+_PROJECT_COST = PreparedUpdate(lambda project: Project.objects.filter(pk=project), ('total_cost',),
+                               project='\0prepared-project')
+
+
 def _validate(prepared, costs, own):
     identities = {row.session_id: row.storage_incarnation for row in costs}
     identities.update((row.session_id, row.storage_incarnation) for row in own)
-    current = dict(Session.objects.filter(pk__in=identities).values_list('id', 'storage_incarnation'))
+    current = dict(_IDENTITIES(ids=identities))
     if current != identities:
         raise BackgroundInvalidated('Statistics source identity changed during preparation')
 
@@ -85,8 +111,19 @@ async def publish_tree_costs(prepared: PreparedTreeCosts, *, dailies=()) -> None
 
 
 def _write_activity(model, key, values):
-    model.objects.update_or_create(project_id=key.project_id, provider=key.provider, date=key.day,
-        defaults=values._asdict())
+    """``update_or_create`` of the key's row: one row per project, provider and day, written by this consumer only.
+
+    The update of a missing row changes nothing: the row is created. (SQLite does not enforce the unique
+    key on the global rows, whose project is NULL; this consumer never creates a second one.)
+    """
+    written = values._asdict()
+    project_row, global_row = _ACTIVITY_ROWS[model]
+    if key.project_id is None:
+        updated = global_row(written, provider=key.provider, day=key.day)
+    else:
+        updated = project_row(written, project=key.project_id, provider=key.provider, day=key.day)
+    if not updated:
+        model.objects.create(project_id=key.project_id, provider=key.provider, date=key.day, **written)
 
 
 def _activity(model, key, values):
@@ -111,7 +148,7 @@ def _require_monday(key: DailyKey) -> None:
 
 
 def _write_project(project_id, value):
-    Project.objects.filter(pk=project_id).update(total_cost=value)
+    _PROJECT_COST({'total_cost': value}, project=project_id)
 
 
 def _project(project_id, value):

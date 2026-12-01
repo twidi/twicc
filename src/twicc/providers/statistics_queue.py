@@ -6,8 +6,8 @@ from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 from django.db import connection, transaction
-from django.db.models import Max
 
+from twicc.core.prepared_queries import PreparedValues
 from twicc.providers.contribution_revisions import DailyKey
 
 from twicc.core.models import StatisticsQueueEntry
@@ -61,17 +61,24 @@ def append_roots(root_ids: Iterable[str], *, force_cost_session_ids: Iterable[st
     transaction.on_commit(_notify_consumer)
 
 
+# The consumer reads the queue twice per batch and once per wakeup: compiled once (``twicc.core.prepared_queries``).
+_LAST_ID = PreparedValues(lambda: StatisticsQueueEntry.objects.order_by('-id').values_list('id')[:1])
+_ENTRIES = PreparedValues(
+    lambda max_id: StatisticsQueueEntry.objects.filter(id__lte=max_id).order_by('id').values_list(
+        'root_session_id', 'force_cost_session_ids', 'daily_keys'),
+    max_id=987_654_321,
+)
+
+
 def capture_queue() -> QueueBatch | None:
     """Capture a boundary and its roots in one read snapshot."""
     with transaction.atomic():
-        max_id = StatisticsQueueEntry.objects.aggregate(max_id=Max('id'))['max_id']
-        if max_id is None:
+        last = _LAST_ID()
+        if not last:
             return None
-        rows = StatisticsQueueEntry.objects.filter(id__lte=max_id).order_by('id').values_list(
-            'root_session_id', 'force_cost_session_ids', 'daily_keys',
-        )
+        max_id = last[0][0]
         roots, forced, keys = {}, set(), {}
-        for root, session_ids, daily_keys in rows.iterator():
+        for root, session_ids, daily_keys in _ENTRIES(max_id=max_id):
             roots[root] = None
             forced.update(session_ids or ())
             if daily_keys is None:

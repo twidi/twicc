@@ -728,8 +728,9 @@ class Session(models.Model):
             ),
             models.Index(fields=["parent_session"], name="idx_session_parent_cost",
                          condition=models.Q(self_cost__isnull=False)),
-            # Covers all "list sessions by project+type" queries (listing + count + sync)
-            models.Index(fields=["project", "type", "-mtime"], name="idx_session_project_type_mtime"),
+            # Covers all "list sessions by project+type" queries (listing + count + sync), and the
+            # statistics project cost (sum of the roots' ``total_cost``) without a table lookup.
+            models.Index(fields=["project", "type", "-mtime", "total_cost"], name="idx_session_project_type_cost"),
             # Covers API session listing and project sessions_count (most frequent queries)
             models.Index(
                 fields=["project", "-mtime"],
@@ -1256,16 +1257,21 @@ class Workflow(models.Model):
         return f"{self.run_id} ({self.session_id})"
 
     @staticmethod
-    def compute_costs(run_id: str, envelope: dict) -> tuple[Decimal, dict]:
+    def compute_costs(run_id: str, envelope: dict, costs: dict | None = None) -> tuple[Decimal, dict]:
         """Sum disjoint workflow regions and retain each region's phase.
 
         Every run-prefixed session owns its launcher subtree until the next
         run-prefixed session. Nonlisted descendants retain their owner's phase.
         Repeated envelope entries use the first non-null phase deterministically.
         Orphan agents contribute to the total without phase attribution.
+
+        ``costs``: the ``{id: total_cost}`` of the run-prefixed sessions (the rows the read below
+        selects), when the caller already read them (``statistics_prepare.prepare_workflow_costs``);
+        read here otherwise.
         """
         prefix = f"{run_id}:"
-        costs = dict(Session.objects.filter(id__startswith=prefix).values_list("id", "total_cost"))
+        if costs is None:
+            costs = dict(Session.objects.filter(id__startswith=prefix).values_list("id", "total_cost"))
         if not costs:
             return Decimal(0), {}
         # Links may pass through non-workflow intermediates. Follow the complete

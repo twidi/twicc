@@ -60,16 +60,16 @@ def test_absent_root_keeps_boundary_and_surviving_failure(monkeypatch):
     queued_roots()
     batch = capture_queue()
     later = StatisticsQueueEntry.objects.create(root_session_id='healthy')
-    original = statistics_prepare.prepare_daily
+    original = statistics_prepare.prepare_dailies
 
     def fail(*args):
         raise RuntimeError('surviving daily failure')
 
-    monkeypatch.setattr(statistics_prepare, 'prepare_daily', fail)
+    monkeypatch.setattr(statistics_prepare, 'prepare_dailies', fail)
     with pytest.raises(RuntimeError, match='surviving daily failure'):
         drain_statistics(monkeypatch)
     assert StatisticsQueueEntry.objects.count() == 3
-    monkeypatch.setattr(statistics_prepare, 'prepare_daily', original)
+    monkeypatch.setattr(statistics_prepare, 'prepare_dailies', original)
 
     async def scenario():
         consumer = statistics_runtime.StatisticsConsumer()

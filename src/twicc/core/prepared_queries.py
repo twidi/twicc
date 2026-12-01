@@ -9,8 +9,16 @@ The SQL always comes from Django, so it follows the schema and the query hints
 (``twicc.core.query_hints``). The shape is compiled once from sample values: each sample must
 appear exactly once among the compiled parameters (a value compared twice takes two names), and
 only strings, integers and bytes qualify, as Django passes them to SQLite unchanged (bytes as a
-``memoryview``, as ``BinaryField`` does). A query whose shape depends on its values does not
-qualify: a filter added for some values only, or a compared ``None`` (Django compiles it
+``memoryview``, as ``BinaryField`` does). An aware ``datetime`` and a ``date`` qualify too: each
+call's value is sent as the text Django sends for the sample (``adapt_datetimefield_value``,
+``adapt_datefield_value``). A sample that Django sends as another text (a datetime compared on a
+date field, truncated to its day) is not found in the compiled parameters and refused. A ``date``
+compared on a text field is sent as its ISO text, as Django sends it there. A compared value must
+be the sample itself: a value derived from it in the build function (``start + timedelta(days=1)``,
+``line + 1``) would compile as a constant of the shape, the sample's derived value sent at every
+call. Each shape is therefore compiled twice, from two sets of samples, and refused when any
+constant differs: give the derived value its own sample. A query whose shape depends on its values
+does not qualify: a filter added for some values only, or a compared ``None`` (Django compiles it
 ``IS NULL``), which calls refuse. For an integer outside its field's range, Django sometimes drops
 or empties the comparison instead of sending it; a prepared query sends it, which selects the same
 rows, as no stored value is out of range. Samples must be in range: Django refuses to compile an
@@ -19,8 +27,10 @@ impossible comparison.
 An ``__in`` list takes a ``PreparedList`` sample: its length changes the SQL, so the query is
 compiled once per length. A call gives the list as Django's ``In`` lookup uses it: ``None`` dropped,
 duplicates dropped in first-seen order, and no statement at all for an empty list (no row, or no
-updated row). A list longer than ``LIST_LENGTH_LIMIT`` is compiled for that call only, so the
-cache stays small.
+updated row). A list longer than ``LIST_LENGTH_LIMIT`` is padded to the next multiple of it by
+repeating its last value: ``x IN (a, b, b)`` selects (or updates) the rows ``x IN (a, b)`` does, and
+lists of 65 to 1,024 values share fifteen cached shapes. A list longer than ``PADDED_LIST_LIMIT`` is
+compiled for that call only, so the cache stays small.
 
 The values an update writes are prepared per call exactly as Django prepares them
 (``Field.get_db_prep_save``), so dates and decimals stay correct. An update can also write a fixed
@@ -33,6 +43,7 @@ connection: each thread compiles its own copy, once.
 import hashlib
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from django.core.exceptions import FullResultSet
@@ -40,8 +51,12 @@ from django.db import connections
 from django.db.models import Model, QuerySet
 from django.db.models.sql import UpdateQuery
 
-# Longer ``__in`` lists are compiled for their call only: one cached shape per length up to this.
+# One cached shape per ``__in`` list length up to this.
 LIST_LENGTH_LIMIT = 64
+# Longer lists are padded to the next multiple of ``LIST_LENGTH_LIMIT`` up to this length (one cached
+# shape per multiple, at most 63 repeated values), and compiled for their call only beyond it. Django
+# requires SQLite 3.37+, whose default limit of bound parameters per statement is 32,766.
+PADDED_LIST_LIMIT = 1024
 
 _KINDS = (str, int, bytes)
 
@@ -68,6 +83,30 @@ class _Compiled(NamedTuple):
     converters: dict
     alias: str
     fields: tuple  # selected attnames (models) or written fields (updates)
+    runs: dict  # ``{position: (name, length)}`` of each whole list, in order: its values sent at once
+
+
+def _runs(slots: Sequence) -> dict:
+    """The positions where a whole list's slots follow each other in order, ``(name, 0)`` to ``(name, n - 1)``."""
+    runs, position = {}, 0
+    while position < len(slots):
+        slot = slots[position]
+        if type(slot) is tuple and slot[1] == 0:
+            length = 1
+            while position + length < len(slots) and slots[position + length] == (slot[0], length):
+                length += 1
+            runs[position] = (slot[0], length)
+            position += length
+        else:
+            position += 1
+    return runs
+
+
+def _list_params(name, given: list, kind: type) -> list:
+    """:func:`_param` of each value of a list, without a call for the plain ones."""
+    if kind is bytes:
+        return [_param(name, value, kind) for value in given]
+    return [value if type(value) is kind else _param(name, value, kind) for value in given]
 
 
 def _same(param, value) -> bool:
@@ -79,12 +118,19 @@ def _same(param, value) -> bool:
 
 def _slots(params: Sequence, samples: Mapping) -> list:
     """Map compiled parameters to sample keys; every other parameter is a constant of the shape."""
+    by_value = {}
     for key, value in samples.items():
         if type(value) not in _KINDS:
             raise TypeError(f'Prepared query sample {key!r} must be a str, an int or bytes')
+        # Keyed as :func:`_same` compares: a long list's samples are found without a scan of them all.
+        by_value.setdefault((type(value), value), []).append(key)
     slots, found = [], []
     for param in params:
-        keys = [key for key, value in samples.items() if _same(param, value)]
+        probe = (bytes, bytes(param)) if isinstance(param, memoryview) else (type(param), param)
+        try:
+            keys = by_value.get(probe, [])
+        except TypeError:  # An unhashable constant of the shape.
+            keys = [key for key, value in samples.items() if _same(param, value)]
         if len(keys) > 1:
             raise ValueError(f'Prepared query samples {keys} share a value')
         if keys:
@@ -112,13 +158,39 @@ def _param(name, value: object, kind: type | None = None) -> str | int | memoryv
     raise TypeError(f'Prepared query value {name!r} must be a str or an int, got {type(value).__name__}')
 
 
-def _list_samples(name: str, kind: type, length: int, seed: int) -> list:
-    """``length`` distinct sample values of ``kind`` for the list ``name``."""
+def _temporal(name, value: object, sample: date, ops=None) -> str | None:
+    """The text Django sends for a compared ``datetime`` (aware only) or ``date``, as for its sample
+    (only checked without ``ops``)."""
+    if isinstance(sample, datetime):
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            raise TypeError(f'Prepared query value {name!r} must be an aware datetime, got {value!r}')
+        return None if ops is None else ops.adapt_datetimefield_value(value)
+    if not isinstance(value, date) or isinstance(value, datetime):
+        raise TypeError(f'Prepared query value {name!r} must be a date, got {type(value).__name__}')
+    return None if ops is None else ops.adapt_datefield_value(value)
+
+
+def _list_samples(name: str, kind: type, length: int, seed: int, variant: int = 0) -> list:
+    """``length`` distinct sample values of ``kind`` for the list ``name`` (another set for each ``variant``)."""
     if kind is int:
-        return [900_000_000 + seed * 10_000 + index for index in range(length)]
+        return [900_000_000 + variant * 5_000_000 + seed * 10_000 + index for index in range(length)]
     if kind is str:
-        return [f'\0prepared-{name}-{index}' for index in range(length)]
-    return [hashlib.sha256(f'\0prepared-{name}-{index}'.encode()).digest() for index in range(length)]
+        return [f'\0prepared-{name}-{variant}-{index}' for index in range(length)]
+    return [hashlib.sha256(f'\0prepared-{name}-{variant}-{index}'.encode()).digest() for index in range(length)]
+
+
+def _other_sample(sample):
+    """A second sample of the same kind: what a value derived from the sample would change with."""
+    if isinstance(sample, datetime):
+        return sample + timedelta(days=11, seconds=7, microseconds=13)
+    if isinstance(sample, date):
+        return sample + timedelta(days=11)
+    if type(sample) is int:
+        return sample - 7_919 if sample > 10_000 else sample + 7_919
+    if type(sample) is bytes:
+        digest = hashlib.sha256(b'\0prepared-other' + sample).digest()
+        return (digest * (len(sample) // len(digest) + 1))[:len(sample)] if sample else b'\0'
+    return f'{sample}\x01other'
 
 
 class _Prepared:
@@ -142,11 +214,22 @@ class _Prepared:
         compiled = cache.get(lengths)
         if compiled is None:
             compiled = self._compile_shape(lengths)
-            if max(lengths) <= LIST_LENGTH_LIMIT:
+            if max(lengths) <= PADDED_LIST_LIMIT:
                 cache[lengths] = compiled
         return compiled
 
     def _compile_shape(self, lengths: tuple[int, ...]) -> _Compiled:
+        compiled = self._compile_variant(lengths, 0)
+        # Compiled again from other samples: a value derived from a sample is a constant that changes.
+        other = self._compile_variant(lengths, 1)
+        if other.sql != compiled.sql or other.slots != compiled.slots:
+            changed = [slot.value for slot, again in zip(compiled.slots, other.slots)
+                       if isinstance(slot, _Constant) and slot != again]
+            raise ValueError(f'A prepared query compares a value derived from a sample, sent as a constant '
+                             f'{changed}: give it its own sample')
+        return compiled
+
+    def _compile_variant(self, lengths: tuple[int, ...], variant: int) -> _Compiled:
         # Each list becomes ``length`` distinct samples, keyed ``(name, index)``.
         built, keyed = {}, {}
         sizes = dict(zip(self._lists, lengths, strict=True))
@@ -154,23 +237,33 @@ class _Prepared:
             if isinstance(sample, PreparedList):
                 if sample.kind not in _KINDS:
                     raise TypeError(f'Prepared list {name!r} must hold str, int or bytes values')
-                values = _list_samples(name, sample.kind, sizes[name], seed)
+                values = _list_samples(name, sample.kind, sizes[name], seed, variant)
                 built[name] = values
                 keyed.update(((name, index), value) for index, value in enumerate(values))
             else:
+                if isinstance(sample, date):
+                    _temporal(name, sample, sample)  # Refused before Django sees a naive one.
+                if variant and type(sample) in (*_KINDS, datetime, date):
+                    sample = _other_sample(sample)
                 built[name] = keyed[name] = sample
-        return self._compile(self._build(**built), keyed)
+        queryset = self._build(**built)
+        ops = connections[queryset.db].ops
+        # A temporal sample is found as the text Django compiles it to.
+        keyed = {key: _temporal(key, value, value, ops) if isinstance(value, date) else value
+                 for key, value in keyed.items()}
+        return self._compile(queryset, keyed)
 
     def _compile(self, queryset: QuerySet, samples: Mapping) -> _Compiled:
         compiler = queryset.query.get_compiler(using=queryset.db)
         sql, params = compiler.as_sql()
         converters = compiler.get_converters([column for column, _, _ in compiler.select])
         columns = tuple(getattr(getattr(column, 'target', None), 'attname', None) for column, _, _ in compiler.select)
-        return _Compiled(sql, tuple(_slots(params, samples)), compiler, converters, queryset.db, columns)
+        slots = tuple(_slots(params, samples))
+        return _Compiled(sql, slots, compiler, converters, queryset.db, columns, _runs(slots))
 
     def _values(self, values: dict) -> tuple[dict, tuple[int, ...]] | None:
-        """The call's values with each list as Django's ``In`` sends it, and the list lengths;
-        ``None`` when a list is empty (Django runs no statement)."""
+        """The call's values with each list as Django's ``In`` sends it (a long list padded), and the
+        list lengths; ``None`` when a list is empty (Django runs no statement)."""
         if values.keys() != self._samples.keys():
             raise TypeError(f'Prepared query takes {sorted(self._samples)}, got {sorted(values)}')
         if not self._lists:
@@ -187,24 +280,51 @@ class _Prepared:
                                         else value for value in given if value is not None))
             if not unique:
                 return None
+            if LIST_LENGTH_LIMIT < len(unique) <= PADDED_LIST_LIMIT:
+                # A repeated value selects no other row: the padded list shares one shape per multiple.
+                unique += [unique[-1]] * (-len(unique) % LIST_LENGTH_LIMIT)
             values[name] = unique
             lengths.append(len(unique))
         return values, tuple(lengths)
 
     def _params(self, compiled: _Compiled, values: dict) -> list:
         params = []
-        for slot in compiled.slots:
-            if isinstance(slot, _Constant):
-                params.append(slot.value)
-            elif isinstance(slot, _Written):
-                params.append(None)  # an update's written value: prepared by its caller
-            elif type(slot) is tuple:
-                name, index = slot
-                params.append(_param(name, values[name][index], self._samples[name].kind))
-            else:
-                sample = self._samples[slot]
-                params.append(_param(slot, values[slot], bytes if type(sample) is bytes else None))
+        if not compiled.runs:  # No list: the plain loop of the hot single-value reads.
+            for slot in compiled.slots:
+                if isinstance(slot, _Constant):
+                    params.append(slot.value)
+                elif isinstance(slot, _Written):
+                    params.append(None)  # an update's written value: prepared by its caller
+                elif type(slot) is tuple or isinstance(self._samples[slot], date):
+                    params.append(self._param_of(compiled, slot, values))
+                else:
+                    params.append(_param(slot, values[slot], bytes if type(self._samples[slot]) is bytes else None))
+            return params
+        runs, slots = compiled.runs, compiled.slots
+        position = 0
+        while position < len(slots):
+            run = runs.get(position)
+            if run is not None and len(values[run[0]]) == run[1]:
+                name, length = run
+                params.extend(_list_params(name, values[name], self._samples[name].kind))
+                position += length
+                continue
+            params.append(self._param_of(compiled, slots[position], values))
+            position += 1
         return params
+
+    def _param_of(self, compiled: _Compiled, slot, values: dict):
+        if isinstance(slot, _Constant):
+            return slot.value
+        if isinstance(slot, _Written):
+            return None  # an update's written value: prepared by its caller
+        if type(slot) is tuple:
+            name, index = slot
+            return _param(name, values[name][index], self._samples[name].kind)
+        sample = self._samples[slot]
+        if isinstance(sample, date):
+            return _temporal(slot, values[slot], sample, compiled.compiler.connection.ops)
+        return _param(slot, values[slot], bytes if type(sample) is bytes else None)
 
     def _rows(self, values: dict) -> tuple[_Compiled | None, list]:
         prepared = self._values(values)
@@ -303,7 +423,7 @@ class PreparedUpdate(_Prepared):
                 isinstance(slot, _Written) and param is not None for slot, param in zip(slots, params)):
             raise ValueError('A prepared update could not locate its written values')
         slots += _slots(params[len(slots):], samples)
-        return _Compiled(sql, tuple(slots), compiler, {}, queryset.db, written)
+        return _Compiled(sql, tuple(slots), compiler, {}, queryset.db, written, _runs(slots))
 
     def __call__(self, written: dict, **values) -> int:
         if written.keys() != set(self._fields):

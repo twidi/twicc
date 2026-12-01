@@ -118,3 +118,35 @@ def test_bulk_native_roots_skips_cycles_and_missing_sources(source):
     source('cycle-b', parent='cycle-a')
     Session.objects.filter(pk='cycle-a').update(parent_session_id='cycle-b')
     assert compute_tree.resolve_native_roots({'valid', 'cycle-a', 'absent'}) == {'valid': 'root'}
+
+
+def test_a_missing_session_has_no_root_and_no_tree(source):
+    """Callers (compute selection) tell a session gone meanwhile by ``Session.DoesNotExist``."""
+    from twicc.providers.compute_tree import load_native_tree, resolve_native_root
+    source('root')
+    source('child', parent='root')
+    assert resolve_native_root('child') == 'root'
+    for call in (lambda: resolve_native_root('missing'), lambda: load_native_tree('missing')):
+        with pytest.raises(Session.DoesNotExist):
+            call()
+
+
+def test_a_large_tree_loads_as_the_queryset_reads_it(source):
+    """Long member lists (padded prepared shapes) give the same tree: nested native levels, launchers."""
+    from twicc.providers.compute_tree import load_native_tree
+    source('root', mtime=1)
+    for index in range(150):
+        parent = 'root' if index < 100 else f'n{index - 100:03}'
+        source(f'n{index:03}', parent=parent, mtime=index % 7, session_type='subagent')
+        if index % 4 == 0 and index:
+            link(f'n{index - 1:03}' if parent == 'root' else parent, f'n{index:03}')
+    tree = load_native_tree('root')
+    assert len(tree.member_ids) == 151
+    assert tree.ordered_source_ids[-1] == 'root'
+    members = {'root'}
+    frontier = {'root'}
+    while frontier:
+        frontier = set(Session.objects.filter(parent_session_id__in=frontier).values_list('id', flat=True))
+        members |= frontier
+    assert set(tree.member_ids) == members
+    assert tree.source_levels[0] == tuple(sid for sid in tree.ordered_source_ids if sid in tree.source_levels[0])

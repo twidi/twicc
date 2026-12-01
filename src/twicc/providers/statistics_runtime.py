@@ -9,6 +9,7 @@ from functools import partial
 from django.db import connections, transaction
 
 from twicc.blocking_waits import EXTERNAL_WAITS
+from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.providers import statistics_prepare as prepare
 from twicc.providers import statistics_publication as publication
 from twicc.providers.statistics_queue import QueueBatch, acknowledge_queue, capture_queue, install_queue_wakeup
@@ -24,9 +25,24 @@ def _close_connections():
     connections.close_all()
 
 
-def _workflow_owners(workflow_ids):
+def _owners_query(ids):
     from twicc.core.models import Workflow
-    return tuple(Workflow.objects.filter(pk__in=workflow_ids).values_list('session_id', flat=True).distinct())
+    return Workflow.objects.filter(pk__in=ids).values_list('session_id').distinct()
+
+
+def _notified_query(ids):
+    from twicc.core.models import Session
+    return Session.objects.filter(pk__in=ids, hidden=False).order_by('id').values_list(
+        'id', 'self_cost', 'subagents_cost', 'total_cost')
+
+
+# Two reads of every batch, compiled once (``twicc.core.prepared_queries``).
+_OWNERS = PreparedValues(_owners_query, ids=PreparedList(int))
+_NOTIFIED = PreparedValues(_notified_query, ids=PreparedList(str))
+
+
+def _workflow_owners(workflow_ids):
+    return tuple(row[0] for row in _OWNERS(ids=workflow_ids))
 
 
 def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[dict, ...]:
@@ -37,14 +53,10 @@ def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[dict, ...]:
     thousands of rows must not be converted on the event loop.
     0 stays 0 and NULL stays None. Only roots can be hidden: their subagents stay in.
     """
-    from twicc.core.models import Session
-
     def number(value):
         return float(value) if value is not None else None
-    rows = Session.objects.filter(pk__in=session_ids, hidden=False).order_by('id').values_list(
-        'id', 'self_cost', 'subagents_cost', 'total_cost')
     return tuple({'id': sid, 'self_cost': number(own), 'subagents_cost': number(subagents),
-                  'total_cost': number(total)} for sid, own, subagents, total in rows)
+                  'total_cost': number(total)} for sid, own, subagents, total in _NOTIFIED(ids=session_ids))
 
 
 def _acknowledge(max_id):
@@ -129,15 +141,16 @@ class StatisticsConsumer:
             *(await self._read(prepare.prepare_affected_days, full) if full else ()),
             *(key for root in roots for key in hinted.get(root, ())),
         )))
-        dailies = [(day, await self._read(prepare.prepare_daily, day)) for day in days]
+        # One read of each day for its project and global keys.
+        dailies = await self._read(prepare.prepare_dailies, days) if days else ()
         self._notify_pending.update(row.session_id for row in tree.session_costs)
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
-        projects = [(project, await self._read(prepare.prepare_project_cost, project))
-                    for project in dict.fromkeys(tree.project_ids)]
-        workflows = [(workflow, *await self._read(prepare.prepare_workflow_cost, workflow))
-                     for workflow in dict.fromkeys(tree.workflow_ids)]
+        project_ids = tuple(dict.fromkeys(tree.project_ids))
+        projects = await self._read(prepare.prepare_project_costs, project_ids) if project_ids else ()
+        workflow_ids = tuple(dict.fromkeys(tree.workflow_ids))
+        workflows = await self._read(prepare.prepare_workflow_costs, workflow_ids) if workflow_ids else ()
         weeks = dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days)
-        weeklies = [(week, await self._read(prepare.prepare_weekly, week)) for week in weeks]
+        weeklies = await self._read(prepare.prepare_weeklies, tuple(weeks)) if weeks else ()
         await publication.publish_derived(projects=tuple(projects), workflows=tuple(workflows), weeklies=tuple(weeklies))
         owners = await self._read(_workflow_owners, tree.workflow_ids)
         # The values the database holds now, not the prepared ones: a later write may have won.

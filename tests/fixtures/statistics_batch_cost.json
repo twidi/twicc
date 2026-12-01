@@ -1,0 +1,3914 @@
+{
+  "batches": {
+    "capitalized_session": {
+      "derived": {
+        "projects": [
+          [
+            "proj-b",
+            "8.020000"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "17.2422350000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-12",
+            1,
+            1,
+            "8.02000000000000"
+          ]
+        ],
+        "workflows": []
+      },
+      "notified": {
+        "activity": [
+          "proj-b"
+        ],
+        "owners": [],
+        "projects": [
+          "proj-b"
+        ],
+        "roots": [
+          "WF_2:Shadow"
+        ],
+        "sessions": [
+          {
+            "id": "WF_2:Shadow",
+            "self_cost": 5.0,
+            "subagents_cost": null,
+            "total_cost": 5.0
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "WF_2:Shadow",
+            "5.000000",
+            null,
+            "5.000000",
+            "inc-WF_2:Shadow"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            1,
+            1,
+            "5.87890000000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-16",
+            1,
+            1,
+            "5"
+          ]
+        ],
+        "own": [
+          [
+            "WF_2:Shadow",
+            "2026-10-14 01:00:00+00:00",
+            "5.000000",
+            "inc-WF_2:Shadow"
+          ]
+        ],
+        "projects": [
+          "proj-b"
+        ],
+        "workflows": 0
+      }
+    },
+    "cost_correction": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "13.940335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "15.4603350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "12.4403350000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.7,
+            "subagents_cost": 2.378501,
+            "total_cost": 3.078501
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 8.472001,
+            "total_cost": 12.440335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "agent-a",
+            "0.700000",
+            "2.378501",
+            "3.078501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "8.472001",
+            "12.440335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-14",
+            2,
+            2,
+            "12.2803350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-14",
+            1,
+            1,
+            "9.28033500000000"
+          ],
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.18000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.16000000000000"
+          ]
+        ],
+        "own": [
+          [
+            "agent-a",
+            "2026-10-14 01:00:00+00:00",
+            "0.700000",
+            "inc-agent-a"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "deleted_queued_root": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "8.243335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.2633350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "8.24333500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "codex-root",
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.7,
+            "subagents_cost": 2.381501,
+            "total_cost": 3.081501
+          },
+          {
+            "id": "bulk-03",
+            "self_cost": 0.0061,
+            "subagents_cost": null,
+            "total_cost": 0.0061
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 4.275001,
+            "total_cost": 8.243335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "bulk-03",
+            "0.006100",
+            null,
+            "0.006100",
+            "inc-bulk-03"
+          ],
+          [
+            "agent-a",
+            "0.700000",
+            "2.381501",
+            "3.081501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "4.275001",
+            "8.243335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.18300000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.16300000000000"
+          ]
+        ],
+        "own": [
+          [
+            "bulk-03",
+            "2026-10-14 02:00:04+00:00",
+            "0.006100",
+            "inc-bulk-03"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "deletion": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "9.740335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "11.2603350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "8.24033500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 4.272001,
+            "total_cost": 8.240335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "root",
+            "3.968334",
+            "4.272001",
+            "8.240335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-14",
+            2,
+            2,
+            "8.08033500000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-14",
+            1,
+            1,
+            "5.08033500000000"
+          ],
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.18000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.16000000000000"
+          ]
+        ],
+        "own": [],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "full_pass": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "13.330335"
+          ],
+          [
+            "proj-b",
+            "3.000000"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "14.8303350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.8303350000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-12",
+            1,
+            1,
+            "3"
+          ],
+          [
+            null,
+            "codex",
+            "2026-10-12",
+            1,
+            1,
+            "1.5"
+          ],
+          [
+            "proj-a",
+            "codex",
+            "2026-10-12",
+            1,
+            1,
+            "1.5"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a",
+          "proj-b"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a",
+          "proj-b"
+        ],
+        "roots": [
+          "root",
+          "other",
+          "codex-root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.75,
+            "subagents_cost": 1.728501,
+            "total_cost": 2.478501
+          },
+          {
+            "id": "agent-b",
+            "self_cost": 1e-6,
+            "subagents_cost": 0.5,
+            "total_cost": 0.500001
+          },
+          {
+            "id": "bulk-00",
+            "self_cost": 0.0001,
+            "subagents_cost": null,
+            "total_cost": 0.0001
+          },
+          {
+            "id": "bulk-01",
+            "self_cost": 0.0011,
+            "subagents_cost": null,
+            "total_cost": 0.0011
+          },
+          {
+            "id": "bulk-02",
+            "self_cost": 0.0021,
+            "subagents_cost": null,
+            "total_cost": 0.0021
+          },
+          {
+            "id": "bulk-03",
+            "self_cost": 0.0031,
+            "subagents_cost": null,
+            "total_cost": 0.0031
+          },
+          {
+            "id": "bulk-04",
+            "self_cost": 0.0041,
+            "subagents_cost": null,
+            "total_cost": 0.0041
+          },
+          {
+            "id": "bulk-05",
+            "self_cost": 0.0051,
+            "subagents_cost": null,
+            "total_cost": 0.0051
+          },
+          {
+            "id": "bulk-06",
+            "self_cost": 0.0061,
+            "subagents_cost": null,
+            "total_cost": 0.0061
+          },
+          {
+            "id": "bulk-07",
+            "self_cost": 0.0071,
+            "subagents_cost": null,
+            "total_cost": 0.0071
+          },
+          {
+            "id": "bulk-08",
+            "self_cost": 0.0081,
+            "subagents_cost": null,
+            "total_cost": 0.0081
+          },
+          {
+            "id": "bulk-09",
+            "self_cost": 0.0091,
+            "subagents_cost": null,
+            "total_cost": 0.0091
+          },
+          {
+            "id": "bulk-10",
+            "self_cost": 0.0101,
+            "subagents_cost": null,
+            "total_cost": 0.0101
+          },
+          {
+            "id": "bulk-11",
+            "self_cost": 0.0111,
+            "subagents_cost": null,
+            "total_cost": 0.0111
+          },
+          {
+            "id": "bulk-12",
+            "self_cost": 0.0121,
+            "subagents_cost": null,
+            "total_cost": 0.0121
+          },
+          {
+            "id": "bulk-13",
+            "self_cost": 0.0131,
+            "subagents_cost": null,
+            "total_cost": 0.0131
+          },
+          {
+            "id": "bulk-14",
+            "self_cost": 0.0141,
+            "subagents_cost": null,
+            "total_cost": 0.0141
+          },
+          {
+            "id": "bulk-15",
+            "self_cost": 0.0151,
+            "subagents_cost": null,
+            "total_cost": 0.0151
+          },
+          {
+            "id": "bulk-16",
+            "self_cost": 0.0161,
+            "subagents_cost": null,
+            "total_cost": 0.0161
+          },
+          {
+            "id": "bulk-17",
+            "self_cost": 0.0171,
+            "subagents_cost": null,
+            "total_cost": 0.0171
+          },
+          {
+            "id": "bulk-18",
+            "self_cost": 0.0181,
+            "subagents_cost": null,
+            "total_cost": 0.0181
+          },
+          {
+            "id": "bulk-19",
+            "self_cost": 0.0191,
+            "subagents_cost": null,
+            "total_cost": 0.0191
+          },
+          {
+            "id": "bulk-20",
+            "self_cost": 0.0201,
+            "subagents_cost": null,
+            "total_cost": 0.0201
+          },
+          {
+            "id": "bulk-21",
+            "self_cost": 0.0211,
+            "subagents_cost": null,
+            "total_cost": 0.0211
+          },
+          {
+            "id": "bulk-22",
+            "self_cost": 0.0221,
+            "subagents_cost": null,
+            "total_cost": 0.0221
+          },
+          {
+            "id": "bulk-23",
+            "self_cost": 0.0231,
+            "subagents_cost": null,
+            "total_cost": 0.0231
+          },
+          {
+            "id": "bulk-24",
+            "self_cost": 0.0241,
+            "subagents_cost": null,
+            "total_cost": 0.0241
+          },
+          {
+            "id": "bulk-25",
+            "self_cost": 0.0251,
+            "subagents_cost": null,
+            "total_cost": 0.0251
+          },
+          {
+            "id": "bulk-26",
+            "self_cost": 0.0261,
+            "subagents_cost": null,
+            "total_cost": 0.0261
+          },
+          {
+            "id": "bulk-27",
+            "self_cost": 0.0271,
+            "subagents_cost": null,
+            "total_cost": 0.0271
+          },
+          {
+            "id": "bulk-28",
+            "self_cost": 0.0281,
+            "subagents_cost": null,
+            "total_cost": 0.0281
+          },
+          {
+            "id": "bulk-29",
+            "self_cost": 0.0291,
+            "subagents_cost": null,
+            "total_cost": 0.0291
+          },
+          {
+            "id": "bulk-30",
+            "self_cost": 0.0301,
+            "subagents_cost": null,
+            "total_cost": 0.0301
+          },
+          {
+            "id": "bulk-31",
+            "self_cost": 0.0311,
+            "subagents_cost": null,
+            "total_cost": 0.0311
+          },
+          {
+            "id": "bulk-32",
+            "self_cost": 0.0321,
+            "subagents_cost": null,
+            "total_cost": 0.0321
+          },
+          {
+            "id": "bulk-33",
+            "self_cost": 0.0331,
+            "subagents_cost": null,
+            "total_cost": 0.0331
+          },
+          {
+            "id": "bulk-34",
+            "self_cost": 0.0341,
+            "subagents_cost": null,
+            "total_cost": 0.0341
+          },
+          {
+            "id": "bulk-35",
+            "self_cost": 0.0351,
+            "subagents_cost": null,
+            "total_cost": 0.0351
+          },
+          {
+            "id": "bulk-36",
+            "self_cost": 0.0361,
+            "subagents_cost": null,
+            "total_cost": 0.0361
+          },
+          {
+            "id": "bulk-37",
+            "self_cost": 0.0371,
+            "subagents_cost": null,
+            "total_cost": 0.0371
+          },
+          {
+            "id": "bulk-38",
+            "self_cost": 0.0381,
+            "subagents_cost": null,
+            "total_cost": 0.0381
+          },
+          {
+            "id": "bulk-39",
+            "self_cost": 0.0391,
+            "subagents_cost": null,
+            "total_cost": 0.0391
+          },
+          {
+            "id": "bulk-40",
+            "self_cost": 0.0401,
+            "subagents_cost": null,
+            "total_cost": 0.0401
+          },
+          {
+            "id": "bulk-41",
+            "self_cost": 0.0411,
+            "subagents_cost": null,
+            "total_cost": 0.0411
+          },
+          {
+            "id": "bulk-42",
+            "self_cost": 0.0421,
+            "subagents_cost": null,
+            "total_cost": 0.0421
+          },
+          {
+            "id": "bulk-43",
+            "self_cost": 0.0431,
+            "subagents_cost": null,
+            "total_cost": 0.0431
+          },
+          {
+            "id": "bulk-44",
+            "self_cost": 0.0441,
+            "subagents_cost": null,
+            "total_cost": 0.0441
+          },
+          {
+            "id": "bulk-45",
+            "self_cost": 0.0451,
+            "subagents_cost": null,
+            "total_cost": 0.0451
+          },
+          {
+            "id": "bulk-46",
+            "self_cost": 0.0461,
+            "subagents_cost": null,
+            "total_cost": 0.0461
+          },
+          {
+            "id": "bulk-47",
+            "self_cost": 0.0471,
+            "subagents_cost": null,
+            "total_cost": 0.0471
+          },
+          {
+            "id": "bulk-48",
+            "self_cost": 0.0481,
+            "subagents_cost": null,
+            "total_cost": 0.0481
+          },
+          {
+            "id": "bulk-49",
+            "self_cost": 0.0491,
+            "subagents_cost": null,
+            "total_cost": 0.0491
+          },
+          {
+            "id": "bulk-50",
+            "self_cost": 0.0501,
+            "subagents_cost": null,
+            "total_cost": 0.0501
+          },
+          {
+            "id": "bulk-51",
+            "self_cost": 0.0511,
+            "subagents_cost": null,
+            "total_cost": 0.0511
+          },
+          {
+            "id": "bulk-52",
+            "self_cost": 0.0521,
+            "subagents_cost": null,
+            "total_cost": 0.0521
+          },
+          {
+            "id": "bulk-53",
+            "self_cost": 0.0531,
+            "subagents_cost": null,
+            "total_cost": 0.0531
+          },
+          {
+            "id": "bulk-54",
+            "self_cost": 0.0541,
+            "subagents_cost": null,
+            "total_cost": 0.0541
+          },
+          {
+            "id": "bulk-55",
+            "self_cost": 0.0551,
+            "subagents_cost": null,
+            "total_cost": 0.0551
+          },
+          {
+            "id": "bulk-56",
+            "self_cost": 0.0561,
+            "subagents_cost": null,
+            "total_cost": 0.0561
+          },
+          {
+            "id": "bulk-57",
+            "self_cost": 0.0571,
+            "subagents_cost": null,
+            "total_cost": 0.0571
+          },
+          {
+            "id": "bulk-58",
+            "self_cost": 0.0581,
+            "subagents_cost": null,
+            "total_cost": 0.0581
+          },
+          {
+            "id": "bulk-59",
+            "self_cost": 0.0591,
+            "subagents_cost": null,
+            "total_cost": 0.0591
+          },
+          {
+            "id": "bulk-60",
+            "self_cost": 0.0601,
+            "subagents_cost": null,
+            "total_cost": 0.0601
+          },
+          {
+            "id": "bulk-61",
+            "self_cost": 0.0611,
+            "subagents_cost": null,
+            "total_cost": 0.0611
+          },
+          {
+            "id": "bulk-62",
+            "self_cost": 0.0621,
+            "subagents_cost": null,
+            "total_cost": 0.0621
+          },
+          {
+            "id": "bulk-63",
+            "self_cost": 0.0631,
+            "subagents_cost": null,
+            "total_cost": 0.0631
+          },
+          {
+            "id": "bulk-64",
+            "self_cost": 0.0641,
+            "subagents_cost": null,
+            "total_cost": 0.0641
+          },
+          {
+            "id": "bulk-65",
+            "self_cost": 0.0651,
+            "subagents_cost": null,
+            "total_cost": 0.0651
+          },
+          {
+            "id": "bulk-66",
+            "self_cost": 0.0661,
+            "subagents_cost": null,
+            "total_cost": 0.0661
+          },
+          {
+            "id": "bulk-67",
+            "self_cost": 0.0671,
+            "subagents_cost": null,
+            "total_cost": 0.0671
+          },
+          {
+            "id": "bulk-68",
+            "self_cost": 0.0681,
+            "subagents_cost": null,
+            "total_cost": 0.0681
+          },
+          {
+            "id": "bulk-69",
+            "self_cost": 0.0691,
+            "subagents_cost": null,
+            "total_cost": 0.0691
+          },
+          {
+            "id": "codex-root",
+            "self_cost": 1.5,
+            "subagents_cost": null,
+            "total_cost": 1.5
+          },
+          {
+            "id": "loose",
+            "self_cost": 4.2,
+            "subagents_cost": null,
+            "total_cost": 4.2
+          },
+          {
+            "id": "other",
+            "self_cost": 3.0,
+            "subagents_cost": null,
+            "total_cost": 3.0
+          },
+          {
+            "id": "root",
+            "self_cost": 3.958334,
+            "subagents_cost": 7.872001,
+            "total_cost": 11.830335
+          },
+          {
+            "id": "wf_1:worker",
+            "self_cost": 0.5,
+            "subagents_cost": null,
+            "total_cost": 0.5
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "wf_1:worker",
+            "0.500000",
+            null,
+            "0.500000",
+            "inc-wf_1:worker"
+          ],
+          [
+            "bulk-69",
+            "0.069100",
+            null,
+            "0.069100",
+            "inc-bulk-69"
+          ],
+          [
+            "bulk-67",
+            "0.067100",
+            null,
+            "0.067100",
+            "inc-bulk-67"
+          ],
+          [
+            "bulk-65",
+            "0.065100",
+            null,
+            "0.065100",
+            "inc-bulk-65"
+          ],
+          [
+            "bulk-63",
+            "0.063100",
+            null,
+            "0.063100",
+            "inc-bulk-63"
+          ],
+          [
+            "bulk-61",
+            "0.061100",
+            null,
+            "0.061100",
+            "inc-bulk-61"
+          ],
+          [
+            "bulk-59",
+            "0.059100",
+            null,
+            "0.059100",
+            "inc-bulk-59"
+          ],
+          [
+            "bulk-57",
+            "0.057100",
+            null,
+            "0.057100",
+            "inc-bulk-57"
+          ],
+          [
+            "bulk-55",
+            "0.055100",
+            null,
+            "0.055100",
+            "inc-bulk-55"
+          ],
+          [
+            "bulk-53",
+            "0.053100",
+            null,
+            "0.053100",
+            "inc-bulk-53"
+          ],
+          [
+            "bulk-51",
+            "0.051100",
+            null,
+            "0.051100",
+            "inc-bulk-51"
+          ],
+          [
+            "bulk-49",
+            "0.049100",
+            null,
+            "0.049100",
+            "inc-bulk-49"
+          ],
+          [
+            "bulk-47",
+            "0.047100",
+            null,
+            "0.047100",
+            "inc-bulk-47"
+          ],
+          [
+            "bulk-45",
+            "0.045100",
+            null,
+            "0.045100",
+            "inc-bulk-45"
+          ],
+          [
+            "bulk-43",
+            "0.043100",
+            null,
+            "0.043100",
+            "inc-bulk-43"
+          ],
+          [
+            "bulk-41",
+            "0.041100",
+            null,
+            "0.041100",
+            "inc-bulk-41"
+          ],
+          [
+            "bulk-39",
+            "0.039100",
+            null,
+            "0.039100",
+            "inc-bulk-39"
+          ],
+          [
+            "bulk-37",
+            "0.037100",
+            null,
+            "0.037100",
+            "inc-bulk-37"
+          ],
+          [
+            "bulk-35",
+            "0.035100",
+            null,
+            "0.035100",
+            "inc-bulk-35"
+          ],
+          [
+            "bulk-33",
+            "0.033100",
+            null,
+            "0.033100",
+            "inc-bulk-33"
+          ],
+          [
+            "bulk-31",
+            "0.031100",
+            null,
+            "0.031100",
+            "inc-bulk-31"
+          ],
+          [
+            "bulk-29",
+            "0.029100",
+            null,
+            "0.029100",
+            "inc-bulk-29"
+          ],
+          [
+            "bulk-27",
+            "0.027100",
+            null,
+            "0.027100",
+            "inc-bulk-27"
+          ],
+          [
+            "bulk-25",
+            "0.025100",
+            null,
+            "0.025100",
+            "inc-bulk-25"
+          ],
+          [
+            "bulk-23",
+            "0.023100",
+            null,
+            "0.023100",
+            "inc-bulk-23"
+          ],
+          [
+            "bulk-21",
+            "0.021100",
+            null,
+            "0.021100",
+            "inc-bulk-21"
+          ],
+          [
+            "bulk-19",
+            "0.019100",
+            null,
+            "0.019100",
+            "inc-bulk-19"
+          ],
+          [
+            "bulk-17",
+            "0.017100",
+            null,
+            "0.017100",
+            "inc-bulk-17"
+          ],
+          [
+            "bulk-15",
+            "0.015100",
+            null,
+            "0.015100",
+            "inc-bulk-15"
+          ],
+          [
+            "bulk-13",
+            "0.013100",
+            null,
+            "0.013100",
+            "inc-bulk-13"
+          ],
+          [
+            "bulk-11",
+            "0.011100",
+            null,
+            "0.011100",
+            "inc-bulk-11"
+          ],
+          [
+            "bulk-09",
+            "0.009100",
+            null,
+            "0.009100",
+            "inc-bulk-09"
+          ],
+          [
+            "bulk-07",
+            "0.007100",
+            null,
+            "0.007100",
+            "inc-bulk-07"
+          ],
+          [
+            "bulk-05",
+            "0.005100",
+            null,
+            "0.005100",
+            "inc-bulk-05"
+          ],
+          [
+            "bulk-03",
+            "0.003100",
+            null,
+            "0.003100",
+            "inc-bulk-03"
+          ],
+          [
+            "bulk-01",
+            "0.001100",
+            null,
+            "0.001100",
+            "inc-bulk-01"
+          ],
+          [
+            "agent-b",
+            "0.000001",
+            "0.500000",
+            "0.500001",
+            "inc-agent-b"
+          ],
+          [
+            "bulk-68",
+            "0.068100",
+            null,
+            "0.068100",
+            "inc-bulk-68"
+          ],
+          [
+            "bulk-66",
+            "0.066100",
+            null,
+            "0.066100",
+            "inc-bulk-66"
+          ],
+          [
+            "bulk-64",
+            "0.064100",
+            null,
+            "0.064100",
+            "inc-bulk-64"
+          ],
+          [
+            "bulk-62",
+            "0.062100",
+            null,
+            "0.062100",
+            "inc-bulk-62"
+          ],
+          [
+            "bulk-60",
+            "0.060100",
+            null,
+            "0.060100",
+            "inc-bulk-60"
+          ],
+          [
+            "bulk-58",
+            "0.058100",
+            null,
+            "0.058100",
+            "inc-bulk-58"
+          ],
+          [
+            "bulk-56",
+            "0.056100",
+            null,
+            "0.056100",
+            "inc-bulk-56"
+          ],
+          [
+            "bulk-54",
+            "0.054100",
+            null,
+            "0.054100",
+            "inc-bulk-54"
+          ],
+          [
+            "bulk-52",
+            "0.052100",
+            null,
+            "0.052100",
+            "inc-bulk-52"
+          ],
+          [
+            "bulk-50",
+            "0.050100",
+            null,
+            "0.050100",
+            "inc-bulk-50"
+          ],
+          [
+            "bulk-48",
+            "0.048100",
+            null,
+            "0.048100",
+            "inc-bulk-48"
+          ],
+          [
+            "bulk-46",
+            "0.046100",
+            null,
+            "0.046100",
+            "inc-bulk-46"
+          ],
+          [
+            "bulk-44",
+            "0.044100",
+            null,
+            "0.044100",
+            "inc-bulk-44"
+          ],
+          [
+            "bulk-42",
+            "0.042100",
+            null,
+            "0.042100",
+            "inc-bulk-42"
+          ],
+          [
+            "bulk-40",
+            "0.040100",
+            null,
+            "0.040100",
+            "inc-bulk-40"
+          ],
+          [
+            "bulk-38",
+            "0.038100",
+            null,
+            "0.038100",
+            "inc-bulk-38"
+          ],
+          [
+            "bulk-36",
+            "0.036100",
+            null,
+            "0.036100",
+            "inc-bulk-36"
+          ],
+          [
+            "bulk-34",
+            "0.034100",
+            null,
+            "0.034100",
+            "inc-bulk-34"
+          ],
+          [
+            "bulk-32",
+            "0.032100",
+            null,
+            "0.032100",
+            "inc-bulk-32"
+          ],
+          [
+            "bulk-30",
+            "0.030100",
+            null,
+            "0.030100",
+            "inc-bulk-30"
+          ],
+          [
+            "bulk-28",
+            "0.028100",
+            null,
+            "0.028100",
+            "inc-bulk-28"
+          ],
+          [
+            "bulk-26",
+            "0.026100",
+            null,
+            "0.026100",
+            "inc-bulk-26"
+          ],
+          [
+            "bulk-24",
+            "0.024100",
+            null,
+            "0.024100",
+            "inc-bulk-24"
+          ],
+          [
+            "bulk-22",
+            "0.022100",
+            null,
+            "0.022100",
+            "inc-bulk-22"
+          ],
+          [
+            "bulk-20",
+            "0.020100",
+            null,
+            "0.020100",
+            "inc-bulk-20"
+          ],
+          [
+            "bulk-18",
+            "0.018100",
+            null,
+            "0.018100",
+            "inc-bulk-18"
+          ],
+          [
+            "bulk-16",
+            "0.016100",
+            null,
+            "0.016100",
+            "inc-bulk-16"
+          ],
+          [
+            "bulk-14",
+            "0.014100",
+            null,
+            "0.014100",
+            "inc-bulk-14"
+          ],
+          [
+            "bulk-12",
+            "0.012100",
+            null,
+            "0.012100",
+            "inc-bulk-12"
+          ],
+          [
+            "bulk-10",
+            "0.010100",
+            null,
+            "0.010100",
+            "inc-bulk-10"
+          ],
+          [
+            "bulk-08",
+            "0.008100",
+            null,
+            "0.008100",
+            "inc-bulk-08"
+          ],
+          [
+            "bulk-06",
+            "0.006100",
+            null,
+            "0.006100",
+            "inc-bulk-06"
+          ],
+          [
+            "bulk-04",
+            "0.004100",
+            null,
+            "0.004100",
+            "inc-bulk-04"
+          ],
+          [
+            "bulk-02",
+            "0.002100",
+            null,
+            "0.002100",
+            "inc-bulk-02"
+          ],
+          [
+            "bulk-00",
+            "0.000100",
+            null,
+            "0.000100",
+            "inc-bulk-00"
+          ],
+          [
+            "loose",
+            "4.200000",
+            null,
+            "4.200000",
+            "inc-loose"
+          ],
+          [
+            "agent-a",
+            "0.750000",
+            "1.728501",
+            "2.478501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.958334",
+            "7.872001",
+            "11.830335",
+            "inc-root"
+          ],
+          [
+            "other",
+            "3.000000",
+            null,
+            "3.000000",
+            "inc-other"
+          ],
+          [
+            "codex-root",
+            "1.500000",
+            null,
+            "1.500000",
+            "inc-codex-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-14",
+            2,
+            2,
+            "12.3303350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-14",
+            1,
+            1,
+            "9.33033500000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-14",
+            1,
+            1,
+            "3"
+          ],
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.5"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.5"
+          ],
+          [
+            null,
+            "codex",
+            "2026-10-14",
+            1,
+            1,
+            "1.5"
+          ],
+          [
+            "proj-a",
+            "codex",
+            "2026-10-14",
+            1,
+            1,
+            "1.5"
+          ]
+        ],
+        "own": [
+          [
+            "root",
+            "2026-10-14 01:00:00+00:00",
+            "3.958334",
+            "inc-root"
+          ],
+          [
+            "agent-a",
+            "2026-10-14 01:00:00+00:00",
+            "0.750000",
+            "inc-agent-a"
+          ],
+          [
+            "agent-b",
+            "2026-10-14 01:00:00+00:00",
+            "0.000001",
+            "inc-agent-b"
+          ],
+          [
+            "bulk-00",
+            "2026-10-14 01:00:00+00:00",
+            "0.000100",
+            "inc-bulk-00"
+          ],
+          [
+            "bulk-01",
+            "2026-10-14 01:00:00+00:00",
+            "0.001100",
+            "inc-bulk-01"
+          ],
+          [
+            "bulk-02",
+            "2026-10-14 01:00:00+00:00",
+            "0.002100",
+            "inc-bulk-02"
+          ],
+          [
+            "bulk-03",
+            "2026-10-14 01:00:00+00:00",
+            "0.003100",
+            "inc-bulk-03"
+          ],
+          [
+            "bulk-04",
+            "2026-10-14 01:00:00+00:00",
+            "0.004100",
+            "inc-bulk-04"
+          ],
+          [
+            "bulk-05",
+            "2026-10-14 01:00:00+00:00",
+            "0.005100",
+            "inc-bulk-05"
+          ],
+          [
+            "bulk-06",
+            "2026-10-14 01:00:00+00:00",
+            "0.006100",
+            "inc-bulk-06"
+          ],
+          [
+            "bulk-07",
+            "2026-10-14 01:00:00+00:00",
+            "0.007100",
+            "inc-bulk-07"
+          ],
+          [
+            "bulk-08",
+            "2026-10-14 01:00:00+00:00",
+            "0.008100",
+            "inc-bulk-08"
+          ],
+          [
+            "bulk-09",
+            "2026-10-14 01:00:00+00:00",
+            "0.009100",
+            "inc-bulk-09"
+          ],
+          [
+            "bulk-10",
+            "2026-10-14 01:00:00+00:00",
+            "0.010100",
+            "inc-bulk-10"
+          ],
+          [
+            "bulk-11",
+            "2026-10-14 01:00:00+00:00",
+            "0.011100",
+            "inc-bulk-11"
+          ],
+          [
+            "bulk-12",
+            "2026-10-14 01:00:00+00:00",
+            "0.012100",
+            "inc-bulk-12"
+          ],
+          [
+            "bulk-13",
+            "2026-10-14 01:00:00+00:00",
+            "0.013100",
+            "inc-bulk-13"
+          ],
+          [
+            "bulk-14",
+            "2026-10-14 01:00:00+00:00",
+            "0.014100",
+            "inc-bulk-14"
+          ],
+          [
+            "bulk-15",
+            "2026-10-14 01:00:00+00:00",
+            "0.015100",
+            "inc-bulk-15"
+          ],
+          [
+            "bulk-16",
+            "2026-10-14 01:00:00+00:00",
+            "0.016100",
+            "inc-bulk-16"
+          ],
+          [
+            "bulk-17",
+            "2026-10-14 01:00:00+00:00",
+            "0.017100",
+            "inc-bulk-17"
+          ],
+          [
+            "bulk-18",
+            "2026-10-14 01:00:00+00:00",
+            "0.018100",
+            "inc-bulk-18"
+          ],
+          [
+            "bulk-19",
+            "2026-10-14 01:00:00+00:00",
+            "0.019100",
+            "inc-bulk-19"
+          ],
+          [
+            "bulk-20",
+            "2026-10-14 01:00:00+00:00",
+            "0.020100",
+            "inc-bulk-20"
+          ],
+          [
+            "bulk-21",
+            "2026-10-14 01:00:00+00:00",
+            "0.021100",
+            "inc-bulk-21"
+          ],
+          [
+            "bulk-22",
+            "2026-10-14 01:00:00+00:00",
+            "0.022100",
+            "inc-bulk-22"
+          ],
+          [
+            "bulk-23",
+            "2026-10-14 01:00:00+00:00",
+            "0.023100",
+            "inc-bulk-23"
+          ],
+          [
+            "bulk-24",
+            "2026-10-14 01:00:00+00:00",
+            "0.024100",
+            "inc-bulk-24"
+          ],
+          [
+            "bulk-25",
+            "2026-10-14 01:00:00+00:00",
+            "0.025100",
+            "inc-bulk-25"
+          ],
+          [
+            "bulk-26",
+            "2026-10-14 01:00:00+00:00",
+            "0.026100",
+            "inc-bulk-26"
+          ],
+          [
+            "bulk-27",
+            "2026-10-14 01:00:00+00:00",
+            "0.027100",
+            "inc-bulk-27"
+          ],
+          [
+            "bulk-28",
+            "2026-10-14 01:00:00+00:00",
+            "0.028100",
+            "inc-bulk-28"
+          ],
+          [
+            "bulk-29",
+            "2026-10-14 01:00:00+00:00",
+            "0.029100",
+            "inc-bulk-29"
+          ],
+          [
+            "bulk-30",
+            "2026-10-14 01:00:00+00:00",
+            "0.030100",
+            "inc-bulk-30"
+          ],
+          [
+            "bulk-31",
+            "2026-10-14 01:00:00+00:00",
+            "0.031100",
+            "inc-bulk-31"
+          ],
+          [
+            "bulk-32",
+            "2026-10-14 01:00:00+00:00",
+            "0.032100",
+            "inc-bulk-32"
+          ],
+          [
+            "bulk-33",
+            "2026-10-14 01:00:00+00:00",
+            "0.033100",
+            "inc-bulk-33"
+          ],
+          [
+            "bulk-34",
+            "2026-10-14 01:00:00+00:00",
+            "0.034100",
+            "inc-bulk-34"
+          ],
+          [
+            "bulk-35",
+            "2026-10-14 01:00:00+00:00",
+            "0.035100",
+            "inc-bulk-35"
+          ],
+          [
+            "bulk-36",
+            "2026-10-14 01:00:00+00:00",
+            "0.036100",
+            "inc-bulk-36"
+          ],
+          [
+            "bulk-37",
+            "2026-10-14 01:00:00+00:00",
+            "0.037100",
+            "inc-bulk-37"
+          ],
+          [
+            "bulk-38",
+            "2026-10-14 01:00:00+00:00",
+            "0.038100",
+            "inc-bulk-38"
+          ],
+          [
+            "bulk-39",
+            "2026-10-14 01:00:00+00:00",
+            "0.039100",
+            "inc-bulk-39"
+          ],
+          [
+            "bulk-40",
+            "2026-10-14 01:00:00+00:00",
+            "0.040100",
+            "inc-bulk-40"
+          ],
+          [
+            "bulk-41",
+            "2026-10-14 01:00:00+00:00",
+            "0.041100",
+            "inc-bulk-41"
+          ],
+          [
+            "bulk-42",
+            "2026-10-14 01:00:00+00:00",
+            "0.042100",
+            "inc-bulk-42"
+          ],
+          [
+            "bulk-43",
+            "2026-10-14 01:00:00+00:00",
+            "0.043100",
+            "inc-bulk-43"
+          ],
+          [
+            "bulk-44",
+            "2026-10-14 01:00:00+00:00",
+            "0.044100",
+            "inc-bulk-44"
+          ],
+          [
+            "bulk-45",
+            "2026-10-14 01:00:00+00:00",
+            "0.045100",
+            "inc-bulk-45"
+          ],
+          [
+            "bulk-46",
+            "2026-10-14 01:00:00+00:00",
+            "0.046100",
+            "inc-bulk-46"
+          ],
+          [
+            "bulk-47",
+            "2026-10-14 01:00:00+00:00",
+            "0.047100",
+            "inc-bulk-47"
+          ],
+          [
+            "bulk-48",
+            "2026-10-14 01:00:00+00:00",
+            "0.048100",
+            "inc-bulk-48"
+          ],
+          [
+            "bulk-49",
+            "2026-10-14 01:00:00+00:00",
+            "0.049100",
+            "inc-bulk-49"
+          ],
+          [
+            "bulk-50",
+            "2026-10-14 01:00:00+00:00",
+            "0.050100",
+            "inc-bulk-50"
+          ],
+          [
+            "bulk-51",
+            "2026-10-14 01:00:00+00:00",
+            "0.051100",
+            "inc-bulk-51"
+          ],
+          [
+            "bulk-52",
+            "2026-10-14 01:00:00+00:00",
+            "0.052100",
+            "inc-bulk-52"
+          ],
+          [
+            "bulk-53",
+            "2026-10-14 01:00:00+00:00",
+            "0.053100",
+            "inc-bulk-53"
+          ],
+          [
+            "bulk-54",
+            "2026-10-14 01:00:00+00:00",
+            "0.054100",
+            "inc-bulk-54"
+          ],
+          [
+            "bulk-55",
+            "2026-10-14 01:00:00+00:00",
+            "0.055100",
+            "inc-bulk-55"
+          ],
+          [
+            "bulk-56",
+            "2026-10-14 01:00:00+00:00",
+            "0.056100",
+            "inc-bulk-56"
+          ],
+          [
+            "bulk-57",
+            "2026-10-14 01:00:00+00:00",
+            "0.057100",
+            "inc-bulk-57"
+          ],
+          [
+            "bulk-58",
+            "2026-10-14 01:00:00+00:00",
+            "0.058100",
+            "inc-bulk-58"
+          ],
+          [
+            "bulk-59",
+            "2026-10-14 01:00:00+00:00",
+            "0.059100",
+            "inc-bulk-59"
+          ],
+          [
+            "bulk-60",
+            "2026-10-14 01:00:00+00:00",
+            "0.060100",
+            "inc-bulk-60"
+          ],
+          [
+            "bulk-61",
+            "2026-10-14 01:00:00+00:00",
+            "0.061100",
+            "inc-bulk-61"
+          ],
+          [
+            "bulk-62",
+            "2026-10-14 01:00:00+00:00",
+            "0.062100",
+            "inc-bulk-62"
+          ],
+          [
+            "bulk-63",
+            "2026-10-14 01:00:00+00:00",
+            "0.063100",
+            "inc-bulk-63"
+          ],
+          [
+            "bulk-64",
+            "2026-10-14 01:00:00+00:00",
+            "0.064100",
+            "inc-bulk-64"
+          ],
+          [
+            "bulk-65",
+            "2026-10-14 01:00:00+00:00",
+            "0.065100",
+            "inc-bulk-65"
+          ],
+          [
+            "bulk-66",
+            "2026-10-14 01:00:00+00:00",
+            "0.066100",
+            "inc-bulk-66"
+          ],
+          [
+            "bulk-67",
+            "2026-10-14 01:00:00+00:00",
+            "0.067100",
+            "inc-bulk-67"
+          ],
+          [
+            "bulk-68",
+            "2026-10-14 01:00:00+00:00",
+            "0.068100",
+            "inc-bulk-68"
+          ],
+          [
+            "bulk-69",
+            "2026-10-14 01:00:00+00:00",
+            "0.069100",
+            "inc-bulk-69"
+          ],
+          [
+            "loose",
+            "2026-10-14 01:00:00+00:00",
+            "4.200000",
+            "inc-loose"
+          ],
+          [
+            "silent",
+            "2026-10-14 01:00:00+00:00",
+            null,
+            "inc-silent"
+          ],
+          [
+            "wf_1:worker",
+            "2026-10-14 01:00:00+00:00",
+            "0.500000",
+            "inc-wf_1:worker"
+          ],
+          [
+            "other",
+            "2026-10-14 01:00:00+00:00",
+            "3.000000",
+            "inc-other"
+          ],
+          [
+            "codex-root",
+            "2026-10-14 01:00:00+00:00",
+            "1.500000",
+            "inc-codex-root"
+          ]
+        ],
+        "projects": [
+          "proj-a",
+          "proj-b"
+        ],
+        "workflows": 1
+      }
+    },
+    "live_slice": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "13.580335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "15.0803350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "12.0803350000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.75,
+            "subagents_cost": 1.978501,
+            "total_cost": 2.728501
+          },
+          {
+            "id": "agent-b",
+            "self_cost": 0.250001,
+            "subagents_cost": 0.5,
+            "total_cost": 0.750001
+          },
+          {
+            "id": "root",
+            "self_cost": 3.958334,
+            "subagents_cost": 8.122001,
+            "total_cost": 12.080335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "agent-b",
+            "0.250001",
+            "0.500000",
+            "0.750001",
+            "inc-agent-b"
+          ],
+          [
+            "agent-a",
+            "0.750000",
+            "1.978501",
+            "2.728501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.958334",
+            "8.122001",
+            "12.080335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.75"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.75"
+          ]
+        ],
+        "own": [
+          [
+            "agent-b",
+            "2026-10-14 02:00:01+00:00",
+            "0.250001",
+            "inc-agent-b"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "message_only": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "8.543335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.5633350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "8.54333500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": []
+      },
+      "tree": {
+        "costs": [],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ]
+        ],
+        "own": [
+          [
+            "agent-c",
+            "2026-10-14 02:00:06+00:00",
+            "0.700000",
+            "inc-agent-c"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "midnight": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "8.543335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.5633350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "8.54333500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.7,
+            "subagents_cost": 2.681501,
+            "total_cost": 3.381501
+          },
+          {
+            "id": "agent-b",
+            "self_cost": 0.250001,
+            "subagents_cost": 1.2,
+            "total_cost": 1.450001
+          },
+          {
+            "id": "agent-c",
+            "self_cost": 0.7,
+            "subagents_cost": null,
+            "total_cost": 0.7
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 4.575001,
+            "total_cost": 8.543335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "agent-c",
+            "0.700000",
+            null,
+            "0.700000",
+            "inc-agent-c"
+          ],
+          [
+            "agent-b",
+            "0.250001",
+            "1.200000",
+            "1.450001",
+            "inc-agent-b"
+          ],
+          [
+            "agent-a",
+            "0.700000",
+            "2.681501",
+            "3.381501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "4.575001",
+            "8.543335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.28300000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.26300000000000"
+          ],
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ]
+        ],
+        "own": [
+          [
+            "agent-c",
+            "2026-10-14 02:00:05+00:00",
+            "0.700000",
+            "inc-agent-c"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "nothing_changed": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "8.543335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.5633350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "8.54333500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": []
+      },
+      "tree": {
+        "costs": [],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.200000000000000"
+          ]
+        ],
+        "own": [],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "subagent_spawn": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "13.990335"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "15.5103350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "12.4903350000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.75,
+            "subagents_cost": 2.378501,
+            "total_cost": 3.128501
+          },
+          {
+            "id": "agent-b",
+            "self_cost": 0.250001,
+            "subagents_cost": 0.9,
+            "total_cost": 1.150001
+          },
+          {
+            "id": "agent-c",
+            "self_cost": 0.4,
+            "subagents_cost": null,
+            "total_cost": 0.4
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 8.522001,
+            "total_cost": 12.490335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "agent-c",
+            "0.400000",
+            null,
+            "0.400000",
+            "inc-agent-c"
+          ],
+          [
+            "agent-b",
+            "0.250001",
+            "0.900000",
+            "1.150001",
+            "inc-agent-b"
+          ],
+          [
+            "agent-a",
+            "0.750000",
+            "2.378501",
+            "3.128501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "8.522001",
+            "12.490335",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.18000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.16000000000000"
+          ]
+        ],
+        "own": [
+          [
+            "agent-c",
+            "2026-10-14 02:00:03+00:00",
+            "0.400000",
+            "inc-agent-c"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 1
+      }
+    },
+    "two_roots_two_projects": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "13.590335"
+          ],
+          [
+            "proj-b",
+            "3.020000"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "15.1103350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "12.0903350000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-12",
+            1,
+            1,
+            "3.02000000000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a",
+          "proj-b"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a",
+          "proj-b"
+        ],
+        "roots": [
+          "root",
+          "other"
+        ],
+        "sessions": [
+          {
+            "id": "other",
+            "self_cost": 3.02,
+            "subagents_cost": null,
+            "total_cost": 3.02
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 8.122001,
+            "total_cost": 12.090335
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "root",
+            "3.968334",
+            "8.122001",
+            "12.090335",
+            "inc-root"
+          ],
+          [
+            "other",
+            "3.020000",
+            null,
+            "3.020000",
+            "inc-other"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.78000000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "2.76000000000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-15",
+            0,
+            0,
+            "0.0200000000000000"
+          ]
+        ],
+        "own": [
+          [
+            "root",
+            "2026-10-14 02:00:02+00:00",
+            "3.968334",
+            "inc-root"
+          ],
+          [
+            "other",
+            "2026-10-14 02:00:02+00:00",
+            "3.020000",
+            "inc-other"
+          ]
+        ],
+        "projects": [
+          "proj-a",
+          "proj-b"
+        ],
+        "workflows": 1
+      }
+    },
+    "visibility_flip": {
+      "derived": {
+        "projects": [
+          [
+            "proj-b",
+            "3.020000"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "11.2603350000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-12",
+            0,
+            0,
+            "3.02000000000000"
+          ]
+        ],
+        "workflows": []
+      },
+      "notified": {
+        "activity": [
+          "proj-b"
+        ],
+        "owners": [],
+        "projects": [
+          "proj-b"
+        ],
+        "roots": [
+          "other"
+        ],
+        "sessions": []
+      },
+      "tree": {
+        "costs": [],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-14",
+            1,
+            1,
+            "8.08033500000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-14",
+            0,
+            0,
+            "3"
+          ],
+          [
+            null,
+            "claude_code",
+            "2026-10-15",
+            1,
+            0,
+            "3.18000000000000"
+          ],
+          [
+            "proj-b",
+            "claude_code",
+            "2026-10-15",
+            0,
+            0,
+            "0.0200000000000000"
+          ]
+        ],
+        "own": [],
+        "projects": [
+          "proj-b"
+        ],
+        "workflows": 0
+      }
+    },
+    "workflow_runs": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "9.222235"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "12.2422350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "9.22223500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ],
+          [
+            "0.678900",
+            {
+              "1": 0.67,
+              "2": 0.008
+            }
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.7,
+            "subagents_cost": 3.359501,
+            "total_cost": 4.059501
+          },
+          {
+            "id": "plain-step",
+            "self_cost": 0.07,
+            "subagents_cost": 0.008,
+            "total_cost": 0.078
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 5.253901,
+            "total_cost": 9.222235
+          },
+          {
+            "id": "wf_2:helper",
+            "self_cost": 0.008,
+            "subagents_cost": null,
+            "total_cost": 0.008
+          },
+          {
+            "id": "wf_2:lead",
+            "self_cost": 0.6,
+            "subagents_cost": 0.078,
+            "total_cost": 0.678
+          },
+          {
+            "id": "wf_2:stray",
+            "self_cost": 0.0009,
+            "subagents_cost": null,
+            "total_cost": 0.0009
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "wf_2:helper",
+            "0.008000",
+            null,
+            "0.008000",
+            "inc-wf_2:helper"
+          ],
+          [
+            "plain-step",
+            "0.070000",
+            "0.008000",
+            "0.078000",
+            "inc-plain-step"
+          ],
+          [
+            "wf_2:lead",
+            "0.600000",
+            "0.078000",
+            "0.678000",
+            "inc-wf_2:lead"
+          ],
+          [
+            "wf_2:stray",
+            "0.000900",
+            null,
+            "0.000900",
+            "inc-wf_2:stray"
+          ],
+          [
+            "agent-a",
+            "0.700000",
+            "3.359501",
+            "4.059501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "5.253901",
+            "9.222235",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.878900000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.878900000000000"
+          ]
+        ],
+        "own": [
+          [
+            "plain-step",
+            "2026-10-14 01:00:00+00:00",
+            "0.070000",
+            "inc-plain-step"
+          ],
+          [
+            "wf_2:helper",
+            "2026-10-14 02:00:07+00:00",
+            "0.008000",
+            "inc-wf_2:helper"
+          ],
+          [
+            "wf_2:lead",
+            "2026-10-14 01:00:00+00:00",
+            "0.600000",
+            "inc-wf_2:lead"
+          ],
+          [
+            "wf_2:stray",
+            "2026-10-14 01:00:00+00:00",
+            "0.000900",
+            "inc-wf_2:stray"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 2
+      }
+    },
+    "workflows_after_capitals": {
+      "derived": {
+        "projects": [
+          [
+            "proj-a",
+            "9.232235"
+          ]
+        ],
+        "weeklies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-12",
+            3,
+            2,
+            "17.2522350000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-12",
+            2,
+            1,
+            "9.23223500000000"
+          ]
+        ],
+        "workflows": [
+          [
+            "0.500000",
+            {}
+          ],
+          [
+            "5.688900",
+            {
+              "1": 0.68,
+              "2": 0.008
+            }
+          ]
+        ]
+      },
+      "notified": {
+        "activity": [
+          "proj-a"
+        ],
+        "owners": [
+          "root"
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "roots": [
+          "root"
+        ],
+        "sessions": [
+          {
+            "id": "agent-a",
+            "self_cost": 0.7,
+            "subagents_cost": 3.369501,
+            "total_cost": 4.069501
+          },
+          {
+            "id": "root",
+            "self_cost": 3.968334,
+            "subagents_cost": 5.263901,
+            "total_cost": 9.232235
+          },
+          {
+            "id": "wf_2:lead",
+            "self_cost": 0.61,
+            "subagents_cost": 0.078,
+            "total_cost": 0.688
+          }
+        ]
+      },
+      "tree": {
+        "costs": [
+          [
+            "wf_2:lead",
+            "0.610000",
+            "0.078000",
+            "0.688000",
+            "inc-wf_2:lead"
+          ],
+          [
+            "agent-a",
+            "0.700000",
+            "3.369501",
+            "4.069501",
+            "inc-agent-a"
+          ],
+          [
+            "root",
+            "3.968334",
+            "5.263901",
+            "9.232235",
+            "inc-root"
+          ]
+        ],
+        "dailies": [
+          [
+            null,
+            "claude_code",
+            "2026-10-16",
+            1,
+            1,
+            "5.88890000000000"
+          ],
+          [
+            "proj-a",
+            "claude_code",
+            "2026-10-16",
+            0,
+            0,
+            "0.888900000000000"
+          ]
+        ],
+        "own": [
+          [
+            "wf_2:lead",
+            "2026-10-14 02:00:08+00:00",
+            "0.610000",
+            "inc-wf_2:lead"
+          ]
+        ],
+        "projects": [
+          "proj-a"
+        ],
+        "workflows": 2
+      }
+    }
+  },
+  "final": {
+    "daily": [
+      [
+        null,
+        "claude_code",
+        "2026-10-14",
+        1,
+        1,
+        "8.080335"
+      ],
+      [
+        "proj-a",
+        "claude_code",
+        "2026-10-14",
+        1,
+        1,
+        "5.080335"
+      ],
+      [
+        "proj-b",
+        "claude_code",
+        "2026-10-14",
+        0,
+        0,
+        "3.000000"
+      ],
+      [
+        null,
+        "claude_code",
+        "2026-10-15",
+        1,
+        0,
+        "3.283000"
+      ],
+      [
+        "proj-a",
+        "claude_code",
+        "2026-10-15",
+        1,
+        0,
+        "3.263000"
+      ],
+      [
+        "proj-b",
+        "claude_code",
+        "2026-10-15",
+        0,
+        0,
+        "0.020000"
+      ],
+      [
+        null,
+        "claude_code",
+        "2026-10-16",
+        1,
+        1,
+        "5.888900"
+      ],
+      [
+        "proj-a",
+        "claude_code",
+        "2026-10-16",
+        0,
+        0,
+        "0.888900"
+      ],
+      [
+        "proj-b",
+        "claude_code",
+        "2026-10-16",
+        1,
+        1,
+        "5.000000"
+      ],
+      [
+        null,
+        "codex",
+        "2026-10-14",
+        1,
+        1,
+        "1.500000"
+      ],
+      [
+        "proj-a",
+        "codex",
+        "2026-10-14",
+        1,
+        1,
+        "1.500000"
+      ]
+    ],
+    "projects": [
+      [
+        "proj-a",
+        "9.232235"
+      ],
+      [
+        "proj-b",
+        "8.020000"
+      ]
+    ],
+    "sessions": [
+      [
+        "WF_2:Shadow",
+        "5.000000",
+        null,
+        "5.000000",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "agent-a",
+        "0.700000",
+        "3.369501",
+        "4.069501",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "agent-b",
+        "0.250001",
+        "1.200000",
+        "1.450001",
+        "2026-10-14 02:00:01+00:00"
+      ],
+      [
+        "agent-c",
+        "0.700000",
+        null,
+        "0.700000",
+        "2026-10-14 02:00:06+00:00"
+      ],
+      [
+        "bulk-00",
+        "0.000100",
+        null,
+        "0.000100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-01",
+        "0.001100",
+        null,
+        "0.001100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-02",
+        "0.002100",
+        null,
+        "0.002100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-03",
+        "0.006100",
+        null,
+        "0.006100",
+        "2026-10-14 02:00:04+00:00"
+      ],
+      [
+        "bulk-04",
+        "0.004100",
+        null,
+        "0.004100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-05",
+        "0.005100",
+        null,
+        "0.005100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-06",
+        "0.006100",
+        null,
+        "0.006100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-07",
+        "0.007100",
+        null,
+        "0.007100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-08",
+        "0.008100",
+        null,
+        "0.008100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-09",
+        "0.009100",
+        null,
+        "0.009100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-10",
+        "0.010100",
+        null,
+        "0.010100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-11",
+        "0.011100",
+        null,
+        "0.011100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-12",
+        "0.012100",
+        null,
+        "0.012100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-13",
+        "0.013100",
+        null,
+        "0.013100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-14",
+        "0.014100",
+        null,
+        "0.014100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-15",
+        "0.015100",
+        null,
+        "0.015100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-16",
+        "0.016100",
+        null,
+        "0.016100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-17",
+        "0.017100",
+        null,
+        "0.017100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-18",
+        "0.018100",
+        null,
+        "0.018100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-19",
+        "0.019100",
+        null,
+        "0.019100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-20",
+        "0.020100",
+        null,
+        "0.020100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-21",
+        "0.021100",
+        null,
+        "0.021100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-22",
+        "0.022100",
+        null,
+        "0.022100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-23",
+        "0.023100",
+        null,
+        "0.023100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-24",
+        "0.024100",
+        null,
+        "0.024100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-25",
+        "0.025100",
+        null,
+        "0.025100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-26",
+        "0.026100",
+        null,
+        "0.026100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-27",
+        "0.027100",
+        null,
+        "0.027100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-28",
+        "0.028100",
+        null,
+        "0.028100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-29",
+        "0.029100",
+        null,
+        "0.029100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-30",
+        "0.030100",
+        null,
+        "0.030100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-31",
+        "0.031100",
+        null,
+        "0.031100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-32",
+        "0.032100",
+        null,
+        "0.032100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-33",
+        "0.033100",
+        null,
+        "0.033100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-34",
+        "0.034100",
+        null,
+        "0.034100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-35",
+        "0.035100",
+        null,
+        "0.035100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-36",
+        "0.036100",
+        null,
+        "0.036100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-37",
+        "0.037100",
+        null,
+        "0.037100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-38",
+        "0.038100",
+        null,
+        "0.038100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-39",
+        "0.039100",
+        null,
+        "0.039100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-40",
+        "0.040100",
+        null,
+        "0.040100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-41",
+        "0.041100",
+        null,
+        "0.041100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-42",
+        "0.042100",
+        null,
+        "0.042100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-43",
+        "0.043100",
+        null,
+        "0.043100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-44",
+        "0.044100",
+        null,
+        "0.044100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-45",
+        "0.045100",
+        null,
+        "0.045100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-46",
+        "0.046100",
+        null,
+        "0.046100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-47",
+        "0.047100",
+        null,
+        "0.047100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-48",
+        "0.048100",
+        null,
+        "0.048100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-49",
+        "0.049100",
+        null,
+        "0.049100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-50",
+        "0.050100",
+        null,
+        "0.050100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-51",
+        "0.051100",
+        null,
+        "0.051100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-52",
+        "0.052100",
+        null,
+        "0.052100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-53",
+        "0.053100",
+        null,
+        "0.053100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-54",
+        "0.054100",
+        null,
+        "0.054100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-55",
+        "0.055100",
+        null,
+        "0.055100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-56",
+        "0.056100",
+        null,
+        "0.056100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-57",
+        "0.057100",
+        null,
+        "0.057100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-58",
+        "0.058100",
+        null,
+        "0.058100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-59",
+        "0.059100",
+        null,
+        "0.059100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-60",
+        "0.060100",
+        null,
+        "0.060100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-61",
+        "0.061100",
+        null,
+        "0.061100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-62",
+        "0.062100",
+        null,
+        "0.062100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-63",
+        "0.063100",
+        null,
+        "0.063100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-64",
+        "0.064100",
+        null,
+        "0.064100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-65",
+        "0.065100",
+        null,
+        "0.065100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-66",
+        "0.066100",
+        null,
+        "0.066100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-67",
+        "0.067100",
+        null,
+        "0.067100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-68",
+        "0.068100",
+        null,
+        "0.068100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "bulk-69",
+        "0.069100",
+        null,
+        "0.069100",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "other",
+        "3.020000",
+        null,
+        "3.020000",
+        "2026-10-14 02:00:02+00:00"
+      ],
+      [
+        "plain-step",
+        "0.070000",
+        "0.008000",
+        "0.078000",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "root",
+        "3.968334",
+        "5.263901",
+        "9.232235",
+        "2026-10-14 02:00:02+00:00"
+      ],
+      [
+        "silent",
+        null,
+        null,
+        null,
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "wf_1:worker",
+        "0.500000",
+        null,
+        "0.500000",
+        "2026-10-14 01:00:00+00:00"
+      ],
+      [
+        "wf_2:helper",
+        "0.008000",
+        null,
+        "0.008000",
+        "2026-10-14 02:00:07+00:00"
+      ],
+      [
+        "wf_2:lead",
+        "0.610000",
+        "0.078000",
+        "0.688000",
+        "2026-10-14 02:00:08+00:00"
+      ],
+      [
+        "wf_2:stray",
+        "0.000900",
+        null,
+        "0.000900",
+        "2026-10-14 01:00:00+00:00"
+      ]
+    ],
+    "weekly": [
+      [
+        null,
+        "claude_code",
+        "2026-10-12",
+        3,
+        2,
+        "17.252235"
+      ],
+      [
+        "proj-a",
+        "claude_code",
+        "2026-10-12",
+        2,
+        1,
+        "9.232235"
+      ],
+      [
+        "proj-b",
+        "claude_code",
+        "2026-10-12",
+        1,
+        1,
+        "8.020000"
+      ],
+      [
+        null,
+        "codex",
+        "2026-10-12",
+        1,
+        1,
+        "1.500000"
+      ],
+      [
+        "proj-a",
+        "codex",
+        "2026-10-12",
+        1,
+        1,
+        "1.500000"
+      ]
+    ],
+    "workflows": [
+      [
+        "wf_1",
+        "0.500000",
+        {}
+      ],
+      [
+        "wf_2",
+        "5.688900",
+        {
+          "1": 0.68,
+          "2": 0.008
+        }
+      ]
+    ]
+  }
+}

@@ -217,7 +217,8 @@ def test_a_new_subagent_in_a_tree_reads_no_day_and_the_days_stay_exact(monkeypat
                         lambda roots: pytest.fail('a new session never reads every day of its tree'))
     reads = []
     original = statistics_prepare.prepare_daily
-    monkeypatch.setattr(statistics_prepare, 'prepare_daily', lambda key: reads.append(key) or original(key))
+    dailies = statistics_prepare.prepare_dailies
+    monkeypatch.setattr(statistics_prepare, 'prepare_dailies', lambda keys: reads.extend(keys) or dailies(keys))
     asyncio.run(run(batch))
     assert reads == []
     for row in DailyActivity.objects.all():

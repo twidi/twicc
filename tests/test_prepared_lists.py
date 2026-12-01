@@ -100,6 +100,46 @@ def test_each_list_length_compiles_once_up_to_the_limit(sessions):
     assert (len(long),) not in LINES._local.by_lengths
 
 
+@pytest.mark.parametrize('count', [prepared_queries.LIST_LENGTH_LIMIT + 1, 100, 128, 129, 266,
+                                   prepared_queries.PADDED_LIST_LIMIT])
+def test_a_long_list_shares_a_padded_shape_and_selects_what_the_queryset_selects(sessions, count):
+    session = sessions[0]
+    LINES._local.__dict__.pop('by_lengths', None)
+    SESSIONS._local.__dict__.pop('by_lengths', None)
+    # The existing lines last: the padding repeats a value that matches a row.
+    lines = [*range(1000, 1000 + count - 3), 5, 2, 2, 1]
+    expected = list(SessionItem.objects.filter(session_id=session.id, line_num__in=lines)
+                    .order_by('line_num').values_list('line_num', 'cost', 'timestamp', 'kind'))
+    assert [row[0] for row in expected] == [1, 2, 5]
+    _, sql = sql_of(lambda: LINES(session_id=session.id, lines=lines))
+    assert LINES(session_id=session.id, lines=lines) == expected
+    limit = prepared_queries.LIST_LENGTH_LIMIT
+    bucket = -(-count // limit) * limit
+    assert set(LINES._local.by_lengths) == {(bucket,)}
+    assert sql[0].count(', ') >= bucket - 1
+    # Every length of the same multiple reuses the shape.
+    shorter = lines[:-1] if count - 1 > bucket - limit else lines
+    compiled = LINES._local.by_lengths[(bucket,)]
+    LINES(session_id=session.id, lines=shorter)
+    assert LINES._local.by_lengths == {(bucket,): compiled}
+    # Strings too, and an update counts each row once.
+    ids = [*(f'missing-{index}' for index in range(count - 2)), sessions[1].id, session.id]
+    assert SESSIONS(ids=ids) == list(Session.objects.filter(pk__in=ids).order_by('id').values_list('id', 'provider'))
+    assert set(SESSIONS._local.by_lengths) == {(bucket,)}
+    assert BUMP({}, ids=ids) == 2
+
+
+def test_a_list_beyond_the_padded_limit_is_compiled_for_its_call_only(sessions):
+    session = sessions[0]
+    LINES._local.__dict__.pop('by_lengths', None)
+    lines = [*range(1000, 1000 + prepared_queries.PADDED_LIST_LIMIT), 3, 4]
+    expected = list(SessionItem.objects.filter(session_id=session.id, line_num__in=lines)
+                    .order_by('line_num').values_list('line_num', 'cost', 'timestamp', 'kind'))
+    assert LINES(session_id=session.id, lines=lines) == expected
+    assert [row[0] for row in expected] == [3, 4]
+    assert LINES._local.__dict__.get('by_lengths', {}) == {}
+
+
 def test_a_bytes_list_matches_binary_digests(content_row_factory):
     rows = [content_row_factory(f'digest {index}', False) for index in range(3)]
     digests = [bytes(row.sha256) for row in rows]
@@ -177,3 +217,22 @@ def test_a_field_cannot_be_both_written_and_an_expression():
     with pytest.raises(ValueError):
         PreparedUpdate(lambda ids: Session.objects.filter(pk__in=ids), ('content_state_epoch',),
                        expressions={'content_state_epoch': lambda: F('content_state_epoch') + 1}, ids=PreparedList(str))
+
+
+def test_a_long_list_of_choice_values_is_sent_as_their_plain_values(sessions):
+    """A list sent at once converts its values as one by one: text choices as their text."""
+    from twicc.core.models import SessionType
+
+    session = sessions[0]
+    kinds = PreparedValues(
+        lambda session_id, kinds: SessionItem.objects.filter(session_id=session_id, kind__in=kinds)
+        .order_by('line_num').values_list('line_num'),
+        session_id='\0s', kinds=PreparedList(str),
+    )
+    wanted = [SessionType.SESSION, *(f'kind-{index}' for index in range(80)), 'assistant_message']
+    assert kinds(session_id=session.id, kinds=wanted) == list(
+        SessionItem.objects.filter(session_id=session.id, kind__in=wanted).order_by('line_num').values_list('line_num'))
+    compiled = kinds._local.by_lengths[(128,)]
+    params = kinds._params(compiled, kinds._values({'session_id': session.id, 'kinds': wanted})[0])
+    assert 'session' in params and 'kind-79' in params
+    assert {type(param) for param in params} == {str}

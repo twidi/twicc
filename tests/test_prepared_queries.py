@@ -1,15 +1,15 @@
 """Prepared queries return exactly what their QuerySet returns, and refuse a changing shape."""
 
 import threading
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 import pytest
 from django.db.models import F
 from django.utils import timezone
 
-from twicc.core.models import Project, Session, SessionHistoryFact, SessionItem, SessionItemContent
-from twicc.core.prepared_queries import PreparedModels, PreparedUpdate, PreparedValues
+from twicc.core.models import DailyActivity, Project, Session, SessionHistoryFact, SessionItem, SessionItemContent
+from twicc.core.prepared_queries import PreparedList, PreparedModels, PreparedUpdate, PreparedValues
 
 pytestmark = pytest.mark.django_db
 
@@ -174,7 +174,19 @@ def test_calls_must_name_exactly_their_values(sessions):
     # A sample Django never sends: the shape would ignore its value.
     (PreparedValues(lambda line: SessionItem.objects.filter(line_num__lt=line, pk__in=[]).values_list('line_num'),
                     line=987654321), Exception),
-    (PreparedValues(lambda when: SessionItem.objects.filter(timestamp=when).values_list('line_num'), when=NOW), TypeError),
+    # A naive datetime (Django would guess its zone), or a datetime compared on a date field (sent as a date).
+    (PreparedValues(lambda when: SessionItem.objects.filter(timestamp=when).values_list('line_num'),
+                    when=NOW.replace(tzinfo=None)), TypeError),
+    (PreparedValues(lambda when: DailyActivity.objects.filter(date=when).values_list('id'), when=NOW), ValueError),
+    # A value derived from a sample would be a constant of the shape: the sample's value sent at every call.
+    (PreparedValues(lambda line: SessionItem.objects.filter(line_num__gte=line, group_head__lt=line + 1)
+                    .values_list('line_num'), line=987654321), ValueError),
+    (PreparedValues(lambda start: SessionItem.objects.filter(timestamp__gte=start, timestamp__lt=start + timedelta(days=1))
+                    .values_list('line_num'), start=NOW), ValueError),
+    (PreparedValues(lambda ids: SessionItem.objects.filter(line_num__in=ids, group_head__in=[ids[0] + 10**7])
+                    .values_list('line_num'), ids=PreparedList(int)), ValueError),
+    (PreparedUpdate(lambda kind: SessionItem.objects.filter(kind=kind, message_id=f'{kind}-id'), ('cost',),
+                    kind='\0k'), ValueError),
     # Not the prepared model, or not its own fields.
     (PreparedModels(Session, lambda line: SessionItem.objects.filter(line_num=line), line=987654321), ValueError),
     (PreparedModels(SessionItem, lambda line: SessionItem.objects.filter(line_num=line).values_list('kind', 'line_num'),
@@ -184,4 +196,45 @@ def test_calls_must_name_exactly_their_values(sessions):
 ])
 def test_a_shape_that_cannot_be_prepared_is_refused(sessions, prepared, error):
     with pytest.raises(error):
-        prepared._compiled()
+        prepared._compiled((2,) if prepared._lists else ())
+
+
+WINDOW = PreparedValues(
+    lambda session_id, start, end: SessionItem.objects.filter(
+        session_id=session_id, timestamp__gte=start, timestamp__lt=end).order_by('line_num').values_list('line_num'),
+    session_id='\0s', start=datetime(2000, 1, 1, tzinfo=UTC), end=datetime(2000, 1, 2, tzinfo=UTC),
+)
+DAYS = PreparedValues(
+    lambda provider, first, last: DailyActivity.objects.filter(
+        provider=provider, date__gte=first, date__lt=last).order_by('date').values_list('date', 'cost'),
+    provider='\0p', first=date(2000, 1, 1), last=date(2000, 1, 2),
+)
+
+
+def test_temporal_values_select_what_the_queryset_selects(sessions):
+    session = sessions[0]
+    # Bounds in UTC and in another zone (Django sends them in UTC), on and between the item timestamps.
+    paris = dt_timezone(timedelta(hours=1))
+    for start, end in ((NOW, NOW + timedelta(seconds=3)), (NOW + timedelta(seconds=1, microseconds=1), NOW + timedelta(days=1)),
+                       ((NOW + timedelta(seconds=2)).astimezone(paris), (NOW + timedelta(seconds=5)).astimezone(paris))):
+        expected = list(SessionItem.objects.filter(session_id=session.id, timestamp__gte=start, timestamp__lt=end)
+                        .order_by('line_num').values_list('line_num'))
+        assert WINDOW(session_id=session.id, start=start, end=end) == expected
+        assert expected
+    project = session.project
+    for day, cost in ((date(2026, 10, 14), '1.5'), (date(2026, 10, 15), '2'), (date(2026, 10, 16), '3')):
+        DailyActivity.objects.create(project=project, provider='codex', date=day, cost=Decimal(cost))
+    for first, last in ((date(2026, 10, 14), date(2026, 10, 16)), (date(2026, 10, 15), date(2026, 10, 17))):
+        assert DAYS(provider='codex', first=first, last=last) == list(DailyActivity.objects.filter(
+            provider='codex', date__gte=first, date__lt=last).order_by('date').values_list('date', 'cost'))
+
+
+@pytest.mark.parametrize('call', [
+    lambda session: WINDOW(session_id=session, start=NOW.replace(tzinfo=None), end=NOW),  # naive
+    lambda session: WINDOW(session_id=session, start=NOW.date(), end=NOW),  # a date for a datetime
+    lambda session: WINDOW(session_id=session, start=str(NOW), end=NOW),
+    lambda session: DAYS(provider='codex', first=NOW, last=date(2026, 1, 1)),  # a datetime for a date
+])
+def test_temporal_values_of_another_kind_are_refused(sessions, call):
+    with pytest.raises(TypeError):
+        call(sessions[0].id)

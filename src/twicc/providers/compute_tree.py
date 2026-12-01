@@ -5,6 +5,7 @@ from typing import NamedTuple
 from django.db.models import Q
 
 from twicc.core.models import AgentLink, Session, SessionType
+from twicc.core.prepared_queries import PreparedList, PreparedValues
 
 
 class NativeTreeError(ValueError):
@@ -18,6 +19,34 @@ class NativeTree(NamedTuple):
     source_levels: tuple[tuple[str, ...], ...] = ()
 
 
+# The reads of every tree load (each statistics batch, each tree compute selection), compiled once
+# (``twicc.core.prepared_queries``). Their rows go to sets and dicts: no ordering.
+_PARENT = PreparedValues(
+    lambda session_id: Session.objects.filter(pk=session_id).order_by().values_list('parent_session_id'),
+    session_id='\0prepared-session',
+)
+_CHILDREN = PreparedValues(
+    lambda parents: Session.objects.filter(parent_session_id__in=parents).order_by().values_list('id'),
+    parents=PreparedList(str),
+)
+_LAUNCHERS = PreparedValues(
+    lambda agents: AgentLink.objects.filter(agent_id__in=agents).values_list('agent_id', 'session_id'),
+    agents=PreparedList(str),
+)
+_MTIMES = PreparedValues(
+    lambda ids: Session.objects.filter(pk__in=ids).order_by().values_list('id', 'mtime'), ids=PreparedList(str),
+)
+
+
+def _parent_session_id(session_id: str) -> str | None:
+    if not isinstance(session_id, str):
+        return Session.objects.values_list('parent_session_id', flat=True).get(pk=session_id)
+    rows = _PARENT(session_id=session_id)
+    if not rows:
+        raise Session.DoesNotExist('Session matching query does not exist.')
+    return rows[0][0]
+
+
 def resolve_native_root(session_id: str) -> str:
     """Follow native membership only; separately spawned sessions remain roots."""
     seen = set()
@@ -25,7 +54,7 @@ def resolve_native_root(session_id: str) -> str:
         if session_id in seen:
             raise NativeTreeError(f'Native membership cycle at {session_id}')
         seen.add(session_id)
-        parent = Session.objects.values_list('parent_session_id', flat=True).get(pk=session_id)
+        parent = _parent_session_id(session_id)
         if parent is None:
             return session_id
         session_id = parent
@@ -62,21 +91,24 @@ def resolve_native_roots(session_ids) -> dict[str, str]:
     return {sid: resolved[sid] for sid in candidates if resolved.get(sid) is not None}
 
 
-def load_native_tree(root_id: str) -> NativeTree:
-    """Reload database membership and sort deepest known launcher children first."""
+def native_tree_links(root_id: str) -> tuple[set[str], dict[str, str]]:
+    """The members of a native root and their validated launcher parents (a member without one has none).
+
+    The first half of :func:`load_native_tree`, which orders them with :func:`order_native_tree`.
+    """
     if resolve_native_root(root_id) != root_id:
         raise NativeTreeError(f'{root_id} is not a native root')
     members = {root_id}
     frontier = {root_id}
     while frontier:
-        children = set(Session.objects.filter(parent_session_id__in=frontier).values_list('id', flat=True))
+        children = {row[0] for row in _CHILDREN(parents=frontier)}
         if children & members:
             raise NativeTreeError(f'Native membership cycle in {root_id}')
         members.update(children)
         frontier = children
 
     parents = {}
-    for child, parent in AgentLink.objects.filter(agent_id__in=members).values_list('agent_id', 'session_id'):
+    for child, parent in _LAUNCHERS(agents=members):
         if child == root_id and parent not in members:
             # Independently spawned roots keep their own native boundary.
             continue
@@ -85,7 +117,18 @@ def load_native_tree(root_id: str) -> NativeTree:
         if child in parents and parents[child] != parent:
             raise NativeTreeError(f'Conflicting launcher parents for {child}')
         parents[child] = parent
+    return members, parents
 
+
+def load_native_tree(root_id: str) -> NativeTree:
+    """Reload database membership and sort deepest known launcher children first."""
+    members, parents = native_tree_links(root_id)
+    return order_native_tree(root_id, members, parents, dict(_MTIMES(ids=members)))
+
+
+def order_native_tree(root_id: str, members: set[str], parents: dict[str, str],
+                      mtimes: dict[str, float]) -> NativeTree:
+    """Sort the members of :func:`native_tree_links` deepest known launcher children first."""
     depths = {root_id: 0}
     for member in sorted(members):
         path = []
@@ -102,7 +145,6 @@ def load_native_tree(root_id: str) -> NativeTree:
             depth += 1
             depths[child] = depth
 
-    mtimes = dict(Session.objects.filter(pk__in=members).values_list('id', 'mtime'))
     ordered = tuple(sorted(members - {root_id}, key=lambda sid: (-depths[sid], -mtimes[sid], sid)))
     levels = tuple(
         tuple(sid for sid in ordered if depths[sid] == depth)
