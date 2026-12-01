@@ -4590,6 +4590,7 @@
     "backend.file_tree.path_required": "Query-Parameter 'path' fehlt",
     "backend.file_tree.path_outside_allowed": "Der Pfad liegt außerhalb der erlaubten Verzeichnisse",
     "backend.file_tree.directory_missing": "Verzeichnis nicht gefunden",
+    "backend.file_tree.directory_unreadable": "Dieses Verzeichnis kann nicht gelesen werden: {reason}",
     "backend.git.uncommitted_files": "Nicht committete Dateien",
     "backend.git.commit_files": "Commit {hash}",
     "backend.updates.stop_then_run": "Stoppe TwiCC und führe dann aus:",

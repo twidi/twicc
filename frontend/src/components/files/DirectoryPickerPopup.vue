@@ -1,5 +1,4 @@
 <script setup>
-import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 /**
  * DirectoryPickerPopup - A popup file tree for selecting directories.
  *
@@ -25,6 +24,7 @@ import { ref, watch, nextTick, useId, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { apiFetch } from '../../utils/api'
+import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from './FileTreePanel.vue'
 import { usePopupMotion } from '../../composables/usePopupMotion'
 
@@ -71,13 +71,7 @@ async function fetchTree(dirPath) {
     const res = await apiFetch(
         `/api/directory-tree/?path=${encodeURIComponent(dirPath)}&directories_only=1${hidden}`
     )
-    if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw Object.assign(new Error(data.error || ''), {
-            uiMessage: remoteUiMessage(data, data.error || localUiMessage('files.errors.loadDirectory')),
-        })
-    }
-    return await res.json()
+    return await readDirectoryListing(res)
 }
 
 /**

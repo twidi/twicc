@@ -23,6 +23,7 @@ import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { apiFetch } from '../../utils/api'
+import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from './FileTreePanel.vue'
 import { deriveFileRoots, getWorktreeParent } from '../../utils/projectRoots'
 import { usePopupMotion } from '../../composables/usePopupMotion'
@@ -150,8 +151,7 @@ async function lazyLoadDir(path) {
     const res = await apiFetch(
         `${apiPrefix.value}/directory-tree/?path=${encodeURIComponent(path)}${optionsQuery()}`
     )
-    if (!res.ok) return null
-    return await res.json()
+    return await readDirectoryListing(res)
 }
 
 /**

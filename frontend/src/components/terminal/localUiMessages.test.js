@@ -11,6 +11,7 @@ import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { isSnippetGroup, getGroupItems, flattenGroupedEntries } from '../../utils/snippetGroups.js'
 import { extractPlaceholders } from '../../utils/snippetPlaceholders.js'
+import { readDirectoryListing } from '../../utils/directoryListing.js'
 
 // These rendering tests exercise both catalogs; production loads them on demand.
 await loadLocaleMessages('pt-BR')
@@ -18,7 +19,7 @@ await loadLocaleMessages('pt-BR')
 const sourceOf = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
 async function fixture(file, options = {}) {
     const compiled = compileScript(parse(sourceOf(file)).descriptor, { id: 'locale-review-test' }).content
-    const dependencies = { ...Vue, useI18n, localUiMessage, resolveUiMessage, remoteUiMessage, isSnippetGroup, getGroupItems, flattenGroupedEntries, extractPlaceholders,
+    const dependencies = { ...Vue, useI18n, localUiMessage, resolveUiMessage, remoteUiMessage, isSnippetGroup, getGroupItems, flattenGroupedEntries, extractPlaceholders, readDirectoryListing,
         apiFetch: options.fetch ?? (async () => { throw Error('Unexpected request') }),
         useTerminalConfigStore: () => options.store ?? { combos: [], snippets: {} },
         useRoute: () => ({ query: {} }), useDataStore: () => ({}), useWorkspacesStore: () => ({}),

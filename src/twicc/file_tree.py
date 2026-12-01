@@ -4,9 +4,12 @@ Extracted from views.py to keep views as thin HTTP wrappers.
 """
 
 import os
+import stat
 import subprocess
+import time
 from collections import deque
 
+import psutil
 from django.http import Http404, JsonResponse
 
 from twicc.core.models import Project, Session
@@ -15,6 +18,70 @@ from twicc.git import read_only_git_env
 from twicc.roots import allowed_base_dirs
 
 NODE_THRESHOLD = 200  # Max cumulative nodes before stopping expansion
+# Max time spent reading directories ahead of the requested one. Checked between
+# two directories: a read already started cannot be interrupted.
+READ_AHEAD_SECONDS = 1.0
+
+# Filesystems where reading one directory can be very expensive (a Borg mount
+# loads a whole archive) or can hang (a remote host). Any ``fuse*`` type counts
+# too, except ``fuseblk`` (local NTFS or exFAT disks).
+SLOW_FILESYSTEM_TYPES = frozenset({
+    "9p", "afpfs", "afs", "ceph", "cifs", "macfuse", "nfs", "nfs4", "osxfuse",
+    "smb3", "smbfs", "webdav",
+})
+
+
+def _is_slow_filesystem_type(fstype):
+    if fstype == "fuseblk":
+        return False
+    return fstype.startswith("fuse") or fstype in SLOW_FILESYSTEM_TYPES
+
+
+def _mounted_filesystems():
+    """Return {mount point: filesystem type}. Reads the mount table only."""
+    try:
+        return {part.mountpoint: part.fstype for part in psutil.disk_partitions(all=True)}
+    except OSError:
+        return {}
+
+
+def _is_on_slow_filesystem(real_path, mounts):
+    """Tell whether a resolved path lives on a FUSE or network filesystem."""
+    current = real_path
+    while True:
+        if current in mounts:
+            return _is_slow_filesystem_type(mounts[current])
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
+def check_directory(dir_path, missing_error):
+    """Return an error response when ``dir_path`` is not a usable directory.
+
+    ``missing_error`` is the payload for an absent path. Any other failure (dead
+    mount, permission) reports its reason. Blocking: a stat on a slow mount can
+    take minutes, so never call it on the event loop or the shared thread.
+    """
+    try:
+        mode = os.stat(dir_path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return JsonResponse(missing_error, status=404)
+    except OSError as error:
+        return unreadable_directory_response(error)
+    if not stat.S_ISDIR(mode):
+        return JsonResponse(missing_error, status=404)
+    return None
+
+
+def unreadable_directory_response(error):
+    """Build the error response for a directory the OS refuses to read."""
+    reason = error.strerror or str(error)
+    return JsonResponse(
+        ui_error(f"Cannot read this directory: {reason}", 'backend.file_tree.directory_unreadable', {'reason': reason}),
+        status=403 if isinstance(error, PermissionError) else 503,
+    )
 
 
 def validate_path(project_id, dir_path, session_id=None):
@@ -33,6 +100,9 @@ def validate_path(project_id, dir_path, session_id=None):
 
     Returns (session, dir_path, error_response) where error_response is None on success.
     Session is None when no session_id is provided.
+
+    Does not touch the filesystem for ``dir_path``: callers run
+    :func:`check_directory` off the shared thread.
     """
     try:
         project = Project.objects.get(id=project_id)
@@ -74,9 +144,6 @@ def validate_path(project_id, dir_path, session_id=None):
             ui_error('Path is outside the allowed directories', 'backend.file_tree.path_outside_allowed'), status=403
         )
 
-    if not os.path.isdir(dir_path):
-        return session, dir_path, JsonResponse(ui_error('Directory not found', 'backend.file_tree.directory_missing'), status=404)
-
     return session, dir_path, None
 
 
@@ -99,6 +166,11 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
     Directories with "loaded": false have no children — the frontend should
     fetch them on demand by calling the endpoint with their path.
     The root-level "is_git" flag indicates if the directory is in a git repo.
+
+    The requested directory is always read in full; its failure raises OSError.
+    Subdirectories are read ahead only within the node and time budgets, and
+    never on a FUSE or network filesystem. One that cannot be read stays a
+    "loaded": false stub: requesting it reports the reason.
     """
     # ── Git-ignore filtering ─────────────────────────────────────────────────
     # Detect whether we're in a git repo. If so, we'll use "git check-ignore"
@@ -116,7 +188,7 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
         )
         if result.returncode == 0:
             git_root = result.stdout.strip()
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, OSError):
         pass
 
     def filter_gitignored(abs_paths):
@@ -150,24 +222,27 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
         Directories are sorted first (case-insensitive), then files.
         """
         entries = []
-        try:
-            with os.scandir(abs_dir_path) as it:
-                for entry in it:
-                    if not show_hidden and entry.name.startswith("."):
-                        continue
-                    entries.append(entry)
-        except PermissionError:
-            return []
+        with os.scandir(abs_dir_path) as it:
+            for entry in it:
+                if not show_hidden and entry.name.startswith("."):
+                    continue
+                entries.append(entry)
 
         if not entries:
             return []
+
+        def is_directory(entry):
+            try:
+                return entry.is_dir(follow_symlinks=False)
+            except OSError:
+                return False
 
         # Filter gitignored entries in a single batch call
         if git_root and not show_ignored:
             # Build absolute paths for check-ignore; add trailing / for dirs
             path_map = {}
             for entry in entries:
-                check_path = entry.path + "/" if entry.is_dir(follow_symlinks=False) else entry.path
+                check_path = entry.path + "/" if is_directory(entry) else entry.path
                 path_map[check_path] = entry
             not_ignored = filter_gitignored(list(path_map.keys()))
             entries = [path_map[p] for p in not_ignored]
@@ -175,8 +250,7 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
         # Sort: directories first, then files, both alphabetically case-insensitive
         result = []
         for entry in entries:
-            is_dir = entry.is_dir(follow_symlinks=False)
-            result.append((entry.name, "directory" if is_dir else "file"))
+            result.append((entry.name, "directory" if is_directory(entry) else "file"))
         result.sort(key=lambda x: (0 if x[1] == "directory" else 1, x[0].lower()))
         if directories_only:
             result = [(name, typ) for name, typ in result if typ == "directory"]
@@ -196,35 +270,48 @@ def get_directory_tree(dir_path, show_hidden=False, show_ignored=False, director
         "children": [],
     }
     node_count = 0
+    mounts = _mounted_filesystems()
+    deadline = time.monotonic() + READ_AHEAD_SECONDS
 
-    # Queue entries: (absolute_path, tree_node_to_populate)
+    def make_stub(node):
+        node["loaded"] = False
+        del node["children"]
+
+    # Queue entries: (absolute_path, resolved_path, tree_node_to_populate)
     expand_queue = deque()
-    expand_queue.append((dir_path, tree))
+    expand_queue.append((dir_path, os.path.realpath(dir_path), tree))
 
     while expand_queue:
-        current_abs_path, current_node = expand_queue.popleft()
+        current_abs_path, current_real_path, current_node = expand_queue.popleft()
+        is_root = current_node is tree
 
-        # If the budget was exhausted after this node was queued, convert it
+        # If a budget was exhausted after this node was queued, convert it
         # to a stub — don't waste I/O reading its children.
-        if node_count > NODE_THRESHOLD:
-            current_node["loaded"] = False
-            del current_node["children"]
+        if not is_root and (node_count > NODE_THRESHOLD or time.monotonic() > deadline):
+            make_stub(current_node)
             continue
 
-        children_entries = list_directory(current_abs_path)
+        try:
+            children_entries = list_directory(current_abs_path)
+        except OSError:
+            if is_root:
+                raise
+            make_stub(current_node)
+            continue
 
         for name, entry_type in children_entries:
             node_count += 1
 
             if entry_type == "directory":
                 child_abs_path = os.path.join(current_abs_path, name)
-                if node_count <= NODE_THRESHOLD:
+                child_real_path = os.path.join(current_real_path, name)
+                if node_count <= NODE_THRESHOLD and not _is_on_slow_filesystem(child_real_path, mounts):
                     # Budget available: create as loaded, queue for expansion
                     child_node = {"name": name, "type": "directory", "loaded": True, "children": []}
                     current_node["children"].append(child_node)
-                    expand_queue.append((child_abs_path, child_node))
+                    expand_queue.append((child_abs_path, child_real_path, child_node))
                 else:
-                    # Budget exhausted: stub, no expansion
+                    # Budget exhausted or slow filesystem: stub, no expansion
                     current_node["children"].append({"name": name, "type": "directory", "loaded": False})
             else:
                 current_node["children"].append({"name": name, "type": "file"})

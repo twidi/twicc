@@ -37,6 +37,8 @@
 
 import { ref, computed, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
+import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
+import { readDirectoryListing } from '../../utils/directoryListing'
 import { getIconUrl, getFileIconId, getFolderIconId } from '../../utils/fileIcons'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import GitStatusBadge from '../ui/GitStatusBadge.vue'
@@ -208,6 +210,8 @@ const isOpen = ref(
     props.isRoot || props.allOpen || props.mode === 'git' || (props.node.type === 'directory' && props.revealedPaths.has(compact.value.effectivePath))
 )
 const isLoading = ref(false)
+// Why the last lazy listing of this directory failed; null otherwise.
+const loadError = ref(null)
 
 // React to revealedPaths changes: open this node if its effective path appears in the set
 watch(
@@ -241,6 +245,7 @@ async function toggleOpen() {
     // In git mode all data is already loaded, so skip the API call.
     if (!isOpen.value && effectiveNode.loaded === false && props.mode !== 'git') {
         isLoading.value = true
+        loadError.value = null
         try {
             let data
             if (props.lazyLoadFn) {
@@ -249,17 +254,16 @@ async function toggleOpen() {
                 const res = await apiFetch(
                     `${apiPrefix.value}/directory-tree/?path=${encodeURIComponent(effectivePath)}${props.extraQuery}`
                 )
-                if (res.ok) {
-                    data = await res.json()
-                }
+                data = await readDirectoryListing(res)
             }
             if (data) {
                 // Mutate the node in-place: inject fetched children
                 effectiveNode.children = data.children || []
                 effectiveNode.loaded = true
             }
-        } catch {
-            // Silently fail — the folder just won't open
+        } catch (error) {
+            // The directory opens on the reason; closing and reopening retries.
+            loadError.value = error.uiMessage || localUiMessage('files.errors.loadDirectory')
         } finally {
             isLoading.value = false
         }
@@ -404,6 +408,15 @@ function onTouchEnd(event) {
             <GitStatusBadge v-if="mode === 'git' && node.type === 'file'" :node="node" class="git-meta" />
         </div>
 
+        <div
+            v-if="isOpen && loadError && compact.effectiveNode.loaded === false"
+            class="node-load-error"
+            role="alert"
+            :style="{ '--level': depth + 1 }"
+        >
+            {{ resolveUiMessage(loadError) }}
+        </div>
+
         <!-- Children (only rendered when directory is open) -->
         <div
             v-if="isOpen && compact.effectiveNode.type === 'directory' && visibleChildren.length"
@@ -452,6 +465,14 @@ function onTouchEnd(event) {
     display: flex;
     flex-direction: column;
     align-items: stretch;
+}
+
+/* Why a directory could not be listed. Indented like a child of that directory. */
+.node-load-error {
+    padding: var(--wa-space-3xs) var(--wa-space-xs) var(--wa-space-3xs) calc(var(--level) * var(--wa-space-m) + var(--wa-space-2xs));
+    color: var(--wa-color-danger-on-quiet);
+    font-size: var(--wa-font-size-s);
+    white-space: nowrap;
 }
 
 .node-label {

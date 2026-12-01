@@ -3,6 +3,7 @@ import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { changeAffectsHtmlPage } from '../../inline-artifacts/fileRelevance.js'
 import { ref, computed, watch, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { apiFetch } from '../../utils/api'
+import { readDirectoryListing } from '../../utils/directoryListing'
 import { useFileBrowserLayout } from '../../composables/useFileBrowserLayout'
 import { usePanelContentFocus } from '../../composables/usePanelContentFocus'
 import FileTreePanel from './FileTreePanel.vue'
@@ -405,15 +406,14 @@ async function doSearch(query) {
 
 /**
  * Lazy-load callback for scrollToPath: fetches a directory's children.
- * Returns { children: [...] } on success, null on failure.
+ * Returns { children: [...] }; throws with the reason when the listing fails.
  */
 async function lazyLoadDir(path) {
     if (!resolvedApiPrefix.value) return null
     const res = await apiFetch(
         `${resolvedApiPrefix.value}/directory-tree/?path=${encodeURIComponent(path)}${optionsQuery()}`
     )
-    if (!res.ok) return null
-    return await res.json()
+    return await readDirectoryListing(res)
 }
 
 // ─── Lazy init ───────────────────────────────────────────────────────────────

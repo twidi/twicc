@@ -96,6 +96,10 @@ REPLY_WAITS = WaitPool("twicc-reply-wait", max_workers=64)
 # Android push alone can run 64 deliveries at once, hence the higher limit.
 EXTERNAL_WAITS = WaitPool("twicc-wait", max_workers=128)
 
+# File browser listings. Reading a directory on a FUSE or network mount can take
+# minutes (a Borg archive loads in full on first access).
+DIRECTORY_WAITS = WaitPool("twicc-directory", max_workers=16)
+
 # DNS lookups TwiCC resolves itself (artifact network broker, MCP webhook and
 # client-metadata addresses). A cancelled lookup keeps its thread until the
 # resolver gives up: a page that keeps aborting fetches to slow-DNS hosts can

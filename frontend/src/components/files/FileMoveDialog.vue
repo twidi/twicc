@@ -4,6 +4,7 @@ import { ref, useId, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { apiFetch } from '../../utils/api'
+import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from './FileTreePanel.vue'
 
 const { t } = useI18n()
@@ -97,10 +98,7 @@ async function lazyLoadDir(path) {
     const res = await apiFetch(
         `${props.apiPrefix}/directory-tree/?path=${encodeURIComponent(path)}&directories_only=1`
     )
-    if (res.ok) {
-        return await res.json()
-    }
-    return null
+    return await readDirectoryListing(res)
 }
 
 function onDirSelect(pathFromTree) {

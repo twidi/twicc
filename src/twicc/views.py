@@ -26,6 +26,7 @@ import orjson
 from twicc import search
 from twicc.core.content_storage.readers import effective_current, iter_matching_items, aload_current
 from twicc.agent.registry import get_agent_manager_registry
+from twicc.blocking_waits import DIRECTORY_WAITS
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
 from twicc.core.models import ArtifactBookmark, ArtifactNetworkDenial, Command, DailyActivity, PinMode, Project, Session, SessionItem, SessionType, ToolResultLink, UsageSnapshot, WeeklyActivity, Workflow
 from twicc.core.serializers import (
@@ -2084,7 +2085,7 @@ async def directory_tree(request, project_id, session_id=None):
     Works at project level (/api/projects/<id>/directory-tree/)
     or session level (/api/projects/<id>/sessions/<session_id>/directory-tree/).
     """
-    from twicc.file_tree import get_directory_tree, validate_path
+    from twicc.file_tree import validate_path
 
     session, dir_path, error = await sync_to_async(validate_path)(
         project_id, request.GET.get("path"), session_id=session_id
@@ -2095,10 +2096,26 @@ async def directory_tree(request, project_id, session_id=None):
     show_hidden = request.GET.get("show_hidden") == "1"
     show_ignored = request.GET.get("show_ignored") == "1"
 
-    tree = await asyncio.to_thread(
-        get_directory_tree, dir_path, show_hidden=show_hidden, show_ignored=show_ignored
+    return await _directory_tree_response(
+        dir_path, ui_error('Directory not found', 'backend.file_tree.directory_missing'),
+        show_hidden=show_hidden, show_ignored=show_ignored,
     )
-    return JsonResponse(tree)
+
+
+async def _directory_tree_response(dir_path, missing_error, **options):
+    """Check and list ``dir_path`` off the event loop; report why it cannot be read."""
+    from twicc.file_tree import check_directory, get_directory_tree, unreadable_directory_response
+
+    def build():
+        error = check_directory(dir_path, missing_error)
+        if error:
+            return error
+        try:
+            return JsonResponse(get_directory_tree(dir_path, **options))
+        except OSError as exc:
+            return unreadable_directory_response(exc)
+
+    return await DIRECTORY_WAITS.run(build)
 
 
 async def file_search(request, project_id, session_id=None):
@@ -2107,10 +2124,16 @@ async def file_search(request, project_id, session_id=None):
     Works at project level (/api/projects/<id>/file-search/)
     or session level (/api/projects/<id>/sessions/<session_id>/file-search/).
     """
-    from twicc.file_tree import search_files, validate_path
+    from twicc.file_tree import check_directory, search_files, validate_path
 
     session, dir_path, error = await sync_to_async(validate_path)(
         project_id, request.GET.get("path"), session_id=session_id
+    )
+    if error:
+        return error
+
+    error = await DIRECTORY_WAITS.run(
+        check_directory, dir_path, ui_error('Directory not found', 'backend.file_tree.directory_missing')
     )
     if error:
         return error
@@ -2181,8 +2204,6 @@ async def standalone_directory_tree(request):
     inside git repos are not hidden by .gitignore rules (the user needs to see
     all directories when picking a project root).
     """
-    from twicc.file_tree import get_directory_tree
-
     dir_path = request.GET.get("path", "").strip()
     if not dir_path:
         return JsonResponse(ui_error("Missing 'path' query parameter", 'backend.request.query_required', {'parameter': 'path'}), status=400)
@@ -2191,9 +2212,6 @@ async def standalone_directory_tree(request):
 
     if not os.path.isabs(dir_path):
         return JsonResponse(ui_error("Path must be absolute", 'backend.files.path_absolute'), status=400)
-
-    if not os.path.isdir(dir_path):
-        return JsonResponse(ui_error("Directory not found", 'backend.files.directory_not_found'), status=404)
 
     root = request.GET.get("root", "").strip()
     error = validate_standalone_root(dir_path, root)
@@ -2204,11 +2222,10 @@ async def standalone_directory_tree(request):
     show_ignored = request.GET.get("show_ignored") != "0" if "show_ignored" in request.GET else True
     directories_only = request.GET.get("directories_only") == "1"
 
-    tree = await asyncio.to_thread(
-        get_directory_tree,
-        dir_path, show_hidden=show_hidden, show_ignored=show_ignored, directories_only=directories_only,
+    return await _directory_tree_response(
+        dir_path, ui_error("Directory not found", 'backend.files.directory_not_found'),
+        show_hidden=show_hidden, show_ignored=show_ignored, directories_only=directories_only,
     )
-    return JsonResponse(tree)
 
 
 async def home_directory(request):
@@ -2224,7 +2241,7 @@ async def standalone_file_search(request):
 
     If show_ignored is not explicitly passed, defaults to True.
     """
-    from twicc.file_tree import search_files
+    from twicc.file_tree import check_directory, search_files
 
     dir_path = request.GET.get("path", "").strip()
     if not dir_path:
@@ -2235,8 +2252,11 @@ async def standalone_file_search(request):
     if not os.path.isabs(dir_path):
         return JsonResponse(ui_error("Path must be absolute", 'backend.files.path_absolute'), status=400)
 
-    if not os.path.isdir(dir_path):
-        return JsonResponse(ui_error("Directory not found", 'backend.files.directory_not_found'), status=404)
+    error = await DIRECTORY_WAITS.run(
+        check_directory, dir_path, ui_error("Directory not found", 'backend.files.directory_not_found')
+    )
+    if error:
+        return error
 
     root = request.GET.get("root", "").strip()
     error = validate_standalone_root(dir_path, root)
