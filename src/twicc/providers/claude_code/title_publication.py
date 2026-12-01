@@ -550,6 +550,10 @@ def apply_claude_observations_locked(records: tuple[TitleObservation, ...]) -> t
     """
     from twicc.providers.compute_base import BaseSessionCompute
 
+    if not records:
+        # Nearly every live slice observes no title. An empty batch applies, binds and wakes nothing,
+        # and the identity read below still compiled a QuerySet.
+        return ()
     records = _current_observations(_restore_observations(records))
     coordinator = get_title_coordinator()
     managed = tuple(r for r in records if coordinator.tracks_observations(r.target_session_id) and r.cursor.source_session_id == r.target_session_id)

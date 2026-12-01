@@ -62,6 +62,13 @@ _LINE_CONTRIBUTIONS = PreparedValues(
 )
 
 
+# The roots of a slice's statistics invalidation that still exist, compiled once per count (no statement
+# for none, as with the QuerySet). Sorted by the caller: no ordering.
+_EXISTING_SESSIONS = PreparedValues(
+    lambda ids: Session.objects.filter(pk__in=ids).order_by().values_list('id'), ids=PreparedList(str),
+)
+
+
 def session_line_contributions(session_id: str, line_nums) -> dict[int, ItemContribution]:
     """:func:`item_contributions` of the session's items at ``line_nums``, by line number, in one read."""
     return {row[0]: ItemContribution(*row[1:]) for row in _LINE_CONTRIBUTIONS(session_id=session_id, lines=line_nums)}
@@ -184,7 +191,7 @@ def apply_contribution_changes(
     apply_message_count_changes(before_items, after_items)
     roots = changed_roots(before_items, after_items, () if attribution_changed else before_sessions, after_sessions)
     # Deleted roots cannot be calculated. Historical removal is a separate path.
-    append_roots(sorted(Session.objects.filter(pk__in=roots).values_list('id', flat=True)),
+    append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)),
                  daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions))
 
 

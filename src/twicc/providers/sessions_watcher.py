@@ -1351,9 +1351,14 @@ class BaseSessionsWatcher:
             return result
         if indexed_session.type != SessionType.SESSION or not session_compute_ready(indexed_session):
             if search.is_initialized():
-                await search.invalidate_sessions_search_version([indexing.session_id])
-                await asyncio.to_thread(search.delete_session_documents, indexing.session_id)
-                await asyncio.to_thread(search.commit)
+                # Every slice of such a session comes here until its compute is current. The marker read
+                # above (after the slice's lease) already says no retry intent is missing, and a known
+                # empty session needs no delete and no index commit (an fsync each).
+                if indexed_session.search_version is not None:
+                    await search.invalidate_sessions_search_version([indexing.session_id])
+                if not search.session_documents_absent(indexing.session_id):
+                    await asyncio.to_thread(search.delete_session_documents, indexing.session_id)
+                    await asyncio.to_thread(search.commit)
             return result
 
         if indexing.new_user_messages and indexed_session.type != SessionType.SUBAGENT:

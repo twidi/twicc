@@ -1,8 +1,10 @@
 """Native-root metadata policy and transaction-owned durable plaintext generations."""
 
+import threading
 from collections import ChainMap
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
+from typing import NamedTuple
 from uuid import uuid4
 
 from django.db import connection, transaction
@@ -14,7 +16,7 @@ from twicc.core.content_storage.policy import COLD_FIELDS, CONTENT_STORAGE_VERSI
 from twicc.core.content_storage.types import RootDecision, RootStorageSnapshot, SessionPromotionSnapshot
 from twicc.core.content_storage.session_policy import resolve_content_decisions
 from twicc.core.models import ContentDictionary, Session, SessionItem, SessionItemContent
-from twicc.core.prepared_queries import PreparedList, PreparedUpdate
+from twicc.core.prepared_queries import PreparedList, PreparedUpdate, PreparedValues
 
 TREE_PAGE_SIZE = 128
 ITEM_PAGE_SIZE = 256
@@ -34,29 +36,51 @@ def native_metadata_row(session: Session) -> dict:
     return {name: getattr(session, name) for name in NATIVE_METADATA_FIELDS}
 
 
+class _MetadataShape(NamedTuple):
+    select: str  # the statement before its placeholders
+    converters: tuple  # (index, converter functions, expression), per converted column
+
+
+# Per thread, as a prepared query (``twicc.core.prepared_queries``): the converters belong to its connection.
+_metadata_shapes = threading.local()
+
+
+def _native_metadata_shape(names: tuple[str, ...]) -> _MetadataShape:
+    """The statement prefix and the converters of a projection: built once per thread, never values."""
+    shapes = getattr(_metadata_shapes, 'by_names', None)
+    if shapes is None:
+        shapes = _metadata_shapes.by_names = {}
+    shape = shapes.get(names)
+    if shape is None:
+        fields = [Session._meta.get_field(name) for name in names]
+        quote = connection.ops.quote_name
+        table = Session._meta.db_table
+        columns = ', '.join(quote(field.column) for field in fields)
+        converters = []
+        for index, field in enumerate(fields):
+            expression = field.get_col(table)
+            functions = connection.ops.get_db_converters(expression) + expression.get_db_converters(connection)
+            if functions:
+                converters.append((index, tuple(functions), expression))
+        shape = shapes[names] = _MetadataShape(
+            f'SELECT {columns} FROM {quote(table)} WHERE {quote(Session._meta.pk.column)} IN', tuple(converters),
+        )
+    return shape
+
+
 def _native_metadata_page(session_ids: list[str], names: tuple[str, ...]) -> Iterator[dict]:
     """Read the fixed projection without compiling a new QuerySet per tree page.
 
     Apply the same backend and field converters as Django's SQL compiler.
     In particular, SQLite dates must become aware and booleans stay booleans.
     No database values are cached: every page reads the caller's transaction.
+    Only the statement and the converters of a projection are kept (:func:`_native_metadata_shape`).
     """
-    fields = [Session._meta.get_field(name) for name in names]
-    quote = connection.ops.quote_name
-    table = Session._meta.db_table
-    columns = ', '.join(quote(field.column) for field in fields)
-    converters = []
-    for index, field in enumerate(fields):
-        expression = field.get_col(table)
-        functions = connection.ops.get_db_converters(expression) + expression.get_db_converters(connection)
-        if functions:
-            converters.append((index, functions, expression))
+    shape = _native_metadata_shape(names)
+    converters = shape.converters
     with connection.cursor() as cursor:
         placeholders = ', '.join(['%s'] * len(session_ids))
-        cursor.execute(
-            f'SELECT {columns} FROM {quote(table)} WHERE {quote(Session._meta.pk.column)} IN ({placeholders})',
-            session_ids,
-        )
+        cursor.execute(f'{shape.select} ({placeholders})', session_ids)
         rows = cursor.fetchall()
     for row in map(list, rows):
         for index, functions, expression in converters:
@@ -251,6 +275,21 @@ def capture_plaintext_certificate(
     return RootStorageSnapshot(session_id, fields['storage_incarnation'], fields['content_state_epoch'])
 
 
+# The certificate carry of most live slices, compiled once (``twicc.core.prepared_queries``).
+_CONTENT_STATE_EPOCH = PreparedValues(
+    lambda session_id: Session.objects.filter(pk=session_id).order_by().values_list('content_state_epoch'),
+    session_id='\0prepared-session',
+)
+_CARRY_CERTIFICATE = PreparedUpdate(
+    lambda session_id, incarnation, epoch, verified: Session.objects.filter(
+        pk=session_id, storage_incarnation=incarnation, content_storage_version=CONTENT_STORAGE_VERSION,
+        content_state_epoch=epoch, plaintext_verified_epoch=verified,
+    ),
+    ('plaintext_verified_epoch',),
+    session_id='\0prepared-session', incarnation='\0prepared-incarnation', epoch=987654321, verified=987654322,
+)
+
+
 def carry_plaintext_certificate(
     snapshot: RootStorageSnapshot, *, metadata: Mapping[str, Mapping | None] | None = None,
 ) -> bool:
@@ -265,12 +304,19 @@ def carry_plaintext_certificate(
     _require_writer_transaction()
     if not _certificate_counts(snapshot.root_id, metadata=metadata):
         return False
-    epoch = Session.objects.values_list('content_state_epoch', flat=True).get(pk=snapshot.root_id)
-    return bool(Session.objects.filter(
-        pk=snapshot.root_id, storage_incarnation=snapshot.incarnation,
-        content_storage_version=CONTENT_STORAGE_VERSION, content_state_epoch=epoch,
-        plaintext_verified_epoch=snapshot.epoch,
-    ).update(plaintext_verified_epoch=epoch))
+    rows = _CONTENT_STATE_EPOCH(session_id=snapshot.root_id)
+    if not rows:
+        raise Session.DoesNotExist('Session matching query does not exist.')
+    epoch = rows[0][0]
+    if epoch is None or snapshot.incarnation is None or snapshot.epoch is None:
+        # A compared ``None`` compiles ``IS NULL``: another shape than the prepared one.
+        return bool(Session.objects.filter(
+            pk=snapshot.root_id, storage_incarnation=snapshot.incarnation,
+            content_storage_version=CONTENT_STORAGE_VERSION, content_state_epoch=epoch,
+            plaintext_verified_epoch=snapshot.epoch,
+        ).update(plaintext_verified_epoch=epoch))
+    return bool(_CARRY_CERTIFICATE({'plaintext_verified_epoch': epoch}, session_id=snapshot.root_id,
+                                   incarnation=snapshot.incarnation, epoch=epoch, verified=snapshot.epoch))
 
 
 def certify_probed_plaintext_session(session_id: str) -> bool:

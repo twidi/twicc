@@ -1020,6 +1020,22 @@ def _slice_session(session_id: str) -> Session:
     return prepared_get(Session, session_id)
 
 
+# Whether an earlier line of a Claude message already carries its usage: once per new message of a
+# live slice, compiled once (``twicc.core.prepared_queries``).
+_EARLIER_MESSAGE_USAGE = PreparedValues(
+    lambda session_id, message_id, below: message_items(session_id, message_id, below=below)
+    .filter(context_usage__isnull=False).order_by().values_list('pk')[:1],
+    session_id='\0prepared-session', message_id='\0prepared-message', below=987654321,
+)
+
+
+def _earlier_message_usage(session_id: str, message_id, below: int) -> bool:
+    if isinstance(message_id, str) and isinstance(below, int):
+        return bool(_EARLIER_MESSAGE_USAGE(session_id=session_id, message_id=message_id, below=below))
+    # Another value type than the compiled shape's: the QuerySet prepares it.
+    return message_items(session_id, message_id, below=below).filter(context_usage__isnull=False).exists()
+
+
 # The second-pass write of one live item, per set of written fields (a handful of shapes).
 _ITEM_UPDATES: dict[tuple[str, ...], PreparedUpdate] = {}
 
@@ -2256,6 +2272,9 @@ class BaseSessionCompute:
     ) -> tuple[str, ...]:
         """Return targets whose committed title/origin pair changes under the write lock."""
         target_ids = dict.fromkeys((*placeholder_titles, *provider_titles))
+        if not target_ids:
+            # Nearly every live slice: no title to apply. Each empty read below still compiled a QuerySet.
+            return ()
         before = {
             row['id']: (row['title'], row['title_origin'])
             for row in Session.objects.filter(id__in=target_ids).values('id', 'title', 'title_origin')
@@ -4998,9 +5017,7 @@ class BaseSessionCompute:
                 message_id = message.get('id') if isinstance(message, dict) else None
                 if message_id and message_id not in checked_message_ids:
                     checked_message_ids.add(message_id)
-                    if message_items(session.id, message_id, below=current_line_num).filter(
-                        context_usage__isnull=False,
-                    ).exists():
+                    if _earlier_message_usage(session.id, message_id, current_line_num):
                         seen_message_ids.add(message_id)
             self.compute_item_cost_and_usage(
                 item, parsed, seen_message_ids, last_model or session.model,

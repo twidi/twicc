@@ -43,6 +43,12 @@ _index: tantivy.Index | None = None
 _writer = None  # tantivy.IndexWriter — no public type hint in tantivy-py
 _schema: tantivy.Schema | None = None
 _writer_lock = threading.Lock()  # Serialize all writer operations (add, delete, commit)
+# Sessions a committed delete emptied, with no document added since (``_writer_lock``). A session whose
+# compute is not current is emptied after each of its live slices: once known empty, the delete and its
+# commit (an fsync) are skipped. ``_deleted_uncommitted``: deleted, waiting for the commit.
+# Bounded by the sessions of this index: an entry leaves on a new document, and both sets on init/shutdown.
+_emptied_sessions: set[str] = set()
+_deleted_uncommitted: set[str] = set()
 
 
 class SearchIndexLockedError(RuntimeError):
@@ -229,6 +235,7 @@ def init_search_index() -> None:
 
     current_version = str(settings.CURRENT_SEARCH_VERSION)
 
+    _forget_emptied_sessions()
     _schema = _build_schema()
     search_dir = get_search_dir()
     _ensure_search_dir(search_dir, current_version)
@@ -267,6 +274,7 @@ def shutdown_search_index() -> None:
     """
     global _index, _writer, _schema
 
+    _forget_emptied_sessions()
     if _writer is not None:
         try:
             _writer.wait_merging_threads()
@@ -351,6 +359,8 @@ def index_document(
     doc.add_text("spawn_root", spawn_root_id or "")
 
     with _writer_lock:
+        _emptied_sessions.discard(session_id)
+        _deleted_uncommitted.discard(session_id)
         _writer.add_document(doc)
 
 
@@ -363,13 +373,37 @@ def delete_session_documents(session_id: str) -> None:
     _check_writer()
     with _writer_lock:
         _writer.delete_documents_by_term("session_id", session_id)
+        _deleted_uncommitted.add(session_id)
 
 
 def commit() -> None:
     """Commit pending changes to the index, making them searchable."""
     _check_writer()
     with _writer_lock:
-        _writer.commit()
+        try:
+            _writer.commit()
+        except BaseException:
+            _deleted_uncommitted.clear()
+            raise
+        _emptied_sessions.update(_deleted_uncommitted)
+        _deleted_uncommitted.clear()
+
+
+def session_documents_absent(session_id: str) -> bool:
+    """Whether a committed delete removed every document of the session, and none was added since.
+
+    Known only for deletes of this process: ``False`` means unknown. Read without ``_writer_lock``: the
+    watcher calls it on the event loop, and a commit holds that lock through its fsync. A set membership
+    test is atomic under the GIL, and an answer read just before a concurrent write is as stale as one
+    read just before the lock was taken.
+    """
+    return session_id in _emptied_sessions
+
+
+def _forget_emptied_sessions() -> None:
+    with _writer_lock:
+        _emptied_sessions.clear()
+        _deleted_uncommitted.clear()
 
 
 async def invalidate_sessions_search_version(session_ids: list[str]) -> None:

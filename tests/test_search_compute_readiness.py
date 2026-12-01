@@ -438,3 +438,138 @@ def test_watcher_rebuilds_invalidated_session_before_marking_current(monkeypatch
         assert search.search("Borg").total_sessions == 1
     finally:
         search.shutdown_search_index()
+
+
+def test_watcher_empties_an_obsolete_session_once(monkeypatch, tmp_path):
+    """Every slice of a session whose compute is not current comes to the cleanup. Once its documents
+    are gone and its marker is cleared, the next slices write nothing: no marker update, no delete, no
+    index commit. A document added again brings the cleanup back."""
+    from django.utils import timezone
+
+    from twicc import paths
+
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+    search.init_search_index()
+    try:
+        stale = _session("stale-repeat", settings.CLAUDE_CODE_COMPUTE_VERSION - 1, "Borg history")
+        Session.objects.filter(id=stale.id).update(search_version=settings.CURRENT_SEARCH_VERSION)
+        search.index_document(stale.id, stale.project_id, 0, stale.title, "title", timezone.now(), False)
+        search.commit()
+        assert search.search("Borg").total_sessions == 1
+
+        class Watcher(BaseSessionsWatcher):
+            def get_compute(self):
+                return type("Compute", (), {"provider": "claude_code"})()
+
+        watcher = Watcher()
+        parsed = ParsedSessionFile(stale.project_id, stale.id, SessionType.SESSION, stale.file_path, title="known")
+
+        async def sync_and_broadcast(*_args, **_kwargs):
+            return watcher_module.SessionChangeResult('drained', indexing=IndexingRequest(
+                stale.id, [1], False, search_messages=(SearchMessage(1, "next", "user", None),)))
+
+        async def get_session(_session_id):
+            return await Session.objects.aget(id=stale.id)
+
+        calls = []
+        for name in ("delete_session_documents", "commit", "invalidate_sessions_search_version"):
+            original = getattr(search, name)
+
+            def spy(*args, _original=original, _name=name):
+                calls.append(_name)
+                return _original(*args)
+
+            monkeypatch.setattr(search, name, spy)
+        watcher.sync_and_broadcast = sync_and_broadcast
+        monkeypatch.setattr(watcher_module, "get_session_by_id", get_session)
+
+        def event():
+            calls.clear()
+            run_with_direct_writes(lambda: watcher._process_parsed_session_change(
+                stale.file_path, parsed, Change.modified, None))
+            return list(calls)
+
+        assert event() == ["invalidate_sessions_search_version", "delete_session_documents", "commit"]
+        assert search.search("Borg").total_sessions == 0
+        assert Session.objects.get(id=stale.id).search_version is None
+        assert event() == []
+        assert event() == []
+        # A document of the session indexed again (any path): the next slice removes it.
+        search.index_document(stale.id, stale.project_id, 0, stale.title, "title", timezone.now(), False)
+        search.commit()
+        assert event() == ["delete_session_documents", "commit"]
+        assert search.search("Borg").total_sessions == 0
+        # A marker set again (outside a current compute): the next slice clears it.
+        Session.objects.filter(id=stale.id).update(search_version=settings.CURRENT_SEARCH_VERSION)
+        assert event() == ["invalidate_sessions_search_version"]
+        assert Session.objects.get(id=stale.id).search_version is None
+    finally:
+        search.shutdown_search_index()
+
+
+def test_session_documents_absent_needs_a_committed_delete_without_later_document(monkeypatch, tmp_path):
+    from django.utils import timezone
+
+    from twicc import paths
+
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+    search.init_search_index()
+    try:
+        assert not search.session_documents_absent("s1")
+        search.delete_session_documents("s1")
+        assert not search.session_documents_absent("s1"), "not committed yet"
+        search.commit()
+        assert search.session_documents_absent("s1")
+        # A document added after the delete, in the same uncommitted batch, survives the commit.
+        search.delete_session_documents("s2")
+        search.index_document("s2", "p", 0, "Borg", "title", timezone.now(), False)
+        search.commit()
+        assert not search.session_documents_absent("s2")
+        assert search.search("Borg").total_sessions == 1
+        # A failed commit proves nothing.
+        search.delete_session_documents("s3")
+        writer = search._writer
+
+        class FailingWriter:
+            def commit(self):
+                raise RuntimeError("disk full")
+
+            def __getattr__(self, name):
+                return getattr(writer, name)
+
+        monkeypatch.setattr(search, "_writer", FailingWriter())
+        with pytest.raises(RuntimeError, match="disk full"):
+            search.commit()
+        monkeypatch.setattr(search, "_writer", writer)
+        search.commit()
+        assert not search.session_documents_absent("s3")
+    finally:
+        search.shutdown_search_index()
+    # A new index starts with nothing known.
+    assert not search.session_documents_absent("s1")
+
+
+def test_session_documents_absent_never_waits_for_the_writer_lock():
+    """The watcher asks on the event loop: a commit holding the writer lock (fsync) must not block it."""
+    import threading
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with search._writer_lock:
+            held.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(5)
+        answers = []
+        reader = threading.Thread(target=lambda: answers.append(search.session_documents_absent("s-lock")))
+        reader.start()
+        reader.join(0.5)
+        assert not reader.is_alive(), "the read waited for the writer lock"
+        assert answers == [False]
+    finally:
+        release.set()
+        holder.join(5)

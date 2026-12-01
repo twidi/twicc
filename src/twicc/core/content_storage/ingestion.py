@@ -22,7 +22,7 @@ from twicc.core.content_storage.state import (
 )
 from twicc.core.content_storage.types import ContentBinding, RootStorageSnapshot
 from twicc.core.models import Session, SessionItem, SessionItemContent
-from twicc.core.prepared_queries import PreparedList, PreparedModels
+from twicc.core.prepared_queries import PreparedList, PreparedModels, PreparedValues
 
 INSERT_BATCH_SIZE = 50
 # The read-back of a batch's inserted items, compiled once per batch length (``twicc.core.prepared_queries``).
@@ -105,12 +105,24 @@ def ingestion_plaintext_change(session: Session, *, metadata: Mapping[str, Mappi
         _ingestion_proof.reset(token)
 
 
+# The bound content rows of one batch, with what makes a row plaintext: compiled once per batch length.
+_BOUND_CONTENTS = PreparedValues(
+    lambda ids: SessionItemContent.objects.filter(pk__in=ids).order_by().values_list('codec', 'dictionary_id'),
+    ids=PreparedList(int),
+)
+
+
 def _bound_references_plaintext(required_ids: set[int | None]) -> bool:
-    """Whether every content row bound by this ingestion exists in plaintext."""
+    """Whether every content row bound by this ingestion exists in plaintext.
+
+    One read per batch: a missing row (or a ``None`` id, which the read drops) leaves fewer rows than
+    ids, and a plaintext row is a ``plain`` one without a dictionary.
+    """
     ids = iter(required_ids)
     while batch := list(islice(ids, INSERT_BATCH_SIZE * 2)):
-        rows = SessionItemContent.objects.filter(pk__in=batch)
-        if rows.count() != len(batch) or rows.exclude(codec='plain', dictionary_id=None).exists():
+        rows = _BOUND_CONTENTS(ids=batch)
+        if len(rows) != len(batch) or any(codec != 'plain' or dictionary_id is not None
+                                          for codec, dictionary_id in rows):
             return False
     return True
 
