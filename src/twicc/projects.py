@@ -25,7 +25,7 @@ from django.db import IntegrityError, transaction
 
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.models import Project, Session, SessionType
-from twicc.core.prepared_models import prepared_save
+from twicc.core.prepared_models import prepared_get, prepared_save
 from twicc.core.prepared_queries import PreparedValues
 from twicc.core.serializers import serialize_project
 from twicc.git import resolve_git_from_path, resolve_worktree_main_repo
@@ -485,6 +485,12 @@ def _create_or_get_project(
         defaults["stale"] = stale
     if worktree_of_id is not None:
         defaults["worktree_of_id"] = worktree_of_id
+    try:
+        # ``get_or_create`` reads the row first: every watcher event registers its known project, so
+        # that read is a prepared statement (``twicc.core.prepared_models``), compiled once.
+        return prepared_get(Project, project_id), False
+    except Project.DoesNotExist:
+        pass
     project, created = Project.objects.get_or_create(id=project_id, defaults=defaults)
     if created and directory:
         # Mirror the cache update that ``ensure_project_directory`` would do

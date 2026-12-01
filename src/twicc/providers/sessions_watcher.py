@@ -48,7 +48,7 @@ from twicc.core.serializers import (
     session_compute_ready,
     session_items_metadata,
 )
-from twicc.core.prepared_models import prepared_refresh
+from twicc.core.prepared_models import prepared_get, prepared_refresh
 from twicc.logging_context import current_provider
 from twicc.projects import (
     ensure_worktree_link,
@@ -235,11 +235,16 @@ def update_project_metadata(project: Project) -> None:
     _update_project_metadata_sync(project.id)
 
 
+# The point reads below run for every watcher event (a session up to three times): each one is a
+# prepared statement (``twicc.core.prepared_models``), the row ``Model.objects.get(id=...)`` loads,
+# without building and compiling the QuerySet again.
+
+
 @sync_to_async
 def get_project_by_id(project_id: str) -> Project | None:
     """Get a project by ID, or None if not found."""
     try:
-        return Project.objects.get(id=project_id)
+        return prepared_get(Project, project_id)
     except Project.DoesNotExist:
         return None
 
@@ -248,7 +253,7 @@ def get_project_by_id(project_id: str) -> Project | None:
 def get_session_by_id(session_id: str) -> Session | None:
     """Get a session by ID, or None if not found."""
     try:
-        return Session.objects.get(id=session_id)
+        return prepared_get(Session, session_id)
     except Session.DoesNotExist:
         return None
 
@@ -299,14 +304,14 @@ def get_items_metadata(session: Session, line_nums: list[int]) -> list[dict]:
 @sync_to_async
 def refresh_session(session: Session) -> Session:
     """Refresh session from database."""
-    session.refresh_from_db()
+    prepared_refresh(session)
     return session
 
 
 @sync_to_async
 def refresh_project(project: Project) -> Project:
     """Refresh project from database."""
-    project.refresh_from_db()
+    prepared_refresh(project)
     return project
 
 

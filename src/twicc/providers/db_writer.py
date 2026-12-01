@@ -2937,8 +2937,11 @@ async def broadcast_session_updated(session_id: str) -> None:
     def payload():
         # Serializer/provider imports can initialize substantial provider code
         # on their first use. Keep that work off the main asyncio thread too.
+        from twicc.core.prepared_models import prepared_get
         from twicc.core.serializers import serialize_session
-        session = Session.objects.get(id=session_id)
+        # One prepared statement (``twicc.core.prepared_models``): every compute result and statistics batch
+        # broadcasts its sessions.
+        session = prepared_get(Session, session_id)
         if session.hidden:
             return None
         if session.type == SessionType.SUBAGENT:
@@ -2988,10 +2991,14 @@ async def _broadcast_project_updated(project_id: str) -> None:
     """Broadcast a project after loading and serialization off-loop."""
     def payload():
         from twicc.core.models import Project
+        from twicc.core.prepared_models import prepared_get
         from twicc.core.serializers import serialize_project
-        if project := Project.objects.filter(id=project_id).first():
-            return serialize_project(project)
-        return None
+        # One prepared statement (``twicc.core.prepared_models``): every statistics batch broadcasts its projects.
+        try:
+            project = prepared_get(Project, project_id)
+        except Project.DoesNotExist:
+            return None
+        return serialize_project(project)
 
     try:
         if (data := await sync_to_async(payload)()) is not None:

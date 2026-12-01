@@ -26,7 +26,12 @@ def _pk_sample(model: type[Model]) -> str | int:
 
 
 def prepared_get[M: Model](model: type[M], pk: str | int) -> M:
-    """``model._base_manager.get(pk=pk)``, every field loaded: ``DoesNotExist`` when the row is gone."""
+    """``model._base_manager.get(pk=pk)``, every field loaded: ``DoesNotExist`` when the row is gone.
+
+    A key of another type than the model's (``None``, an int for a text key) is left to Django.
+    """
+    if not isinstance(pk, type(_pk_sample(model))):
+        return model._base_manager.get(pk=pk)
     rows = _ROWS.get(model)
     if rows is None:
         # ``QuerySet.get``: the default ordering dropped, at most ``MAX_GET_RESULTS`` rows.
