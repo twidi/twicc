@@ -253,14 +253,68 @@ def _stop_aware_server(config):
     The subclass is built at call time, from the ``uvicorn.Server`` found then:
     tests replace that class with a fake.
     """
+    import time
+
     import uvicorn
 
     from twicc.backend_stop import mark_backend_stop_requested
 
     class StopAwareServer(uvicorn.Server):
+        # (loop, event) of the running ``main_loop``: a stop request sets the event.
+        _main_loop_wakeup = None
+
+        @property
+        def should_exit(self):
+            return self._should_exit
+
+        @should_exit.setter
+        def should_exit(self, value):
+            # Every stop request sets this flag: ``handle_exit`` (signals) and
+            # ``request_shutdown`` (TwiCC's own fatal errors).
+            self._should_exit = value
+            wakeup = self._main_loop_wakeup
+            if value and wakeup is not None:
+                loop, event = wakeup
+                # Safe from a ``signal.signal`` handler and from any thread; the
+                # write to the loop's self-pipe wakes its selector at once.
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    pass  # The loop is closed: ``main_loop`` has returned.
+
         def handle_exit(self, sig, frame):
             mark_backend_stop_requested()
             super().handle_exit(sig, frame)
+
+        async def main_loop(self):
+            """uvicorn's ``main_loop``, woken by a stop request instead of polling it 10 times a second.
+
+            uvicorn polls ``should_exit`` every 100 ms and refreshes the ``date``
+            header in ``on_tick`` every 10th poll: 600 wakeups a minute of an
+            idle event loop. Here ``on_tick`` runs once per second, just after
+            each second boundary, so the date header always shows the current
+            second; a stop request wakes the loop at once. ``on_tick`` also
+            checks ``limit_max_requests`` (unused by TwiCC): once per second.
+            A signal delivered to another thread than the main one runs its
+            Python handler only when the main thread wakes: up to one second
+            later (Linux sends ``kill(pid)`` signals to the main thread).
+            """
+            event = asyncio.Event()
+            self._main_loop_wakeup = (asyncio.get_running_loop(), event)
+            try:
+                counter = 0
+                should_exit = await self.on_tick(counter)
+                while not should_exit:
+                    # A multiple of 10: every tick refreshes the date header.
+                    counter = (counter + 10) % 864000
+                    try:
+                        await asyncio.wait_for(event.wait(), timeout=1.001 - time.time() % 1)
+                    except TimeoutError:
+                        pass
+                    event.clear()
+                    should_exit = await self.on_tick(counter)
+            finally:
+                self._main_loop_wakeup = None
 
     return StopAwareServer(config)
 

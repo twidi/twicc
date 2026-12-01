@@ -2,6 +2,7 @@ import asyncio
 import signal
 import threading
 import time
+from email.utils import formatdate
 
 import pytest
 from twicc import backend_stop
@@ -72,3 +73,63 @@ def test_the_factory_subclasses_the_server_class_found_at_call_time(monkeypatch)
     run = import_cli_run()
     server = run._stop_aware_server("config")
     assert isinstance(server, Fake) and server.config == "config"
+
+
+def _idle_server(run):
+    """A server of ``_stop_aware_server`` ready for ``main_loop`` (no socket, no lifespan)."""
+    import uvicorn
+
+    async def app(scope, receive, send):
+        pass
+
+    config = uvicorn.Config(app, lifespan="off", log_config=None)
+    config.load()
+    return run._stop_aware_server(config)
+
+
+@pytest.mark.parametrize("request_stop", ["coroutine", "thread", "signal"])
+def test_a_stop_request_ends_the_server_loop_at_once(request_stop):
+    server = _idle_server(import_cli_run())
+
+    async def scenario():
+        loop_task = asyncio.create_task(server.main_loop())
+        await asyncio.sleep(0.33)
+        if request_stop == "coroutine":
+            server.should_exit = True  # what request_shutdown does
+        elif request_stop == "thread":
+            threading.Thread(target=setattr, args=(server, "should_exit", True)).start()
+        else:
+            server.handle_exit(signal.SIGTERM, None)  # uvicorn's signal handler
+        started = time.monotonic()
+        await asyncio.wait_for(loop_task, 2)
+        return time.monotonic() - started
+
+    # uvicorn's own loop would notice it at its next 100 ms poll.
+    assert asyncio.run(scenario()) < 0.05
+
+
+def test_the_server_loop_ticks_once_per_second_with_a_current_date_header():
+    server = _idle_server(import_cli_run())
+    ticks: list[tuple[bytes, set[bytes]]] = []
+    original_tick = server.on_tick
+
+    async def on_tick(counter):
+        should_exit = await original_tick(counter)
+        # The tick may compute its header just before a second boundary that this read crosses.
+        now = time.time()
+        current = {formatdate(now, usegmt=True).encode(), formatdate(now - 1, usegmt=True).encode()}
+        ticks.append((dict(server.server_state.default_headers)[b"date"], current))
+        return should_exit
+
+    server.on_tick = on_tick
+
+    async def scenario():
+        loop_task = asyncio.create_task(server.main_loop())
+        await asyncio.sleep(2.5)
+        server.should_exit = True
+        await loop_task
+
+    asyncio.run(scenario())
+    # uvicorn's own loop ticks 10 times a second: about 26 ticks here.
+    assert 2 <= len(ticks) <= 6
+    assert all(header in current for header, current in ticks)
