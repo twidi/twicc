@@ -26,6 +26,7 @@ import { useAttachFile } from '../../composables/useAttachFile'
 import { useAndroidShareFlow } from '../../composables/useAndroidShareFlow'
 import { usePickerScope } from '../../composables/usePickerScope'
 import { useSessionPickerRows } from '../../composables/useSessionPickerRows'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import AttachmentStrip from '../media/AttachmentStrip.vue'
 import ProjectTargetSelect from '../project/ProjectTargetSelect.vue'
 import SessionPicker from '../session/picker/SessionPicker.vue'
@@ -70,6 +71,10 @@ const { open, mode, target, textError, phase, error, canAttach, displayedShare, 
 
 const dialogRef = ref(null)
 const inputRef = ref(null)
+// The share content is built at the first idle period or when `open` goes true, whichever comes
+// first (useDeferredBody), then stays mounted. The hidden file input stays outside it: the
+// flow binds it at mount.
+const { bodyMounted } = useDeferredBody(open)
 
 // Pickers. The session list builds and loads only while it is shown.
 const { selectableProjects, isSelectableProject, activeWorkspaceId, activeWorkspace } = usePickerScope()
@@ -156,55 +161,57 @@ onMounted(() => flow.bindInput(inputRef.value))
         @wa-after-hide="onAfterHide"
     >
         <div class="asd-content">
-            <AttachmentStrip v-if="fileItems.length" :items="fileItems" />
-            <p v-if="displayedShare?.hasText" class="asd-text-note">{{ $t('android.shareDialog.textNote') }}</p>
+            <template v-if="bodyMounted">
+                <AttachmentStrip v-if="fileItems.length" :items="fileItems" />
+                <p v-if="displayedShare?.hasText" class="asd-text-note">{{ $t('android.shareDialog.textNote') }}</p>
 
-            <wa-radio-group
-                size="small" orientation="horizontal"
-                :value="mode" :disabled="phase !== 'idle'"
-                @change="onModeChange"
-            >
-                <wa-radio value="existing">{{ $t('android.shareDialog.existingSession') }}</wa-radio>
-                <wa-radio value="new">{{ $t('android.shareDialog.newSession') }}</wa-radio>
-            </wa-radio-group>
+                <wa-radio-group
+                    size="small" orientation="horizontal"
+                    :value="mode" :disabled="phase !== 'idle'"
+                    @change="onModeChange"
+                >
+                    <wa-radio value="existing">{{ $t('android.shareDialog.existingSession') }}</wa-radio>
+                    <wa-radio value="new">{{ $t('android.shareDialog.newSession') }}</wa-radio>
+                </wa-radio-group>
 
-            <div v-if="mode === 'existing'" class="asd-existing">
-                <SessionPicker
-                    v-model:scope="scopeId"
-                    v-model:filter="sessionFilter"
-                    v-model:selected="target.sessionId"
-                    :rows="sessionRows"
-                    :loading="sessionsLoading"
-                    :load-error="sessionsLoadError"
-                    :has-more="sessionsHaveMore"
-                    :projects="selectableProjects"
-                    :active-workspace="activeWorkspace"
-                    @load-more="loadNextPage"
-                    @toggle-tree="toggleTree"
-                />
-            </div>
-            <div v-else class="asd-new">
-                <ProjectTargetSelect
-                    :model-value="target.projectId || ''"
-                    :projects="selectableProjects"
-                    :active-workspace="activeWorkspace"
-                    @update:model-value="onProjectChange"
-                />
-            </div>
-
-            <div v-if="phase === 'files'" class="asd-busy" role="status" aria-live="polite">
-                <wa-spinner></wa-spinner>
-                <span>{{ $t('android.shareDialog.preparing') }}</span>
-            </div>
-            <wa-callout v-if="textError" variant="danger" size="small">
-                <div class="asd-text-error">
-                    <span>{{ resolveUiMessage(textError) }}</span>
-                    <wa-button size="small" appearance="plain" @click="flow.retryText()">
-                        {{ $t('session.picker.tryAgain') }}
-                    </wa-button>
+                <div v-if="mode === 'existing'" class="asd-existing">
+                    <SessionPicker
+                        v-model:scope="scopeId"
+                        v-model:filter="sessionFilter"
+                        v-model:selected="target.sessionId"
+                        :rows="sessionRows"
+                        :loading="sessionsLoading"
+                        :load-error="sessionsLoadError"
+                        :has-more="sessionsHaveMore"
+                        :projects="selectableProjects"
+                        :active-workspace="activeWorkspace"
+                        @load-more="loadNextPage"
+                        @toggle-tree="toggleTree"
+                    />
                 </div>
-            </wa-callout>
-            <wa-callout v-if="error" variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
+                <div v-else class="asd-new">
+                    <ProjectTargetSelect
+                        :model-value="target.projectId || ''"
+                        :projects="selectableProjects"
+                        :active-workspace="activeWorkspace"
+                        @update:model-value="onProjectChange"
+                    />
+                </div>
+
+                <div v-if="phase === 'files'" class="asd-busy" role="status" aria-live="polite">
+                    <wa-spinner></wa-spinner>
+                    <span>{{ $t('android.shareDialog.preparing') }}</span>
+                </div>
+                <wa-callout v-if="textError" variant="danger" size="small">
+                    <div class="asd-text-error">
+                        <span>{{ resolveUiMessage(textError) }}</span>
+                        <wa-button size="small" appearance="plain" @click="flow.retryText()">
+                            {{ $t('session.picker.tryAgain') }}
+                        </wa-button>
+                    </div>
+                </wa-callout>
+                <wa-callout v-if="error" variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
+            </template>
 
             <!-- The share-only file prompt: the native side answers its token
                  `accept` with the shared files. Inside the dialog, always rendered. -->

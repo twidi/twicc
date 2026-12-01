@@ -11,12 +11,16 @@ import { useSharesStore } from '../../stores/shares'
 import { ARTIFACT_ICON } from '../../utils/artifactBookmark'
 import ShareListPanel from './ShareListPanel.vue'
 import ShareDialog from './ShareDialog.vue'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 
-defineProps({ open: Boolean })
+const props = defineProps({ open: Boolean })
 const emit = defineEmits(['close'])
 const store = useSharesStore()
 const editing = ref(null)
 const dialogRef = ref(null)
+// The link groups are built at the first idle period or when `open` goes true, whichever
+// comes first (useDeferredBody), then stay mounted.
+const { bodyMounted } = useDeferredBody(() => props.open)
 
 // Group the (already newest-first) flat list by shared object. Groups keep that
 // order — a group appears where its newest link falls — and each group's links
@@ -51,21 +55,23 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 <template>
     <wa-dialog ref="dialogRef" :open="open" :label="$t('sharing.links.title')"
                style="--width: min(720px, calc(100vw - 2rem))" @wa-hide="onHide">
-        <p v-if="!groups.length" class="sm-empty muted">{{ $t('sharing.links.empty') }}</p>
-        <div v-for="g in groups" :key="g.key" class="sm-group">
-            <div class="sm-group__header">
-                <wa-icon :name="g.icon" class="sm-group__icon"></wa-icon>
-                <span class="sm-group__kind">{{ g.kindLabel }}</span>
-                <span class="sm-group__title">{{ g.title || (g.kind === 'artifact' ? $t('sharing.links.unnamedArtifact') : $t('sharing.links.untitledSession')) }}</span>
-                <span class="sm-group__count">{{ $t('sharing.links.count', { count: g.shares.length }, g.shares.length) }}</span>
+        <template v-if="bodyMounted">
+            <p v-if="!groups.length" class="sm-empty muted">{{ $t('sharing.links.empty') }}</p>
+            <div v-for="g in groups" :key="g.key" class="sm-group">
+                <div class="sm-group__header">
+                    <wa-icon :name="g.icon" class="sm-group__icon"></wa-icon>
+                    <span class="sm-group__kind">{{ g.kindLabel }}</span>
+                    <span class="sm-group__title">{{ g.title || (g.kind === 'artifact' ? $t('sharing.links.unnamedArtifact') : $t('sharing.links.untitledSession')) }}</span>
+                    <span class="sm-group__count">{{ $t('sharing.links.count', { count: g.shares.length }, g.shares.length) }}</span>
+                </div>
+                <ShareListPanel :shares="g.shares" @edit="editing = $event" />
             </div>
-            <ShareListPanel :shares="g.shares" @edit="editing = $event" />
-        </div>
-        <ShareDialog v-if="editing" :open="!!editing" :kind="editing.kind"
-                     :session-id="editing.session_id" :bookmark-id="editing.bookmark_id"
-                     :allowed-hosts="editing.allowed_hosts || {}"
-                     :default-title="editing.target_title || editing.target_name || ''"
-                     :edit="editing" @close="editing = null" />
+            <ShareDialog v-if="editing" :open="!!editing" :kind="editing.kind"
+                         :session-id="editing.session_id" :bookmark-id="editing.bookmark_id"
+                         :allowed-hosts="editing.allowed_hosts || {}"
+                         :default-title="editing.target_title || editing.target_name || ''"
+                         :edit="editing" @close="editing = null" />
+        </template>
         <div slot="footer" class="dialog-footer"><wa-button @click="emit('close')">{{ $t('common.actions.close') }}</wa-button></div>
     </wa-dialog>
 </template>

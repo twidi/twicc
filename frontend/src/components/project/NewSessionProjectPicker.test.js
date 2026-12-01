@@ -20,11 +20,15 @@ function setup({ workspace = null, projects = [], worktrees = [] } = {}) {
         splitNamedProjects, splitFlatTree, activeWsLabel, pickableWorktreesOf,
         isNewSessionWorktreesExpanded, handleNewSessionSelect, handleProjectResolved,
         openWorktreeDialog, dropdownRef, createProjectDialogRef, worktreeDialogRef,
+        menuMounted, mountMenu,
     })`, {
         useI18n: () => createAppI18n().global, computed, ref, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
         defineOptions: () => {}, defineEmits: () => (...args) => emitted.push(args),
         useDataStore: () => ({ getListableProjects: projects, getWorktreesOf: () => worktrees }),
         useSettingsStore: () => settings,
+        // The menu rows render as soon as the picker mounts (the deferred mount is tested in
+        // composables/useDeferredBody.test.js).
+        useDeferredBody: () => ({ bodyMounted: ref(true), mountBody: () => {} }),
         useRoute: () => ({ query: workspace ? { workspace: workspace.id } : {} }),
         useWorkspacesStore: () => ({ getWorkspaceById: () => workspace, getVisibleProjectIds: () => workspace.visibleIds }),
     })

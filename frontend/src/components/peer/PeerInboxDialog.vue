@@ -13,6 +13,7 @@ import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { usePeersStore } from '../../stores/peers'
 import { useProjectMark } from '../../composables/useProjectMark'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import { apiFetch } from '../../utils/api'
 import { debounce } from '../../utils/debounce'
 import {
@@ -34,6 +35,10 @@ const emit = defineEmits(['close', 'review'])
 const dataStore = useDataStore()
 const peersStore = usePeersStore()
 const dialogRef = ref(null)
+// The filters and message lists are built at the first idle period or when `open` goes true,
+// whichever comes first (useDeferredBody), then stay mounted. The script state above them (the
+// project list fetch, the search watchers) does not depend on them.
+const { bodyMounted } = useDeferredBody(() => props.open)
 const selectedPeerId = ref('')
 // Always "All projects" when the inbox opens: a filter pre-set from the
 // current route would hide messages the user never asked to hide.
@@ -223,83 +228,85 @@ function onHide(event) {
             <PeerHelpLink />
         </div>
 
-        <div class="pi-filters">
-            <wa-select v-model="selectedPeerId" size="small" class="pi-filter-peer">
-                <wa-option value="">{{ $t('peer.inbox.allPeers') }}</wa-option>
-                <wa-option
-                    v-for="peer in selectablePeers" :key="peer.id"
-                    :value="peer.id" :label="peersStore.peerLabel(peer.id)"
-                >{{ peersStore.peerLabel(peer.id) }}</wa-option>
-            </wa-select>
-            <wa-select v-model="selectedProjectId" size="small" class="pi-filter-project">
-                <ProjectMark
-                    v-if="selectedProjectId"
-                    slot="start"
-                    style="--project-mark-icon-size: var(--wa-space-m); --project-mark-size: 0.75em"
-                    :icon-url="projectIconUrl"
-                    :color="projectDotColor"
-                />
-                <wa-option value="">{{ $t('peer.inbox.allProjects') }}</wa-option>
-                <ProjectSelectOptions
-                    :projects="selectableProjects" include-worktrees
-                    :only-worktree-ids="projectIdsWithMessages"
-                />
-            </wa-select>
-            <wa-input
-                size="small" class="pi-filter-text" :placeholder="$t('peer.inbox.filter')"
-                with-clear
-                :value="textFilter"
-                @input="textFilter = $event.target.value"
-            ></wa-input>
-        </div>
+        <template v-if="bodyMounted">
+            <div class="pi-filters">
+                <wa-select v-model="selectedPeerId" size="small" class="pi-filter-peer">
+                    <wa-option value="">{{ $t('peer.inbox.allPeers') }}</wa-option>
+                    <wa-option
+                        v-for="peer in selectablePeers" :key="peer.id"
+                        :value="peer.id" :label="peersStore.peerLabel(peer.id)"
+                    >{{ peersStore.peerLabel(peer.id) }}</wa-option>
+                </wa-select>
+                <wa-select v-model="selectedProjectId" size="small" class="pi-filter-project">
+                    <ProjectMark
+                        v-if="selectedProjectId"
+                        slot="start"
+                        style="--project-mark-icon-size: var(--wa-space-m); --project-mark-size: 0.75em"
+                        :icon-url="projectIconUrl"
+                        :color="projectDotColor"
+                    />
+                    <wa-option value="">{{ $t('peer.inbox.allProjects') }}</wa-option>
+                    <ProjectSelectOptions
+                        :projects="selectableProjects" include-worktrees
+                        :only-worktree-ids="projectIdsWithMessages"
+                    />
+                </wa-select>
+                <wa-input
+                    size="small" class="pi-filter-text" :placeholder="$t('peer.inbox.filter')"
+                    with-clear
+                    :value="textFilter"
+                    @input="textFilter = $event.target.value"
+                ></wa-input>
+            </div>
 
-        <div v-if="searching" class="pi-searching" role="status" aria-live="polite">
-            <wa-spinner></wa-spinner>
-            <span>{{ $t('peer.inbox.searching') }}</span>
-        </div>
-        <wa-callout v-else-if="searchError" variant="danger" size="small">
-            {{ $t(searchError) }}
-        </wa-callout>
+            <div v-if="searching" class="pi-searching" role="status" aria-live="polite">
+                <wa-spinner></wa-spinner>
+                <span>{{ $t('peer.inbox.searching') }}</span>
+            </div>
+            <wa-callout v-else-if="searchError" variant="danger" size="small">
+                {{ $t(searchError) }}
+            </wa-callout>
 
-        <template v-if="pendingRequests.length">
-            <h4 class="pi-section-title">{{ $t('peer.inbox.pendingRequests') }}</h4>
-            <button
-                v-for="peer in pendingRequests" :key="peer.id"
-                type="button" class="pi-row pi-row--clickable"
-                @click="openManager"
-            >
-                <wa-icon name="user-plus" class="pi-row__icon"></wa-icon>
-                <span class="pi-row__title">{{ peer.remote_display_name || $t('peer.common.unnamedInstance') }}</span>
-                <span class="pi-row__meta">{{ peer.base_url }}</span>
-                <span class="pi-row__hint">{{ $t('peer.inbox.reviewInManager') }}</span>
-            </button>
-        </template>
-
-        <template v-if="!searching && !searchError">
-            <template v-if="receivedMessages.length">
-                <h4 class="pi-section-title">{{ $t('peer.inbox.awaitingReview') }}</h4>
-                <PeerInboxRow
-                    v-for="message in receivedMessages" :key="message.id"
-                    :message="message" :show-status="false"
-                    @click="review(message)"
-                />
+            <template v-if="pendingRequests.length">
+                <h4 class="pi-section-title">{{ $t('peer.inbox.pendingRequests') }}</h4>
+                <button
+                    v-for="peer in pendingRequests" :key="peer.id"
+                    type="button" class="pi-row pi-row--clickable"
+                    @click="openManager"
+                >
+                    <wa-icon name="user-plus" class="pi-row__icon"></wa-icon>
+                    <span class="pi-row__title">{{ peer.remote_display_name || $t('peer.common.unnamedInstance') }}</span>
+                    <span class="pi-row__meta">{{ peer.base_url }}</span>
+                    <span class="pi-row__hint">{{ $t('peer.inbox.reviewInManager') }}</span>
+                </button>
             </template>
 
-            <template v-if="history.length">
-                <h4 class="pi-section-title">{{ $t('peer.inbox.history') }}</h4>
-                <!-- Re-openable: a resolved message stays readable, and a delivered
-                     one can be routed again (wrong session picked, draft cleared). -->
-                <PeerInboxRow
-                    v-for="message in history" :key="message.id"
-                    :message="message"
-                    @click="review(message)"
-                />
-                <wa-callout v-if="historyHasMore" variant="neutral" size="small">
-                    {{ $t('peer.inbox.resultLimit') }}
-                </wa-callout>
-            </template>
+            <template v-if="!searching && !searchError">
+                <template v-if="receivedMessages.length">
+                    <h4 class="pi-section-title">{{ $t('peer.inbox.awaitingReview') }}</h4>
+                    <PeerInboxRow
+                        v-for="message in receivedMessages" :key="message.id"
+                        :message="message" :show-status="false"
+                        @click="review(message)"
+                    />
+                </template>
 
-            <p v-if="emptyMessage" class="pi-empty">{{ emptyMessage }}</p>
+                <template v-if="history.length">
+                    <h4 class="pi-section-title">{{ $t('peer.inbox.history') }}</h4>
+                    <!-- Re-openable: a resolved message stays readable, and a delivered
+                         one can be routed again (wrong session picked, draft cleared). -->
+                    <PeerInboxRow
+                        v-for="message in history" :key="message.id"
+                        :message="message"
+                        @click="review(message)"
+                    />
+                    <wa-callout v-if="historyHasMore" variant="neutral" size="small">
+                        {{ $t('peer.inbox.resultLimit') }}
+                    </wa-callout>
+                </template>
+
+                <p v-if="emptyMessage" class="pi-empty">{{ emptyMessage }}</p>
+            </template>
         </template>
 
         <div slot="footer" class="pi-footer">

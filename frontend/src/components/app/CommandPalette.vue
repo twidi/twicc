@@ -32,6 +32,7 @@ import { useCommandRegistry } from '../../composables/useCommandRegistry'
 import { fuzzyMatch } from '../../utils/fuzzyMatch'
 import { splitDrillDownQuery } from '../../utils/paletteDrillDown'
 import { useGlideInk } from '../../composables/useGlideInk'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import { userTurnBackgroundShellCount } from '../../utils/backgroundWork'
 import ProcessIndicator from '../ui/ProcessIndicator.vue'
 import ProjectMark from '../project/ProjectMark.vue'
@@ -41,6 +42,10 @@ import SettingFlagIcon from '../ui/SettingFlagIcon.vue'
 const { isOpen, availableCommands, commandsByCategory, categoryLabelByKey, openPalette, closePalette } = useCommandRegistry()
 
 const dialogRef = ref(null)
+// The palette body is built at the first idle period or when `isOpen` goes true, whichever comes
+// first (useDeferredBody), then stays mounted. Opened often by shortcut: it goes first in the
+// idle queue.
+const { bodyMounted } = useDeferredBody(isOpen, { priority: 'high' })
 const searchInputRef = ref(null)
 const listRef = ref(null)
 const listInkRef = ref(null)
@@ -524,7 +529,7 @@ defineExpose({ open, close })
 
 <template>
     <wa-dialog ref="dialogRef" class="motion-drop" without-header light-dismiss @wa-after-show="onAfterShow" @wa-hide="onHide" @wa-after-hide="onAfterHide">
-        <div class="command-palette">
+        <div v-if="bodyMounted" class="command-palette">
             <!-- Header with search -->
             <div class="palette-header">
                 <button

@@ -21,6 +21,7 @@ import { useStartupPolling } from '../composables/useStartupPolling'
 import { useToast } from '../composables/useToast'
 import { useProviderActivation } from '../composables/useProviderActivation'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
+import { useDeferredBody } from '../composables/useDeferredBody'
 import { useTerminalCommandStore } from '../stores/terminalCommand'
 import { useSessionSelectionStore } from '../stores/sessionSelection'
 import { getRegisteredProviders, getProviderHelpers, getProviderStore, getProviderLabel, getProviderIcon } from '../providers'
@@ -1133,6 +1134,10 @@ const manageWorkspacesDialogRef = ref(null)
 // fire — so any +1/-1 bookkeeping leaks and wedges the selector permanently open.
 // A DOM query can't desync that way.
 const selectorEl = ref(null)
+// The selector's menu (every row but the trigger) is built at the first idle period or at its
+// first opening, whichever comes first (useDeferredBody), then stays mounted. Opened often: it
+// goes first in the idle queue.
+const { bodyMounted: selectorMenuMounted, mountBody: mountSelectorMenu } = useDeferredBody(null, { priority: 'high' })
 // Set while closeSelector() forces the selector shut, so onSelectorHide lets that
 // close through. Needed because closeSelector() runs from a row "…" menu's wa-select
 // handler (edit / new session), at which point Web Awesome has NOT yet flipped that
@@ -1528,7 +1533,11 @@ onMounted(() => {
                     checkbox.checked = false
                     checkbox.dispatchEvent(new Event('change'))
                 }
-                nextTick(() => { if (selectorEl.value) selectorEl.value.open = true })
+                nextTick(() => {
+                    if (!selectorEl.value) return
+                    mountSelectorMenu()
+                    selectorEl.value.open = true
+                })
             },
         },
     ])
@@ -1801,6 +1810,7 @@ function openPeerInbox() {
                         class="project-selector"
                         @keydown.capture="onSelectorKeydown"
                         @wa-select="handleSelectorSelect"
+                        @wa-show="mountSelectorMenu"
                         @wa-hide="onSelectorHide"
                     >
                         <wa-button
@@ -1823,15 +1833,109 @@ function openPeerInbox() {
                             <wa-icon slot="end" name="chevron-down" class="project-selector-caret"></wa-icon>
                         </wa-button>
 
-                        <!-- When no workspace is active -->
-                        <template v-if="!activeWorkspaceId">
-                            <wa-dropdown-item :value="ALL_PROJECTS_ID">
-                                <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
-                                {{ $t('project.selector.allProjects') }}
-                            </wa-dropdown-item>
+                        <template v-if="selectorMenuMounted">
+                            <!-- When no workspace is active -->
+                            <template v-if="!activeWorkspaceId">
+                                <wa-dropdown-item :value="ALL_PROJECTS_ID">
+                                    <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
+                                    {{ $t('project.selector.allProjects') }}
+                                </wa-dropdown-item>
 
-                            <wa-divider></wa-divider>
-                            <template v-if="workspacesStore.getSelectableWorkspaces.length">
+                                <wa-divider></wa-divider>
+                                <template v-if="workspacesStore.getSelectableWorkspaces.length">
+                                    <wa-dropdown-item disabled class="section-header-item">
+                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
+                                        {{ $t('common.entities.workspaces') }}
+                                    </wa-dropdown-item>
+                                    <wa-dropdown-item
+                                        v-for="ws in workspacesStore.getSelectableWorkspaces"
+                                        :key="ws.id"
+                                        :value="'workspace:' + ws.id"
+                                        :class="{ 'selector-row-archived': ws.archived }"
+                                    >
+                                        <wa-icon slot="icon" name="layer-group" :style="ws.color ? { color: ws.color } : null"></wa-icon>
+                                        <span class="selector-item-content">
+                                            {{ ws.name }}
+                                            <span class="selector-item-indicators">
+                                                <CodeCommentsIndicator :project-ids="workspacesStore.getVisibleProjectIds(ws.id)" />
+                                                <AggregatedProcessIndicator :project-ids="workspacesStore.getVisibleProjectIds(ws.id)" size="small" />
+                                            </span>
+                                            <span class="row-menu" @click.stop>
+                                                <wa-dropdown placement="bottom-end" @wa-select.stop="onWorkspaceRowMenuSelect($event, ws)">
+                                                    <wa-button slot="trigger" appearance="plain" size="small" class="row-menu-trigger">
+                                                        <wa-icon name="ellipsis-v" :label="$t('workspace.card.actionsTooltip')"></wa-icon>
+                                                    </wa-button>
+                                                    <wa-dropdown-item value="edit">
+                                                        <wa-icon slot="icon" name="pencil"></wa-icon>
+                                                        {{ $t('common.actions.edit') }}
+                                                    </wa-dropdown-item>
+                                                    <wa-dropdown-item v-if="!ws.archived" value="archive">
+                                                        <wa-icon slot="icon" name="box-archive"></wa-icon>
+                                                        {{ $t('common.actions.archive') }}
+                                                    </wa-dropdown-item>
+                                                    <wa-dropdown-item v-else value="unarchive">
+                                                        <wa-icon slot="icon" name="box-open"></wa-icon>
+                                                        {{ $t('common.actions.unarchive') }}
+                                                    </wa-dropdown-item>
+                                                </wa-dropdown>
+                                            </span>
+                                        </span>
+                                    </wa-dropdown-item>
+                                </template>
+                                <wa-dropdown-item value="__manage_workspaces__">
+                                    <wa-icon slot="icon" name="gear"></wa-icon>
+                                    {{ $t('project.selector.manageWorkspaces') }}
+                                </wa-dropdown-item>
+
+                                <!-- Named projects -->
+                                <wa-divider v-if="selectorNamedProjects.length"></wa-divider>
+                                <template v-for="p in selectorNamedProjects" :key="p.id">
+                                    <ProjectSelectorRow :project-id="p.id" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                    <WorktreeSelectorRows
+                                        :parent-id="p.id"
+                                        :worktrees="visibleWorktreesOf(p.id)"
+                                        :expanded="isWorktreesExpanded(p.id)"
+                                        :base-depth="0"
+                                        :current-project-id="projectId"
+                                        :is-all-projects-mode="isAllProjectsMode"
+                                    />
+                                </template>
+
+                                <!-- Unnamed projects (directory tree) -->
+                                <wa-divider v-if="selectorFlatTree.length"></wa-divider>
+                                <template v-for="item in selectorFlatTree" :key="item.key">
+                                    <wa-dropdown-item
+                                        v-if="item.isFolder"
+                                        disabled
+                                        class="tree-folder-dropdown-item"
+                                    >
+                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
+                                        <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                            {{ item.segment }}
+                                        </span>
+                                    </wa-dropdown-item>
+                                    <template v-else>
+                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                        <WorktreeSelectorRows
+                                            :parent-id="item.project.id"
+                                            :worktrees="visibleWorktreesOf(item.project.id)"
+                                            :expanded="isWorktreesExpanded(item.project.id)"
+                                            :base-depth="item.depth"
+                                            :current-project-id="projectId"
+                                            :is-all-projects-mode="isAllProjectsMode"
+                                        />
+                                    </template>
+                                </template>
+                            </template>
+
+                            <!-- When a workspace is active -->
+                            <template v-else>
+                                <wa-dropdown-item :value="ALL_PROJECTS_ID">
+                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
+                                    {{ $t('project.selector.allProjects') }}
+                                </wa-dropdown-item>
+
+                                <wa-divider></wa-divider>
                                 <wa-dropdown-item disabled class="section-header-item">
                                     <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                     {{ $t('common.entities.workspaces') }}
@@ -1842,7 +1946,7 @@ function openPeerInbox() {
                                     :value="'workspace:' + ws.id"
                                     :class="{ 'selector-row-archived': ws.archived }"
                                 >
-                                    <wa-icon slot="icon" name="layer-group" :style="ws.color ? { color: ws.color } : null"></wa-icon>
+                                    <wa-icon slot="icon" :name="ws.id === activeWorkspaceId ? 'check' : 'layer-group'" :style="ws.id !== activeWorkspaceId && ws.color ? { color: ws.color } : null"></wa-icon>
                                     <span class="selector-item-content">
                                         {{ ws.name }}
                                         <span class="selector-item-indicators">
@@ -1870,169 +1974,77 @@ function openPeerInbox() {
                                         </span>
                                     </span>
                                 </wa-dropdown-item>
-                            </template>
-                            <wa-dropdown-item value="__manage_workspaces__">
-                                <wa-icon slot="icon" name="gear"></wa-icon>
-                                {{ $t('project.selector.manageWorkspaces') }}
-                            </wa-dropdown-item>
-
-                            <!-- Named projects -->
-                            <wa-divider v-if="selectorNamedProjects.length"></wa-divider>
-                            <template v-for="p in selectorNamedProjects" :key="p.id">
-                                <ProjectSelectorRow :project-id="p.id" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
-                                <WorktreeSelectorRows
-                                    :parent-id="p.id"
-                                    :worktrees="visibleWorktreesOf(p.id)"
-                                    :expanded="isWorktreesExpanded(p.id)"
-                                    :base-depth="0"
-                                    :current-project-id="projectId"
-                                    :is-all-projects-mode="isAllProjectsMode"
-                                />
-                            </template>
-
-                            <!-- Unnamed projects (directory tree) -->
-                            <wa-divider v-if="selectorFlatTree.length"></wa-divider>
-                            <template v-for="item in selectorFlatTree" :key="item.key">
-                                <wa-dropdown-item
-                                    v-if="item.isFolder"
-                                    disabled
-                                    class="tree-folder-dropdown-item"
-                                >
-                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
-                                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                        {{ item.segment }}
-                                    </span>
+                                <wa-dropdown-item value="__manage_workspaces__">
+                                    <wa-icon slot="icon" name="gear"></wa-icon>
+                                    {{ $t('project.selector.manageWorkspaces') }}
                                 </wa-dropdown-item>
-                                <template v-else>
-                                    <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+
+                                <wa-divider></wa-divider>
+                                <!-- Workspace projects sub-section -->
+                                <wa-dropdown-item disabled class="section-header-item">
+                                    <wa-icon slot="icon" name="layer-group" :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon>
+                                    {{ $t('project.picker.workspaceProjects', { workspace: activeWorkspace?.name }) }}
+                                </wa-dropdown-item>
+                                <wa-dropdown-item value="ws-all">
+                                    <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
+                                    {{ $t('session.pin.allProjects') }}
+                                </wa-dropdown-item>
+                                <template v-for="pid in workspaceSelectorProjectIds" :key="pid">
+                                    <ProjectSelectorRow :project-id="pid" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
                                     <WorktreeSelectorRows
-                                        :parent-id="item.project.id"
-                                        :worktrees="visibleWorktreesOf(item.project.id)"
-                                        :expanded="isWorktreesExpanded(item.project.id)"
-                                        :base-depth="item.depth"
+                                        :parent-id="pid"
+                                        :worktrees="visibleWorktreesOf(pid)"
+                                        :expanded="isWorktreesExpanded(pid)"
+                                        :base-depth="0"
                                         :current-project-id="projectId"
                                         :is-all-projects-mode="isAllProjectsMode"
                                     />
                                 </template>
-                            </template>
-                        </template>
 
-                        <!-- When a workspace is active -->
-                        <template v-else>
-                            <wa-dropdown-item :value="ALL_PROJECTS_ID">
-                                <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
-                                {{ $t('project.selector.allProjects') }}
-                            </wa-dropdown-item>
-
-                            <wa-divider></wa-divider>
-                            <wa-dropdown-item disabled class="section-header-item">
-                                <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
-                                {{ $t('common.entities.workspaces') }}
-                            </wa-dropdown-item>
-                            <wa-dropdown-item
-                                v-for="ws in workspacesStore.getSelectableWorkspaces"
-                                :key="ws.id"
-                                :value="'workspace:' + ws.id"
-                                :class="{ 'selector-row-archived': ws.archived }"
-                            >
-                                <wa-icon slot="icon" :name="ws.id === activeWorkspaceId ? 'check' : 'layer-group'" :style="ws.id !== activeWorkspaceId && ws.color ? { color: ws.color } : null"></wa-icon>
-                                <span class="selector-item-content">
-                                    {{ ws.name }}
-                                    <span class="selector-item-indicators">
-                                        <CodeCommentsIndicator :project-ids="workspacesStore.getVisibleProjectIds(ws.id)" />
-                                        <AggregatedProcessIndicator :project-ids="workspacesStore.getVisibleProjectIds(ws.id)" size="small" />
-                                    </span>
-                                    <span class="row-menu" @click.stop>
-                                        <wa-dropdown placement="bottom-end" @wa-select.stop="onWorkspaceRowMenuSelect($event, ws)">
-                                            <wa-button slot="trigger" appearance="plain" size="small" class="row-menu-trigger">
-                                                <wa-icon name="ellipsis-v" :label="$t('workspace.card.actionsTooltip')"></wa-icon>
-                                            </wa-button>
-                                            <wa-dropdown-item value="edit">
-                                                <wa-icon slot="icon" name="pencil"></wa-icon>
-                                                {{ $t('common.actions.edit') }}
-                                            </wa-dropdown-item>
-                                            <wa-dropdown-item v-if="!ws.archived" value="archive">
-                                                <wa-icon slot="icon" name="box-archive"></wa-icon>
-                                                {{ $t('common.actions.archive') }}
-                                            </wa-dropdown-item>
-                                            <wa-dropdown-item v-else value="unarchive">
-                                                <wa-icon slot="icon" name="box-open"></wa-icon>
-                                                {{ $t('common.actions.unarchive') }}
-                                            </wa-dropdown-item>
-                                        </wa-dropdown>
-                                    </span>
-                                </span>
-                            </wa-dropdown-item>
-                            <wa-dropdown-item value="__manage_workspaces__">
-                                <wa-icon slot="icon" name="gear"></wa-icon>
-                                {{ $t('project.selector.manageWorkspaces') }}
-                            </wa-dropdown-item>
-
-                            <wa-divider></wa-divider>
-                            <!-- Workspace projects sub-section -->
-                            <wa-dropdown-item disabled class="section-header-item">
-                                <wa-icon slot="icon" name="layer-group" :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon>
-                                {{ $t('project.picker.workspaceProjects', { workspace: activeWorkspace?.name }) }}
-                            </wa-dropdown-item>
-                            <wa-dropdown-item value="ws-all">
-                                <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
-                                {{ $t('session.pin.allProjects') }}
-                            </wa-dropdown-item>
-                            <template v-for="pid in workspaceSelectorProjectIds" :key="pid">
-                                <ProjectSelectorRow :project-id="pid" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
-                                <WorktreeSelectorRows
-                                    :parent-id="pid"
-                                    :worktrees="visibleWorktreesOf(pid)"
-                                    :expanded="isWorktreesExpanded(pid)"
-                                    :base-depth="0"
-                                    :current-project-id="projectId"
-                                    :is-all-projects-mode="isAllProjectsMode"
-                                />
-                            </template>
-
-                            <!-- Other projects (not in workspace) -->
-                            <template v-if="otherNamedProjects.length || otherFlatTree.length">
-                                <wa-divider></wa-divider>
-                                <wa-dropdown-item disabled class="section-header-item">
-                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
-                                    {{ $t('project.list.otherSection') }}
-                                </wa-dropdown-item>
-                            </template>
-                            <!-- Other named projects -->
-                            <template v-for="p in otherNamedProjects" :key="p.id">
-                                <ProjectSelectorRow :project-id="p.id" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
-                                <WorktreeSelectorRows
-                                    :parent-id="p.id"
-                                    :worktrees="visibleWorktreesOf(p.id)"
-                                    :expanded="isWorktreesExpanded(p.id)"
-                                    :base-depth="0"
-                                    :current-project-id="projectId"
-                                    :is-all-projects-mode="isAllProjectsMode"
-                                />
-                            </template>
-                            <!-- Other unnamed projects (directory tree) -->
-                            <wa-divider v-if="otherNamedProjects.length && otherFlatTree.length"></wa-divider>
-                            <template v-for="item in otherFlatTree" :key="item.key">
-                                <wa-dropdown-item
-                                    v-if="item.isFolder"
-                                    disabled
-                                    class="tree-folder-dropdown-item"
-                                >
-                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
-                                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                        {{ item.segment }}
-                                    </span>
-                                </wa-dropdown-item>
-                                <template v-else>
-                                    <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                <!-- Other projects (not in workspace) -->
+                                <template v-if="otherNamedProjects.length || otherFlatTree.length">
+                                    <wa-divider></wa-divider>
+                                    <wa-dropdown-item disabled class="section-header-item">
+                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
+                                        {{ $t('project.list.otherSection') }}
+                                    </wa-dropdown-item>
+                                </template>
+                                <!-- Other named projects -->
+                                <template v-for="p in otherNamedProjects" :key="p.id">
+                                    <ProjectSelectorRow :project-id="p.id" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
                                     <WorktreeSelectorRows
-                                        :parent-id="item.project.id"
-                                        :worktrees="visibleWorktreesOf(item.project.id)"
-                                        :expanded="isWorktreesExpanded(item.project.id)"
-                                        :base-depth="item.depth"
+                                        :parent-id="p.id"
+                                        :worktrees="visibleWorktreesOf(p.id)"
+                                        :expanded="isWorktreesExpanded(p.id)"
+                                        :base-depth="0"
                                         :current-project-id="projectId"
                                         :is-all-projects-mode="isAllProjectsMode"
                                     />
+                                </template>
+                                <!-- Other unnamed projects (directory tree) -->
+                                <wa-divider v-if="otherNamedProjects.length && otherFlatTree.length"></wa-divider>
+                                <template v-for="item in otherFlatTree" :key="item.key">
+                                    <wa-dropdown-item
+                                        v-if="item.isFolder"
+                                        disabled
+                                        class="tree-folder-dropdown-item"
+                                    >
+                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
+                                        <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                            {{ item.segment }}
+                                        </span>
+                                    </wa-dropdown-item>
+                                    <template v-else>
+                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                        <WorktreeSelectorRows
+                                            :parent-id="item.project.id"
+                                            :worktrees="visibleWorktreesOf(item.project.id)"
+                                            :expanded="isWorktreesExpanded(item.project.id)"
+                                            :base-depth="item.depth"
+                                            :current-project-id="projectId"
+                                            :is-all-projects-mode="isAllProjectsMode"
+                                        />
+                                    </template>
                                 </template>
                             </template>
                         </template>

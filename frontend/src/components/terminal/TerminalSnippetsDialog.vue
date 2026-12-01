@@ -15,6 +15,7 @@ import TerminalSnippetTextEditor from './TerminalSnippetTextEditor.vue'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
 import { splitProjectsByPriority } from '../../utils/projectSort'
 import { extractPlaceholders } from '../../utils/snippetPlaceholders'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 
 const props = defineProps({
     currentProjectId: {
@@ -33,6 +34,9 @@ const workspacesStore = useWorkspacesStore()
 const dialogRef = ref(null)
 const saveButtonRef = ref(null)
 const labelInputRef = ref(null)
+// The list / form body is built at the first idle period or at the first open(), whichever
+// comes first (useDeferredBody), then stays mounted.
+const { bodyMounted, mountBody } = useDeferredBody()
 
 const instanceId = useId()
 const formId = `manage-snippets-form-${instanceId}`
@@ -389,6 +393,8 @@ function focusFirstInput() {
 // (wa-select fires wa-show/wa-hide/wa-after-show when its dropdown opens/closes,
 // and these bubble up to the wa-dialog which would close itself)
 function handleDialogShow(e) {
+    // Safety net for an open that skipped open(): the body renders before the first frame.
+    mountBody()
     if (e.target !== dialogRef.value) return
     syncFormState()
 }
@@ -404,6 +410,7 @@ function handleDialogHide(e) {
 }
 
 function open() {
+    mountBody()
     view.value = 'list'
     errorMessage.value = ''
     warningMessage.value = ''
@@ -430,215 +437,217 @@ defineExpose({ open, close })
         @wa-after-show="handleDialogAfterShow"
         @wa-hide="handleDialogHide"
     >
-        <!-- ═══ LIST VIEW ═══ -->
-        <div v-if="view === 'list'" class="dialog-content">
-            <div
-                v-for="(group, groupIndex) in snippetScopes"
-                :key="group.scope"
-                class="scope-group"
-            >
-                <!-- Separator between groups -->
-                <div v-if="groupIndex > 0" class="group-separator"></div>
+        <template v-if="bodyMounted">
+            <!-- ═══ LIST VIEW ═══ -->
+            <div v-if="view === 'list'" class="dialog-content">
+                <div
+                    v-for="(group, groupIndex) in snippetScopes"
+                    :key="group.scope"
+                    class="scope-group"
+                >
+                    <!-- Separator between groups -->
+                    <div v-if="groupIndex > 0" class="group-separator"></div>
 
-                <!-- Group header -->
-                <div class="group-header">
-                    <span v-if="group.scope === 'global'" class="group-header-global">{{ $t('session.pin.allProjects') }}</span>
-                    <span v-else-if="group.scope.startsWith('workspace:')" class="group-header-workspace">
-                        <wa-icon name="layer-group" auto-width :style="workspaceColorFromScope(group.scope) ? { color: workspaceColorFromScope(group.scope) } : null"></wa-icon>
-                        {{ $t('terminal.snippets.workspaceScope', { workspace: workspaceNameFromScope(group.scope) }) }}
-                    </span>
-                    <ProjectBadge v-else :project-id="projectIdFromScope(group.scope)" use-directory-for-unnamed />
+                    <!-- Group header -->
+                    <div class="group-header">
+                        <span v-if="group.scope === 'global'" class="group-header-global">{{ $t('session.pin.allProjects') }}</span>
+                        <span v-else-if="group.scope.startsWith('workspace:')" class="group-header-workspace">
+                            <wa-icon name="layer-group" auto-width :style="workspaceColorFromScope(group.scope) ? { color: workspaceColorFromScope(group.scope) } : null"></wa-icon>
+                            {{ $t('terminal.snippets.workspaceScope', { workspace: workspaceNameFromScope(group.scope) }) }}
+                        </span>
+                        <ProjectBadge v-else :project-id="projectIdFromScope(group.scope)" use-directory-for-unnamed />
+                    </div>
+
+                    <GroupedListEditor
+                        :entries="group.snippets"
+                        item-name="snippet"
+                        @add="groupId => openAddForm(group.scope, groupId)"
+                        @edit="(index, groupId) => openEditForm(group.scope, index, groupId)"
+                        @duplicate="(index, groupId) => openDuplicateForm(group.scope, index, groupId)"
+                        @delete="(index, groupId) => terminalConfigStore.deleteSnippet(group.scope, index, groupId)"
+                        @move="(from, to) => terminalConfigStore.moveSnippet(group.scope, from, to)"
+                        @add-group="label => terminalConfigStore.addSnippetGroup(group.scope, label)"
+                        @rename-group="(id, label) => terminalConfigStore.renameSnippetGroup(group.scope, id, label)"
+                        @delete-group="id => terminalConfigStore.deleteSnippetGroup(group.scope, id)"
+                    >
+                        <template #item="{ entry: snippet }">
+                            <div class="snippet-display">
+                                <span class="snippet-label">
+                                    {{ snippet.label }}
+                                    <wa-icon v-if="snippet.openInNewTab" name="arrow-up-right-from-square" class="new-tab-badge"></wa-icon>
+                                </span>
+                                <span class="snippet-text-preview">{{ snippet.snippet }}{{ snippet.appendEnter ? '↵' : '' }}</span>
+                            </div>
+                        </template>
+                    </GroupedListEditor>
                 </div>
 
-                <GroupedListEditor
-                    :entries="group.snippets"
-                    item-name="snippet"
-                    @add="groupId => openAddForm(group.scope, groupId)"
-                    @edit="(index, groupId) => openEditForm(group.scope, index, groupId)"
-                    @duplicate="(index, groupId) => openDuplicateForm(group.scope, index, groupId)"
-                    @delete="(index, groupId) => terminalConfigStore.deleteSnippet(group.scope, index, groupId)"
-                    @move="(from, to) => terminalConfigStore.moveSnippet(group.scope, from, to)"
-                    @add-group="label => terminalConfigStore.addSnippetGroup(group.scope, label)"
-                    @rename-group="(id, label) => terminalConfigStore.renameSnippetGroup(group.scope, id, label)"
-                    @delete-group="id => terminalConfigStore.deleteSnippetGroup(group.scope, id)"
-                >
-                    <template #item="{ entry: snippet }">
-                        <div class="snippet-display">
-                            <span class="snippet-label">
-                                {{ snippet.label }}
-                                <wa-icon v-if="snippet.openInNewTab" name="arrow-up-right-from-square" class="new-tab-badge"></wa-icon>
-                            </span>
-                            <span class="snippet-text-preview">{{ snippet.snippet }}{{ snippet.appendEnter ? '↵' : '' }}</span>
-                        </div>
-                    </template>
-                </GroupedListEditor>
+                <!-- Show message when there are no scopes at all (edge case) -->
+                <div v-if="snippetScopes.length === 0" class="empty-message">
+                    {{ $t('terminal.snippets.emptyHint') }}
+                </div>
             </div>
 
-            <!-- Show message when there are no scopes at all (edge case) -->
-            <div v-if="snippetScopes.length === 0" class="empty-message">
-                {{ $t('terminal.snippets.emptyHint') }}
-            </div>
-        </div>
-
-        <!-- ═══ FORM VIEW ═══ -->
-        <form v-else :id="formId" class="dialog-content" @submit.prevent="handleSave">
-            <!-- Label field -->
-            <div class="form-group">
-                <label class="form-label">{{ groupMode ? $t('terminal.snippets.groupName') : $t('terminal.snippets.label') }}</label>
-                <wa-input
-                    ref="labelInputRef"
-                    :value="formData.label"
-                    @input="formData.label = $event.target.value"
-                    :placeholder="groupMode ? $t('terminal.snippets.groupPlaceholder') : $t('terminal.snippets.labelPlaceholder')"
-                    size="small"
-                />
-            </div>
-
-            <!-- Snippet text + options (shared editor component) -->
-            <TerminalSnippetTextEditor
-                v-if="!groupMode"
-                v-model:text="formData.snippet"
-                v-model:append-enter="formData.appendEnter"
-                v-model:open-in-new-tab="formData.openInNewTab"
-            />
-            <div class="form-group">
-                <label class="form-label">{{ $t('terminal.snippets.scope') }}</label>
-                <!-- Scope select -->
-                <wa-select
-                    :value="formData.scope"
-                    @change="formData.scope = $event.target.value"
-                    size="small"
-                    class="scope-select"
-                >
-                    <wa-icon
-                        v-if="isScopeWorkspace"
-                        slot="start"
-                        name="layer-group"
-                        :style="selectedScopeWorkspaceColor ? { color: selectedScopeWorkspaceColor } : null"
-                    ></wa-icon>
-                    <ProjectMark
-                        v-else-if="formData.scope !== 'global'"
-                        slot="start"
-                        :icon-url="selectedScopeProjectIconUrl"
-                        :color="selectedScopeProjectColor"
+            <!-- ═══ FORM VIEW ═══ -->
+            <form v-else :id="formId" class="dialog-content" @submit.prevent="handleSave">
+                <!-- Label field -->
+                <div class="form-group">
+                    <label class="form-label">{{ groupMode ? $t('terminal.snippets.groupName') : $t('terminal.snippets.label') }}</label>
+                    <wa-input
+                        ref="labelInputRef"
+                        :value="formData.label"
+                        @input="formData.label = $event.target.value"
+                        :placeholder="groupMode ? $t('terminal.snippets.groupPlaceholder') : $t('terminal.snippets.labelPlaceholder')"
+                        size="small"
                     />
-                    <wa-option value="global">{{ $t('session.pin.allProjects') }}</wa-option>
+                </div>
 
-                    <!-- Workspaces -->
-                    <template v-if="selectableWorkspaces.length">
-                        <wa-divider></wa-divider>
-                        <wa-option disabled class="section-header-option">{{ $t('common.entities.workspaces') }}</wa-option>
-                        <wa-option
-                            v-for="ws in selectableWorkspaces"
-                            :key="ws.id"
-                            :value="`workspace:${ws.id}`"
-                            :label="ws.name"
-                        >
-                            <wa-icon name="layer-group" auto-width :style="{ marginRight: '0.5em', opacity: 0.6, ...(ws.color ? { color: ws.color, opacity: 1 } : {}) }"></wa-icon>
-                            {{ ws.name }}
-                        </wa-option>
-                    </template>
-
-                    <!-- Divider before projects when not in a workspace -->
-                    <template v-if="!activeWsLabel">
-                        <wa-divider></wa-divider>
-                        <wa-option v-if="selectableWorkspaces.length" disabled class="section-header-option">{{ $t('common.entities.projects') }}</wa-option>
-                    </template>
-
-                    <!-- Workspace-prioritized projects (only when workspace is active) -->
-                    <template v-if="namedSplit.prioritized.length || prioritizedUnnamedFlatTree.length">
-                        <wa-divider></wa-divider>
-                        <wa-option disabled class="section-header-option"><wa-icon name="layer-group" auto-width class="ws-header-icon" :style="activeWsColor ? { color: activeWsColor } : null"></wa-icon> {{ activeWsLabel }}</wa-option>
-                    </template>
-                    <wa-option
-                        v-for="p in namedSplit.prioritized"
-                        :key="p.id"
-                        :value="`project:${p.id}`"
-                        :label="dataStore.getProjectDisplayName(p.id)"
+                <!-- Snippet text + options (shared editor component) -->
+                <TerminalSnippetTextEditor
+                    v-if="!groupMode"
+                    v-model:text="formData.snippet"
+                    v-model:append-enter="formData.appendEnter"
+                    v-model:open-in-new-tab="formData.openInNewTab"
+                />
+                <div class="form-group">
+                    <label class="form-label">{{ $t('terminal.snippets.scope') }}</label>
+                    <!-- Scope select -->
+                    <wa-select
+                        :value="formData.scope"
+                        @change="formData.scope = $event.target.value"
+                        size="small"
+                        class="scope-select"
                     >
-                        <ProjectBadge :project-id="p.id" />
-                    </wa-option>
+                        <wa-icon
+                            v-if="isScopeWorkspace"
+                            slot="start"
+                            name="layer-group"
+                            :style="selectedScopeWorkspaceColor ? { color: selectedScopeWorkspaceColor } : null"
+                        ></wa-icon>
+                        <ProjectMark
+                            v-else-if="formData.scope !== 'global'"
+                            slot="start"
+                            :icon-url="selectedScopeProjectIconUrl"
+                            :color="selectedScopeProjectColor"
+                        />
+                        <wa-option value="global">{{ $t('session.pin.allProjects') }}</wa-option>
 
-                    <!-- Workspace-prioritized unnamed projects (directory tree) -->
-                    <wa-divider v-if="prioritizedUnnamedFlatTree.length"></wa-divider>
-                    <template v-for="item in prioritizedUnnamedFlatTree" :key="item.key">
+                        <!-- Workspaces -->
+                        <template v-if="selectableWorkspaces.length">
+                            <wa-divider></wa-divider>
+                            <wa-option disabled class="section-header-option">{{ $t('common.entities.workspaces') }}</wa-option>
+                            <wa-option
+                                v-for="ws in selectableWorkspaces"
+                                :key="ws.id"
+                                :value="`workspace:${ws.id}`"
+                                :label="ws.name"
+                            >
+                                <wa-icon name="layer-group" auto-width :style="{ marginRight: '0.5em', opacity: 0.6, ...(ws.color ? { color: ws.color, opacity: 1 } : {}) }"></wa-icon>
+                                {{ ws.name }}
+                            </wa-option>
+                        </template>
+
+                        <!-- Divider before projects when not in a workspace -->
+                        <template v-if="!activeWsLabel">
+                            <wa-divider></wa-divider>
+                            <wa-option v-if="selectableWorkspaces.length" disabled class="section-header-option">{{ $t('common.entities.projects') }}</wa-option>
+                        </template>
+
+                        <!-- Workspace-prioritized projects (only when workspace is active) -->
+                        <template v-if="namedSplit.prioritized.length || prioritizedUnnamedFlatTree.length">
+                            <wa-divider></wa-divider>
+                            <wa-option disabled class="section-header-option"><wa-icon name="layer-group" auto-width class="ws-header-icon" :style="activeWsColor ? { color: activeWsColor } : null"></wa-icon> {{ activeWsLabel }}</wa-option>
+                        </template>
                         <wa-option
-                            v-if="item.isFolder"
-                            disabled
-                            class="tree-folder-option"
+                            v-for="p in namedSplit.prioritized"
+                            :key="p.id"
+                            :value="`project:${p.id}`"
+                            :label="dataStore.getProjectDisplayName(p.id)"
                         >
-                            <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                {{ item.segment }}
-                            </span>
+                            <ProjectBadge :project-id="p.id" />
                         </wa-option>
+
+                        <!-- Workspace-prioritized unnamed projects (directory tree) -->
+                        <wa-divider v-if="prioritizedUnnamedFlatTree.length"></wa-divider>
+                        <template v-for="item in prioritizedUnnamedFlatTree" :key="item.key">
+                            <wa-option
+                                v-if="item.isFolder"
+                                disabled
+                                class="tree-folder-option"
+                            >
+                                <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                    {{ item.segment }}
+                                </span>
+                            </wa-option>
+                            <wa-option
+                                v-else
+                                :value="`project:${item.project.id}`"
+                                :label="dataStore.getProjectDisplayName(item.project.id)"
+                            >
+                                <span :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                    <ProjectBadge :project-id="item.project.id" />
+                                </span>
+                            </wa-option>
+                        </template>
+
+                        <!-- Remaining named projects (store order) -->
+                        <template v-if="activeWsLabel && (namedSplit.others.length || othersUnnamedFlatTree.length)">
+                            <wa-divider></wa-divider>
+                            <wa-option disabled class="section-header-option">{{ $t('project.list.otherSection') }}</wa-option>
+                        </template>
                         <wa-option
-                            v-else
-                            :value="`project:${item.project.id}`"
-                            :label="dataStore.getProjectDisplayName(item.project.id)"
+                            v-for="p in namedSplit.others"
+                            :key="p.id"
+                            :value="`project:${p.id}`"
+                            :label="dataStore.getProjectDisplayName(p.id)"
                         >
-                            <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                <ProjectBadge :project-id="item.project.id" />
-                            </span>
+                            <ProjectBadge :project-id="p.id" />
                         </wa-option>
-                    </template>
 
-                    <!-- Remaining named projects (store order) -->
-                    <template v-if="activeWsLabel && (namedSplit.others.length || othersUnnamedFlatTree.length)">
-                        <wa-divider></wa-divider>
-                        <wa-option disabled class="section-header-option">{{ $t('project.list.otherSection') }}</wa-option>
-                    </template>
-                    <wa-option
-                        v-for="p in namedSplit.others"
-                        :key="p.id"
-                        :value="`project:${p.id}`"
-                        :label="dataStore.getProjectDisplayName(p.id)"
-                    >
-                        <ProjectBadge :project-id="p.id" />
-                    </wa-option>
+                        <!-- Remaining unnamed projects (directory tree) -->
+                        <wa-divider v-if="othersUnnamedFlatTree.length"></wa-divider>
+                        <template v-for="item in othersUnnamedFlatTree" :key="item.key">
+                            <wa-option
+                                v-if="item.isFolder"
+                                disabled
+                                class="tree-folder-option"
+                            >
+                                <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                    {{ item.segment }}
+                                </span>
+                            </wa-option>
+                            <wa-option
+                                v-else
+                                :value="`project:${item.project.id}`"
+                                :label="dataStore.getProjectDisplayName(item.project.id)"
+                            >
+                                <span :style="{ paddingLeft: `${item.depth * 12}px` }">
+                                    <ProjectBadge :project-id="item.project.id" />
+                                </span>
+                            </wa-option>
+                        </template>
+                    </wa-select>
+                </div>
 
-                    <!-- Remaining unnamed projects (directory tree) -->
-                    <wa-divider v-if="othersUnnamedFlatTree.length"></wa-divider>
-                    <template v-for="item in othersUnnamedFlatTree" :key="item.key">
-                        <wa-option
-                            v-if="item.isFolder"
-                            disabled
-                            class="tree-folder-option"
-                        >
-                            <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                {{ item.segment }}
-                            </span>
-                        </wa-option>
-                        <wa-option
-                            v-else
-                            :value="`project:${item.project.id}`"
-                            :label="dataStore.getProjectDisplayName(item.project.id)"
-                        >
-                            <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                <ProjectBadge :project-id="item.project.id" />
-                            </span>
-                        </wa-option>
-                    </template>
-                </wa-select>
-            </div>
+                <div v-if="!groupMode" class="form-group">
+                    <label class="form-label">{{ $t('terminal.snippets.group') }}</label>
+                    <wa-select :value="formData.groupId || ''" @change="formData.groupId = $event.target.value || null" size="small">
+                        <wa-option value="">{{ $t('terminal.snippets.noGroup') }}</wa-option>
+                        <wa-option v-for="group in selectableGroups" :key="group.id" :value="group.id">{{ group.label }}</wa-option>
+                    </wa-select>
+                </div>
 
-            <div v-if="!groupMode" class="form-group">
-                <label class="form-label">{{ $t('terminal.snippets.group') }}</label>
-                <wa-select :value="formData.groupId || ''" @change="formData.groupId = $event.target.value || null" size="small">
-                    <wa-option value="">{{ $t('terminal.snippets.noGroup') }}</wa-option>
-                    <wa-option v-for="group in selectableGroups" :key="group.id" :value="group.id">{{ group.label }}</wa-option>
-                </wa-select>
-            </div>
+                <!-- Warning (duplicate label) -->
+                <wa-callout v-if="warningMessage" variant="warning" size="small">
+                    {{ resolveUiMessage(warningMessage) }}
+                </wa-callout>
 
-            <!-- Warning (duplicate label) -->
-            <wa-callout v-if="warningMessage" variant="warning" size="small">
-                {{ resolveUiMessage(warningMessage) }}
-            </wa-callout>
-
-            <!-- Error -->
-            <wa-callout v-if="errorMessage" variant="danger" size="small">
-                {{ resolveUiMessage(errorMessage) }}
-            </wa-callout>
-        </form>
+                <!-- Error -->
+                <wa-callout v-if="errorMessage" variant="danger" size="small">
+                    {{ resolveUiMessage(errorMessage) }}
+                </wa-callout>
+            </form>
+        </template>
 
         <!-- ═══ FOOTER ═══ -->
         <div slot="footer" class="dialog-footer">

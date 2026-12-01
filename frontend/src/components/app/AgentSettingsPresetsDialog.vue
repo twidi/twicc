@@ -34,6 +34,7 @@ import AgentSettingsDefaultsPicker from '../message/AgentSettingsDefaultsPicker.
 import AgentSettingsSummaryView from '../message/AgentSettingsSummaryView.vue'
 import PermissionModeIcon from '../ui/PermissionModeIcon.vue'
 import MatrixHeadingLinks from '../message/MatrixHeadingLinks.vue'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 
 const props = defineProps({
     open: { type: Boolean, default: false },
@@ -98,6 +99,10 @@ const errorMessage = ref('')
 const dialogRef = ref(null)
 const nameInputRef = ref(null)
 const submitButtonRef = ref(null)
+
+// The list / form body is built at the first idle period or when `open` goes true, whichever
+// comes first (useDeferredBody), then stays mounted.
+const { bodyMounted } = useDeferredBody(() => props.open)
 
 const presets = computed(() => presetsStore.getPresets(props.provider))
 
@@ -301,107 +306,109 @@ function handleSave() {
         @wa-after-show.self="onAfterShow"
         @wa-after-hide.self="closeDialog"
     >
-        <div v-if="view === 'list'" class="dialog-content">
-            <div v-if="presets.length === 0" class="empty-message">
-                {{ $t('settings.presets.empty') }}
-            </div>
-            <div v-else class="preset-list" data-reorder-list>
-                <div v-for="(preset, index) in presets" :key="index" class="preset-row" data-reorder-row>
-                    <ReorderHandle
-                        :index="index"
-                        :count="presets.length"
-                        @reorder="(from, to) => handleReorder(from, to)"
-                    />
-                    <div class="preset-display">
-                        <span class="preset-name">{{ preset.name }}</span>
-                        <AgentSettingsSummaryView
-                            class="preset-summary"
-                            :parts="presetSummary(preset)"
+        <template v-if="bodyMounted">
+            <div v-if="view === 'list'" class="dialog-content">
+                <div v-if="presets.length === 0" class="empty-message">
+                    {{ $t('settings.presets.empty') }}
+                </div>
+                <div v-else class="preset-list" data-reorder-list>
+                    <div v-for="(preset, index) in presets" :key="index" class="preset-row" data-reorder-row>
+                        <ReorderHandle
+                            :index="index"
+                            :count="presets.length"
+                            @reorder="(from, to) => handleReorder(from, to)"
                         />
-                    </div>
-                    <div class="preset-actions">
-                        <button class="action-btn" :title="$t('common.actions.edit')" @click="openEditForm(index)">
-                            <wa-icon name="pen-to-square" />
-                        </button>
-                        <button class="action-btn" :title="$t('settings.presets.duplicate')" @click="handleDuplicate(index)">
-                            <wa-icon name="copy" />
-                        </button>
-                        <button class="action-btn action-btn-danger" :title="$t('common.actions.delete')" @click="handleDelete(index)">
-                            <wa-icon name="trash-can" />
-                        </button>
+                        <div class="preset-display">
+                            <span class="preset-name">{{ preset.name }}</span>
+                            <AgentSettingsSummaryView
+                                class="preset-summary"
+                                :parts="presetSummary(preset)"
+                            />
+                        </div>
+                        <div class="preset-actions">
+                            <button class="action-btn" :title="$t('common.actions.edit')" @click="openEditForm(index)">
+                                <wa-icon name="pen-to-square" />
+                            </button>
+                            <button class="action-btn" :title="$t('settings.presets.duplicate')" @click="handleDuplicate(index)">
+                                <wa-icon name="copy" />
+                            </button>
+                            <button class="action-btn action-btn-danger" :title="$t('common.actions.delete')" @click="handleDelete(index)">
+                                <wa-icon name="trash-can" />
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
-        </div>
-        <form v-else id="preset-form" class="dialog-content" @submit.prevent="handleSave">
-            <div class="form-group">
-                <label class="form-label" for="preset-name-input">
-                    <i18n-t keypath="settings.presets.nameLabel" scope="global">
-                        <template #mandatory><span class="form-label-quiet">{{ $t('settings.presets.mandatory') }}</span></template>
-                    </i18n-t>
-                </label>
-                <wa-input
-                    id="preset-name-input"
-                    ref="nameInputRef"
-                    :value="formData.name"
-                    size="small"
-                    @input="formData.name = $event.target.value"
-                ></wa-input>
-            </div>
-
-            <!-- Model & effort picker (shared matrix + task controls + switches). The
-                 provider-default cell keeps its dot here — a preset field left
-                 on the default follows it at apply time. -->
-            <div class="form-group">
-                <div class="matrix-heading">
-                    <label class="form-label">{{ $t('settings.providers.modelEffortPicker') }}</label>
-                    <MatrixHeadingLinks />
+            <form v-else id="preset-form" class="dialog-content" @submit.prevent="handleSave">
+                <div class="form-group">
+                    <label class="form-label" for="preset-name-input">
+                        <i18n-t keypath="settings.presets.nameLabel" scope="global">
+                            <template #mandatory><span class="form-label-quiet">{{ $t('settings.presets.mandatory') }}</span></template>
+                        </i18n-t>
+                    </label>
+                    <wa-input
+                        id="preset-name-input"
+                        ref="nameInputRef"
+                        :value="formData.name"
+                        size="small"
+                        @input="formData.name = $event.target.value"
+                    ></wa-input>
                 </div>
-                <AgentSettingsDefaultsPicker
-                    :provider="props.provider"
-                    :value-for="presetValueFor"
-                    show-default-dot
-                    @select="onMatrixSelect"
-                    @change="onSwitchChange"
-                />
-            </div>
 
-            <!-- Permission rows: flat list of choices, explicit Default sentinel -->
-            <div v-for="field in permissionFields" :key="field" class="form-group">
-                <label class="form-label">{{ providerHelpers.getFieldLabel(field) }}</label>
-                <wa-select
-                    size="small"
-                    :value.prop="toSentinel(formData[field])"
-                    @change="formData[field] = fromSentinel(field, $event.target.value)"
-                >
-                    <PermissionModeIcon
-                        v-if="permissionSelectIcon(field)"
-                        slot="start"
-                        :icon="permissionSelectIcon(field).icon"
-                        :color="permissionSelectIcon(field).color"
+                <!-- Model & effort picker (shared matrix + task controls + switches). The
+                     provider-default cell keeps its dot here — a preset field left
+                     on the default follows it at apply time. -->
+                <div class="form-group">
+                    <div class="matrix-heading">
+                        <label class="form-label">{{ $t('settings.providers.modelEffortPicker') }}</label>
+                        <MatrixHeadingLinks />
+                    </div>
+                    <AgentSettingsDefaultsPicker
+                        :provider="props.provider"
+                        :value-for="presetValueFor"
+                        show-default-dot
+                        @select="onMatrixSelect"
+                        @change="onSwitchChange"
                     />
-                    <wa-option :value="DEFAULT_SENTINEL">{{ $t('settings.presets.default') }}</wa-option>
-                    <small class="select-group-label">{{ $t('settings.presets.forceTo') }}</small>
-                    <wa-option
-                        v-for="opt in providerHelpers.getFieldChoices(field)"
-                        :key="String(opt.value)"
-                        :value="String(opt.value)"
-                        :label="opt.label"
+                </div>
+
+                <!-- Permission rows: flat list of choices, explicit Default sentinel -->
+                <div v-for="field in permissionFields" :key="field" class="form-group">
+                    <label class="form-label">{{ providerHelpers.getFieldLabel(field) }}</label>
+                    <wa-select
+                        size="small"
+                        :value.prop="toSentinel(formData[field])"
+                        @change="formData[field] = fromSentinel(field, $event.target.value)"
                     >
                         <PermissionModeIcon
-                            v-if="opt.icon"
-                            :icon="opt.icon"
-                            :color="opt.color"
-                            class="permission-option-icon"
+                            v-if="permissionSelectIcon(field)"
+                            slot="start"
+                            :icon="permissionSelectIcon(field).icon"
+                            :color="permissionSelectIcon(field).color"
                         />
-                        <span>{{ opt.label }}</span>
-                        <span v-if="opt.description" class="option-description">{{ opt.description }}</span>
-                    </wa-option>
-                </wa-select>
-            </div>
+                        <wa-option :value="DEFAULT_SENTINEL">{{ $t('settings.presets.default') }}</wa-option>
+                        <small class="select-group-label">{{ $t('settings.presets.forceTo') }}</small>
+                        <wa-option
+                            v-for="opt in providerHelpers.getFieldChoices(field)"
+                            :key="String(opt.value)"
+                            :value="String(opt.value)"
+                            :label="opt.label"
+                        >
+                            <PermissionModeIcon
+                                v-if="opt.icon"
+                                :icon="opt.icon"
+                                :color="opt.color"
+                                class="permission-option-icon"
+                            />
+                            <span>{{ opt.label }}</span>
+                            <span v-if="opt.description" class="option-description">{{ opt.description }}</span>
+                        </wa-option>
+                    </wa-select>
+                </div>
 
-            <wa-callout v-if="errorMessage" variant="danger">{{ resolveUiMessage(errorMessage) }}</wa-callout>
-        </form>
+                <wa-callout v-if="errorMessage" variant="danger">{{ resolveUiMessage(errorMessage) }}</wa-callout>
+            </form>
+        </template>
 
         <div slot="footer" class="dialog-footer">
             <template v-if="view === 'list'">

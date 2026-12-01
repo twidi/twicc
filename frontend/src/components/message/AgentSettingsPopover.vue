@@ -10,6 +10,7 @@ const { t } = useI18n()
 // ``BaseProviderHelpers``.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { vPopoverFocusFix } from '../../directives/vPopoverFocusFix'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import { presetSummaryParts, bundleSummaryParts } from '../../utils/presetFormat'
 import { DEFAULT_SENTINEL } from '../../composables/useSessionAgentSettings'
 import { getProviderHelpers } from '../../providers'
@@ -316,7 +317,15 @@ const popoverRef = ref(null)
 let frozenAnchorRect = null
 let resizeTimer = null
 
+// The popover body, and the presets menu inside it, are built at the first idle period or at
+// their first opening, whichever comes first (useDeferredBody), then stay mounted. The body is
+// opened often (every session view has one): it goes first in the idle queue.
+const { bodyMounted, mountBody } = useDeferredBody(null, { priority: 'high' })
+const { bodyMounted: presetsMenuMounted, mountBody: mountPresetsMenu } = useDeferredBody()
+
 function handleShow(e) {
+    // Opened by its anchor before the idle mount: build the body now, before the first frame.
+    mountBody()
     // The trigger's width changes with the settings summary, and the Reset
     // button can appear beside it after the first edit. Freeze the trigger's
     // current viewport rect for this opening so Floating UI does not move the
@@ -408,6 +417,7 @@ function handleToggleShortcut() {
     if (pop.open) {
         closeAndFocusTextarea()
     } else {
+        mountBody()
         pop.show()
     }
 }
@@ -448,176 +458,180 @@ onBeforeUnmount(() => {
         placement="top"
         class="settings-popover"
     >
-        <!-- One scrolling zone for the whole popover: its scrollbar and its scroll shadows reach the edges. -->
-        <div v-scroll-shadow class="settings-scroll">
-            <!-- Reset / Presets (non-scrollable). The provider selector lives in the
-                 matrix below now — provider, model and effort are picked there. -->
-            <div class="settings-panel-presets">
-                <!-- Reset / Presets: one dropdown grouped by provider. Each group
-                     leads with a "{provider} default" reset entry, then that
-                     provider's presets. A draft shows every switchable provider
-                     (picking one switches the draft first); a real session lists
-                     only its own. See useSessionAgentSettings.presetGroups. -->
-                <wa-dropdown @wa-select="handlePresetSelect" class="presets-dropdown">
-                    <wa-button slot="trigger" size="small" appearance="outlined" :disabled="isStarting" class="presets-trigger">
-                        <span class="presets-trigger-label"><wa-icon name="sliders"></wa-icon> {{ $t('session.agentSettings.popover.presets') }}</span>
-                        <wa-icon slot="end" name="caret-down"></wa-icon>
-                    </wa-button>
-                    <template v-for="(group, gi) in presetGroups" :key="group.provider">
-                        <wa-divider v-if="gi > 0"></wa-divider>
-                        <!-- Group header: only when more than one provider is shown -->
-                        <wa-dropdown-item v-if="presetGroups.length > 1" disabled class="group-header">
-                            <ProviderIcon
-                                v-if="group.icon"
-                                slot="icon"
-                                :provider="group.provider"
-                            />
-                            {{ group.label }}
-                        </wa-dropdown-item>
-                        <!-- Reset targets: "{provider} default" always, plus the
-                             ancestor / global levels when a project sets its own
-                             defaults. See useSessionAgentSettings.resetTargetsForProvider. -->
-                        <wa-dropdown-item
-                            v-for="(target, ti) in group.resetTargets"
-                            :key="target.key"
-                            :value="`reset:${group.provider}:${ti}`"
-                            :disabled="group.isCurrent && group.resetTargets.length === 1 && !anySettingForced"
-                            class="reset-item"
-                        >
-                            <wa-icon slot="icon" name="arrow-rotate-left"></wa-icon>
-                            <span>{{ target.label }}</span>
-                            <AgentSettingsSummaryView
-                                class="option-description"
-                                :parts="bundleSummaryParts(target.bundle, getProviderHelpers(group.provider), {
-                                    current: group.isCurrent ? currentEffective : null,
-                                })"
-                            />
-                        </wa-dropdown-item>
-                        <wa-dropdown-item
-                            v-for="p in group.presets"
-                            :key="p.index"
-                            :value="`preset:${group.provider}:${p.index}`"
-                            class="preset-item"
-                        >
-                            <span>{{ p.preset.name }}</span>
-                            <AgentSettingsSummaryView
-                                class="option-description"
-                                :parts="presetSummaryParts(p.preset, getProviderHelpers(group.provider), {
-                                    defaults: group.defaults,
-                                    current: group.isCurrent ? currentEffective : null,
-                                    untrusted: sessionIsUntrusted,
-                                })"
-                            />
-                        </wa-dropdown-item>
-                    </template>
-                    <wa-divider></wa-divider>
-                    <wa-dropdown-item value="__manage__">
-                        <wa-icon slot="icon" name="pen-to-square"></wa-icon>
-                        {{ $t('session.agentSettings.popover.managePresets') }}
-                    </wa-dropdown-item>
-                </wa-dropdown>
-            </div>
-
-            <!-- Actions & callouts (non-scrollable) — hidden on drafts since there's no process to apply to -->
-            <div v-if="(!isDraft && hasDropdownsChanged) || startupSettingsWarning || idleSettingsWarning" class="settings-panel-actions">
-                <div v-if="!isDraft && hasDropdownsChanged" class="settings-panel-links">
-                    <a class="settings-action-link" @click.prevent="restoreSettings">
-                        <wa-icon name="xmark"></wa-icon>
-                        {{ $t('session.agentSettings.popover.discard') }}
-                    </a>
-                </div>
-                <wa-callout v-if="!isDraft && hasDropdownsChanged" variant="brand" class="settings-info-callout">
-                    <wa-icon name="circle-info" slot="icon"></wa-icon>
-                    <template v-if="sendingLocked">{{ $t('session.agentSettings.popover.pending') }}</template>
-                    <template v-else>{{ $t('session.agentSettings.popover.applyHint', { button: buttonLabel || $t('composer.actions.send') }) }}</template>
-                </wa-callout>
-                <wa-callout v-if="startupSettingsWarning" variant="warning" class="startup-warning-callout">
-                    <wa-icon name="triangle-exclamation" slot="icon"></wa-icon>
-                    {{ startupSettingsWarning }}
-                </wa-callout>
-                <wa-callout v-else-if="idleSettingsWarning" variant="warning" class="idle-warning-callout">
-                    <wa-icon name="triangle-exclamation" slot="icon"></wa-icon>
-                    {{ idleSettingsWarning }}
-                </wa-callout>
-                <!-- Hybrid CLI advisory: TwiCC never reads back TUI-side changes,
-                     so settings must be driven from here. -->
-                <wa-callout v-if="session?.hybrid" variant="neutral" class="hybrid-settings-note">
-                    <wa-icon name="terminal" slot="icon"></wa-icon>
-                    {{ $t('session.agentSettings.popover.hybridHint') }}
-                </wa-callout>
-            </div>
-
-            <!-- Settings dropdowns -->
-            <div class="settings-panel">
-                <!-- Heading above the matrix + a link to the score help page. -->
-                <div class="matrix-heading">
-                    <span class="setting-label">{{ $t('session.agentSettings.popover.picker') }}</span>
-                    <MatrixHeadingLinks />
+        <template v-if="bodyMounted">
+            <!-- One scrolling zone for the whole popover: its scrollbar and its scroll shadows reach the edges. -->
+            <div v-scroll-shadow class="settings-scroll">
+                <!-- Reset / Presets (non-scrollable). The provider selector lives in the
+                     matrix below now — provider, model and effort are picked there. -->
+                <div class="settings-panel-presets">
+                    <!-- Reset / Presets: one dropdown grouped by provider. Each group
+                         leads with a "{provider} default" reset entry, then that
+                         provider's presets. A draft shows every switchable provider
+                         (picking one switches the draft first); a real session lists
+                         only its own. See useSessionAgentSettings.presetGroups. -->
+                    <wa-dropdown @wa-select="handlePresetSelect" @wa-show="mountPresetsMenu" class="presets-dropdown">
+                        <wa-button slot="trigger" size="small" appearance="outlined" :disabled="isStarting" class="presets-trigger">
+                            <span class="presets-trigger-label"><wa-icon name="sliders"></wa-icon> {{ $t('session.agentSettings.popover.presets') }}</span>
+                            <wa-icon slot="end" name="caret-down"></wa-icon>
+                        </wa-button>
+                        <template v-if="presetsMenuMounted">
+                            <template v-for="(group, gi) in presetGroups" :key="group.provider">
+                                <wa-divider v-if="gi > 0"></wa-divider>
+                                <!-- Group header: only when more than one provider is shown -->
+                                <wa-dropdown-item v-if="presetGroups.length > 1" disabled class="group-header">
+                                    <ProviderIcon
+                                        v-if="group.icon"
+                                        slot="icon"
+                                        :provider="group.provider"
+                                    />
+                                    {{ group.label }}
+                                </wa-dropdown-item>
+                                <!-- Reset targets: "{provider} default" always, plus the
+                                     ancestor / global levels when a project sets its own
+                                     defaults. See useSessionAgentSettings.resetTargetsForProvider. -->
+                                <wa-dropdown-item
+                                    v-for="(target, ti) in group.resetTargets"
+                                    :key="target.key"
+                                    :value="`reset:${group.provider}:${ti}`"
+                                    :disabled="group.isCurrent && group.resetTargets.length === 1 && !anySettingForced"
+                                    class="reset-item"
+                                >
+                                    <wa-icon slot="icon" name="arrow-rotate-left"></wa-icon>
+                                    <span>{{ target.label }}</span>
+                                    <AgentSettingsSummaryView
+                                        class="option-description"
+                                        :parts="bundleSummaryParts(target.bundle, getProviderHelpers(group.provider), {
+                                            current: group.isCurrent ? currentEffective : null,
+                                        })"
+                                    />
+                                </wa-dropdown-item>
+                                <wa-dropdown-item
+                                    v-for="p in group.presets"
+                                    :key="p.index"
+                                    :value="`preset:${group.provider}:${p.index}`"
+                                    class="preset-item"
+                                >
+                                    <span>{{ p.preset.name }}</span>
+                                    <AgentSettingsSummaryView
+                                        class="option-description"
+                                        :parts="presetSummaryParts(p.preset, getProviderHelpers(group.provider), {
+                                            defaults: group.defaults,
+                                            current: group.isCurrent ? currentEffective : null,
+                                            untrusted: sessionIsUntrusted,
+                                        })"
+                                    />
+                                </wa-dropdown-item>
+                            </template>
+                            <wa-divider></wa-divider>
+                            <wa-dropdown-item value="__manage__">
+                                <wa-icon slot="icon" name="pen-to-square"></wa-icon>
+                                {{ $t('session.agentSettings.popover.managePresets') }}
+                            </wa-dropdown-item>
+                        </template>
+                    </wa-dropdown>
                 </div>
 
-                <!-- Simple picker (default) or provider × model × effort matrix with
-                     its task controls — either owns those three fields. -->
-                <AgentSettingsModelPicker
-                    :blocks="matrixBlocks"
-                    :effort-columns="matrixEffortColumns"
-                    @select="onMatrixSelect"
-                />
+                <!-- Actions & callouts (non-scrollable) — hidden on drafts since there's no process to apply to -->
+                <div v-if="(!isDraft && hasDropdownsChanged) || startupSettingsWarning || idleSettingsWarning" class="settings-panel-actions">
+                    <div v-if="!isDraft && hasDropdownsChanged" class="settings-panel-links">
+                        <a class="settings-action-link" @click.prevent="restoreSettings">
+                            <wa-icon name="xmark"></wa-icon>
+                            {{ $t('session.agentSettings.popover.discard') }}
+                        </a>
+                    </div>
+                    <wa-callout v-if="!isDraft && hasDropdownsChanged" variant="brand" class="settings-info-callout">
+                        <wa-icon name="circle-info" slot="icon"></wa-icon>
+                        <template v-if="sendingLocked">{{ $t('session.agentSettings.popover.pending') }}</template>
+                        <template v-else>{{ $t('session.agentSettings.popover.applyHint', { button: buttonLabel || $t('composer.actions.send') }) }}</template>
+                    </wa-callout>
+                    <wa-callout v-if="startupSettingsWarning" variant="warning" class="startup-warning-callout">
+                        <wa-icon name="triangle-exclamation" slot="icon"></wa-icon>
+                        {{ startupSettingsWarning }}
+                    </wa-callout>
+                    <wa-callout v-else-if="idleSettingsWarning" variant="warning" class="idle-warning-callout">
+                        <wa-icon name="triangle-exclamation" slot="icon"></wa-icon>
+                        {{ idleSettingsWarning }}
+                    </wa-callout>
+                    <!-- Hybrid CLI advisory: TwiCC never reads back TUI-side changes,
+                         so settings must be driven from here. -->
+                    <wa-callout v-if="session?.hybrid" variant="neutral" class="hybrid-settings-note">
+                        <wa-icon name="terminal" slot="icon"></wa-icon>
+                        {{ $t('session.agentSettings.popover.hybridHint') }}
+                    </wa-callout>
+                </div>
 
-                <!-- Switches (context toggle, thinking, Chrome MCP, fast mode) share
-                     one wrapping flex row; the permission select renders below. -->
-                <AgentSettingsSwitches :rows="switchRows" @change="onSwitchRowChange" />
+                <!-- Settings dropdowns -->
+                <div class="settings-panel">
+                    <!-- Heading above the matrix + a link to the score help page. -->
+                    <div class="matrix-heading">
+                        <span class="setting-label">{{ $t('session.agentSettings.popover.picker') }}</span>
+                        <MatrixHeadingLinks />
+                    </div>
 
-                <!-- Select rows (permission) — each on its own row, at the end -->
-                <div
-                    v-for="row in selectRows"
-                    :key="row.field"
-                    class="setting-row"
-                >
-                    <label class="setting-label">{{ row.label }}</label>
-                    <wa-select
-                        :value.prop="row.value"
-                        @change="onSelectChange(row.field, $event)"
-                        size="small"
-                        :disabled="row.fieldDisabled"
+                    <!-- Simple picker (default) or provider × model × effort matrix with
+                         its task controls — either owns those three fields. -->
+                    <AgentSettingsModelPicker
+                        :blocks="matrixBlocks"
+                        :effort-columns="matrixEffortColumns"
+                        @select="onMatrixSelect"
+                    />
+
+                    <!-- Switches (context toggle, thinking, Chrome MCP, fast mode) share
+                         one wrapping flex row; the permission select renders below. -->
+                    <AgentSettingsSwitches :rows="switchRows" @change="onSwitchRowChange" />
+
+                    <!-- Select rows (permission) — each on its own row, at the end -->
+                    <div
+                        v-for="row in selectRows"
+                        :key="row.field"
+                        class="setting-row"
                     >
-                        <PermissionModeIcon
-                            v-if="row.iconInfo"
-                            slot="start"
-                            :icon="row.iconInfo.icon"
-                            :color="row.iconInfo.color"
-                        />
-                        <wa-option :value="DEFAULT_SENTINEL">{{ $t('session.agentSettings.popover.defaultValue', { value: row.defaultLabel }) }}</wa-option>
-                        <small class="select-group-label">{{ $t('session.agentSettings.popover.forceTo') }}</small>
-                        <wa-option
-                            v-for="opt in row.choices"
-                            :key="opt.value"
-                            :value="opt.value"
-                            :label="opt.labelWithSuffix"
-                            :disabled="opt.disabled"
+                        <label class="setting-label">{{ row.label }}</label>
+                        <wa-select
+                            :value.prop="row.value"
+                            @change="onSelectChange(row.field, $event)"
+                            size="small"
+                            :disabled="row.fieldDisabled"
                         >
                             <PermissionModeIcon
-                                v-if="opt.icon"
-                                :icon="opt.icon"
-                                :color="opt.color"
-                                class="permission-option-icon"
+                                v-if="row.iconInfo"
+                                slot="start"
+                                :icon="row.iconInfo.icon"
+                                :color="row.iconInfo.color"
                             />
-                            <span>{{ opt.labelWithSuffix }}</span>
-                            <span v-if="opt.description" class="option-description">{{ opt.description }}</span>
-                        </wa-option>
-                    </wa-select>
-                    <span v-if="row.helpText" class="setting-help">{{ row.helpText }}</span>
-                    <a v-else-if="row.value !== DEFAULT_SENTINEL" class="reset-setting-link" @click.prevent="resetField(row.field)">{{ $t('session.agentSettings.popover.resetValue', { value: row.defaultLabel }) }}</a>
+                            <wa-option :value="DEFAULT_SENTINEL">{{ $t('session.agentSettings.popover.defaultValue', { value: row.defaultLabel }) }}</wa-option>
+                            <small class="select-group-label">{{ $t('session.agentSettings.popover.forceTo') }}</small>
+                            <wa-option
+                                v-for="opt in row.choices"
+                                :key="opt.value"
+                                :value="opt.value"
+                                :label="opt.labelWithSuffix"
+                                :disabled="opt.disabled"
+                            >
+                                <PermissionModeIcon
+                                    v-if="opt.icon"
+                                    :icon="opt.icon"
+                                    :color="opt.color"
+                                    class="permission-option-icon"
+                                />
+                                <span>{{ opt.labelWithSuffix }}</span>
+                                <span v-if="opt.description" class="option-description">{{ opt.description }}</span>
+                            </wa-option>
+                        </wa-select>
+                        <span v-if="row.helpText" class="setting-help">{{ row.helpText }}</span>
+                        <a v-else-if="row.value !== DEFAULT_SENTINEL" class="reset-setting-link" @click.prevent="resetField(row.field)">{{ $t('session.agentSettings.popover.resetValue', { value: row.defaultLabel }) }}</a>
+                    </div>
                 </div>
             </div>
-        </div>
 
-        <AgentSettingsPresetsDialog
-            v-if="session?.provider"
-            v-model:open="presetsDialogOpen"
-            :provider="session.provider"
-            :resolved-defaults="resolvedDefaults"
-            :untrusted="sessionIsUntrusted"
-        />
+            <AgentSettingsPresetsDialog
+                v-if="session?.provider"
+                v-model:open="presetsDialogOpen"
+                :provider="session.provider"
+                :resolved-defaults="resolvedDefaults"
+                :untrusted="sessionIsUntrusted"
+            />
+        </template>
     </wa-popover>
 </template>
 

@@ -24,6 +24,7 @@ async function fixture(file, options = {}) {
         useTerminalConfigStore: () => options.store ?? { combos: [], snippets: {} },
         useRoute: () => ({ query: {} }), useDataStore: () => ({}), useWorkspacesStore: () => ({}),
         usePanZoom: () => ({ reset() {} }), usePopupMotion() {},
+        useDeferredBody: () => ({ bodyMounted: Vue.ref(true), mountBody() {} }),
     }
     const script = compiled.replace(/^import (.+) from ['"][^'"]+['"]\n/gm, (_, names) => {
         for (const name of names.replace(/[{}]/g, '').split(',').map(value => value.trim())) {

@@ -34,6 +34,7 @@ import ProjectMark from '../project/ProjectMark.vue'
 import ProjectSelectOptions from '../project/ProjectSelectOptions.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import { useGlideInk } from '../../composables/useGlideInk'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 
 const route = useRoute()
 const router = useRouter()
@@ -66,6 +67,10 @@ function isoToUnix(isoStr) {
 const dialogRef = ref(null)
 const searchInputRef = ref(null)
 const isOpen = ref(false)
+// The search body is built at the first idle period or at the first open(), whichever comes
+// first (useDeferredBody), then stays mounted: its state survives close / reopen. Opened often
+// by shortcut: it goes first in the idle queue.
+const { bodyMounted, mountBody } = useDeferredBody(null, { priority: 'high' })
 
 // The kept query (easy replacement) is selected when the field takes the focus: the
 // autofocus gives it during the entrance, before a realistic keystroke, so typed keys
@@ -99,7 +104,13 @@ function open() {
             filters.projectId = store.getProject(routeProjectId)?.worktree_of || routeProjectId
         }
 
-        searchInputRef.value?.addEventListener('focusin', selectKeptQuery, { once: true })
+        // Built here on a first open before the idle mount: the input exists only after the next
+        // flush. listenForFocus then runs after the dialog's show update (showModal) but before
+        // the entrance autofocus, which waits for the next animation frame.
+        mountBody()
+        const listenForFocus = () => searchInputRef.value?.addEventListener('focusin', selectKeptQuery, { once: true })
+        if (searchInputRef.value) listenForFocus()
+        else nextTick(listenForFocus)
         dialogRef.value.open = true
         isOpen.value = true
     }
@@ -541,11 +552,12 @@ defineExpose({ open })
         class="search-overlay motion-drop"
         without-header
         light-dismiss
+        @wa-show="mountBody"
         @wa-hide="handleDialogHide"
         @wa-after-show="handleAfterShow"
         @wa-after-hide="handleAfterHide"
     >
-        <div class="search-container" @keydown="handleKeydown">
+        <div v-if="bodyMounted" class="search-container" @keydown="handleKeydown">
             <!-- Search input -->
             <div class="search-header">
                 <div class="search-input-row">

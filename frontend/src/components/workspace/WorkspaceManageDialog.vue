@@ -14,6 +14,7 @@ import ProjectSelectOptions from '../project/ProjectSelectOptions.vue'
 import DirectoryPickerPopup from '../files/DirectoryPickerPopup.vue'
 import { matchPattern } from '../../utils/workspacePatterns'
 import BrowserUrlListEditor from '../browser/BrowserUrlListEditor.vue'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 
 const { t } = useI18n()
 
@@ -24,6 +25,9 @@ const dataStore = useDataStore()
 
 // -- Dialog refs --------------------------------------------------------------
 const dialogRef = ref(null)
+// The list / form body is built at the first idle period or at the first open*() call,
+// whichever comes first (useDeferredBody), then stays mounted.
+const { bodyMounted, mountBody } = useDeferredBody()
 const saveButtonRef = ref(null)
 const nameInputRef = ref(null)
 const browserUrlsEditorRef = ref(null)
@@ -307,6 +311,8 @@ function focusFirstInput() {
 
 // Guard dialog events against bubbling from child wa-select/wa-dropdown
 function handleDialogShow(e) {
+    // Safety net for an open that skipped open(): the body renders before the first frame.
+    mountBody()
     if (e.target !== dialogRef.value) return
     syncFormState()
 }
@@ -333,6 +339,7 @@ function maybeShowWorkspaceHelp() {
 }
 
 function open() {
+    mountBody()
     maybeShowWorkspaceHelp()
     view.value = 'list'
     errorMessage.value = ''
@@ -350,6 +357,7 @@ function close() {
 }
 
 function openForWorkspace(workspaceId) {
+    mountBody()
     const ws = workspacesStore.getWorkspaceById(workspaceId)
     if (!ws) {
         open()
@@ -366,6 +374,7 @@ function openForWorkspace(workspaceId) {
 }
 
 function openNew() {
+    mountBody()
     maybeShowWorkspaceHelp()
     errorMessage.value = ''
     deleteConfirmId.value = null
@@ -398,261 +407,263 @@ defineExpose({ open, close, openForWorkspace, openNew })
             </span>
         </div>
 
-        <!-- === LIST VIEW === -->
-        <div v-if="view === 'list'" class="dialog-content">
-            <!-- Show archived toggle (local to dialog, does not affect global setting) -->
-            <div v-if="workspacesStore.hasArchivedWorkspaces" class="archived-toggle">
-                <wa-switch
-                    :checked="localShowArchived"
-                    @change="localShowArchived = $event.target.checked"
-                    size="small"
-                >
-                    {{ $t('workspace.list.showArchived') }}
-                </wa-switch>
-            </div>
-
-            <!-- Workspace list -->
-            <div class="workspace-list" data-reorder-list>
-                <div
-                    v-for="(workspace, index) in visibleWorkspaces"
-                    :key="workspace.id"
-                    class="workspace-row" data-reorder-row
-                >
-                    <!-- Drag handle -->
-                    <ReorderHandle
-                        :index="index"
-                        :count="visibleWorkspaces.length"
-                        @reorder="handleReorder"
-                    />
-
-                    <!-- Display info -->
-                    <div class="workspace-display">
-                        <span class="workspace-name"><wa-icon name="layer-group" auto-width :style="workspace.color ? { color: workspace.color } : null"></wa-icon> {{ workspace.name }}</span>
-                        <span class="workspace-project-count">
-                            {{ $t('workspace.projectCount', { count: listableProjectCount(workspace) }, listableProjectCount(workspace)) }}
-                        </span>
-                    </div>
-
-                    <!-- Action buttons -->
-                    <div class="workspace-actions">
-                        <!-- Delete confirmation -->
-                        <template v-if="deleteConfirmId === workspace.id">
-                            <span class="delete-confirm-label">{{ $t('workspace.delete.confirmLabel') }}</span>
-                            <button class="action-btn action-btn-confirm-danger" @click="confirmDelete(workspace.id)" :title="$t('workspace.delete.confirmTooltip')">
-                                <wa-icon name="check" />
-                            </button>
-                            <button class="action-btn" @click="cancelDelete" :title="$t('workspace.delete.cancelTooltip')">
-                                <wa-icon name="xmark" />
-                            </button>
-                        </template>
-                        <template v-else>
-                            <button class="action-btn" @click="openEditForm(workspace)" :title="$t('common.actions.edit')">
-                                <wa-icon name="pen-to-square" />
-                            </button>
-                            <button
-                                class="action-btn"
-                                @click="workspacesStore.updateWorkspace(workspace.id, { archived: !workspace.archived })"
-                                :title="workspace.archived ? $t('common.actions.unarchive') : $t('common.actions.archive')"
-                            >
-                                <wa-icon :name="workspace.archived ? 'box-open' : 'box-archive'" :style="workspace.archived ? { color: 'var(--wa-color-warning-60)' } : null" />
-                            </button>
-                            <button class="action-btn action-btn-danger" @click="requestDelete(workspace.id)" :title="$t('common.actions.delete')">
-                                <wa-icon name="trash-can" />
-                            </button>
-                        </template>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Empty state -->
-            <div v-if="visibleWorkspaces.length === 0" class="empty-message">
-                {{ $t('workspace.list.empty') }}
-            </div>
-        </div>
-
-        <!-- === FORM VIEW === -->
-        <form v-else :id="formId" class="dialog-content" @submit.prevent="handleSave">
-            <!-- Name + color share one row -->
-            <div class="name-color-row">
-                <div class="form-group name-group">
-                    <label class="form-label">{{ $t('common.fields.name') }}</label>
-                    <wa-input
-                        ref="nameInputRef"
-                        :value="formData.name"
-                        @input="formData.name = $event.target.value"
-                        :placeholder="$t('workspace.edit.name.placeholder')"
-                        size="small"
-                        maxlength="20"
-                    />
-                </div>
-
-                <div class="form-group color-group">
-                    <label class="form-label">{{ $t('common.fields.color') }}</label>
-                    <wa-color-picker
-                        :value.prop="formData.color"
-                        @change="formData.color = $event.target.value"
-                        size="small"
-                    ></wa-color-picker>
-                </div>
-            </div>
-
-            <wa-divider></wa-divider>
-
-            <!-- Project list -->
-            <div class="form-group">
-                <div class="form-label-row">
-                    <label class="form-label">{{ $t('common.entities.projects') }}</label>
+        <template v-if="bodyMounted">
+            <!-- === LIST VIEW === -->
+            <div v-if="view === 'list'" class="dialog-content">
+                <!-- Show archived toggle (local to dialog, does not affect global setting) -->
+                <div v-if="workspacesStore.hasArchivedWorkspaces" class="archived-toggle">
                     <wa-switch
-                        :checked="localShowArchivedProjects"
-                        @change="localShowArchivedProjects = $event.target.checked"
+                        :checked="localShowArchived"
+                        @change="localShowArchived = $event.target.checked"
                         size="small"
                     >
-                        {{ $t('common.filters.showArchived') }}
+                        {{ $t('workspace.list.showArchived') }}
                     </wa-switch>
                 </div>
 
-                <div v-if="visibleProjectEntries.length > 0" class="project-list" data-reorder-list>
+                <!-- Workspace list -->
+                <div class="workspace-list" data-reorder-list>
                     <div
-                        v-for="(entry, visibleIndex) in visibleProjectEntries"
-                        :key="entry.pid"
-                        class="project-row" data-reorder-row
+                        v-for="(workspace, index) in visibleWorkspaces"
+                        :key="workspace.id"
+                        class="workspace-row" data-reorder-row
                     >
                         <!-- Drag handle -->
                         <ReorderHandle
-                            :index="visibleIndex"
-                            :count="visibleProjectEntries.length"
-                            @reorder="reorderProjects"
+                            :index="index"
+                            :count="visibleWorkspaces.length"
+                            @reorder="handleReorder"
                         />
 
-                        <!-- Project badge -->
-                        <div class="project-row-badge">
-                            <ProjectBadge :project-id="entry.pid" />
+                        <!-- Display info -->
+                        <div class="workspace-display">
+                            <span class="workspace-name"><wa-icon name="layer-group" auto-width :style="workspace.color ? { color: workspace.color } : null"></wa-icon> {{ workspace.name }}</span>
+                            <span class="workspace-project-count">
+                                {{ $t('workspace.projectCount', { count: listableProjectCount(workspace) }, listableProjectCount(workspace)) }}
+                            </span>
                         </div>
 
-                        <!-- Remove button -->
-                        <button
-                            type="button"
-                            class="action-btn action-btn-danger"
-                            @click="removeProject(visibleIndex)"
-                            :title="$t('workspace.edit.projects.remove')"
-                        >
-                            <wa-icon name="xmark" />
-                        </button>
+                        <!-- Action buttons -->
+                        <div class="workspace-actions">
+                            <!-- Delete confirmation -->
+                            <template v-if="deleteConfirmId === workspace.id">
+                                <span class="delete-confirm-label">{{ $t('workspace.delete.confirmLabel') }}</span>
+                                <button class="action-btn action-btn-confirm-danger" @click="confirmDelete(workspace.id)" :title="$t('workspace.delete.confirmTooltip')">
+                                    <wa-icon name="check" />
+                                </button>
+                                <button class="action-btn" @click="cancelDelete" :title="$t('workspace.delete.cancelTooltip')">
+                                    <wa-icon name="xmark" />
+                                </button>
+                            </template>
+                            <template v-else>
+                                <button class="action-btn" @click="openEditForm(workspace)" :title="$t('common.actions.edit')">
+                                    <wa-icon name="pen-to-square" />
+                                </button>
+                                <button
+                                    class="action-btn"
+                                    @click="workspacesStore.updateWorkspace(workspace.id, { archived: !workspace.archived })"
+                                    :title="workspace.archived ? $t('common.actions.unarchive') : $t('common.actions.archive')"
+                                >
+                                    <wa-icon :name="workspace.archived ? 'box-open' : 'box-archive'" :style="workspace.archived ? { color: 'var(--wa-color-warning-60)' } : null" />
+                                </button>
+                                <button class="action-btn action-btn-danger" @click="requestDelete(workspace.id)" :title="$t('common.actions.delete')">
+                                    <wa-icon name="trash-can" />
+                                </button>
+                            </template>
+                        </div>
                     </div>
                 </div>
 
-                <div v-else-if="formData.projectIds.length > 0" class="empty-projects-message">
-                    {{ $t('workspace.edit.projects.allArchived') }}
+                <!-- Empty state -->
+                <div v-if="visibleWorkspaces.length === 0" class="empty-message">
+                    {{ $t('workspace.list.empty') }}
                 </div>
-
-                <div v-else class="empty-projects-message">
-                    {{ $t('workspace.edit.projects.empty') }}
-                </div>
-
-                <!-- Add project select -->
-                <wa-select
-                    v-if="availableProjects.length > 0"
-                    value=""
-                    @change="addProject"
-                    :placeholder="$t('workspace.edit.projects.addPlaceholder')"
-                    size="small"
-                    class="add-project-select"
-                >
-                    <ProjectSelectOptions :projects="availableProjects" />
-                </wa-select>
             </div>
 
-            <wa-divider></wa-divider>
+            <!-- === FORM VIEW === -->
+            <form v-else :id="formId" class="dialog-content" @submit.prevent="handleSave">
+                <!-- Name + color share one row -->
+                <div class="name-color-row">
+                    <div class="form-group name-group">
+                        <label class="form-label">{{ $t('common.fields.name') }}</label>
+                        <wa-input
+                            ref="nameInputRef"
+                            :value="formData.name"
+                            @input="formData.name = $event.target.value"
+                            :placeholder="$t('workspace.edit.name.placeholder')"
+                            size="small"
+                            maxlength="20"
+                        />
+                    </div>
 
-            <!-- Auto-add project patterns -->
-            <div class="form-group">
-                <label class="form-label">{{ $t('workspace.edit.patterns.label') }}</label>
-                <p class="form-help-text">
-                    {{ $t('workspace.edit.patterns.hint') }}
-                    <br><i18n-t keypath="workspace.edit.patterns.wildcardHint" scope="global">
-                        <template #wildcard><code>*</code></template>
-                    </i18n-t>
-                    <br><i18n-t keypath="workspace.edit.patterns.addExistingHint" scope="global">
-                        <template #action><strong>{{ $t('workspace.edit.patterns.addMatching') }}</strong></template>
-                    </i18n-t>
-                </p>
-
-                <!-- Existing patterns -->
-                <div v-if="formData.autoProjectPatterns.length > 0" class="pattern-list">
-                    <div
-                        v-for="(pattern, index) in formData.autoProjectPatterns"
-                        :key="index"
-                        class="pattern-row"
-                    >
-                        <span class="pattern-value">{{ pattern }}</span>
-                        <button
-                            type="button"
-                            class="action-btn action-btn-danger"
-                            @click="removePattern(index)"
-                            :title="$t('workspace.edit.patterns.remove')"
-                        >
-                            <wa-icon name="xmark" />
-                        </button>
+                    <div class="form-group color-group">
+                        <label class="form-label">{{ $t('common.fields.color') }}</label>
+                        <wa-color-picker
+                            :value.prop="formData.color"
+                            @change="formData.color = $event.target.value"
+                            size="small"
+                        ></wa-color-picker>
                     </div>
                 </div>
 
-                <!-- Add pattern input -->
-                <div class="pattern-input-row">
-                    <wa-input
-                        :value="patternInput"
-                        @input="patternInput = $event.target.value"
-                        @keydown.enter.prevent="addPattern"
-                        :placeholder="$t('workspace.edit.patterns.placeholder')"
+                <wa-divider></wa-divider>
+
+                <!-- Project list -->
+                <div class="form-group">
+                    <div class="form-label-row">
+                        <label class="form-label">{{ $t('common.entities.projects') }}</label>
+                        <wa-switch
+                            :checked="localShowArchivedProjects"
+                            @change="localShowArchivedProjects = $event.target.checked"
+                            size="small"
+                        >
+                            {{ $t('common.filters.showArchived') }}
+                        </wa-switch>
+                    </div>
+
+                    <div v-if="visibleProjectEntries.length > 0" class="project-list" data-reorder-list>
+                        <div
+                            v-for="(entry, visibleIndex) in visibleProjectEntries"
+                            :key="entry.pid"
+                            class="project-row" data-reorder-row
+                        >
+                            <!-- Drag handle -->
+                            <ReorderHandle
+                                :index="visibleIndex"
+                                :count="visibleProjectEntries.length"
+                                @reorder="reorderProjects"
+                            />
+
+                            <!-- Project badge -->
+                            <div class="project-row-badge">
+                                <ProjectBadge :project-id="entry.pid" />
+                            </div>
+
+                            <!-- Remove button -->
+                            <button
+                                type="button"
+                                class="action-btn action-btn-danger"
+                                @click="removeProject(visibleIndex)"
+                                :title="$t('workspace.edit.projects.remove')"
+                            >
+                                <wa-icon name="xmark" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <div v-else-if="formData.projectIds.length > 0" class="empty-projects-message">
+                        {{ $t('workspace.edit.projects.allArchived') }}
+                    </div>
+
+                    <div v-else class="empty-projects-message">
+                        {{ $t('workspace.edit.projects.empty') }}
+                    </div>
+
+                    <!-- Add project select -->
+                    <wa-select
+                        v-if="availableProjects.length > 0"
+                        value=""
+                        @change="addProject"
+                        :placeholder="$t('workspace.edit.projects.addPlaceholder')"
                         size="small"
-                        class="pattern-input"
+                        class="add-project-select"
+                    >
+                        <ProjectSelectOptions :projects="availableProjects" />
+                    </wa-select>
+                </div>
+
+                <wa-divider></wa-divider>
+
+                <!-- Auto-add project patterns -->
+                <div class="form-group">
+                    <label class="form-label">{{ $t('workspace.edit.patterns.label') }}</label>
+                    <p class="form-help-text">
+                        {{ $t('workspace.edit.patterns.hint') }}
+                        <br><i18n-t keypath="workspace.edit.patterns.wildcardHint" scope="global">
+                            <template #wildcard><code>*</code></template>
+                        </i18n-t>
+                        <br><i18n-t keypath="workspace.edit.patterns.addExistingHint" scope="global">
+                            <template #action><strong>{{ $t('workspace.edit.patterns.addMatching') }}</strong></template>
+                        </i18n-t>
+                    </p>
+
+                    <!-- Existing patterns -->
+                    <div v-if="formData.autoProjectPatterns.length > 0" class="pattern-list">
+                        <div
+                            v-for="(pattern, index) in formData.autoProjectPatterns"
+                            :key="index"
+                            class="pattern-row"
+                        >
+                            <span class="pattern-value">{{ pattern }}</span>
+                            <button
+                                type="button"
+                                class="action-btn action-btn-danger"
+                                @click="removePattern(index)"
+                                :title="$t('workspace.edit.patterns.remove')"
+                            >
+                                <wa-icon name="xmark" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Add pattern input -->
+                    <div class="pattern-input-row">
+                        <wa-input
+                            :value="patternInput"
+                            @input="patternInput = $event.target.value"
+                            @keydown.enter.prevent="addPattern"
+                            :placeholder="$t('workspace.edit.patterns.placeholder')"
+                            size="small"
+                            class="pattern-input"
+                        />
+                        <DirectoryPickerPopup v-model="pickerDirectory" />
+                        <wa-button
+                            type="button"
+                            variant="neutral"
+                            appearance="outlined"
+                            size="small"
+                            @click="addPattern"
+                            :disabled="!patternInput.trim()"
+                        >
+                            {{ $t('common.actions.add') }}
+                        </wa-button>
+                    </div>
+
+                    <!-- Scan now -->
+                    <div class="scan-row">
+                        <wa-button
+                            type="button"
+                            variant="neutral"
+                            size="small"
+                            @click="scanNow"
+                        >
+                            <wa-icon name="magnifying-glass-plus" slot="start"></wa-icon>
+                            {{ $t('workspace.edit.patterns.addMatching') }}
+                        </wa-button>
+                        <span v-if="scanFeedback" class="scan-feedback">{{ resolveUiMessage(scanFeedback) }}</span>
+                    </div>
+                </div>
+
+                <wa-divider></wa-divider>
+
+                <!-- Browser pane saved URLs -->
+                <div class="form-group">
+                    <label class="form-label">{{ $t('common.fields.browserUrls') }}</label>
+                    <p class="form-help-text">
+                        {{ $t('workspace.edit.browserUrls.hint') }}
+                    </p>
+                    <BrowserUrlListEditor
+                        ref="browserUrlsEditorRef"
+                        :entries="formData.browserUrls"
                     />
-                    <DirectoryPickerPopup v-model="pickerDirectory" />
-                    <wa-button
-                        type="button"
-                        variant="neutral"
-                        appearance="outlined"
-                        size="small"
-                        @click="addPattern"
-                        :disabled="!patternInput.trim()"
-                    >
-                        {{ $t('common.actions.add') }}
-                    </wa-button>
                 </div>
 
-                <!-- Scan now -->
-                <div class="scan-row">
-                    <wa-button
-                        type="button"
-                        variant="neutral"
-                        size="small"
-                        @click="scanNow"
-                    >
-                        <wa-icon name="magnifying-glass-plus" slot="start"></wa-icon>
-                        {{ $t('workspace.edit.patterns.addMatching') }}
-                    </wa-button>
-                    <span v-if="scanFeedback" class="scan-feedback">{{ resolveUiMessage(scanFeedback) }}</span>
-                </div>
-            </div>
-
-            <wa-divider></wa-divider>
-
-            <!-- Browser pane saved URLs -->
-            <div class="form-group">
-                <label class="form-label">{{ $t('common.fields.browserUrls') }}</label>
-                <p class="form-help-text">
-                    {{ $t('workspace.edit.browserUrls.hint') }}
-                </p>
-                <BrowserUrlListEditor
-                    ref="browserUrlsEditorRef"
-                    :entries="formData.browserUrls"
-                />
-            </div>
-
-            <!-- Error -->
-            <wa-callout v-if="errorMessage" variant="danger" size="small">
-                {{ resolveUiMessage(errorMessage) }}
-            </wa-callout>
-        </form>
+                <!-- Error -->
+                <wa-callout v-if="errorMessage" variant="danger" size="small">
+                    {{ resolveUiMessage(errorMessage) }}
+                </wa-callout>
+            </form>
+        </template>
 
         <!-- === FOOTER === -->
         <div slot="footer" class="dialog-footer">

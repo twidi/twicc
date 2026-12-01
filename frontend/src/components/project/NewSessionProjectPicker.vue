@@ -7,6 +7,7 @@ import { useSettingsStore } from '../../stores/settings'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { splitProjectsByPriority } from '../../utils/projectSort'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import ProjectBadge from './ProjectBadge.vue'
 import WorktreePickerRows from './WorktreePickerRows.vue'
 import WorktreeButton from './WorktreeButton.vue'
@@ -22,6 +23,9 @@ const settingsStore = useSettingsStore()
 const workspacesStore = useWorkspacesStore()
 const route = useRoute()
 const dropdownRef = ref(null)
+// The menu rows are built at the first idle period or at the first opening, whichever comes
+// first (useDeferredBody), then stay mounted.
+const { bodyMounted: menuMounted, mountBody: mountMenu } = useDeferredBody()
 const createProjectDialogRef = ref(null)
 const worktreeDialogRef = ref(null)
 const showArchivedProjects = computed(() => settingsStore.isShowArchivedProjects)
@@ -89,100 +93,102 @@ function openWorktreeDialog(project) {
 </script>
 
 <template>
-    <wa-dropdown v-bind="$attrs" ref="dropdownRef" @wa-select="handleNewSessionSelect">
+    <wa-dropdown v-bind="$attrs" ref="dropdownRef" @wa-select="handleNewSessionSelect" @wa-show="mountMenu">
         <slot name="trigger" />
-        <wa-dropdown-item value="__new_project__">
-            <wa-icon slot="icon" name="plus"></wa-icon>
-            {{ $t('project.actions.create') }}
-        </wa-dropdown-item>
+        <template v-if="menuMounted">
+            <wa-dropdown-item value="__new_project__">
+                <wa-icon slot="icon" name="plus"></wa-icon>
+                {{ $t('project.actions.create') }}
+            </wa-dropdown-item>
 
-        <!-- Workspace projects first (when workspace active) -->
-        <template v-if="splitNamedProjects.prioritized.length || splitFlatTree.prioritized.length">
-            <wa-divider></wa-divider>
-            <wa-dropdown-item v-if="activeWsLabel" disabled class="section-header-item"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWsLabel }}</wa-dropdown-item>
-        </template>
-        <template v-for="p in splitNamedProjects.prioritized" :key="p.id">
-            <wa-dropdown-item :value="p.id" class="project-picker-row">
-                <ProjectBadge :project-id="p.id" />
-                <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
-            </wa-dropdown-item>
-            <WorktreePickerRows
-                :parent-id="p.id"
-                :worktrees="pickableWorktreesOf(p.id)"
-                :expanded="isNewSessionWorktreesExpanded(p.id)"
-                :base-depth="0"
-            />
-        </template>
-        <template v-for="item in splitFlatTree.prioritized" :key="'wsp-' + item.key">
-            <wa-dropdown-item
-                v-if="item.isFolder"
-                disabled
-                class="tree-folder-dropdown-item"
-            >
-                <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                    {{ item.segment }}
-                </span>
-            </wa-dropdown-item>
-            <template v-else>
-                <wa-dropdown-item :value="item.project.id" class="project-picker-row">
-                    <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                        <ProjectBadge :project-id="item.project.id" />
-                    </span>
-                    <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
+            <!-- Workspace projects first (when workspace active) -->
+            <template v-if="splitNamedProjects.prioritized.length || splitFlatTree.prioritized.length">
+                <wa-divider></wa-divider>
+                <wa-dropdown-item v-if="activeWsLabel" disabled class="section-header-item"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWsLabel }}</wa-dropdown-item>
+            </template>
+            <template v-for="p in splitNamedProjects.prioritized" :key="p.id">
+                <wa-dropdown-item :value="p.id" class="project-picker-row">
+                    <ProjectBadge :project-id="p.id" />
+                    <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
                 </wa-dropdown-item>
                 <WorktreePickerRows
-                    :parent-id="item.project.id"
-                    :worktrees="pickableWorktreesOf(item.project.id)"
-                    :expanded="isNewSessionWorktreesExpanded(item.project.id)"
-                    :base-depth="item.depth"
+                    :parent-id="p.id"
+                    :worktrees="pickableWorktreesOf(p.id)"
+                    :expanded="isNewSessionWorktreesExpanded(p.id)"
+                    :base-depth="0"
                 />
             </template>
-        </template>
-
-        <!-- Other projects -->
-        <template v-if="activeWsLabel && (splitNamedProjects.others.length || splitFlatTree.others.length)">
-            <wa-divider></wa-divider>
-            <wa-dropdown-item disabled class="section-header-item">{{ $t('project.list.otherSection') }}</wa-dropdown-item>
-        </template>
-        <wa-divider v-else-if="splitNamedProjects.others.length"></wa-divider>
-        <template v-for="p in splitNamedProjects.others" :key="p.id">
-            <wa-dropdown-item :value="p.id" class="project-picker-row">
-                <ProjectBadge :project-id="p.id" />
-                <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
-            </wa-dropdown-item>
-            <WorktreePickerRows
-                :parent-id="p.id"
-                :worktrees="pickableWorktreesOf(p.id)"
-                :expanded="isNewSessionWorktreesExpanded(p.id)"
-                :base-depth="0"
-            />
-        </template>
-
-        <!-- Other unnamed projects (flattened tree) -->
-        <wa-divider v-if="splitFlatTree.others.length"></wa-divider>
-        <template v-for="item in splitFlatTree.others" :key="item.key">
-            <wa-dropdown-item
-                v-if="item.isFolder"
-                disabled
-                class="tree-folder-dropdown-item"
-            >
-                <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                    {{ item.segment }}
-                </span>
-            </wa-dropdown-item>
-            <template v-else>
-                <wa-dropdown-item :value="item.project.id" class="project-picker-row">
-                    <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                        <ProjectBadge :project-id="item.project.id" />
+            <template v-for="item in splitFlatTree.prioritized" :key="'wsp-' + item.key">
+                <wa-dropdown-item
+                    v-if="item.isFolder"
+                    disabled
+                    class="tree-folder-dropdown-item"
+                >
+                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                        {{ item.segment }}
                     </span>
-                    <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
+                </wa-dropdown-item>
+                <template v-else>
+                    <wa-dropdown-item :value="item.project.id" class="project-picker-row">
+                        <span :style="{ paddingLeft: `${item.depth * 12}px` }">
+                            <ProjectBadge :project-id="item.project.id" />
+                        </span>
+                        <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
+                    </wa-dropdown-item>
+                    <WorktreePickerRows
+                        :parent-id="item.project.id"
+                        :worktrees="pickableWorktreesOf(item.project.id)"
+                        :expanded="isNewSessionWorktreesExpanded(item.project.id)"
+                        :base-depth="item.depth"
+                    />
+                </template>
+            </template>
+
+            <!-- Other projects -->
+            <template v-if="activeWsLabel && (splitNamedProjects.others.length || splitFlatTree.others.length)">
+                <wa-divider></wa-divider>
+                <wa-dropdown-item disabled class="section-header-item">{{ $t('project.list.otherSection') }}</wa-dropdown-item>
+            </template>
+            <wa-divider v-else-if="splitNamedProjects.others.length"></wa-divider>
+            <template v-for="p in splitNamedProjects.others" :key="p.id">
+                <wa-dropdown-item :value="p.id" class="project-picker-row">
+                    <ProjectBadge :project-id="p.id" />
+                    <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
                 </wa-dropdown-item>
                 <WorktreePickerRows
-                    :parent-id="item.project.id"
-                    :worktrees="pickableWorktreesOf(item.project.id)"
-                    :expanded="isNewSessionWorktreesExpanded(item.project.id)"
-                    :base-depth="item.depth"
+                    :parent-id="p.id"
+                    :worktrees="pickableWorktreesOf(p.id)"
+                    :expanded="isNewSessionWorktreesExpanded(p.id)"
+                    :base-depth="0"
                 />
+            </template>
+
+            <!-- Other unnamed projects (flattened tree) -->
+            <wa-divider v-if="splitFlatTree.others.length"></wa-divider>
+            <template v-for="item in splitFlatTree.others" :key="item.key">
+                <wa-dropdown-item
+                    v-if="item.isFolder"
+                    disabled
+                    class="tree-folder-dropdown-item"
+                >
+                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
+                        {{ item.segment }}
+                    </span>
+                </wa-dropdown-item>
+                <template v-else>
+                    <wa-dropdown-item :value="item.project.id" class="project-picker-row">
+                        <span :style="{ paddingLeft: `${item.depth * 12}px` }">
+                            <ProjectBadge :project-id="item.project.id" />
+                        </span>
+                        <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
+                    </wa-dropdown-item>
+                    <WorktreePickerRows
+                        :parent-id="item.project.id"
+                        :worktrees="pickableWorktreesOf(item.project.id)"
+                        :expanded="isNewSessionWorktreesExpanded(item.project.id)"
+                        :base-depth="item.depth"
+                    />
+                </template>
             </template>
         </template>
     </wa-dropdown>

@@ -23,6 +23,7 @@ import { usePeersStore } from '../../stores/peers'
 import { apiFetch } from '../../utils/api'
 import { PEER_MESSAGE_TITLE_MAX_CHARS, replySubject } from '../../utils/peerReplyTarget'
 import { useProjectMark } from '../../composables/useProjectMark'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import ProjectMark from '../project/ProjectMark.vue'
 import ProjectSelectOptions from '../project/ProjectSelectOptions.vue'
 
@@ -43,6 +44,9 @@ const dataStore = useDataStore()
 const peersStore = usePeersStore()
 const route = useRoute()
 const dialogRef = ref(null)
+// The form is built at the first idle period or when `open` goes true, whichever comes first
+// (useDeferredBody), then stays mounted.
+const { bodyMounted } = useDeferredBody(() => props.open)
 const titleInputRef = ref(null)
 const textInputRef = ref(null)
 const sendButtonRef = ref(null)
@@ -224,7 +228,7 @@ function onAfterShow(event) {
         @wa-after-show="onAfterShow"
         @wa-hide="onHide"
     >
-        <form :id="formId" class="pc-form" @submit.prevent="handleSend">
+        <form v-if="bodyMounted" :id="formId" class="pc-form" @submit.prevent="handleSend">
             <p v-if="isReply" class="pc-reply">
                 <i18n-t v-if="replyToTitle" scope="global" keypath="peer.compose.replyToTitle" tag="span" class="pc-reply__label" style="display: contents">
                     <template #title><span class="pc-reply__title" style="color: var(--wa-color-text-normal)">“{{ replyToTitle }}”</span></template>

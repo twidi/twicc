@@ -16,6 +16,7 @@ import DirectoryPickerPopup from '../files/DirectoryPickerPopup.vue'
 import { expandWorktreeTemplate } from '../../utils/worktreePath'
 import { resolveProjectTrust } from '../../utils/trust'
 import { useProjectDirectoryRecheck } from '../../composables/useProjectDirectoryRecheck'
+import { useDeferredBody } from '../../composables/useDeferredBody'
 import { resolveProjectIconUrl } from '../../utils/projectIcon'
 import ProjectAgentDefaultsSection from './ProjectAgentDefaultsSection.vue'
 import TabBar from '../ui/TabBar.vue'
@@ -49,6 +50,10 @@ const nameInputRef = ref(null)
 const colorPickerRef = ref(null)
 const saveButtonRef = ref(null)
 const agentDefaultsRef = ref(null)
+// The form is built at the first idle period or at the first open(), whichever comes first
+// (useDeferredBody), then stays mounted. A form child built by open() starts from the same
+// state as the reset() calls below, which skip it while it does not exist yet.
+const { bodyMounted, mountBody } = useDeferredBody()
 // Active main tab ('general' | 'agent'), controlled so we can reset to the
 // Project tab on every open. Kept in sync with user clicks via @wa-tab-show
 // (safe because the inner per-provider tab-group stops its own tab events).
@@ -309,6 +314,8 @@ function focusFirstInput() {
 // wa-after-show custom events). Without this, opening the Workspaces select
 // would run focusFirstInput(), steal focus from the dropdown, and close it.
 function handleDialogShow(e) {
+    // Safety net for an open that skipped open(): the body renders before the first frame.
+    mountBody()
     if (e.target !== dialogRef.value) return
     syncFormState()
 }
@@ -322,6 +329,7 @@ function handleDialogAfterShow(e) {
  * Open the dialog.
  */
 function open() {
+    mountBody()
     errorMessage.value = ''
     directoryNotFound.value = false
     mainTab.value = 'general'
@@ -846,355 +854,357 @@ defineExpose({
                 </wa-button>
             </div>
         </div>
-        <form :id="formId" class="dialog-content" @submit.prevent="handleSave">
-            <!-- Two main tabs: "Project" holds everything; "Agent settings" the
-                 per-provider defaults. In create mode there is no agent tab, and
-                 the nav bar is hidden (single tab → looks like a flat form). -->
-            <TabBar
-                class="project-main-tabs"
-                :class="{ 'hide-nav': isCreateMode }"
-                :active="mainTab"
-                @wa-tab-show="mainTab = $event.detail?.name ?? mainTab"
-            >
-                <wa-tab slot="nav" panel="general">{{ $t('common.entities.project') }}</wa-tab>
-                <wa-tab v-if="!isCreateMode" slot="nav" panel="agent">{{ $t('project.edit.agentSettingsTab') }}</wa-tab>
+        <template v-if="bodyMounted">
+            <form :id="formId" class="dialog-content" @submit.prevent="handleSave">
+                <!-- Two main tabs: "Project" holds everything; "Agent settings" the
+                     per-provider defaults. In create mode there is no agent tab, and
+                     the nav bar is hidden (single tab → looks like a flat form). -->
+                <TabBar
+                    class="project-main-tabs"
+                    :class="{ 'hide-nav': isCreateMode }"
+                    :active="mainTab"
+                    @wa-tab-show="mainTab = $event.detail?.name ?? mainTab"
+                >
+                    <wa-tab slot="nav" panel="general">{{ $t('common.entities.project') }}</wa-tab>
+                    <wa-tab v-if="!isCreateMode" slot="nav" panel="agent">{{ $t('project.edit.agentSettingsTab') }}</wa-tab>
 
-                <wa-tab-panel name="general">
-                    <div class="tab-body">
-                        <!-- Create mode: directory input -->
-                        <div v-if="isCreateMode" class="form-group">
-                            <label class="form-label">{{ $t('project.edit.directory.label') }}</label>
-                            <div class="directory-input-row">
-                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is a literal filesystem path example. -->
-                                <wa-input
-                                    ref="directoryInputRef"
-                                    :value.prop="localDirectory"
-                                    @input="onDirectoryInput"
-                                    placeholder="/path/to/your/project"
-                                    class="directory-input"
-                                ></wa-input>
-                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
-                                <DirectoryPickerPopup v-model="localDirectory" />
+                    <wa-tab-panel name="general">
+                        <div class="tab-body">
+                            <!-- Create mode: directory input -->
+                            <div v-if="isCreateMode" class="form-group">
+                                <label class="form-label">{{ $t('project.edit.directory.label') }}</label>
+                                <div class="directory-input-row">
+                                    <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is a literal filesystem path example. -->
+                                    <wa-input
+                                        ref="directoryInputRef"
+                                        :value.prop="localDirectory"
+                                        @input="onDirectoryInput"
+                                        placeholder="/path/to/your/project"
+                                        class="directory-input"
+                                    ></wa-input>
+                                    <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
+                                    <DirectoryPickerPopup v-model="localDirectory" />
+                                </div>
+                                <div class="form-hint">{{ $t('project.edit.directory.hint') }}</div>
                             </div>
-                            <div class="form-hint">{{ $t('project.edit.directory.hint') }}</div>
-                        </div>
 
-                        <!-- (Edit mode shows the path under the dialog title, not here.) -->
+                            <!-- (Edit mode shows the path under the dialog title, not here.) -->
 
-                        <!-- Editable fields: name + color share one row -->
-                        <div class="name-color-row">
-                            <div class="form-group name-group">
-                                <label class="form-label">{{ $t('common.fields.name') }}</label>
-                                <wa-input
-                                    ref="nameInputRef"
-                                    :value.prop="localName"
-                                    @input="onNameInput"
-                                    :placeholder="$t('project.edit.name.placeholder')"
-                                    maxlength="25"
-                                ></wa-input>
-                                <div class="form-hint">
-                                    {{ $t('project.edit.name.hint') }}
-                                    <template v-if="!isCreateMode && localName.trim()">
-                                        — <a href="#" class="clear-name-link" @click.prevent="localName = ''">{{ $t('project.edit.name.remove') }}</a>
-                                    </template>
+                            <!-- Editable fields: name + color share one row -->
+                            <div class="name-color-row">
+                                <div class="form-group name-group">
+                                    <label class="form-label">{{ $t('common.fields.name') }}</label>
+                                    <wa-input
+                                        ref="nameInputRef"
+                                        :value.prop="localName"
+                                        @input="onNameInput"
+                                        :placeholder="$t('project.edit.name.placeholder')"
+                                        maxlength="25"
+                                    ></wa-input>
+                                    <div class="form-hint">
+                                        {{ $t('project.edit.name.hint') }}
+                                        <template v-if="!isCreateMode && localName.trim()">
+                                            — <a href="#" class="clear-name-link" @click.prevent="localName = ''">{{ $t('project.edit.name.remove') }}</a>
+                                        </template>
+                                    </div>
+                                </div>
+
+                                <div class="form-group color-group">
+                                    <label class="form-label">{{ $t('common.fields.color') }}</label>
+                                    <wa-color-picker
+                                        ref="colorPickerRef"
+                                        :value.prop="localColor"
+                                        @change="onColorChange"
+                                    ></wa-color-picker>
                                 </div>
                             </div>
 
-                            <div class="form-group color-group">
-                                <label class="form-label">{{ $t('common.fields.color') }}</label>
-                                <wa-color-picker
-                                    ref="colorPickerRef"
-                                    :value.prop="localColor"
-                                    @change="onColorChange"
-                                ></wa-color-picker>
+                            <!-- Project icon (edit mode) — optional; falls back to the color dot -->
+                            <div v-if="!isCreateMode" class="form-group icon-group">
+                                <label class="form-label">{{ $t('project.edit.icon.label') }} <span class="form-label-optional">{{ $t('common.fields.optional') }}</span></label>
+                                <div class="icon-editor-row">
+                                    <ProjectMark
+                                        class="icon-editor-preview"
+                                        :icon-url="iconPreviewUrl"
+                                        :color="localColor || props.project?.color || null"
+                                    />
+                                    <input
+                                        ref="iconFileInputRef"
+                                        type="file"
+                                        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                                        class="icon-file-input"
+                                        @change="onIconFileChange"
+                                    />
+                                    <wa-button size="small" type="button" @click="pickIconFile">
+                                        <wa-icon slot="start" name="image"></wa-icon> {{ $t('project.edit.icon.chooseImage') }}
+                                    </wa-button>
+                                </div>
+                                <div class="icon-editor-links" :class="{ 'is-busy': scanBusy }">
+                                    <a v-if="repoAnchorAvailable" href="#" class="icon-link" @click.prevent="scanIcons">{{ $t('project.edit.icon.scanRepository') }}</a>
+                                    <a v-if="iconIsOverridden" href="#" class="icon-link" @click.prevent="stageIcon('inherit')">{{ $t('project.edit.icon.inherit') }}</a>
+                                    <a v-if="!iconShowsColor" href="#" class="icon-link" @click.prevent="stageIcon('none')">{{ $t('project.edit.icon.useColor') }}</a>
+                                    <wa-icon
+                                        :id="iconHelpId"
+                                        name="circle-question"
+                                        class="icon-help-trigger"
+                                        tabindex="0"
+                                        role="button"
+                                        :label="$t('project.edit.icon.helpTitle')"
+                                    ></wa-icon>
+                                    <AppTooltip :for="iconHelpId" trigger="click" force>
+                                        {{ $t('project.edit.icon.helpDescription') }}
+                                    </AppTooltip>
+                                </div>
+                                <div v-if="scanDone" class="icon-scan-results">
+                                    <template v-if="scanCandidates.length">
+                                        <div class="icon-scan-caption">{{ $t('project.edit.icon.chooseFromScan') }}</div>
+                                        <div class="icon-scan-list">
+                                            <button
+                                                v-for="c in scanCandidates"
+                                                :key="c.rel_path"
+                                                type="button"
+                                                class="icon-scan-item"
+                                                @click="pickScannedIcon(c)"
+                                            >
+                                                <img class="icon-scan-thumb" :src="c.image" alt="" />
+                                                <span class="icon-scan-path">{{ c.rel_path }}</span>
+                                            </button>
+                                        </div>
+                                    </template>
+                                    <div v-else class="icon-scan-empty">{{ $t('project.edit.icon.scanEmpty') }}</div>
+                                </div>
+                                <wa-callout v-if="scanError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(scanError) }}</wa-callout>
+                                <wa-callout v-if="iconError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(iconError) }}</wa-callout>
                             </div>
-                        </div>
 
-                        <!-- Project icon (edit mode) — optional; falls back to the color dot -->
-                        <div v-if="!isCreateMode" class="form-group icon-group">
-                            <label class="form-label">{{ $t('project.edit.icon.label') }} <span class="form-label-optional">{{ $t('common.fields.optional') }}</span></label>
-                            <div class="icon-editor-row">
-                                <ProjectMark
-                                    class="icon-editor-preview"
-                                    :icon-url="iconPreviewUrl"
-                                    :color="localColor || props.project?.color || null"
-                                />
-                                <input
-                                    ref="iconFileInputRef"
-                                    type="file"
-                                    accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-                                    class="icon-file-input"
-                                    @change="onIconFileChange"
-                                />
-                                <wa-button size="small" type="button" @click="pickIconFile">
-                                    <wa-icon slot="start" name="image"></wa-icon> {{ $t('project.edit.icon.chooseImage') }}
+                            <wa-divider></wa-divider>
+
+                            <!-- Worktree directory (edit mode, git main repos only —
+                                 hidden for worktree projects, which inherit it) -->
+                            <div v-if="showWorktreeDirectory" class="form-group">
+                                <label class="form-label">{{ $t('project.edit.worktreeDirectory.label') }} <HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
+                                <div class="directory-input-row">
+                                    <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is a literal filesystem path example. -->
+                                    <wa-input
+                                        :value.prop="localWorktreeDirectory"
+                                        @input="onWorktreeDirectoryInput"
+                                        placeholder="/absolute/path/to/worktrees"
+                                        class="directory-input"
+                                    ></wa-input>
+                                    <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
+                                    <DirectoryPickerPopup v-model="localWorktreeDirectory" :fallback-path="project.git_root || ''" />
+                                </div>
+                                <div class="form-hint">
+                                    {{ $t('project.edit.worktreeDirectory.hint') }}
+                                </div>
+                                <wa-button
+                                    v-if="composedGlobalWorktreeDir"
+                                    type="button"
+                                    class="use-global-worktree-btn"
+                                    variant="neutral"
+                                    size="small"
+                                    @click="useGlobalWorktreeDir"
+                                >
+                                    <wa-icon slot="start" name="wand-magic-sparkles"></wa-icon>
+                                    {{ $t('project.edit.worktreeDirectory.useDefault', { directory: composedGlobalWorktreeDir }) }}
                                 </wa-button>
                             </div>
-                            <div class="icon-editor-links" :class="{ 'is-busy': scanBusy }">
-                                <a v-if="repoAnchorAvailable" href="#" class="icon-link" @click.prevent="scanIcons">{{ $t('project.edit.icon.scanRepository') }}</a>
-                                <a v-if="iconIsOverridden" href="#" class="icon-link" @click.prevent="stageIcon('inherit')">{{ $t('project.edit.icon.inherit') }}</a>
-                                <a v-if="!iconShowsColor" href="#" class="icon-link" @click.prevent="stageIcon('none')">{{ $t('project.edit.icon.useColor') }}</a>
-                                <wa-icon
-                                    :id="iconHelpId"
-                                    name="circle-question"
-                                    class="icon-help-trigger"
-                                    tabindex="0"
-                                    role="button"
-                                    :label="$t('project.edit.icon.helpTitle')"
-                                ></wa-icon>
-                                <AppTooltip :for="iconHelpId" trigger="click" force>
-                                    {{ $t('project.edit.icon.helpDescription') }}
-                                </AppTooltip>
-                            </div>
-                            <div v-if="scanDone" class="icon-scan-results">
-                                <template v-if="scanCandidates.length">
-                                    <div class="icon-scan-caption">{{ $t('project.edit.icon.chooseFromScan') }}</div>
-                                    <div class="icon-scan-list">
-                                        <button
-                                            v-for="c in scanCandidates"
-                                            :key="c.rel_path"
-                                            type="button"
-                                            class="icon-scan-item"
-                                            @click="pickScannedIcon(c)"
-                                        >
-                                            <img class="icon-scan-thumb" :src="c.image" alt="" />
-                                            <span class="icon-scan-path">{{ c.rel_path }}</span>
-                                        </button>
-                                    </div>
-                                </template>
-                                <div v-else class="icon-scan-empty">{{ $t('project.edit.icon.scanEmpty') }}</div>
-                            </div>
-                            <wa-callout v-if="scanError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(scanError) }}</wa-callout>
-                            <wa-callout v-if="iconError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(iconError) }}</wa-callout>
-                        </div>
 
-                        <wa-divider></wa-divider>
+                            <wa-divider v-if="showWorktreeDirectory"></wa-divider>
 
-                        <!-- Worktree directory (edit mode, git main repos only —
-                             hidden for worktree projects, which inherit it) -->
-                        <div v-if="showWorktreeDirectory" class="form-group">
-                            <label class="form-label">{{ $t('project.edit.worktreeDirectory.label') }} <HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
-                            <div class="directory-input-row">
-                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is a literal filesystem path example. -->
-                                <wa-input
-                                    :value.prop="localWorktreeDirectory"
-                                    @input="onWorktreeDirectoryInput"
-                                    placeholder="/absolute/path/to/worktrees"
-                                    class="directory-input"
-                                ></wa-input>
-                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
-                                <DirectoryPickerPopup v-model="localWorktreeDirectory" :fallback-path="project.git_root || ''" />
-                            </div>
-                            <div class="form-hint">
-                                {{ $t('project.edit.worktreeDirectory.hint') }}
-                            </div>
-                            <wa-button
-                                v-if="composedGlobalWorktreeDir"
-                                type="button"
-                                class="use-global-worktree-btn"
-                                variant="neutral"
-                                size="small"
-                                @click="useGlobalWorktreeDir"
-                            >
-                                <wa-icon slot="start" name="wand-magic-sparkles"></wa-icon>
-                                {{ $t('project.edit.worktreeDirectory.useDefault', { directory: composedGlobalWorktreeDir }) }}
-                            </wa-button>
-                        </div>
-
-                        <wa-divider v-if="showWorktreeDirectory"></wa-divider>
-
-                        <!-- Trust (edit mode only) -->
-                        <div v-if="!isCreateMode" class="form-group">
-                            <label class="form-label">{{ $t('project.trust.label') }}</label>
-                            <p class="trust-intro">
-                                {{ $t('project.trust.description') }}
-                            </p>
-                            <wa-select
-                                :value.prop="localTrustChoice"
-                                @change="localTrustChoice = $event.target.value"
-                                size="small"
-                                class="trust-select"
-                            >
-                                <wa-option value="inherit" :label="$t('common.options.inherit')">
-                                    {{ $t('common.options.inherit') }}
-                                    <small>{{ $t('project.trust.inheritHint') }}</small>
-                                </wa-option>
-                                <wa-option value="trusted">{{ $t('project.trust.options.trusted') }}</wa-option>
-                                <wa-option value="untrusted">{{ $t('project.trust.options.untrusted') }}</wa-option>
-                            </wa-select>
-                            <div v-if="localTrustChoice === 'inherit'" class="form-hint">
-                                <i18n-t
-                                    v-if="resolvedTrust?.state === true || resolvedTrust?.state === false"
-                                    :keypath="resolvedSourceName ? 'project.trust.inheritedFrom' : 'project.trust.inherited'"
-                                    scope="global"
+                            <!-- Trust (edit mode only) -->
+                            <div v-if="!isCreateMode" class="form-group">
+                                <label class="form-label">{{ $t('project.trust.label') }}</label>
+                                <p class="trust-intro">
+                                    {{ $t('project.trust.description') }}
+                                </p>
+                                <wa-select
+                                    :value.prop="localTrustChoice"
+                                    @change="localTrustChoice = $event.target.value"
+                                    size="small"
+                                    class="trust-select"
                                 >
-                                    <template #status><strong>{{ resolvedTrust.state ? $t('project.trust.resolved.trusted') : $t('project.trust.resolved.untrusted') }}</strong></template>
-                                    <template #source>{{ resolvedSourceName }}</template>
-                                </i18n-t>
-                                <template v-else>
-                                    {{ $t('project.trust.unresolvedHint') }}
-                                </template>
-                            </div>
-                            <wa-switch
-                                v-else
-                                class="trust-propagate-switch"
-                                :checked="localTrustPropagation"
-                                @change="localTrustPropagation = $event.target.checked"
-                                size="small"
-                            >
-                                {{ $t('project.trust.applyToDescendants') }}
-                                <span class="trust-propagate-hint">
-                                    {{ $t('project.trust.descendantsHint') }}
-                                </span>
-                            </wa-switch>
-                        </div>
-
-                        <wa-divider v-if="!isCreateMode"></wa-divider>
-
-                        <!-- Default layout (edit mode) -->
-                        <div v-if="!isCreateMode" class="form-group">
-                            <label class="form-label">{{ $t('common.layouts.defaultForNewSessions') }}</label>
-                            <wa-select
-                                :value.prop="localDefaultLayoutId"
-                                @change="localDefaultLayoutId = $event.target.value"
-                                size="small"
-                            >
-                                <wa-option :value="LAYOUT_INHERIT">{{ $t('common.options.inherit') }}</wa-option>
-                                <wa-option
-                                    v-for="l in selectableLayouts"
-                                    :key="l.id"
-                                    :value="l.id"
-                                    :label="l.name"
-                                >{{ l.name }}</wa-option>
-                            </wa-select>
-                            <div class="form-hint">
-                                {{ $t('project.edit.layout.hint') }}
-                            </div>
-                        </div>
-
-                        <wa-divider v-if="!isCreateMode"></wa-divider>
-
-                        <!-- Browser pane URLs (edit mode) -->
-                        <div v-if="!isCreateMode" class="form-group">
-                            <label class="form-label">{{ $t('common.fields.browserUrls') }}</label>
-                            <BrowserUrlListEditor
-                                ref="browserUrlsEditorRef"
-                                :entries="props.project?.browser_urls || []"
-                            />
-                            <div class="form-hint">
-                                {{ $t('project.edit.browserUrls.hint') }}
-                            </div>
-                        </div>
-
-                        <wa-divider v-if="!isCreateMode"></wa-divider>
-
-                        <!-- Workspaces -->
-                        <div class="form-group">
-                            <div class="form-label-row">
-                                <label class="form-label">{{ $t('common.entities.workspaces') }}</label>
+                                    <wa-option value="inherit" :label="$t('common.options.inherit')">
+                                        {{ $t('common.options.inherit') }}
+                                        <small>{{ $t('project.trust.inheritHint') }}</small>
+                                    </wa-option>
+                                    <wa-option value="trusted">{{ $t('project.trust.options.trusted') }}</wa-option>
+                                    <wa-option value="untrusted">{{ $t('project.trust.options.untrusted') }}</wa-option>
+                                </wa-select>
+                                <div v-if="localTrustChoice === 'inherit'" class="form-hint">
+                                    <i18n-t
+                                        v-if="resolvedTrust?.state === true || resolvedTrust?.state === false"
+                                        :keypath="resolvedSourceName ? 'project.trust.inheritedFrom' : 'project.trust.inherited'"
+                                        scope="global"
+                                    >
+                                        <template #status><strong>{{ resolvedTrust.state ? $t('project.trust.resolved.trusted') : $t('project.trust.resolved.untrusted') }}</strong></template>
+                                        <template #source>{{ resolvedSourceName }}</template>
+                                    </i18n-t>
+                                    <template v-else>
+                                        {{ $t('project.trust.unresolvedHint') }}
+                                    </template>
+                                </div>
                                 <wa-switch
-                                    v-if="hasArchivedWorkspaces"
-                                    :checked="localShowArchivedWorkspaces"
-                                    @change="localShowArchivedWorkspaces = $event.target.checked"
+                                    v-else
+                                    class="trust-propagate-switch"
+                                    :checked="localTrustPropagation"
+                                    @change="localTrustPropagation = $event.target.checked"
                                     size="small"
                                 >
-                                    {{ $t('common.filters.showArchived') }}
+                                    {{ $t('project.trust.applyToDescendants') }}
+                                    <span class="trust-propagate-hint">
+                                        {{ $t('project.trust.descendantsHint') }}
+                                    </span>
                                 </wa-switch>
                             </div>
 
-                            <div v-if="selectedWorkspaceEntries.length > 0" class="workspace-list">
-                                <div
-                                    v-for="(entry, visibleIndex) in selectedWorkspaceEntries"
-                                    :key="entry.id"
-                                    class="workspace-row"
+                            <wa-divider v-if="!isCreateMode"></wa-divider>
+
+                            <!-- Default layout (edit mode) -->
+                            <div v-if="!isCreateMode" class="form-group">
+                                <label class="form-label">{{ $t('common.layouts.defaultForNewSessions') }}</label>
+                                <wa-select
+                                    :value.prop="localDefaultLayoutId"
+                                    @change="localDefaultLayoutId = $event.target.value"
+                                    size="small"
                                 >
-                                    <span class="workspace-row-name">
-                                        <wa-icon name="layer-group" auto-width :style="workspaceColor(entry.id) ? { color: workspaceColor(entry.id) } : null"></wa-icon>
-                                        {{ workspaceName(entry.id) }}
-                                    </span>
-                                    <button
-                                        type="button"
-                                        class="action-btn action-btn-danger"
-                                        @click="removeWorkspace(visibleIndex)"
-                                        :title="$t('project.edit.workspaces.remove')"
+                                    <wa-option :value="LAYOUT_INHERIT">{{ $t('common.options.inherit') }}</wa-option>
+                                    <wa-option
+                                        v-for="l in selectableLayouts"
+                                        :key="l.id"
+                                        :value="l.id"
+                                        :label="l.name"
+                                    >{{ l.name }}</wa-option>
+                                </wa-select>
+                                <div class="form-hint">
+                                    {{ $t('project.edit.layout.hint') }}
+                                </div>
+                            </div>
+
+                            <wa-divider v-if="!isCreateMode"></wa-divider>
+
+                            <!-- Browser pane URLs (edit mode) -->
+                            <div v-if="!isCreateMode" class="form-group">
+                                <label class="form-label">{{ $t('common.fields.browserUrls') }}</label>
+                                <BrowserUrlListEditor
+                                    ref="browserUrlsEditorRef"
+                                    :entries="props.project?.browser_urls || []"
+                                />
+                                <div class="form-hint">
+                                    {{ $t('project.edit.browserUrls.hint') }}
+                                </div>
+                            </div>
+
+                            <wa-divider v-if="!isCreateMode"></wa-divider>
+
+                            <!-- Workspaces -->
+                            <div class="form-group">
+                                <div class="form-label-row">
+                                    <label class="form-label">{{ $t('common.entities.workspaces') }}</label>
+                                    <wa-switch
+                                        v-if="hasArchivedWorkspaces"
+                                        :checked="localShowArchivedWorkspaces"
+                                        @change="localShowArchivedWorkspaces = $event.target.checked"
+                                        size="small"
                                     >
-                                        <wa-icon name="xmark" />
-                                    </button>
+                                        {{ $t('common.filters.showArchived') }}
+                                    </wa-switch>
                                 </div>
-                            </div>
 
-                            <div v-else-if="selectedWorkspaceIds.length > 0" class="empty-workspaces-message">
-                                {{ $t('project.edit.workspaces.allArchived') }}
-                            </div>
+                                <div v-if="selectedWorkspaceEntries.length > 0" class="workspace-list">
+                                    <div
+                                        v-for="(entry, visibleIndex) in selectedWorkspaceEntries"
+                                        :key="entry.id"
+                                        class="workspace-row"
+                                    >
+                                        <span class="workspace-row-name">
+                                            <wa-icon name="layer-group" auto-width :style="workspaceColor(entry.id) ? { color: workspaceColor(entry.id) } : null"></wa-icon>
+                                            {{ workspaceName(entry.id) }}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="action-btn action-btn-danger"
+                                            @click="removeWorkspace(visibleIndex)"
+                                            :title="$t('project.edit.workspaces.remove')"
+                                        >
+                                            <wa-icon name="xmark" />
+                                        </button>
+                                    </div>
+                                </div>
 
-                            <div v-else class="empty-workspaces-message">
-                                {{ isCreateMode ? $t('project.edit.workspaces.noneSelected') : $t('project.edit.workspaces.noneAssigned') }}
-                            </div>
+                                <div v-else-if="selectedWorkspaceIds.length > 0" class="empty-workspaces-message">
+                                    {{ $t('project.edit.workspaces.allArchived') }}
+                                </div>
 
-                            <!-- Add to a workspace -->
-                            <wa-select
-                                v-if="availableWorkspaces.length > 0"
-                                value=""
-                                @change="addWorkspace"
-                                :placeholder="$t('project.edit.workspaces.addPlaceholder')"
-                                size="small"
-                                class="add-workspace-select"
-                            >
-                                <wa-option
-                                    v-for="ws in availableWorkspaces"
-                                    :key="ws.id"
-                                    :value="ws.id"
-                                    :label="ws.name"
+                                <div v-else class="empty-workspaces-message">
+                                    {{ isCreateMode ? $t('project.edit.workspaces.noneSelected') : $t('project.edit.workspaces.noneAssigned') }}
+                                </div>
+
+                                <!-- Add to a workspace -->
+                                <wa-select
+                                    v-if="availableWorkspaces.length > 0"
+                                    value=""
+                                    @change="addWorkspace"
+                                    :placeholder="$t('project.edit.workspaces.addPlaceholder')"
+                                    size="small"
+                                    class="add-workspace-select"
                                 >
-                                    <wa-icon name="layer-group" auto-width :style="ws.color ? { color: ws.color } : null"></wa-icon>
-                                    {{ ws.name }}
-                                </wa-option>
-                            </wa-select>
+                                    <wa-option
+                                        v-for="ws in availableWorkspaces"
+                                        :key="ws.id"
+                                        :value="ws.id"
+                                        :label="ws.name"
+                                    >
+                                        <wa-icon name="layer-group" auto-width :style="ws.color ? { color: ws.color } : null"></wa-icon>
+                                        {{ ws.name }}
+                                    </wa-option>
+                                </wa-select>
 
-                            <!-- Create mode: add workspaces whose auto-add pattern matches -->
-                            <template v-if="isCreateMode">
-                                <div class="scan-row">
-                                    <wa-button type="button" variant="neutral" size="small" @click="scanMatchingWorkspaces">
-                                        <wa-icon name="magnifying-glass-plus" slot="start"></wa-icon>
-                                        {{ $t('project.edit.workspaces.addMatching') }}
-                                    </wa-button>
-                                    <span v-if="workspaceScanFeedback" class="scan-feedback">{{ resolveUiMessage(workspaceScanFeedback) }}</span>
-                                </div>
-                                <p class="form-hint">
-                                    {{ $t('project.edit.workspaces.autoAddHint') }}
-                                </p>
-                            </template>
+                                <!-- Create mode: add workspaces whose auto-add pattern matches -->
+                                <template v-if="isCreateMode">
+                                    <div class="scan-row">
+                                        <wa-button type="button" variant="neutral" size="small" @click="scanMatchingWorkspaces">
+                                            <wa-icon name="magnifying-glass-plus" slot="start"></wa-icon>
+                                            {{ $t('project.edit.workspaces.addMatching') }}
+                                        </wa-button>
+                                        <span v-if="workspaceScanFeedback" class="scan-feedback">{{ resolveUiMessage(workspaceScanFeedback) }}</span>
+                                    </div>
+                                    <p class="form-hint">
+                                        {{ $t('project.edit.workspaces.autoAddHint') }}
+                                    </p>
+                                </template>
+                            </div>
+                        </div>
+                    </wa-tab-panel>
+
+                    <wa-tab-panel v-if="!isCreateMode" name="agent">
+                        <div class="tab-body">
+                            <ProjectAgentDefaultsSection ref="agentDefaultsRef" :project="project" />
+                        </div>
+                    </wa-tab-panel>
+                </TabBar>
+
+                <!-- Callouts live outside the tabs so they stay visible on either tab -->
+                <wa-callout v-if="directoryNotFound" variant="warning" size="small" class="directory-not-found-callout">
+                    <div class="directory-not-found-content">
+                        <span>{{ $t('project.edit.directory.createConfirmation') }}</span>
+                        <div class="directory-not-found-actions">
+                            <wa-button size="small" variant="brand" :disabled="isSaving" @click="submitCreate({ createDirectory: true })">
+                                {{ $t('project.edit.directory.create') }}
+                            </wa-button>
+                            <wa-button size="small" variant="neutral" appearance="outlined" @click="directoryNotFound = false">
+                                {{ $t('common.actions.cancel') }}
+                            </wa-button>
                         </div>
                     </div>
-                </wa-tab-panel>
+                </wa-callout>
 
-                <wa-tab-panel v-if="!isCreateMode" name="agent">
-                    <div class="tab-body">
-                        <ProjectAgentDefaultsSection ref="agentDefaultsRef" :project="project" />
-                    </div>
-                </wa-tab-panel>
-            </TabBar>
-
-            <!-- Callouts live outside the tabs so they stay visible on either tab -->
-            <wa-callout v-if="directoryNotFound" variant="warning" size="small" class="directory-not-found-callout">
-                <div class="directory-not-found-content">
-                    <span>{{ $t('project.edit.directory.createConfirmation') }}</span>
-                    <div class="directory-not-found-actions">
-                        <wa-button size="small" variant="brand" :disabled="isSaving" @click="submitCreate({ createDirectory: true })">
-                            {{ $t('project.edit.directory.create') }}
-                        </wa-button>
-                        <wa-button size="small" variant="neutral" appearance="outlined" @click="directoryNotFound = false">
-                            {{ $t('common.actions.cancel') }}
-                        </wa-button>
-                    </div>
-                </div>
-            </wa-callout>
-
-            <!-- Error message -->
-            <wa-callout v-if="errorMessage" variant="danger" size="small">
-                {{ resolveUiMessage(errorMessage) }}
-            </wa-callout>
-        </form>
+                <!-- Error message -->
+                <wa-callout v-if="errorMessage" variant="danger" size="small">
+                    {{ resolveUiMessage(errorMessage) }}
+                </wa-callout>
+            </form>
+        </template>
 
         <!-- Footer buttons -->
         <div slot="footer" class="dialog-footer">
