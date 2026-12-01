@@ -71,3 +71,117 @@ def test_a_non_object_input_is_no_input(text):
     streamed = StreamedToolInput()
     assert streamed.add(text) is None
     assert streamed.final() is None
+
+
+# ----------------------------------------------------------------------
+# Streaming parse: exact prefix closer + orjson, json_repair only for an ambiguous end
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def repair_calls(monkeypatch):
+    """Prefixes the streaming parse handed to ``json_repair`` (which still parses them)."""
+    calls = []
+    real = module.json_repair
+
+    class Spy:
+        @staticmethod
+        def loads(text):
+            calls.append(text)
+            return real.loads(text)
+
+    monkeypatch.setattr(module, 'json_repair', Spy)
+    return calls
+
+
+def _parse_once(prefix: str):
+    """The streaming parse of ``prefix`` (a first chunk is always parsed at once)."""
+    return StreamedToolInput(_Clock()).add(prefix)
+
+
+CLEAN_PREFIXES = [
+    '{',
+    '{"command": "ls -la /tmp',
+    '{"command": "ls -la /tmp", ',
+    '{"command": "ls -la /tmp",',
+    '{"command": "ls", "description": "List"',
+    '{"command": "ls", "description": "List" ',
+    '{"old_string": "a\\nb\\t\\"q\\" \\\\ \\u00e9t',
+    '{"edits": [',
+    '{"edits": [{"old_string": "x", "new_string": "y"}, ',
+    '{"edits": [{"old_string": "x", "new_string": "y"}, {"old_string": "z',
+    '{"todos": [{"content": "a", "done": true}, {"content": "b", "done": false, "n": 12}, {"n": null}',
+    '{"file_path": "/tmp/é😀.py", "limit": 20, ',
+    '{"a": {"b": {"c": "deep',
+]
+
+
+@pytest.mark.parametrize('prefix', CLEAN_PREFIXES)
+def test_a_clean_prefix_parses_like_json_repair_without_it(prefix, repair_calls):
+    import json_repair  # the reference the status line was built from
+    assert _parse_once(prefix) == json_repair.loads(prefix)
+    assert repair_calls == []
+
+
+@pytest.mark.parametrize('prefix, value', [
+    ('{"command": "echo a ', 'echo a'),
+    ('{"command": "echo a\\n', 'echo a'),
+    ('{"command": "echo a\\t\\n  ', 'echo a'),
+    ('{"command": "echo a\\u0020', 'echo a'),
+    ('{"command": "echo a\\n"', 'echo a'),       # complete, ending with a newline, in a cut document
+    ('{"command": "echo a\\n",', 'echo a'),
+])
+def test_trailing_whitespace_of_the_open_string_is_stripped_like_json_repair(prefix, value, repair_calls):
+    import json_repair
+    assert _parse_once(prefix) == {'command': value} == json_repair.loads(prefix)
+    assert repair_calls == []
+
+
+@pytest.mark.parametrize('prefix', [
+    '{"command": "echo \\',            # cut escape
+    '{"command": "echo \\u00',         # cut \uXXXX
+    '{"limit": 12',                    # number that may go on
+    '{"replace_all": tr',              # cut literal
+    '{"replace_all": nul',
+    '{"command": "ls", "desc',         # inside a key
+    '{"command": "ls", "description"',  # key without its colon
+    '{"command": "ls", "description":',  # colon without its value
+    '{"command": "ls", "description": ',
+    '{"command": "ls, ',               # open value ending with a comma: json_repair cuts it
+    '{"command": "ls}',                # open value ending with a brace: json_repair cuts it
+    '{"edits": [{',                    # empty object in an array: json_repair drops it
+    '{"edits": [{}',
+    '{"edits": [[',
+])
+def test_an_ambiguous_end_falls_back_to_json_repair(prefix, repair_calls):
+    import json_repair
+    expected = json_repair.loads(prefix)
+    assert _parse_once(prefix) == (expected if isinstance(expected, dict) else None)
+    assert repair_calls == [prefix]
+
+
+@pytest.mark.parametrize('prefix', ['[1, 2', '"just a', '  {"a": 1', '{"a": 1}}', '{"a" 1'])
+def test_a_prefix_that_is_not_an_object_prefix_is_never_closed(prefix, repair_calls):
+    import json_repair
+    expected = json_repair.loads(prefix)
+    assert _parse_once(prefix) == (expected if isinstance(expected, dict) else None)
+    assert repair_calls == [prefix]
+
+
+@pytest.mark.parametrize('value', [
+    {'command': 'cd /tmp && grep -rn "x" . | head -5', 'description': 'Find x'},
+    {'file_path': '/tmp/a.py', 'old_string': 'def f():\n\treturn "é"\n', 'new_string': 'pass', 'replace_all': False},
+    {'edits': [{'old_string': 'a', 'new_string': 'b'}, {'old_string': '{x}', 'new_string': '[y]'}], 'n': 3},
+    {'pattern': 'TODO|FIXME', 'path': 'src', '-n': True, 'head_limit': 20, 'glob': None},
+])
+def test_every_chunk_boundary_parses_like_json_repair(value):
+    """Fed one character at a time across chunk boundaries: the incremental scan stays exact."""
+    import json_repair
+    text = orjson.dumps(value).decode()
+    clock = _Clock()
+    streamed = StreamedToolInput(clock)
+    for index, char in enumerate(text):
+        clock.now += 2 * module.PARSE_INTERVAL
+        prefix = text[:index + 1]
+        expected = json_repair.loads(prefix)
+        assert streamed.add(char) == (expected if isinstance(expected, dict) else None), prefix

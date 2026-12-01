@@ -76,6 +76,7 @@ from .permissions import (
     serialize_and_filter_suggestions,
 )
 from .raw_stream import CommandLifecycle
+from . import sdk_logger
 from .sdk_logger import patch_client as patch_client_for_logging
 from .streamed_tool_input import StreamedToolInput
 from .tool_label_filter import filter_tool_input
@@ -3097,6 +3098,10 @@ class ClaudeCodeAgent(BaseAgent):
         await self._transition_to_dead()
 
         await self._shutdown_sdk_client()
+
+    def _sdk_debug_log_path(self) -> Path | None:
+        """The debug log ``sdk_logger.patch_client`` writes (never for an ephemeral agent)."""
+        return None if getattr(self, "ephemeral", False) else sdk_logger.debug_log_path(self.session_id)
 
     async def _shutdown_sdk_client(self) -> None:
         """Release the SDK client and its CLI subprocess.

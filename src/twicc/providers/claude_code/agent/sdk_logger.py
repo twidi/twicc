@@ -15,17 +15,16 @@ Each line is a JSON object with:
   - "data": the raw message dict (exactly as the SDK sends/receives it)
 """
 
-import json
 import logging
 import os
 from collections.abc import AsyncIterable, AsyncIterator
-from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import ClaudeSDKClient, CLIConnectionError
 from claude_agent_sdk.types import Message
 
+from twicc.agent import sdk_debug_log
 from twicc.core.enums import Provider
 from twicc.paths import get_sdk_logs_dir
 
@@ -46,23 +45,18 @@ def _get_log_path(session_id: str) -> Path:
     return LOGS_DIR / f"{session_id}.jsonl"
 
 
+def debug_log_path(session_id: str) -> Path | None:
+    """The session's debug log file when debug logging is on, else None (the agent closes it at death)."""
+    return _get_log_path(session_id) if SDK_LOGGING_ENABLED else None
+
+
 def _write_log_line(log_path: Path, direction: str, data: Any) -> None:
     """Append a single JSON line to the log file.
 
-    This is intentionally synchronous and simple: the SDK message loop is
-    already async, and we want to minimize overhead. File I/O for a single
-    short line is fast enough to not warrant async file writes.
+    Synchronous: it runs on the event loop, once per SDK message (stream deltas
+    included). The file stays open between lines (see ``twicc.agent.sdk_debug_log``).
     """
-    line = {
-        "direction": direction,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "data": data,
-    }
-    try:
-        with open(log_path, "a") as f:
-            f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
-    except Exception:
-        logger.exception("Failed to write SDK log line to %s", log_path)
+    sdk_debug_log.append_line(log_path, direction, data)
 
 
 def patch_client(client: ClaudeSDKClient, session_id: str) -> None:

@@ -19,11 +19,13 @@ import orjson
 import time
 from uuid import uuid4
 from collections.abc import Callable, Collection, Coroutine, Iterable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
 
+from twicc.agent import sdk_debug_log
 from twicc.agent.completion import CompletionController
 from twicc.agent.completion_types import CompletionCandidate, CompletionInput, CompletionSnapshot, NativeMessageRef
 from twicc.agent.semantic_types import EndingContext, EndingResolution, SourceScope
@@ -1245,6 +1247,10 @@ class BaseAgent(StopOriginMixin):
             return
         close_thread_lane(lane)
 
+    def _sdk_debug_log_path(self) -> Path | None:
+        """Provider hook: the session's SDK debug log file, if the provider writes one."""
+        return None
+
     async def _transition_to_dead(self) -> None:
         """Atomically transition into DEAD: set state, notify, then signal done.
 
@@ -1284,6 +1290,10 @@ class BaseAgent(StopOriginMixin):
         # dance below. See :mod:`twicc.context_injection`.
         clear_context(self.session_id)
         reset_baseline(self.session_id)
+        # Release the session's SDK debug log file (kept open while the agent lives).
+        log_path = self._sdk_debug_log_path()
+        if log_path is not None:
+            sdk_debug_log.close(log_path)
         self._set_state(AgentState.DEAD)
         notify_task = asyncio.create_task(
             self._notify_state_change(),

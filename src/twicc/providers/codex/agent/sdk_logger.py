@@ -32,12 +32,10 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
-from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
-import orjson
-
+from twicc.agent import sdk_debug_log
 from twicc.core.enums import Provider
 from twicc.paths import get_sdk_logs_dir
 
@@ -55,6 +53,11 @@ def _get_log_path(session_id: str) -> Path:
     return LOGS_DIR / f"{session_id}.jsonl"
 
 
+def debug_log_path(session_id: str) -> Path | None:
+    """The session's debug log file when debug logging is on, else None (the agent closes it at death)."""
+    return _get_log_path(session_id) if SDK_LOGGING_ENABLED else None
+
+
 def _write_log_line(session_id: str, direction: str, data: Any) -> None:
     """Append a single JSON line to the session's log file.
 
@@ -64,18 +67,8 @@ def _write_log_line(session_id: str, direction: str, data: Any) -> None:
     """
     if not SDK_LOGGING_ENABLED:
         return
-    log_path = _get_log_path(session_id)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    line = {
-        "direction": direction,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "data": data,
-    }
-    try:
-        with open(log_path, "ab") as f:
-            f.write(orjson.dumps(line, default=str) + b"\n")
-    except Exception:
-        logger.exception("Failed to write Codex SDK log line to %s", log_path)
+    # The file stays open between lines (see ``twicc.agent.sdk_debug_log``).
+    sdk_debug_log.append_line(_get_log_path(session_id), direction, data)
 
 
 def _dump_payload(payload: Any) -> Any:

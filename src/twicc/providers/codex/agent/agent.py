@@ -113,6 +113,7 @@ from .original_files_cache import (
     cache_original_files,
     clear_session as clear_original_files_for_session,
 )
+from . import sdk_logger
 from .sdk_logger import log_approval_request, log_approval_response, log_stream_event
 
 logger = logging.getLogger(__name__)
@@ -3139,6 +3140,10 @@ class CodexAgent(BaseAgent):
         if self.state != AgentState.DEAD:
             self.last_activity = time.time()
             await self._transition_to_dead()
+
+    def _sdk_debug_log_path(self) -> Path | None:
+        """The debug log of ``sdk_logger`` (never written for an ephemeral agent)."""
+        return None if getattr(self, "ephemeral", False) else sdk_logger.debug_log_path(self.session_id)
 
     async def _transition_to_dead(self) -> None:
         self._actual_root_active = False

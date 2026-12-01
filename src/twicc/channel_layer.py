@@ -39,6 +39,7 @@ consumers call ``group_discard`` on disconnect.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import math
 import time
@@ -102,13 +103,22 @@ class TwiccChannelLayer(InMemoryChannelLayer):
         self.require_valid_group_name(group)
         self._clean_expired()
         backlog = False
+        # One expiry for the whole call. Each channel is queued directly: its name was
+        # validated when it joined the group, so the per-channel ``send`` (two coroutines
+        # and a name check, once per channel and per stream delta) is skipped.
+        expires = time.time() + self.expiry
         for channel in list(self.groups.get(group, ())):
+            if channel in self._broken:
+                self._count_discard(channel)
+                continue
+            queue = self._queue_for(channel)
             try:
-                await self.send(channel, message)
-            except ChannelFull:
-                pass  # Turned into a resync frame by ``send``, ignored like the base class.
-            queue = self.channels.get(channel)
-            backlog = backlog or (queue is not None and queue.qsize() > self.BURST_THRESHOLD)
+                queue.put_nowait((expires, _copy_message(message)))
+            except asyncio.QueueFull:
+                # Turned into a resync frame, ignored like the base class.
+                self._break_channel(channel, "its queue is full", message)
+                continue
+            backlog = backlog or queue.qsize() > self.BURST_THRESHOLD
         if backlog:
             await asyncio.sleep(0)
 
@@ -122,14 +132,23 @@ class TwiccChannelLayer(InMemoryChannelLayer):
             self._count_discard(channel)
             return
 
+        # The library's ``send``, with ``_copy_message`` instead of ``deepcopy``.
+        assert isinstance(message, dict), "message is not a dict"
+        self.require_valid_channel_name(channel)
+        assert "__asgi_channel__" not in message
         try:
-            await super().send(channel, message)
-        except ChannelFull:
+            self._queue_for(channel).put_nowait((time.time() + self.expiry, _copy_message(message)))
+        except asyncio.QueueFull:
             self._break_channel(channel, "its queue is full", message)
-            # Re-raised so the library contract holds. ``group_send`` catches
-            # and ignores it, which is exactly what we want now that the loss
-            # has been turned into a signal.
-            raise
+            # Re-raised so the library contract holds.
+            raise ChannelFull(channel) from None
+
+    def _queue_for(self, channel: str) -> asyncio.Queue:
+        """The channel's queue, created on first use (as the library's ``send`` does)."""
+        queue = self.channels.get(channel)
+        if queue is None:
+            queue = self.channels.setdefault(channel, asyncio.Queue(maxsize=self.get_capacity(channel)))
+        return queue
 
     def _remove_from_groups(self, channel: str) -> None:
         """Break the channel instead of unsubscribing it.
@@ -220,6 +239,33 @@ class TwiccChannelLayer(InMemoryChannelLayer):
         self._discarded.pop(channel, None)
         self._last_log_at.pop(channel, None)
         self.channels.pop(channel, None)
+
+
+def _copy_message(message: dict) -> dict:
+    """A copy of ``message`` that shares no mutable value with it, like the library's ``deepcopy``.
+
+    Broadcast payloads are JSON trees: ``_copy_tree`` copies them several times
+    faster than ``deepcopy`` (no memo, no per-type dispatch through ``copy``).
+    Unlike ``deepcopy``, a sub-object referenced twice is copied twice: the
+    consumers only serialize what they receive. A tree too deep for the
+    recursion limit goes through ``deepcopy``, as before.
+    """
+    try:
+        return _copy_tree(message)
+    except RecursionError:
+        return copy.deepcopy(message)
+
+
+def _copy_tree(value: Any) -> Any:
+    """Copy dicts and lists (exact types) level by level; keep immutable scalars; ``deepcopy`` the rest."""
+    kind = type(value)
+    if kind is dict:
+        return {key: _copy_tree(item) for key, item in value.items()}
+    if kind is list:
+        return [_copy_tree(item) for item in value]
+    if kind is str or kind is int or kind is float or kind is bool or value is None:
+        return value
+    return copy.deepcopy(value)
 
 
 def _message_type(message: dict | None) -> str | None:
