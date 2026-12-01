@@ -65,6 +65,8 @@ from twicc.agent import AgentState
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.models import Session, SessionType, Share
+from twicc.core.prepared_queries import PreparedValues
+from twicc.core.query_hints import unindexed
 from twicc.core.services import question_live_set
 from twicc.projects import load_project_directories, load_project_git_roots
 from twicc.provider_homes import codex_sessions_dir
@@ -212,6 +214,38 @@ async def _load_stale_candidates(
             ).iterator(chunk_size=200)
         ]
     return await sync_to_async(load)()
+
+
+def _unavailable_page_query(excluded_ids=()):
+    # Only ``idx_session_unavailable`` (the few flagged rows) may drive this read: a plain
+    # ``provider`` comparison makes SQLite, without ANALYZE, read every Codex row through the
+    # provider index instead. ``-id`` makes rows of equal ``mtime`` cut by the page limit the same
+    # whatever index SQLite picks.
+    return Session.objects.filter(unavailable_reason__isnull=False).alias(
+        recovery_provider=unindexed('provider'),
+    ).filter(
+        recovery_provider=Provider.CODEX,
+    ).exclude(pk__in=excluded_ids).order_by('-mtime', '-id').values_list(
+        'id', flat=True,
+    )[:_UNAVAILABLE_RECOVERY_PAGE_SIZE]
+
+
+# The page without exclusion, compiled once per page size (``twicc.core.prepared_queries``).
+_UNAVAILABLE_PAGES: dict[int, PreparedValues] = {}
+
+
+def _unavailable_recovery_page(excluded_ids: set[str]) -> set[str]:
+    """One page of the Codex sessions flagged unavailable, newest first, outside ``excluded_ids``.
+
+    Every live Codex slice wakes a selection that reads it. Without exclusion (nothing in
+    recovery, the usual case), its SQL is compiled once.
+    """
+    if excluded_ids:
+        return set(_unavailable_page_query(excluded_ids))
+    prepared = _UNAVAILABLE_PAGES.get(_UNAVAILABLE_RECOVERY_PAGE_SIZE)
+    if prepared is None:
+        prepared = _UNAVAILABLE_PAGES[_UNAVAILABLE_RECOVERY_PAGE_SIZE] = PreparedValues(_unavailable_page_query)
+    return {session_id for session_id, in prepared()}
 
 
 async def _has_snapshot_anchor(session_id: str) -> bool:
@@ -1256,16 +1290,14 @@ class CodexComputeCoordinator:
         # outside normal version selection; retries retain their original version.
         def recovery_roots():
             blocked_sources = set().union(*self._blocked_diagnoses.values())
-            diagnosed = set(Session.objects.filter(
-                provider=Provider.CODEX, unavailable_reason__isnull=False,
-            ).exclude(pk__in=recovery_ids | blocked_sources).order_by('-mtime').values_list(
-                'id', flat=True,
-            )[:_UNAVAILABLE_RECOVERY_PAGE_SIZE])
+            diagnosed = _unavailable_recovery_page(recovery_ids | blocked_sources)
             roots = resolve_native_roots(recovery_ids | diagnosed | outstanding)
+            root_ids = set(roots.values()) | self._startup_child_roots
+            # No root to rank (the usual case): no query to build.
             ranked = list(Session.objects.filter(
-                pk__in=set(roots.values()) | self._startup_child_roots,
+                pk__in=root_ids,
                 provider=Provider.CODEX, type=SessionType.SESSION, parent_session__isnull=True,
-            ).order_by('-mtime').values_list('id', flat=True))
+            ).order_by('-mtime').values_list('id', flat=True)) if root_ids else []
             self._startup_child_roots.intersection_update(ranked)
             return [root for root in ranked if root not in self._blocked_roots], diagnosed, roots
 

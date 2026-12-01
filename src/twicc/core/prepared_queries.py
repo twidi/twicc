@@ -8,11 +8,13 @@ the SQL and the result converters Django produced once, and skip both steps on l
 The SQL always comes from Django, so it follows the schema and the query hints
 (``twicc.core.query_hints``). The shape is compiled once from sample values: each sample must
 appear exactly once among the compiled parameters (a value compared twice takes two names), and
-only strings, integers and bytes qualify, as Django passes them to SQLite unchanged (bytes as a
-``memoryview``, as ``BinaryField`` does). An aware ``datetime`` and a ``date`` qualify too: each
-call's value is sent as the text Django sends for the sample (``adapt_datetimefield_value``,
-``adapt_datefield_value``). A sample that Django sends as another text (a datetime compared on a
-date field, truncated to its day) is not found in the compiled parameters and refused. A ``date``
+only strings, integers, floats and bytes qualify, as Django passes them to SQLite unchanged (bytes as
+a ``memoryview``, as ``BinaryField`` does; an int given for a float sample as a float, as
+``FloatField`` does). Django rounds a float compared on an integer field: that sample is not found
+and refused. An aware ``datetime`` and a ``date`` qualify too: each call's value is sent as the
+text Django sends for the sample (``adapt_datetimefield_value``, ``adapt_datefield_value``). A
+sample that Django sends as another text (a datetime compared on a date field, truncated to its
+day) is not found in the compiled parameters and refused. A ``date``
 compared on a text field is sent as its ISO text, as Django sends it there. A compared value must
 be the sample itself: a value derived from it in the build function (``start + timedelta(days=1)``,
 ``line + 1``) would compile as a constant of the shape, the sample's derived value sent at every
@@ -59,6 +61,8 @@ LIST_LENGTH_LIMIT = 64
 PADDED_LIST_LIMIT = 1024
 
 _KINDS = (str, int, bytes)
+# A single sample can also be a float (``FloatField``); a list sample cannot.
+_SAMPLE_KINDS = (*_KINDS, float)
 
 
 class PreparedList(NamedTuple):
@@ -120,8 +124,8 @@ def _slots(params: Sequence, samples: Mapping) -> list:
     """Map compiled parameters to sample keys; every other parameter is a constant of the shape."""
     by_value = {}
     for key, value in samples.items():
-        if type(value) not in _KINDS:
-            raise TypeError(f'Prepared query sample {key!r} must be a str, an int or bytes')
+        if type(value) not in _SAMPLE_KINDS:
+            raise TypeError(f'Prepared query sample {key!r} must be a str, an int, a float or bytes')
         # Keyed as :func:`_same` compares: a long list's samples are found without a scan of them all.
         by_value.setdefault((type(value), value), []).append(key)
     slots, found = [], []
@@ -143,10 +147,14 @@ def _slots(params: Sequence, samples: Mapping) -> list:
     return slots
 
 
-def _param(name, value: object, kind: type | None = None) -> str | int | memoryview:
+def _param(name, value: object, kind: type | None = None) -> str | int | float | memoryview:
     """The value Django would pass for a compared value: a ``str`` subclass (text choices) as its
-    text, an int as itself, bytes (for a bytes sample) as a ``memoryview``. Anything else (``None``
-    would compile ``IS NULL``) changes the shape."""
+    text, an int as itself, bytes (for a bytes sample) as a ``memoryview``, an int or a float (for a
+    float sample) as a float. Anything else (``None`` would compile ``IS NULL``) changes the shape."""
+    if kind is float:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        raise TypeError(f'Prepared query value {name!r} must be a float, got {type(value).__name__}')
     if kind is bytes:
         if isinstance(value, (bytes, bytearray, memoryview)):
             return memoryview(bytes(value))
@@ -156,6 +164,12 @@ def _param(name, value: object, kind: type | None = None) -> str | int | memoryv
     if isinstance(value, int) and not isinstance(value, bool):
         return int(value)
     raise TypeError(f'Prepared query value {name!r} must be a str or an int, got {type(value).__name__}')
+
+
+def _value_kind(sample) -> type | None:
+    """The ``kind`` :func:`_param` takes for a sample: bytes and floats are sent by kind."""
+    kind = type(sample)
+    return kind if kind is bytes or kind is float else None
 
 
 def _temporal(name, value: object, sample: date, ops=None) -> str | None:
@@ -187,6 +201,8 @@ def _other_sample(sample):
         return sample + timedelta(days=11)
     if type(sample) is int:
         return sample - 7_919 if sample > 10_000 else sample + 7_919
+    if type(sample) is float:
+        return sample - 7_919.25 if sample > 10_000 else sample + 7_919.25
     if type(sample) is bytes:
         digest = hashlib.sha256(b'\0prepared-other' + sample).digest()
         return (digest * (len(sample) // len(digest) + 1))[:len(sample)] if sample else b'\0'
@@ -243,7 +259,7 @@ class _Prepared:
             else:
                 if isinstance(sample, date):
                     _temporal(name, sample, sample)  # Refused before Django sees a naive one.
-                if variant and type(sample) in (*_KINDS, datetime, date):
+                if variant and type(sample) in (*_SAMPLE_KINDS, datetime, date):
                     sample = _other_sample(sample)
                 built[name] = keyed[name] = sample
         queryset = self._build(**built)
@@ -298,7 +314,7 @@ class _Prepared:
                 elif type(slot) is tuple or isinstance(self._samples[slot], date):
                     params.append(self._param_of(compiled, slot, values))
                 else:
-                    params.append(_param(slot, values[slot], bytes if type(self._samples[slot]) is bytes else None))
+                    params.append(_param(slot, values[slot], _value_kind(self._samples[slot])))
             return params
         runs, slots = compiled.runs, compiled.slots
         position = 0
@@ -324,7 +340,7 @@ class _Prepared:
         sample = self._samples[slot]
         if isinstance(sample, date):
             return _temporal(slot, values[slot], sample, compiled.compiler.connection.ops)
-        return _param(slot, values[slot], bytes if type(sample) is bytes else None)
+        return _param(slot, values[slot], _value_kind(sample))
 
     def _rows(self, values: dict) -> tuple[_Compiled | None, list]:
         prepared = self._values(values)

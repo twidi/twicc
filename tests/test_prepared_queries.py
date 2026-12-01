@@ -238,3 +238,44 @@ def test_temporal_values_select_what_the_queryset_selects(sessions):
 def test_temporal_values_of_another_kind_are_refused(sessions, call):
     with pytest.raises(TypeError):
         call(sessions[0].id)
+
+
+SOURCES_BEFORE = PreparedValues(
+    lambda provider, cutoff: Session.objects.filter(provider=provider, mtime__lte=cutoff)
+    .order_by('-mtime').values_list('id', 'mtime'),
+    provider='\0p', cutoff=1_234_567.5,
+)
+
+
+def test_float_values_select_what_the_queryset_selects(sessions):
+    for session, mtime in zip(sessions, (100.25, 200.5)):
+        Session.objects.filter(pk=session.id).update(mtime=mtime)
+    # On a stored value, between them, past them, and an int (Django sends it as a float).
+    for cutoff in (100.25, 150.0, 1e12, 0.0, 200, -1):
+        expected = list(Session.objects.filter(provider='codex', mtime__lte=cutoff)
+                        .order_by('-mtime').values_list('id', 'mtime'))
+        assert SOURCES_BEFORE(provider='codex', cutoff=cutoff) == expected
+    assert SOURCES_BEFORE(provider='codex', cutoff=150.0) == [('prepared-a', 100.25)]
+
+
+@pytest.mark.parametrize('call', [
+    lambda: SOURCES_BEFORE(provider='codex', cutoff=None),
+    lambda: SOURCES_BEFORE(provider='codex', cutoff=True),
+    lambda: SOURCES_BEFORE(provider='codex', cutoff='150'),
+    lambda: SOURCES_BEFORE(provider='codex', cutoff=Decimal('1.5')),
+])
+def test_a_float_sample_refuses_other_kinds(sessions, call):
+    with pytest.raises(TypeError):
+        call()
+
+
+@pytest.mark.parametrize('prepared', [
+    # Django rounds a float compared on an integer field: the sample is not the compiled parameter.
+    PreparedValues(lambda line: SessionItem.objects.filter(line_num__gte=line).values_list('line_num'), line=2.5),
+    # A value derived from a float sample is a constant of the shape.
+    PreparedValues(lambda cutoff: Session.objects.filter(mtime__gte=cutoff, mtime__lt=cutoff + 60)
+                   .values_list('id'), cutoff=1_234_567.5),
+])
+def test_a_float_shape_that_cannot_be_prepared_is_refused(sessions, prepared):
+    with pytest.raises(ValueError):
+        prepared._compiled()

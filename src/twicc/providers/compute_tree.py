@@ -169,13 +169,33 @@ def _outdated_native_roots(provider: str, compute_version: int, excluded_root_id
     ).exclude(pk__in=excluded_root_ids)
 
 
+def _outdated_root_query(provider, compute_version, cutoff, excluded_root_ids=()):
+    return _outdated_native_roots(provider, compute_version, excluded_root_ids).filter(
+        mtime__lte=cutoff,
+    ).order_by('-mtime').values_list('id', flat=True)
+
+
+def _root_eligibility_query(provider, compute_version, cutoff, excluded_root_ids=()):
+    return _outdated_native_roots(provider, compute_version, excluded_root_ids).filter(
+        mtime__gt=cutoff,
+    ).order_by('mtime').values_list('mtime', flat=True)
+
+
+# Every selection pass reads both, and the Codex one runs at each live Codex slice. Without an
+# excluded root (the usual case), their SQL is compiled once (``twicc.core.prepared_queries``).
+_SAMPLES = {'provider': '\0prepared-provider', 'compute_version': 987_654_321, 'cutoff': 1_234_567.5}
+_OUTDATED_ROOT = PreparedValues(lambda **values: _outdated_root_query(**values)[:1], **_SAMPLES)
+_ROOT_ELIGIBILITY = PreparedValues(lambda **values: _root_eligibility_query(**values)[:1], **_SAMPLES)
+
+
 def select_outdated_root(
     provider: str, compute_version: int, *, cutoff: float, excluded_root_ids=(),
 ) -> str | None:
     """Admit one stable native root through the ordered partial index."""
-    return _outdated_native_roots(provider, compute_version, excluded_root_ids).filter(
-        mtime__lte=cutoff,
-    ).order_by('-mtime').values_list('id', flat=True).first()
+    if excluded_root_ids:
+        return _outdated_root_query(provider, compute_version, cutoff, excluded_root_ids).first()
+    rows = _OUTDATED_ROOT(provider=provider, compute_version=compute_version, cutoff=cutoff)
+    return rows[0][0] if rows else None
 
 
 def select_outdated_member_roots(provider: str, compute_version: int, *, batch_size: int = 200) -> set[str]:
@@ -199,7 +219,9 @@ def next_root_eligibility(
     """Probe the earliest recent-root deadline after eligible roots run out."""
     from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
 
-    mtime = _outdated_native_roots(provider, compute_version, excluded_root_ids).filter(
-        mtime__gt=cutoff,
-    ).order_by('mtime').values_list('mtime', flat=True).first()
+    if excluded_root_ids:
+        mtime = _root_eligibility_query(provider, compute_version, cutoff, excluded_root_ids).first()
+    else:
+        rows = _ROOT_ELIGIBILITY(provider=provider, compute_version=compute_version, cutoff=cutoff)
+        mtime = rows[0][0] if rows else None
     return None if mtime is None else mtime + COMPUTE_MIN_SOURCE_AGE_SECONDS
