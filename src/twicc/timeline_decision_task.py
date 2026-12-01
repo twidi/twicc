@@ -227,8 +227,10 @@ def _claim_prepared(row, prepared):
         return current
 
 
-async def _claim_ready(now, occupied, active, deferred=()):
-    rows = await asyncio.to_thread(_candidates, now, occupied, active, deferred)
+async def _claim_ready(now, occupied, active, deferred=(), rows=None):
+    """``rows``: the candidates this cycle already read for the same arguments, else None."""
+    if rows is None:
+        rows = await asyncio.to_thread(_candidates, now, occupied, active, deferred)
     skipped = []
     for row in rows:
         prepared = await asyncio.to_thread(_prepare_decision_reads, row)
@@ -255,6 +257,12 @@ def _next_ready(occupied, deferred=()):
     for session_id, kind in occupied:
         query = query.exclude(session_id=session_id, kind=kind)
     return query.aggregate(value=Min('not_before'))['value']
+
+
+def _deadline_reads(now, exclude=()):
+    """The due rows and, when none is due, the next deadline: an idle check is one executor job."""
+    rows = _due(now, exclude)
+    return rows, (None if rows else _next_deadline(exclude))
 
 
 def _unresolved_calls(ids):
@@ -307,6 +315,77 @@ def _source_events(after):
     # resurrect deliberately hidden messages on any page of the recovery scan.
     query = query.filter(occurred_at__gte=timezone.now() - timedelta(hours=48))
     return list(query.order_by('pk').values('pk', 'session_id', 'data', 'dedupe_key', 'kind', 'occurred_at')[:BATCH_SIZE])
+
+
+def _unbound_sessions(cursor=None):
+    """One page of the sessions holding a turn without a source scope, after ``cursor``."""
+    query = LogicalTurn.objects.filter(Q(storage_incarnation__isnull=True) | Q(history_epoch__isnull=True))
+    if cursor is not None:
+        query = query.filter(session_id__gt=cursor)
+    return list(query.order_by('session_id').values_list('session_id', flat=True).distinct()[:BATCH_SIZE])
+
+
+class SourceReads(NamedTuple):
+    """Every turn boundary after the event cursor, and one page of sessions with an unbound turn."""
+
+    events: list
+    unbound: list
+
+
+def _source_reads(event_cursor, unbound_cursor):
+    # Every new boundary is read before any session is prepared: a session whose boundaries span
+    # several pages (all of them at startup) is prepared once, with all its groups.
+    events, cursor = [], event_cursor
+    while True:
+        page = _source_events(cursor)
+        events += page
+        if len(page) < BATCH_SIZE:
+            break
+        cursor = page[-1]['pk']
+    return SourceReads(events, _unbound_sessions(unbound_cursor))
+
+
+class ClaimQuery(NamedTuple):
+    """The arguments of a cycle's first candidate read (see :func:`_candidates`)."""
+
+    now: object
+    occupied: tuple
+    active: tuple
+    deferred: tuple
+
+
+class CycleReads(NamedTuple):
+    """Every read of a scheduling cycle, made in its order before its first write.
+
+    ``unresolved`` is None without open inference calls. ``candidates`` is None when the workers are
+    saturated. ``next_ready`` is read only when no candidate is ready (nothing to claim).
+    """
+
+    sources: SourceReads
+    unresolved: set | None
+    effects: list
+    candidates: list | None
+    next_ready: object
+
+
+def _cycle_reads(event_cursor, unbound_cursor, calls, effect_cursor, claim, sources_only=False):
+    """A scheduling cycle's reads in one executor job: a cycle with nothing to do needs no other.
+
+    Nothing is written between these reads. The cycle keeps a read only while it has read or
+    written nothing since, and repeats the reads that follow its own work. ``sources_only``: the
+    cycle already knows it has source work (pending sessions), which makes every later read stale.
+    """
+    sources = _source_reads(event_cursor, unbound_cursor)
+    if sources_only:
+        return CycleReads(sources, None, [], None, None)
+    unresolved = _unresolved_calls(calls) if calls else None
+    effects = _effect_rows(effect_cursor)
+    candidates = next_ready = None
+    if claim is not None:
+        candidates = _candidates(claim.now, claim.occupied, claim.active, claim.deferred)
+        if not candidates:
+            next_ready = _next_ready(claim.occupied, claim.deferred)
+    return CycleReads(sources, unresolved, effects, candidates, next_ready)
 
 
 def _source_watermark(session_id):
@@ -502,20 +581,20 @@ class DecisionRuntime:
         self.source_misses_pruned = False
         self.source_events_pending = False
         self.unbound_source_cursor = None
+        # The sessions of the current unbound-turn sweep: a new source slice can bind their turns.
+        self.unbound_sessions = frozenset()
 
-    async def recover_sources(self):
-        """Read each boundary once; retry only exact identities still missing."""
+    async def recover_sources(self, reads=None):
+        """Read each boundary once; retry only exact identities still missing.
+
+        ``reads``: this cycle's :class:`SourceReads`, already read; None reads them here. Returns
+        whether recovery read or wrote anything after them: the cycle's next reads are then stale.
+        """
         from twicc.agent.completion_types import NativeMessageRef
 
-        # Every new boundary is read before any session is prepared: a session whose boundaries span
-        # several pages (all of them at startup) is prepared once, with all its groups.
-        events, cursor = [], self.source_event_cursor
-        while True:
-            page = await asyncio.to_thread(_source_events, cursor)
-            events += page
-            if len(page) < BATCH_SIZE:
-                break
-            cursor = page[-1]['pk']
+        if reads is None:
+            reads = await asyncio.to_thread(_source_reads, self.source_event_cursor, self.unbound_source_cursor)
+        events = reads.events
         self.source_events_pending = False
         from twicc.core.services.timeline_messages import turn_key_id
 
@@ -532,15 +611,12 @@ class DecisionRuntime:
                 noted = self.pending_source_refs.setdefault(event['session_id'], {})
                 for ref in refs:
                     noted[ref] = (turn_id, ended)
-        def unbound_page():
-            query = LogicalTurn.objects.filter(
-                Q(storage_incarnation__isnull=True) | Q(history_epoch__isnull=True))
-            if self.unbound_source_cursor is not None:
-                query = query.filter(session_id__gt=self.unbound_source_cursor)
-            return list(query.order_by('session_id').values_list('session_id', flat=True).distinct()[:BATCH_SIZE])
-        unbound = await asyncio.to_thread(unbound_page)
+        unbound = reads.unbound
+        sweep_started = self.unbound_source_cursor is None
         self.unbound_source_cursor = unbound[-1] if len(unbound) == BATCH_SIZE else None
         self.source_events_pending |= self.unbound_source_cursor is not None
+        # Set before the session's source read below: see ``signal_source``.
+        self.unbound_sessions = frozenset(unbound) if sweep_started else self.unbound_sessions | frozenset(unbound)
         for session_id in unbound:
             self.pending_sources.setdefault(session_id, [])
         # Only TwiCC's own agents produce these references: once a session has no live agent and
@@ -548,11 +624,14 @@ class DecisionRuntime:
         # absorbed, a steer resent under another id). Its search is then abandoned.
         from twicc.agent.registry import get_agent_manager_registry
 
+        touched = False
         if not self.source_misses_pruned:
-            self.source_misses_pruned = True
-            await _admitted(_drop_old_source_misses)
+            # ``schedule_cycle`` prunes before its reads; a direct call prunes here.
+            touched = True
+            await self._prune_source_misses()
         live = {info.session_id for info in get_agent_manager_registry().get_active_agents()}
         for session_id, groups in tuple(self.pending_sources.items()):
+            touched = True
             try:
                 miss = self.source_misses.get(session_id)
                 if miss is not None and miss[1] == tuple(groups) and miss[0] == await asyncio.to_thread(
@@ -579,6 +658,12 @@ class DecisionRuntime:
                     self._abandon_sources(session_id)
             except Session.DoesNotExist:
                 self._abandon_sources(session_id)
+        return touched
+
+    async def _prune_source_misses(self):
+        """Drop persisted misses older than the recovery window, once per process."""
+        self.source_misses_pruned = True
+        await _admitted(_drop_old_source_misses)
 
     def _abandon_sources(self, session_id):
         """Forget a session's pending references: all resolved, or never to come."""
@@ -590,6 +675,23 @@ class DecisionRuntime:
     def signal(self):
         self.loop.call_soon_threadsafe(self.wake.set)
         self.loop.call_soon_threadsafe(self.deadline_wake.set)
+
+    def signal_source(self, session_id):
+        """New source lines of ``session_id`` committed (any thread, after the commit).
+
+        Only the scheduler reads sources, and only for: the pending references of a session, the
+        unbound turns of a session, and the effects to retry (any session's lines may fulfill one).
+        Any other slice wakes nothing: every write that creates such work wakes the runtime itself
+        (admission, resolution, a turn boundary of the journal or of the legacy process hooks).
+        Deadlines never depend on sources.
+
+        Read from the committing thread, without a loop hop: each flag is set before the source read
+        it guards. A check that misses a flag being set therefore precedes that read, which then
+        sees the committed lines.
+        """
+        if (self.effects_pending or self.effect_cursor is not None or session_id in self.pending_sources
+                or session_id in self.unbound_sessions):
+            self.loop.call_soon_threadsafe(self.wake.set)
 
     def cancel_call(self, decision_id):
         call = self.calls.get(decision_id)
@@ -720,7 +822,7 @@ class DecisionRuntime:
     async def deadline_cycle(self):
         self.deadline_wake.clear()
         self.deadline_retries = {key: due for key, due in self.deadline_retries.items() if due > self.loop.time()}
-        rows = await _read(_due, timezone.now(), tuple(self.deadline_retries))
+        rows, next_due = await _read(_deadline_reads, timezone.now(), tuple(self.deadline_retries))
         for row in rows:
             self.cancel_call(str(row.pk))
             try:
@@ -730,7 +832,7 @@ class DecisionRuntime:
         if rows:
             unresolved = await _read(_unresolved_calls, tuple(row.pk for row in rows))
             self.deadline_retries.update((key, self.loop.time() + RETRY_SECONDS) for key in unresolved)
-        next_due = await _read(_next_deadline, tuple(self.deadline_retries))
+            next_due = await _read(_next_deadline, tuple(self.deadline_retries))
         delay = max(0, (next_due - timezone.now()).total_seconds()) if next_due else None
         if self.deadline_retries:
             retry = max(0, min(self.deadline_retries.values()) - self.loop.time())
@@ -745,27 +847,57 @@ class DecisionRuntime:
                 logger.exception('Semantic decision scheduling failed')
                 await _wait(self.wake, RETRY_SECONDS)
 
+    def _claim_query(self):
+        if len(self.workers) >= WORKERS:
+            return None
+        return ClaimQuery(timezone.now(), tuple(self.occupied), tuple(self.workers), tuple(self.source_retries))
+
     async def schedule_cycle(self):
         self.wake.clear()
-        await self.recover_sources()
+        self.source_retries = {key: due for key, due in self.source_retries.items() if due > self.loop.time()}
+        if not self.source_misses_pruned:
+            # Before the reads: the prune waits for writer admission (busiest at boot), and
+            # candidates read before that wait could miss a row that became ready meanwhile.
+            await self._prune_source_misses()
+        calls, claim = tuple(self.calls), self._claim_query()
+        # One executor job reads the whole cycle. Each step below keeps its read only while the
+        # cycle has read or written nothing since; otherwise it reads again, as it always did.
+        # Pending sessions always read their sources: the later reads would be stale, skip them.
+        sources_only = bool(self.pending_sources)
+        reads = await _read(_cycle_reads, self.source_event_cursor, self.unbound_source_cursor,
+                            calls, self.effect_cursor, claim, sources_only)
+        stale = await self.recover_sources(reads.sources) or sources_only
         if self.calls:
-            unresolved = await _read(_unresolved_calls, tuple(self.calls))
-            for key in tuple(self.calls):
+            if stale or reads.unresolved is None:
+                calls = tuple(self.calls)
+                unresolved = await _read(_unresolved_calls, calls)
+            else:
+                unresolved = reads.unresolved
+            # Only the calls this read asked about: a call opened since is not resolved yet.
+            for key in calls:
                 if key not in unresolved:
                     self.cancel_call(key)
         continuing_sweep = self.effect_cursor is not None
-        effects = await _read(_effect_rows, self.effect_cursor)
+        effects = await _read(_effect_rows, self.effect_cursor) if stale else reads.effects
         self.effects_pending = bool(effects) or continuing_sweep
         self.effect_cursor = effects[-1].pk if len(effects) == BATCH_SIZE else None
         for row in effects:
+            stale = True
             try:
                 await _prepared_admitted(_retry_effect, row, timezone.now())
             except Exception:
                 logger.exception('Semantic decision effect retry failed for %s', row.pk)
         self.source_retries = {key: due for key, due in self.source_retries.items() if due > self.loop.time()}
+        # The candidates read with the cycle hold while nothing they depend on moved since. With
+        # none ready, nothing is claimed below: the next ready time read with them holds too.
+        current = self._claim_query()
+        rows = (reads.candidates if not stale and claim is not None and current is not None
+                and claim[1:] == current[1:] else None)
+        read_ready = rows != []
         while len(self.workers) < WORKERS:
             row, skipped = await _claim_ready(timezone.now(), self.occupied,
-                tuple(self.workers), tuple(self.source_retries))
+                tuple(self.workers), tuple(self.source_retries), rows=rows)
+            rows = None
             self.source_retries.update((key, self.loop.time() + RETRY_SECONDS) for key in skipped)
             if row is None:
                 if len(skipped) == BATCH_SIZE:
@@ -775,7 +907,10 @@ class DecisionRuntime:
             key = str(row.pk)
             self.occupied.add((row.session_id, row.kind))
             self.workers[key] = asyncio.create_task(self.worker(row))
-        next_ready = await _read(_next_ready, self.occupied, tuple(self.source_retries)) if len(self.workers) < WORKERS else None
+        if read_ready:
+            next_ready = await _read(_next_ready, self.occupied, tuple(self.source_retries)) if len(self.workers) < WORKERS else None
+        else:
+            next_ready = reads.next_ready
         delay = max(0, (next_ready - timezone.now()).total_seconds()) if next_ready else None
         if self.effects_pending or self.pending_sources or delay == 0:
             delay = RETRY_SECONDS if delay is None else min(RETRY_SECONDS, delay or RETRY_SECONDS)
@@ -818,7 +953,7 @@ async def _wait(event, seconds):
 
 async def start_timeline_decision_task(stop_event: asyncio.Event) -> None:
     runtime = DecisionRuntime()
-    decisions.register_decision_wakeup(runtime.signal)
+    decisions.register_decision_wakeup(runtime.signal, runtime.signal_source)
     scheduler = asyncio.create_task(runtime.schedule())
     expiry = asyncio.create_task(runtime.deadlines())
     stopped = asyncio.create_task(stop_event.wait())

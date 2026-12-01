@@ -1452,3 +1452,72 @@ def test_real_shutdown_keeps_pending_after_cancellation_without_explicit_stop(mo
         assert not state._source_wakeups
 
     asyncio.run(run())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_idle_selection_reads_in_one_job(codex_recovery_runtime, monkeypatch):
+    """Every Codex live slice wakes the selection: with nothing to compute, it costs one job."""
+    import sqlite3
+    from contextlib import closing
+    path, _ = codex_recovery_runtime
+    with closing(sqlite3.connect(path)) as database:
+        database.execute('UPDATE core_session SET compute_version=123')
+        database.commit()
+    jobs = []
+
+    def counted(function, *args, **kwargs):
+        jobs.append(function)
+        return background.sync_to_async(function, *args, **kwargs)
+
+    monkeypatch.setattr(background_compute, 'sync_to_async', counted)
+
+    async def run():
+        owner = CodexComputeCoordinator(
+            background.ComputeContext(Provider.CODEX, 123, 'unused:factory'), asyncio.Event(),
+        )
+        jobs.clear()
+        return await owner._select_candidate()
+
+    candidate, forced, pending, deadline = asyncio.run(run())
+    assert candidate is None and not pending and deadline is None
+    assert len(jobs) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_selection_pass_after_a_blocked_root_reads_the_next_outdated_root(codex_recovery_runtime, monkeypatch):
+    """The reads made with the recovery page serve their own pass only: blocking a root moves on."""
+    import sqlite3
+    from contextlib import closing
+    from twicc.providers import compute_selection, compute_tree
+    path, _ = codex_recovery_runtime
+    with closing(sqlite3.connect(path)) as database:
+        database.execute('UPDATE core_session SET compute_version=123')
+        database.commit()
+    monkeypatch.setattr(background_compute, 'sync_to_async', background.sync_to_async)
+    monkeypatch.setattr(compute_tree, 'select_outdated_root', lambda provider, version, *, cutoff, excluded_root_ids: next(
+        (root for root in ('broken', 'next') if root not in excluded_root_ids), None))
+
+    def load(root):
+        if root == 'broken':
+            raise compute_tree.NativeTreeError(root)
+        return SimpleNamespace(member_ids=(root,))
+
+    monkeypatch.setattr(compute_tree, 'load_native_tree', load)
+    monkeypatch.setattr(compute_selection, 'select_tree_source', lambda root, *args, **kwargs:
+                        compute_selection.TreeSelection(root, True, None))
+
+    async def stale(version, *, source_ids, forced_ids):
+        return [SimpleNamespace(session_id=source_id) for source_id in source_ids]
+
+    monkeypatch.setattr(background_compute, '_load_stale_candidates', stale)
+
+    async def run():
+        owner = CodexComputeCoordinator(
+            background.ComputeContext(Provider.CODEX, 123, 'unused:factory'), asyncio.Event(),
+        )
+        monkeypatch.setattr(owner, '_classify_blocked_tree', lambda root: asyncio.sleep(0))
+        async with asyncio.timeout(5):
+            candidate, _, pending, _ = await owner._select_candidate()
+        return candidate.session_id, pending, set(owner._blocked_roots)
+
+    assert asyncio.run(run()) == ('next', True, {'broken'})

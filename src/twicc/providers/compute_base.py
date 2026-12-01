@@ -4693,7 +4693,8 @@ class BaseSessionCompute:
                     # No journal binding here: a live slice always runs under the writer lease without
                     # prepared source reads, where ``bind_indexed_turn_sources`` defers to prepared
                     # operations. The manager's snapshot writes and the decision runtime's unbound-turn
-                    # recovery, woken after this commit by ``record_indexed_messages``, bind them.
+                    # recovery bind them: ``record_indexed_messages`` wakes it after this commit when
+                    # it waits on this session (``DecisionRuntime.signal_source``).
                     # Keep the runtime-aware resolver outside spawned compute imports.
                     from twicc.core.services.timeline_messages import record_indexed_messages
                     # A send can start while this worker reads the source. Copy

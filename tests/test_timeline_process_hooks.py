@@ -241,3 +241,22 @@ def test_turn_hook_payloads_keep_explicit_selected_refs(project):
     record_process_ended(agent, ProcessSnapshot("assistant_turn", False, None), message_refs=selected)
     turns = TimelineEvent.objects.filter(session_id="s1", kind__in=["turn.started", "turn.ended"])
     assert [row.data["message_refs"] for row in turns] == [selected, selected]
+
+
+def test_legacy_turn_boundaries_wake_the_decision_runtime(project):
+    """Their message references wait for recovery: no live slice is left to wake the runtime for them."""
+    from twicc.agent.timeline_hooks import record_process_changes, record_process_ended, ProcessSnapshot
+    from twicc.core.services.timeline_decisions import register_decision_wakeup
+
+    selected = [{"kind": "codex_client", "native_id": "selected", "turn_id": None}]
+    agent = make_agent(project)
+    wakes = []
+    register_decision_wakeup(lambda: wakes.append(kinds("s1")[-1]))
+    try:
+        record_process_changes(agent, ProcessSnapshot("user_turn", False, None), new_state="assistant_turn",
+                               new_awaiting=False, new_work=None, message_refs=selected)
+        record_process_ended(agent, ProcessSnapshot("assistant_turn", False, None), message_refs=selected)
+    finally:
+        register_decision_wakeup(None)
+    assert "turn.started" in kinds("s1") and "turn.ended" in kinds("s1")
+    assert len(wakes) == 2  # One per write that holds a turn boundary, after it is stored.

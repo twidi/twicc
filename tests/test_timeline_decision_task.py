@@ -821,13 +821,18 @@ def test_scheduling_reads_take_no_writer_admission(decision_fixture, monkeypatch
             identity_key=identity, status=status, occurred_at=now, not_before=now, expires_at=current,
             payload=request.payload, storage_incarnation=session.storage_incarnation,
             history_epoch=session.history_epoch)
+    from contextvars import ContextVar
     reads = ('_due', '_next_deadline', '_unresolved_calls', '_effect_rows', '_next_ready')
+    # A cycle groups its reads in one job: record whether each read itself ran under admission.
+    under_admission = ContextVar('under_admission', default=False)
     ran, admitted = [], []
     def recorded(name, original):
         def read(*args):
             ran.append(name)
+            if under_admission.get():
+                admitted.append(name)
             return original(*args)
-        read.__name__ = name  # what the admission recorder below sees
+        read.__name__ = name
         return read
 
     for name in reads:
@@ -835,8 +840,14 @@ def test_scheduling_reads_take_no_writer_admission(decision_fixture, monkeypatch
     original_admitted = runtime._admitted
 
     async def recording_admitted(function, *args, **kwargs):
-        admitted.append(getattr(function, '__name__', repr(function)))
-        return await original_admitted(function, *args, **kwargs)
+        name = getattr(function, '__name__', repr(function))
+        if name in ('_retry_effect', '_apply_prepared'):
+            admitted.append(name)
+        token = under_admission.set(True)
+        try:
+            return await original_admitted(function, *args, **kwargs)
+        finally:
+            under_admission.reset(token)
 
     monkeypatch.setattr(runtime, '_admitted', recording_admitted)
     monkeypatch.setattr(runtime, '_retry_effect', lambda *args: None)

@@ -132,6 +132,7 @@ _EXTERNAL_WRITER_RETRY_SECONDS = 30.0
 # wake stays as a backstop for a reset that sends no wake.
 _IDLE_WAKE_BACKSTOP_SECONDS = 300.0
 _UNAVAILABLE_RECOVERY_PAGE_SIZE = 200
+_UNREAD = object()  # A selection read this pass has not made.
 # A progress summary line is logged every N outcomes or every N seconds,
 # whichever comes first, while sessions are being processed.
 # Final outcomes that count as "done" in the user-facing progress line.
@@ -1268,6 +1269,27 @@ class CodexComputeCoordinator:
             self._startup_child_roots.intersection_update(ranked)
             return [root for root in ranked if root not in self._blocked_roots], diagnosed, roots
 
+        def outdated_root():
+            return select_outdated_root(
+                Provider.CODEX, self.ctx.compute_version, cutoff=cutoff, excluded_root_ids=self._blocked_roots,
+            )
+
+        def eligibility():
+            return next_root_eligibility(
+                Provider.CODEX, self.ctx.compute_version, cutoff=cutoff, excluded_root_ids=self._blocked_roots,
+            )
+
+        def first_reads():
+            # Every live Codex slice wakes a selection; most find nothing to compute. Its reads
+            # up to that answer are one job: nothing is written between them.
+            left, found, found_roots = recovery_roots()
+            outdated = deadline = _UNREAD
+            if not left:
+                outdated = outdated_root()
+                if outdated is None:
+                    deadline = eligibility()
+            return left, found, found_roots, outdated, deadline
+
         # Read at most one exceptional page per selection. Blocked diagnoses
         # stay attached to their retry roots, so later pages can make progress.
         recovery_loaded = False
@@ -1275,9 +1297,12 @@ class CodexComputeCoordinator:
         diagnosed_roots = {}
         diagnosed = set()
         while True:
+            # Reads made with the recovery page hold only within this pass: a later pass follows writes.
+            outdated = deadline = _UNREAD
             if self._active_root is None:
                 if not recovery_loaded:
-                    recovery_roots_left, diagnosed, diagnosed_roots = await sync_to_async(recovery_roots)()
+                    recovery_roots_left, diagnosed, diagnosed_roots, outdated, deadline = (
+                        await sync_to_async(first_reads)())
                     recovery_ids = recovery_ids | diagnosed
                     recovery_loaded = True
                 self._active_root = recovery_roots_left.pop(0) if recovery_roots_left else None
@@ -1285,15 +1310,11 @@ class CodexComputeCoordinator:
                     sid for sid in diagnosed if diagnosed_roots.get(sid) == self._active_root
                 }
                 if self._active_root is None:
-                    self._active_root = await sync_to_async(lambda: select_outdated_root(
-                        Provider.CODEX, self.ctx.compute_version, cutoff=cutoff,
-                        excluded_root_ids=self._blocked_roots,
-                    ))()
+                    self._active_root = (await sync_to_async(outdated_root)() if outdated is _UNREAD
+                                         else outdated)
             if self._active_root is None:
-                deadline = await sync_to_async(lambda: next_root_eligibility(
-                    Provider.CODEX, self.ctx.compute_version, cutoff=cutoff,
-                    excluded_root_ids=self._blocked_roots,
-                ))()
+                if deadline is _UNREAD:
+                    deadline = await sync_to_async(eligibility)()
                 deadlines = list(self._blocked_roots.values())
                 if deadline is not None:
                     deadlines.append(now + max(0, deadline - wall_now))

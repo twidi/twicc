@@ -28,20 +28,39 @@ from twicc.core.services.logical_turns import store_turn_snapshot
 logger = logging.getLogger(__name__)
 
 _wakeup: Callable[[], None] | None = None
+_source_wakeup: Callable[[str], None] | None = None
 _UNRESOLVED = ("pending", "running")
 _ROUTES = ("provider", "haiku", "luna", "openrouter")
 
 
-def register_decision_wakeup(callback: Callable[[], None] | None) -> None:
-    """Install the runtime's thread-safe scheduler handoff; None clears it."""
-    global _wakeup
+def register_decision_wakeup(callback: Callable[[], None] | None,
+                             source_callback: Callable[[str], None] | None = None) -> None:
+    """Install the runtime's thread-safe scheduler handoffs; None clears them.
+
+    ``source_callback(session_id)`` receives the committed source writes of one session (each
+    live slice): the runtime wakes only when it waits on that session's sources.
+    """
+    global _wakeup, _source_wakeup
     _wakeup = callback
+    _source_wakeup = source_callback
 
 
 def _wake_after_commit() -> None:
     # Capture the registered runtime, rather than a later replacement at commit.
     if _wakeup is not None:
         transaction.on_commit(_wakeup, robust=True)
+
+
+def _wake_for_source_after_commit(session_id: str) -> None:
+    """New source lines of ``session_id`` commit: wake the runtime if it waits on them.
+
+    Without a source handoff, the full wakeup stands in for it.
+    """
+    callback = _source_wakeup
+    if callback is None:
+        _wake_after_commit()
+        return
+    transaction.on_commit(lambda: callback(session_id), robust=True)
 
 
 def _reason(reason: str) -> str:

@@ -632,9 +632,10 @@ def _fulfill_pending(session_id):
     from twicc.providers.db_writer import _holds_db_write_lease
     if _holds_db_write_lease():
         # The durable force_pending rows own retries. Never search old endings
-        # while the watcher is trying to commit a new source slice.
-        from twicc.core.services.timeline_decisions import _wake_after_commit
-        _wake_after_commit()
+        # while the watcher is trying to commit a new source slice. The runtime
+        # wakes for these lines only when it waits on this session's sources.
+        from twicc.core.services.timeline_decisions import _wake_for_source_after_commit
+        _wake_for_source_after_commit(session_id)
         return
     for decision_id in TimelineDecision.objects.filter(session_id=session_id, kind='ending',
             status='accepted', force_pending=True).values_list('id', flat=True):

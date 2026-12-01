@@ -180,7 +180,12 @@ def _first_pending(agent):
 
 
 def _write(agent, specs, *, occurred_at, actor=TimelineActor.AGENT, origin=None, reasons=None) -> None:
-    """Write ``specs``; ``reasons`` maps a kind to the ``reason`` of its row."""
+    """Write ``specs``; ``reasons`` maps a kind to the ``reason`` of its row.
+
+    A turn boundary carries message references the decision runtime recovers: it wakes the runtime
+    after the commit, as the journal's boundaries do (``record_logical_turn_boundary``).
+    """
+    boundary = False
     for spec in specs:
         data = spec.data
         if spec.kind in (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED):
@@ -192,6 +197,10 @@ def _write(agent, specs, *, occurred_at, actor=TimelineActor.AGENT, origin=None,
             occurred_at=occurred_at, actor=actor, origin=origin, provider=_provider_of(agent), data=data,
             reason=(reasons or {}).get(spec.kind, ""),
         )
+        boundary = boundary or spec.kind in (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED)
+    if boundary:
+        from twicc.core.services.timeline_decisions import _wake_after_commit
+        _wake_after_commit()
 
 
 @_never_raises
