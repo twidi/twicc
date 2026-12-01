@@ -362,6 +362,24 @@ def test_project_out_of_scope(client, project, target):
 def test_project_missing_directory(client, project):
     resp = _post(client, f"/api/projects/{project.id}/uploads/", _body(os.path.join(project.directory, "nope")))
     assert resp.status_code == 404
+    assert resp[UPLOAD_HEADER] == "1"
+    assert _json(resp)["ui_message"]["key"] == "backend.file_tree.directory_missing"
+    assert _staging_files() == []
+
+
+def test_project_unreadable_directory(client, project):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    locked = os.path.join(project.directory, "locked")
+    os.makedirs(os.path.join(locked, "inside"))
+    os.chmod(locked, 0)
+    try:
+        resp = _post(client, f"/api/projects/{project.id}/uploads/", _body(os.path.join(locked, "inside")))
+    finally:
+        os.chmod(locked, 0o755)
+    assert resp.status_code == 403
+    assert _json(resp)["ui_message"]["key"] == "backend.file_tree.directory_unreadable"
+    assert _staging_files() == []
 
 
 def test_unknown_project(client, target):

@@ -31,7 +31,8 @@ from django.http import Http404, HttpResponse, JsonResponse
 
 from twicc.core.services.attachments import lifecycle, staging
 from twicc.core.services.attachments.types import AttachmentRef
-from twicc.file_tree import validate_path
+from twicc.blocking_waits import DIRECTORY_WAITS
+from twicc.file_tree import check_directory, validate_path
 from twicc.uploads import locks, store
 from twicc.uploads.broadcast import broadcast_upload_state
 from twicc.views import ensure_session_artifacts_root, validate_standalone_root
@@ -425,6 +426,10 @@ async def _check_scope(
         _session, _dir_path, error = await sync_to_async(validate_path)(project_id, target_dir, session_id)
     except Http404 as exc:
         return scope, _error(exc.args[0] if exc.args else ui_message_text("Not found", "backend.uploads.notFound"), 404)
+    if error is None:
+        # validate_path checks the scope only. The target must exist: 404
+        # ``directory_missing``, 403/503 ``directory_unreadable``.
+        error = await DIRECTORY_WAITS.run(check_directory, target_dir)
     return scope, error
 
 

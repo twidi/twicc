@@ -2118,22 +2118,33 @@ async def _directory_tree_response(dir_path, missing_error, **options):
     return await DIRECTORY_WAITS.run(build)
 
 
+async def _validate_directory(project_id, dir_path, session_id=None):
+    """``validate_path``, then require ``dir_path`` to be an existing, readable directory.
+
+    Same ``(session, dir_path, error)`` result as ``validate_path``. The
+    filesystem check runs on ``DIRECTORY_WAITS``: a stat on a slow mount must
+    not block the event loop or the shared thread. Errors: 404
+    ``directory_missing`` (absent, or not a directory), 403/503
+    ``directory_unreadable``.
+    """
+    from twicc.file_tree import check_directory, validate_path
+
+    session, dir_path, error = await sync_to_async(validate_path)(project_id, dir_path, session_id=session_id)
+    if error is None:
+        error = await DIRECTORY_WAITS.run(check_directory, dir_path)
+    return session, dir_path, error
+
+
 async def file_search(request, project_id, session_id=None):
     """GET fuzzy file search.
 
     Works at project level (/api/projects/<id>/file-search/)
     or session level (/api/projects/<id>/sessions/<session_id>/file-search/).
     """
-    from twicc.file_tree import check_directory, search_files, validate_path
+    from twicc.file_tree import search_files
 
-    session, dir_path, error = await sync_to_async(validate_path)(
+    session, dir_path, error = await _validate_directory(
         project_id, request.GET.get("path"), session_id=session_id
-    )
-    if error:
-        return error
-
-    error = await DIRECTORY_WAITS.run(
-        check_directory, dir_path, ui_error('Directory not found', 'backend.file_tree.directory_missing')
     )
     if error:
         return error
@@ -2606,17 +2617,15 @@ async def file_raw(request, project_id, filepath, session_id=None):
     artifact data store when the host-set ``X-Twicc-Artifact-Doc`` header names
     a document this route serves — see :func:`_dispatch_data_request`.
     """
-    from twicc.file_tree import validate_path
-
     if request.method not in ("GET", "HEAD", "PUT", "DELETE"):
         return HttpResponseNotAllowed(["GET", "HEAD", "PUT", "DELETE"])
 
     normalized = _normalize_raw_filepath(filepath)
 
-    # The data-store dispatch runs BEFORE the target's own validate_path: the
+    # The data-store dispatch runs BEFORE the target's own directory check: the
     # latter requires the target's directory to already exist, which the very
     # first write into a fresh ``data/`` tree cannot satisfy. Confinement is not
-    # weakened — validate_path is applied to the *document's* directory, and the
+    # weakened — the check is applied to the *document's* directory, and the
     # dispatch then requires the target to live under ``<doc dir>/data/``, hence
     # transitively inside the same allowed base dirs.
     if session_id:
@@ -2628,7 +2637,9 @@ async def file_raw(request, project_id, filepath, session_id=None):
         # Writes are only ever authorized by a document this route serves.
         return HttpResponseNotAllowed(["GET", "HEAD"])
     if doc_dir is not None:
-        _doc_session, _doc_dir_path, doc_error = await sync_to_async(validate_path)(
+        # The document's directory must exist: a data write creates the
+        # missing parents of its target, so a missing one would be created.
+        _doc_session, _doc_dir_path, doc_error = await _validate_directory(
             project_id, doc_dir, session_id=session_id
         )
         if doc_error:
@@ -2637,7 +2648,7 @@ async def file_raw(request, project_id, filepath, session_id=None):
         if handled is not None:
             return handled
 
-    _session, _dir_path, error = await sync_to_async(validate_path)(
+    _session, _dir_path, error = await _validate_directory(
         project_id, os.path.dirname(normalized), session_id=session_id
     )
     if error:
@@ -2894,7 +2905,6 @@ async def file_content(request, project_id, session_id=None):
     PUT: write file content (full replacement).
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
-    from twicc.file_tree import validate_path
 
     # PUT: write file content
     if request.method == "PUT":
@@ -2913,7 +2923,7 @@ async def file_content(request, project_id, session_id=None):
 
         # Validate that the file's directory is within allowed project/session paths
         dir_path = os.path.dirname(os.path.normpath(file_path))
-        session, dir_path, error = await sync_to_async(validate_path)(
+        session, dir_path, error = await _validate_directory(
             project_id, dir_path, session_id=session_id
         )
         if error:
@@ -2938,7 +2948,7 @@ async def file_content(request, project_id, session_id=None):
     # directory may be an allowed root whose parent is outside scope.
     if request.GET.get("meta_only"):
         check_dir = normalized if os.path.isdir(normalized) else os.path.dirname(normalized)
-        _session, _check_dir, error = await sync_to_async(validate_path)(project_id, check_dir, session_id=session_id)
+        _session, _check_dir, error = await _validate_directory(project_id, check_dir, session_id=session_id)
         if error:
             return error
         result = await asyncio.to_thread(get_file_meta, normalized)
@@ -2948,7 +2958,7 @@ async def file_content(request, project_id, session_id=None):
 
     # Validate that the file's directory is within allowed project/session paths
     dir_path = os.path.dirname(normalized)
-    session, dir_path, error = await sync_to_async(validate_path)(
+    session, dir_path, error = await _validate_directory(
         project_id, dir_path, session_id=session_id
     )
     if error:
@@ -2972,7 +2982,6 @@ async def _file_modify(request, project_id, session_id, action):
     parent directory (not the path itself) and takes different parameters.
     """
     from twicc.file_content import delete_path, move_path, rename_path
-    from twicc.file_tree import validate_path
 
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
@@ -2988,7 +2997,7 @@ async def _file_modify(request, project_id, session_id, action):
 
     normalized = os.path.normpath(file_path)
     dir_path = os.path.dirname(normalized)
-    _session, dir_path, error = await sync_to_async(validate_path)(project_id, dir_path, session_id=session_id)
+    _session, dir_path, error = await _validate_directory(project_id, dir_path, session_id=session_id)
     if error:
         return error
 
@@ -3002,7 +3011,7 @@ async def _file_modify(request, project_id, session_id, action):
         if not destination_dir:
             return JsonResponse(ui_error("Missing 'destination_dir' field", 'backend.request.field_required', {'field': 'destination_dir'}), status=400)
         dest_normalized = os.path.normpath(destination_dir)
-        _session2, _dir_path2, error2 = await sync_to_async(validate_path)(project_id, dest_normalized, session_id=session_id)
+        _session2, _dir_path2, error2 = await _validate_directory(project_id, dest_normalized, session_id=session_id)
         if error2:
             return error2
         result = await asyncio.to_thread(move_path, normalized, dest_normalized)
@@ -3032,7 +3041,6 @@ async def file_move(request, project_id, session_id=None):
 async def file_create(request, project_id, session_id=None):
     """POST: create a new file or directory."""
     from twicc.file_content import create_path
-    from twicc.file_tree import validate_path
 
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
@@ -3055,7 +3063,7 @@ async def file_create(request, project_id, session_id=None):
         return JsonResponse(ui_error("Invalid 'kind' field", 'backend.files.invalid_kind'), status=400)
 
     normalized = os.path.normpath(parent_dir)
-    _session, _dir_path, error = await sync_to_async(validate_path)(project_id, normalized, session_id=session_id)
+    _session, _dir_path, error = await _validate_directory(project_id, normalized, session_id=session_id)
     if error:
         return error
 

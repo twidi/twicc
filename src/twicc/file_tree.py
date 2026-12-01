@@ -57,13 +57,16 @@ def _is_on_slow_filesystem(real_path, mounts):
         current = parent
 
 
-def check_directory(dir_path, missing_error):
+def check_directory(dir_path, missing_error=None):
     """Return an error response when ``dir_path`` is not a usable directory.
 
-    ``missing_error`` is the payload for an absent path. Any other failure (dead
+    ``missing_error`` is the payload for an absent path (default: the
+    ``backend.file_tree.directory_missing`` one). Any other failure (dead
     mount, permission) reports its reason. Blocking: a stat on a slow mount can
     take minutes, so never call it on the event loop or the shared thread.
     """
+    if missing_error is None:
+        missing_error = ui_error('Directory not found', 'backend.file_tree.directory_missing')
     try:
         mode = os.stat(dir_path).st_mode
     except (FileNotFoundError, NotADirectoryError):
@@ -101,8 +104,9 @@ def validate_path(project_id, dir_path, session_id=None):
     Returns (session, dir_path, error_response) where error_response is None on success.
     Session is None when no session_id is provided.
 
-    Does not touch the filesystem for ``dir_path``: callers run
-    :func:`check_directory` off the shared thread.
+    Does not touch the filesystem for ``dir_path``: a caller that needs an
+    existing directory runs :func:`check_directory` off the shared thread
+    (``DIRECTORY_WAITS``), as ``views._validate_directory`` does.
     """
     try:
         project = Project.objects.get(id=project_id)
