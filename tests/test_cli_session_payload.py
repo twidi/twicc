@@ -63,6 +63,30 @@ def test_paths_and_directory(project):
     assert row["orchestration_scratch_dir"] is None
 
 
+def test_the_data_dir_is_resolved_once_per_listing(project, monkeypatch):
+    from twicc import paths
+
+    sessions = [make(project, f"once-{index}") for index in range(5)]
+    calls = []
+    real = paths.get_data_dir
+
+    def counting():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(paths, "get_data_dir", counting)
+    cli_session_payloads(sessions[:1])
+    one = len(calls)
+    calls.clear()
+    rows = cli_session_payloads(sessions)
+    # Each resolution costs a ``realpath``: a listing pays it per directory kind, not per session.
+    assert len(calls) == one
+    monkeypatch.setattr(paths, "get_data_dir", real)
+    assert [(row["artifacts_dir"], row["scratch_dir"]) for row in rows] == [
+        (str(get_session_artifacts_dir(s.id)), str(get_session_scratch_dir(s.id))) for s in sessions
+    ]
+
+
 def test_title_origin_survives_slim_cli_payload(project):
     session = make(project, "title-origin", title="Automatic", title_origin="auto")
     [row] = cli_session_payloads([session])

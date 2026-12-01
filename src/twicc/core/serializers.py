@@ -166,9 +166,14 @@ def slim_session(serialized: dict) -> dict:
     return {field: serialized[field] for field in SESSION_LISTING_FIELDS if field in serialized}
 
 
-def serialize_session(session):
+def serialize_session(session, *, artifacts_root=None):
     """
     Serialize a Session model to a dictionary.
+
+    ``artifacts_root`` is the artifacts directory (``paths.get_artifacts_dir()``)
+    when the caller already resolved it: a list serializes hundreds of sessions,
+    and resolving the data dir costs a ``realpath`` each time. See
+    :func:`serialize_sessions`.
 
     Includes ``compute_version_up_to_date`` boolean to indicate if the session's
     metadata has been computed with the current version of rules. The reference
@@ -188,7 +193,10 @@ def serialize_session(session):
     from twicc.core.models import SessionType
     from twicc.pending_titles import get_pending_title
     from twicc.artifacts_watcher import session_has_artifacts
-    from twicc.paths import get_session_artifacts_dir
+    from twicc.paths import get_artifacts_dir
+
+    if artifacts_root is None:
+        artifacts_root = get_artifacts_dir()
 
     # Use pending title if available, otherwise use the stored title
     pending_title = get_pending_title(session.id)
@@ -294,7 +302,7 @@ def serialize_session(session):
         # whether anything was ever seen in it: monotonic, flips false->true
         # live via the ``artifacts_available`` WS message.
         "has_artifacts": has_artifacts,
-        "artifacts_dir": str(get_session_artifacts_dir(session.id)),
+        "artifacts_dir": str(artifacts_root / session.id),  # == paths.get_session_artifacts_dir(session.id)
         # Provider plan file (Claude Code: ``<claude home>/plans/<slug>.md``). The
         # frontend shows a read-only Plan tab when ``has_plan`` is true and
         # fetches the markdown from ``/api/sessions/<id>/plan/``. Provider-
@@ -313,6 +321,14 @@ def serialize_session(session):
         "spawn_root": session.spawn_root_id,
         "annotations": session.annotations,
     }
+
+
+def serialize_sessions(sessions) -> list[dict]:
+    """Serialize several sessions with :func:`serialize_session`, resolving their shared inputs once."""
+    from twicc.paths import get_artifacts_dir
+
+    artifacts_root = get_artifacts_dir()
+    return [serialize_session(session, artifacts_root=artifacts_root) for session in sessions]
 
 
 def serialize_usage_snapshot(snapshot, period_costs=None, references=None):

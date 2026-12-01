@@ -20,12 +20,13 @@ from django.db.models import Count, Max, Min, Q
 from twicc.core.content_storage.readers import load_current
 from twicc.core.enums import Provider
 
-# The four aggregates that define a tool call's completion state. Kept as a single
-# spec so every site that summarizes ``ToolResultLink`` rows stays in lockstep: the
-# owner ``tool_states`` view, the share equivalent (both via ``aggregate_tool_states``)
-# and the live compute broadcast in ``providers.compute_base``. ``Max`` on
-# ``extra``/``error`` keeps the richest value regardless of arrival order (Codex
-# emits several links per ``tool_use_id``).
+# The four aggregates that define a tool call's completion state, in SQL. The live
+# compute broadcast (``providers.compute_base``, through ``aggregate_tool_state``)
+# aggregates one call with them. The ``tool-states`` views, owner and share (through
+# ``aggregate_tool_states``), compute the same values in Python from one ordered read
+# of all the calls: ``tests/test_tool_states_aggregate.py`` checks that both paths
+# agree. ``Max`` on ``extra``/``error`` keeps the richest value regardless of arrival
+# order (Codex emits several links per ``tool_use_id``).
 TOOL_STATE_ANNOTATIONS = {
     "result_count": Count("id"),
     "completed_at": Max("tool_result_at"),
@@ -36,6 +37,10 @@ TOOL_STATE_ANNOTATIONS = {
 
 def _correlated_error_extra(extra: str | None, error_extra: str | None) -> str | None:
     """Keep the existing richest extra, with provenance from the selected error's row only."""
+    if error_extra is None and (not extra or ("error_ui_message" not in extra and "\\u" not in extra)):
+        # No selected error, and no provenance key in the extra (not even an
+        # escaped one): nothing to rewrite, so the JSON is not decoded.
+        return extra
     try:
         data = orjson.loads(extra) if extra else {}
     except orjson.JSONDecodeError:
@@ -132,32 +137,47 @@ def aggregate_tool_states(links_qs) -> dict:
     either way. A tool with multiple links (Codex ``apply_patch`` / MCP / exec chains)
     exposes every ``tool_result_line_num``, not just the max. Synchronous — async
     callers wrap it in ``sync_to_async``.
+
+    One ordered read of the rows, aggregated here: the same values as
+    ``TOOL_STATE_ANNOTATIONS`` (``Max`` of a string is the greatest string,
+    UTF-8 byte order and code point order agree; ``tool_result_at`` is stored as
+    Django's naive UTC text, ``YYYY-MM-DD HH:MM:SS`` with an optional
+    ``.ffffff``, so its text order is its time order), in the ``GROUP BY`` order of
+    ``tool_use_id``. A session holds thousands of rows: a second, grouped scan of
+    them doubled the cost.
     """
-    aggregated = links_qs.values("tool_use_id").annotate(**TOOL_STATE_ANNOTATIONS)
-    line_nums_by_tool: dict[str, list[int]] = {}
-    selected_errors: dict[str, tuple[str, int, str | None]] = {}
-    for tool_use_id, line_num, error, extra, row_id in (
+    # tool_use_id -> [result_count, completed_at, extra, line_nums, selected error (error, row id, extra)].
+    # A list, not a slots dataclass: measured about 25 % faster on this loop.
+    states: dict[str, list] = {}
+    for tool_use_id, line_num, result_at, error, extra, row_id in (
         links_qs.order_by("tool_result_line_num", "id").values_list(
-            "tool_use_id", "tool_result_line_num", "error", "extra", "id",
+            "tool_use_id", "tool_result_line_num", "tool_result_at", "error", "extra", "id",
         )
     ):
-        line_nums_by_tool.setdefault(tool_use_id, []).append(line_num)
-        selected = selected_errors.get(tool_use_id)
+        state = states.get(tool_use_id)
+        if state is None:
+            state = states[tool_use_id] = [0, None, None, [], None]
+        state[0] += 1
+        if result_at is not None and (state[1] is None or result_at > state[1]):
+            state[1] = result_at
+        if extra is not None and (state[2] is None or extra > state[2]):
+            state[2] = extra
+        state[3].append(line_num)
+        selected = state[4]
         if error is not None and (selected is None or error > selected[0]
                                   or (error == selected[0] and row_id < selected[1])):
-            selected_errors[tool_use_id] = (error, row_id, extra)
-    return {
-        entry["tool_use_id"]: {
-            "result_count": entry["result_count"],
-            "completed_at": entry["completed_at"].isoformat() if entry["completed_at"] else None,
-            "error": entry["error"],
-            "extra": _correlated_error_extra(
-                entry["extra"], selected_errors.get(entry["tool_use_id"], (None, None, None))[2],
-            ),
-            "tool_result_line_nums": line_nums_by_tool.get(entry["tool_use_id"], []),
+            state[4] = (error, row_id, extra)
+    result = {}
+    for tool_use_id in sorted(states):
+        result_count, completed_at, extra, line_nums, selected = states[tool_use_id]
+        result[tool_use_id] = {
+            "result_count": result_count,
+            "completed_at": completed_at.isoformat() if completed_at else None,
+            "error": selected[0] if selected else None,
+            "extra": _correlated_error_extra(extra, selected[2] if selected else None),
+            "tool_result_line_nums": line_nums,
         }
-        for entry in aggregated
-    }
+    return result
 
 
 def tool_results_payload(session, line_num, tool_id, max_line=None) -> dict:
@@ -263,19 +283,27 @@ def spawn_display_names(links, helpers) -> dict[tuple[str, str], str]:
 
     One query for the launchers' spawning items — the launcher may be the root
     or any agent below it, and its rows stay in the DB even after the provider
-    prunes the transcript on disk. Keyed by ``(owner session, tool_use id)``.
+    prunes the transcript on disk — and one batched content read for all of
+    them, so the cost does not grow with the number of links. Keyed by
+    ``(owner session, tool_use id)``.
     """
     from twicc.core.models import SessionItem
 
     if not links:
         return {}
-    condition = Q()
+    # One condition per launcher (a handful), not per link (hundreds): the
+    # same rows, without a huge OR tree to build and to plan.
+    lines_by_owner: dict[str, set[int]] = {}
     for link in links:
-        condition |= Q(session_id=link.session_id, line_num=link.tool_use_line_num)
+        lines_by_owner.setdefault(link.session_id, set()).add(link.tool_use_line_num)
+    condition = Q()
+    for owner_id, lines in lines_by_owner.items():
+        condition |= Q(session_id=owner_id, line_num__in=sorted(lines))
     items = {
         (item.session_id, item.line_num): item
         for item in SessionItem.objects.filter(condition).only("session_id", "line_num", "current_content")
     }
+    load_current(list(items.values()))
     names = {}
     for link in links:
         item = items.get((link.session_id, link.tool_use_line_num))
@@ -310,7 +338,10 @@ def build_subagents_state(root, *, frozen_at_line=None, include_metrics=False, d
     helpers = get_provider_helpers(root.provider)
     return serialize_agent_links(
         links,
-        run_states=agent_run_states(root, agent_ids, frozen_at_line=frozen_at_line, frozen_links=frozen_links),
+        run_states=agent_run_states(
+            root, agent_ids, frozen_at_line=frozen_at_line, frozen_links=frozen_links,
+            live_tree_links=links if frozen_at_line is None else None,
+        ),
         interactions=tree_interactions(
             root, agent_ids, frozen_at_line=frozen_at_line, visible=visible, display_ceiling=display_ceiling,
         ),

@@ -199,3 +199,45 @@ def test_owner_snapshot_metrics_carry_own_and_subagents_costs(tree):
     assert {row["agent_id"] for row in shared} == {launcher.id, child.id}
     for row in shared:
         assert not {"self_cost", "subagents_cost", "total_cost"} & row.keys()
+
+
+def add_root_spawns(root, content_row_factory, indexes):
+    """Add one root spawn per index, its call stored in a content row (the production storage)."""
+    for index in indexes:
+        line = 300 + index
+        tool = f"spawn-extra-{index}"
+        agent = Session.objects.create(id=f"tree-extra-{index}", project_id=root.project_id,
+            file_path=f"tree/extra-{index}.jsonl", provider="claude_code", parent_session=root,
+            type=SessionType.SUBAGENT, created_at=NOW, last_line=10)
+        AgentLink.objects.create(session=root, agent_id=agent.id, tool_use_id=tool,
+            tool_use_line_num=line, started_at=NOW, is_background=False)
+        call = orjson.dumps({"message": {"content": [{"type": "tool_use", "id": tool, "name": "Agent",
+            "input": {"subagent_type": "Explore", "description": f"Read part {index}"}}]}}).decode()
+        SessionItem.objects.create(session=root, line_num=line, content="", display_level=1,
+            kind="assistant_message", timestamp=NOW,
+            current_content=content_row_factory(call, index % 2 == 0, "claude_code"))
+
+
+def snapshot_queries(root):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as captured:
+        rows = build_subagents_state(root, include_metrics=True)
+    return rows, [query["sql"] for query in captured.captured_queries]
+
+
+def test_snapshot_query_count_does_not_grow_with_the_spawn_count(tree, content_row_factory):
+    root, _, _ = tree
+    add_root_spawns(root, content_row_factory, range(2))
+    snapshot_queries(root)  # Warm the process-wide compression dictionary cache.
+    _, few = snapshot_queries(root)
+    add_root_spawns(root, content_row_factory, range(2, 12))
+    rows, many = snapshot_queries(root)
+    # Every spawn call is read in one batch: ten more links add no statement.
+    assert len(many) == len(few)
+    # The live snapshot reads the tree's links once and hands them to the run model.
+    assert len([sql for sql in many if 'FROM "core_agentlink"' in sql]) == 1
+    names = {row["agent_id"]: row["display_name"] for row in rows}
+    assert names["tree-extra-0"] == "Explore — Read part 0"
+    assert names["tree-extra-11"] == "Explore — Read part 11"

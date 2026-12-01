@@ -219,6 +219,7 @@ def agent_run_states(
     exclude: RunStateExclude | None = None,
     *,
     frozen_links: tuple[list, set[str]] | None = None,
+    live_tree_links: list[AgentLink] | None = None,
 ) -> dict[str, AgentRunState]:
     """Compute the run state of each requested agent of ``root``'s tree.
 
@@ -229,6 +230,9 @@ def agent_run_states(
     ``frozen_links`` (snapshot only) is the ``(links, visible)`` pair the
     caller already built with ``frozen_tree_links`` for the same freeze, so
     the tree links are read once; omitted, the frozen path reads them.
+    ``live_tree_links`` (snapshot only, not frozen) is the same for the live path:
+    every link of the tree (``session_queries.tree_agent_links``), already read
+    by the caller.
     """
     from twicc.core.models import (
         AgentInteraction,
@@ -253,6 +257,8 @@ def agent_run_states(
     if frozen:
         tree_links, visible = frozen_links if frozen_links is not None else _frozen_links(root, frozen_at_line)
         links = [link for link in tree_links if link.agent_id in agent_ids]
+    elif live_tree_links is not None:
+        links = [link for link in live_tree_links if link.agent_id in agent_ids]
     else:
         links = list(tree_links_to(root_id, agent_ids))
     # Removing the links created in the batch BEFORE the tree rule is the "late

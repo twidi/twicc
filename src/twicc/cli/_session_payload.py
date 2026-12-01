@@ -31,7 +31,7 @@ def cli_session_payloads(
     stored values on a subagent row, which runs inside its parent's process.
     """
     from twicc.core.serializers import serialize_session
-    from twicc.paths import get_session_scratch_dir
+    from twicc.paths import get_artifacts_dir, get_scratch_dir
     from twicc.projects import project_directories_cached
     from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
@@ -40,11 +40,14 @@ def cli_session_payloads(
         project_directories if project_directories is not None
         else project_directories_cached(s.project_id for s in sessions if s.project_id)
     )
+    # Resolved once: each resolution of the data dir costs a ``realpath``.
+    artifacts_root = get_artifacts_dir()
+    scratch_root = get_scratch_dir()
     payloads = []
     for session in sessions:
-        data = serialize_session(session)
+        data = serialize_session(session, artifacts_root=artifacts_root)
         data["project_directory"] = directories.get(session.project_id) if session.project_id else None
-        data["scratch_dir"] = str(get_session_scratch_dir(session.id))
+        data["scratch_dir"] = str(scratch_root / session.id)  # == paths.get_session_scratch_dir(session.id)
         data["orchestration_scratch_dir"] = (session.annotations or {}).get("scratch_dir") or None
         settings = AgentSettings.from_session(session)
         if session.parent_session_id is None:

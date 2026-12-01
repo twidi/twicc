@@ -13,7 +13,7 @@ from itertools import islice
 from urllib.parse import unquote
 
 from django.conf import settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect, JsonResponse
 from django.utils import timezone
 from django.utils.cache import get_conditional_response, patch_vary_headers
@@ -24,7 +24,7 @@ from channels.layers import get_channel_layer
 import orjson
 
 from twicc import search
-from twicc.core.content_storage.readers import effective_current, iter_matching_items, aload_current
+from twicc.core.content_storage.readers import effective_current, iter_current_items, iter_matching_items, aload_current
 from twicc.agent.registry import get_agent_manager_registry
 from twicc.blocking_waits import DIRECTORY_WAITS
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
@@ -35,6 +35,7 @@ from twicc.core.serializers import (
     serialize_project,
     serialize_session,
     serialize_session_item,
+    serialize_sessions,
     serialize_session_items_metadata,
 )
 from twicc.core.session_queries import (
@@ -167,16 +168,29 @@ async def _get_sessions_page(
     if before_mtime:
         sessions = sessions.filter(mtime__lt=float(before_mtime))
 
-    # Fetch one extra to detect if there are more
-    sessions = await sync_to_async(list)(
-        sessions.order_by("-mtime")[: limit + 1]
-    )
+    return await sync_to_async(_load_sessions_page)(sessions, limit)
 
-    has_more = len(sessions) > limit
-    sessions = sessions[:limit]
+
+def _load_sessions_page(sessions, limit: int) -> dict:
+    """Read and serialize one page of ``sessions`` (sync, off the event loop).
+
+    The page is chosen on the ids alone, then only its rows are read, in one
+    read snapshot. Sorting whole rows made SQLite carry every matching row
+    (``system_prompt_addendum`` alone is about 10 KB) through a temporary
+    b-tree that outgrows the page cache: about 100 ms for 4 000 sessions,
+    against about 10 ms for the ids. The page keeps the order of the sorted
+    ids, ties included. Serializing a thousand sessions takes tens of
+    milliseconds, so it runs here rather than on the event loop.
+    """
+    with transaction.atomic():
+        # Fetch one extra to detect if there are more
+        ids = list(sessions.order_by("-mtime").values_list("pk", flat=True)[: limit + 1])
+        has_more = len(ids) > limit
+        ids = ids[:limit]
+        rows = {session.pk: session for session in Session.objects.filter(pk__in=ids).order_by()}
 
     return {
-        "sessions": [serialize_session(s) for s in sessions],
+        "sessions": serialize_sessions(rows[pk] for pk in ids),
         "has_more": has_more,
     }
 
@@ -1069,18 +1083,21 @@ async def user_messages(request, project_id, session_id):
     if (refused := await arefuse_unavailable(session)) is not None:
         return refused
 
-    items = await sync_to_async(list)(
-        SessionItem.objects
-        .filter(session=session, kind=ItemKind.USER_MESSAGE)
-        .order_by("line_num")
-    )
+    def read_user_messages():
+        # Paged content reads (``iter_current_items``), not one query per message.
+        items = iter_current_items(
+            SessionItem.objects.filter(session=session, kind=ItemKind.USER_MESSAGE).order_by("line_num"),
+            128, 8 * 1024 * 1024,
+        )
+        return get_provider_helpers(session.provider).get_user_messages(items)
+
     messages = [
         {
             "line_num": msg.line_num,
             "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
             "text": msg.text,
         }
-        for msg in await sync_to_async(get_provider_helpers(session.provider).get_user_messages)(items)
+        for msg in await sync_to_async(read_user_messages)()
         if not has_sender_header(msg.text)
     ]
 
