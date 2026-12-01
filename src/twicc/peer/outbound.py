@@ -12,6 +12,7 @@ import orjson
 
 from twicc.core.services.attachments.inline import transfer_timeout
 from twicc.core.ui_messages import ui_message_text
+from twicc.outbound_tls import shared_ssl_context
 
 OUTBOUND_TIMEOUT_SECONDS = 30.0
 
@@ -50,7 +51,7 @@ async def _post(base_url: str, path: str, json_body: dict, *, bearer: str | None
     url = base_url.rstrip("/") + path
     headers = {"Authorization": f"Bearer {bearer}"} if bearer is not None else {}
     try:
-        async with httpx.AsyncClient(timeout=OUTBOUND_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=OUTBOUND_TIMEOUT_SECONDS, verify=shared_ssl_context()) as client:
             response = await client.post(url, json=json_body, headers=headers)
     except httpx.HTTPError as exc:
         raise PeerOutboundError(type(exc).__name__) from exc
@@ -107,7 +108,7 @@ async def post_message(base_url: str, *, bearer: str, body: bytes) -> tuple[int,
     headers = {"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"}
     timeout = httpx.Timeout(OUTBOUND_TIMEOUT_SECONDS, write=transfer_timeout(len(body)))
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=shared_ssl_context()) as client:
             response = await client.post(url, content=body, headers=headers)
     except httpx.HTTPError as exc:
         raise PeerOutboundError(type(exc).__name__) from exc

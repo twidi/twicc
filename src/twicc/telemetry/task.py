@@ -22,6 +22,8 @@ from datetime import datetime, UTC
 import httpx
 from django.conf import settings
 
+from twicc.outbound_tls import shared_ssl_context
+
 logger = logging.getLogger(__name__)
 
 TICK_INTERVAL = 60
@@ -111,7 +113,7 @@ async def send_cycle() -> None:
     if not payload:
         return
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, verify=shared_ssl_context()) as client:
             response = await client.post(settings.TELEMETRY_ENDPOINT, json=payload)
             response.raise_for_status()
     except Exception as exc:

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from twicc.blocking_waits import DNS_WAITS
+from twicc.outbound_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,9 @@ async def request(url, *, method, headers=None, body=None, timeout, response_cap
     outgoing = httpx.Headers(headers)
     outgoing["Host"] = parsed.netloc
     async with (
-        httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client,
+        httpx.AsyncClient(
+            timeout=timeout, follow_redirects=False, trust_env=False, verify=shared_ssl_context(trust_env=False),
+        ) as client,
         client.stream(method, target, headers=outgoing, content=body,
                       extensions={"sni_hostname": parsed.hostname}) as response,
     ):

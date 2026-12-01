@@ -251,8 +251,9 @@ def test_the_write_timeout_follows_the_body(monkeypatch):
             return {"status": "pending"}
 
     class FakeClient:
-        def __init__(self, *, timeout):
+        def __init__(self, *, timeout, verify):
             seen["timeout"] = timeout
+            seen["verify"] = verify
 
         async def __aenter__(self):
             return self
@@ -273,6 +274,9 @@ def test_the_write_timeout_follows_the_body(monkeypatch):
     assert seen["content"] is body
     assert seen["headers"] == {"Authorization": "Bearer tok", "Content-Type": "application/json"}
     assert seen["timeout"].write == inline.transfer_timeout(len(body)) == 32.0
+    from twicc.outbound_tls import shared_ssl_context
+
+    assert seen["verify"] is shared_ssl_context()
     assert (seen["timeout"].connect, seen["timeout"].read) == (outbound.OUTBOUND_TIMEOUT_SECONDS,) * 2
 
 

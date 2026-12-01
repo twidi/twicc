@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import httpx
 import orjson
 
+from twicc.outbound_tls import shared_ssl_context
 from twicc.tts.model_catalog import speech_model_facts
 from twicc.tts.part_audio import MP3_HEADER_SIZE, Mp3HeadFilter, PcmFrameTrimmer, id3_tag_size, mp3_frame
 from twicc.tts.part_source import PartSource, as_part_source, timed_next_part
@@ -82,7 +83,7 @@ class SpeechError(Exception):
 
 def _make_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
     """The single client factory (tests replace it with a mock transport)."""
-    return httpx.AsyncClient(timeout=timeout)
+    return httpx.AsyncClient(timeout=timeout, verify=shared_ssl_context())
 
 
 def _auth_headers(api_key: str) -> dict:

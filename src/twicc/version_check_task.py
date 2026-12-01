@@ -16,6 +16,8 @@ from channels.layers import get_channel_layer
 from django.conf import settings
 from packaging.version import Version
 
+from twicc.outbound_tls import shared_ssl_context
+
 logger = logging.getLogger(__name__)
 
 # Stop event for version check task
@@ -72,7 +74,7 @@ async def _check_pypi_version() -> Version | None:
 
     Returns the latest stable Version, or None if the check fails.
     """
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, verify=shared_ssl_context()) as client:
         response = await client.get(PYPI_URL)
         response.raise_for_status()
         data = response.json()

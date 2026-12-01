@@ -302,7 +302,7 @@ def feed(monkeypatch):
     script: list[object] = []
     broadcasts: list[dict] = []
 
-    async def fake_fetch(components_url, component_name):
+    async def fake_fetch(components_url, component_name, *, client=None):
         item = script.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -360,8 +360,8 @@ def test_poll_loop_runs_the_script_then_stops(data_dir, feed, monkeypatch):
 
     original_fetch = statuspage_task.fetch_component_status
 
-    async def fetch_then_stop(components_url, component_name):
-        value = await original_fetch(components_url, component_name)
+    async def fetch_then_stop(components_url, component_name, *, client=None):
+        value = await original_fetch(components_url, component_name, client=client)
         if not script:
             stop.set()
         return value
@@ -435,3 +435,152 @@ def test_connect_message_carries_the_file(data_dir):
     assert message["type"] == "providers_status_updated"
     assert message["providers_status"]["claude_code"]["incident"]["status"] == "degraded_performance"
     assert ps.build_providers_status_message({})["providers_status"] == {}
+
+
+# ── Poll loop on a real socket ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def local_status_page(monkeypatch):
+    """Point Claude Code's status page at a local HTTP service; return the service."""
+    from tests.local_http_service import LocalHttpService
+    from twicc.providers.helpers import StatuspageConfig, get_provider_helpers
+
+    payload = {"components": [{"name": "API", "status": "operational"}]}
+    service = LocalHttpService(body=orjson.dumps(payload), headers={"Content-Type": "application/json"})
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(
+        type(get_provider_helpers(CC)), "STATUSPAGE",
+        StatuspageConfig(components_url=f"{service.base_url}/api/v2/components.json", component_name="API"),
+    )
+
+    async def no_broadcast(state):
+        pass
+
+    monkeypatch.setattr(statuspage_task, "broadcast_providers_status", no_broadcast)
+    yield service
+    service.close()
+
+
+def test_poll_loop_keeps_one_connection_open_and_closes_it_at_stop(data_dir, local_status_page, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from httpcore._async import http11
+
+    # The loop waits a few milliseconds; the connection pool sees the real interval go by.
+    interval = statuspage_task.STATUSPAGE_INTERVAL
+    elapsed = [0.0]
+    monkeypatch.setattr(http11, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + elapsed[0]))
+    monkeypatch.setattr(statuspage_task, "STATUSPAGE_INTERVAL", 0.001)
+    # A stop event of an earlier test is bound to that test's event loop.
+    monkeypatch.setattr(statuspage_task, "_stop_events", {})
+    stop = statuspage_task.get_statuspage_stop_event(CC)
+    original_check = statuspage_task.check_once
+    polls: list[object] = []
+
+    async def check_then_stop(provider, **kwargs):
+        polls.append(await original_check(provider, **kwargs))
+        elapsed[0] += interval + 1
+        if len(polls) == 3:
+            stop.set()
+
+    monkeypatch.setattr(statuspage_task, "check_once", check_then_stop)
+    async_to_sync(statuspage_task.start_statuspage_task)(CC)
+
+    assert len(local_status_page.paths) == 3
+    assert polls[0]["claude_code"]["status"] == "operational"
+    # One TCP (and, on HTTPS, TLS) handshake for the three polls ...
+    assert len(local_status_page.connections) == 1
+    # ... and the loop closes its connection when it stops.
+    assert local_status_page.wait_all_closed()
+
+
+def test_a_client_creation_error_fails_the_tick_not_the_loop(data_dir, local_status_page, monkeypatch):
+    import logging
+
+    monkeypatch.setattr(statuspage_task, "STATUSPAGE_INTERVAL", 0.001)
+    # A stop event of an earlier test is bound to that test's event loop.
+    monkeypatch.setattr(statuspage_task, "_stop_events", {})
+    stop = statuspage_task.get_statuspage_stop_event(CC)
+    original_factory = statuspage_task._status_page_client
+    attempts: list[int] = []
+
+    def failing_twice():
+        attempts.append(1)
+        if len(attempts) <= 2:
+            raise FileNotFoundError("No such file: /missing/ca.pem")
+        return original_factory()
+
+    original_check = statuspage_task.check_once
+    polls: list[object] = []
+
+    async def check_then_stop(provider, **kwargs):
+        polls.append(await original_check(provider, **kwargs))
+        stop.set()
+
+    monkeypatch.setattr(statuspage_task, "_status_page_client", failing_twice)
+    monkeypatch.setattr(statuspage_task, "check_once", check_then_stop)
+    # A logging configuration applied by an earlier test can disable existing loggers.
+    monkeypatch.setattr(statuspage_task.logger, "disabled", False)
+    monkeypatch.setattr(statuspage_task.logger, "level", logging.WARNING)
+    warnings: list[str] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            warnings.append(record.getMessage())
+
+    handler = Collect(logging.WARNING)
+    statuspage_task.logger.addHandler(handler)
+    try:
+        async_to_sync(statuspage_task.start_statuspage_task)(CC)
+    finally:
+        statuspage_task.logger.removeHandler(handler)
+
+    assert warnings == ["Statuspage check failed for claude_code: No such file: /missing/ca.pem"] * 2
+    assert len(attempts) == 3
+    assert polls[0]["claude_code"]["status"] == "operational"
+    assert local_status_page.wait_all_closed()
+
+
+def _fetch_with_scripted_client(outcomes):
+    """Fetch once through a client whose requests take the next outcome (an exception or a status).
+
+    Return ``(status or raised exception, number of requests)``; the client is closed.
+    """
+    import httpx
+
+    requests: list[str] = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        outcome = outcomes[len(requests) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return httpx.Response(200, json={"components": [{"name": "API", "status": outcome}]})
+
+    async def fetch():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            try:
+                return await statuspage_task.fetch_component_status("https://status.example/c.json", "API", client=client)
+            except Exception as exc:
+                return exc
+
+    return async_to_sync(fetch)(), len(requests)
+
+
+@pytest.mark.parametrize("closed", ["RemoteProtocolError", "ReadError", "WriteError"])
+def test_a_poll_retries_once_on_a_kept_connection_the_server_closed(closed):
+    import httpx
+
+    error = getattr(httpx, closed)("Server disconnected without sending a response.")
+    assert _fetch_with_scripted_client([error, "major_outage"]) == ("major_outage", 2)
+    assert _fetch_with_scripted_client([error, error]) == (error, 2)
+
+
+@pytest.mark.parametrize("failure", ["ConnectError", "ConnectTimeout", "ReadTimeout"])
+def test_a_poll_does_not_retry_other_failures(failure):
+    import httpx
+
+    error = getattr(httpx, failure)("failed")
+    assert _fetch_with_scripted_client([error, "operational"]) == (error, 1)

@@ -19,6 +19,7 @@ import orjson
 from django.http import HttpResponseNotAllowed, JsonResponse
 from twicc.blocking_waits import DNS_WAITS
 from twicc.core.ui_messages import UiMessageError
+from twicc.outbound_tls import shared_ssl_context
 
 # Cloud instance metadata endpoints (IMDS) — the sole unconditional hard-block:
 # reachable server-side, no legitimate widget use, and a GET returns the cloud
@@ -350,7 +351,7 @@ async def artifact_proxy(request, *, enforced_allowlist: set[str] | None = None,
                 return JsonResponse({"error": "blocked", "reason": "not_allowed"})
 
         try:
-            async with httpx.AsyncClient(timeout=OUTBOUND_TIMEOUT_SECONDS) as client:
+            async with httpx.AsyncClient(timeout=OUTBOUND_TIMEOUT_SECONDS, verify=shared_ssl_context()) as client:
                 result = await proxy_fetch(
                     method=(req.get("method") or "GET").upper(),
                     url=url,

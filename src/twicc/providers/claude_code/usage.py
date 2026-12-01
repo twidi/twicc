@@ -25,6 +25,7 @@ from .auth import (
 )
 from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.models import UsageSnapshot
+from twicc.outbound_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def fetch_usage(*, refresh_token_if_needed: bool = True) -> dict | None:
     }
 
     try:
-        response = httpx.get(USAGE_API_URL, headers=headers, timeout=30)
+        response = httpx.get(USAGE_API_URL, headers=headers, timeout=30, verify=shared_ssl_context())
         response.raise_for_status()
         # The token was accepted: forget any prior refresh failure so a later
         # expiry starts from a clean slate (see note_credentials_accepted).

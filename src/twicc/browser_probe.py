@@ -19,6 +19,7 @@ from django.http import JsonResponse
 
 from twicc.core.ui_messages import ui_message_text
 from twicc.artifacts.proxy import ResolutionError, resolve_target
+from twicc.outbound_tls import shared_ssl_context
 
 PROBE_TIMEOUT_SECONDS = 10.0
 
@@ -88,7 +89,7 @@ async def browser_frame_check(request):
         return _probe_response({"error": ui_message_text("blocked target", 'backend.browser_probe.blocked_target')}, status=403)
 
     last_error: Exception | None = None
-    async with httpx.AsyncClient(timeout=httpx.Timeout(PROBE_TIMEOUT_SECONDS)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(PROBE_TIMEOUT_SECONDS), verify=shared_ssl_context()) as client:
         response = None
         for method in ("HEAD", "GET"):
             try:

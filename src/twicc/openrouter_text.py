@@ -19,6 +19,7 @@ from typing import NamedTuple
 import httpx
 import orjson
 
+from twicc.outbound_tls import shared_ssl_context
 from twicc.paths import OPENROUTER_API_KEY_ENV, get_env_secret
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ class _CallLog:
 
 def _make_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
     """The single client factory (tests replace it with a mock transport)."""
-    return httpx.AsyncClient(timeout=timeout)
+    return httpx.AsyncClient(timeout=timeout, verify=shared_ssl_context())
 
 
 def _auth_headers(api_key: str) -> dict:

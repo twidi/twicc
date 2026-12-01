@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from twicc.mcp import pinned_https
+from twicc.outbound_tls import shared_ssl_context
 
 
 def dns(*addresses):
@@ -42,7 +43,9 @@ def test_pin_host_sni_port_path_query_headers_body(monkeypatch, address):
         return httpx.Response(302, content=b"redirect", headers={"Location": "https://elsewhere.example"})
 
     def client(**kwargs):
-        assert kwargs == {"timeout": 10, "follow_redirects": False, "trust_env": False}
+        assert kwargs == {
+            "timeout": 10, "follow_redirects": False, "trust_env": False, "verify": shared_ssl_context(trust_env=False),
+        }
         return original(transport=httpx.MockTransport(respond), **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
@@ -155,7 +158,7 @@ def test_real_socket_exception_chains(monkeypatch, tls_context, case, expected):
         monkeypatch.setattr(pinned_https, "_resolve_address", local_address)
         original = httpx.AsyncClient
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
-            **kw, verify=case == "certificate",
+            **(kw | {"verify": case == "certificate"}),
         ))
         try:
             with pytest.raises(Exception) as caught:
@@ -213,7 +216,9 @@ def test_cimd_keeps_get_timeout_and_64k_cap(monkeypatch, length, valid):
         return httpx.Response(200, content=data)
 
     def client(**kwargs):
-        assert kwargs == {"timeout": 5, "follow_redirects": False, "trust_env": False}
+        assert kwargs == {
+            "timeout": 5, "follow_redirects": False, "trust_env": False, "verify": shared_ssl_context(trust_env=False),
+        }
         return original(transport=httpx.MockTransport(respond), **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)

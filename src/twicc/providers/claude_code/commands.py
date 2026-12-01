@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,7 +25,39 @@ logger = logging.getLogger(__name__)
 # YAML frontmatter parser
 # ---------------------------------------------------------------------------
 
-_FRONTMATTER_RE = re.compile(r"^---\s*\n([\s\S]*?)---\s*\n?([\s\S]*)", re.MULTILINE)
+# The body is the rest of the content after the match: a regex group for it
+# would walk every character of the file at each scan.
+_FRONTMATTER_RE = re.compile(r"^---\s*\n([\s\S]*?)---\s*\n?", re.MULTILINE)
+
+# Loaded frontmatters, by YAML text. The commands task rescans every command
+# file every 5 minutes, and nearly all of them are unchanged: the YAML parse
+# was about 50 of the 66 ms of CPU of a scan (62 files). The key is the exact
+# text, and ``yaml.safe_load`` depends on nothing else: a changed frontmatter
+# is parsed again, an unchanged one gives the same result. The value is the
+# mapping, or the message of the YAML error. The oldest entries go first.
+_FRONTMATTER_CACHE_SIZE = 1024
+_frontmatter_cache: OrderedDict[str, dict | str] = OrderedDict()
+_frontmatter_cache_lock = threading.Lock()
+
+
+def _load_frontmatter(text: str) -> dict | str:
+    """Return the mapping *text* loads to (``{}`` for a non-mapping), or its YAML error message."""
+    with _frontmatter_cache_lock:
+        loaded = _frontmatter_cache.get(text)
+        if loaded is not None:
+            _frontmatter_cache.move_to_end(text)
+            return loaded
+    try:
+        fm = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        loaded = str(exc)
+    else:
+        loaded = fm if isinstance(fm, dict) else {}
+    with _frontmatter_cache_lock:
+        _frontmatter_cache[text] = loaded
+        if len(_frontmatter_cache) > _FRONTMATTER_CACHE_SIZE:
+            _frontmatter_cache.popitem(last=False)
+    return loaded
 
 
 def _parse_frontmatter(content: str) -> tuple[dict, str]:
@@ -31,14 +65,14 @@ def _parse_frontmatter(content: str) -> tuple[dict, str]:
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return {}, content
-    try:
-        fm = yaml.safe_load(match.group(1))
-    except yaml.YAMLError as exc:
-        logger.warning("Invalid command YAML frontmatter: %s", exc)
-        fm = {}
-    if not isinstance(fm, dict):
-        fm = {}
-    return fm, match.group(2)
+    body = content[match.end():]
+    loaded = _load_frontmatter(match.group(1))
+    if isinstance(loaded, str):
+        # Logged at every scan, as when each scan parsed the file.
+        logger.warning("Invalid command YAML frontmatter: %s", loaded)
+        return {}, body
+    # A copy: the cached mapping keeps its keys whatever the caller does.
+    return dict(loaded), body
 
 
 # ---------------------------------------------------------------------------

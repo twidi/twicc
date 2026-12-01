@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, NamedTuple
 import httpx
 from django.db import transaction
 
+from twicc.outbound_tls import shared_ssl_context
+
 if TYPE_CHECKING:
     from twicc.core.enums import Provider
 
@@ -84,7 +86,7 @@ def fetch_openrouter_models() -> list[dict]:
     and feed every provider from the same response (avoiding N
     redundant calls to the same URL).
     """
-    response = httpx.get(OPENROUTER_MODELS_URL, timeout=30)
+    response = httpx.get(OPENROUTER_MODELS_URL, timeout=30, verify=shared_ssl_context())
     response.raise_for_status()
     return response.json().get("data", [])
 
