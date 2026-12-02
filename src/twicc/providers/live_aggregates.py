@@ -112,47 +112,66 @@ def changed_roots(before_items, after_items, before_sessions, after_sessions) ->
     return frozenset(roots)
 
 
-def apply_message_count_changes(before_items, after_items) -> None:
-    """Retain the bounded source count even while background metadata is partial."""
+def apply_message_count_changes(before_items, after_items) -> frozenset[str]:
+    """Retain the bounded source count even while background metadata is partial.
+
+    Returns the sessions whose stored count crossed zero (from zero to more, or back to zero):
+    only they start or stop counting on their creation day.
+    """
     if not connection.in_atomic_block:
         raise RuntimeError('Message count changes require a caller-owned transaction')
     counts = defaultdict(int)
     for sign, items in ((-1, before_items), (1, after_items)):
         for item in items:
             counts[item.session_id] += sign * (item.kind == ItemKind.USER_MESSAGE)
+    crossed = set()
     for sid, delta in counts.items():
         if delta:
             current = Session.objects.filter(pk=sid).values_list('user_message_count', flat=True).first()
             if current is not None:
-                Session.objects.filter(pk=sid).update(user_message_count=max(0, current + delta))
+                count = max(0, current + delta)
+                Session.objects.filter(pk=sid).update(user_message_count=count)
+                if (current > 0) != (count > 0):
+                    crossed.add(sid)
+    return frozenset(crossed)
 
 
-def changed_daily_keys(before_items, after_items, before_sessions, after_sessions):
-    """The daily activity keys these changes can affect, or ``None`` when any day may change.
+def changed_daily_keys(before_items, after_items, before_sessions, after_sessions, crossed=None):
+    """The daily activity keys these changes can affect, each with the sessions whose cost items
+    changed on its day, or ``None`` when any day may change.
 
     A daily row counts user messages and sums item costs by item day, and counts a session on
     its creation day once it has a user message. So the keys are the days of the changed items
-    and, for a changed user message, its session's creation day (the message count, applied
-    from these items, may cross zero). A new session adds only its creation day, once it has a
-    user message: its items count through their own changes. A creation date set or moved (a
-    session's first slice sets it) moves that session count only: its old and new creation days.
-    Any other session change (a gone session, visibility, type, parent, project) may move every
-    day. Attribution (agent and workflow links) never moves a day: no daily row reads it.
+    and, for a session whose message count crossed zero, its creation day. ``crossed``: those
+    sessions (:func:`apply_message_count_changes`); ``None`` when unknown: the creation day of
+    every session with a changed user message. A new session adds only its creation day, once it
+    has a user message: its items count through their own changes. A creation date set or moved
+    (a session's first slice sets it) moves that session count only: its old and new creation
+    days. Any other session change (a gone session, visibility, type, parent, project) may move
+    every day. Attribution (agent and workflow links) never moves a day: no daily row reads it.
+
+    Each key maps to the sessions of its changed items that hold a cost (before or after the
+    change): the statistics reader re-reads only their costs of that day. A key added for a
+    message count or a session count maps to no session.
     """
     from twicc.providers.contribution_revisions import DailyKey
 
-    def both(project_id, provider, moment):
+    keys = {}
+
+    def add(project_id, provider, moment, session_id=None):
         day = moment.astimezone(UTC).date()
-        return DailyKey(project_id, provider, day), DailyKey(None, provider, day)
+        for key in (DailyKey(project_id, provider, day), DailyKey(None, provider, day)):
+            sessions = keys.setdefault(key, set())
+            if session_id is not None:
+                sessions.add(session_id)
 
     before = {s.session_id: s for s in before_sessions}
     after = {s.session_id: s for s in after_sessions}
-    keys = set()
     for sid in before.keys() | after.keys():
         old, new = before.get(sid), after.get(sid)
         if old is None and new is not None:
             if new.user_message_count > 0 and new.created_at is not None:
-                keys.update(both(new.project_id, new.provider, new.created_at))
+                add(new.project_id, new.provider, new.created_at)
             continue
         if old is None or new is None or (old._replace(user_message_count=0, created_at=None)
                                           != new._replace(user_message_count=0, created_at=None)):
@@ -160,20 +179,20 @@ def changed_daily_keys(before_items, after_items, before_sessions, after_session
         if old.created_at != new.created_at:
             for state in (old, new):
                 if state.created_at is not None and state.user_message_count > 0:
-                    keys.update(both(state.project_id, state.provider, state.created_at))
+                    add(state.project_id, state.provider, state.created_at)
     def relevant(items):
         return Counter(i for i in items if i.cost is not None or i.kind == ItemKind.USER_MESSAGE)
     old_items, new_items = relevant(before_items), relevant(after_items)
     for item in (old_items - new_items) | (new_items - old_items):
         if item.timestamp is not None:
-            keys.update(both(item.project_id, item.provider, item.timestamp))
+            add(item.project_id, item.provider, item.timestamp, item.session_id if item.cost is not None else None)
         if item.kind == ItemKind.USER_MESSAGE:
             session = after.get(item.session_id) or before.get(item.session_id)
             if session is None:
                 return None
-            if session.created_at is not None:
-                keys.update(both(session.project_id, session.provider, session.created_at))
-    return keys
+            if session.created_at is not None and (crossed is None or item.session_id in crossed):
+                add(session.project_id, session.provider, session.created_at)
+    return {key: frozenset(sessions) for key, sessions in keys.items()}
 
 
 def apply_contribution_changes(
@@ -186,13 +205,17 @@ def apply_contribution_changes(
     """
     if not connection.in_atomic_block:
         raise RuntimeError('Contribution changes require a caller-owned transaction')
-    from twicc.providers.statistics_queue import append_roots
+    from twicc.providers.statistics_queue import append_roots, note_changed_cost_sessions
 
-    apply_message_count_changes(before_items, after_items)
+    crossed = apply_message_count_changes(before_items, after_items)
     roots = changed_roots(before_items, after_items, () if attribution_changed else before_sessions, after_sessions)
     # Deleted roots cannot be calculated. Historical removal is a separate path.
     append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)),
-                 daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions))
+                 daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions,
+                                               crossed=crossed))
+    # A gone session's cost items left with it, and a deleted tree leaves no root to queue:
+    # the statistics reader's cost cache drops them (``statistics_prepare.CostPartials``).
+    note_changed_cost_sessions({s.session_id for s in before_sessions} - {s.session_id for s in after_sessions})
 
 
 def enqueue_sessions(session_ids) -> None:

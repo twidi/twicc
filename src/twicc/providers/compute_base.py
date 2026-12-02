@@ -4204,8 +4204,12 @@ class BaseSessionCompute:
             BaseSessionCompute.apply_content_overrides(content_overrides)
         after_items = item_contributions(changed)
         from twicc.providers.live_aggregates import apply_message_count_changes
+        from twicc.providers.statistics_queue import note_changed_cost_sessions
 
         apply_message_count_changes(before_items, after_items)
+        if item_updates:
+            # Queued only when its tree completes: the statistics cost cache re-reads it meanwhile.
+            note_changed_cost_sessions([session_id])
         return "ok"
 
 
@@ -4290,6 +4294,12 @@ class BaseSessionCompute:
         # pre-applies large batches in slices (``apply_session_items_chunk``)
         # and hands over an emptied list; small ones land here directly.
         BaseSessionCompute.apply_item_updates(msg.get('item_fields', []), msg.get('item_updates', []))
+        if msg.get('item_updates'):
+            from twicc.providers.statistics_queue import note_changed_cost_sessions
+
+            # A subagent's rows are queued only when its tree completes: the statistics cost cache
+            # re-reads them meanwhile.
+            note_changed_cost_sessions([session_id])
 
         # 2. Apply content overrides (rare: provider-specific transformations applied at compute time)
         BaseSessionCompute.apply_content_overrides(msg.get('content_overrides', []))

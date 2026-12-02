@@ -8,7 +8,9 @@ database) and 2 x 10 ms for the daily rows, at each cost-changing slice group.
   cost correction, a deletion, a visibility flip, a deleted queued root, the UTC midnight boundary,
   a batch with no cost change) and compares, after each batch, everything the batch published and
   notified, then the final database values. The records in ``tests/fixtures/statistics_batch_cost.json``
-  were recorded with the code before this change.
+  were recorded with the code before this change. One consumer runs every batch, as in production:
+  the live batches name their changed sessions and take their day costs from its cost cache
+  (``statistics_prepare.CostPartials``), recorded before that cache existed.
 - The budget test pins the statements and the QuerySet compilations of one live batch of a large tree.
 
 Regenerate the fixture after an intended change with ``TWICC_UPDATE_FIXTURES=1``.
@@ -88,8 +90,9 @@ class Source:
             append_roots(roots, force_cost_session_ids=forced, daily_keys=keys)
 
 
-def day_keys(project, provider, *days):
-    return {DailyKey(p, provider, DAY + timedelta(days=d)) for d in days for p in (project, None)}
+def day_keys(project, provider, *days, sessions=()):
+    """The keys of ``days``, each with the sessions whose cost items changed (as a live slice queues them)."""
+    return {DailyKey(p, provider, DAY + timedelta(days=d)): frozenset(sessions) for d in days for p in (project, None)}
 
 
 def build_trees(source: Source) -> None:
@@ -134,7 +137,7 @@ def full_pass(source: Source) -> None:
 def live_slice(source: Source) -> None:
     source.item("agent-b", at(1, 10), "0.25")
     source.touch("agent-b", 1)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, sessions=["agent-b"]))
 
 
 def two_roots_two_projects(source: Source) -> None:
@@ -142,8 +145,8 @@ def two_roots_two_projects(source: Source) -> None:
     source.touch("root", 2)
     source.item("other", at(1, 11, 30), "0.02")
     source.touch("other", 2)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1))
-    source.enqueue("other", keys=day_keys("proj-b", "claude_code", 1))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, sessions=["root"]))
+    source.enqueue("other", keys=day_keys("proj-b", "claude_code", 1, sessions=["other"]))
 
 
 def subagent_spawn(source: Source) -> None:
@@ -151,7 +154,7 @@ def subagent_spawn(source: Source) -> None:
     source.item("agent-c", at(1, 12), kind="user_message")
     source.item("agent-c", at(1, 12, 1), "0.4")
     source.touch("agent-c", 3)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, sessions=["agent-c"]))
 
 
 def cost_correction(source: Source) -> None:
@@ -175,14 +178,14 @@ def deleted_queued_root(source: Source) -> None:
     Session.objects.filter(pk="codex-root").delete()
     source.item("bulk-03", at(1, 13), "0.003")
     source.touch("bulk-03", 4)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, sessions=["bulk-03"]))
 
 
 def midnight(source: Source) -> None:
     source.item("agent-c", at(1, 23, 59, 59, 999_999), "0.1")
     source.item("agent-c", at(2, 0), "0.2")
     source.touch("agent-c", 5)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, 2))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 1, 2, sessions=["agent-c"]))
 
 
 def message_only(source: Source) -> None:
@@ -212,7 +215,8 @@ def workflow_runs(source: Source) -> None:
     source.session("wf_2:stray", parent="root", created=at(2, 3))
     source.item("wf_2:stray", at(2, 3, 3), "0.0009")
     source.touch("wf_2:helper", 7)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 2))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 2,
+                                         sessions=["wf_2:lead", "plain-step", "wf_2:helper", "wf_2:stray"]))
 
 
 def capitalized_session(source: Source) -> None:
@@ -220,13 +224,13 @@ def capitalized_session(source: Source) -> None:
     source.session("WF_2:Shadow", project="proj-b", created=at(2, 4), messages=1)
     source.item("WF_2:Shadow", at(2, 4), kind="user_message")
     source.item("WF_2:Shadow", at(2, 4, 1), "5")
-    source.enqueue("WF_2:Shadow", keys=day_keys("proj-b", "claude_code", 2))
+    source.enqueue("WF_2:Shadow", keys=day_keys("proj-b", "claude_code", 2, sessions=["WF_2:Shadow"]))
 
 
 def workflows_after_capitals(source: Source) -> None:
     source.item("wf_2:lead", at(2, 5), "0.01")
     source.touch("wf_2:lead", 8)
-    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 2))
+    source.enqueue("root", keys=day_keys("proj-a", "claude_code", 2, sessions=["wf_2:lead"]))
 
 
 STEPS = (full_pass, live_slice, two_roots_two_projects, subagent_spawn, cost_correction, deletion,
@@ -291,24 +295,28 @@ class Recorder:
         monkeypatch.setattr(publication, "publish_tree_costs", tree_costs)
         monkeypatch.setattr(publication, "publish_derived", derived)
         monkeypatch.setattr(publication, "notify_statistics_published", notify)
+        from twicc.providers.statistics_runtime import StatisticsConsumer
+
+        self.consumer = StatisticsConsumer()
 
     def run(self):
         from twicc.providers.statistics_queue import capture_queue
-        from twicc.providers.statistics_runtime import StatisticsConsumer
 
         batch = capture_queue()
         assert batch is not None
         self.batches.append({})
 
         async def scenario():
-            consumer = StatisticsConsumer()
-            try:
-                await consumer.run_batch(batch)
-            finally:
-                await consumer.close()
+            await self.consumer.run_batch(batch)
 
         asyncio.run(scenario())
         assert not StatisticsQueueEntry.objects.exists()
+
+    def close(self):
+        async def close():
+            await self.consumer.close()
+
+        asyncio.run(close())
 
 
 def database_state() -> dict:
@@ -334,10 +342,13 @@ def test_statistics_batches_match_golden_record(monkeypatch):
     source = Source()
     recorder = Recorder(monkeypatch)
     steps = {}
-    for step in STEPS:
-        step(source)
-        recorder.run()
-        steps[step.__name__] = recorder.batches[-1]
+    try:
+        for step in STEPS:
+            step(source)
+            recorder.run()
+            steps[step.__name__] = recorder.batches[-1]
+    finally:
+        recorder.close()
     rendered = orjson.loads(orjson.dumps({"batches": steps, "final": database_state()}))
     if os.environ.get("TWICC_UPDATE_FIXTURES") == "1":
         FIXTURE.write_bytes(orjson.dumps(rendered, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS) + b"\n")
@@ -403,7 +414,7 @@ def large_tree(source: Source, members: int) -> None:
         source.item(sid, at(0, 9, index // 60, index % 60), "0.01")
 
 
-# Exact counts of one live batch of a 130-member tree, after a first live batch on the same consumer (as in
+# Exact counts of one live batch of a 130-member tree, after two live batches on the same consumer (as in
 # production: the reader thread and the writer thread compile each prepared shape once). Pinned with ``==``.
 # Before (HEAD, same test): 50 statements and 32 compilations. The one compilation left: the queue
 # acknowledgement (a delete).
@@ -443,12 +454,14 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
                 # One live slice of a subagent: a new costed item, its update time moved, its day's keys.
                 source.item("agent-007", at(0, 20, seconds), "0.125")
                 source.touch("agent-007", seconds)
-                source.enqueue("big", keys=day_keys("proj-a", "claude_code", 0))
+                source.enqueue("big", keys=day_keys("proj-a", "claude_code", 0, sessions=["agent-007"]))
                 return capture_queue()
 
-            # A first live batch compiles the shapes of a live batch (the list lengths of one changed session).
+            # A first live batch compiles the shapes of a live batch (the list lengths of one changed session)
+            # and reads its day's costs once in full; a second one compiles the re-read of the changed session.
             await consumer.run_batch(await asyncio.to_thread(live_slice, 1))
-            batch = await asyncio.to_thread(live_slice, 2)
+            await consumer.run_batch(await asyncio.to_thread(live_slice, 2))
+            batch = await asyncio.to_thread(live_slice, 3)
             cost.counting = True
             try:
                 await consumer.run_batch(batch)
@@ -460,10 +473,12 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
 
     asyncio.run(scenario())
     writer.shutdown()
-    assert Session.objects.get(pk="agent-007").total_cost == Decimal("0.260000")
-    assert Session.objects.get(pk="big").total_cost == Decimal("2.040000")
+    assert Session.objects.get(pk="agent-007").total_cost == Decimal("0.385000")
+    assert Session.objects.get(pk="big").total_cost == Decimal("2.165000")
     reads = [sql for sql in cost.statements if sql.startswith("SELECT")]
     assert (len(cost.statements), cost.compilations) == BATCH_BUDGET, (cost.sites, "\n".join(cost.statements))
-    # The tree and the day are read once each: no member list read twice, no day scanned twice.
+    # The tree is read once, and the day's costs only for the changed session: no member list read
+    # twice, no read of every cost item of the day (``statistics_prepare.CostPartials``).
     assert sum("core_agentlink" in sql for sql in reads) == 1
-    assert sum('SUM("core_sessionitem"."cost")' in sql and "timestamp" in sql for sql in reads) == 1
+    assert sum('SUM("core_sessionitem"."cost")' in sql and "timestamp" in sql for sql in reads) == 0
+    assert sum('SUM("U0"."cost")' in sql and "timestamp" in sql for sql in reads) == 1

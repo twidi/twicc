@@ -396,6 +396,10 @@ def _begin_replace_codex_history(job: ReplaceCodexHistoryJob) -> None:
     from twicc.core.services.timeline_decisions import invalidate_semantic_decisions
     invalidate_semantic_decisions(session_id=session.id)
     session.refresh_from_db()
+    from twicc.providers.statistics_queue import note_changed_cost_sessions
+
+    # Every cost item left: the statistics cost cache re-reads the session (its entry names no day).
+    note_changed_cost_sessions([session.id])
     enqueue_sessions([session.id])
 
 

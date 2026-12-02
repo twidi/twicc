@@ -29,55 +29,61 @@ def keys(*days):
     return {key for day in days for key in (DailyKey('p', 'claude_code', day), DailyKey(None, 'claude_code', day))}
 
 
+def changed_keys(*args):
+    """The keys of :func:`changed_daily_keys` (each maps to its changed cost sessions: ``test_statistics_cost_partials``)."""
+    changed = changed_daily_keys(*args)
+    return None if changed is None else set(changed)
+
+
 def test_a_costed_item_changes_its_own_day_only():
-    assert changed_daily_keys([], [item(cost=Decimal(1))], [session()], [session()]) == keys(date(2026, 9, 29))
+    assert changed_keys([], [item(cost=Decimal(1))], [session()], [session()]) == keys(date(2026, 9, 29))
 
 
 def test_a_user_message_also_changes_its_session_creation_day():
     # The message count, applied from these items, may make the session count on its creation day.
-    assert changed_daily_keys([], [item(kind=ItemKind.USER_MESSAGE)], [session(user_message_count=0)],
+    assert changed_keys([], [item(kind=ItemKind.USER_MESSAGE)], [session(user_message_count=0)],
                               [session(user_message_count=0)]) == keys(date(2026, 9, 29), date(2026, 9, 20))
-    assert changed_daily_keys([], [item(kind=ItemKind.USER_MESSAGE, timestamp=None)], [session()],
+    assert changed_keys([], [item(kind=ItemKind.USER_MESSAGE, timestamp=None)], [session()],
                               [session()]) == keys(date(2026, 9, 20))
 
 
 def test_items_that_count_nowhere_change_no_day():
-    assert changed_daily_keys([], [item(kind=ItemKind.ASSISTANT_MESSAGE)], [session()], [session()]) == set()
+    assert changed_keys([], [item(kind=ItemKind.ASSISTANT_MESSAGE)], [session()], [session()]) == set()
 
 
 @pytest.mark.parametrize('change', [
     {'hidden': True}, {'type': 'subagent'}, {'parent_session_id': 'other'}, {'project_id': 'q'},
 ])
 def test_any_other_session_change_recalculates_every_day(change):
-    assert changed_daily_keys([], [], [session()], [session(**change)]) is None
+    assert changed_keys([], [], [session()], [session(**change)]) is None
 
 
 def test_a_creation_date_change_moves_only_its_session_count_days():
     # A first slice sets the creation date: only the session count of the days involved can move.
-    assert changed_daily_keys([], [], [session(created_at=None)], [session()]) == keys(date(2026, 9, 20))
-    assert changed_daily_keys([], [], [session()], [session(created_at=LATER)]) == keys(
+    assert changed_keys([], [], [session(created_at=None)], [session()]) == keys(date(2026, 9, 20))
+    assert changed_keys([], [], [session()], [session(created_at=LATER)]) == keys(
         date(2026, 9, 20), date(2026, 9, 29))
     # Without a user message, the session counts on no day at all.
-    assert changed_daily_keys([], [], [session(created_at=None, user_message_count=0)],
+    assert changed_keys([], [], [session(created_at=None, user_message_count=0)],
                               [session(user_message_count=0)]) == set()
 
 
 def test_a_new_session_changes_only_its_creation_day_once_it_has_a_message():
     # Its items count through their own changes; it counts as a session only once it has a message.
-    assert changed_daily_keys([], [], [], [session(user_message_count=0)]) == set()
-    assert changed_daily_keys([], [], [], [session()]) == keys(date(2026, 9, 20))
-    assert changed_daily_keys([], [], [], [session(created_at=None)]) == set()
-    assert changed_daily_keys([], [item(cost=Decimal(1))], [], [session(user_message_count=0)]) == keys(
+    assert changed_keys([], [], [], [session(user_message_count=0)]) == set()
+    assert changed_keys([], [], [], [session()]) == keys(date(2026, 9, 20))
+    assert changed_keys([], [], [], [session(created_at=None)]) == set()
+    assert changed_keys([], [item(cost=Decimal(1))], [], [session(user_message_count=0)]) == keys(
         date(2026, 9, 29))
 
 
 def test_a_gone_session_recalculates_every_day():
     # Its removed items are not listed: every day of its tree may change.
-    assert changed_daily_keys([], [], [session()], []) is None
+    assert changed_keys([], [], [session()], []) is None
 
 
 def test_a_user_message_of_an_unknown_session_recalculates_every_day():
-    assert changed_daily_keys([], [item(kind=ItemKind.USER_MESSAGE)], [], []) is None
+    assert changed_keys([], [item(kind=ItemKind.USER_MESSAGE)], [], []) is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -145,7 +151,7 @@ def test_contribution_changes_queue_the_days_they_affect():
         apply_contribution_changes([], item_contributions(root.items.all()),
                                    before_sessions=[contribution], after_sessions=[contribution])
     assert StatisticsQueueEntry.objects.get().daily_keys == [
-        [None, 'claude_code', '2026-09-29'], ['p', 'claude_code', '2026-09-29']]
+        [None, 'claude_code', '2026-09-29', ['s']], ['p', 'claude_code', '2026-09-29', ['s']]]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -168,7 +174,7 @@ def test_an_attribution_change_invalidates_the_root_but_keeps_the_days_of_its_it
         apply_contribution_changes([], item_contributions(root.items.all()), before_sessions=[contribution],
                                    after_sessions=[contribution], attribution_changed=True)
     assert StatisticsQueueEntry.objects.get().daily_keys == [
-        [None, 'claude_code', '2026-09-29'], ['p', 'claude_code', '2026-09-29']]
+        [None, 'claude_code', '2026-09-29', ['s']], ['p', 'claude_code', '2026-09-29', ['s']]]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -218,7 +224,7 @@ def test_a_new_subagent_in_a_tree_reads_no_day_and_the_days_stay_exact(monkeypat
     reads = []
     original = statistics_prepare.prepare_daily
     dailies = statistics_prepare.prepare_dailies
-    monkeypatch.setattr(statistics_prepare, 'prepare_dailies', lambda keys: reads.extend(keys) or dailies(keys))
+    monkeypatch.setattr(statistics_prepare, 'prepare_dailies', lambda keys, *rest: reads.extend(keys) or dailies(keys, *rest))
     asyncio.run(run(batch))
     assert reads == []
     for row in DailyActivity.objects.all():

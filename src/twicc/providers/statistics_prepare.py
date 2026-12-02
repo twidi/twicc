@@ -1,21 +1,27 @@
 """Prepare selective own costs and launcher totals on a reader thread."""
 
+import logging
 import string
+from collections import OrderedDict
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal
 from threading import current_thread, main_thread
+from time import monotonic
 from typing import NamedTuple
 
 from django.db import connection, transaction
-from django.db.models import Count, Q, Sum, Value
+from django.db.models import Count, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Lower, TruncDate
 
-from twicc.core.models import DailyActivity, Session, SessionItem, SessionType, Workflow
+from twicc.core.models import DailyActivity, Session, SessionItem, SessionType, StatisticsQueueEntry, Workflow
 from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.core.query_hints import unindexed
 from twicc.providers.compute_tree import load_native_tree, native_tree_links, order_native_tree
 from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.live_aggregates import persisted_cost
+from twicc.providers.statistics_queue import take_changed_cost_sessions
+
+logger = logging.getLogger(__name__)
 
 
 class PreparedOwnCost(NamedTuple):
@@ -146,24 +152,36 @@ class ActivityValues(NamedTuple):
     cost: Decimal
 
 
+def _require_reader_thread():
+    if current_thread() is main_thread():
+        raise RuntimeError('Statistics preparation requires a dedicated reader thread')
+    if connection.in_atomic_block or not connection.get_autocommit():
+        raise RuntimeError('Statistics preparation requires its own read transaction')
+
+
 def _reader_snapshot(function):
     """Give each executor operation an independent, thread-owned snapshot."""
     from functools import wraps
 
     @wraps(function)
     def wrapped(*args, **kwargs):
-        if current_thread() is main_thread():
-            raise RuntimeError('Statistics preparation requires a dedicated reader thread')
-        if connection.in_atomic_block or not connection.get_autocommit():
-            raise RuntimeError('Statistics preparation requires its own read transaction')
+        _require_reader_thread()
         with transaction.atomic():
             return function(*args, **kwargs)
     return wrapped
 
 
 @_reader_snapshot
-def prepare_affected_days(root_ids: tuple[str, ...]) -> tuple[DailyKey, ...]:
+def prepare_affected_days(root_ids: tuple[str, ...], partials: 'CostPartials | None' = None) -> tuple[DailyKey, ...]:
+    """Every day the trees of ``root_ids`` count on, for roots queued without days.
+
+    ``partials``: the consumer's cost cache, whose every cached day re-reads these trees' members at its
+    next use (:meth:`CostPartials.mark_stale`): an entry without days names no session, and a live entry
+    of the same batch can name one of those days, which then takes its costs from the cache.
+    """
     members = {sid for tree in _surviving_native_trees(root_ids) for sid in tree.member_ids}
+    if partials is not None:
+        partials.mark_stale(members)
     keys = set()
     # Discover surviving dates even after visibility or hierarchy changes.
     # Eligibility belongs to prepare_daily, so formerly eligible days reach zero.
@@ -240,28 +258,404 @@ def _day_shape(scopes: tuple[bool, ...]):
     return shape
 
 
-def _daily_values(keys) -> dict[DailyKey, ActivityValues]:
+# ---------------------------------------------------------------------------
+# The cost of each recent UTC day, per session
+# ---------------------------------------------------------------------------
+
+#: The UTC days :class:`CostPartials` keeps: the live day, the previous one, and two late ones.
+COST_PARTIAL_DAYS = 4
+#: A cached day is read again in full this long after its last full read, and any difference reported.
+COST_PARTIAL_REBUILD_SECONDS = 15 * 60
+#: Bounds of the sessions a cached day may wait to re-read before it leaves the cache (:func:`_stale_limit`).
+COST_PARTIAL_STALE_MAX = 300
+COST_PARTIAL_STALE_MIN = 16
+# ``SUM`` of a cost column, as Django converts the float SQLite returns (``DatabaseOperations._create_decimal``).
+_FLOAT_SUM = Context(prec=15)
+# Wide enough to add per-session sums of 15 significant digits without any rounding.
+_EXACT = Context(prec=60)
+# The drift report compares the costs as the daily rows store them.
+_STORED_COST = Decimal('0.000001')
+
+
+class SessionDayCost(NamedTuple):
+    provider: str
+    project_id: str
+    cost: Decimal  # The session's ``SUM`` of its cost items of the day, as Django converts it.
+
+
+def _session_day_costs(start, end):
+    """Each session's cost of the day, through the day index (``idx_item_cost_all``), with its provider and project."""
+    return SessionItem.objects.filter(timestamp__gte=start, timestamp__lt=end, cost__isnull=False).order_by().values(
+        'session_id').annotate(day_cost=Sum('cost')).values_list(
+        'session_id', 'session__provider', 'session__project_id', 'day_cost')
+
+
+def _sessions_day_costs(ids, start, end):
+    """The listed sessions' costs of the day, each read through its own index range (``idx_item_cost_session``).
+
+    One row per listed session that still exists, its cost ``NULL`` without a cost item that day.
+    """
+    day_cost = SessionItem.objects.filter(
+        session_id=OuterRef('pk'), timestamp__gte=start, timestamp__lt=end, cost__isnull=False,
+    ).order_by().values('session_id').annotate(day_cost=Sum('cost')).values('day_cost')
+    return Session.objects.filter(pk__in=ids).order_by().values_list(
+        'id', 'provider', 'project_id', Subquery(day_cost))
+
+
+# Compiled once (``twicc.core.prepared_queries``). The queue read serves the drift report only.
+_DAY_COSTS = PreparedValues(_session_day_costs, start=_SAMPLE_START, end=_SAMPLE_END)
+_SESSIONS_DAY_COSTS = PreparedValues(_sessions_day_costs, ids=PreparedList(str), start=_SAMPLE_START,
+                                     end=_SAMPLE_END)
+_QUEUED_DAILY_KEYS = PreparedValues(lambda: StatisticsQueueEntry.objects.order_by().values_list('daily_keys'))
+
+
+def _summed(costs) -> Decimal:
+    """The ``SUM`` of the cost items behind these per-session sums, as the full read of the day returns it.
+
+    SQLite adds the floats of the day's cost items (with error compensation) and Django keeps 15
+    significant digits of the result. The per-session sums hold the same items, so their exact sum
+    is the same number: converted back the same way, it gives the same value and the same digits
+    (a sum that a float holds exactly, ``2.5``, stays ``2.5``). Without any cost item, 0.
+    Off the 6-place grid (a float error reaching the 15th digit) the two can differ in that digit
+    only: the daily rows store 6 places, identical either way.
+    """
+    total = Decimal(0)
+    for cost in costs:
+        total = _EXACT.add(total, cost)
+    return _FLOAT_SUM.create_decimal_from_float(float(total)) or Decimal(0)
+
+
+class _CachedDay:
+    __slots__ = ('built_at', 'noted', 'reread', 'sessions', 'stale')
+
+    def __init__(self, sessions: dict[str, SessionDayCost], built_at: float):
+        self.sessions = sessions
+        self.built_at = built_at
+        # Members of trees queued without days: re-read at the day's next use (lazy).
+        self.stale: set[str] = set()
+        # Sessions noted outside the queue (``statistics_queue.note_changed_cost_sessions``): re-read by the
+        # next batch whatever its days, and their keys published again (a batch may have read the day
+        # between their commit and their note).
+        self.noted: set[str] = set()
+        # Too many notes to keep: the whole day is read again by the next batch, its changed keys published.
+        self.reread = False
+
+
+def _stale_limit(cached: _CachedDay) -> int:
+    """How many sessions a cached day may wait to re-read before it leaves the cache (a full read next time).
+
+    Measured on 2026-12-01 (8,900 cost items): a full read costs about 2.2 µs per cost item of the day,
+    a re-read about 28 µs per session (plus 0.74 µs per item of it). Re-reading half of a day's sessions
+    costs no more than a full read once the day holds 6.4 items per session or more (28 x S / 2 <= 2.2 x I);
+    the cap of 300 (about 8 ms) stays under half the full read of a heavy day; and below 16 sessions
+    either read takes under half a millisecond. A workflow queues its tree without days at almost every
+    batch: its members accumulate here until the day leaves the cache.
+    """
+    return min(COST_PARTIAL_STALE_MAX, max(COST_PARTIAL_STALE_MIN, len(cached.sessions) // 2))
+
+
+def _row_keys(day: date, rows) -> set[DailyKey]:
+    """The daily keys (the project's and the global one) of these session rows."""
+    return {key for row in rows if row is not None
+            for key in (DailyKey(row.project_id, row.provider, day), DailyKey(None, row.provider, day))}
+
+
+class CostPartials:
+    """The cost of each recent UTC day per session (``{session_id: (provider, project_id, cost)}``), at most
+    :data:`COST_PARTIAL_DAYS` days, so that a batch re-reads only the sessions it changed.
+
+    A full read of a day costs one scan of every cost item of that day, all providers together; a batch
+    then re-reads only the sessions its queue entries name (``QueueBatch.day_cost_sessions``), each
+    through its own index range. The values are replacements read from the batch's snapshot, never
+    added deltas: a batch run again (a retry, a duplicate entry) reads the same values.
+
+    A root queued without days (a session change: visibility, project, type, parent; a recalculation;
+    a rollout migration) names no session: every member of its tree is re-read on every cached day at
+    that day's next use (:meth:`mark_stale`, from ``prepare_affected_days``). A day named without its
+    sessions (an entry of the earlier queue form) is read in full by its batch and leaves the cache. A
+    cached day with too many sessions to re-read leaves the cache (:func:`_stale_limit`): its next use
+    reads it in full, with no drift report (nothing cached left to compare; no wrong value was
+    published from those sessions, which are re-read before any use). A new UTC day empties the
+    cache; a restart starts it empty.
+
+    The sessions noted outside the queue (a deleted tree, a background compute, a rollout migration:
+    ``statistics_queue.note_changed_cost_sessions``) are re-read by the next batch on every cached day,
+    whatever its days. A note lands just after its commit: a batch can read a day in between and
+    publish the cost of a deleted session. So the keys of every noted session whose cost changed
+    (its old row and its new one) are published again.
+
+    Each cached day is read again in full :data:`COST_PARTIAL_REBUILD_SECONDS` after its last full read.
+    That periodic read reports, as one warning, the sessions whose cached cost differed (a write path
+    that changed cost items without naming their session), and their keys are published again.
+
+    The keys to publish again stay here until the consumer has published them
+    (:meth:`published`, after its queue acknowledgement): a failed batch leaves them to its retry.
+    A day that leaves the cache (too many stale members, a new UTC day, a full read, the oldest of
+    the days, a failed read) first takes the notes landed so far, and leaves the keys of its notes
+    not re-read yet to publish too; when that happens during a batch's read, the next batch publishes
+    them, from a snapshot that follows the notes. These keys live in memory only: a restart between
+    a note and the publication of its keys loses them (the cost the window batch published stays).
+
+    Threading: the statistics consumer owns one instance and uses it only on its reader thread. Its
+    executor has a single worker, and the consumer submits the reads of a batch one after the other
+    (``StatisticsConsumer._read`` awaits each, through caller cancellation too): no lock.
+    """
+
+    def __init__(self, *, clock=monotonic, today=None):
+        self._clock = clock
+        self._today = today if today is not None else (lambda: datetime.now(UTC).date())
+        self._days: OrderedDict[date, _CachedDay] = OrderedDict()
+        self._day: date | None = None
+        self._republish: set[DailyKey] = set()
+        # Keys found while a batch reads its days: that snapshot can predate the note behind them, so the
+        # next batch publishes them (merged by :meth:`begin`).
+        self._republish_next: set[DailyKey] = set()
+        self._reading = False
+
+    def days(self) -> tuple[date, ...]:
+        """The cached days, the least recently used first."""
+        return tuple(self._days)
+
+    def cached(self, day: date) -> bool:
+        return day in self._days
+
+    def republish_keys(self) -> tuple[DailyKey, ...]:
+        """The keys whose published values may be wrong, to prepare and publish again."""
+        return tuple(sorted(self._republish, key=lambda key: (key.provider, key.day, key.project_id or '')))
+
+    def published(self, keys) -> None:
+        """The consumer published these keys and acknowledged its batch."""
+        self._republish.difference_update(keys)
+
+    def has_work(self) -> bool:
+        return bool(self._republish) or any(cached.noted or cached.reread for cached in self._days.values())
+
+    def _take_notes(self) -> None:
+        """Give the notes landed until now to every cached day: before any day can leave the cache, so a
+        day that leaves keeps the keys of its notes to publish again."""
+        changed = take_changed_cost_sessions()
+        for cached in self._days.values():
+            if changed is None:
+                cached.reread = True
+            else:
+                cached.noted.update(changed)
+
+    def _drop(self, day: date) -> None:
+        """Remove a day; the keys of its notes not re-read yet stay to publish again."""
+        self._take_notes()
+        cached = self._days.pop(day, None)
+        if cached is not None:
+            rows = cached.sessions.values() if cached.reread else (cached.sessions.get(sid) for sid in cached.noted)
+            (self._republish_next if self._reading else self._republish).update(_row_keys(day, rows))
+
+    def invalidate(self) -> None:
+        for day in tuple(self._days):
+            self._drop(day)
+
+    def forget(self, day: date) -> None:
+        self._drop(day)
+
+    def begin(self) -> None:
+        """Before the batch's read snapshot: what changed outside the queue until now is visible in it."""
+        self._take_notes()
+        self._republish.update(self._republish_next)
+        self._republish_next = set()
+        today = self._today()
+        if today != self._day:
+            self.invalidate()
+            self._day = today
+
+    def mark_stale(self, session_ids) -> None:
+        """Re-read these sessions on every cached day, at that day's next use."""
+        if not session_ids:
+            return
+        self._take_notes()
+        for day, cached in tuple(self._days.items()):
+            cached.stale.update(session_ids)
+            if len(cached.stale) > _stale_limit(cached):
+                self._drop(day)
+
+    def settle(self) -> None:
+        """In the batch's read snapshot: re-read the noted sessions of every cached day, and keep the keys
+        whose values changed to publish again."""
+        now = self._clock()
+        for day, cached in tuple(self._days.items()):
+            if not cached.noted and not cached.reread:
+                continue
+            start, end = DailyActivity.date_range(day)
+            if cached.reread or len(cached.noted | cached.stale) > _stale_limit(cached):
+                full = self._read_day(start, end)
+                self._republish.update(_row_keys(day, (
+                    row for sid in cached.sessions.keys() | full.keys()
+                    if cached.sessions.get(sid) != full.get(sid)
+                    for row in (cached.sessions.get(sid), full.get(sid)))))
+                self._days[day] = _CachedDay(full, now)
+            else:
+                changed = self._refresh(cached, cached.noted, start, end)
+                self._republish.update(_row_keys(day, changed))
+                cached.noted = set()
+
+    def sessions(self, day: date, touched) -> dict[str, SessionDayCost]:
+        """The day's costs per session, in the caller's read snapshot, after re-reading ``touched``."""
+        start, end = DailyActivity.date_range(day)
+        cached = self._days.get(day)
+        now = self._clock()
+        if cached is None:
+            cached = _CachedDay(self._read_day(start, end), now)
+        else:
+            # The touched sessions' keys are the batch's own; a stale member's changed cost needs its keys too.
+            named = set(touched)
+            changed = self._refresh(cached, named, start, end)
+            self._republish.update(_row_keys(day, (row for row in changed if row.session_id not in named)))
+            if now - cached.built_at >= COST_PARTIAL_REBUILD_SECONDS:
+                full = self._read_day(start, end)
+                self._republish.update(self._report(day, cached.sessions, full))
+                cached = _CachedDay(full, now)
+        self._days[day] = cached
+        self._days.move_to_end(day)
+        while len(self._days) > COST_PARTIAL_DAYS:
+            self._drop(next(iter(self._days)))
+        return cached.sessions
+
+    @staticmethod
+    def _read_day(start, end) -> dict[str, SessionDayCost]:
+        return {sid: SessionDayCost(provider, project, cost)
+                for sid, provider, project, cost in _DAY_COSTS(start=start, end=end)}
+
+    @staticmethod
+    def _refresh(cached: _CachedDay, ids, start, end) -> list:
+        """Re-read ``ids`` (and the day's stale members); the old and new rows of every one that changed."""
+        ids = {*ids, *cached.stale}
+        rows = {sid: SessionDayCost(provider, project, cost)
+                for sid, provider, project, cost in _SESSIONS_DAY_COSTS(ids=sorted(ids), start=start, end=end)
+                if cost is not None}
+        changed = []
+        for sid in ids:
+            old, new = cached.sessions.get(sid), rows.get(sid)
+            if old != new:
+                changed.extend(_Changed(sid, *row) for row in (old, new) if row is not None)
+            if new is None:
+                cached.sessions.pop(sid, None)  # Deleted, or no cost item left that day.
+            else:
+                cached.sessions[sid] = new
+        cached.stale = set()
+        return changed
+
+    @staticmethod
+    def _report(day: date, cached: dict, full: dict) -> set[DailyKey]:
+        """Warn about the sessions whose cached cost differed from the full read; return their keys."""
+        def stored(row):
+            return None if row is None else row._replace(cost=row.cost.quantize(_STORED_COST))
+
+        differing = sorted(sid for sid in cached.keys() | full.keys() if stored(cached.get(sid)) != stored(full.get(sid)))
+        if not differing:
+            return set()
+        healed = _row_keys(day, (row for sid in differing for row in (cached.get(sid), full.get(sid))))
+        named = _named_elsewhere(day)
+        if named is None:
+            logger.debug('Statistics cost cache of %s: %d sessions differed, with changes still queued',
+                         day.isoformat(), len(differing))
+            return healed
+        differing = [sid for sid in differing if sid not in named]
+        if differing:
+            missing = sum(sid not in cached for sid in differing)
+            gone = sum(sid not in full for sid in differing)
+            logger.warning(
+                'Statistics cost cache of %s: %d of %d sessions differed from a full read (%d missing, %d gone, '
+                '%d changed), e.g. %s: a write path changed their cost items without naming them',
+                day.isoformat(), len(differing), len(cached.keys() | full.keys()), missing, gone,
+                len(differing) - missing - gone, differing[:5])
+        return healed
+
+
+class _Changed(NamedTuple):
+    """A session row that a re-read changed (its old or its new value), for :func:`_row_keys`."""
+    session_id: str
+    provider: str
+    project_id: str
+    cost: Decimal
+
+
+def _named_elsewhere(day: date) -> set[str] | None:
+    """The sessions of ``day`` that a change not captured yet names (a queue entry, a note), in the snapshot.
+
+    ``None`` when such a change names none (a root queued without days, an entry of the earlier form).
+    """
+    from twicc.providers.statistics_queue import peek_changed_cost_sessions, queued_daily_key
+
+    named = set()
+    for (entries,) in _QUEUED_DAILY_KEYS():
+        if entries is None:
+            return None
+        for entry in entries:
+            key, sessions = queued_daily_key(entry)
+            if key.day == day:
+                if sessions is None:
+                    return None
+                named.update(sessions)
+    noted = peek_changed_cost_sessions()
+    return None if noted is None else named | noted
+
+
+def _partial_costs(sessions: dict[str, SessionDayCost], provider: str, projects) -> list[Decimal]:
+    """The cost of each of ``projects`` (``None``: every project) for ``provider``, from the day's sessions."""
+    found = {project: [] for project in projects}
+    every = found.get(None)
+    for row in sessions.values():
+        if row.provider == provider:
+            if every is not None:
+                every.append(row.cost)
+            own = found.get(row.project_id) if row.project_id is not None else None
+            if own is not None:
+                own.append(row.cost)
+    return [_summed(found[project]) for project in projects]
+
+
+def _daily_values(keys, partials: CostPartials | None = None, day_sessions=None) -> dict[DailyKey, ActivityValues]:
     """The activity of each key's day, each day read once for all the keys of its provider.
 
     The partial day indexes (``idx_item_cost_all``, ``idx_item_user_all``) drive the item reads:
     the session columns are kept out of the planner's choice, otherwise SQLite (no ANALYZE) starts
     from every session of the provider, and the read grows with the whole history.
+
+    With ``partials``, a day that ``day_sessions`` maps to the sessions whose costs changed takes its
+    costs from the cache (:class:`CostPartials`), its changed sessions re-read, and so does a cached
+    day it does not name (the days of a root queued without days, whose members are re-read; a key
+    to publish again). A day named without its sessions, or not cached, reads every cost item of the
+    day, and leaves the cache. The keys the cache keeps to publish again come out too, after ``keys``.
     """
-    days = {}
-    for key in keys:
-        days.setdefault((key.provider, key.day), {})[key.project_id] = None
-    values = {}
-    for (provider, day), keyed in days.items():
-        start, end = DailyActivity.date_range(day)
-        # The global key first, then the projects by id: one shape per number of projects, whatever the key order.
-        projects = sorted(keyed, key=lambda project: (project is not None, project or ''))
-        scopes = tuple(project is None for project in projects)
-        given = {f'project{index}': project for index, project in enumerate(projects) if project is not None}
-        messages, sessions, costs = (read(provider=provider, start=start, end=end, **given)[0]
-                                     for read in _day_shape(scopes))
-        for index, project in enumerate(projects):
-            values[DailyKey(project, provider, day)] = ActivityValues(
-                messages[index], sessions[index], costs[index] or Decimal(0))
+    values, cached = {}, {}
+    if partials is not None:
+        partials.settle()
+    pending = keys if partials is None else (*keys, *partials.republish_keys())
+    while pending:
+        days = {}
+        for key in pending:
+            days.setdefault((key.provider, key.day), {})[key.project_id] = None
+        for (provider, day), keyed in days.items():
+            start, end = DailyActivity.date_range(day)
+            # The global key first, then the projects by id: one shape per number of projects, whatever the key order.
+            projects = sorted(keyed, key=lambda project: (project is not None, project or ''))
+            scopes = tuple(project is None for project in projects)
+            given = {f'project{index}': project for index, project in enumerate(projects) if project is not None}
+            message_read, session_read, cost_read = _day_shape(scopes)
+            messages, sessions = (read(provider=provider, start=start, end=end, **given)[0]
+                                  for read in (message_read, session_read))
+            touched = None
+            if partials is not None:
+                touched = day_sessions.get(day, () if partials.cached(day) else None)
+            if touched is not None:
+                if day not in cached:
+                    cached[day] = partials.sessions(day, touched)
+                costs = _partial_costs(cached[day], provider, projects)
+            else:
+                if partials is not None:
+                    partials.forget(day)
+                costs = cost_read(provider=provider, start=start, end=end, **given)[0]
+            for index, project in enumerate(projects):
+                values[DailyKey(project, provider, day)] = ActivityValues(
+                    messages[index], sessions[index], costs[index] or Decimal(0))
+        pending = () if partials is None else tuple(key for key in partials.republish_keys() if key not in values)
     return values
 
 
@@ -272,10 +666,38 @@ def prepare_daily(key: DailyKey) -> ActivityValues:
 
 
 @_reader_snapshot
-def prepare_dailies(keys: tuple[DailyKey, ...]) -> tuple[tuple[DailyKey, ActivityValues], ...]:
-    """:func:`prepare_daily` of each key, in order, in one snapshot and one read per provider and day."""
-    values = _daily_values(keys)
-    return tuple((key, values[key]) for key in keys)
+def _snapshot_dailies(keys, partials, day_sessions):
+    if partials is not None:
+        partials._reading = True
+    try:
+        values = _daily_values(keys, partials, day_sessions)
+    finally:
+        if partials is not None:
+            partials._reading = False
+    given = set(keys)
+    return (*((key, values[key]) for key in keys), *((key, value) for key, value in values.items() if key not in given))
+
+
+def prepare_dailies(keys: tuple[DailyKey, ...], partials: CostPartials | None = None,
+                    day_cost_sessions=()) -> tuple[tuple[DailyKey, ActivityValues], ...]:
+    """:func:`prepare_daily` of each key, in order, in one snapshot and one read per provider and day.
+
+    ``partials``: the consumer's cost cache, with ``day_cost_sessions`` (``QueueBatch.day_cost_sessions``):
+    the same values, without a read of every cost item of a live day (see :class:`CostPartials`), then
+    the keys it keeps to publish again. The consumer calls :meth:`CostPartials.published` with them once
+    published.
+    """
+    if partials is None:
+        return _snapshot_dailies(keys, None, None)
+    _require_reader_thread()
+    try:
+        partials.begin()  # Before the snapshot: every change noted until now is visible in it.
+        if not keys and not partials.has_work():
+            return ()
+        return _snapshot_dailies(keys, partials, dict(day_cost_sessions))
+    except BaseException:
+        partials.invalidate()  # A day may hold values of an unfinished read; its notes' keys stay to publish.
+        raise
 
 
 def _week_values(project, provider, first, last):

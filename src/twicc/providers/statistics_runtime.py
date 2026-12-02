@@ -93,6 +93,9 @@ class StatisticsConsumer:
         # The sessions whose costs a batch wrote and no notification carried yet: a batch can
         # fail after a committed cost slice, and its retry no longer sees those rows as changed.
         self._notify_pending: set[str] = set()
+        # The cost of each recent day per session (``statistics_prepare.CostPartials``): used only on the
+        # executor's single worker thread, through ``_read``.
+        self.cost_partials = prepare.CostPartials()
 
     def start(self) -> None:
         if self._task is not None or self._closing is not None:
@@ -137,12 +140,17 @@ class StatisticsConsumer:
         # A root whose entries all named their changed days recalculates only those days.
         hinted = dict(batch.root_daily_keys)
         full = tuple(root for root in roots if root not in hinted)
+        # A root queued without days names no session: its tree's members are re-read on every cached day.
         days = tuple(dict.fromkeys((
-            *(await self._read(prepare.prepare_affected_days, full) if full else ()),
+            *(await self._read(prepare.prepare_affected_days, full, self.cost_partials) if full else ()),
             *(key for root in roots for key in hinted.get(root, ())),
         )))
-        # One read of each day for its project and global keys.
-        dailies = await self._read(prepare.prepare_dailies, days) if days else ()
+        # One read of each day for its project and global keys; the costs of a cached day from the cache.
+        # The cache adds the keys it keeps to publish again (a note landed after a batch read the day, a
+        # periodic full read found a wrong cost): published, with their weeks, like the others. Called
+        # without days too: the noted sessions are re-read whatever the batch's days.
+        dailies = await self._read(prepare.prepare_dailies, days, self.cost_partials, batch.day_cost_sessions)
+        days = tuple(dict.fromkeys((*days, *(key for key, _ in dailies))))
         self._notify_pending.update(row.session_id for row in tree.session_costs)
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
         project_ids = tuple(dict.fromkeys(tree.project_ids))
@@ -161,6 +169,9 @@ class StatisticsConsumer:
         self._notify_pending.clear()
         from twicc.providers.db_writer import publish_statistics_sync
         await publish_statistics_sync(_acknowledge, batch.max_id)
+        if dailies:
+            # Published and acknowledged: the cache stops keeping them to publish again.
+            await self._read(self.cost_partials.published, tuple(key for key, _ in dailies))
 
     async def _close(self):
         install_queue_wakeup(None)

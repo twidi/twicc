@@ -2487,8 +2487,10 @@ class StatisticsQueueEntry(models.Model):
     id = models.BigAutoField(primary_key=True)
     root_session_id = models.CharField(max_length=255)
     force_cost_session_ids = models.JSONField(default=list, null=True)
-    # The daily activity keys ``[project_id, provider, "YYYY-MM-DD"]`` this change can affect,
-    # or null: every day of the root's tree is recalculated.
+    # The daily activity keys ``[project_id, provider, "YYYY-MM-DD", [session ids]]`` this change can
+    # affect, each with the sessions whose cost items changed that day (an entry without the session
+    # list, the form of earlier versions, reads that day's costs in full), or null: every day of the
+    # root's tree is recalculated.
     daily_keys = models.JSONField(null=True)
 
 
