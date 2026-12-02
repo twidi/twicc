@@ -11,8 +11,11 @@ import WorkflowRunDetail from './WorkflowRunDetail.vue'
 import TabBar from '../ui/TabBar.vue'
 import { generateTemplates, sha256Hex, extractMeta } from '../../utils/workflowTemplates'
 import { useWorkflowRunsStore } from '../../stores/workflowRuns'
+import { useDataStore } from '../../stores/data'
+import { workflowLifecycleKey, workflowLifecycleMoved } from '../../utils/workflowLifecycle'
 
 const workflowRunsStore = useWorkflowRunsStore()
+const dataStore = useDataStore()
 
 const props = defineProps({
     sessionId: { type: String, required: true },
@@ -225,11 +228,20 @@ function focusRun(runId) {
 // Live refresh: the watcher broadcasts workflow_changed when a wf_*.json is
 // created/updated; debounce bursts (the engine rewrites the file each tick).
 let reloadTimer = null
-function onWorkflowChanged(event) {
-    if (event.detail?.sessionId !== props.sessionId) return
+function scheduleReload() {
     clearTimeout(reloadTimer)
     reloadTimer = setTimeout(() => { if (hasLoaded.value) load() }, 400)
 }
+function onWorkflowChanged(event) {
+    if (event.detail?.sessionId !== props.sessionId) return
+    scheduleReload()
+}
+// A stop or a resume of the session moves its cutoff: the read then shows a
+// dead synthetic run as "interrupted". No wf_*.json is written, so no
+// workflow_changed comes (see utils/workflowLifecycle.js).
+watch(() => workflowLifecycleKey(props.sessionId, dataStore.getSession(props.sessionId)), (key, previous) => {
+    if (workflowLifecycleMoved(previous, key)) scheduleReload()
+})
 
 // Exposed so SessionView can refetch us on a WebSocket reconnection (a
 // workflow_changed broadcast may have been dropped while the socket was down,

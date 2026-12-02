@@ -335,3 +335,161 @@ def test_a_large_payload_is_split_into_frames_of_at_most_1000_rows(monkeypatch):
     sent.clear()
     asyncio.run(publication.notify_statistics_published(('root',), ('p',), ()))
     assert [data['sessions'] for _group, data in sent if data['type'] == 'statistics_updated'] == [[]]
+
+
+# ---------------------------------------------------------------------------
+# A root's ``session_updated`` and a workflow owner's ``workflow_changed`` go out only when the batch changed
+# the costs they carry: the statistics consumer is the only writer of these cost columns, so an unchanged
+# value is a value every client already holds. ``project_updated`` still goes out for every project.
+# ---------------------------------------------------------------------------
+
+def add_cost(root_id, session_id, line_num, cost=Decimal(1)):
+    """A new cost item of ``session_id``, queued as a slice queues it (naming the session), off the event loop."""
+    from twicc.core.models import SessionItem, StatisticsQueueEntry
+
+    def write():
+        SessionItem.objects.create(session_id=session_id, line_num=line_num, cost=cost, timestamp=NOW)
+        StatisticsQueueEntry.objects.create(root_session_id=root_id, force_cost_session_ids=[session_id])
+    return asyncio.to_thread(write)
+
+
+def requeue(root_id='root'):
+    from twicc.core.models import StatisticsQueueEntry
+
+    return asyncio.to_thread(StatisticsQueueEntry.objects.create, root_session_id=root_id)
+
+
+def row_frames(messages):
+    """The row frames of a batch, as short ``(type, id)`` pairs."""
+    keys = {'session_updated': lambda m: m['session']['id'], 'project_updated': lambda m: m['project']['id'],
+            'workflow_changed': lambda m: m['session_id']}
+    return sorted((m['type'], keys[m['type']](m)) for m in messages if m['type'] in keys)
+
+
+def make_workflow(root_id='root', run_id='run', agent_cost=Decimal(4)):
+    """A workflow of ``root_id`` with one run-prefixed agent that costs ``agent_cost``."""
+    from twicc.core.models import Session, SessionItem, Workflow
+
+    root = Session.objects.get(pk=root_id)
+    agent = Session.objects.create(id=f'{run_id}:agent', project_id=root.project_id, provider='claude_code',
+        file_path=f'{run_id}-agent', parent_session=root, type='subagent', created_at=NOW, last_updated_at=NOW)
+    SessionItem.objects.create(session=agent, line_num=1, cost=agent_cost, timestamp=NOW)
+    Workflow.objects.create(session=root, run_id=run_id, raw_json='{"workflowProgress": []}')
+    return agent
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_batch_without_any_cost_change_sends_no_row_frame(admitted):
+    make_tree()
+    make_workflow()
+
+    async def runs(run):
+        first = await run()
+        await requeue()
+        return first, await run()
+    first, second = run_batches(runs)
+    assert row_frames(first) == [('project_updated', 'payload'), ('session_updated', 'root'),
+                                 ('workflow_changed', 'root')]
+    # Nothing changed: the batch still says so in its statistics and activity frames; no root, no workflow.
+    assert row_frames(second) == [('project_updated', 'payload')]
+    assert frame(second, 'statistics_updated') == {'type': 'statistics_updated', 'root_ids': ['root'],
+                                                   'project_ids': ['payload'], 'sessions': []}
+    frame(second, 'activity_updated')
+
+
+@pytest.mark.django_db(transaction=True)
+def test_each_row_frame_follows_its_own_value(admitted):
+    """A cost change outside the workflow moves the root and the project, not the workflow."""
+    make_tree()
+    agent = make_workflow()
+
+    async def runs(run):
+        await run()
+        await add_cost('root', 'child', 2)
+        outside = await run()
+        await add_cost('root', agent.id, 2)
+        return outside, await run()
+    outside, inside = run_batches(runs)
+    assert row_frames(outside) == [('project_updated', 'payload'), ('session_updated', 'root')]
+    assert row_frames(inside) == [('project_updated', 'payload'), ('session_updated', 'root'),
+                                  ('workflow_changed', 'root')]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_root_whose_costs_do_not_change_gets_no_session_updated(admitted):
+    """Two trees of one batch: only the root whose costs moved gets ``session_updated``."""
+    make_tree('alpha', 'root-a', 'child-a')
+    make_tree('beta', 'root-b', 'child-b')
+
+    async def runs(run):
+        await run()
+        await add_cost('root-a', 'child-a', 2)
+        await requeue('root-b')
+        return await run()
+    messages = run_batches(runs)
+    assert row_frames(messages) == [('project_updated', 'alpha'), ('project_updated', 'beta'),
+                                    ('session_updated', 'root-a')]
+    assert frame(messages, 'statistics_updated')['root_ids'] == ['root-a', 'root-b']
+    assert frame(messages, 'statistics_updated')['project_ids'] == ['alpha', 'beta']
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize('interrupted', ['_derived', 'notification'])
+def test_a_failed_batch_still_sends_its_row_frames_next_time(admitted, monkeypatch, interrupted):
+    """The retry finds every value already written, yet sends the frames the failed batch did not."""
+    from twicc.providers import statistics_publication as publication
+
+    make_tree()
+    make_workflow()
+    if interrupted == 'notification':
+        original = publication.notify_statistics_published
+        failed = []
+
+        async def notify(*args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise RuntimeError('notification interrupted')
+            await original(*args, **kwargs)
+        monkeypatch.setattr(publication, 'notify_statistics_published', notify)
+    else:
+        admitted.append(interrupted)
+
+    async def runs(run):
+        first = await run(fails=True)
+        return first, await run()
+    first, second = run_batches(runs)
+    assert not [kind for kind, _ in row_frames(first) if kind != 'project_updated']
+    assert row_frames(second) == [('project_updated', 'payload'), ('session_updated', 'root'),
+                                  ('workflow_changed', 'root')]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cost_moved_between_phases_with_the_same_total_sends_workflow_changed(admitted):
+    """The phase split alone changed (an agent's phase moved in the envelope): the pane shows it."""
+    import orjson
+    from twicc.core.models import Session, SessionItem, Workflow
+
+    make_tree()
+    for agent_id, cost in (('a', Decimal(4)), ('b', Decimal(3))):
+        agent = Session.objects.create(id=f'run:{agent_id}', project_id='payload', provider='claude_code',
+            file_path=f'run-{agent_id}', parent_session_id='root', type='subagent', created_at=NOW,
+            last_updated_at=NOW)
+        SessionItem.objects.create(session=agent, line_num=1, cost=cost, timestamp=NOW)
+
+    def envelope(phase_of_a):
+        return orjson.dumps({'workflowProgress': [
+            {'type': 'workflow_agent', 'agentId': 'a', 'phaseIndex': phase_of_a},
+            {'type': 'workflow_agent', 'agentId': 'b', 'phaseIndex': 2},
+        ]}).decode()
+    Workflow.objects.create(session_id='root', run_id='run', raw_json=envelope(1))
+
+    async def runs(run):
+        first = await run()
+        await asyncio.to_thread(lambda: Workflow.objects.filter(run_id='run').update(raw_json=envelope(2)))
+        await requeue()
+        return first, await run()
+    first, second = run_batches(runs)
+    assert ('workflow_changed', 'root') in row_frames(first)
+    assert row_frames(second) == [('project_updated', 'payload'), ('workflow_changed', 'root')]
+    workflow = Workflow.objects.get(run_id='run')
+    assert (workflow.cost, workflow.phases_cost) == (Decimal(7), {'2': 7.0})

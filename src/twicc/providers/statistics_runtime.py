@@ -36,13 +36,36 @@ def _notified_query(ids):
         'id', 'self_cost', 'subagents_cost', 'total_cost')
 
 
-# Two reads of every batch, compiled once (``twicc.core.prepared_queries``).
+def _stored_workflows_query(ids):
+    from twicc.core.models import Workflow
+    return Workflow.objects.filter(pk__in=ids).order_by().values_list('id', 'cost', 'phases_cost')
+
+
+# The reads of every batch, compiled once (``twicc.core.prepared_queries``).
 _OWNERS = PreparedValues(_owners_query, ids=PreparedList(int))
 _NOTIFIED = PreparedValues(_notified_query, ids=PreparedList(str))
+_STORED_WORKFLOWS = PreparedValues(_stored_workflows_query, ids=PreparedList(int))
 
 
 def _workflow_owners(workflow_ids):
     return tuple(row[0] for row in _OWNERS(ids=workflow_ids))
+
+
+def _workflow_shown(cost, phases_cost):
+    """A workflow's costs as its read carries them (``views._prepare_session_workflows``)."""
+    return float(cost), phases_cost
+
+
+def changed_workflows(workflows) -> tuple[int, ...]:
+    """The workflows whose prepared costs (``prepare_workflow_costs``) differ from the stored ones.
+
+    Only the statistics consumer writes these columns, and it runs one batch at a time: the values
+    stored before ``publish_derived`` are the values clients got after the last ``workflow_changed``
+    of the workflow. A missing row counts as changed.
+    """
+    stored = {pk: _workflow_shown(cost, phases)
+              for pk, cost, phases in _STORED_WORKFLOWS(ids=[pk for pk, _, _ in workflows])}
+    return tuple(pk for pk, cost, phases in workflows if stored.get(pk) != _workflow_shown(cost, phases))
 
 
 def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[dict, ...]:
@@ -93,6 +116,9 @@ class StatisticsConsumer:
         # The sessions whose costs a batch wrote and no notification carried yet: a batch can
         # fail after a committed cost slice, and its retry no longer sees those rows as changed.
         self._notify_pending: set[str] = set()
+        # The same for the workflows whose costs a batch changed: ``workflow_changed`` goes out for a changed
+        # workflow only (``changed_workflows``), and the retry of a failed batch sees no change any more.
+        self._notify_pending_workflows: dict[int, None] = {}
         # The cost of each recent day per session (``statistics_prepare.CostPartials``): used only on the
         # executor's single worker thread, through ``_read``. It holds the own-cost bases and the kept trees of
         # the tree costs too.
@@ -175,14 +201,26 @@ class StatisticsConsumer:
         workflows = await self._read(prepare.prepare_workflow_costs, workflow_ids) if workflow_ids else ()
         weeks = dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days)
         weeklies = await self._read(prepare.prepare_weeklies, tuple(weeks)) if weeks else ()
+        if workflows:
+            self._notify_pending_workflows.update(dict.fromkeys(await self._read(changed_workflows, tuple(workflows))))
         await publication.publish_derived(projects=tuple(projects), workflows=tuple(workflows), weeklies=tuple(weeklies))
-        owners = await self._read(_workflow_owners, tree.workflow_ids)
+        workflows_changed = tuple(self._notify_pending_workflows)
+        owners = await self._read(_workflow_owners, workflows_changed) if workflows_changed else ()
         # The values the database holds now, not the prepared ones: a later write may have won.
         costs = await self._read(read_notified_costs, tuple(self._notify_pending)) if self._notify_pending else ()
         activity = tuple(dict.fromkeys(day.project_id for day in days if day.project_id is not None))
-        await publication.notify_statistics_published(roots, tree.project_ids, owners, sessions=costs,
-                                                      activity_project_ids=activity)
+        # A root's ``session_updated`` goes out only when its costs changed: only this consumer writes them,
+        # so an unchanged root row holds nothing its clients do not have. Accepted lag: a root row left stale
+        # in a client (a frame lost, or a watcher frame built before a publication and delivered after it)
+        # keeps its costs until the next batch that CHANGES that root's costs, no longer until the next batch
+        # of its tree. ``_notify_pending`` lives in memory: a batch that wrote costs and was not notified
+        # before a server restart sends no frame for them; every client reconnects and reads again then.
+        await publication.notify_statistics_published(
+            roots, tree.project_ids, owners, sessions=costs, activity_project_ids=activity,
+            updated_root_ids=tuple(root for root in roots if root in self._notify_pending),
+        )
         self._notify_pending.clear()
+        self._notify_pending_workflows.clear()
         from twicc.providers.db_writer import publish_statistics_sync
         await publish_statistics_sync(_acknowledge, batch.max_id)
         # Published and acknowledged: the cache stops keeping the daily keys to publish again, and the own-cost

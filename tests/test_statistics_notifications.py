@@ -57,15 +57,19 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
                                              'project_ids': ['notify'], 'sessions': rows}
     # The batch still reads its daily rows: their project comes with the activity frame.
     assert by_type['activity_updated'] == {'type': 'activity_updated', 'project_ids': ['notify']}
-    assert by_type['session_updated']['session']['id'] == 'root'
-    assert by_type['project_updated']['project']['id'] == 'notify'
-    assert len([m for m in messages if m['type'] == 'session_updated']) == 1
     root.refresh_from_db()
     child.refresh_from_db()
     project.refresh_from_db()
-    assert by_type['session_updated']['session']['total_cost'] == expected
-    assert by_type['session_updated']['session']['subagents_cost'] == expected
+    assert by_type['project_updated']['project']['id'] == 'notify'
     assert by_type['project_updated']['project']['total_cost'] == expected
+    if cost is None:
+        # The root's costs did not change: no ``session_updated`` (its clients already hold every value).
+        assert 'session_updated' not in by_type
+    else:
+        assert by_type['session_updated']['session']['id'] == 'root'
+        assert len([m for m in messages if m['type'] == 'session_updated']) == 1
+        assert by_type['session_updated']['session']['total_cost'] == expected
+        assert by_type['session_updated']['session']['subagents_cost'] == expected
     assert child.total_cost == cost
     assert project.total_cost == cost
     assert root.total_cost == cost
@@ -74,12 +78,16 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
 
 @pytest.mark.django_db(transaction=True)
 def test_workflow_notification_preserves_envelope_and_failure_retains_queue(monkeypatch):
-    from twicc.core.models import Project, Session, Workflow, StatisticsQueueEntry
+    from twicc.core.models import Project, Session, SessionItem, Workflow, StatisticsQueueEntry
     from twicc.providers import db_writer, statistics_publication
     from twicc.providers.statistics_queue import capture_queue
     from twicc.providers.statistics_runtime import StatisticsConsumer
     project = Project.objects.create(id='workflow-notify')
     root = Session.objects.create(id='workflow-owner', project=project, provider='claude_code')
+    # A run agent with a cost: the workflow's cost changes, so ``workflow_changed`` goes out.
+    agent = Session.objects.create(id='run:agent', project=project, provider='claude_code', parent_session=root,
+        type='subagent', file_path='run-agent')
+    SessionItem.objects.create(session=agent, line_num=1, cost=Decimal('1.5'))
     envelope = '{"workflowProgress": [], "custom": "unchanged"}'
     workflow = Workflow.objects.create(session=root, run_id='run', raw_json=envelope)
     StatisticsQueueEntry.objects.create(root_session_id=root.id)
@@ -117,7 +125,7 @@ def test_workflow_notification_preserves_envelope_and_failure_retains_queue(monk
     asyncio.run(scenario())
     workflow.refresh_from_db()
     assert workflow.raw_json == envelope
-    assert workflow.cost == Decimal(0)
+    assert workflow.cost == Decimal('1.5')
     assert StatisticsQueueEntry.objects.exists()
 
 

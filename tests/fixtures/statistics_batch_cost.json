@@ -46,6 +46,9 @@
             "subagents_cost": null,
             "total_cost": 5.0
           }
+        ],
+        "updated_roots": [
+          "WF_2:Shadow"
         ]
       },
       "tree": {
@@ -127,9 +130,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -149,6 +150,9 @@
             "subagents_cost": 8.472001,
             "total_cost": 12.440335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -253,9 +257,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -282,6 +284,9 @@
             "subagents_cost": 4.275001,
             "total_cost": 8.243335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -377,9 +382,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -393,6 +396,9 @@
             "subagents_cost": 4.272001,
             "total_cost": 8.240335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -987,6 +993,11 @@
             "subagents_cost": null,
             "total_cost": 0.5
           }
+        ],
+        "updated_roots": [
+          "root",
+          "other",
+          "codex-root"
         ]
       },
       "tree": {
@@ -2103,9 +2114,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -2131,6 +2140,9 @@
             "subagents_cost": 8.122001,
             "total_cost": 12.080335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -2226,16 +2238,15 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
         "roots": [
           "root"
         ],
-        "sessions": []
+        "sessions": [],
+        "updated_roots": []
       },
       "tree": {
         "costs": [],
@@ -2301,9 +2312,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -2335,6 +2344,9 @@
             "subagents_cost": 4.575001,
             "total_cost": 8.543335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -2453,16 +2465,15 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
         "roots": [
           "root"
         ],
-        "sessions": []
+        "sessions": [],
+        "updated_roots": []
       },
       "tree": {
         "costs": [],
@@ -2528,9 +2539,7 @@
         "activity": [
           "proj-a"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a"
         ],
@@ -2562,6 +2571,9 @@
             "subagents_cost": 8.522001,
             "total_cost": 12.490335
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -2677,9 +2689,7 @@
           "proj-a",
           "proj-b"
         ],
-        "owners": [
-          "root"
-        ],
+        "owners": [],
         "projects": [
           "proj-a",
           "proj-b"
@@ -2701,6 +2711,10 @@
             "subagents_cost": 8.122001,
             "total_cost": 12.090335
           }
+        ],
+        "updated_roots": [
+          "root",
+          "other"
         ]
       },
       "tree": {
@@ -2806,7 +2820,8 @@
         "roots": [
           "other"
         ],
-        "sessions": []
+        "sessions": [],
+        "updated_roots": []
       },
       "tree": {
         "costs": [],
@@ -2941,6 +2956,9 @@
             "subagents_cost": null,
             "total_cost": 0.0009
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
@@ -3116,6 +3134,9 @@
             "subagents_cost": 0.078,
             "total_cost": 0.688
           }
+        ],
+        "updated_roots": [
+          "root"
         ]
       },
       "tree": {
