@@ -273,7 +273,7 @@ def test_real_encryption_and_stale_endpoint_retirement(push_server, monkeypatch)
     )
     captured = []
 
-    def post(url, **kwargs):
+    def post(session, url, **kwargs):
         assert url == address["endpoint"]
         assert kwargs["headers"]["ttl"] == "300"
         assert kwargs["headers"]["urgency"] == "high"
@@ -287,7 +287,8 @@ def test_real_encryption_and_stale_endpoint_retirement(push_server, monkeypatch)
         result._content = b""
         return result
 
-    monkeypatch.setattr(requests, "post", post)
+    # Each push goes through its own throwaway requests session (transport.new_session).
+    monkeypatch.setattr(requests.Session, "post", post)
     monkeypatch.setattr(delivery.presence, "is_browser_present", lambda: False)
     asyncio.run(delivery.send("user_turn", TITLE, ui_message("session.notifications.body", {"project": "Project", "session": "😀" * 8000}), path="/project/p/session/s"))
     assert captured[0]["type"] == "twicc.notification"
@@ -309,7 +310,7 @@ def test_real_encryption_and_stale_endpoint_retirement(push_server, monkeypatch)
         result._content = b""
         return result
 
-    monkeypatch.setattr(requests, "post", expired)
+    monkeypatch.setattr(requests.Session, "post", expired)
     # Supply a real receiver key, even for a rejected delivery.
     update["subscription"]["keys"]["p256dh"] = address["keys"]["p256dh"]
     native.put(

@@ -117,16 +117,24 @@ async def _send_one(device: dict, payload: dict):
 def _post(device: dict, payload: dict):
     from pywebpush import WebPushException, webpush
 
+    from twicc.android_push import transport
+
     try:
-        webpush(
-            subscription_info=device["subscription"],
-            data=orjson.dumps(payload).decode(),
-            vapid_private_key=str(storage.directory() / "vapid-private.pem"),
-            vapid_claims={"sub": "https://twidi.com"},
-            ttl=300,
-            headers={"Urgency": "high"},
-            timeout=15,
+        subscription = device["subscription"]
+        authorization = transport.vapid_authorization(
+            str(storage.directory() / "vapid-private.pem"), subscription["endpoint"]
         )
+        # No ``vapid_claims``: the VAPID token comes signed (and reused) from the transport.
+        # One session per push: its connection closes with it, as with ``requests.post``.
+        with transport.new_session() as session:
+            webpush(
+                subscription_info=subscription,
+                data=orjson.dumps(payload).decode(),
+                ttl=300,
+                headers={"Urgency": "high", "Authorization": authorization},
+                timeout=15,
+                requests_session=session,
+            )
     except WebPushException as error:
         if error.response is not None and error.response.status_code in (404, 410):
             storage.retire_subscription(device)
