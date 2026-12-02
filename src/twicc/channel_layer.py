@@ -34,6 +34,43 @@ Mode 3 is not handled here — it is switched off in ``settings.CHANNEL_LAYERS``
 by setting ``group_expiry`` far beyond any real session. It exists to collect
 consumers that vanish without notice, which cannot happen in-process: TwiCC's
 consumers call ``group_discard`` on disconnect.
+
+Stream delta coalescing
+-----------------------
+
+A streaming session broadcasts one ``stream_block_delta`` per token. The Claude
+CLI and the Codex app-server emit tokens in bursts: about two thirds of the
+deltas follow the previous one by less than a millisecond. Every frame costs
+the event loop a consumer wake-up, a JSON encode and a socket write per open
+tab (about 150 µs per tab, measured end to end), and the browser a parse and a
+store update. So the layer merges the deltas of one block that arrive within
+:data:`DEFAULT_STREAM_DELTA_WINDOW`:
+
+- The first delta of a block goes out at once (first-token latency).
+- A later delta opens a window. Each delta of the same block (same session,
+  message, block index and type) that arrives before the window ends joins it.
+  At the end of the window, one frame goes out: the first delta's fields, with
+  the concatenated ``text``. The extra latency of a delta is at most the window.
+- Any other message (another frame of any session, a direct ``send``, a send to
+  another group) first sends every pending delta. So no frame ever overtakes a
+  delta emitted before it, whatever its emitter (agent, watcher, manager...).
+  A delta of another block of the same session does the same. Deltas of two
+  sessions never merge, and their relative order does not matter.
+- This order holds on one event loop: the server's, where every TwiCC sender
+  runs (the ``async_to_sync`` group send of ``codex/question_snapshots.py``
+  runs there too, through asgiref). A message sent from another running loop
+  (a plain thread with its own loop) does not send the deltas held by the
+  server loop: touching that loop's timers from another thread is not safe.
+  Such a message can overtake a held delta, which goes out at the end of its
+  window.
+
+The window is short on purpose. The browser shows deltas through an adaptive
+buffer (``frontend/src/utils/streamingBuffer.js``) whose drain rate comes from
+the arrival times of the last deltas. A simulation that drives that buffer with
+delta timings recorded from real sessions shows that windows of 8 to 50 ms make
+the display jerkier and later. A 2 ms window merges the bursts and changes the
+display no more than 0 to 2 ms of extra delivery jitter, which the real path
+(event loop, proxy, browser main thread) already adds.
 """
 
 from __future__ import annotations
@@ -57,6 +94,30 @@ logger = logging.getLogger(__name__)
 # flood the log.
 DEFAULT_DROP_LOG_WINDOW = 30.0
 
+# Seconds a stream delta may wait to be merged with the next ones of its block.
+# Zero turns coalescing off. See "Stream delta coalescing" above for the value.
+DEFAULT_STREAM_DELTA_WINDOW = 0.002
+
+STREAM_DELTA_TYPE = "stream_block_delta"
+
+
+class _DeltaStream:
+    """The block a session is streaming, and its deltas waiting for the end of the window."""
+
+    __slots__ = ("first", "group", "handle", "identity", "last_seen", "loop", "session", "texts")
+
+    def __init__(self, session: Any, group: str, identity: tuple, loop: asyncio.AbstractEventLoop) -> None:
+        self.session = session
+        self.group = group
+        # Every field of the delta but ``text``: deltas merge only when it is equal.
+        self.identity = identity
+        self.loop = loop
+        # ``data`` of the first pending delta, and the texts of every pending delta.
+        self.first: dict | None = None
+        self.texts: list[str] = []
+        self.handle: asyncio.TimerHandle | None = None
+        self.last_seen = loop.time()
+
 
 class TwiccChannelLayer(InMemoryChannelLayer):
     """In-memory layer that tells a client when it has missed updates."""
@@ -64,11 +125,21 @@ class TwiccChannelLayer(InMemoryChannelLayer):
     #: ``data.type`` of the synthetic frame queued for a broken channel.
     RESYNC_MESSAGE_TYPE = "resync_required"
 
-    def __init__(self, *args: Any, drop_log_window: float = DEFAULT_DROP_LOG_WINDOW, **kwargs: Any) -> None:
-        # Consumed here so it never reaches BaseChannelLayer.__init__, which
-        # would reject it: CHANNEL_LAYERS["CONFIG"] is passed to the backend as
+    #: Seconds after which the block state of a quiet session is forgotten.
+    STREAM_STATE_IDLE_SECONDS = 60.0
+
+    def __init__(
+        self,
+        *args: Any,
+        drop_log_window: float = DEFAULT_DROP_LOG_WINDOW,
+        stream_delta_window: float = DEFAULT_STREAM_DELTA_WINDOW,
+        **kwargs: Any,
+    ) -> None:
+        # Consumed here so they never reach BaseChannelLayer.__init__, which
+        # would reject them: CHANNEL_LAYERS["CONFIG"] is passed to the backend as
         # keyword arguments, so every key must be a parameter of some __init__.
         self.drop_log_window = drop_log_window
+        self.stream_delta_window = stream_delta_window
         super().__init__(*args, **kwargs)
 
         # Channels whose stream is torn. They keep their group membership (so
@@ -78,6 +149,10 @@ class TwiccChannelLayer(InMemoryChannelLayer):
         # Frames discarded for a broken channel since its last log line.
         self._discarded: dict[str, int] = {}
         self._last_log_at: dict[str, float] = {}
+        # Per session id: the block it streams and its pending deltas.
+        self._delta_streams: dict[Any, _DeltaStream] = {}
+        # The same states, only while they hold deltas: what any other message must send first.
+        self._pending: dict[Any, _DeltaStream] = {}
 
     # ------------------------------------------------------------------
     # Group delivery
@@ -89,6 +164,31 @@ class TwiccChannelLayer(InMemoryChannelLayer):
     async def group_send(self, group: str, message: dict) -> None:
         """Queue ``message`` for every channel of ``group``, inline.
 
+        A stream delta may wait to be merged with the next deltas of its block;
+        any other message first sends every pending delta (see the module
+        docstring, "Stream delta coalescing").
+        """
+        assert isinstance(message, dict), "Message is not a dict"
+        self.require_valid_group_name(group)
+        # A group without channels receives nothing: no window, no timer to pay for.
+        # The common paths (any other message while nothing is held, a delta to a
+        # group without channels) pay one envelope check and nothing else.
+        data = message.get("data")
+        if (
+            type(data) is dict and data.get("type") == STREAM_DELTA_TYPE
+            and self.stream_delta_window > 0 and self.groups.get(group)
+            and _coalescable_delta(message) is not None
+        ):
+            if self._hold_delta(group, data, asyncio.get_running_loop()):
+                return
+        elif self._pending or (self._delta_streams and type(data) is dict and data.get("session_id") in self._delta_streams):
+            self._end_streams(asyncio.get_running_loop(), _session_of(message))
+        if self._queue_to_group(group, message):
+            await asyncio.sleep(0)
+
+    def _queue_to_group(self, group: str, message: dict) -> bool:
+        """Queue a copy of ``message`` for every channel of ``group``; whether one has a backlog.
+
         The base class sends through one task per channel and awaits them all:
         the caller is suspended, so every other ready coroutine runs before it
         resumes, often while it holds the DB write lock. Queuing in memory is
@@ -99,8 +199,6 @@ class TwiccChannelLayer(InMemoryChannelLayer):
         yet) does it yield once, as the base class always did, so the consumer
         can catch up before its queue fills and breaks.
         """
-        assert isinstance(message, dict), "Message is not a dict"
-        self.require_valid_group_name(group)
         self._clean_expired()
         backlog = False
         # One expiry for the whole call. Each channel is queued directly: its name was
@@ -119,15 +217,126 @@ class TwiccChannelLayer(InMemoryChannelLayer):
                 self._break_channel(channel, "its queue is full", message)
                 continue
             backlog = backlog or queue.qsize() > self.BURST_THRESHOLD
-        if backlog:
-            await asyncio.sleep(0)
+        return backlog
+
+    # ------------------------------------------------------------------
+    # Stream delta coalescing
+    # ------------------------------------------------------------------
+
+    def _hold_delta(self, group: str, data: dict, loop: asyncio.AbstractEventLoop) -> bool:
+        """Whether the delta ``data`` waits for its window; ``False`` when it must go out now.
+
+        It goes out now when it is the first delta of its block (the leading
+        edge). A pending delta of another block of the same session goes out
+        before it.
+        """
+        session = data.get("session_id")
+        identity = tuple(item for item in data.items() if item[0] != "text")
+        stream = self._delta_streams.get(session)
+        if stream is not None and (stream.loop is not loop or stream.identity != identity or stream.group != group):
+            self._close_stream(session, stream)
+            stream = None
+        if stream is None:
+            self._prune_idle_streams(loop)
+            self._delta_streams[session] = _DeltaStream(session, group, identity, loop)
+            return False
+        stream.last_seen = loop.time()
+        if stream.first is None:
+            stream.first = data
+            stream.texts = [data["text"]]
+            self._pending[session] = stream
+            stream.handle = loop.call_later(self.stream_delta_window, self._end_window, session, stream)
+        else:
+            stream.texts.append(data["text"])
+        return True
+
+    def _end_window(self, session: Any, stream: _DeltaStream) -> None:
+        """Timer callback: send the deltas merged during the window. The block state stays."""
+        if self._delta_streams.get(session) is stream:
+            stream.handle = None
+            self._send_pending(stream)
+            stream.last_seen = stream.loop.time()
+
+    def _end_streams(self, loop: asyncio.AbstractEventLoop, session: Any) -> None:
+        """Before any other message: send every pending delta; forget the block state of ``session``.
+
+        A stream of another event loop is left alone (its own timer sends it),
+        unless that loop is closed: then its timer never fires, and it is dropped.
+        Only the states that hold deltas are visited: usually none.
+        """
+        if self._pending:
+            for stream in list(self._pending.values()):
+                if stream.loop is loop:
+                    self._send_pending(stream)
+                elif stream.loop.is_closed():
+                    self._forget(stream)
+        if session is not None and (stream := self._delta_streams.get(session)) is not None and stream.loop is loop:
+            del self._delta_streams[session]
+
+    def _close_stream(self, session: Any, stream: _DeltaStream) -> None:
+        """Send the pending deltas of ``stream`` (when its loop still runs) and forget it."""
+        if stream.loop.is_closed():
+            self._forget(stream)
+            return
+        del self._delta_streams[session]
+        self._send_pending(stream)
+
+    def _forget(self, stream: _DeltaStream) -> None:
+        """Drop a state of a closed loop, pending deltas included: its timer never fires."""
+        if self._delta_streams.get(stream.session) is stream:
+            del self._delta_streams[stream.session]
+        if self._pending.get(stream.session) is stream:
+            del self._pending[stream.session]
+
+    def _send_pending(self, stream: _DeltaStream) -> None:
+        """Queue the pending deltas of ``stream`` as one frame: the first one's fields, every text."""
+        if stream.handle is not None:
+            stream.handle.cancel()
+            stream.handle = None
+        if stream.first is None:
+            return
+        if self._pending.get(stream.session) is stream:
+            del self._pending[stream.session]
+        data = {**stream.first, "text": "".join(stream.texts)}
+        stream.first = None
+        stream.texts = []
+        self._queue_to_group(stream.group, {"type": "broadcast", "data": data})
+
+    def _prune_idle_streams(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Forget the block state of sessions quiet for :attr:`STREAM_STATE_IDLE_SECONDS`.
+
+        A block state normally ends with the next message of its session
+        (``stream_block_stop``, ``process_state``...). This bounds the table when
+        that message never comes.
+        """
+        now = loop.time()
+        for stream in list(self._delta_streams.values()):
+            if stream.loop.is_closed() or (
+                stream.loop is loop and stream.first is None and now - stream.last_seen > self.STREAM_STATE_IDLE_SECONDS
+            ):
+                self._forget(stream)
+
+    async def flush(self) -> None:
+        """Drop every queue and group (library behaviour) and every pending delta."""
+        for stream in self._delta_streams.values():
+            if stream.handle is not None:
+                stream.handle.cancel()
+        self._delta_streams.clear()
+        self._pending.clear()
+        await super().flush()
 
     # ------------------------------------------------------------------
     # Loss detection
     # ------------------------------------------------------------------
 
     async def send(self, channel: str, message: dict) -> None:
-        """Queue a message, or record the loss when it cannot be queued."""
+        """Queue a message, or record the loss when it cannot be queued.
+
+        Every pending stream delta goes out first, so a direct send never
+        overtakes one.
+        """
+        if self._pending or (self._delta_streams and _session_of(message) in self._delta_streams):
+            self._end_streams(asyncio.get_running_loop(), _session_of(message))
         if channel in self._broken:
             self._count_discard(channel)
             return
@@ -266,6 +475,28 @@ def _copy_tree(value: Any) -> Any:
     if kind is str or kind is int or kind is float or kind is bool or value is None:
         return value
     return copy.deepcopy(value)
+
+
+def _coalescable_delta(message: dict) -> dict | None:
+    """The ``data`` of a broadcast stream delta that may be merged, else ``None``.
+
+    Only the exact envelope the agents build qualifies: ``{"type": "broadcast",
+    "data": {"type": "stream_block_delta", ..., "text": <str>}}``. Anything else
+    is sent as it is, like any other message.
+    """
+    data = message.get("data")
+    # Most frequent miss first: any other message stops at its ``data.type``.
+    if type(data) is not dict or data.get("type") != STREAM_DELTA_TYPE:
+        return None
+    if type(data.get("text")) is not str or message.get("type") != "broadcast" or len(message) != 2:
+        return None
+    return data
+
+
+def _session_of(message: dict) -> Any:
+    """``data.session_id`` of a broadcast envelope, or ``None``."""
+    data = message.get("data")
+    return data.get("session_id") if type(data) is dict else None
 
 
 def _message_type(message: dict | None) -> str | None:

@@ -263,7 +263,8 @@ ASGI_APPLICATION = "twicc.asgi.application"
 # (capacity 100, expiry 60) target the generic case — many clients, small
 # messages. TwiCC is the opposite: a handful of browsers receiving large
 # payloads (``session_items_added`` carries full item content) plus one
-# ``stream_block_delta`` per streamed token, from every live agent at once.
+# ``stream_block_delta`` per streamed token burst (the layer merges the deltas
+# of a burst, see :mod:`twicc.channel_layer`), from every live agent at once.
 #
 # Both values guard the same per-consumer queue, and both discard silently:
 #
