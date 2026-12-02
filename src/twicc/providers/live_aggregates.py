@@ -209,14 +209,16 @@ def apply_contribution_changes(
 
     crossed = apply_message_count_changes(before_items, after_items)
     roots = changed_roots(before_items, after_items, () if attribution_changed else before_sessions, after_sessions)
-    # Deleted roots cannot be calculated. Historical removal is a separate path.
-    append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)),
-                 daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions,
-                                               crossed=crossed))
     # A cost item without a timestamp counts on no day: no daily key names its session. Its session's cost
     # marker is reset with it, so a read that sees it sums the session's whole life (the statistics reader
     # otherwise keeps the sum outside the live day, ``statistics_prepare.OwnCostBases``), and it is noted.
+    # Its entry forces its session too: the statistics reader reads again only the members a batch names
+    # (``statistics_prepare.TreeCache``), and a note lands after the commit, so a batch can miss it.
     undated = {item.session_id for item in _changed_cost_items(before_items, after_items) if item.timestamp is None}
+    # Deleted roots cannot be calculated. Historical removal is a separate path.
+    append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)), force_cost_session_ids=undated,
+                 daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions,
+                                               crossed=crossed))
     if undated:
         Session.objects.filter(pk__in=undated).update(items_cost_computed_through_at=None)
     # A gone session's cost items left with it, and a deleted tree leaves no root to queue:
@@ -242,3 +244,21 @@ def enqueue_sessions(session_ids, *, days_unchanged: bool = False) -> None:
 
     states = [session_contribution(s) for s in Session.objects.filter(pk__in=set(session_ids))]
     append_roots(sorted(changed_roots((), (), (), states)), daily_keys={} if days_unchanged else None)
+
+
+def upsert_workflow_run(run_id: str, session_id: str, raw_json: str) -> None:
+    """Upsert a workflow run by ``run_id`` and queue its statistics, in the caller's transaction.
+
+    A run resumed from another session (same ``run_id``) moves the row to that session, keeping its id: the
+    statistics reader follows new workflow rows only by id (``statistics_prepare.TreeCache``), so both
+    sessions' roots are queued without days, and both trees are read again in full (the run leaves one tree's
+    workflows and joins the other's). Otherwise the save reaches no daily row (``enqueue_sessions``).
+    """
+    from twicc.core.models import Workflow
+
+    previous = Workflow.objects.filter(run_id=run_id).values_list('session_id', flat=True).first()
+    Workflow.objects.update_or_create(run_id=run_id, defaults={'session_id': session_id, 'raw_json': raw_json})
+    if previous is not None and previous != session_id:
+        enqueue_sessions([previous, session_id])
+    else:
+        enqueue_sessions([session_id], days_unchanged=True)

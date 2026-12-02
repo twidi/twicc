@@ -10,7 +10,10 @@ database) and 2 x 10 ms for the daily rows, at each cost-changing slice group.
   notified, then the final database values. The records in ``tests/fixtures/statistics_batch_cost.json``
   were recorded with the code before this change. One consumer runs every batch, as in production:
   the live batches name their changed sessions and take their day costs from its cost cache
-  (``statistics_prepare.CostPartials``), recorded before that cache existed.
+  (``statistics_prepare.CostPartials``), recorded before that cache existed. Recorded again with the tree
+  cache (``statistics_prepare.TreeCache``): a kept tree sums again only the members a batch names, so the
+  ``message_only`` step (a user message, no cost change) no longer writes the unchanged own cost of
+  ``agent-c``; the next full read of its tree (``workflow_runs``) does. Every cost is the same.
 - The budget test pins the statements and the QuerySet compilations of one live batch of a large tree.
 
 Regenerate the fixture after an intended change with ``TWICC_UPDATE_FIXTURES=1``.
@@ -430,9 +433,9 @@ def large_tree(source: Source, members: int) -> None:
 
 # Exact counts of one live batch of a 130-member tree, after two live batches on the same consumer (as in
 # production: the reader thread and the writer thread compile each prepared shape once). Pinned with ``==``.
-# Before (HEAD, same test): 50 statements and 32 compilations. The one compilation left: the queue
-# acknowledgement (a delete).
-BATCH_BUDGET = (31, 1)
+# Before (HEAD, same test): 50 statements and 32 compilations, then 31 and 1 before the tree cache. The one
+# compilation left: the queue acknowledgement (a delete).
+BATCH_BUDGET = (28, 1)
 
 
 def test_live_batch_of_a_large_tree_budget(monkeypatch):
@@ -495,10 +498,15 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
     assert Session.objects.get(pk="big").total_cost == Decimal("2.165000")
     reads = [sql for sql in cost.statements if sql.startswith("SELECT")]
     assert (len(cost.statements), cost.compilations) == BATCH_BUDGET, (cost.sites, "\n".join(cost.statements))
-    # The tree is read once, and the day's costs only for the changed session: no member list read
-    # twice, no read of every cost item of the day (``statistics_prepare.CostPartials``), no read of the
-    # changed session's whole life (``statistics_prepare.OwnCostBases``): its live day, for its own cost
-    # and for the day's cost.
-    assert sum("core_agentlink" in sql for sql in reads) == 1
+    # The kept tree reads the changed session's row only (``statistics_prepare.TreeCache``): no member list,
+    # only the launcher links created since the last batch. The day's costs only for the changed session: no
+    # read of every cost item of the day (``statistics_prepare.CostPartials``), no read of the changed
+    # session's whole life (``statistics_prepare.OwnCostBases``): its live day, for its own cost and for the
+    # day's cost.
+    links, = [sql for sql in reads if "core_agentlink" in sql]
+    assert '"core_agentlink"."id" >' in links
+    assert not any('"parent_session_id" IN' in sql for sql in reads)
+    members, = [sql for sql in reads if '"raw_stale"' in sql]
+    assert members.endswith('"core_session"."id" IN (%s)')
     assert not any('SUM("core_sessionitem"."cost")' in sql for sql in reads)
     assert sum('SUM("U0"."cost")' in sql and "timestamp" in sql for sql in reads) == 2

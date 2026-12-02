@@ -541,17 +541,10 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             envelope = {}
         enrich_previews(envelope, project_id, session_id, run_id)
         stamp_phase_states(envelope)
-        Workflow.objects.update_or_create(
-            run_id=run_id,
-            defaults={
-                "session_id": session_id,
-                "raw_json": orjson.dumps(envelope).decode(),
-            },
-        )
+        from twicc.providers.live_aggregates import upsert_workflow_run
 
-        from twicc.providers.live_aggregates import enqueue_sessions
-
-        enqueue_sessions([session_id], days_unchanged=True)
+        # A run resumed from another session moves its row: both trees are recalculated.
+        upsert_workflow_run(run_id, session_id, orjson.dumps(envelope).decode())
 
     async def _sync_project_and_broadcast(
         self,

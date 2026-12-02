@@ -3384,7 +3384,7 @@ def _apply_upsert_workflow_payload(payload: UpsertWorkflowPayload) -> None:
     payload was rejected, or the run file is an orphan) — same guard as
     subagent creation, to avoid an opaque IntegrityError on the FK.
     """
-    from twicc.core.models import Session, Workflow
+    from twicc.core.models import Session
 
     project_id = (
         Session.objects.filter(id=payload.session_id).values_list("project_id", flat=True).first()
@@ -3414,16 +3414,10 @@ def _apply_upsert_workflow_payload(payload: UpsertWorkflowPayload) -> None:
             envelope = {}
         enrich_previews(envelope, project_id, payload.session_id, payload.run_id)
         stamp_phase_states(envelope)
-        Workflow.objects.update_or_create(
-            run_id=payload.run_id,
-            defaults={
-                "session_id": payload.session_id,
-                "raw_json": orjson.dumps(envelope).decode(),
-            },
-        )
-        from twicc.providers.live_aggregates import enqueue_sessions
+        from twicc.providers.live_aggregates import upsert_workflow_run
 
-        enqueue_sessions([payload.session_id], days_unchanged=True)
+        # A run resumed from another session moves its row: both trees are recalculated.
+        upsert_workflow_run(payload.run_id, payload.session_id, orjson.dumps(envelope).decode())
 
 
 # =============================================================================

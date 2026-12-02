@@ -94,9 +94,11 @@ class StatisticsConsumer:
         # fail after a committed cost slice, and its retry no longer sees those rows as changed.
         self._notify_pending: set[str] = set()
         # The cost of each recent day per session (``statistics_prepare.CostPartials``): used only on the
-        # executor's single worker thread, through ``_read``. It holds the own-cost bases of the tree costs too.
+        # executor's single worker thread, through ``_read``. It holds the own-cost bases and the kept trees of
+        # the tree costs too.
         self.cost_partials = prepare.CostPartials()
-        # A batch failed since the last tree costs: their bases leave at the next one (on the reader thread).
+        # A batch failed since the last tree costs: their bases and kept trees leave at the next one (on the
+        # reader thread).
         self._batch_failed = False
 
     def start(self) -> None:
@@ -149,8 +151,9 @@ class StatisticsConsumer:
         # rows (they read item costs only), then what reads them back: project and workflow
         # costs (from the session costs) and weekly rows (from the daily rows). A changed member's
         # own cost reads its items of the live day only (``statistics_prepare.OwnCostBases``).
+        # A kept tree reads only the members the batch names (``statistics_prepare.TreeCache``).
         tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids, self.cost_partials,
-                                full, batch.day_cost_sessions, self._batch_failed)
+                                full, batch.day_cost_sessions, self._batch_failed, batch.max_id)
         self._batch_failed = False
         # A root queued without days names no session: its tree's members are re-read on every cached day
         # that holds them or where the read of the tree's days finds them.

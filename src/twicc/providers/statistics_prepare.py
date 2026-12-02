@@ -9,14 +9,21 @@ from threading import current_thread, main_thread
 from time import monotonic
 from typing import NamedTuple
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, transaction
-from django.db.models import BooleanField, Count, ExpressionWrapper, OuterRef, Q, Subquery, Sum, Value
-from django.db.models.functions import Lower, TruncDate
+from django.db.models import (
+    BooleanField, CharField, Count, ExpressionWrapper, F, Field, OuterRef, Q, Subquery, Sum, Value,
+)
+from django.db.models.functions import Cast, Lower, TruncDate
 
-from twicc.core.models import DailyActivity, Session, SessionItem, SessionType, StatisticsQueueEntry, Workflow
+from twicc.core.models import (
+    AgentLink, DailyActivity, Session, SessionItem, SessionType, StatisticsQueueEntry, Workflow,
+)
 from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.core.query_hints import unindexed
-from twicc.providers.compute_tree import load_native_tree, native_tree_links, order_native_tree
+from twicc.providers.compute_tree import (
+    NativeTreeError, load_native_tree, native_tree_links, order_native_tree, resolve_native_root,
+)
 from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.live_aggregates import persisted_cost
 from twicc.providers.statistics_queue import take_changed_cost_sessions
@@ -51,12 +58,6 @@ class PreparedTreeCosts(NamedTuple):
 _EXISTING = PreparedValues(
     lambda ids: Session.objects.filter(pk__in=ids).order_by().values_list('id'), ids=PreparedList(str),
 )
-_COST_FIELDS = ('project_id', 'storage_incarnation', 'last_updated_at', 'items_cost_computed_through_at',
-                'self_cost', 'subagents_cost', 'total_cost')
-_MEMBER_ROWS = PreparedValues(
-    lambda ids: Session.objects.filter(pk__in=ids).order_by().values_list('id', 'mtime', *_COST_FIELDS),
-    ids=PreparedList(str),
-)
 _OWN_COSTS = PreparedValues(
     lambda ids: SessionItem.objects.filter(session_id__in=ids, cost__isnull=False).order_by().values(
         'session_id').annotate(own_cost=Sum('cost')).values_list('session_id', 'own_cost'),
@@ -84,7 +85,8 @@ def _surviving_native_trees(root_ids):
 
 
 def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=(), partials: 'CostPartials | None' = None,
-                       unhinted_root_ids=(), day_cost_sessions=(), failed: bool = False) -> PreparedTreeCosts:
+                       unhinted_root_ids=(), day_cost_sessions=(), failed: bool = False,
+                       queued_through: int | None = None) -> PreparedTreeCosts:
     """Use one thread-owned read snapshot, without writer admission.
 
     The statistics executor owns this thread and its Django connection.
@@ -92,8 +94,9 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=(), par
     already restored the marker. Other equal or regressing timestamps retain
     cached own costs.
 
-    Each tree is loaded as :func:`load_native_tree` loads it, with one read of its members' rows (their
-    mtimes and costs) and its validated launcher parents reused for the accumulation.
+    A tree read in full is loaded as :func:`load_native_tree` loads it, with one read of its members' rows (their
+    mtimes and costs) and its validated launcher parents reused for the accumulation. Its changed members are
+    the members whose cost marker is behind their update time, the forced ones and the ones the batch names.
 
     ``partials``: the consumer's cost cache. A changed member's own cost then adds the sum of its cost items
     outside the live UTC day, kept by :class:`OwnCostBases`, to its items of the live day, instead of summing
@@ -101,76 +104,430 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=(), par
     that failed since the last call (``failed``), the notes (:meth:`CostPartials.take_notes`), and the days
     the batch's entries name (``day_cost_sessions``, ``QueueBatch.day_cost_sessions``); in the snapshot, the
     members of ``unhinted_root_ids``, the roots queued without days (any of their items may have changed).
+
+    With ``partials``, a tree read in full stays in its :class:`TreeCache`: a later batch of that root reads
+    only the members it names (``day_cost_sessions``, forced, noted, suspects) and adds their changes up
+    to the root in memory (see :class:`TreeCache` for what reads a tree in full again). ``queued_through``:
+    the last queue entry of the batch (``QueueBatch.max_id``), for the drift report of the periodic rebuild.
     """
     if current_thread() is main_thread():
         raise RuntimeError('Statistics preparation requires a dedicated reader thread')
     if connection.in_atomic_block or not connection.get_autocommit():
         raise RuntimeError('Statistics preparation requires its own read transaction')
     forced = set(force_cost_session_ids)
-    bases = None
+    bases = cache = None
     if partials is not None:
-        bases = partials.bases
+        bases, cache = partials.bases, partials.trees
         bases.begin()
         if failed:
+            # A slice of the batch may be published, or none: the cached stored costs may be wrong either way.
             bases.drop_all()
+            cache.clear()
         partials.take_notes()
         bases.take_hints(day_cost_sessions)
         # A session an entry names on another day than the live one: summed in full while the entry is queued
         # (a retry and a restart see it again), whether or not a stale base was read for it before.
         forced.update(bases.off_day_sessions(day_cost_sessions))
     unhinted = set(unhinted_root_ids)
+    # The sessions whose cost items the batch's entries say changed. ``None`` for a day: an entry of the earlier
+    # queue form, which names no session.
+    named = set(forced)
+    dayless = False
+    for _, sessions in day_cost_sessions:
+        if sessions is None:
+            dayless = True
+        else:
+            named.update(sessions)
     with transaction.atomic():
-        trees, rows, parents = [], {}, {}
-        for root in _surviving_roots(root_ids):
-            tree_members, tree_parents = native_tree_links(root)
-            mtimes = {}
-            for sid, mtime, *values in _MEMBER_ROWS(ids=tree_members):
-                mtimes[sid] = mtime
-                rows[sid] = dict(zip(_COST_FIELDS, values))
-            trees.append(order_native_tree(root, tree_members, tree_parents, mtimes))
-            # Validated per tree: a member's launcher is in its own tree. A member without one attaches to its root.
-            parents.update(tree_parents)
-        members = tuple(dict.fromkeys(sid for tree in trees for sid in tree.member_ids))
+        roots = _surviving_roots(root_ids)
+        if cache is None:
+            trees = {root: _read_tree(root) for root in roots}
+        else:
+            cache.follow()
+            for root in root_ids:
+                if root not in roots or root in unhinted or dayless:
+                    cache.drop(root)
+            trees = cache.load(roots, named, queued_through)
+        members = tuple(dict.fromkeys(sid for tree in trees.values() for sid in tree.member_ids))
         if bases is not None:
-            bases.drop(sid for tree in trees if tree.root_id in unhinted for sid in tree.member_ids)
+            bases.drop(sid for root, tree in trees.items() if root in unhinted for sid in tree.member_ids)
             # A member whose base left after a cost was read with it may have stored a wrong cost: summed again.
             forced.update(bases.suspects(members))
-        changed = tuple(sid for sid in members if (
-            sid in forced
-            or rows[sid]['items_cost_computed_through_at'] is None
-            or rows[sid]['last_updated_at'] is None
-            or rows[sid]['last_updated_at'] > rows[sid]['items_cost_computed_through_at']
-        ))
+            named.update(forced)
+        if cache is not None:
+            # A changed member of a kept tree has its row read again; a missing row (a deleted member) reads its tree.
+            trees = cache.refresh(trees, named)
+        changed = tuple(sid for tree in trees.values() for sid in tree.member_ids if tree.changed(sid, named))
         if bases is None:
             sums = dict(_OWN_COSTS(ids=changed))
-            summed = {sid: persisted_cost(sums.get(sid)) for sid in changed}
+            own = {sid: persisted_cost(sums.get(sid)) for sid in changed}
         else:
-            summed = bases.own_costs(changed, {sid: rows[sid]['items_cost_computed_through_at'] for sid in changed},
-                                     forced)
-        own = {sid: summed[sid] if sid in summed else persisted_cost(rows[sid]['self_cost']) for sid in members}
+            # Only a missing marker matters to the bases (the whole life is summed).
+            markers = {sid: None if read.unmarked else True for tree in trees.values() for sid, read in tree.read.items()}
+            own = bases.own_costs(changed, {sid: markers[sid] for sid in changed}, forced)
         updates = tuple(PreparedOwnCost(
-            sid, rows[sid]['last_updated_at'], own[sid], rows[sid]['storage_incarnation'],
-        ) for sid in changed)
+            sid, _stored_datetime(trees[root].read[sid].updated), own[sid], trees[root].rows[sid].storage_incarnation,
+        ) for root in trees for sid in trees[root].member_ids if sid in own)
         costs = []
-        for tree in trees:
-            descendants = dict.fromkeys(tree.member_ids)
-            for sid in tree.ordered_source_ids:
-                subagents = descendants[sid]
-                total = (own[sid] or Decimal(0)) + (subagents or Decimal(0))
-                values = (own[sid], persisted_cost(subagents), persisted_cost(total) if total > 0 else None)
-                # Only this consumer writes these columns: a session whose stored costs already
-                # match needs no write (most of a large tree, at each batch).
-                if values != (rows[sid]['self_cost'], rows[sid]['subagents_cost'], rows[sid]['total_cost']):
-                    costs.append(SessionCosts(sid, *values, rows[sid]['storage_incarnation']))
-                if sid != tree.root_id:
-                    # Unlinked components attach once to the native root. Known
-                    # launcher descendants accumulate into their direct parent.
-                    parent = parents.get(sid, tree.root_id)
-                    if own[sid] is not None or subagents is not None:
-                        descendants[parent] = (descendants[parent] or Decimal(0)) + total
-        projects = tuple(sorted({row['project_id'] for row in rows.values()}))
-        workflows = tuple(row[0] for row in _WORKFLOWS(ids=members))
+        for tree in trees.values():
+            costs.extend(tree.accumulate(own))
+        projects = tuple(sorted({row.project_id for tree in trees.values() for row in tree.rows.values()}))
+        workflows = tuple(sorted({pk for tree in trees.values() for pk in tree.workflows}))
+        if cache is not None:
+            cache.loaded(trees)
     return PreparedTreeCosts(updates, tuple(costs), projects, workflows)
+
+
+# ---------------------------------------------------------------------------
+# The structure and the stored costs of each recently used tree
+# ---------------------------------------------------------------------------
+
+#: The trees :class:`TreeCache` keeps, the least recently used leaving first.
+COST_TREE_LIMIT = 64
+
+
+class _MemberRow(NamedTuple):
+    """A member's columns that the tree costs keep: its project, its identity, and its stored costs."""
+    project_id: str
+    storage_incarnation: str | None
+    self_cost: Decimal | None
+    subagents_cost: Decimal | None
+    total_cost: Decimal | None
+
+
+class _ReadRow(NamedTuple):
+    """What a read of a member adds for the batch that read it."""
+    stale: bool  # Its cost marker is unset, or behind its update time (its own cost is summed again).
+    unmarked: bool  # Its cost marker is unset: its whole life is summed.
+    updated: str | None  # ``last_updated_at`` as stored: the marker its own cost update writes (:func:`_stored_datetime`).
+
+
+def _lean_members(ids):
+    """The tree costs' columns of the listed members, without any Django conversion (:func:`_read_members`).
+
+    Each computed column takes a plain ``Field``: Django then applies no converter (``float()``, ``int()``) to it,
+    and SQLite returns it as stored (a cost as a float, a flag as 0 or 1, the update time as text).
+    """
+    stale = Q(last_updated_at__isnull=True) | Q(items_cost_computed_through_at__isnull=True) | Q(
+        last_updated_at__gt=F('items_cost_computed_through_at'))
+    raw = {f'raw_{field}': ExpressionWrapper(F(field), output_field=Field())
+           for field in ('self_cost', 'subagents_cost', 'total_cost')}
+    # Django stores a datetime as UTC text that sorts in time order: SQLite compares the update time and the marker.
+    return Session.objects.filter(pk__in=ids).order_by().annotate(
+        raw_stale=ExpressionWrapper(stale, output_field=Field()),
+        raw_unmarked=ExpressionWrapper(Q(items_cost_computed_through_at__isnull=True), output_field=Field()),
+        # As text: a plain datetime column would be parsed by ``sqlite3`` for every member (its declared type).
+        raw_updated=Cast('last_updated_at', CharField()),
+        **raw,
+    ).values_list('id', 'project_id', 'storage_incarnation', 'mtime', 'raw_stale', 'raw_unmarked', 'raw_updated',
+                  'raw_self_cost', 'raw_subagents_cost', 'raw_total_cost')
+
+
+_LEAN_MEMBERS = PreparedValues(_lean_members, ids=PreparedList(str))
+# New launcher links and workflows since the last tree costs (both tables are ``AUTOINCREMENT``: SQLite gives
+# their ids in commit order, a write lock at a time, and never reuses one).
+_LAST_LINK = PreparedValues(lambda: AgentLink.objects.order_by('-id').values_list('id')[:1])
+_NEW_LINKS = PreparedValues(lambda after: AgentLink.objects.filter(id__gt=after).order_by().values_list(
+    'id', 'agent_id'), after=987_654_321)
+_LAST_WORKFLOW = PreparedValues(lambda: Workflow.objects.order_by('-id').values_list('id')[:1])
+_NEW_WORKFLOWS = PreparedValues(lambda after: Workflow.objects.filter(id__gt=after).order_by().values_list(
+    'id', 'session_id'), after=987_654_321)
+_QUEUED_ROOTS = PreparedValues(lambda after: StatisticsQueueEntry.objects.filter(id__gt=after).order_by().values_list(
+    'root_session_id'), after=987_654_321)
+_COST_COLUMNS = tuple(Session._meta.get_field(name) for name in ('self_cost', 'subagents_cost', 'total_cost'))
+if len({(field.max_digits, field.decimal_places) for field in _COST_COLUMNS}) != 1:
+    raise ImproperlyConfigured('The session cost columns must share one decimal shape (_stored_cost)')
+_COST_PLACES = Decimal(1).scaleb(-_COST_COLUMNS[0].decimal_places)
+_COST_DIGITS = _COST_COLUMNS[0].context
+
+
+def _stored_cost(value) -> Decimal | None:
+    """A session cost column's raw value as Django returns it (``DatabaseOperations.get_decimalfield_converter``:
+    15 significant digits of the float SQLite stores, quantized to the column's places), without its call chain."""
+    if value is None:
+        return None
+    exact = _FLOAT_SUM.create_decimal_from_float(value) if isinstance(value, float) else Decimal(value)
+    return exact.quantize(_COST_PLACES, context=_COST_DIGITS)
+
+
+def _stored_datetime(value) -> datetime | None:
+    """A datetime column's raw value as Django returns it (``DatabaseOperations.convert_datetimefield_value``)."""
+    return None if value is None else connection.ops.convert_datetimefield_value(value, None, connection)
+
+
+def _read_members(ids) -> dict[str, tuple[float, _MemberRow, _ReadRow]]:
+    """Each listed member that exists: its mtime, its kept columns, and what its read adds, in one statement.
+
+    Decimals converted as Django converts them; the update time stays raw, converted for a changed member only.
+    """
+    return {sid: (mtime, _MemberRow(project, incarnation, _stored_cost(own), _stored_cost(subagents),
+                                    _stored_cost(total)), _ReadRow(bool(stale), bool(unmarked), updated))
+            for sid, project, incarnation, mtime, stale, unmarked, updated, own, subagents, total
+            in _LEAN_MEMBERS(ids=ids)}
+
+
+class _Tree:
+    """One native tree's structure and its members' stored costs, read in full in a batch's snapshot.
+
+    ``rows`` holds what each member's cost columns store: as read, then as the batch publishes them (only the
+    statistics consumer writes these columns). ``sums`` holds each member's exact total as its launcher parent
+    adds it (``None``: no cost at all, nothing added). ``read``: the members read in the current batch.
+    """
+    __slots__ = ('built_at', 'children', 'dirty', 'full', 'member_ids', 'ordered', 'parents', 'position', 'read',
+                 'root_id', 'rows', 'sums', 'workflows')
+
+    def __init__(self, root_id: str, members, launchers: dict[str, str], read: dict, workflows, built_at: float):
+        mtimes = {sid: values[0] for sid, values in read.items()}
+        native = order_native_tree(root_id, members, launchers, mtimes)
+        self.root_id = root_id
+        self.member_ids = native.member_ids
+        self.ordered = native.ordered_source_ids  # Deepest launcher children first, the root last.
+        self.position = {sid: index for index, sid in enumerate(self.ordered)}
+        # A member's launcher is in its own tree (validated); an unlinked component attaches once to the root.
+        self.parents = {sid: launchers.get(sid, root_id) for sid in self.member_ids if sid != root_id}
+        self.children: dict[str, list[str]] = {}
+        for sid, parent in self.parents.items():
+            self.children.setdefault(parent, []).append(sid)
+        self.rows = {sid: values[1] for sid, values in read.items()}
+        self.read = {sid: values[2] for sid, values in read.items()}
+        self.sums: dict[str, Decimal | None] = {}
+        self.workflows = set(workflows)
+        self.dirty: set[str] = set()  # Members noted since the batch that kept the tree: read again at its next use.
+        self.full = True  # Read in full by the current batch (every member accumulated).
+        self.built_at = built_at
+
+    def changed(self, sid: str, named) -> bool:
+        """Whether the batch sums ``sid``'s own cost again."""
+        return sid in named or (sid in self.read and (self.full and self.read[sid].stale or sid in self.dirty))
+
+    def accumulate(self, own: dict[str, Decimal | None]) -> list[SessionCosts]:
+        """Add the own costs up to the root, deepest first; the members whose stored costs change.
+
+        ``own``: the batch's own costs (every other member keeps its stored one). A tree read in full adds up
+        every member; a kept tree only the changed members and their launcher ancestors, from the other
+        members' kept sums. The sums are exact (6-place decimals), whatever their order.
+        """
+        if self.full:
+            nodes = self.ordered
+        else:
+            closed = set()
+            for sid in own.keys() & self.rows.keys():
+                while sid not in closed:
+                    closed.add(sid)
+                    if sid == self.root_id:
+                        break
+                    sid = self.parents[sid]
+            nodes = sorted(closed, key=self.position.__getitem__)
+        costs = []
+        for sid in nodes:
+            row = self.rows[sid]
+            mine = own.get(sid, row.self_cost)
+            subagents = None
+            for child in self.children.get(sid, ()):
+                part = self.sums[child]
+                if part is not None:
+                    subagents = part if subagents is None else subagents + part
+            total = (mine or Decimal(0)) + (subagents or Decimal(0))
+            self.sums[sid] = total if mine is not None or subagents is not None else None
+            # Only this consumer writes these columns: a session whose stored costs already
+            # match needs no write (most of a large tree, at each batch).
+            if (mine, subagents, total if total > 0 else None) != (row.self_cost, row.subagents_cost, row.total_cost):
+                values = (mine, persisted_cost(subagents), persisted_cost(total) if total > 0 else None)
+                costs.append(SessionCosts(sid, *values, row.storage_incarnation))
+                self.rows[sid] = row._replace(self_cost=values[0], subagents_cost=values[1], total_cost=values[2])
+            elif sid in own:
+                self.rows[sid] = row._replace(self_cost=mine)
+        return costs
+
+
+def _read_tree(root: str, built_at: float = 0.0) -> _Tree:
+    """Read a tree in full in the caller's snapshot: its members, launchers, rows and workflows."""
+    members, launchers = native_tree_links(root)
+    return _Tree(root, members, launchers, _read_members(members), (row[0] for row in _WORKFLOWS(ids=members)),
+                 built_at)
+
+
+def _native_root_or_none(session_id: str) -> str | None:
+    try:
+        return resolve_native_root(session_id)
+    except (Session.DoesNotExist, NativeTreeError):
+        return None
+
+
+class TreeCache:
+    """The structure and the stored costs of the recently used trees, so that a batch reads only the members
+    its entries name, not every member of its tree: about 33 µs per member (9-11 ms for a 290-member tree,
+    at every batch) for the launcher links, the member rows and the workflows.
+
+    A tree is read in full (links, rows, workflows) the first time a batch uses it; later batches read the
+    rows of the members they name (live hints, forced, noted, suspect, summed again in full), sum those
+    members' own costs, and add them up to the root over the kept sums (:meth:`_Tree.accumulate`). The kept
+    stored costs stay right: only the statistics consumer writes them, and it keeps what it publishes.
+
+    A tree is read in full again when its structure can have changed, every signal read in the batch's
+    snapshot or taken before it:
+
+    - a root queued without days: any session change (project, parent, type, visibility, identity, a
+      deleted member), a compute completion, a rollout migration (``unhinted``); an entry of the earlier
+      queue form (no session named);
+    - a new launcher link whose launched session is a kept member (:meth:`follow`: a link spawned or recovered
+      by any write path, read by id since the last batch). Links are deleted only by a compute (whose
+      completion queues the root without days), a rollout migration, and with their session;
+    - a named session that no kept member is: resolved to its native root (a new member with its first cost);
+    - a changed member whose row is gone (a deleted member);
+    - :data:`COST_PARTIAL_REBUILD_SECONDS` after its last full read: the full read reports, as one warning, a
+      kept structure or stored cost that differed (a write path that signalled nothing), and publishes the
+      right values (it compares them with the stored ones);
+    - a failed batch, notes too many to keep, a restart: every tree.
+
+    A new member without any cost changes no cost: its tree reads it with its first cost, which a hint names.
+    A new workflow of a kept member joins its tree (:meth:`follow`); a workflow moved to another session
+    (``update_or_create`` of the same run) is seen at the next full read. The noted sessions
+    (``statistics_queue.note_changed_cost_sessions``) of a kept tree are read again at its next use.
+
+    Threading: owned by :class:`CostPartials` (``trees``), used only on the statistics reader thread.
+    """
+
+    def __init__(self, *, clock=monotonic, limit: int = COST_TREE_LIMIT):
+        self._clock = clock
+        self._limit = limit
+        self._trees: OrderedDict[str, _Tree] = OrderedDict()
+        self._roots: dict[str, str] = {}  # Kept member -> its root.
+        self._links: int | None = None  # The last launcher link id followed (``None`` while nothing is kept).
+        self._workflows: int | None = None
+
+    def roots(self) -> tuple[str, ...]:
+        """The kept roots, the least recently used first."""
+        return tuple(self._trees)
+
+    def clear(self) -> None:
+        self._trees.clear()
+        self._roots.clear()
+        self._links = self._workflows = None
+
+    def drop(self, root: str) -> None:
+        tree = self._trees.pop(root, None)
+        if tree is not None:
+            for sid in tree.member_ids:
+                if self._roots.get(sid) == root:
+                    del self._roots[sid]
+
+    def noted(self, session_ids) -> None:
+        """Sessions whose cost items changed outside the queue (``None``: too many to keep)."""
+        if session_ids is None:
+            self.clear()
+            return
+        for sid in session_ids:
+            root = self._roots.get(sid)
+            if root is not None:
+                self._trees[root].dirty.add(sid)
+
+    def follow(self) -> None:
+        """In the batch's snapshot: the launcher links and workflows created since the last call."""
+        if self._links is None:
+            if self._trees:
+                raise RuntimeError('Tree cache without a followed link id')
+            self._links = next((row[0] for row in _LAST_LINK()), 0)
+            self._workflows = next((row[0] for row in _LAST_WORKFLOW()), 0)
+            return
+        for pk, agent in _NEW_LINKS(after=self._links):
+            self._links = max(self._links, pk)
+            root = self._roots.get(agent)
+            if root is not None:
+                self.drop(root)  # A new launcher for a kept member: its tree's structure changed.
+        for pk, session in _NEW_WORKFLOWS(after=self._workflows):
+            self._workflows = max(self._workflows, pk)
+            root = self._roots.get(session)
+            if root is not None:
+                self._trees[root].workflows.add(pk)
+
+    def load(self, roots, named, queued_through: int | None = None) -> dict[str, _Tree]:
+        """In the batch's snapshot: each root's tree, kept or read in full."""
+        now = self._clock()
+        trees = {}
+        for root in roots:
+            tree = self._trees.get(root)
+            if tree is not None and now - tree.built_at >= COST_PARTIAL_REBUILD_SECONDS:
+                fresh = _read_tree(root, now)
+                self._report(tree, fresh, queued_through)
+                tree = fresh
+            elif tree is None:
+                tree = _read_tree(root, now)
+            else:
+                tree.full = False
+                tree.read = {}
+            trees[root] = tree
+        # A named session that no tree of the batch holds: a new member of a kept tree with its first cost.
+        known = {sid for tree in trees.values() for sid in tree.member_ids}
+        for sid in sorted(set(named) - known):
+            root = _native_root_or_none(sid)
+            if root in trees and not trees[root].full:
+                trees[root] = _read_tree(root, now)
+                known.update(trees[root].member_ids)
+            elif root is not None:
+                self.drop(root)  # Kept outside the batch: read in full at its next use.
+        return trees
+
+    def refresh(self, trees: dict[str, _Tree], named) -> dict[str, _Tree]:
+        """Read again the rows of each kept tree's changed members; a tree with a gone member is read in full."""
+        wanted = {root: {sid for sid in tree.member_ids if sid in named or sid in tree.dirty}
+                  for root, tree in trees.items() if not tree.full}
+        ids = sorted(sid for sids in wanted.values() for sid in sids)
+        read = _read_members(ids) if ids else {}
+        now = self._clock()
+        for root, sids in wanted.items():
+            tree = trees[root]
+            if sids - read.keys():
+                trees[root] = _read_tree(root, now)
+                continue
+            for sid in sids:
+                _, row, tree.read[sid] = read[sid]
+                tree.rows[sid] = row
+        return trees
+
+    def loaded(self, trees: dict[str, _Tree]) -> None:
+        """After the batch's accumulation, in its snapshot: keep its trees, as the batch publishes them."""
+        for root, tree in trees.items():
+            if tree.full:
+                self.drop(root)
+                self._trees[root] = tree
+                for sid in tree.member_ids:
+                    self._roots[sid] = root
+            tree.dirty = set()
+            tree.read = {}
+            self._trees.move_to_end(root)
+        while len(self._trees) > self._limit:
+            self.drop(next(iter(self._trees)))
+
+    @staticmethod
+    def _report(kept: _Tree, fresh: _Tree, queued_through: int | None) -> None:
+        """Warn about the members of a tree read again after the rebuild delay whose kept structure or stored
+        costs differed from the full read, before any accumulation. Expected, not reported: a new member without
+        stored cost (not kept until its first cost is published), a member noted since (a deleted one), a change
+        still queued or noted."""
+        def state(tree, sid):
+            row = tree.rows.get(sid)
+            return None if row is None else (tree.parents.get(sid), row)
+
+        differing = sorted(sid for sid in kept.rows.keys() | fresh.rows.keys()
+                           if state(kept, sid) != state(fresh, sid)
+                           and not (sid not in kept.rows and fresh.rows[sid][2:] == (None, None, None)))
+        if not differing:
+            return
+        from twicc.providers.statistics_queue import peek_changed_cost_sessions
+
+        noted = peek_changed_cost_sessions()
+        queued = {row[0] for row in _QUEUED_ROOTS(after=queued_through or 0)}
+        if noted is None or fresh.root_id in queued:
+            logger.debug('Statistics tree cache of %s: %d sessions differed, with changes still queued',
+                         fresh.root_id, len(differing))
+            return
+        differing = [sid for sid in differing if sid not in noted and sid not in kept.dirty]
+        if differing:
+            logger.warning(
+                'Statistics tree cache of %s: %d of %d members differed from a full read (structure or stored '
+                'costs), e.g. %s: a write path changed the tree without a signal', fresh.root_id, len(differing),
+                len(fresh.rows), differing[:5])
 
 
 class ActivityValues(NamedTuple):
@@ -445,6 +802,8 @@ class CostPartials:
         self._reading = False
         # Each changed session's cost outside the live day, for the tree costs: fed by the same notes.
         self.bases = OwnCostBases(clock=clock, today=self._today)
+        # The structure and stored costs of the recently used trees, for the tree costs: fed by the same notes.
+        self.trees = TreeCache(clock=clock)
 
     def days(self) -> tuple[date, ...]:
         """The cached days, the least recently used first."""
@@ -471,12 +830,13 @@ class CostPartials:
 
     def _take_notes(self) -> None:
         """Give the notes landed until now to every cached day: before any day can leave the cache, so a
-        day that leaves keeps the keys of its notes to publish again. And to the own-cost bases."""
+        day that leaves keeps the keys of its notes to publish again. And to the own-cost bases and the trees."""
         changed = take_changed_cost_sessions()
         if changed is None:
             self.bases.drop_all()
         else:
             self.bases.drop(changed)
+        self.trees.noted(changed)
         for cached in self._days.values():
             if changed is None:
                 cached.reread = True
