@@ -130,12 +130,13 @@ print(db.connection is None)
         [sys.executable, "-c", script], check=True, capture_output=True, text=True,
         env={**os.environ, "TWICC_SQLITE_STANDARD_MIGRATIONS": opt_out},
     )
-    expected = "django.db.backends.sqlite3" if opt_out == "1" else "twicc.db.backends.sqlite3"
+    expected = "twicc.db.backends.runtime" if opt_out == "1" else "twicc.db.backends.sqlite3"
     assert result.stdout.splitlines() == [expected, "True"]
 
 
 def test_test_settings_select_standard_backend():
-    assert connections["default"].settings_dict["ENGINE"] == "django.db.backends.sqlite3"
+    # The runtime backend: Django's SQLite backend without debug query recording.
+    assert connections["default"].settings_dict["ENGINE"] == "twicc.db.backends.runtime"
 
 
 @pytest.fixture

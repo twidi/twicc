@@ -317,7 +317,8 @@ CHANNEL_LAYERS = {
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.sqlite3",
+        # Django's SQLite backend, minus the per-query recording of debug mode.
+        "ENGINE": "twicc.db.backends.runtime",
         "NAME": get_db_path(),
         "OPTIONS": {
             "timeout": 30,
