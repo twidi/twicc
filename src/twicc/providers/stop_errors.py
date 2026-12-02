@@ -193,3 +193,31 @@ def codex_stop_error(info: object, *, unauthorized: bool = False) -> str:
         if isinstance(variant, str) and variant in _CODEX_CONNECTION_VARIANTS:
             return UNAVAILABLE
     return PROVIDER
+
+
+# --- Auto-resume ---------------------------------------------------------------
+#
+# A ``limit`` stop can be a rate or quota limit (it heals with time: TwiCC may
+# resume the turn on its own) or a spend or billing limit (it costs money: only
+# the user decides). The categories above stay unchanged (timeline speech spec);
+# these helpers tell the money kinds apart for the auto-resume design
+# (``docs/plans/2026-12-02-provider-error-auto-resume-design.md`` §4.4).
+
+_CLAUDE_RESUME_BLOCKED = frozenset({"billing_error"})
+_CODEX_RESUME_BLOCKED = frozenset({
+    "sessionBudgetExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+})
+
+
+def claude_resume_blocked(error: object) -> bool:
+    """Tell whether a Claude CLI ``error`` value is a spend or billing limit."""
+    return isinstance(error, str) and error in _CLAUDE_RESUME_BLOCKED
+
+
+def codex_resume_blocked(info: object) -> bool:
+    """Tell whether a Codex ``codex_error_info`` is a spend or budget limit."""
+    value = _normalize_codex_info(info)
+    return isinstance(value, str) and value in _CODEX_RESUME_BLOCKED

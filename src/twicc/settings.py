@@ -423,6 +423,13 @@ PROCESS_TIMEOUT_ASSISTANT_TURN = 3 * 60 * 60  # 3 hours - no activity from agent
 # both at startup (for sessions with persisted crons) and when recurring crons expire.
 CRON_AUTO_RESTART = os.environ.get("TWICC_NO_CRON_RESTART", "").strip().lower() not in ("1", "true", "yes")
 
+# Auto-resume after a provider error
+# Set TWICC_NO_AUTO_RESUME=1 to never resume a session on its own after a turn
+# ended on a rate limit, a quota or a provider outage. devctl sets it in
+# worktrees: they copy the DB and share the provider homes, so they would
+# resume the main instance's sessions too.
+AUTO_RESUME = os.environ.get("TWICC_NO_AUTO_RESUME", "").strip().lower() not in ("1", "true", "yes")
+
 # Codex plugin install
 # Set TWICC_NO_CODEX_PLUGIN=1 to skip ``ensure_twicc_plugin_installed`` at Codex
 # orchestrator start. ``<codex home>/config.toml`` is global to a home and already

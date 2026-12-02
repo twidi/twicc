@@ -39,6 +39,10 @@ whose ``kind`` matches one of the supported update actions:
   Applies ordered free-form JSON annotation operations, writes the final
   annotations object under the DB write lock, and broadcasts
   ``session_updated``.
+- ``kind="session:cancel_auto_resume"`` →
+  :func:`cancel_session_auto_resume_from_payload`. Clears the session's
+  auto-resume series after a provider error (column and timer); reports
+  whether one existed.
 
 The functions do NOT raise for business-rule errors (missing session,
 provider disabled, etc.); they return an :class:`UpdateSessionResult` with
@@ -1050,6 +1054,57 @@ async def update_session_tree_detached_from_payload(payload: dict) -> UpdateSess
         provider=provider.value,
         project_id=session.project_id,
         errors=None,
+    )
+
+
+class CancelAutoResumeResult(NamedTuple):
+    """What :func:`cancel_session_auto_resume_from_payload` returns.
+
+    Same id fields as :class:`UpdateSessionResult`, plus ``status_extra``:
+    ``{"cancelled": bool}`` tells whether a series existed. The failure path
+    returns the guard's ``UpdateSessionResult`` unchanged; the watcher reads
+    both shapes through ``getattr``.
+    """
+
+    success: bool
+    session_id: str | None
+    provider: str | None
+    project_id: str | None
+    errors: list[UpdateSessionError] | None
+    status_extra: dict | None = None
+
+
+async def cancel_session_auto_resume_from_payload(payload: dict):
+    """Drop-file glue for ``kind="session:cancel_auto_resume"``.
+
+    Looks up the session via the standard guards, then clears its auto-resume
+    series (column and timer) through :func:`twicc.agent.auto_resume.cancel_and_clear`,
+    which broadcasts the row when a series existed. A session without series
+    succeeds too, with ``cancelled`` false.
+    """
+    from twicc.agent.auto_resume import cancel_and_clear
+
+    session_id = payload.get("session_id")
+    if not session_id:
+        return UpdateSessionResult(False, None, None, None, [
+            UpdateSessionError("session_id", "missing", "session_id is required"),
+        ])
+
+    session, _project, provider, error = await _lookup_session_for_update(session_id)
+    if error is not None:
+        return error
+
+    cancelled = await cancel_and_clear(session_id)
+
+    logger.info("[cancel_session_auto_resume] session=%s cancelled=%s", session_id, cancelled)
+
+    return CancelAutoResumeResult(
+        success=True,
+        session_id=session_id,
+        provider=provider.value,
+        project_id=session.project_id,
+        errors=None,
+        status_extra={"cancelled": cancelled},
     )
 
 

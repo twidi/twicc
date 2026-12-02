@@ -85,6 +85,20 @@ def _reset_monitors_for_tests() -> None:
     _managers_with_monitors.clear()
 
 
+def _cancel_auto_resume_on_stop(session_id: str, reason: str) -> None:
+    """A user stop (manual, force, archived) ends any auto-resume series, even of a dead agent.
+
+    Called before the early returns of :meth:`BaseAgentManager.kill_agent` and
+    :meth:`BaseAgentManager.hard_kill_agent` (design 2026-12-02 §4.7).
+    """
+    from .states import DELIBERATE_STOP_REASONS
+
+    if reason in DELIBERATE_STOP_REASONS:
+        from twicc.agent import auto_resume
+
+        auto_resume.cancel(session_id)
+
+
 class BaseAgentManager:
     """Provider-agnostic manager for a fleet of agents.
 
@@ -243,6 +257,7 @@ class BaseAgentManager:
 
     async def kill_agent(self, session_id: str, reason: str = "manual") -> bool:
         """Stop one agent. Returns ``True`` if a kill was actually issued."""
+        _cancel_auto_resume_on_stop(session_id, reason)
         with provider_log_context(self.provider):
             async with self._lock:
                 agent = self._agents.get(session_id)
@@ -287,6 +302,7 @@ class BaseAgentManager:
         and runs the forced teardown (``interrupt_or_kill`` sees ``_force_kill``
         set and skips the grace window).
         """
+        _cancel_auto_resume_on_stop(session_id, reason)
         with provider_log_context(self.provider):
             agent = self._agents.get(session_id)
             if agent is None or agent.state == AgentState.DEAD:

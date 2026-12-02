@@ -323,6 +323,7 @@ class BaseAgent(StopOriginMixin):
         self._completion_endings: dict[str, EndingContext] = {}
         # The stop category noted for the open turn: (turn id, category). Read once, when the turn closes.
         self._completion_stop_error_note: tuple[str, str | None] | None = None
+        self._completion_resume_blocked_note: tuple[str, bool] | None = None
         self._completion_boundary_times: dict[str, datetime] = {}
         self._completion_ending_results: dict[str, EndingResolution] = {}
         self._completion_cancel_callback: Callable | None = None
@@ -713,9 +714,10 @@ class BaseAgent(StopOriginMixin):
         self._completion_clear_tool_refs()
         self._completion_cancel_pending_ending(outcome)
         # Take the category while the turn is still open: the note names the open turn.
+        resume_blocked = self._completion_take_resume_blocked(outcome)
         stop_error = self._completion_take_stop_error(outcome)
         snapshot = self.completion_controller.terminate(outcome, asyncio.get_running_loop().time(),
-                                                        stop_error=stop_error)
+                                                        stop_error=stop_error, resume_blocked=resume_blocked)
         self._cancel_completion_timer()
         if snapshot is not None:
             self._completion_boundary_times.setdefault(snapshot.turn_id, timezone.now())
@@ -728,11 +730,14 @@ class BaseAgent(StopOriginMixin):
             return None
         return controller.snapshot().turn_id
 
-    def _completion_note_stop_error(self, category: str | None, *, replace: bool = True) -> None:
+    def _completion_note_stop_error(self, category: str | None, *, replace: bool = True,
+                                    resume_blocked: bool = False) -> None:
         """Bind a stop category to the open turn (spec 2026-11-21 error stops §5.3).
 
         The note names the turn: a later turn never reads it. No open turn: nothing to bind.
         ``replace=False`` keeps a note already bound to the same turn (the first, more precise cause wins).
+        ``resume_blocked`` marks a spend or billing limit that only the user may resume (auto-resume
+        design 2026-12-02 §4.4); it travels with the category.
         """
         turn_id = self._completion_open_turn_id()
         if turn_id is None:
@@ -741,6 +746,15 @@ class BaseAgent(StopOriginMixin):
         if not replace and note is not None and note[0] == turn_id:
             return
         self._completion_stop_error_note = (turn_id, category)
+        self._completion_resume_blocked_note = (turn_id, bool(resume_blocked))
+
+    def _completion_take_resume_blocked(self, outcome: str) -> bool:
+        """Clear the resume-block note and return it for a ``provider_error`` close of its own turn."""
+        note = getattr(self, "_completion_resume_blocked_note", None)
+        self._completion_resume_blocked_note = None
+        if outcome != "provider_error" or note is None:
+            return False
+        return note[0] == self._completion_open_turn_id() and note[1]
 
     def _crash_stop_error(self, exit_status: int | None = None) -> str | None:
         """``crash`` for a death nobody asked for, else ``None`` (spec 2026-11-21 error stops §5.5).
@@ -980,7 +994,8 @@ class BaseAgent(StopOriginMixin):
         payload = {**evidence, "background_work": self.background_work_snapshot(), "candidate": candidate._asdict(),
             "awaiting_inference": True,
             "input_context": input_context, "boundary_refs": self._timeline_refs_for_turn(snapshot),
-            "snapshot": {**{key: value for key, value in snapshot._asdict().items() if key != "stop_error"},
+            "snapshot": {**{key: value for key, value in snapshot._asdict().items()
+                            if key not in ("stop_error", "resume_blocked")},
                          "first_ref": snapshot.first_ref._asdict() if snapshot.first_ref else None,
                          "final_refs": [ref._asdict() for ref in snapshot.final_refs]},
             "run_id": snapshot.run_id, "turn_id": snapshot.turn_id, "source_floor": floor,

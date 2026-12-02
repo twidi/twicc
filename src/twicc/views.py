@@ -1953,6 +1953,25 @@ async def session_archive_hidden_descendants(request, project_id, session_id):
     return JsonResponse({"archived": archived, "failed": failed})
 
 
+async def session_auto_resume_cancel(request, project_id, session_id):
+    """POST /api/projects/<id>/sessions/<session_id>/auto-resume/cancel/
+
+    Cancel the session's auto-resume series after a provider error (column and
+    timer). ``cancel_and_clear`` broadcasts ``session_updated`` when a series
+    existed. Response: ``{"cancelled": bool}``, false when there was none.
+    Design: docs/plans/2026-12-02-provider-error-auto-resume-design.md, §4.7.
+    """
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+
+    session = await _resolve_session_or_404(session_id, project_id, None)
+
+    from twicc.agent.auto_resume import cancel_and_clear
+
+    cancelled = await cancel_and_clear(session.id)
+    return JsonResponse({"cancelled": cancelled})
+
+
 async def session_workflows(request, project_id, session_id):
     """GET /api/projects/<id>/sessions/<session_id>/workflows/
 

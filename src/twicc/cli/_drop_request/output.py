@@ -37,7 +37,8 @@ _SHARE_ID_FIELDS = ("share_id",)
 _READ_FIELDS = ("session_id", "provider", "agent_state", "pending_requests")
 
 # Present on some results, absent on others; never invented as ``null``.
-_OPTIONAL_FIELDS = ("last_line", "wait_token")
+# ``cancelled`` is ``update-session cancel-auto-resume``'s: whether a series existed.
+_OPTIONAL_FIELDS = ("last_line", "wait_token", "cancelled")
 
 
 def build_final(outcome, *, request_uuid: str, timeout: int) -> dict:

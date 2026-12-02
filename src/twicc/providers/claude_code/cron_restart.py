@@ -439,7 +439,8 @@ async def _restart_session_crons(
         )
 
         try:
-            await manager.send_to_session(**restart_data, text=message, cancel_cron_restart=False)
+            await manager.send_to_session(**restart_data, text=message, cancel_cron_restart=False,
+                                          keep_auto_resume=True)
 
             process = manager._agents.get(session_id)
             if process is None:

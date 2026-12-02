@@ -3299,6 +3299,9 @@ def _apply_delete_sessions_payload(payload: DeleteSessionsPayload) -> list[str]:
         # Their question rows go by cascade: drop their live entries at the same commit.
         from twicc.core.services.question_live_set import drop_sessions_on_commit
         drop_sessions_on_commit(ids | missing_ids)
+        # Their auto-resume timers go with the rows.
+        from twicc.agent.auto_resume import forget_on_commit
+        forget_on_commit(ids | missing_ids)
         Session.objects.filter(id__in=ids).delete()
         TimelineEvent.objects.filter(session_id__in=ids | missing_ids).delete()
         LogicalTurn.objects.filter(session_id__in=ids | missing_ids).delete()

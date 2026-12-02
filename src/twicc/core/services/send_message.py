@@ -86,7 +86,7 @@ async def send_message_from_drop_payload(payload: dict) -> SendMessageResult:
 
 
 async def send_message_to_session_from_payload(
-    payload: dict, *, release_refs_on_outcome: bool = False,
+    payload: dict, *, release_refs_on_outcome: bool = False, keep_auto_resume: bool = False,
 ) -> SendMessageResult:
     """Send ``text`` (and optional attachments) to an existing session.
 
@@ -130,15 +130,21 @@ async def send_message_to_session_from_payload(
         keep_refs = True
 
     try:
-        result, keep_refs = await _send(payload, retain_refs=retain_refs)
+        result, keep_refs = await _send(payload, retain_refs=retain_refs, keep_auto_resume=keep_auto_resume)
         return result
     finally:
         if not keep_refs:
             attachment_lifecycle.delivery_release(refs)()
 
 
-async def _send(payload: dict, *, retain_refs: Callable[[], None]) -> tuple[SendMessageResult, bool]:
-    """The send itself. The flag is True when the refs must stay (a send not delivered now)."""
+async def _send(payload: dict, *, retain_refs: Callable[[], None],
+                keep_auto_resume: bool = False) -> tuple[SendMessageResult, bool]:
+    """The send itself. The flag is True when the refs must stay (a send not delivered now).
+
+    ``keep_auto_resume`` (a keyword, never a payload key: drop payloads come from
+    files agents write) is the auto-resume fire's own send: it keeps the series
+    and, for Claude, any pending cron restart.
+    """
     session_id = payload.get("session_id")
     raw_text = payload.get("text") or ""
     text = raw_text.strip()
@@ -286,6 +292,8 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None]) -> tuple[Send
             **({"async_questions": payload.get("async_questions"),
                 "request_id": payload.get("_send_request_id") or str(uuid4()),
                 "send_origin": payload.get("_send_origin", "internal")} if provider == Provider.CODEX else {}),
+            **({"keep_auto_resume": True} if keep_auto_resume else {}),
+            **({"cancel_cron_restart": False} if keep_auto_resume and provider == Provider.CLAUDE_CODE else {}),
         )
     except RuntimeError as e:
         code = getattr(e, "code", None) or "manager_busy"

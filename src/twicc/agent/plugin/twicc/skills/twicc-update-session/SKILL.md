@@ -1,7 +1,7 @@
 ---
 name: twicc-update-session
-description: Update an existing TwiCC session — change settings, title, annotations, archive/unarchive, pin/unpin, hide/unhide, mute/notify, or detach-tree/attach-tree. Use when you or the user want to change a session without sending a message.
-argument-hint: <session_id|self> {settings|title|annotations|archive|unarchive|pin|unpin|hide|unhide|mute|notify|detach-tree|attach-tree} [ARGS / OPTIONS]
+description: Update an existing TwiCC session — change settings, title, annotations, archive/unarchive, pin/unpin, hide/unhide, mute/notify, detach-tree/attach-tree, or cancel a pending auto-resume. Use when you or the user want to change a session without sending a message.
+argument-hint: <session_id|self> {settings|title|annotations|archive|unarchive|pin|unpin|hide|unhide|mute|notify|detach-tree|attach-tree|cancel-auto-resume} [ARGS / OPTIONS]
 ---
 
 # TwiCC Update Session
@@ -18,7 +18,8 @@ Change one existing session without sending a message. This file is the index; e
 - Hide from all listings and broadcasts / unhide → `hide` / `unhide`.
 - Suppress or restore finished-working notifications and unread state → `mute` / `notify`.
 - Show a spawned session detached from its spawner in the sidebar tree, or nest it again → `detach-tree` / `attach-tree`.
-- Several sessions at once (every sub-command except `title`) → `$TWICC update-sessions` (skill: `twicc-update-sessions`).
+- Stop the automatic resume TwiCC scheduled after a provider error (rate limit, quota, outage) → `cancel-auto-resume`.
+- Several sessions at once (every sub-command except `title` and `cancel-auto-resume`) → `$TWICC update-sessions` (skill: `twicc-update-sessions`).
 
 ## How to invoke
 
@@ -88,10 +89,11 @@ Server (exit 3): every local code — the common ones above and each sub-command
 | `hide` / `unhide` | Hide from all listings and broadcasts, or unhide. | `hide.md` |
 | `mute` / `notify` | Suppress or restore finished-working notifications and unread state. | `mute.md` |
 | `detach-tree` / `attach-tree` | Show a spawned session detached from its spawner in the sidebar tree, or restore its nesting. | `detach-tree.md` |
+| `cancel-auto-resume` | Cancel the automatic resume scheduled after a provider error. | `cancel-auto-resume.md` |
 
 ## Related commands
 
-- `$TWICC update-sessions <op> [SESSION_ID...]` — apply the same update, including `mute`, `notify`, `detach-tree` or `attach-tree`, to several sessions at once (no `title`). Skill: `twicc-update-sessions`.
+- `$TWICC update-sessions <op> [SESSION_ID...]` — apply the same update, including `mute`, `notify`, `detach-tree` or `attach-tree`, to several sessions at once (no `title`, no `cancel-auto-resume`). Skill: `twicc-update-sessions`.
 - `$TWICC info [models|agent-settings|presets]` — discover providers, models, agent-settings values and presets before editing a session. Skill: `twicc-info`.
 - `$TWICC session <session_id> stop` — stop the agent without touching the row. Skill: `twicc-session`.
 - `$TWICC send-message <session_id>` — send a message (settings unchanged). Skill: `twicc-send-message`.

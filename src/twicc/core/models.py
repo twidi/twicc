@@ -534,6 +534,13 @@ class Session(models.Model):
     # another one: it leaves the tree of its spawner. TwiCC UI behavior,
     # display only. Not an AgentSettings field.
     tree_detached = models.BooleanField(default=False)
+    # Auto-resume series after a provider error (rate limit, quota, 5xx), null
+    # when none: ``{"phase", "due_at", "attempt", "first_failure_at",
+    # "category", "reason", "anchor_event_id"}``. Written in the ``turn.ended``
+    # transaction and by ``twicc.agent.auto_resume``. Design:
+    # docs/plans/2026-12-02-provider-error-auto-resume-design.md. Not an
+    # AgentSettings field.
+    auto_resume = models.JSONField(null=True, blank=True, default=None)
     # Trace of the session that invoked the CLI to create this one
     # (filiation). Set automatically by `twicc create-session` via PID
     # ancestry (cf. `twicc whoami`); not exposed as a CLI flag. Independent

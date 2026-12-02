@@ -159,7 +159,8 @@ class CompletionController:
                      now - candidate.deadline + self.delay_seconds)
         return self.terminate("normal", now)
 
-    def terminate(self, outcome: str, now: float, *, stop_error: str | None = None) -> CompletionSnapshot | None:
+    def terminate(self, outcome: str, now: float, *, stop_error: str | None = None,
+                  resume_blocked: bool = False) -> CompletionSnapshot | None:
         if outcome not in ("normal", "ended", "provider_error"):
             raise ValueError("Invalid completion outcome")
         if not self.is_open:
@@ -168,9 +169,11 @@ class CompletionController:
             logger.debug("completion candidate_cancelled interval=%s revision=%s cause=%s",
                          self._snapshot.turn_id, self._snapshot.revision, outcome)
         self._candidate = None
-        # Only an error close carries a stop category.
+        # Only an error close carries a stop category and its resume block.
+        error_close = outcome == "provider_error"
         self._snapshot = self._snapshot._replace(revision=self._snapshot.revision + 1, outcome=outcome,
-                                                 stop_error=stop_error if outcome == "provider_error" else None)
+                                                 stop_error=stop_error if error_close else None,
+                                                 resume_blocked=bool(resume_blocked) and error_close)
         # Future input belongs to the next interval. Closed identities remain immutable.
         self._inputs = {}
         self._input_end_serials = {}

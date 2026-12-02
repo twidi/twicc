@@ -3,8 +3,8 @@
 The sub-app shape mirrors ``twicc session``: a parent ``SESSION_ID`` argument
 captured in ``ctx.obj`` and one sub-command per supported update. Currently
 ``settings``, ``title``, ``archive``, ``unarchive``, ``pin``, ``unpin``,
-``hide``, ``unhide``, ``mute``, ``notify``, ``detach-tree``, ``attach-tree``
-and ``annotations`` are implemented. Future sub-commands (``stop``, ...) will
+``hide``, ``unhide``, ``mute``, ``notify``, ``detach-tree``, ``attach-tree``,
+``annotations`` and ``cancel-auto-resume`` are implemented. Future sub-commands (``stop``, ...) will
 register against this same app.
 """
 
@@ -17,6 +17,9 @@ from twicc.cli.update_session.annotations_command import update_annotations_cmd
 from twicc.cli.update_session.archived_command import (
     update_archive_cmd,
     update_unarchive_cmd,
+)
+from twicc.cli.update_session.cancel_auto_resume_command import (
+    update_cancel_auto_resume_cmd,
 )
 from twicc.cli.update_session.hidden_command import (
     update_hide_cmd,
@@ -42,7 +45,7 @@ update_session_app = typer.Typer(
     help=(
         "Update an existing session (settings, title, archive, unarchive, "
         "pin, unpin, hide, unhide, mute, notify, detach-tree, attach-tree, "
-        "annotations; stop later)."
+        "annotations, cancel-auto-resume; stop later)."
     ),
     invoke_without_command=False,
 )
@@ -100,3 +103,4 @@ update_session_app.command(name="notify")(update_notify_cmd)
 update_session_app.command(name="detach-tree")(update_detach_tree_cmd)
 update_session_app.command(name="attach-tree")(update_attach_tree_cmd)
 update_session_app.command(name="annotations")(update_annotations_cmd)
+update_session_app.command(name="cancel-auto-resume")(update_cancel_auto_resume_cmd)

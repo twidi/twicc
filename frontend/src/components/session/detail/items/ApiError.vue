@@ -10,6 +10,7 @@ import { getProviderHelpers, getProviderLabel } from '../../../../providers'
 import { getParsedContent } from '../../../../utils/parsedContent'
 import { userMessageResendText } from '../../../../utils/attachmentStrip'
 import { PROCESS_STATE } from '../../../../constants'
+import AutoResumeNotice from '../AutoResumeNotice.vue'
 
 const props = defineProps({
     data: {
@@ -123,6 +124,13 @@ const recoveryMode = computed(() =>
         : null
 )
 
+// Auto-resume notice: only on the last error card of a session with a series
+// (the session header shows it when no card ends the session).
+const showAutoResume = computed(() =>
+    props.sessionId != null && props.projectId != null && props.lineNum != null
+    && store.autoResumeErrorCardLine(props.sessionId) === props.lineNum
+)
+
 /** Text of the user message that drove the failed turn (closest one before
  *  this api_error). Empty when it is an attachment-only message or not loaded.
  *  The placeholder of a failed image the manifest binds is not user text. */
@@ -225,6 +233,12 @@ function retry() {
                     </span>
                 </div>
             </div>
+            <AutoResumeNotice
+                v-if="showAutoResume"
+                :project-id="projectId"
+                :session-id="sessionId"
+                placement="card"
+            />
             <div v-if="recoveryMode" class="recovery-actions">
                 <wa-button
                     v-if="recoveryMode === 'resend'"

@@ -443,6 +443,7 @@ async def run_server(port: int):
     # Install the synchronous decision wakeup before provider ingress starts.
     await asyncio.sleep(0)
     inline_exports = None
+    auto_resume_task = None
     try:
         from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
         inline_exports = get_inline_export_coordinator()
@@ -514,6 +515,17 @@ async def run_server(port: int):
         share_view_flush_task = thread_lane_task("share-view-flush", start_share_view_flush_task(shutdown_event))
         denial_flush_task = thread_lane_task("denial-flush", start_denial_flush_task(shutdown_event))
         telemetry_task = thread_lane_task("telemetry", start_telemetry_task(shutdown_event))
+
+        # Auto-resume after provider errors (docs/plans/2026-12-02-provider-error-auto-resume-design.md):
+        # binds the loop now (turn ends hand their transitions to it), and recovers the
+        # stored series once every provider finished its initial sync.
+        from twicc.agent.auto_resume import start_auto_resume_task
+
+        async def _providers_ready() -> None:
+            await search_index_ready.wait()
+            await asyncio.gather(*(o.initial_sync_done.wait() for o in orchestrators.values()))
+
+        auto_resume_task = thread_lane_task("auto-resume", start_auto_resume_task(shutdown_event, _providers_ready))
         version_check_task = thread_lane_task("version-check", start_version_check_task())
 
         # One-shot trust backfill: settle every not-yet-imported project's trust
@@ -641,6 +653,9 @@ async def run_server(port: int):
             logger.info("Stopping telemetry task...")
             await _cancel_task(telemetry_task, "Telemetry task")
 
+            logger.info("Stopping auto-resume task...")
+            await _cancel_task(auto_resume_task, "Auto-resume task")
+
             logger.info("Stopping shared thread connection check...")
             if shared_connection_check_task is not None:
                 await _cancel_task(shared_connection_check_task, "Shared thread connection check")
@@ -737,6 +752,8 @@ async def run_server(port: int):
                 await _cancel_task(logical_turn_cleanup_task, "Logical turn cleanup task")
             if not data_backups_task.done():
                 await _cancel_task(data_backups_task, "Data backups watcher")
+            if auto_resume_task is not None and not auto_resume_task.done():
+                await _cancel_task(auto_resume_task, "Auto-resume task")
             # A startup that failed after it started (hybrid adoption, ...) never reached the
             # normal shutdown above; after a normal shutdown this is a no-op.
             from twicc.shared_file_watch import stop_shared_watch

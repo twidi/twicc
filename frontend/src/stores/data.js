@@ -1216,6 +1216,28 @@ export const useDataStore = defineStore('data', {
             return null
         },
 
+        /**
+         * Line number of the error card that carries the auto-resume notice
+         * (design 2026-12-02-provider-error-auto-resume, §4.11): the last
+         * DISPLAYED item (ALWAYS / COLLAPSIBLE, same rule as
+         * ``apiErrorRecovery``) when it is an ``api_error``, else null. Null
+         * also when the session has no series: the session header then shows
+         * the notice instead (a hybrid failure can lack a card).
+         */
+        autoResumeErrorCardLine: (state) => (sessionId) => {
+            if (!state.sessions[sessionId]?.auto_resume) return null
+            const items = state.sessionItems[sessionId]
+            if (!items) return null
+            for (let i = items.length - 1; i >= 0; i--) {
+                const it = items[i]
+                if (!it) continue  // read-only shares back a sparse (line_num-keyed) array
+                if (it.display_level !== DISPLAY_LEVEL.ALWAYS
+                    && it.display_level !== DISPLAY_LEVEL.COLLAPSIBLE) continue
+                return it.kind === 'api_error' ? it.line_num : null
+            }
+            return null
+        },
+
         // Process state getter - returns { state, error?, pending_requests? } or null if no active process
         getProcessState: (state) => (sessionId) => state.processStates[sessionId] || null,
 
@@ -6661,6 +6683,40 @@ export const useDataStore = defineStore('data', {
                 if (applied) {
                     target.dismissed = false
                 }
+                throw error
+            }
+        },
+
+        /**
+         * Cancel the session's auto-resume series after a provider error
+         * (design 2026-12-02-provider-error-auto-resume, §4.7). Optimistic: the
+         * notice disappears at once; the backend broadcasts `session_updated`
+         * when a series existed. A failure restores the previous value.
+         * @param {string} projectId - The project ID
+         * @param {string} sessionId - The session ID
+         * @returns {Promise<boolean>} Whether a series existed.
+         * @throws {Error} If the request fails
+         */
+        async cancelSessionAutoResume(projectId, sessionId) {
+            const session = this.sessions[sessionId]
+            const previous = session?.auto_resume ?? null
+            if (session) session.auto_resume = null
+
+            try {
+                const response = await apiFetch(
+                    `/api/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/auto-resume/cancel/`,
+                    { method: 'POST' },
+                )
+                if (!response.ok) {
+                    const data = await response.json().catch(() => null)
+                    throw data?.error ? remoteUiError(data) : localUiError('session.autoResume.cancelError')
+                }
+                const data = await response.json()
+                return data.cancelled === true
+            } catch (error) {
+                // Rollback, unless a newer value arrived meanwhile.
+                const current = this.sessions[sessionId]
+                if (current && current.auto_resume == null) current.auto_resume = previous
                 throw error
             }
         },

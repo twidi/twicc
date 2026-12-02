@@ -82,7 +82,7 @@ from twicc.logging_context import provider_log_context
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
-from twicc.providers.stop_errors import CRASH, codex_stop_error
+from twicc.providers.stop_errors import CRASH, codex_resume_blocked, codex_stop_error
 from twicc.thread_lanes import await_like_direct
 
 from ..permission_modes import resolve_codex_turn_overrides
@@ -115,6 +115,13 @@ from .original_files_cache import (
 )
 from . import sdk_logger
 from .sdk_logger import log_approval_request, log_approval_response, log_stream_event
+from ..sampling_retry import (
+    MIN_SHOWN_DELAY_SECONDS,
+    SamplingRetry,
+    latest_logged_retry,
+    retry_from_notification,
+    retry_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -403,6 +410,27 @@ def _enum_value(value: Any) -> Any:
     return getattr(value, "value", value)
 
 
+def _is_user_message_item(payload: Any) -> bool:
+    """Whether an ``item/*`` notification is about a user message (not model output)."""
+    item = getattr(payload, "item", None)
+    return getattr(getattr(item, "root", item), "type", None) == "userMessage"
+
+
+def _http_status_of(info: Any) -> int | None:
+    """The ``httpStatusCode`` of a ``codexErrorInfo`` variant, when it has one."""
+    root = getattr(info, "root", None)
+    if root is None or isinstance(root, str):
+        return None
+    variants = root.values() if isinstance(root, dict) else (
+        getattr(root, name) for name in type(root).model_fields)
+    for variant in variants:
+        code = variant.get("httpStatusCode") if isinstance(variant, dict) else getattr(
+            variant, "http_status_code", None)
+        if isinstance(code, int):
+            return code
+    return None
+
+
 def _is_collab_wait_call(inner: Any) -> bool:
     """Whether this thread item is the parent blocking on ``wait_agent``."""
     if getattr(inner, "type", None) != _COLLAB_AGENT_TOOL_CALL_ITEM_TYPE:
@@ -507,6 +535,26 @@ class CodexAgent(BaseAgent):
     # the running turn's policy.
     _codex_policy_mode: str | None = None
 
+    # Model-request retry the turn waits on (``sampling_retry``): Codex retries
+    # a failed request inside the turn, silently for the first attempt.
+    # ``_sampling_turn_open`` is True between ``turn/started`` and
+    # ``turn/completed``; ``_model_quiet_since`` is the last model output (or
+    # the turn start): only a retry announced after it is still pending. The
+    # watcher task reads Codex's log database while the model is quiet;
+    # ``_sampling_retry_label`` is the label on screen, so a tick re-broadcasts
+    # only on a change. Immutable defaults, replaced per instance.
+    _sampling_retry: SamplingRetry | None = None
+    _sampling_retry_label: str | None = None
+    _sampling_turn_open: bool = False
+    _model_quiet_since: float = 0.0
+    _sampling_retry_task: asyncio.Task | None = None
+    # Read schedule of the watcher: next read time, current wait between
+    # fruitless reads, and the event that wakes it early.
+    _retry_next_read: float = 0.0
+    _retry_read_gap: float = 0.0
+    _retry_wake: asyncio.Event | None = None
+    _retry_read_requested: bool = False
+
     # Epoch milliseconds of the last soft interrupt TwiCC REQUESTED (set before
     # its ``turn/interrupt`` RPC, which cannot return while an approval waits).
     # The auto-deny compares it with a request's ``startedAtMs``.
@@ -572,7 +620,8 @@ class CodexAgent(BaseAgent):
             self._completion_turn_outcomes: dict[str, str] = {}
             # Stop category of a ``failed`` physical turn (turn id → category), read
             # where its outcome is read (spec 2026-11-21 error stops §5.2).
-            self._completion_turn_stop_errors: dict[str, str] = {}
+            # turn id → (stop category, resume blocked) of a ``failed`` turn.
+            self._completion_turn_stop_errors: dict[str, tuple[str, bool]] = {}
             self._current_turn: AsyncTurnHandle | None = None
             # Set in ``_run_turn`` once the ``thread.turn`` RPC roundtrip has
             # returned and ``_current_turn`` is published; cleared when the turn
@@ -1567,12 +1616,12 @@ class CodexAgent(BaseAgent):
             return
 
         outcome = self._completion_turn_outcomes.pop(turn_handle.id, "completed")
-        stop_error = self._completion_turn_stop_errors.pop(turn_handle.id, "provider")
+        stop_error, resume_blocked = self._completion_turn_stop_errors.pop(turn_handle.id, ("provider", False))
         if outcome in {"interrupted", "failed"}:
             self._actual_root_active = False
             self._completion_record_physical_end(turn_handle.id, timeline_verified=False)
             if outcome == "failed":
-                self._completion_note_stop_error(stop_error)
+                self._completion_note_stop_error(stop_error, resume_blocked=resume_blocked)
             await self._completion_finish_immediately("ended" if outcome == "interrupted" else "provider_error")
             return
 
@@ -2002,7 +2051,10 @@ class CodexAgent(BaseAgent):
         # moment a client asks. A manual /compact owns the line while it runs
         # (its own synthetic turn), otherwise the label only exists while the
         # agent blocks on ``wait_agent`` or is parked in the subagent hold —
-        # any other moment, what Codex is doing speaks for itself.
+        # any other moment, what Codex is doing speaks for itself. A pending
+        # model-request retry wins over both: the wait is the news.
+        if (retry := self._current_retry_label()) is not None:
+            return retry[0]
         if self._manual_compaction:
             return "compacting"
         if not (self._subagent_wait_label_active or self._subagent_hold_active):
@@ -2014,6 +2066,8 @@ class CodexAgent(BaseAgent):
 
     def current_status_label_ui_message(self) -> dict | None:
         """Describe TwiCC's status from state, without parsing its English label."""
+        if (retry := self._current_retry_label()) is not None:
+            return retry[1]
         if self._manual_compaction:
             return ui_message("backend.codex.compacting")
         if not (self._subagent_wait_label_active or self._subagent_hold_active):
@@ -2029,6 +2083,215 @@ class CodexAgent(BaseAgent):
             return
         self._subagent_wait_label_active = False
         await self._broadcast_process_label("")
+
+    # ------------------------------------------------------------------
+    # Model-request retries (see ``sampling_retry``)
+    # ------------------------------------------------------------------
+
+    # Read schedule of Codex's log database (``_watch_sampling_retries``). The
+    # first read waits for this much model silence; each read that finds
+    # nothing doubles the wait before the next one. A streaming turn, or one
+    # that runs a tool, never reads.
+    _RETRY_FIRST_READ_SILENCE: ClassVar[float] = 60.0
+    # After a known retry time, one read this much later tells whether the
+    # new attempt failed again.
+    _RETRY_RECHECK_SECONDS: ClassVar[float] = 15.0
+    # Clock gap between a stream announcement and its log row.
+    _RETRY_SAME_ANNOUNCE_SECONDS: ClassVar[float] = 2.0
+    # Follow-up read after an announcement whose log row was not written yet.
+    _RETRY_ANNOUNCE_FOLLOWUP_SECONDS: ClassVar[float] = 3.0
+
+    def _current_retry_label(self) -> tuple[str, dict] | None:
+        """The retry label due now, or ``None`` (no retry, or its delay is over)."""
+        retry = self._sampling_retry
+        if retry is None or not self._sampling_turn_open:
+            return None
+        return retry_label(retry, time.time())
+
+    async def _broadcast_process_label(self, label: str, ui_message: dict | None = None) -> None:
+        """Broadcast a status label; a due retry label wins over any other.
+
+        Compaction and subagent paths broadcast their own labels. Routing every
+        broadcast through here keeps the retry on screen while it is due, and
+        keeps ``_sampling_retry_label`` equal to the retry label on screen.
+        """
+        retry = self._current_retry_label()
+        if retry is not None:
+            label, ui_message = retry
+        self._sampling_retry_label = retry[0] if retry is not None else None
+        await super()._broadcast_process_label(label, ui_message)
+
+    async def _publish_retry_label(self) -> None:
+        """Broadcast the status label when the retry part of it changed.
+
+        A retry label replaces the line. When it goes away, the line falls
+        back to what remains (compaction, subagent wait), or to no override.
+        """
+        retry = self._current_retry_label()
+        label = retry[0] if retry is not None else None
+        if label == self._sampling_retry_label:
+            return
+        self._sampling_retry_label = label
+        if retry is not None:
+            await self._broadcast_process_label(*retry)
+            return
+        remaining = self.current_status_label()
+        if remaining is not None:
+            await self._broadcast_process_label(remaining, self.current_status_label_ui_message())
+        else:
+            await self._broadcast_process_label("")
+
+    async def _note_sampling_retry(self, retry: SamplingRetry) -> None:
+        """Record a retry newer than the known one, log it and show it.
+
+        The log database also records the retries that the stream announces,
+        with their delay, at about the same instant. A logged retry therefore
+        also replaces a delay-less one announced up to
+        ``_RETRY_SAME_ANNOUNCE_SECONDS`` later.
+        """
+        current = self._sampling_retry
+        if current is not None and current.announced_at >= retry.announced_at and not (
+            current.retry_at is None and retry.retry_at is not None
+            and current.announced_at - retry.announced_at <= self._RETRY_SAME_ANNOUNCE_SECONDS
+        ):
+            return
+        self._sampling_retry = retry
+        delay = "" if retry.retry_at is None else f" in {retry.retry_at - retry.announced_at:.0f}s"
+        self._logger.warning(
+            "Codex session %s: model request failed (HTTP status %s), retry %s/%s%s",
+            self.session_id, retry.status if retry.status is not None else "unknown",
+            retry.attempt if retry.attempt is not None else "?",
+            retry.max_attempts if retry.max_attempts is not None else "?", delay,
+        )
+        await self._publish_retry_label()
+
+    def _reset_retry_reads(self, now: float) -> None:
+        """Start a new silence: the first read waits ``_RETRY_FIRST_READ_SILENCE``."""
+        self._model_quiet_since = now
+        self._retry_read_gap = self._RETRY_FIRST_READ_SILENCE
+        self._retry_next_read = now + self._RETRY_FIRST_READ_SILENCE
+
+    def _request_retry_read(self) -> None:
+        """Read the log database now (Codex announced a retry without its delay).
+
+        A flag, not a time: a request made during a read must survive the
+        schedule that read writes when it ends.
+        """
+        self._retry_read_requested = True
+        if self._retry_wake is not None:
+            self._retry_wake.set()
+
+    async def _note_model_output(self) -> None:
+        """The model spoke: any retry is over, and a new silence starts."""
+        self._reset_retry_reads(time.time())
+        if self._sampling_retry is not None:
+            self._sampling_retry = None
+            await self._publish_retry_label()
+
+    def _open_sampling_turn(self) -> None:
+        """A turn started: reset the retry state and start the watcher."""
+        self._sampling_turn_open = True
+        self._sampling_retry = None
+        self._retry_read_requested = False
+        self._reset_retry_reads(time.time())
+        # An ephemeral run has no live status line.
+        if getattr(self, "ephemeral", False):
+            return
+        task = self._sampling_retry_task
+        if task is None or task.done():
+            self._retry_wake = asyncio.Event()
+            self._sampling_retry_task = self._spawn(
+                self._watch_sampling_retries(), name=f"sampling-retry-{self.session_id}",
+            )
+
+    async def _close_sampling_turn(self) -> None:
+        """The turn ended: drop the retry and its label, and let the watcher end."""
+        self._sampling_turn_open = False
+        self._sampling_retry = None
+        if self._retry_wake is not None:
+            self._retry_wake.set()
+        await self._publish_retry_label()
+
+    def _stop_sampling_retry_watch(self) -> None:
+        """Forget the retry state and cancel the watcher (agent stop or death)."""
+        self._sampling_turn_open = False
+        self._sampling_retry = None
+        self._sampling_retry_label = None
+        self._retry_read_requested = False
+        task = self._sampling_retry_task
+        self._sampling_retry_task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    async def _wait_retry_wake(self, timeout: float) -> None:
+        """Sleep up to ``timeout``; a retry announcement or the turn end wakes it."""
+        if self._retry_read_requested:
+            return
+        self._retry_wake.clear()
+        try:
+            await asyncio.wait_for(self._retry_wake.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
+
+    async def _watch_sampling_retries(self) -> None:
+        """Read Codex's log database only when a retry is likely.
+
+        Codex never announces the first retry of a model request on the
+        stream, so the log database is the only way to see it. The task
+        sleeps until ``_retry_next_read``, which every model output pushes
+        back (no I/O while the model streams):
+
+        - after ``_RETRY_FIRST_READ_SILENCE`` of silence, then after a doubled
+          wait each time a read finds nothing;
+        - at once when the stream announces a retry without its delay, and
+          once more ``_RETRY_ANNOUNCE_FOLLOWUP_SECONDS`` later if Codex had not
+          written its log row yet;
+        - ``_RETRY_RECHECK_SECONDS`` after a known retry time. The label stays
+          on screen until that read (up to 15 s after the retry time).
+
+        No read while a tool runs: the model is not sampling.
+        """
+        try:
+            while self._sampling_turn_open and self.state != AgentState.DEAD:
+                wait = 0.0 if self._retry_read_requested else self._retry_next_read - time.time()
+                if wait > 0:
+                    await self._wait_retry_wake(wait)
+                    continue
+                requested = self._retry_read_requested
+                self._retry_read_requested = False
+                since = self._model_quiet_since
+                logged = None
+                if not self._active_tools:
+                    logged = await asyncio.to_thread(latest_logged_retry, self.session_id, since)
+                if not self._sampling_turn_open or since != self._model_quiet_since:
+                    continue  # the model spoke during the read: a new silence started
+                now = time.time()
+                if (
+                    logged is not None
+                    and logged.retry_at is not None
+                    and logged.retry_at - logged.announced_at >= MIN_SHOWN_DELAY_SECONDS
+                ):
+                    await self._note_sampling_retry(logged)
+                retry = self._sampling_retry
+                if retry is not None and retry.retry_at is not None and retry.retry_at > now:
+                    self._retry_read_gap = self._RETRY_FIRST_READ_SILENCE
+                    self._retry_next_read = retry.retry_at + self._RETRY_RECHECK_SECONDS
+                elif requested and retry is not None and retry.retry_at is None:
+                    # Announced without a logged delay yet: Codex may write the
+                    # row just after the notification. One follow-up read.
+                    self._retry_next_read = now + self._RETRY_ANNOUNCE_FOLLOWUP_SECONDS
+                else:
+                    if retry is not None and retry.retry_at is not None:
+                        # Its time is over and no new failure was logged: the
+                        # new attempt is in flight.
+                        self._sampling_retry = None
+                    self._retry_read_gap *= 2
+                    self._retry_next_read = now + self._retry_read_gap
+                await self._publish_retry_label()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._logger.warning("Codex session %s: retry watcher failed", self.session_id, exc_info=True)
 
     async def _ephemeral_finished_subagents(self, child_ids: list[str] | None = None) -> list[str]:
         """Read child runtime state; ephemeral children have no watcher rows.
@@ -2321,6 +2584,8 @@ class CodexAgent(BaseAgent):
             "Codex /compact: starting manual compaction for session %s", self.session_id,
         )
         self._manual_compaction = True
+        # The summary is a model request too: watch its retries.
+        self._open_sampling_turn()
         self._completion_holds_changed(self._completion_assistant_holds())
         self._set_state(AgentState.ASSISTANT_TURN)
         self.last_activity = time.time()
@@ -2379,6 +2644,7 @@ class CodexAgent(BaseAgent):
             return
         self._manual_compaction = False
         self._cancel_compaction_timeout()
+        await self._close_sampling_turn()
         self._logger.info(
             "Codex /compact: compaction finished for session %s — back to USER_TURN",
             self.session_id,
@@ -2523,6 +2789,7 @@ class CodexAgent(BaseAgent):
         stream = monitor.stream()
         terminal_outcome = "unknown"
         terminal_stop_error = "provider"
+        terminal_resume_blocked = False
         try:
             async for event in stream:
                 if event.method == "turn/started":
@@ -2540,7 +2807,8 @@ class CodexAgent(BaseAgent):
                         event.payload.turn.id, timeline_verified=terminal_outcome == "completed",
                     )
                     self._completion_turn_outcomes.pop(event.payload.turn.id, None)
-                    terminal_stop_error = self._completion_turn_stop_errors.pop(event.payload.turn.id, "provider")
+                    terminal_stop_error, terminal_resume_blocked = self._completion_turn_stop_errors.pop(
+                        event.payload.turn.id, ("provider", False))
                 if self.state == AgentState.DEAD:
                     return
         except TransportClosedError as exc:
@@ -2574,7 +2842,7 @@ class CodexAgent(BaseAgent):
         exceptional = terminal_outcome in {"interrupted", "failed"}
         if exceptional:
             if terminal_outcome == "failed":
-                self._completion_note_stop_error(terminal_stop_error)
+                self._completion_note_stop_error(terminal_stop_error, resume_blocked=terminal_resume_blocked)
             # Close this goal interval at once: a later send opens its own interval.
             await self._completion_finish_immediately("ended" if terminal_outcome == "interrupted" else "provider_error")
         if exceptional or self.state == AgentState.DEAD or self._has_actual_turn_work() or (
@@ -3003,6 +3271,7 @@ class CodexAgent(BaseAgent):
         if observer is not None and observer is not asyncio.current_task() and not observer.done():
             observer.cancel()
             await asyncio.gather(observer, return_exceptions=True)
+        self._stop_sampling_retry_watch()
         self.kill_reason = reason
         # Capture the CLI subprocess pid up front: ``codex.close()`` clears the
         # SDK's ``_proc`` handle, so ``get_pid`` returns None afterwards.
@@ -3147,6 +3416,7 @@ class CodexAgent(BaseAgent):
 
     async def _transition_to_dead(self) -> None:
         self._actual_root_active = False
+        self._stop_sampling_retry_watch()
         await super()._transition_to_dead()
 
     async def _handle_error(
@@ -3486,11 +3756,21 @@ class CodexAgent(BaseAgent):
         if payload_thread_id is not None and payload_thread_id != self.session_id:
             return
 
+        # Retry tracking: a turn opens and closes the watch, and any model
+        # item (a user message is not one) ends a pending retry.
+        if method == "turn/started":
+            self._open_sampling_turn()
+        elif method == "turn/completed":
+            await self._close_sampling_turn()
+        elif method.startswith("item/") and not _is_user_message_item(payload):
+            await self._note_model_output()
+
         if method == "turn/completed":
             self._completion_turn_outcomes[payload.turn.id] = _enum_value(payload.turn.status)
             if _enum_value(payload.turn.status) == "failed":
-                self._completion_turn_stop_errors[payload.turn.id] = codex_stop_error(
-                    getattr(getattr(payload.turn, "error", None), "codex_error_info", None))
+                info = getattr(getattr(payload.turn, "error", None), "codex_error_info", None)
+                self._completion_turn_stop_errors[payload.turn.id] = (
+                    codex_stop_error(info), codex_resume_blocked(info))
         elif method == "turn/started":
             self._completion_activity()
         elif method in {"item/started", "item/completed"}:
@@ -3569,8 +3849,13 @@ class CodexAgent(BaseAgent):
             # ``turn/completed`` with ``status: failed`` follows on the same
             # stream. ``EventMsg::StreamError`` → ``will_retry: true`` and is
             # a transient SSE retry the SDK handles on its own — don't kill
-            # the agent or flip auth state on those.
+            # the agent or flip auth state on those, only show the wait.
             if payload.will_retry:
+                await self._note_sampling_retry(retry_from_notification(
+                    payload.error.message, _http_status_of(payload.error.codex_error_info), time.time(),
+                ))
+                # The log database has the delay of this retry: read it now.
+                self._request_retry_read()
                 return
 
             is_auth_error = self._is_unauthorized_error(payload)
@@ -3603,7 +3888,8 @@ class CodexAgent(BaseAgent):
             self.kill_reason = "auth_required" if is_auth_error else "error"
             self.last_activity = time.time()
             self._completion_note_stop_error(
-                codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error))
+                codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error),
+                resume_blocked=codex_resume_blocked(payload.error.codex_error_info))
             await self._transition_to_dead()
 
             if is_auth_error:

@@ -488,6 +488,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         completion_token: str | None = None,
         completion_cursor: int | None = None,
         completion_admission: dict | None = None,
+        keep_auto_resume: bool = False,
     ) -> bool:
         """Send a message to an existing session, applying settings changes as needed.
 
@@ -532,6 +533,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         from twicc.providers.helpers import AgentSettingCategory, get_provider_helpers
 
         provider_helpers = get_provider_helpers(Provider.CLAUDE_CODE)
+
+        # A send with content means someone took over: drop any auto-resume
+        # series (design 2026-12-02 §4.6). A settings-only send (empty text)
+        # keeps it; the fire and the cron restart pass ``keep_auto_resume``.
+        if not keep_auto_resume and (text or images or documents or (attachment_plan and attachment_plan.entries)):
+            from twicc.agent import auto_resume
+            auto_resume.cancel_for_send(session_id)
 
         staged_agent = self._agents.get(session_id)
         is_command = text.lstrip().startswith("/") or (

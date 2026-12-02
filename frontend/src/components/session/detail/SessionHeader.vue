@@ -29,6 +29,7 @@ import CodeCommentsIndicator from '../../ui/CodeCommentsIndicator.vue'
 import ProcessDuration from '../../ui/ProcessDuration.vue'
 import CostDisplay from '../../ui/CostDisplay.vue'
 import AppTooltip from '../../ui/AppTooltip.vue'
+import AutoResumeNotice from './AutoResumeNotice.vue'
 import { useSharesStore } from '../../../stores/shares'
 import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useActionsRowLabels } from '../../../composables/useActionsRowLabels'
@@ -88,6 +89,14 @@ const hasAnnotations = computed(() => {
     const annotations = session.value?.annotations
     return props.mode === 'session' && !!annotations && typeof annotations === 'object' && Object.keys(annotations).length > 0
 })
+
+// Auto-resume fallback (main session only): the notice sits under the last
+// error card; when no card ends the session (a hybrid failure can lack one),
+// the header shows it instead.
+const showAutoResume = computed(() =>
+    props.mode === 'session' && !!session.value?.auto_resume && !!session.value?.project_id
+    && store.autoResumeErrorCardLine(props.sessionId) == null
+)
 
 // Debug display toggle (dev-mode only, main session): whether this session has
 // the debug view forced, and whether it effectively renders in debug mode.
@@ -1037,6 +1046,15 @@ defineExpose({
                 <OrchestrationAnnotations :annotations="session.annotations" />
             </div>
 
+            <!-- Auto-resume after a provider error, when no error card ends the session to carry it. -->
+            <AutoResumeNotice
+                v-if="showAutoResume"
+                class="session-auto-resume"
+                :project-id="session.project_id"
+                :session-id="sessionId"
+                placement="header"
+            />
+
             <!-- Process: status chip (indicator first, then turn duration and memory) + control buttons -->
             <div v-if="!session.draft && !session.ephemeral && (processState || codeCommentsCount > 0)" class="meta-process">
                 <span class="process-chip">
@@ -1508,6 +1526,11 @@ wa-divider {
 
 /* Zone 3 — process: status chip on the left, control buttons pushed to the right edge. A wrapped
    button group stays right-aligned thanks to the auto start margin. */
+/* Auto-resume fallback row: aligned with the process row below it. */
+.session-auto-resume {
+    padding-inline: var(--wa-space-xs);
+}
+
 .meta-process {
     display: flex;
     flex-wrap: wrap;

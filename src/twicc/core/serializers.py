@@ -147,6 +147,9 @@ SESSION_LISTING_FIELDS = (
     # State a caller may have filtered on, and needs to read back
     "archived", "hidden", "pinned", "stale", "unavailable_reason",
     "mute_on_user_turn", "tree_detached",
+    # A pending auto-resume after a provider error (null when none): a caller
+    # that waits on a failed session needs to know TwiCC will resume it.
+    "auto_resume",
     # "there is more here" — each replaces a payload the caller can fetch
     "has_artifacts", "has_plan", "has_workflows", "has_tasks", "has_goals",
     # Detail a caller acts on: where the session runs and writes, and the
@@ -257,6 +260,10 @@ def serialize_session(session, *, artifacts_root=None):
         "pinned": session.pinned,  # Whether the session is pinned
         "mute_on_user_turn": session.mute_on_user_turn,
         "tree_detached": session.tree_detached,  # Sidebar tree display only (spawn links unchanged)
+        # Auto-resume series after a provider error, or None. Shape and
+        # transitions: ``twicc.agent.auto_resume`` (design
+        # docs/plans/2026-12-02-provider-error-auto-resume-design.md, §4.2).
+        "auto_resume": session.auto_resume,
         "layout": session.layout,  # Per-session dockable-layout intention (UI state; {} = single pane)
         "browser_url": session.browser_url,  # Browser-pane last URL (UI state; None = use the resolved default)
         "inline_artifacts": (

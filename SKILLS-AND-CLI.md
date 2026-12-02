@@ -331,6 +331,7 @@ Change a session without sending a message. `self` targets the current session. 
 - `mute` / `notify` — suppress or restore this session's finished-working notifications and unread state without restarting its agent. These commands do not affect questions or approvals and are independent of hidden visibility. `notify` does not override global notification settings.
 - `detach-tree` / `attach-tree` — show this session detached from its spawner in the sidebar tree, or restore its nesting. Only the sidebar tree display changes; filiation, orchestration and reporting are unchanged.
 - `annotations <OPERATION...>` — ordered ops: `clear`, `replace-file:PATH`, `merge-file:PATH`, `set:KEY=VALUE`, `unset:KEY`.
+- `cancel-auto-resume` — cancel the automatic resume TwiCC scheduled after a provider error (rate limit, quota, outage; the session's `auto_resume` field shows it). The result adds `cancelled`: `true` when a series existed, `false` when there was none (still exit `0`). A message sent to the session, a stop or an archive cancels it too. Not in `update-sessions`.
 - Skill: [`twicc-update-session`](src/twicc/agent/plugin/twicc/skills/twicc-update-session/SKILL.md).
 
 ### `twicc update-sessions <SUBCOMMAND> [SESSION_ID...]`

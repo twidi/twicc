@@ -120,6 +120,10 @@ class AgentManagerRegistry:
 
     async def kill_agent(self, session_id: str, reason: str = "manual") -> bool:
         """Kill an agent regardless of which provider owns it."""
+        # No live agent at all still ends a user-stopped auto-resume series.
+        from twicc.agent.base_manager import _cancel_auto_resume_on_stop
+
+        _cancel_auto_resume_on_stop(session_id, reason)
         mgr = self.find_manager_for_session(session_id)
         if mgr is None:
             return False
@@ -127,6 +131,9 @@ class AgentManagerRegistry:
 
     async def hard_kill_agent(self, session_id: str, reason: str = "force") -> bool:
         """Hard-kill an agent (force, no grace) regardless of its provider."""
+        from twicc.agent.base_manager import _cancel_auto_resume_on_stop
+
+        _cancel_auto_resume_on_stop(session_id, reason)
         mgr = self.find_manager_for_session(session_id)
         if mgr is None:
             return False

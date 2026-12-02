@@ -60,7 +60,7 @@ The default reduced projection:
     "context_usage": 85000, "context_max": 200000, "total_cost": 1.801, "user_message_count": 12,
     "model": {"raw": "claude-opus-4-20250514", "family": "opus", "version": "4"},
     "git_branch": "feature/auth", "archived": false, "hidden": false, "pinned": null, "stale": false,
-    "unavailable_reason": null, "mute_on_user_turn": false, "tree_detached": false,
+    "unavailable_reason": null, "mute_on_user_turn": false, "tree_detached": false, "auto_resume": null,
     "has_artifacts": false, "has_plan": true, "has_workflows": false, "has_tasks": true, "has_goals": false,
     "last_line": 245, "cwd": "/home/twidi/dev/myproject", "git_directory": "/home/twidi/dev/myproject",
     "project_directory": "/home/twidi/dev/myproject",
@@ -103,6 +103,7 @@ With `--full`, each row is the full payload (`session <ID> --full`): the fields 
 - `last_viewed_at` (`--full` only) — the user's last visit in TwiCC.
 - `hidden` — hidden from all listings and broadcasts.
 - `tree_detached` — shown detached from its spawner in the sidebar tree (display only).
+- `auto_resume` — the resume TwiCC scheduled after a provider error (rate limit, quota, outage), or `null`: `{phase, due_at, attempt, ...}`, `phase` `scheduled` (waits for `due_at`) or `in_flight` (resume sent). Cancel it with `update-session <ID> cancel-auto-resume` (skill: `twicc-update-session`).
 - `spawned_by` — the session that spawned it, or `null`.
 - `spawn_root` — root of the spawned-session tree; `null` before the session joins one.
 - `annotations` — free-form JSON object set at creation.

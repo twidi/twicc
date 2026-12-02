@@ -956,6 +956,7 @@ def get_process_config(backend_port: int, frontend_port: int) -> dict:
                     "TWICC_SESSION_COOKIE": f"sessionid_{backend_port}",
                     "TWICC_DEV_LOCAL_BYPASS": "1",
                     "TWICC_NO_CRON_RESTART": "1",
+                    "TWICC_NO_AUTO_RESUME": "1",
                     "TWICC_AUTO_ENABLE_PROVIDERS": "1",
                     **({"TWICC_NO_CODEX_PLUGIN": "1"} if "CODEX_HOME" not in load_env_file() else {}),
                     "TWICC_NO_SESSION_DIRS_CLEANUP": "1",

@@ -1,6 +1,7 @@
 <script setup>
 import { remoteUiMessage } from '../../../../i18n/remoteMessages.js'
 import { resolveUiMessage } from '../../../../i18n/uiMessages.js'
+import { withBrowserTime } from '../../../../i18n/browserTime.js'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDataStore } from '../../../../stores/data'
@@ -83,7 +84,8 @@ const plainPhrase = computed(() => {
     if (pendingPhrase.value) return pendingPhrase.value
     if (props.label === 'starting') return t('session.working.starting', { provider: providerLabel.value })
     if (props.label) return t('session.working.providerLabel', { provider: providerLabel.value,
-        label: resolveUiMessage(remoteUiMessage({ ui_message: props.labelUiMessage }, props.label)) })
+        label: resolveUiMessage(withBrowserTime(
+            remoteUiMessage({ ui_message: props.labelUiMessage }, props.label), locale.value)) })
     if (settledTools.value.length === 0) return t('session.working.thinking', { provider: providerLabel.value })
     return null
 })

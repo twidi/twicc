@@ -624,7 +624,7 @@ async def test_deferred_consumer_lane_close_waits_for_a_pass_started_before_it_r
 RUN_SERVER_LANES = {
     "title-auto", "logical-turn-cleanup", "data-backups", "timeline-decision", "search-orchestrator",
     "price-sync", "quota-wakeup", "content-maintenance", "peer-purge", "tmux-cleanup", "upload-cleanup",
-    "composer-attachments-cleanup", "last-used-flush", "share-view-flush", "denial-flush", "telemetry",
+    "composer-attachments-cleanup", "last-used-flush", "share-view-flush", "denial-flush", "telemetry", "auto-resume",
     "version-check", "trust-backfill", "icon-discovery", "tips-watcher", "help-watcher", "heartbeat",
     "drop-watcher", "mcp-task", "artifacts-watcher", "hybrid-hooks-watcher",
 }

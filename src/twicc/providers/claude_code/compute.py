@@ -3442,7 +3442,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     def extract_completion_observations(self, parsed, line_num):
         """Extract root lifecycle facts before display rewrites lose native identity."""
         from twicc.providers.live_sync import CompletionObservation
-        from twicc.providers.stop_errors import claude_stop_error
+        from twicc.providers.stop_errors import claude_resume_blocked, claude_stop_error
 
         if parsed.get('parent_tool_use_id') or parsed.get('isSidechain'):
             return ()
@@ -3476,7 +3476,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 api_error_status=parsed.get('apiErrorStatus'),
                 api_error=parsed.get('apiError'),
             )
-            return (CompletionObservation('provider_error', '', '', line_num, stop_error),)
+            return (CompletionObservation('provider_error', '', '', line_num, stop_error,
+                                          resume_blocked=claude_resume_blocked(parsed.get('error'))),)
         if kind == 'user' and parsed.get('isCompactSummary'):
             return event('compaction', native=False)
         if kind == 'user' and text and is_interruption_marker(text):

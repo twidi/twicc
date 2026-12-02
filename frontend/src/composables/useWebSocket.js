@@ -31,6 +31,7 @@ import { getUpdateInstructions } from '../utils/updateInstructions.js'
 import { createUpdateReminder, UPDATE_REMINDER_KEY } from '../utils/updateReminder.js'
 import { getProcessStateNotificationEffects, getUserTurnNotificationText } from '../utils/processStateNotifications.js'
 import { buildTitleSuggestionRequest } from '../utils/titleSuggestion.js'
+import { autoResumeMutesNotifications } from '../utils/autoResume.js'
 
 // Lazy (async) toast body for peer events — toast.custom detects a component
 // via its `setup` key, which an async wrapper has (see useToast.js precedent
@@ -900,15 +901,21 @@ function notifyProcessStateChange(msg, previousState, route) {
 
     // --- Process death notifications (toast only, unchanged) ---
     if (msg.state === 'dead' && !ephemeral) {
-        // Only notify for errors and timeouts, not for normal lifecycle
+        // Only notify for errors and timeouts, not for normal lifecycle.
+        // An error during an auto-resume series past its first failure (or of
+        // the resumed turn itself) stays silent: same rule as the backend
+        // ``mutes_user_turn`` (design 2026-12-02-provider-error-auto-resume, §4.10).
+        // Only the toast is skipped: the failed-send handling below still runs.
         if (msg.kill_reason === 'error') {
-            toast.session(sessionId, {
-                type: 'error',
-                title: localUiMessage('session.notifications.terminated', { provider: providerLabel }),
-                errorMessage: msg.error || undefined,
-                ...(msg.error_ui_message ? { errorMessageDescriptor: remoteUiMessage(msg, msg.error) } : {}),
-                ...(!msg.error ? { errorMessageDescriptor: localUiMessage('session.notifications.unknownError') } : {}),
-            })
+            if (!autoResumeMutesNotifications(useDataStore().getSession(sessionId)?.auto_resume)) {
+                toast.session(sessionId, {
+                    type: 'error',
+                    title: localUiMessage('session.notifications.terminated', { provider: providerLabel }),
+                    errorMessage: msg.error || undefined,
+                    ...(msg.error_ui_message ? { errorMessageDescriptor: remoteUiMessage(msg, msg.error) } : {}),
+                    ...(!msg.error ? { errorMessageDescriptor: localUiMessage('session.notifications.unknownError') } : {}),
+                })
+            }
         } else if (msg.kill_reason === 'timeout_starting') {
             toast.session(sessionId, {
                 type: 'error',

@@ -37,6 +37,9 @@ class CompletionObservation(NamedTuple):
     stop_error: str = ""
     # ``tool_progress`` only: the tools whose pending prompts the line proves answered.
     tool_names: tuple[str, ...] = ()
+    # ``provider_error`` only: a spend or billing limit that only the user may resume
+    # (auto-resume design 2026-12-02 §4.4).
+    resume_blocked: bool = False
 
 
 class WorkflowTimelineSignal(NamedTuple):

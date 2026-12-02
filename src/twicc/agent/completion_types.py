@@ -35,6 +35,9 @@ class CompletionSnapshot(NamedTuple):
     outcome: str | None
     # The stop category of a provider_error close (spec 2026-11-21 error stops §5.3), else None.
     stop_error: str | None = None
+    # A provider_error close that only the user may resume (spend or billing limit);
+    # auto-resume design 2026-12-02 §4.4. Always False for other outcomes.
+    resume_blocked: bool = False
 
 
 class CompletionInput(NamedTuple):

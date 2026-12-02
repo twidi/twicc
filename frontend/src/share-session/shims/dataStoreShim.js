@@ -93,6 +93,7 @@ export const useDataStore = defineStore('shareData', {
         // failed-send / api-error read surface (unused in read-only)
         getFailedSend: () => () => null,
         apiErrorRecovery: () => () => null,
+        autoResumeErrorCardLine: () => () => null,       // no auto-resume controls in shares
     },
     actions: {
         // ── Loading ──────────────────────────────────────────────────────

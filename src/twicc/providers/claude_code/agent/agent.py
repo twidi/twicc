@@ -28,7 +28,7 @@ from claude_agent_sdk import (
     PermissionResultAllow,
     PermissionResultDeny,
     ProcessError,
-    ResultMessage, StreamEvent, SystemMessage, ThinkingConfigAdaptive, ThinkingConfigDisabled,
+    RateLimitEvent, ResultMessage, StreamEvent, SystemMessage, ThinkingConfigAdaptive, ThinkingConfigDisabled,
     TextBlock, ToolPermissionContext, ToolResultBlock, ToolUseBlock, UserMessage,
 )
 
@@ -64,7 +64,7 @@ from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 from twicc.providers.claude_code.notifications import MONITOR_STARTED_RE
 from twicc.providers.helpers import AgentSettings
-from twicc.providers.stop_errors import claude_stop_error
+from twicc.providers.stop_errors import claude_resume_blocked, claude_stop_error
 from twicc.server_env import strip_django_settings_env
 
 from .elicitation import attach_elicitation_handler, make_elicitation_pending_request
@@ -272,6 +272,25 @@ class ClaudeCodeAgent(BaseAgent):
     """
 
     provider = Provider.CLAUDE_CODE
+
+    # Reset time (epoch seconds) of the last rejected rate limit window without
+    # usable overage, from the CLI's ``rate_limit_event``; ``None`` once a window
+    # allows again. The auto-resume hint (design 2026-12-02 §4.5).
+    _rate_limit_reset_at: float | None = None
+
+    def _note_rate_limit(self, info: object) -> None:
+        """Keep the reset time of a rejected rate limit window (any window, per-model ones too)."""
+        status = getattr(info, "status", None)
+        resets_at = getattr(info, "resets_at", None)
+        if (status == "rejected" and getattr(info, "overage_status", None) != "allowed"
+                and isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool)):
+            self._rate_limit_reset_at = float(resets_at)
+        elif status in ("allowed", "allowed_warning"):
+            self._rate_limit_reset_at = None
+
+    def auto_resume_quota_reset(self) -> float | None:
+        """When the quota that stopped the turn resets, if the CLI said so (read by ``auto_resume``)."""
+        return self._rate_limit_reset_at
 
     def __init__(
         self,
@@ -2664,6 +2683,9 @@ class ClaudeCodeAgent(BaseAgent):
                 if msg is None:
                     continue
 
+                if isinstance(msg, RateLimitEvent):
+                    self._note_rate_limit(msg.rate_limit_info)
+
                 root_state_changed = self._completion_observe_message(msg)
                 if root_state_changed:
                     await self._notify_state_change()
@@ -2965,6 +2987,7 @@ class ClaudeCodeAgent(BaseAgent):
                                 )
                             self._completion_note_stop_error(
                                 claude_stop_error(root_error, api_error_status=msg.api_error_status),
+                                resume_blocked=claude_resume_blocked(root_error),
                             )
                             diagnostic = result_error_diagnostic(msg)
                             await self._handle_error(

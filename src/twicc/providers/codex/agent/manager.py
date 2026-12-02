@@ -303,6 +303,7 @@ class CodexAgentManager(BaseAgentManager):
         completion_token: str | None = None,
         completion_cursor: int | None = None,
         completion_admission: dict | None = None,
+        keep_auto_resume: bool = False,
     ) -> bool:
         """Serialize admission, delivery and acceptance with rollout migration.
 
@@ -316,6 +317,13 @@ class CodexAgentManager(BaseAgentManager):
         anything is promoted). A commit error propagates as
         ``SendDeliveryError`` and nothing is sent.
         """
+
+        # A send with content means someone took over: drop any auto-resume
+        # series (design 2026-12-02 §4.6). A settings-only send (empty text)
+        # keeps it; the fire passes ``keep_auto_resume``.
+        if not keep_auto_resume and (text or images or documents or (attachment_plan and attachment_plan.entries)):
+            from twicc.agent import auto_resume
+            auto_resume.cancel_for_send(session_id)
 
         completion_kwargs = {}
         input_admission = {"entered": False}

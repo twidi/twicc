@@ -972,6 +972,7 @@ class HybridClaudeAgent(BaseAgent):
                     snapshot = self.completion_controller.terminate(
                         outcome, asyncio.get_running_loop().time(),
                         stop_error=(event.stop_error or PROVIDER) if outcome == "provider_error" else None,
+                        resume_blocked=getattr(event, "resume_blocked", False),
                     )
                     self._cancel_completion_timer()
                     if snapshot is not None and self._completion_end_callback is not None:

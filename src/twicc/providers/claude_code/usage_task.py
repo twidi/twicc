@@ -42,6 +42,16 @@ def stop_usage_sync_task() -> None:
         _usage_sync_stop_event.set()
 
 
+def background_allow_refresh() -> bool:
+    """Whether a fetch with no user action may refresh the OAuth token.
+
+    Never on macOS: a refresh rewrites the Keychain item and pops an
+    authorization prompt (see the loop below). Shared by this loop and the
+    auto-resume fire (``twicc.agent.auto_resume``).
+    """
+    return sys.platform != "darwin"
+
+
 async def start_usage_sync_task() -> None:
     """Periodically fetch and store Claude Code usage quotas.
 
@@ -72,7 +82,7 @@ async def start_usage_sync_task() -> None:
     # real agent sessions, or on demand via the sidebar "Refresh now" button
     # (``claude_code:check_usage``). Other platforms have no Keychain prompt, so
     # they keep auto-refreshing for always-fresh usage data.
-    allow_refresh = sys.platform != "darwin"
+    allow_refresh = background_allow_refresh()
 
     logger.info("Usage sync task started")
 

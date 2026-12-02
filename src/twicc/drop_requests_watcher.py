@@ -95,6 +95,11 @@ _KIND_HANDLERS: dict[str, tuple[str, str, str]] = {
         "update_session_annotations_from_payload",
         "updated",
     ),
+    "session:cancel_auto_resume": (
+        "twicc.core.services.session_update",
+        "cancel_session_auto_resume_from_payload",
+        "updated",
+    ),
     "session:pending_requests": (
         "twicc.core.services.pending_question",
         "read_pending_requests_from_payload",

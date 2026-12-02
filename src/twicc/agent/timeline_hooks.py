@@ -109,6 +109,8 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
         data=data, reason=reason, dedupe_key=key)
     from twicc.core.services.timeline_decisions import _wake_after_commit
     _wake_after_commit()
+    if event is not None and kind == TimelineKind.TURN_ENDED:
+        _auto_resume_after_turn_end(agent, snapshot, event.pk, occurred_at)
     if event is not None:
         if kind == TimelineKind.TURN_STARTED and opening_scope is not None:
             # Only the publication that creates the row writes its trigger (turn triggers spec §5).
@@ -120,6 +122,20 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
         # The publication that created the row handled the trigger: never write a second one.
         _pop_chosen_on_commit(agent, snapshot.turn_id)
     return found
+
+
+def _auto_resume_after_turn_end(agent, snapshot: CompletionSnapshot, event_id: int, occurred_at: datetime) -> None:
+    """Write the auto-resume transition with the new ``turn.ended`` row (design 2026-12-02 §4.3).
+
+    A savepoint isolates it: a failure here is logged and never undoes the turn end.
+    """
+    from twicc.agent.auto_resume import on_turn_ended
+
+    try:
+        with transaction.atomic():
+            on_turn_ended(agent, snapshot, event_id, occurred_at)
+    except Exception:
+        logger.exception("Auto-resume transition failed for session %s", agent.session_id)
 
 
 def _pop_chosen_on_commit(agent, turn_id: str) -> None:

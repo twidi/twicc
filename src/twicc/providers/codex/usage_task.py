@@ -46,6 +46,16 @@ def stop_usage_sync_task() -> None:
         _usage_sync_stop_event.set()
 
 
+def background_allow_refresh() -> bool:
+    """Whether a fetch with no user action may refresh the OAuth token.
+
+    On macOS only when Codex stores its credentials in ``auth.json`` (keyring
+    mode would pop a Keychain prompt; see the loop below). Shared by this loop
+    and the auto-resume fire (``twicc.agent.auto_resume``).
+    """
+    return sys.platform != "darwin" or credentials_path().is_file()
+
+
 async def start_usage_sync_task() -> None:
     """Periodically fetch and store Codex usage quotas.
 
@@ -96,7 +106,7 @@ async def start_usage_sync_task() -> None:
                 # because the mode can change at runtime (unlike Claude Code, which
                 # is always Keychain on macOS). The token is then refreshed by real
                 # sessions or on demand via the sidebar "Refresh now" button.
-                allow_refresh = sys.platform != "darwin" or credentials_path().is_file()
+                allow_refresh = background_allow_refresh()
                 snapshot = await fetch_and_save_usage(allow_refresh=allow_refresh)
                 if snapshot:
                     success = True

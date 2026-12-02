@@ -203,7 +203,21 @@ def read_session_visibility_flags(session_id: str) -> SessionVisibilityFlags:
     it makes in that window escapes the hidden gates. The pending entry holds
     the creation-time flags for exactly that window
     (:func:`read_creation_attributes`).
+
+    A session waiting on an auto-resume series past its first failure reads as
+    muted (design 2026-12-02 §4.10): the failures of the resumed turns do not
+    notify. Row path only: a pending entry has no series.
     """
+    from twicc.agent.auto_resume import mutes_user_turn
+    from twicc.core.models import Session
+
+    row = Session.objects.filter(pk=session_id).values_list("hidden", "mute_on_user_turn", "auto_resume").first()
+    if row is not None:
+        return SessionVisibilityFlags(
+            hidden=bool(row[0]),
+            mute_on_user_turn=row[1] is True or mutes_user_turn(row[2]),
+            from_row=True,
+        )
     found = read_creation_attributes(session_id, ("hidden", "mute_on_user_turn"))
     if found is None:
         return SessionVisibilityFlags(hidden=False, mute_on_user_turn=False, from_row=False)
