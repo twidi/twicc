@@ -131,6 +131,11 @@ def _load_share(share_id):
     return Share.objects.select_related('session').filter(id=share_id).first()
 
 
+def _utcnow():
+    from django.utils import timezone
+    return timezone.now()
+
+
 def _tree_bytes(path):
     # These trees only contain files produced by our confined copy operation.
     return sum(entry.stat().st_size for entry in path.rglob('*') if entry.is_file())
@@ -654,7 +659,8 @@ async def broadcast_inline_exports(share_id: str) -> None:
 
     share = await sync_to_async(_load_share)(share_id)
     if share is not None and share.is_active():
-        await broadcast_share_updated(share)
+        # Export state only: options and access are unchanged, and this row can be stale.
+        await broadcast_share_updated(share, register=False)
 
 
 def _metadata_preparation(share, state, generation):
@@ -745,10 +751,18 @@ class InlineExportCoordinator:
     Overflow collapses into a Share-row sweep, never a transcript scan. Dirty
     events invalidate current preparations synchronously and queue another pass.
     The artifact watcher does not query ORM or wait for compute readiness.
+
+    Live-share eligibility lives in memory. ``register_share`` and
+    ``forget_share`` keep it current for every in-process share mutation, and
+    expiry is checked in memory. The Share table is read only at start, on a
+    sweep, and every ``RELOAD_INTERVAL`` seconds, for rows written elsewhere.
+    Once loaded, an event for a session without a live share is dropped: no
+    reservation, no queue entry, no wake.
     """
 
     MAX_PENDING_SESSIONS = 256
     MAX_PENDING_PATHS = 256
+    RELOAD_INTERVAL = 60
 
     def __init__(self):
         self._pending = {}
@@ -760,8 +774,14 @@ class InlineExportCoordinator:
         self._sweep = False
         self._reservations = {}
         self._signatures = {}
+        self._expires = {}
         self._missed_data = set()
         self._public_tasks = {}
+        # False until the first Share-table load: until then every event queues.
+        self._loaded = False
+        self._next_reload = None
+        # Share IDs registered or forgotten while a reload query runs.
+        self._touched_during_load = None
 
     async def start(self):
         if self._worker is not None:
@@ -800,6 +820,14 @@ class InlineExportCoordinator:
     def _enqueue(self, session_id, paths):
         if not self._accepting:
             return
+        if self._loaded:
+            self._drop_expired(session_id)
+            if not self._shares.get(session_id):
+                # No live share: nothing can use this event. A share that becomes
+                # eligible later (registration or reload) queues a whole-data pass,
+                # which also covers any missed-data obligation of this session.
+                self._missed_data.discard(session_id)
+                return
         for share_id in self._shares.get(session_id, ()):
             self._reservations[share_id] = reserve_inline_exports(share_id)
         self._merge_pending_paths(session_id, paths)
@@ -847,19 +875,43 @@ class InlineExportCoordinator:
             self._merge_pending_paths(session_id, paths)
             return
 
-    async def _load_live_shares(self):
-        rows = await sync_to_async(list)(Share.objects.filter(
+    @staticmethod
+    def _fetch_share_rows():
+        return list(Share.objects.filter(
             kind='session', session__type=SessionType.SESSION,
         ).values_list('id', 'session_id', 'options', 'revoked_at', 'expires_at'))
+
+    async def _load_live_shares(self):
+        """Rebuild the live-share registry from the Share table.
+
+        A registration made while the query runs is newer than its rows and wins.
+        Return the share IDs that became eligible without a registration.
+        """
+        before = {share_id for ids in self._shares.values() for share_id in ids}
+        touched = self._touched_during_load = set()
+        try:
+            rows = await sync_to_async(self._fetch_share_rows)()
+        finally:
+            self._touched_during_load = None
+        now = _utcnow()
         shares = {}
-        from django.utils import timezone
         for share_id, session_id, options, revoked, expires in rows:
-            active = not revoked and (expires is None or expires > timezone.now())
+            if share_id in touched:
+                continue
+            active = not revoked and (expires is None or expires > now)
             signature = self._signature(session_id, options, active)
             self._signatures[share_id] = signature
-            if active and (options or {}).get('mode', 'live') == 'live' and include_inline_artifacts(options or {}):
+            self._expires[share_id] = expires
+            if self._eligible(signature):
                 shares.setdefault(session_id, set()).add(share_id)
+        for share_id in touched:
+            signature = self._current_signature(share_id, now)
+            if self._eligible(signature):
+                shares.setdefault(signature[0], set()).add(share_id)
         self._shares = shares
+        self._loaded = True
+        self._next_reload = asyncio.get_running_loop().time() + self.RELOAD_INTERVAL
+        return {share_id for ids in shares.values() for share_id in ids} - before - touched
 
     @staticmethod
     def _signature(session_id, options, active):
@@ -867,14 +919,61 @@ class InlineExportCoordinator:
         return (session_id, active, options.get('mode', 'live'), include_inline_artifacts(options),
                 options.get('max_display_mode', 'normal'), options.get('frozen_at_line'))
 
-    def register_share(self, share_id, session_id, options, *, supported, active):
-        """Register committed effective options without ORM or filesystem work."""
-        previous = self._signatures.get(share_id)
+    @staticmethod
+    def _eligible(signature):
+        return signature is not None and signature[1] and signature[2] == 'live' and signature[3]
+
+    def _current_signature(self, share_id, now):
+        """The stored signature, inactive once its in-memory expiry has passed."""
+        signature = self._signatures.get(share_id)
+        expires = self._expires.get(share_id)
+        if signature is not None and signature[1] and expires is not None and expires <= now:
+            signature = (signature[0], False, *signature[2:])
+            self._signatures[share_id] = signature
+        return signature
+
+    def _drop_expired(self, session_id):
+        ids = self._shares.get(session_id)
+        if not ids:
+            return
+        now = None
+        for share_id in tuple(ids):
+            if self._expires.get(share_id) is None:
+                continue
+            now = now or _utcnow()
+            if not self._eligible(self._current_signature(share_id, now)):
+                ids.discard(share_id)
+        if not ids:
+            del self._shares[session_id]
+
+    def _unlist(self, share_id):
+        for session_id, ids in tuple(self._shares.items()):
+            ids.discard(share_id)
+            if not ids:
+                del self._shares[session_id]
+
+    def forget_share(self, share_id):
+        """Drop a deleted share from memory, without ORM or filesystem work."""
+        if self._touched_during_load is not None:
+            self._touched_during_load.add(share_id)
+        self._signatures.pop(share_id, None)
+        self._expires.pop(share_id, None)
+        self._unlist(share_id)
+
+    def register_share(self, share_id, session_id, options, *, supported, active, expires_at=None):
+        """Register committed effective options without ORM or filesystem work.
+
+        ``expires_at`` lets the registry expire the share in memory later.
+        """
+        if self._touched_during_load is not None:
+            self._touched_during_load.add(share_id)
+        previous = (self._current_signature(share_id, _utcnow()) if self._expires.get(share_id) is not None
+                    else self._signatures.get(share_id))
         signature = self._signature(session_id, options, active and supported)
         self._signatures[share_id] = signature
-        for ids in self._shares.values():
-            ids.discard(share_id)
-        eligible = supported and active and signature[2] == 'live' and signature[3]
+        self._expires[share_id] = expires_at
+        self._unlist(share_id)
+        eligible = supported and active and self._eligible(signature)
         if eligible:
             self._shares.setdefault(session_id, set()).add(share_id)
         if previous == signature or self._worker is None or not self._accepting:
@@ -893,10 +992,27 @@ class InlineExportCoordinator:
     async def _run(self):
         import logging
         logger = logging.getLogger(__name__)
+        loop = asyncio.get_running_loop()
         while self._accepting or self._pending or self._sweep:
-            await self._wake.wait()
+            if not self._wake.is_set():
+                delay = None if self._next_reload is None else max(self._next_reload - loop.time(), 0)
+                try:
+                    await asyncio.wait_for(self._wake.wait(), delay)
+                except TimeoutError:
+                    pass
             self._wake.clear()
-            await self._load_live_shares()
+            if self._sweep or (self._next_reload is not None and loop.time() >= self._next_reload):
+                # Rows written outside the share mutation service, and expiry.
+                try:
+                    found = await self._load_live_shares()
+                except Exception:
+                    # Keep the in-memory registry and the worker; retry at the next interval.
+                    logger.exception('Inline export share reload failed')
+                    self._next_reload = loop.time() + self.RELOAD_INTERVAL
+                    found = ()
+                for share_id in found:
+                    # A newly found share reconciles events that predate it, as a registration does.
+                    self._merge_pending_paths(self._signatures[share_id][0], None)
             pending, self._pending = self._pending, {}
             reservations, self._reservations = self._reservations, {}
             if self._sweep:

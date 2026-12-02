@@ -158,7 +158,8 @@ async def start_share_view_flush_task(stop_event: asyncio.Event) -> None:
                     ).filter(id=sid).first()
                 )()
                 if share is not None:
-                    await broadcast_share_updated(share)
+                    # View counters only: options and access are unchanged, and this row can be stale.
+                    await broadcast_share_updated(share, register=False)
                     await _maybe_notify(share)
         except Exception:  # noqa: BLE001 — keep the loop alive
             for share_id, views in snapshot.items():

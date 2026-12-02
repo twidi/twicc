@@ -751,6 +751,8 @@ def test_direct_api_preserves_sweep_only_data_obligations(case, monkeypatch, sta
         await coordinator.start()
         if stage == 'overflow':
             await asyncio.wait_for(startup_done.wait(), 5)
+            # Only sessions with a live share queue work: the filler needs one.
+            coordinator.register_share('shr_filler', 'overflow-filler', {'mode': 'live'}, supported=True, active=True)
             coordinator.files_changed('overflow-filler', ['inline-artifacts/widget/data/value'])
             coordinator.files_changed(case.id, ['inline-artifacts/widget/data/value'])
             assert len(coordinator._pending) == 1

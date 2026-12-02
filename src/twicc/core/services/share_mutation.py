@@ -190,17 +190,23 @@ def remove_snapshot(share_id: str) -> None:
 
 # ── Broadcasts ──────────────────────────────────────────────────────────────
 
-async def broadcast_share_updated(share) -> None:
+async def broadcast_share_updated(share, *, register: bool = True) -> None:
+    """Broadcast a share. ``register=False`` for a caller that changed no options or access.
+
+    Such a caller reloads its row before this await, so its row can be older than
+    a mutation registered meanwhile: it must not overwrite that registration.
+    """
     from twicc.core.serializers import serialize_share
 
     payload = await sync_to_async(serialize_share)(share)
     from twicc.core.models import SessionType
-    from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
-    get_inline_export_coordinator().register_share(
-        share.id, share.session_id, share.options,
-        supported=share.kind == 'session' and bool(share.session_id) and share.session.type == SessionType.SESSION,
-        active=share.is_active(),
-    )
+    if register:
+        from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
+        get_inline_export_coordinator().register_share(
+            share.id, share.session_id, share.options,
+            supported=share.kind == 'session' and bool(share.session_id) and share.session.type == SessionType.SESSION,
+            active=share.is_active(), expires_at=share.expires_at,
+        )
     layer = get_channel_layer()
     if layer is None:
         return
@@ -503,6 +509,9 @@ async def delete_share(share) -> ShareMutationResult:
     if kind == ShareKind.SESSION.value:
         await remove_inline_share_exports(share_id)
     await run_under_db_write_lock(lambda: share.adelete())
+    # The export coordinator keeps live shares in memory: drop this one now.
+    from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
+    get_inline_export_coordinator().forget_share(share_id)
     if kind == ShareKind.ARTIFACT.value:
         await sync_to_async(remove_snapshot)(share_id)
     await broadcast_share_removed(share_id)
