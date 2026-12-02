@@ -35,10 +35,13 @@ def test_a_known_claude_value_wins_over_the_status():
 
 @pytest.mark.parametrize(("value", "category"), [
     ("unauthorized", "auth"), ("usageLimitExceeded", "limit"), ("rateLimitExceeded", "limit"),
-    ("sessionBudgetExceeded", "limit"), ("serverOverloaded", "unavailable"), ("internalServerError", "unavailable"),
+    ("sessionBudgetExceeded", "limit"), ("apiKeySpendLimitExceeded", "limit"),
+    ("projectSpendLimitExceeded", "limit"), ("organizationSpendLimitExceeded", "limit"),
+    ("serverOverloaded", "unavailable"), ("internalServerError", "unavailable"),
     ("flexUnavailable", "unavailable"), ("policyCapacityUnavailable", "unavailable"),
     ("contextWindowExceeded", "context"), ("badRequest", "refused"), ("modelNotFound", "refused"),
-    ("cyberPolicy", "refused"), ("misalignmentPolicyViolation", "refused"), ("inferenceHookDenied", "refused"),
+    ("cyberPolicy", "refused"), ("bioPolicy", "refused"), ("misalignmentPolicyViolation", "refused"),
+    ("inferenceHookDenied", "refused"),
     ("tooManyDenials", "refused"), ("threadRollbackFailed", "provider"), ("sandboxError", "provider"),
     ("other", "provider"), (None, "provider"),
 ])
@@ -51,7 +54,8 @@ def test_every_codex_enum_member_is_in_the_table():
     # A new SDK value must be classified on purpose: it reads "provider" until then.
     known = {member.value for member in CodexErrorInfoValue}
     assert known == {"contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "rateLimitExceeded",
-                     "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable",
+                     "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
+                     "bioPolicy", "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable",
                      "cyberPolicy", "misalignmentPolicyViolation", "tooManyDenials", "internalServerError",
                      "unauthorized", "badRequest", "threadRollbackFailed", "sandboxError", "other"}
 

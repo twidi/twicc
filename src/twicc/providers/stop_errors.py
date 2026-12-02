@@ -108,7 +108,14 @@ def claude_stop_error(error: object, *, api_error_status: object = None, api_err
 # --- Codex ---------------------------------------------------------------------
 
 _CODEX_AUTH = frozenset({"unauthorized"})
-_CODEX_LIMIT = frozenset({"usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded"})
+_CODEX_LIMIT = frozenset({
+    "usageLimitExceeded",
+    "rateLimitExceeded",
+    "sessionBudgetExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+})
 _CODEX_UNAVAILABLE = frozenset({
     "serverOverloaded",
     "internalServerError",
@@ -120,6 +127,7 @@ _CODEX_REFUSED = frozenset({
     "badRequest",
     "modelNotFound",
     "cyberPolicy",
+    "bioPolicy",
     "misalignmentPolicyViolation",
     "inferenceHookDenied",
     "tooManyDenials",
