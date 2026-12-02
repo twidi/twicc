@@ -44,6 +44,24 @@ class ShareBridgeTest {
         .put("protocol", 1).put("id", "heartbeat").put("command", "menuVisibility").put("owner", "menu").put("visible", true)
         .apply { if (share) put("share", 1) }.toString()))
 
+    @Test fun `outgoing link shares require a supported web URL`() {
+        val shared = mutableListOf<String>()
+        val bridge = AndroidAppBridge({ JSONObject() }, { _, _ -> }, { _, _ -> null }, shareLink = { shared.add(it) })
+        val state = JSONObject(bridge.receive("""{"protocol":1,"id":"state","command":"getState"}"""))
+        assertEquals(1, state.getJSONObject("state").getJSONObject("capabilities").getInt("shareLink"))
+
+        fun shareLink(url: String): Boolean {
+            val request = JSONObject().put("protocol", 1).put("id", "share").put("command", "link.share").put("url", url)
+            return JSONObject(bridge.receive(request.toString())).getBoolean("ok")
+        }
+
+        val url = "https://example.com/a?x=1&y=2"
+        assertTrue(shareLink(url))
+        assertFalse(shareLink("file:///data/example"))
+        assertFalse(shareLink("https://user:password@example.com"))
+        assertEquals(listOf(url), shared)
+    }
+
     @Test fun `text returns the combined text`() {
         pending(text = "Subject\nBody")
         val reply = shareBridge.receive("share.text", request("share-a"))

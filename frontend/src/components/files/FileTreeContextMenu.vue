@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { computed } from 'vue'
+import ContextMenu from '../ui/ContextMenu.vue'
 import { formatAttachmentSize } from '../../utils/composerAttachments'
 import { formatFullDateTime } from '../../utils/date'
 
@@ -36,10 +37,6 @@ const emit = defineEmits([
     'git-stage', 'git-unstage', 'git-discard',
     'download', 'download-diff',
 ])
-
-const dropdownRef = ref(null)
-const triggerRef = ref(null)
-let openedByUs = false
 
 const metaLabel = computed(() => {
     if (props.nodeType !== 'file' || props.size === null || props.mtime === null) return ''
@@ -97,205 +94,140 @@ const canDownloadDiff = computed(() => {
     return false
 })
 
-function handleSelect(event) {
-    const value = event.detail?.item?.value
-    if (!value) return
+function handleSelect(value) {
     emit(value)
     emit('close')
 }
-
-function handleHide() {
-    if (openedByUs) {
-        openedByUs = false
-        emit('close')
-    }
-}
-
-watch(() => props.visible, async (visible) => {
-    if (visible) {
-        await nextTick()
-        if (triggerRef.value) {
-            triggerRef.value.style.left = `${props.x}px`
-            triggerRef.value.style.top = `${props.y}px`
-        }
-        await nextTick()
-        if (dropdownRef.value) {
-            openedByUs = true
-            dropdownRef.value.open = true
-        }
-    } else {
-        openedByUs = false
-        if (dropdownRef.value) {
-            dropdownRef.value.open = false
-        }
-    }
-})
-
-watch([() => props.x, () => props.y], () => {
-    if (triggerRef.value && props.visible) {
-        triggerRef.value.style.left = `${props.x}px`
-        triggerRef.value.style.top = `${props.y}px`
-    }
-})
 </script>
 
 <template>
-    <Teleport to="body">
-        <wa-dropdown
-            ref="dropdownRef"
-            placement="bottom-start"
-            :distance="0"
-            class="context-menu-dropdown"
-            @wa-select="handleSelect"
-            @wa-after-hide="handleHide"
-        >
-            <span
-                ref="triggerRef"
-                slot="trigger"
-                class="context-menu-trigger"
-            ></span>
+    <ContextMenu :visible="visible" :x="x" :y="y" :header="nodeName" @select="handleSelect" @close="emit('close')">
+        <template #header-details>
+            <div v-if="metaLabel" class="context-menu-meta">{{ metaLabel }}</div>
+        </template>
 
-            <wa-dropdown-item disabled class="context-menu-header">
-                {{ nodeName }}
-                <div v-if="metaLabel" class="context-menu-meta">{{ metaLabel }}</div>
+        <!-- ═══ Files mode: file operations ═══ -->
+        <template v-if="isFilesMode">
+            <wa-dropdown-item
+                v-if="nodeType === 'directory'"
+                value="create-file"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="file-circle-plus"></wa-icon>
+                {{ $t('files.actions.newFile') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="nodeType === 'directory'"
+                value="create-folder"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="folder-plus"></wa-icon>
+                {{ $t('files.actions.newFolder') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="nodeType === 'directory' && canUpload"
+                value="upload-files"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="upload"></wa-icon>
+                {{ $t('files.actions.upload') }}
+            </wa-dropdown-item>
+            <wa-divider v-if="nodeType === 'directory' && !createOnly"></wa-divider>
+
+            <wa-dropdown-item
+                v-if="!createOnly"
+                value="rename"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="pencil"></wa-icon>
+                {{ $t('common.actions.rename') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="!createOnly"
+                value="move"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="arrow-right-arrow-left"></wa-icon>
+                {{ $t('files.actions.move') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="!createOnly"
+                value="delete"
+                class="danger-item"
+                :disabled="writableLoading || !writable"
+            >
+                <wa-icon slot="icon" name="trash"></wa-icon>
+                {{ $t('common.actions.delete') }}
+            </wa-dropdown-item>
+            <wa-divider v-if="!createOnly"></wa-divider>
+        </template>
+
+        <!-- ═══ Git index mode: git operations ═══ -->
+        <template v-if="isGitIndex && hasGitActions">
+            <wa-dropdown-item v-if="canStage" value="git-stage">
+                <wa-icon slot="icon" name="circle-plus"></wa-icon>
+                {{ nodeType === 'directory' ? $t('git.actions.stageAll') : $t('git.actions.stage') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-if="canUnstage" value="git-unstage">
+                <wa-icon slot="icon" name="circle-minus"></wa-icon>
+                {{ nodeType === 'directory' ? $t('git.actions.unstageAll') : $t('git.actions.unstage') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="canDiscard"
+                value="git-discard"
+                class="danger-item"
+            >
+                <wa-icon slot="icon" name="arrow-rotate-left"></wa-icon>
+                {{ nodeType === 'directory' ? $t('git.actions.discardAll') : $t('git.actions.discard') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item
+                v-if="canDelete"
+                value="delete"
+                class="danger-item"
+            >
+                <wa-icon slot="icon" name="trash"></wa-icon>
+                {{ $t('common.actions.delete') }}
             </wa-dropdown-item>
             <wa-divider></wa-divider>
+        </template>
 
-            <!-- ═══ Files mode: file operations ═══ -->
-            <template v-if="isFilesMode">
-                <wa-dropdown-item
-                    v-if="nodeType === 'directory'"
-                    value="create-file"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="file-circle-plus"></wa-icon>
-                    {{ $t('files.actions.newFile') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="nodeType === 'directory'"
-                    value="create-folder"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="folder-plus"></wa-icon>
-                    {{ $t('files.actions.newFolder') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="nodeType === 'directory' && canUpload"
-                    value="upload-files"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="upload"></wa-icon>
-                    {{ $t('files.actions.upload') }}
-                </wa-dropdown-item>
-                <wa-divider v-if="nodeType === 'directory' && !createOnly"></wa-divider>
+        <!-- ═══ Downloads ═══ -->
+        <template v-if="canDownload && !createOnly">
+            <wa-dropdown-item value="download">
+                <wa-icon slot="icon" name="download"></wa-icon>
+                {{ nodeType === 'directory' ? $t('files.actions.downloadFolderZip') : (isFilesMode ? $t('files.actions.download') : $t('files.actions.downloadFile')) }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-if="canDownloadDiff" value="download-diff">
+                <wa-icon slot="icon" name="code-compare"></wa-icon>
+                {{ $t('git.actions.downloadDiff') }}
+            </wa-dropdown-item>
+            <wa-divider></wa-divider>
+        </template>
 
-                <wa-dropdown-item
-                    v-if="!createOnly"
-                    value="rename"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="pencil"></wa-icon>
-                    {{ $t('common.actions.rename') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="!createOnly"
-                    value="move"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="arrow-right-arrow-left"></wa-icon>
-                    {{ $t('files.actions.move') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="!createOnly"
-                    value="delete"
-                    class="danger-item"
-                    :disabled="writableLoading || !writable"
-                >
-                    <wa-icon slot="icon" name="trash"></wa-icon>
-                    {{ $t('common.actions.delete') }}
-                </wa-dropdown-item>
-                <wa-divider v-if="!createOnly"></wa-divider>
-            </template>
-
-            <!-- ═══ Git index mode: git operations ═══ -->
-            <template v-if="isGitIndex && hasGitActions">
-                <wa-dropdown-item v-if="canStage" value="git-stage">
-                    <wa-icon slot="icon" name="circle-plus"></wa-icon>
-                    {{ nodeType === 'directory' ? $t('git.actions.stageAll') : $t('git.actions.stage') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item v-if="canUnstage" value="git-unstage">
-                    <wa-icon slot="icon" name="circle-minus"></wa-icon>
-                    {{ nodeType === 'directory' ? $t('git.actions.unstageAll') : $t('git.actions.unstage') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="canDiscard"
-                    value="git-discard"
-                    class="danger-item"
-                >
-                    <wa-icon slot="icon" name="arrow-rotate-left"></wa-icon>
-                    {{ nodeType === 'directory' ? $t('git.actions.discardAll') : $t('git.actions.discard') }}
-                </wa-dropdown-item>
-                <wa-dropdown-item
-                    v-if="canDelete"
-                    value="delete"
-                    class="danger-item"
-                >
-                    <wa-icon slot="icon" name="trash"></wa-icon>
-                    {{ $t('common.actions.delete') }}
-                </wa-dropdown-item>
-                <wa-divider></wa-divider>
-            </template>
-
-            <!-- ═══ Downloads ═══ -->
-            <template v-if="canDownload && !createOnly">
-                <wa-dropdown-item value="download">
-                    <wa-icon slot="icon" name="download"></wa-icon>
-                    {{ nodeType === 'directory' ? $t('files.actions.downloadFolderZip') : (isFilesMode ? $t('files.actions.download') : $t('files.actions.downloadFile')) }}
-                </wa-dropdown-item>
-                <wa-dropdown-item v-if="canDownloadDiff" value="download-diff">
-                    <wa-icon slot="icon" name="code-compare"></wa-icon>
-                    {{ $t('git.actions.downloadDiff') }}
-                </wa-dropdown-item>
-                <wa-divider></wa-divider>
-            </template>
-
-            <!-- ═══ Copy actions (always available, except on a create-only menu) ═══ -->
-            <template v-if="!createOnly">
-                <wa-dropdown-item value="copy-name">
-                    <wa-icon slot="icon" name="copy"></wa-icon>
-                    <div>{{ $t('files.actions.copyName') }}</div>
-                    <div class="copy-preview">{{ nodeName }}</div>
-                </wa-dropdown-item>
-                <wa-dropdown-item value="copy-relative-path">
-                    <wa-icon slot="icon" name="copy"></wa-icon>
-                    <div>{{ $t('files.actions.copyRelativePath') }}</div>
-                    <div class="copy-preview">{{ relativePath }}</div>
-                </wa-dropdown-item>
-                <wa-dropdown-item value="copy-full-path">
-                    <wa-icon slot="icon" name="copy"></wa-icon>
-                    <div>{{ $t('files.actions.copyFullPath') }}</div>
-                    <div class="copy-preview">{{ fullPath }}</div>
-                </wa-dropdown-item>
-            </template>
-        </wa-dropdown>
-    </Teleport>
+        <!-- ═══ Copy actions (always available, except on a create-only menu) ═══ -->
+        <template v-if="!createOnly">
+            <wa-dropdown-item value="copy-name">
+                <wa-icon slot="icon" name="copy"></wa-icon>
+                <div>{{ $t('files.actions.copyName') }}</div>
+                <div class="copy-preview">{{ nodeName }}</div>
+            </wa-dropdown-item>
+            <wa-dropdown-item value="copy-relative-path">
+                <wa-icon slot="icon" name="copy"></wa-icon>
+                <div>{{ $t('files.actions.copyRelativePath') }}</div>
+                <div class="copy-preview">{{ relativePath }}</div>
+            </wa-dropdown-item>
+            <wa-dropdown-item value="copy-full-path">
+                <wa-icon slot="icon" name="copy"></wa-icon>
+                <div>{{ $t('files.actions.copyFullPath') }}</div>
+                <div class="copy-preview">{{ fullPath }}</div>
+            </wa-dropdown-item>
+        </template>
+    </ContextMenu>
 </template>
 
 <style scoped>
-.context-menu-trigger {
-    position: fixed;
-    width: 0;
-    height: 0;
-    overflow: hidden;
-    pointer-events: none;
-}
-
 .danger-item::part(base) {
     color: var(--wa-color-danger-fill-loud);
-}
-
-.context-menu-header {
-    font-size: var(--wa-font-size-s);
 }
 
 .context-menu-meta {

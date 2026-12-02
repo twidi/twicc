@@ -22,6 +22,7 @@ class AndroidAppBridge(
     private val terminalClipboardDiagnostic: ((JSONObject) -> Unit)? = null,
     private val share: ((String, JSONObject) -> ShareReply)? = null,
     private val shareHeartbeat: ((Boolean) -> Unit)? = null,
+    private val shareLink: ((String) -> Unit)? = null,
 ) {
     fun receive(text: String): String {
         var id = ""
@@ -64,10 +65,18 @@ class AndroidAppBridge(
                 val result = share?.invoke(wire, request) ?: return reply(uiMessage = UiMessage("android.share.errors.updateApp"))
                 return reply(state = result.state, uiMessage = result.error)
             }
+            if (wire == "link.share") {
+                val url = request.opt("url") as? String ?: return invalid("Missing share link")
+                val web = url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+                if (!web || !InstanceUrl.canOpenExternally(url)) return invalid("Invalid share link")
+                shareLink?.invoke(url) ?: return invalid("Link sharing unavailable")
+                return reply()
+            }
             val command = AppCommand.fromWire(wire) ?: return invalid("Unknown Android command")
             when (command) {
                 AppCommand.GET_STATE -> return reply(state = state().apply {
                     if (!has("capabilities")) put("capabilities", JSONObject())
+                    if (shareLink != null) getJSONObject("capabilities").put("shareLink", 1)
                     appLanguage?.let { language ->
                         getJSONObject("capabilities").put("appLanguage", 1)
                         put("appLanguage", language("locale.get", JSONObject()).state.bridgeState())

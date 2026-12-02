@@ -19,8 +19,11 @@ const FixtureTeleport = {
         Vue.Teleport.process(previous, next, container, ...args)
     },
 }
-const Menu = compileComponent(new URL('./FileTreeContextMenu.vue', import.meta.url), {
+const ContextMenu = compileComponent(new URL('../ui/ContextMenu.vue', import.meta.url), {
     vue: { ...Vue, Teleport: FixtureTeleport },
+})
+const Menu = compileComponent(new URL('./FileTreeContextMenu.vue', import.meta.url), {
+    '../ui/ContextMenu.vue': ContextMenu,
     '../../utils/composerAttachments': { formatAttachmentSize },
     '../../utils/date': { formatFullDateTime },
 })

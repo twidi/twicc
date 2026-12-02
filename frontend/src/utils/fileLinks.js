@@ -6,6 +6,9 @@
 // it should be treated as a Vue Router route, a resolvable file path, or a
 // file path that doesn't match any known root (rendered as plain text).
 
+import { buildFileDownloadUrl } from './download.js'
+import { normalizePosixPath } from './worktreePath.js'
+
 const LINE_SUFFIX_RE = /(?::|#L)(\d+)(?:-L?\d+)?$/
 const EXTENSION_RE = /\.[a-zA-Z0-9]+$/
 
@@ -56,7 +59,7 @@ function resolveSilently(href, router) {
     }
 }
 
-function isSpaRoute(href, router) {
+export function isSpaRoute(href, router) {
     // Gate router.resolve() behind a "does the first segment match any known
     // top-level route prefix?" check, so we don't spend time resolving paths
     // like /home/twidi/... that can't possibly be SPA routes.
@@ -85,10 +88,11 @@ function findMatchingRoot(absolutePath, roots) {
  *       Leave as a regular SPA link (router.push at click time).
  *   - { kind: 'file', candidates, lineNum }
  *       Open one of these absolute paths in the Files tab. ``candidates`` is an
- *       ordered, de-duplicated, non-empty list: deterministic forms (absolute
- *       paths, artifact refs) yield a single entry, while a relative project
- *       path yields one candidate per distinct root (see below). The caller
- *       opens the first candidate that actually exists on disk.
+ *       ordered, de-duplicated, non-empty list: absolute paths yield a single
+ *       entry, while a relative project path yields one candidate per distinct
+ *       root. The caller opens the first candidate that actually exists on disk.
+ *   - { kind: 'artifact', candidates, lineNum }
+ *       Open the file in the Artifacts tab. There is one absolute candidate.
  *   - { kind: 'file-broken', lineNum }
  *       Looks like a file path but does not match any known root; the link
  *       should be rendered as plain text (the caller strips the href).
@@ -130,7 +134,7 @@ export function classifyHref(href, { router, roots, artifactsDir = null }) {
     if (path.startsWith('/')) {
         // Artifacts live outside the project roots → check that dir first.
         if (artifactsDir && path.startsWith(artifactsDir + '/')) {
-            return { kind: 'file', candidates: [path], lineNum }
+            return { kind: 'artifact', candidates: [path], lineNum }
         }
         // The `/artifacts/<session_id>/<tail>` URL form — the artifact-serving
         // URL path (e.g. `[x](/artifacts/<sid>/x.html)`) — maps onto the
@@ -139,7 +143,7 @@ export function classifyHref(href, { router, roots, artifactsDir = null }) {
             const sessionId = artifactsDir.slice(artifactsDir.lastIndexOf('/') + 1)
             const urlPrefix = `/artifacts/${sessionId}/`
             if (path.startsWith(urlPrefix)) {
-                return { kind: 'file', candidates: [`${artifactsDir}/${path.slice(urlPrefix.length)}`], lineNum }
+                return { kind: 'artifact', candidates: [`${artifactsDir}/${path.slice(urlPrefix.length)}`], lineNum }
             }
         }
         if (findMatchingRoot(path, roots)) return { kind: 'file', candidates: [path], lineNum }
@@ -154,7 +158,7 @@ export function classifyHref(href, { router, roots, artifactsDir = null }) {
         const sessionId = artifactsDir.slice(artifactsDir.lastIndexOf('/') + 1)
         const prefix = `artifacts/${sessionId}/`
         if (relative.startsWith(prefix)) {
-            return { kind: 'file', candidates: [`${artifactsDir}/${relative.slice(prefix.length)}`], lineNum }
+            return { kind: 'artifact', candidates: [`${artifactsDir}/${relative.slice(prefix.length)}`], lineNum }
         }
     }
 
@@ -169,4 +173,15 @@ export function classifyHref(href, { router, roots, artifactsDir = null }) {
     }
     if (candidates.length === 0) return { kind: 'file-broken', lineNum }
     return { kind: 'file', candidates, lineNum }
+}
+
+export function buildFileLinkDownloadUrl(path, { projectId, sessionId, artifactsDir }) {
+    const filePath = normalizePosixPath(path)
+    if (artifactsDir && filePath.startsWith(artifactsDir + '/')) {
+        return buildFileDownloadUrl({ filePath, root: artifactsDir })
+    }
+    if (!projectId) return null
+    const projectPrefix = `/api/projects/${projectId}`
+    const apiPrefix = sessionId ? `${projectPrefix}/sessions/${sessionId}` : projectPrefix
+    return buildFileDownloadUrl({ filePath, projectId, apiPrefix })
 }

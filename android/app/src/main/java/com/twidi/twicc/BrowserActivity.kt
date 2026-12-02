@@ -167,7 +167,7 @@ class BrowserActivity : Activity() {
             terminalClipboardDiagnostic = TerminalClipboardDiagnostics.process::record, share = shareBridge::receive,
             shareHeartbeat = { supported ->
                 shares.heartbeat(supported)?.let { onShareEnded(it, UiMessage("android.share.updateServer")) }
-            })
+            }, shareLink = ::shareLink)
         languageObserver = languageStore.observe {
             // Store observers hold a shared lock. Post without waiting for the activity thread.
             ownerHandler.post {
@@ -700,6 +700,11 @@ class BrowserActivity : Activity() {
     }
 
     private fun openExternal(url: String) = ExternalLinks.open(this, url)
+
+    private fun shareLink(url: String) {
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+        startActivity(Intent.createChooser(intent, null))
+    }
 
     @Deprecated("Legacy back handling is enabled in the manifest for this Activity.")
     override fun onBackPressed() {

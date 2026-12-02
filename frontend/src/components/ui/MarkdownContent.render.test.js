@@ -11,9 +11,11 @@ import { INLINE_ARTIFACT_CONTEXT } from '../../inline-artifacts/context.js'
 import { inlineArtifactPlacement } from '../../inline-artifacts/rendering.js'
 import { markdownReferenceContextKey, markdownBlockCacheKey } from '../../utils/markdownRenderCache.js'
 import { detailsScope, applyRememberedDetailsIn, rememberDetailsToggle } from '../../utils/markdownDetailsState.js'
+import { parseMarkdownTokens, splitMarkdownBlocks } from '../../utils/markdown.js'
 
 // These rendering tests exercise both catalogs; production loads them on demand.
 await loadLocaleMessages('pt-BR')
+await loadLocaleMessages('fr')
 
 const source = readFileSync(process.env.TWICC_MARKDOWN_TEST_SOURCE ?? new URL('./MarkdownContent.vue', import.meta.url), 'utf8')
 const start = source.indexOf('const blocks = ref([])')
@@ -55,6 +57,26 @@ function harness(t, options = {}) {
     t.after(() => scope.stop())
     return { ...component, props, eligible, calls, errors, emitted, settingsStore, scope, reports, i18n }
 }
+
+test('Markdown records the written destinations for linked images, autolinks and references', () => {
+    const markdown = String.raw`a [![image](preview.png)](<https://exämple.org/é\(a\)?x=1&amp;y=2>) [ref][id]
+
+[id]: <https://exämple.org/référence>
+[id]: <https://ignored.example/>
+
+<https://exämple.org/é> https://exämple.org/é`
+    const links = parseMarkdownTokens(markdown)
+        .flatMap(token => token.children ?? [])
+        .filter(token => token.type === 'link_open')
+    assert.deepEqual(links.map(token => token.meta?.destination), [
+        String.raw`https://exämple.org/é\(a\)?x=1&amp;y=2`,
+        undefined,
+        'https://exämple.org/é',
+        'https://exämple.org/é',
+    ])
+    assert.equal(links[0].attrGet('href'), 'https://xn--exmple-cua.org/%C3%A9(a)?x=1&y=2')
+    assert.equal(splitMarkdownBlocks(markdown).env.references.ID.destination, 'https://exämple.org/référence')
+})
 
 test('superseded highlighter stops before another block and retains complete output', async t => {
     const held = deferred()
@@ -394,17 +416,35 @@ const templateCode = template.code.replace(/import \{([^}]+)\} from "vue"/g,
     (_, names) => `const {${names.replace(/ as /g, ': ')}} = Vue`)
     .replace('export function render', 'function render')
 const templateRender = new Function('Vue', `${templateCode}; return render`)(Vue)
-async function renderArtifactMarkdown(h, navigateToInlinePublication = null) {
+async function renderArtifactMarkdown(h, navigateToInlinePublication = null, linkMenu = null, locale = 'en') {
     const app = Vue.createSSRApp({ render: templateRender, setup: () => ({
         blocks: h.blocks, artifactPlacement: h.artifactPlacement, showRaw: false, showToolbar: false,
         showTocDetails: false, source: h.props.source, highlightTerms: [], handleLinkClick() {},
+        summaryHidden: false, isAndroidApp: Boolean(linkMenu), linkMenu, selectLinkMenuAction() {},
         navigateToInlinePublication,
     }) })
-    app.use(createAppI18n())
+    const i18n = createAppI18n()
+    i18n.global.locale.value = locale
+    app.use(i18n)
     app.component('InlineArtifactBlock', { props: ['status'], render() { return Vue.h('div', { 'data-artifact-state': this.status }) } })
+    app.component('ContextMenu', { setup: (_, { slots }) => () => Vue.h('div', slots.default?.()) })
+    app.component('TextToSpeechButton', { render: () => null })
     app.directive('highlight', {})
     return renderToString(app)
 }
+
+test('the Android Markdown menu names each file tab and offers a direct download', async t => {
+    const h = harness(t)
+    for (const [kind, tab] of [['file', 'Fichiers'], ['artifact', 'Artefacts']]) {
+        const html = await renderArtifactMarkdown(h, null, { kind, canDownload: true, destination: '/repo/report.html' }, 'fr')
+        assert.ok(html.includes(`Ouvrir dans l’onglet ${tab}`))
+        assert.match(html, /value="download-file"/)
+        assert.match(html, /Copier le chemin/)
+    }
+    const html = await renderArtifactMarkdown(h, null, { kind: 'web', destination: 'https://example.com' }, 'fr')
+    assert.doesNotMatch(html, /value="download-file"/)
+    assert.match(html, /Copier le lien/)
+})
 
 test('the old finalized publication renders a replacement notice; current and absent placements do not', async t => {
     const span = { start: 0, end: 10, textBlockIndex: 0, tag_offset: 0,

@@ -22,7 +22,8 @@ import { getParsedContent, hasContent } from '../../../utils/parsedContent'
 import { pendingSessionSearch } from '../../../utils/pendingSearch'
 import { createComputePendingHint } from '../../../utils/computePendingHint.js'
 import { resolveSessionComposerLock } from '../../../utils/sessionComposerLock.js'
-import { classifyHref } from '../../../utils/fileLinks.js'
+import { buildFileLinkDownloadUrl, classifyHref } from '../../../utils/fileLinks.js'
+import { triggerDownload } from '../../../utils/download.js'
 import { fileRootsFromStore } from '../../../utils/projectRoots'
 import VirtualScroller from '../../virtual-scroller/VirtualScroller.vue'
 import SessionItem from './SessionItem.vue'
@@ -1942,20 +1943,31 @@ async function firstExistingPath(paths) {
 }
 
 /**
- * Open a relative markdown file link that may belong to several nested roots:
- * pick the first candidate that exists, then reveal it. A single candidate
- * (absolute paths, artifact refs, or a single-root project) skips the probe and
- * opens directly — same cost as before. Falls back to the first candidate when
- * none exist, preserving the prior "no longer available in this root" surface.
+ * Pick the first existing candidate when several roots match a relative link.
+ * Keep a single candidate synchronous so downloads retain the user's gesture.
  */
-async function openMarkdownFileLink(candidates, opts) {
-    if (!openFileInFilesTab || !candidates?.length) return
-    const target = candidates.length > 1
-        ? ((await firstExistingPath(candidates)) ?? candidates[0])
-        : candidates[0]
+function withMarkdownFilePath(candidates, usePath) {
+    if (!candidates?.length) return
+    if (candidates.length === 1) return usePath(candidates[0])
+    return firstExistingPath(candidates).then(path => usePath(path ?? candidates[0]))
+}
+
+function openMarkdownFileLink(candidates, opts) {
+    if (!openFileInFilesTab) return
     // Markdown links are the one caller that opts into the Plan-tab redirect
     // for tracked plan documents; explicit Files-tab buttons stay literal.
-    openFileInFilesTab(target, { ...opts, preferPlanTab: true })
+    return withMarkdownFilePath(candidates, path => openFileInFilesTab(path, { preferPlanTab: true, ...opts }))
+}
+
+function downloadMarkdownFileLink(candidates) {
+    const rootSessionId = props.parentSessionId ?? props.sessionId
+    const rootSession = store.getSession(rootSessionId)
+    const scope = {
+        projectId: rootSession?.project_id ?? props.projectId,
+        sessionId: rootSession?.draft ? null : rootSessionId,
+        artifactsDir: session.value?.artifacts_dir || null,
+    }
+    return withMarkdownFilePath(candidates, path => triggerDownload(buildFileLinkDownloadUrl(path, scope)))
 }
 
 provide('markdownFileLinks', {
@@ -1968,6 +1980,7 @@ provide('markdownFileLinks', {
         artifactsDir: session.value?.artifacts_dir || null,
     }),
     openFile: openMarkdownFileLink,
+    downloadFile: downloadMarkdownFileLink,
 })
 
 // Provide a function for child components (e.g., ToolUseContent) to request

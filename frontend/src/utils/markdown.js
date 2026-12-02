@@ -29,7 +29,10 @@ const defaultLinkOpenRender = md.renderer.rules.link_open || function (tokens, i
     return self.renderToken(tokens, idx, options)
 }
 md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
-    const href = tokens[idx].attrGet('href') || ''
+    const token = tokens[idx]
+    const href = token.attrGet('href') || ''
+    const destination = token.meta?.destination ?? env?.references?.[token.meta?.label]?.destination
+    if (destination !== undefined && destination !== href) token.attrSet('data-markdown-destination', destination)
     const isAbsolute = /^(?:https?:)?\/\//i.test(href)
     if (isAbsolute) {
         tokens[idx].attrSet('target', '_blank')
@@ -176,6 +179,74 @@ function nativeInlineRule(name) {
 const backtick = nativeInlineRule('backticks')
 const image = nativeInlineRule('image')
 
+// Keep the spelling used in Markdown before markdown-it decodes escapes and
+// normalizes the href. The parser still owns validation and link recognition.
+let captureLinkDestination
+const parseLinkDestination = md.helpers.parseLinkDestination
+md.helpers.parseLinkDestination = (source, start, max) => {
+    const result = parseLinkDestination(source, start, max)
+    if (result.ok && captureLinkDestination && captureLinkDestination.value === undefined) {
+        const enclosed = source[start] === '<'
+        captureLinkDestination.value = source.slice(enclosed ? start + 1 : start, enclosed ? result.pos - 1 : result.pos)
+    }
+    return result
+}
+
+function captureDestination(parse) {
+    const previous = captureLinkDestination
+    const capture = {}
+    captureLinkDestination = capture
+    try {
+        return { matched: parse(), destination: capture.value }
+    } finally {
+        captureLinkDestination = previous
+    }
+}
+
+const link = nativeInlineRule('link')
+md.inline.ruler.at('link', (state, silent) => {
+    if (state.src[state.pos] !== '[' || (silent && !captureLinkDestination)) return link(state, silent)
+    const count = state.tokens.length
+    const { matched, destination } = captureDestination(() => link(state, silent))
+    if (matched && !silent && destination !== undefined) {
+        const opening = state.tokens[count]?.type === 'link_open' ? state.tokens[count] : state.tokens[count + 1]
+        if (opening?.type === 'link_open' && !opening.meta?.label) opening.meta = { ...opening.meta, destination }
+    }
+    return matched
+})
+
+const referenceRule = md.block.ruler.__rules__[md.block.ruler.__find__('reference')]
+const reference = referenceRule.fn
+md.block.ruler.at('reference', (state, start, end, silent) => {
+    if (silent || state.src[state.bMarks[start] + state.tShift[start]] !== '[') return reference(state, start, end, silent)
+    const { matched, destination } = captureDestination(() => reference(state, start, end, false))
+    if (matched) {
+        const definition = state.env.references[state.tokens.at(-1).meta.label]
+        definition.destination ??= destination
+    }
+    return matched
+}, { alt: referenceRule.alt })
+
+for (const name of ['autolink', 'linkify']) {
+    const parse = nativeInlineRule(name)
+    const marker = name === 'autolink' ? '<' : ':'
+    md.inline.ruler.at(name, (state, silent) => {
+        const start = state.pos
+        if (silent || state.src[start] !== marker) return parse(state, silent)
+        const count = state.tokens.length
+        const scheme = name === 'linkify' ? state.pending.slice(-10).match(/[a-z][a-z0-9+.-]*$/i)?.[0] : null
+        const matched = parse(state, false)
+        if (matched) {
+            const opening = state.tokens[count]?.type === 'link_open' ? state.tokens[count] : state.tokens[count + 1]
+            const destination = name === 'autolink'
+                ? state.src.slice(start + 1, state.pos - 1)
+                : state.src.slice(start - (scheme?.length ?? 0), state.pos)
+            if (opening?.type === 'link_open') opening.meta = { ...opening.meta, destination }
+        }
+        return matched
+    })
+}
+
 // Syntax inspection records the native code rule's consumed source span.
 // Ordinary renders delegate without adding metadata or changing parser options.
 md.inline.ruler.at('backticks', (state, silent) => {
@@ -193,7 +264,11 @@ md.inline.ruler.at('backticks', (state, silent) => {
 md.inline.ruler.at('image', (state, silent) => {
     const start = state.pos
     const tokenCount = state.tokens.length
-    const matched = image(state, silent)
+    // A linked image has its own destination, including when parseLinkLabel
+    // probes it before the wrapping link has parsed its URL.
+    const matched = captureLinkDestination && state.src[state.pos] === '!'
+        ? captureDestination(() => image(state, silent)).matched
+        : image(state, silent)
     if (state.env.recordInlineSourceSpans && !silent && state.tokens.length > tokenCount) {
         const token = state.tokens.at(-1)
         if (token.type === 'image') token.meta = { sourceLabelOffset: start + 2 }

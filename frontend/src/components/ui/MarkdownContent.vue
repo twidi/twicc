@@ -17,9 +17,13 @@ import { INLINE_ARTIFACT_CONTEXT, INLINE_ARTIFACT_NAVIGATION } from '../../inlin
 import { inlineArtifactPlacement } from '../../inline-artifacts/rendering.js'
 import InlineArtifactBlock from '../../inline-artifacts/InlineArtifactBlock.vue'
 import TextToSpeechButton from './TextToSpeechButton.vue'
+import ContextMenu from './ContextMenu.vue'
 import { useMarkdownToolbar } from '../../composables/useMarkdownToolbar.js'
 import { hashString } from '../../utils/hash.js'
 import { sessionLinkLocation } from '../../utils/sessionRoute.js'
+import { isSpaRoute, parseLineSuffix } from '../../utils/fileLinks.js'
+import { isAndroidApp } from '../../utils/androidEnvironment.js'
+import { getAndroidAppClient } from '../../utils/androidAppClient.js'
 import { detailsScope, applyRememberedDetailsIn, rememberDetailsToggle } from '../../utils/markdownDetailsState.js'
 import { useSettingsStore } from '../../stores/settings'
 import { SUMMARY_MIN_CHARS } from '../../constants'
@@ -222,8 +226,9 @@ function annotateFileLinksIn(root) {
         if (href.startsWith('#')) continue
 
         const result = fileLinks.classifyHref(href)
-        if (result.kind === 'file') {
+        if (result.kind === 'file' || result.kind === 'artifact') {
             a.setAttribute('data-file-candidates', JSON.stringify(result.candidates))
+            if (result.kind === 'artifact') a.setAttribute('data-artifact-file', 'true')
             if (result.lineNum != null) a.setAttribute('data-file-line', String(result.lineNum))
         } else if (result.kind === 'file-broken') {
             a.setAttribute('data-file-broken', 'true')
@@ -729,12 +734,141 @@ async function copyText(text, label) {
     } catch {
         ok = false
     }
-    if (ok) toast.success(t(`markdown.tools.copy.${label}.success`), { duration: 2000 })
-    else toast.error(t(`markdown.tools.copy.${label}.failed`), { duration: 3000 })
+    if (ok) toast.success(t(label === 'path' ? 'files.clipboard.pathCopied' : `markdown.tools.copy.${label}.success`), { duration: 2000 })
+    else toast.error(t(label === 'path' ? 'files.clipboard.pathFailed' : `markdown.tools.copy.${label}.failed`), { duration: 3000 })
 }
 
 function copySource() {
     copyText(props.source, 'markdown')
+}
+
+const linkMenu = ref(null)
+let linkPress = null
+let pressedLink = null
+
+function cancelLinkPress(event) {
+    if (!linkPress || (event && event.pointerId !== linkPress.id)) return
+    clearTimeout(linkPress.timer)
+    linkPress = null
+}
+
+onScopeDispose(cancelLinkPress)
+
+function markdownAnchor(target) {
+    const anchor = target.closest?.('a[href]')
+    return anchor instanceof HTMLAnchorElement
+        && anchor.closest('.markdown-body') === container.value && anchor.closest('.markdown-block') ? anchor : null
+}
+
+function linkMenuTarget(anchor) {
+    const href = anchor.getAttribute('href')
+    if (!href) return null
+    const destination = anchor.dataset.markdownDestination ?? href
+    if (anchor.hasAttribute('data-file-candidates')) {
+        const kind = anchor.hasAttribute('data-artifact-file') ? 'artifact' : 'file'
+        return { kind, destination, anchor, canDownload: Boolean(fileLinks?.downloadFile) }
+    }
+
+    if (anchor.protocol !== 'https:' && anchor.protocol !== 'http:') return null
+    const url = new URL(anchor.href)
+    const route = url.pathname + url.search + url.hash
+    const relative = !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)
+    const internal = router && url.origin === window.location.origin && (relative || isSpaRoute(route, router))
+    return { kind: internal ? 'internal' : 'web', destination, href, url: url.href, route }
+}
+
+function showLinkMenu(target, x, y) {
+    linkMenu.value = {
+        ...target, x, y,
+        canShare: target.kind === 'web' && (getAndroidAppClient().supports('shareLink') || typeof navigator.share === 'function'),
+    }
+}
+
+function startLinkPress(event) {
+    if (!isAndroidApp.value) return
+    if (!event.isPrimary) {
+        cancelLinkPress()
+        return
+    }
+    pressedLink = null
+    if (event.pointerType !== 'touch' || event.button !== 0) return
+
+    const anchor = markdownAnchor(event.target)
+    const target = anchor && linkMenuTarget(anchor)
+    if (!target) return
+    cancelLinkPress()
+    const { pointerId: id, clientX: x, clientY: y } = event
+    function open() {
+        cancelLinkPress()
+        if (!container.value?.contains(anchor)) return
+        pressedLink = anchor
+        showLinkMenu(target, x, y)
+    }
+    linkPress = { id, x, y, timer: setTimeout(open, 500), anchor, open }
+}
+
+function moveLinkPress(event) {
+    if (!linkPress || event.pointerId !== linkPress.id) return
+    if (Math.hypot(event.clientX - linkPress.x, event.clientY - linkPress.y) > 10) cancelLinkPress()
+}
+
+function handleLinkContextMenu(event) {
+    if (!isAndroidApp.value) return
+    const anchor = markdownAnchor(event.target)
+    if (!anchor) return
+    if (anchor === linkPress?.anchor) {
+        event.preventDefault()
+        linkPress.open()
+    } else if (anchor === pressedLink) {
+        event.preventDefault()
+    } else if (event.button === 2) {
+        const target = linkMenuTarget(anchor)
+        if (!target) return
+        event.preventDefault()
+        showLinkMenu(target, event.clientX, event.clientY)
+    }
+}
+
+function suppressLinkPressClick(event) {
+    if (!pressedLink || event.detail === 0 || markdownAnchor(event.target) !== pressedLink) return
+    pressedLink = null
+    event.preventDefault()
+    event.stopPropagation()
+}
+
+async function selectLinkMenuAction(action) {
+    const menu = linkMenu.value
+    if (!menu) return
+    switch (action) {
+        case 'open-web':
+            window.open(menu.url, '_blank', 'noopener,noreferrer')
+            break
+        case 'open-internal':
+            if (menu.href.startsWith('#')) window.location.hash = menu.href
+            else navigateMarkdownLink(menu.route)
+            break
+        case 'open-file':
+            openMarkdownFile(menu.anchor, { preferPlanTab: false })
+            break
+        case 'download-file':
+            fileLinks?.downloadFile?.(markdownFileCandidates(menu.anchor))
+            break
+        case 'copy-link':
+            copyText(menu.url, 'link')
+            break
+        case 'copy-path':
+            copyText(parseLineSuffix(menu.destination).path, 'path')
+            break
+        case 'share-link':
+            try {
+                const client = getAndroidAppClient()
+                if (client.supports('shareLink')) await client.request('link.share', { url: menu.url })
+                else await navigator.share({ url: menu.url })
+            } catch (error) {
+                if (error?.name !== 'AbortError') toast.error(t('markdown.linkMenu.shareFailed'))
+            }
+            break
+    }
 }
 
 // Selector for media that should open in MediaPreviewDialog when clicked:
@@ -821,6 +955,34 @@ function buildMediaItems(root, clickedEl) {
     return { items, clickedIndex }
 }
 
+function markdownFileCandidates(anchor) {
+    try {
+        return JSON.parse(anchor.getAttribute('data-file-candidates'))
+    } catch {
+        return null
+    }
+}
+
+function openMarkdownFile(anchor, options) {
+    const lineAttr = anchor.getAttribute('data-file-line')
+    const lineNum = lineAttr ? parseInt(lineAttr, 10) : null
+    const candidates = markdownFileCandidates(anchor)
+    if (candidates?.length) fileLinks?.openFile?.(candidates, { lineNum, ...options })
+}
+
+function navigateMarkdownLink(href) {
+    if (router) {
+        // Keep the user's frame when the destination is a session route.
+        const sessionLocation = href.startsWith('/')
+            ? sessionLinkLocation(router.resolve(href), router.currentRoute.value)
+            : null
+        router.push(sessionLocation || href)
+    } else if (/^https?:/i.test(href)) {
+        // A relative SPA route has no meaning in the router-less share bundle.
+        window.open(href, '_blank', 'noopener,noreferrer')
+    }
+}
+
 // Route clicks on the rendered content:
 //   - data-block-action   → per-block toolbar (code: copy / wrap / render,
 //                            blockquote: copy)
@@ -867,18 +1029,9 @@ function handleLinkClick(event) {
         return
     }
 
-    const candidatesAttr = anchor.getAttribute('data-file-candidates')
-    if (candidatesAttr) {
+    if (anchor.hasAttribute('data-file-candidates')) {
         event.preventDefault()
-        const lineAttr = anchor.getAttribute('data-file-line')
-        const lineNum = lineAttr ? parseInt(lineAttr, 10) : null
-        let candidates = null
-        try {
-            candidates = JSON.parse(candidatesAttr)
-        } catch {
-            candidates = null
-        }
-        if (candidates?.length) fileLinks?.openFile?.(candidates, { lineNum })
+        openMarkdownFile(anchor)
         return
     }
 
@@ -897,19 +1050,7 @@ function handleLinkClick(event) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return
 
     event.preventDefault()
-    if (router) {
-        // A link to a session (any session, any tab) keeps the user's frame:
-        // the prefix, project and workspace written in the path are the
-        // writer's, not the user's (see sessionLinkLocation).
-        const sessionLocation = href.startsWith('/')
-            ? sessionLinkLocation(router.resolve(href), router.currentRoute.value)
-            : null
-        router.push(sessionLocation || href)
-    } else if (/^https?:/i.test(href)) {
-        // Router-less host (share bundle): open absolute links in a new tab; a
-        // relative SPA route has no meaning here, so it stays inert.
-        window.open(href, '_blank', 'noopener,noreferrer')
-    }
+    navigateMarkdownLink(href)
 }
 </script>
 
@@ -989,7 +1130,14 @@ function handleLinkClick(event) {
             v-show="!showRaw || summaryHidden"
             ref="container"
             class="markdown-body"
+            :class="{ 'android-link-menu': isAndroidApp }"
             v-highlight="highlightTerms"
+            @pointerdown.passive="startLinkPress"
+            @pointermove.passive="moveLinkPress"
+            @pointercancel="cancelLinkPress"
+            @pointerup="cancelLinkPress"
+            @contextmenu="handleLinkContextMenu"
+            @click.capture="suppressLinkPressClick"
             @click="handleLinkClick"
             @wa-show="handleDetailsToggle"
             @wa-hide="handleDetailsToggle"
@@ -1018,6 +1166,45 @@ function handleLinkClick(event) {
                 <div v-else v-show="!summaryHidden" class="markdown-block" :data-details-scope="block.scope" v-html="block.html"></div>
             </template>
         </div>
+        <ContextMenu
+            v-if="linkMenu"
+            visible
+            :x="linkMenu.x"
+            :y="linkMenu.y"
+            :header="linkMenu.destination"
+            wrap-header
+            @select="selectLinkMenuAction"
+            @close="linkMenu = null"
+        >
+            <wa-dropdown-item v-if="linkMenu.kind === 'web'" value="open-web">
+                <wa-icon slot="icon" name="arrow-up-right-from-square"></wa-icon>
+                {{ $t('navigation.android.browser') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-else-if="linkMenu.kind === 'internal'" value="open-internal">
+                <wa-icon slot="icon" name="arrow-up-right-from-square"></wa-icon>
+                {{ $t('markdown.linkMenu.openInTwicc') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-else value="open-file">
+                <wa-icon slot="icon" name="folder-open"></wa-icon>
+                {{ linkMenu.kind === 'artifact' ? $t('markdown.linkMenu.openInArtifacts') : $t('markdown.linkMenu.openInFiles') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-if="linkMenu.canDownload" value="download-file">
+                <wa-icon slot="icon" name="download"></wa-icon>
+                {{ $t('files.actions.download') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-if="linkMenu.kind === 'file' || linkMenu.kind === 'artifact'" value="copy-path">
+                <wa-icon slot="icon" name="copy"></wa-icon>
+                {{ $t('files.actions.copyPath') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-else value="copy-link">
+                <wa-icon slot="icon" name="copy"></wa-icon>
+                {{ $t('sharing.edit.copyLink') }}
+            </wa-dropdown-item>
+            <wa-dropdown-item v-if="linkMenu.canShare" value="share-link">
+                <wa-icon slot="icon" name="share-nodes"></wa-icon>
+                {{ $t('markdown.linkMenu.share') }}
+            </wa-dropdown-item>
+        </ContextMenu>
     </div>
 </template>
 
@@ -1027,6 +1214,11 @@ function handleLinkClick(event) {
    inbox and the text-selection comment share styles/quote-card.css. Inlined at the top of this
    block so it keeps its place after github-markdown-css (same specificity). */
 @import '../../styles/quote-card.css';
+
+.markdown-body.android-link-menu .markdown-block a[href] {
+    -webkit-touch-callout: none;
+    user-select: none;
+}
 
 /* The "replaced" notice of a superseded inline artifact: a link-like button to the latest one. */
 .markdown-body .inline-artifact-replaced-link {
