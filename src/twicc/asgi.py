@@ -1101,8 +1101,15 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             )
 
     async def send_json(self, content, close=False):
+        from uvicorn.protocols.utils import ClientDisconnected
+
+        from twicc.websocket_transport import TransportClosedError
+
         try:
             await super().send_json(_ws_ui_messages(content), close=close)
+        except (ClientDisconnected, TransportClosedError) as exc:
+            # The client left (tab closed, phone asleep, network change): a normal end, not an error.
+            logger.debug("WebSocket send skipped, client gone: %s", exc)
         except Exception as exc:
             logger.exception("Error sending JSON message: %s", exc)
 

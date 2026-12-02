@@ -17,6 +17,10 @@ MAX_QUEUED_EVENTS = 32
 MAX_QUEUED_BYTES = 16 * 1024 * 1024
 
 
+class TransportClosedError(OSError):
+    """A send on a connection that is already closed or failed: the client is gone."""
+
+
 class HeartbeatTransport:
     """Own upstream reads, bounded business admission, and serialized writes.
 
@@ -142,7 +146,7 @@ class HeartbeatTransport:
     async def _send_raw(self, event: dict) -> None:
         try:
             if self.failure is not None or (self._closed and event["type"] != "websocket.close"):
-                raise OSError("WebSocket transport is closed")
+                raise TransportClosedError("WebSocket transport is closed")
             await self._upstream_send(event)
         except Exception as exc:
             self._fail(exc)
