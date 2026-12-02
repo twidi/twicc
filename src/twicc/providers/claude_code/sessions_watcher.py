@@ -468,7 +468,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             )
             from twicc.providers.live_aggregates import enqueue_sessions
 
-            enqueue_sessions([session_id])
+            enqueue_sessions([session_id], days_unchanged=True)
             return True
         try:
             parsed = orjson.loads(wf.raw_json)
@@ -485,7 +485,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         wf.save(update_fields=["raw_json", "script_hash", "synthesis", "updated_at"])
         from twicc.providers.live_aggregates import enqueue_sessions
 
-        enqueue_sessions([session_id])
+        enqueue_sessions([session_id], days_unchanged=True)
         return True
 
     async def _latch_session_workflows(self, session, channel_layer) -> None:
@@ -551,7 +551,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
 
         from twicc.providers.live_aggregates import enqueue_sessions
 
-        enqueue_sessions([session_id])
+        enqueue_sessions([session_id], days_unchanged=True)
 
     async def _sync_project_and_broadcast(
         self,

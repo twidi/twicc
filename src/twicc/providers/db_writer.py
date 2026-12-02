@@ -3423,7 +3423,7 @@ def _apply_upsert_workflow_payload(payload: UpsertWorkflowPayload) -> None:
         )
         from twicc.providers.live_aggregates import enqueue_sessions
 
-        enqueue_sessions([payload.session_id])
+        enqueue_sessions([payload.session_id], days_unchanged=True)
 
 
 # =============================================================================

@@ -350,9 +350,11 @@ def test_a_day_with_too_many_sessions_to_re_read_leaves_the_cache():
     partials = CostPartials(today=lambda: DAY)
     partials.begin()
     partials._days[DAY] = day(40)
-    partials.mark_stale({f'm{index}' for index in range(20)})
+    partials.mark_stale({f's{index}' for index in range(18)} | {'not-held'}, {DAY: {'m0', 'm1'}})
     assert partials.days() == (DAY,)
-    partials.mark_stale({'one-more'})
+    partials.mark_stale({'not-held-either'})  # A session the day does not hold, that no read found there.
+    assert partials.days() == (DAY,)
+    partials.mark_stale({'s39'})
     assert partials.days() == ()
     assert partials.republish_keys() == ()  # Nothing published from those sessions: nothing to publish again.
 

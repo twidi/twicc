@@ -94,8 +94,10 @@ class StatisticsConsumer:
         # fail after a committed cost slice, and its retry no longer sees those rows as changed.
         self._notify_pending: set[str] = set()
         # The cost of each recent day per session (``statistics_prepare.CostPartials``): used only on the
-        # executor's single worker thread, through ``_read``.
+        # executor's single worker thread, through ``_read``. It holds the own-cost bases of the tree costs too.
         self.cost_partials = prepare.CostPartials()
+        # A batch failed since the last tree costs: their bases leave at the next one (on the reader thread).
+        self._batch_failed = False
 
     def start(self) -> None:
         if self._task is not None or self._closing is not None:
@@ -132,15 +134,26 @@ class StatisticsConsumer:
                 retry = min(retry * 2, MAX_RETRY_SECONDS)
 
     async def run_batch(self, batch: QueueBatch) -> None:
+        try:
+            await self._run_batch(batch)
+        except BaseException:
+            self._batch_failed = True
+            raise
+
+    async def _run_batch(self, batch: QueueBatch) -> None:
         roots = tuple(dict.fromkeys(batch.root_ids))
-        # Two writer transactions per batch, not one per value: the tree costs with the daily
-        # rows (they read item costs only), then what reads them back: project and workflow
-        # costs (from the session costs) and weekly rows (from the daily rows).
-        tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids)
         # A root whose entries all named their changed days recalculates only those days.
         hinted = dict(batch.root_daily_keys)
         full = tuple(root for root in roots if root not in hinted)
-        # A root queued without days names no session: its tree's members are re-read on every cached day.
+        # Two writer transactions per batch, not one per value: the tree costs with the daily
+        # rows (they read item costs only), then what reads them back: project and workflow
+        # costs (from the session costs) and weekly rows (from the daily rows). A changed member's
+        # own cost reads its items of the live day only (``statistics_prepare.OwnCostBases``).
+        tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids, self.cost_partials,
+                                full, batch.day_cost_sessions, self._batch_failed)
+        self._batch_failed = False
+        # A root queued without days names no session: its tree's members are re-read on every cached day
+        # that holds them or where the read of the tree's days finds them.
         days = tuple(dict.fromkeys((
             *(await self._read(prepare.prepare_affected_days, full, self.cost_partials) if full else ()),
             *(key for root in roots for key in hinted.get(root, ())),
@@ -169,9 +182,9 @@ class StatisticsConsumer:
         self._notify_pending.clear()
         from twicc.providers.db_writer import publish_statistics_sync
         await publish_statistics_sync(_acknowledge, batch.max_id)
-        if dailies:
-            # Published and acknowledged: the cache stops keeping them to publish again.
-            await self._read(self.cost_partials.published, tuple(key for key, _ in dailies))
+        # Published and acknowledged: the cache stops keeping the daily keys to publish again, and the own-cost
+        # bases stop summing in full the suspects this batch summed.
+        await self._read(self.cost_partials.published, tuple(key for key, _ in dailies))
 
     async def _close(self):
         install_queue_wakeup(None)

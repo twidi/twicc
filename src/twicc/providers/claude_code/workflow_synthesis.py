@@ -418,7 +418,7 @@ def rebuild_state1(run_id: str) -> dict | None:
     workflow.save(update_fields=["raw_json", "updated_at"])
     from twicc.providers.live_aggregates import enqueue_sessions
 
-    enqueue_sessions([workflow.session_id])
+    enqueue_sessions([workflow.session_id], days_unchanged=True)
     return envelope
 
 

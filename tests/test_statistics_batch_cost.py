@@ -254,7 +254,7 @@ def key_record(key):
 class Recorder:
     """The real consumer, its publications and notifications recorded as short lists."""
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch, today=None):
         from twicc.providers import db_writer, statistics_publication as publication
 
         self.batches: list[dict] = []
@@ -298,6 +298,10 @@ class Recorder:
         from twicc.providers.statistics_runtime import StatisticsConsumer
 
         self.consumer = StatisticsConsumer()
+        if today is not None:
+            from twicc.providers.statistics_prepare import CostPartials
+
+            self.consumer.cost_partials = CostPartials(today=lambda: today)
 
     def run(self):
         from twicc.providers.statistics_queue import capture_queue
@@ -338,9 +342,14 @@ def database_state() -> dict:
     }
 
 
-def test_statistics_batches_match_golden_record(monkeypatch):
+# The live UTC day of the consumer: the real one (every source day is in the past), or each source day. A changed
+# member's own cost is its cost outside the live day plus its items of the live day (``OwnCostBases``): the same
+# values. With a source day live, a base read with a cost and dropped later sums its session again (one more own
+# update, of the same value): the own updates recorded stay among the batch's ones.
+@pytest.mark.parametrize("today", [None, DAY, DAY + timedelta(days=1), DAY + timedelta(days=2)])
+def test_statistics_batches_match_golden_record(monkeypatch, today):
     source = Source()
-    recorder = Recorder(monkeypatch)
+    recorder = Recorder(monkeypatch, today)
     steps = {}
     try:
         for step in STEPS:
@@ -350,7 +359,7 @@ def test_statistics_batches_match_golden_record(monkeypatch):
     finally:
         recorder.close()
     rendered = orjson.loads(orjson.dumps({"batches": steps, "final": database_state()}))
-    if os.environ.get("TWICC_UPDATE_FIXTURES") == "1":
+    if os.environ.get("TWICC_UPDATE_FIXTURES") == "1" and today is None:
         FIXTURE.write_bytes(orjson.dumps(rendered, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS) + b"\n")
     expected = orjson.loads(FIXTURE.read_bytes())
     assert sorted(rendered["batches"]) == sorted(expected["batches"])
@@ -358,6 +367,11 @@ def test_statistics_batches_match_golden_record(monkeypatch):
         got, want = rendered["batches"][step.__name__], expected["batches"][step.__name__]
         name = step.__name__
         for part in sorted(want):
+            if today is not None and part == "tree":
+                own, wanted = got[part]["own"], want[part]["own"]
+                assert [row for row in own if row in wanted] == wanted, f"{name}: own updates changed"
+                assert {**got[part], "own": wanted} == want[part], f"{name}: {part} changed"
+                continue
             assert got.get(part) == want[part], f"{name}: {part} changed"
     for part in sorted(expected["final"]):
         assert rendered["final"][part] == expected["final"][part], f"final {part} changed"
@@ -446,7 +460,10 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
     cost = BatchCost(monkeypatch)
 
     async def scenario():
+        from twicc.providers.statistics_prepare import CostPartials
+
         consumer = StatisticsConsumer()
+        consumer.cost_partials = CostPartials(today=lambda: DAY)  # The live slices' day is the live UTC day.
         try:
             await consumer.run_batch(await asyncio.to_thread(capture_queue))
 
@@ -459,6 +476,7 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
 
             # A first live batch compiles the shapes of a live batch (the list lengths of one changed session)
             # and reads its day's costs once in full; a second one compiles the re-read of the changed session.
+            # The changed session's whole life is read by the full pass: the live batches read its live day only.
             await consumer.run_batch(await asyncio.to_thread(live_slice, 1))
             await consumer.run_batch(await asyncio.to_thread(live_slice, 2))
             batch = await asyncio.to_thread(live_slice, 3)
@@ -478,7 +496,9 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
     reads = [sql for sql in cost.statements if sql.startswith("SELECT")]
     assert (len(cost.statements), cost.compilations) == BATCH_BUDGET, (cost.sites, "\n".join(cost.statements))
     # The tree is read once, and the day's costs only for the changed session: no member list read
-    # twice, no read of every cost item of the day (``statistics_prepare.CostPartials``).
+    # twice, no read of every cost item of the day (``statistics_prepare.CostPartials``), no read of the
+    # changed session's whole life (``statistics_prepare.OwnCostBases``): its live day, for its own cost
+    # and for the day's cost.
     assert sum("core_agentlink" in sql for sql in reads) == 1
-    assert sum('SUM("core_sessionitem"."cost")' in sql and "timestamp" in sql for sql in reads) == 0
-    assert sum('SUM("U0"."cost")' in sql and "timestamp" in sql for sql in reads) == 1
+    assert not any('SUM("core_sessionitem"."cost")' in sql for sql in reads)
+    assert sum('SUM("U0"."cost")' in sql and "timestamp" in sql for sql in reads) == 2

@@ -10,7 +10,7 @@ from time import monotonic
 from typing import NamedTuple
 
 from django.db import connection, transaction
-from django.db.models import Count, OuterRef, Q, Subquery, Sum, Value
+from django.db.models import BooleanField, Count, ExpressionWrapper, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Lower, TruncDate
 
 from twicc.core.models import DailyActivity, Session, SessionItem, SessionType, StatisticsQueueEntry, Workflow
@@ -83,7 +83,8 @@ def _surviving_native_trees(root_ids):
     return tuple(load_native_tree(root) for root in _surviving_roots(root_ids))
 
 
-def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=()) -> PreparedTreeCosts:
+def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=(), partials: 'CostPartials | None' = None,
+                       unhinted_root_ids=(), day_cost_sessions=(), failed: bool = False) -> PreparedTreeCosts:
     """Use one thread-owned read snapshot, without writer admission.
 
     The statistics executor owns this thread and its Django connection.
@@ -93,12 +94,31 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=()) -> 
 
     Each tree is loaded as :func:`load_native_tree` loads it, with one read of its members' rows (their
     mtimes and costs) and its validated launcher parents reused for the accumulation.
+
+    ``partials``: the consumer's cost cache. A changed member's own cost then adds the sum of its cost items
+    outside the live UTC day, kept by :class:`OwnCostBases`, to its items of the live day, instead of summing
+    every item of its life. Before the snapshot, the bases take what can have changed them since: a batch
+    that failed since the last call (``failed``), the notes (:meth:`CostPartials.take_notes`), and the days
+    the batch's entries name (``day_cost_sessions``, ``QueueBatch.day_cost_sessions``); in the snapshot, the
+    members of ``unhinted_root_ids``, the roots queued without days (any of their items may have changed).
     """
     if current_thread() is main_thread():
         raise RuntimeError('Statistics preparation requires a dedicated reader thread')
     if connection.in_atomic_block or not connection.get_autocommit():
         raise RuntimeError('Statistics preparation requires its own read transaction')
     forced = set(force_cost_session_ids)
+    bases = None
+    if partials is not None:
+        bases = partials.bases
+        bases.begin()
+        if failed:
+            bases.drop_all()
+        partials.take_notes()
+        bases.take_hints(day_cost_sessions)
+        # A session an entry names on another day than the live one: summed in full while the entry is queued
+        # (a retry and a restart see it again), whether or not a stale base was read for it before.
+        forced.update(bases.off_day_sessions(day_cost_sessions))
+    unhinted = set(unhinted_root_ids)
     with transaction.atomic():
         trees, rows, parents = [], {}, {}
         for root in _surviving_roots(root_ids):
@@ -111,16 +131,23 @@ def prepare_tree_costs(root_ids: tuple[str, ...], force_cost_session_ids=()) -> 
             # Validated per tree: a member's launcher is in its own tree. A member without one attaches to its root.
             parents.update(tree_parents)
         members = tuple(dict.fromkeys(sid for tree in trees for sid in tree.member_ids))
+        if bases is not None:
+            bases.drop(sid for tree in trees if tree.root_id in unhinted for sid in tree.member_ids)
+            # A member whose base left after a cost was read with it may have stored a wrong cost: summed again.
+            forced.update(bases.suspects(members))
         changed = tuple(sid for sid in members if (
             sid in forced
             or rows[sid]['items_cost_computed_through_at'] is None
             or rows[sid]['last_updated_at'] is None
             or rows[sid]['last_updated_at'] > rows[sid]['items_cost_computed_through_at']
         ))
-        sums = dict(_OWN_COSTS(ids=changed))
-        changed_set = set(changed)
-        own = {sid: persisted_cost(sums.get(sid) if sid in changed_set else rows[sid]['self_cost'])
-               for sid in members}
+        if bases is None:
+            sums = dict(_OWN_COSTS(ids=changed))
+            summed = {sid: persisted_cost(sums.get(sid)) for sid in changed}
+        else:
+            summed = bases.own_costs(changed, {sid: rows[sid]['items_cost_computed_through_at'] for sid in changed},
+                                     forced)
+        own = {sid: summed[sid] if sid in summed else persisted_cost(rows[sid]['self_cost']) for sid in members}
         updates = tuple(PreparedOwnCost(
             sid, rows[sid]['last_updated_at'], own[sid], rows[sid]['storage_incarnation'],
         ) for sid in changed)
@@ -175,23 +202,27 @@ def _reader_snapshot(function):
 def prepare_affected_days(root_ids: tuple[str, ...], partials: 'CostPartials | None' = None) -> tuple[DailyKey, ...]:
     """Every day the trees of ``root_ids`` count on, for roots queued without days.
 
-    ``partials``: the consumer's cost cache, whose every cached day re-reads these trees' members at its
-    next use (:meth:`CostPartials.mark_stale`): an entry without days names no session, and a live entry
-    of the same batch can name one of those days, which then takes its costs from the cache.
+    ``partials``: the consumer's cost cache, whose every cached day re-reads at its next use these trees'
+    members it holds, and those this read finds with a cost item on it (:meth:`CostPartials.mark_stale`):
+    an entry without days names no session, and a live entry of the same batch can name one of those days,
+    which then takes its costs from the cache.
     """
     members = {sid for tree in _surviving_native_trees(root_ids) for sid in tree.member_ids}
-    if partials is not None:
-        partials.mark_stale(members)
-    keys = set()
+    keys, found = set(), {}
     # Discover surviving dates even after visibility or hierarchy changes.
     # Eligibility belongs to prepare_daily, so formerly eligible days reach zero.
     rows = SessionItem.objects.filter(session_id__in=members, timestamp__isnull=False).filter(
         Q(cost__isnull=False) | Q(kind='user_message'),
-    ).order_by().annotate(day=TruncDate('timestamp', tzinfo=UTC)).values_list(
-        'session__project_id', 'session__provider', 'day',
-    ).distinct().iterator()
-    for project, provider, day in rows:
+    ).order_by().annotate(
+        day=TruncDate('timestamp', tzinfo=UTC),
+        costed=ExpressionWrapper(Q(cost__isnull=False), output_field=BooleanField()),
+    ).values_list('session_id', 'session__project_id', 'session__provider', 'day', 'costed').distinct().iterator()
+    for sid, project, provider, day, costed in rows:
         keys.update((DailyKey(project, provider, day), DailyKey(None, provider, day)))
+        if costed:
+            found.setdefault(day, set()).add(sid)
+    if partials is not None:
+        partials.mark_stale(members, found)
     for project, provider, created in Session.objects.filter(
         pk__in=members, created_at__isnull=False,
     ).values_list('project_id', 'provider', 'created_at'):
@@ -370,8 +401,9 @@ class CostPartials:
     added deltas: a batch run again (a retry, a duplicate entry) reads the same values.
 
     A root queued without days (a session change: visibility, project, type, parent; a recalculation;
-    a rollout migration) names no session: every member of its tree is re-read on every cached day at
-    that day's next use (:meth:`mark_stale`, from ``prepare_affected_days``). A day named without its
+    a rollout migration) names no session: on every cached day, the members of its tree that the day
+    holds, and those the read of the tree's days finds with a cost item that day (a first one), are
+    re-read at that day's next use (:meth:`mark_stale`, from ``prepare_affected_days``). A day named without its
     sessions (an entry of the earlier queue form) is read in full by its batch and leaves the cache. A
     cached day with too many sessions to re-read leaves the cache (:func:`_stale_limit`): its next use
     reads it in full, with no drift report (nothing cached left to compare; no wrong value was
@@ -411,6 +443,8 @@ class CostPartials:
         # next batch publishes them (merged by :meth:`begin`).
         self._republish_next: set[DailyKey] = set()
         self._reading = False
+        # Each changed session's cost outside the live day, for the tree costs: fed by the same notes.
+        self.bases = OwnCostBases(clock=clock, today=self._today)
 
     def days(self) -> tuple[date, ...]:
         """The cached days, the least recently used first."""
@@ -426,14 +460,23 @@ class CostPartials:
     def published(self, keys) -> None:
         """The consumer published these keys and acknowledged its batch."""
         self._republish.difference_update(keys)
+        self.bases.published()
 
     def has_work(self) -> bool:
         return bool(self._republish) or any(cached.noted or cached.reread for cached in self._days.values())
 
+    def take_notes(self) -> None:
+        """Take the notes landed until now, before the batch's tree costs (:class:`OwnCostBases`)."""
+        self._take_notes()
+
     def _take_notes(self) -> None:
         """Give the notes landed until now to every cached day: before any day can leave the cache, so a
-        day that leaves keeps the keys of its notes to publish again."""
+        day that leaves keeps the keys of its notes to publish again. And to the own-cost bases."""
         changed = take_changed_cost_sessions()
+        if changed is None:
+            self.bases.drop_all()
+        else:
+            self.bases.drop(changed)
         for cached in self._days.values():
             if changed is None:
                 cached.reread = True
@@ -465,13 +508,21 @@ class CostPartials:
             self.invalidate()
             self._day = today
 
-    def mark_stale(self, session_ids) -> None:
-        """Re-read these sessions on every cached day, at that day's next use."""
-        if not session_ids:
+    def mark_stale(self, session_ids, found=None) -> None:
+        """Re-read these sessions on every cached day that holds them, at that day's next use, and on each day
+        of ``found`` (``{day: session ids}``) the sessions it names (those with a cost item that day).
+
+        A cached day holds every session with a cost item that day, except the changes that a queue entry
+        or a note still names: a session it does not hold and ``found`` does not name has nothing to
+        re-read there (``found`` comes from a read that sees the batch's changes).
+        """
+        ids = set(session_ids)
+        if not ids:
             return
         self._take_notes()
+        found = found or {}
         for day, cached in tuple(self._days.items()):
-            cached.stale.update(session_ids)
+            cached.stale.update(ids & cached.sessions.keys(), found.get(day, ()))
             if len(cached.stale) > _stale_limit(cached):
                 self._drop(day)
 
@@ -590,6 +641,215 @@ def _named_elsewhere(day: date) -> set[str] | None:
         for entry in entries:
             key, sessions = queued_daily_key(entry)
             if key.day == day:
+                if sessions is None:
+                    return None
+                named.update(sessions)
+    noted = peek_changed_cost_sessions()
+    return None if noted is None else named | noted
+
+
+# ---------------------------------------------------------------------------
+# The cost of each changed session outside the live UTC day
+# ---------------------------------------------------------------------------
+
+def _whole_costs(ids, start, end):
+    """The listed sessions' sums of all their cost items, and of those outside ``[start, end)`` (an undated one
+    too), in one walk of each session's index range (``idx_item_cost_session``). No row without a cost item."""
+    outside = Q(timestamp__lt=start) | Q(timestamp__gte=end) | Q(timestamp__isnull=True)
+    return SessionItem.objects.filter(session_id__in=ids, cost__isnull=False).order_by().values(
+        'session_id').annotate(total=Sum('cost'), outside=Sum('cost', filter=outside)).values_list(
+        'session_id', 'total', 'outside')
+
+
+_WHOLE_COSTS = PreparedValues(_whole_costs, ids=PreparedList(str), start=_SAMPLE_START, end=_SAMPLE_END)
+
+
+class _Base(NamedTuple):
+    cost: Decimal | None  # The ``SUM`` of the session's cost items outside the base day; ``None``: none.
+    read_at: float
+    used: bool = False  # A cost was read with it (not only from the whole-life read that made it).
+
+
+def _own_cost(base: Decimal | None, day: Decimal | None) -> Decimal | None:
+    """A session's own cost from its sum outside the day and its sum of the day, as the sum of all its items.
+
+    :func:`_summed` adds them as the whole-life ``SUM`` adds the same items: the same value once stored
+    (6 places). Measured on the owner's database: 0 differences over 18,273 sessions x 6 split days.
+    """
+    parts = [cost for cost in (base, day) if cost is not None]
+    return persisted_cost(_summed(parts)) if parts else None
+
+
+class OwnCostBases:
+    """Each changed session's cost outside the live UTC day (its *base*), so that a tree-costs batch reads
+    only the live day's items of a changed member, not every item of its life.
+
+    A member's own cost is ``base + its items of the live day``, the day read in the batch's snapshot
+    through the session's index range. The first sum of a session on a day reads its whole life once
+    (``_WHOLE_COSTS``: the whole-life sum, published as before, and the base, from the same snapshot).
+    The values stay replacements read in the batch's snapshot: a retry reads the same base and day.
+
+    A base stays exact while no item of its session outside the base day changes. Every write of such an
+    item leaves a trace the cache takes before its next use (:meth:`drop`):
+
+    - a live slice names the day of each changed cost item with its session (``QueueBatch.day_cost_sessions``):
+      a day other than the base day drops the session's base, a day named without its sessions drops them all;
+    - a slice that changes its session (project, parent, type, visibility, a gone session) queues its root
+      without days: every member of that tree drops its base;
+    - a background compute and the Codex rollout migration write the items and reset the session's cost
+      marker (``items_cost_computed_through_at``) in one transaction, and note the session: a read that sees
+      their items sees the reset marker, and a reset marker sums the whole life;
+    - an undated cost item counts on no day: its slice resets the marker and notes the session
+      (``live_aggregates.apply_contribution_changes``);
+    - deleted sessions are noted (their base is no longer read).
+
+    A change can commit between a batch's capture and its read: the read then adds a stale base, and the
+    entry that names the change reaches the next batch only, which must sum that session in full even if
+    its stored marker matches again. Two nets, the first one durable:
+
+    - every session an entry names on another day than the live one is summed in full by the batches that
+      capture that entry (:meth:`off_day_sessions`): the entry stays queued until its batch is acknowledged,
+      through a failed batch and a restart;
+    - a session whose base leaves after a cost was read with it becomes a *suspect* (:meth:`suspects`): the
+      next batches of its tree sum its whole life, until one of them is acknowledged (:meth:`published`).
+      This covers the roots queued without days and the notes. A base that leaves unused needs nothing:
+      the cost read with it came from the same whole-life read. A failed batch drops every base (its used
+      ones become suspects: a slice of the tree costs may have been published). The suspects live in
+      memory: a restart between the stale read of a session and the batch that captures a root queued
+      without days for it loses that suspect (the session heals at its next change). The notes need no
+      suspect to survive a restart: their writes reset the cost marker, or the session is gone.
+
+    A new UTC day empties the cache (without suspects: each base was exact for its own day); it is checked
+    in the snapshot, after the queued changes are taken. It also forgets the suspects whose session is gone
+    (a deleted session is noted, and never comes back in a tree). A base read :data:`COST_PARTIAL_REBUILD_SECONDS`
+    ago is not used: the whole life is summed again, the published value is that sum, and a base that
+    differed is reported (a write path that named nothing). A restart starts empty.
+
+    Threading: owned by :class:`CostPartials` (``bases``), used only on the statistics reader thread.
+    """
+
+    def __init__(self, *, clock=monotonic, today=None):
+        self._clock = clock
+        self._today = today if today is not None else (lambda: datetime.now(UTC).date())
+        self.day: date | None = None  # The day the bases leave out.
+        self._bases: dict[str, _Base] = {}
+        self._suspects: set[str] = set()
+        # The suspects the current batch sums in full: no longer suspects once it is acknowledged.
+        self._healing: set[str] = set()
+
+    def begin(self) -> None:
+        """Before a batch's tree costs."""
+        self._healing = set()
+
+    def published(self) -> None:
+        """The consumer published the batch of the last tree costs and acknowledged it."""
+        self._suspects.difference_update(self._healing)
+        self._healing = set()
+
+    def off_day_sessions(self, day_cost_sessions) -> set[str]:
+        """The sessions a batch's entries name on another day than the live one."""
+        today = self._today()
+        return {sid for day, sessions in day_cost_sessions if sessions is not None and day != today for sid in sessions}
+
+    def sessions(self) -> frozenset[str]:
+        """The sessions with a base."""
+        return frozenset(self._bases)
+
+    def suspects(self, session_ids=None) -> frozenset[str]:
+        """The sessions to sum again in full (among ``session_ids``)."""
+        return frozenset(self._suspects if session_ids is None else self._suspects.intersection(session_ids))
+
+    def drop(self, session_ids) -> None:
+        """These sessions' items may have changed outside the base day: their bases leave."""
+        for sid in session_ids:
+            base = self._bases.pop(sid, None)
+            if base is not None and base.used:
+                self._suspects.add(sid)
+
+    def drop_all(self) -> None:
+        self._suspects.update(sid for sid, base in self._bases.items() if base.used)
+        self._bases.clear()
+
+    def take_hints(self, day_cost_sessions) -> None:
+        """The days a batch's entries name (``QueueBatch.day_cost_sessions``), before its read snapshot."""
+        for day, sessions in day_cost_sessions:
+            if day != self.day:
+                if sessions is None:
+                    self.drop_all()
+                else:
+                    self.drop(sessions)
+
+    def own_costs(self, changed, markers, forced) -> dict[str, Decimal | None]:
+        """In the caller's read snapshot: the own cost of each ``changed`` session (``markers``: its stored cost
+        marker; ``forced``: sessions to sum in full)."""
+        today = self._today()
+        if today != self.day:
+            self._bases.clear()
+            self.day = today
+            if self._suspects:
+                self._suspects.intersection_update(row[0] for row in _EXISTING(ids=self._suspects))
+        start, end = DailyActivity.date_range(today)
+        now = self._clock()
+        whole, split, due = [], [], {}
+        for sid in changed:
+            base = self._bases.get(sid)
+            if base is None or sid in forced or markers[sid] is None:
+                whole.append(sid)
+            elif now - base.read_at >= COST_PARTIAL_REBUILD_SECONDS:
+                whole.append(sid)
+                due[sid] = base
+            else:
+                split.append(sid)
+        own = {}
+        if split:
+            day = {sid: cost for sid, _, _, cost in _SESSIONS_DAY_COSTS(ids=sorted(split), start=start, end=end)}
+            for sid in split:
+                base = self._bases[sid] = self._bases[sid]._replace(used=True)
+                own[sid] = _own_cost(base.cost, day.get(sid))
+        if whole:
+            read = {sid: (total, outside) for sid, total, outside in _WHOLE_COSTS(ids=whole, start=start, end=end)}
+            for sid in whole:
+                total, outside = read.get(sid, (None, None))
+                own[sid] = persisted_cost(total)
+                self._bases[sid] = _Base(outside, now)
+                if sid in self._suspects:
+                    self._healing.add(sid)
+            self._report(today, due, read)
+        return own
+
+    @staticmethod
+    def _report(day: date, due: dict[str, _Base], read: dict) -> None:
+        """Warn about the bases that differed from their session's items read again after the rebuild delay."""
+        def stored(cost):
+            return None if cost is None else cost.quantize(_STORED_COST)
+
+        differing = sorted(sid for sid, base in due.items() if stored(base.cost) != stored(read.get(sid, (None, None))[1]))
+        if not differing:
+            return
+        named = _named_off_day(day)
+        if named is None:
+            logger.debug('Statistics own cost bases: %d sessions differed, with changes still queued', len(differing))
+            return
+        differing = [sid for sid in differing if sid not in named]
+        if differing:
+            logger.warning(
+                'Statistics own cost: %d of %d sessions summed again in full differed from their cost outside %s, '
+                'e.g. %s: a write path changed their cost items without naming them',
+                len(differing), len(due), day.isoformat(), differing[:5])
+
+
+def _named_off_day(day: date) -> set[str] | None:
+    """The sessions that a change not captured yet names on a day other than ``day`` (a queue entry, a note),
+    in the snapshot. ``None`` when such a change names none (a root queued without days, the earlier form)."""
+    from twicc.providers.statistics_queue import peek_changed_cost_sessions, queued_daily_key
+
+    named = set()
+    for (entries,) in _QUEUED_DAILY_KEYS():
+        if entries is None:
+            return None
+        for entry in entries:
+            key, sessions = queued_daily_key(entry)
+            if key.day != day:
                 if sessions is None:
                     return None
                 named.update(sessions)

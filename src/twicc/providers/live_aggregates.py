@@ -213,14 +213,32 @@ def apply_contribution_changes(
     append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)),
                  daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions,
                                                crossed=crossed))
+    # A cost item without a timestamp counts on no day: no daily key names its session. Its session's cost
+    # marker is reset with it, so a read that sees it sums the session's whole life (the statistics reader
+    # otherwise keeps the sum outside the live day, ``statistics_prepare.OwnCostBases``), and it is noted.
+    undated = {item.session_id for item in _changed_cost_items(before_items, after_items) if item.timestamp is None}
+    if undated:
+        Session.objects.filter(pk__in=undated).update(items_cost_computed_through_at=None)
     # A gone session's cost items left with it, and a deleted tree leaves no root to queue:
-    # the statistics reader's cost cache drops them (``statistics_prepare.CostPartials``).
-    note_changed_cost_sessions({s.session_id for s in before_sessions} - {s.session_id for s in after_sessions})
+    # the statistics reader's cost caches drop them (``statistics_prepare.CostPartials``).
+    note_changed_cost_sessions(undated | ({s.session_id for s in before_sessions} - {s.session_id for s in after_sessions}))
 
 
-def enqueue_sessions(session_ids) -> None:
-    """Invalidate native roots for attribution-only mutations in this transaction."""
+def _changed_cost_items(before_items, after_items):
+    """The items holding a cost, before or after the change, that the change added, removed or altered."""
+    old = Counter(item for item in before_items if item.cost is not None)
+    new = Counter(item for item in after_items if item.cost is not None)
+    return (old - new) | (new - old)
+
+
+def enqueue_sessions(session_ids, *, days_unchanged: bool = False) -> None:
+    """Invalidate native roots for attribution-only mutations in this transaction.
+
+    ``days_unchanged``: the mutation reaches no daily row (a workflow row: the daily rows count user
+    messages, sessions and item costs only), so the roots are queued with no day to read; their tree
+    and workflow costs are still recalculated. Otherwise every day of their trees is read again.
+    """
     from twicc.providers.statistics_queue import append_roots
 
     states = [session_contribution(s) for s in Session.objects.filter(pk__in=set(session_ids))]
-    append_roots(sorted(changed_roots((), (), (), states)))
+    append_roots(sorted(changed_roots((), (), (), states)), daily_keys={} if days_unchanged else None)
