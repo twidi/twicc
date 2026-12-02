@@ -1651,7 +1651,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         deadlock.
         """
         from twicc.core.models import Session
-        from twicc.core.serializers import serialize_session
+        from twicc.core.services.session_update import broadcast_session_row
 
         async with send_lane(session_id):
             manager = get_agent_manager_registry().get(Provider.CLAUDE_CODE)
@@ -1661,18 +1661,8 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 lambda: Session.objects.filter(id=session_id).aupdate(hybrid=True)
             )
         logger.info("Session %s switched to hybrid CLI mode", session_id)
-        session = await sync_to_async(Session.objects.filter(id=session_id).first)()
-        if session is not None:
-            await self.channel_layer.group_send(
-                "updates",
-                {
-                    "type": "broadcast",
-                    "data": {
-                        "type": "session_updated",
-                        "session": serialize_session(session),
-                    },
-                },
-            )
+        # Like every mutation: the row read after the write, never sent for a hidden session.
+        await broadcast_session_row(session_id)
 
     async def _handle_kill_process(self, content: dict) -> None:
         """Handle kill_process request from client.

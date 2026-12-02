@@ -533,6 +533,11 @@ def _switch_consumer(monkeypatch):
     from twicc.core import serializers
 
     monkeypatch.setattr(serializers, "serialize_session", lambda session: {"id": SESSION_ID})
+    # The switch broadcasts through the shared mutation helper: the row read after the write.
+    from twicc.core.services import session_update
+
+    monkeypatch.setattr(session_update, "read_session_row", AsyncMock(return_value=session))
+    monkeypatch.setattr(session_update, "get_channel_layer", lambda: SimpleNamespace(group_send=AsyncMock()))
     consumer = asgi.WSConsumer()
     consumer.send_json = AsyncMock()
     consumer.channel_layer = SimpleNamespace(group_send=AsyncMock())
