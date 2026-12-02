@@ -1,6 +1,7 @@
 """Ordered hybrid transcript ingress and deferred first-paste admission."""
 
 import asyncio
+import threading
 from unittest.mock import AsyncMock
 
 import orjson
@@ -272,13 +273,15 @@ def test_watcher_records_root_before_stalled_session_refresh(provider_home, monk
         await manager.handle_hybrid_jsonl_signals(agent.session_id, signals(
             observation("user_message", "user"), observation("final", "answer"), observation("end")))
         stale = agent.completion_controller.candidate()
-        entered, release = asyncio.Event(), asyncio.Event()
-        # The reads after the slice (session refresh first) stall: the root is recorded before.
-        async def blocked_refresh(*args):
-            entered.set()
-            await release.wait()
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), threading.Event()
+        # The reads after the slice (session refresh first, on the writer's worker, in the slice's
+        # hop) stall: the root is recorded before.
+        def blocked_refresh(*args):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
             raise asyncio.CancelledError
-        monkeypatch.setattr(base_module, "read_after_slice", blocked_refresh)
+        monkeypatch.setattr(base_module, "_read_after_slice", blocked_refresh)
         monkeypatch.setattr(agent_package.manager, "get_claude_code_agent_manager", lambda: manager)
         watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
         parsed = base_module.ParsedSessionFile("project", session.id, SessionType.SESSION, session.file_path)

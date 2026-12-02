@@ -20,9 +20,11 @@ those separately.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -51,18 +53,21 @@ from twicc.core.serializers import (
 from twicc.core.prepared_models import prepared_get, prepared_refresh
 from twicc.logging_context import current_provider
 from twicc.projects import (
+    announce_registered_project,
     ensure_worktree_link,
     load_project_directories,
     load_project_git_roots,
     counts_in_project,
     register_project,
+    register_project_db_only,
     update_project_metadata as _update_project_metadata_sync,
     update_project_metadata_after_slice,
 )
 from twicc.providers.compute_executor import run_compute_sync
-from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage
+from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage, read_live_slice
 from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarget, SessionChangeQueue
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.db_connections import close_if_broken
 from twicc.shared_file_watch import watch_directory
 from twicc.sync_diagnostics import log_slow, sync_timing_context
 from twicc.thread_lanes import ThreadLane, close_thread_lane, open_thread_lane, spawn_in_thread_lane
@@ -87,6 +92,42 @@ def _sync_live_session_items(
         session_id, read_path if read_path is not None else path, limits=limits, timeline_since=timeline_since,
         verified_final_refs=verified_final_refs, get_input_origins=get_input_origins,
     )
+
+
+# The content prefetch skips a backlog larger than this. Its cost grows with the bytes (read, decode,
+# hash: about 6 ms per MiB, a 17.7 MB Codex line costs ~100 ms on the change's thread, most of it
+# holding the GIL), its gain with the index pages it warms: one per new line, a few milliseconds of
+# lock at most. Live slices carry a few KiB; at 1 MiB the prefetch still costs no more than it saves.
+PREFETCH_MAX_BYTES = 1024 * 1024
+
+
+def _prefetch_new_line_digests(provider: str, path: Path, offset: int, size: int | None, line_limit: int) -> int:
+    """Warm the content digest index for the lines the next slice of ``path`` stores. Pure performance.
+
+    Runs before the DB write lock, on the change's own thread. Reads the lines the slice will read
+    (from ``offset``, bounded the same way), takes their source texts as the slice stores them
+    (:meth:`~twicc.providers.helpers.BaseProviderHelpers.source_line`), and runs their digest
+    lookup (:func:`~twicc.core.content_storage.references.prefetch_content_ids`). The slice then
+    finds the index pages in the OS cache. A wrong guess (other lines, a text the slice rewrites)
+    costs one useless read; the result is never used. ``size`` is the source size when the caller
+    read it (``None``: read here). Nothing is read when the source has no new bytes or more than
+    :data:`PREFETCH_MAX_BYTES` of them. Returns the number of texts looked up.
+    """
+    from twicc.core.content_storage.references import prefetch_content_ids
+
+    pending = (path.stat().st_size if size is None else size) - offset
+    if pending <= 0 or pending > PREFETCH_MAX_BYTES:
+        return 0
+    source_line = get_provider_helpers(provider).source_line
+    texts = set()
+    limits = LiveSyncLimits(line_limit, PREFETCH_MAX_BYTES)
+    for record in read_live_slice(path, offset=offset, limits=limits).records:
+        line = record.decode('utf-8', errors='replace').strip()
+        if line:
+            texts.add(source_line(line))
+    if texts:
+        prefetch_content_ids(texts)
+    return len(texts)
 
 
 class SessionChangeResult(NamedTuple):
@@ -360,6 +401,67 @@ async def read_after_slice(*args) -> SliceReads:
     thread's other work while the write lock stayed held.
     """
     return await run_compute_sync(_read_after_slice, *args)
+
+
+class LockedSlice(NamedTuple):
+    """What :func:`_locked_slice` did, in order. A step that did not run leaves its fields at their default."""
+    session: Session | None  # ``None``: the session has no row yet, nothing else ran
+    project: Project | None = None
+    # The project row was just created: the slice did not run, the caller announces the project first.
+    project_created: bool = False
+    project_had_no_directory: bool = False
+    old_title: str | None = None
+    bounded: bool = False
+    limit: int = 500
+    result: LiveSyncResult | None = None
+    reads: SliceReads | None = None
+    # Raised by the reads after the slice: the caller raises it after the slice's committed steps.
+    read_error: BaseException | None = None
+
+
+def _locked_slice(
+    compute: BaseSessionCompute, session_id: str, project_id: str, path: Path, line_limit: int,
+    timeline_since, verified_final_refs, get_input_origins, read_path: Path | None,
+    parent_session: Session | None, is_subagent: bool,
+    committed: Callable[[Session, LiveSyncResult], None],
+) -> LockedSlice:
+    """The locked database work of a live slice of a known session, in one call on the writer's worker.
+
+    In order: the session read, the project registration (its database half), the slice and the
+    reads after it (:func:`_read_after_slice`). Each was its own hop from the event loop to a
+    thread and back (about 1.4 ms each, writer lock held). It stops after a step whose outcome
+    needs the event loop before the next one: no session row (the creation path), or a project
+    row just created (announced before the slice). ``committed`` gets the slice's session (as
+    it was before the slice) and result as soon as the slice committed, before the reads: it
+    records the committed provider facts on the event loop, which a slow read cannot delay. A
+    failed read is returned, not raised: the slice committed, its follow-up runs first.
+    """
+    try:
+        session = prepared_get(Session, session_id)
+    except Session.DoesNotExist:
+        return LockedSlice(None)
+    project, project_created, _adopted = register_project_db_only(project_id)
+    project_had_no_directory = not project.directory
+    if project_created:
+        return LockedSlice(session, project, True, project_had_no_directory)
+    old_title = session.title
+    bounded = session.compute_version == compute.compute_version
+    limit = line_limit if bounded else 500
+    result = _sync_live_session_items(compute, session.id, path, LiveSyncLimits(limit), timeline_since,
+                                      verified_final_refs, get_input_origins,
+                                      **({"read_path": read_path} if read_path is not None else {}))
+    # The reads below refresh ``session`` in place: the hook gets the row as it was before the slice.
+    committed(copy.copy(session), result)
+    # As between two hops: never read inside a transaction the slice left open.
+    close_if_broken()
+    updates = result.updates
+    try:
+        reads = _read_after_slice(session, project, parent_session, updates.new_line_nums,
+                                  updates.modified_line_nums, is_subagent, dict(updates.new_contents))
+    except BaseException as error:  # noqa: BLE001 - raised by the caller, after the committed steps
+        return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result,
+                           read_error=error)
+    return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result, reads)
 
 
 async def broadcast_message(channel_layer, message: dict) -> None:
@@ -928,30 +1030,72 @@ class BaseSessionsWatcher:
                     })
             return SessionChangeResult('drained')
 
-        # Check if session already exists in DB
-        session = await get_session_by_id(parsed.session_id)
+        # A known session's slice runs its locked database work in one hop to the writer's worker
+        # (``_locked_slice``): the session read, the project registration, the slice and the reads
+        # after it. It stops early, with the same steps left to the paths below, for a session
+        # without a row (created here) or a project row it just created (announced first).
+        from twicc.agent.registry import get_agent_manager_registry
 
-        # For new sessions, check that the file has content BEFORE creating
-        # the Project row, so an empty-file event doesn't leave a project
-        # (and later a session) row with nothing behind it.
+        manager = get_agent_manager_registry().get(compute.provider)
+        loop = asyncio.get_running_loop()
+        hook_errors: list[BaseException] = []
+
+        def record_committed(committed_session: Session, committed_result: LiveSyncResult) -> None:
+            try:
+                self._after_live_slice_committed(committed_session, committed_result)
+            except BaseException as error:  # noqa: BLE001 - raised below, where the hook ran before
+                hook_errors.append(error)
+
+        # The base hook does nothing: no loop callback then (each one writes to the loop's wake-up pipe).
+        hooked = ('_after_live_slice_committed' in vars(self) or type(self)._after_live_slice_committed
+                  is not BaseSessionsWatcher._after_live_slice_committed)
+
+        def committed(committed_session: Session, committed_result: LiveSyncResult) -> None:
+            # Called on the worker once the slice committed. The hook runs on the event loop before
+            # the hop returns (the loop runs it first), in a copy of the worker's context: a copy of
+            # this coroutine's context at the hop. It reads the same context variables; a variable
+            # it sets stays in that copy and no longer reaches this coroutine.
+            if hooked:
+                loop.call_soon_threadsafe(record_committed, committed_session, committed_result,
+                                          context=copy_context())
+
+        with sync_timing_context(compute.provider, parsed.session_id):
+            locked = await run_compute_sync(
+                _locked_slice, compute, parsed.session_id, parsed.project_id, path, self._line_limits.get(path, 500),
+                self.timeline_since, manager.timeline_verified_message_refs(parsed.session_id),
+                lambda: manager.timeline_input_origins(parsed.session_id), read_path, parent_session, is_subagent,
+                committed,
+            )
+        session = locked.session
+
         if session is None:
+            # For new sessions, check that the file has content BEFORE creating
+            # the Project row, so an empty-file event doesn't leave a project
+            # (and later a session) row with nothing behind it.
             has_content = await check_file_has_content_async(read_path if read_path is not None else path)
             if not has_content:
                 return SessionChangeResult('failed')
 
-        # Ensure project exists. ``register_project`` broadcasts
-        # ``project_added`` on creation. Auto-add is deferred until after
-        # ``sync_session_slice`` has resolved the directory from
-        # the JSONL body — see the explicit call at the end of this method.
-        project, project_created = await register_project(parsed.project_id)
+            # Ensure project exists. ``register_project`` broadcasts
+            # ``project_added`` on creation. Auto-add is deferred until after
+            # ``sync_session_slice`` has resolved the directory from
+            # the JSONL body — see the explicit call at the end of this method.
+            project, project_created = await register_project(parsed.project_id)
 
-        # The directory may not be resolvable on THIS event: recent Claude
-        # CLI session files open with header lines (``last-prompt``, ``mode``,
-        # ``permission-mode``) that carry no ``cwd`` — the first cwd-bearing
-        # line lands on a later event. Track the directory-less state so the
-        # workspace auto-add at the end of this method retries on every event
-        # until the directory is known, not just on the creation event.
-        project_had_no_directory = not project.directory
+            # The directory may not be resolvable on THIS event: recent Claude
+            # CLI session files open with header lines (``last-prompt``, ``mode``,
+            # ``permission-mode``) that carry no ``cwd`` — the first cwd-bearing
+            # line lands on a later event. Track the directory-less state so the
+            # workspace auto-add at the end of this method retries on every event
+            # until the directory is known, not just on the creation event.
+            project_had_no_directory = not project.directory
+        else:
+            # ``_locked_slice`` registered the project (its database half) and read its
+            # directory before the slice, as above.
+            project, project_created = locked.project, locked.project_created
+            project_had_no_directory = locked.project_had_no_directory
+            if project_created:
+                await announce_registered_project(project, True, False)
 
         # Track whether this session was just created via TwiCC (had pending settings).
         # Used below to broadcast an early session_updated even before the user message
@@ -974,29 +1118,35 @@ class BaseSessionsWatcher:
                 parsed, project, parent_session, pending_agent_settings,
             )
 
-        old_title = session.title
-        bounded = session.compute_version == compute.compute_version
-        limit = self._line_limits.get(path, 500) if bounded else 500
-        from twicc.agent.registry import get_agent_manager_registry
-
-        manager = get_agent_manager_registry().get(compute.provider)
-        verified_final_refs = manager.timeline_verified_message_refs(session.id)
-        with sync_timing_context(compute.provider, session.id):
-            try:
-                result = await run_compute_sync(_sync_live_session_items, compute, session.id, path,
-                                                LiveSyncLimits(limit), self.timeline_since, verified_final_refs,
-                                                lambda: manager.timeline_input_origins(session.id),
-                                                **({"read_path": read_path} if read_path is not None else {}))
-            except Exception:
-                if created and session.compute_version is None:
-                    # The notification below never comes, and a file that never changes again would
-                    # leave this new row to the background compute's idle backstop (minutes).
-                    from twicc.providers.compute_work import notify_committed_source_changed
-                    notify_committed_source_changed(compute.provider, session.id)
-                raise
-            self._after_live_slice_committed(session, result)
-            log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
-                     bytes=result.bytes_consumed, backlog=result.has_more)
+        if locked.result is None:
+            old_title = session.title
+            bounded = session.compute_version == compute.compute_version
+            limit = self._line_limits.get(path, 500) if bounded else 500
+            verified_final_refs = manager.timeline_verified_message_refs(session.id)
+            with sync_timing_context(compute.provider, session.id):
+                try:
+                    result = await run_compute_sync(_sync_live_session_items, compute, session.id, path,
+                                                    LiveSyncLimits(limit), self.timeline_since, verified_final_refs,
+                                                    lambda: manager.timeline_input_origins(session.id),
+                                                    **({"read_path": read_path} if read_path is not None else {}))
+                except Exception:
+                    if created and session.compute_version is None:
+                        # The notification below never comes, and a file that never changes again would
+                        # leave this new row to the background compute's idle backstop (minutes).
+                        from twicc.providers.compute_work import notify_committed_source_changed
+                        notify_committed_source_changed(compute.provider, session.id)
+                    raise
+                self._after_live_slice_committed(session, result)
+                log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
+                         bytes=result.bytes_consumed, backlog=result.has_more)
+        else:
+            old_title, bounded, limit, result = locked.old_title, locked.bounded, locked.limit, locked.result
+            with sync_timing_context(compute.provider, session.id):
+                # The hook already ran (``committed``); its failure stops here, as when it ran here.
+                if hook_errors:
+                    raise hook_errors[0]
+                log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
+                         bytes=result.bytes_consumed, backlog=result.has_more)
         from twicc.providers.compute_work import notify_committed_source_changed
         notify_committed_source_changed(compute.provider, session.id)
         from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
@@ -1020,8 +1170,15 @@ class BaseSessionsWatcher:
         agent_interaction_updates = updates.agent_interaction_updates
         agent_run_state_updates = updates.agent_run_state_updates
         agents_resumed = updates.agents_resumed
-        reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums, is_subagent,
-                                       dict(updates.new_contents))
+        if locked.result is None:
+            reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums,
+                                           is_subagent, dict(updates.new_contents))
+        elif locked.read_error is not None:
+            # The reads ran in ``_locked_slice``, right after the slice: their failure surfaces here,
+            # after the committed steps above, where their own hop raised it.
+            raise locked.read_error
+        else:
+            reads = locked.reads
         title_changed = session.title != old_title
 
         # Live-only signal: a freshly-ingested COMPACT_SUMMARY line means a
@@ -1299,6 +1456,24 @@ class BaseSessionsWatcher:
         """
         return await get_session_by_id(parsed.session_id)
 
+    async def _prefetch_slice_contents(
+        self, session: Session, path: Path, read_path: Path | None, size: int | None,
+    ) -> None:
+        """:func:`_prefetch_new_line_digests` for the coming slice of ``session``, before the DB write lock.
+
+        ``size`` is the source size already read, or ``None``. Never fails the change: any error
+        only loses the prefetch.
+        """
+        try:
+            compute = self.get_compute()
+            bounded = session.compute_version == compute.compute_version
+            await sync_to_async(_prefetch_new_line_digests)(
+                compute.provider, read_path if read_path is not None else path, session.last_offset, size,
+                self._line_limits.get(path, 500) if bounded else 500,
+            )
+        except Exception:
+            logger.debug("Content prefetch failed for %s", path, exc_info=True)
+
     async def _process_parsed_session_change(
         self,
         path: Path,
@@ -1312,6 +1487,7 @@ class BaseSessionsWatcher:
 
         # One read before the lock serves both checks below; the slice reads it again under the lock.
         session = None
+        size = None
         if change_type != Change.deleted:
             session = await self._existing_session(path, parsed)
             if session is not None and session.last_offset:
@@ -1325,6 +1501,10 @@ class BaseSessionsWatcher:
                     logger.error('Session source replaced without a provider rebuild handler: %s', path)
                     return SessionChangeResult('failed')
             self._replaced_paths.discard(path)
+            # With the size read above, an unchanged source costs no prefetch call (nor open). A
+            # session still at offset 0 has no size yet: the prefetch reads it (rare, first slices).
+            if session is not None and (size is None or 0 < size - session.last_offset <= PREFETCH_MAX_BYTES):
+                await self._prefetch_slice_contents(session, path, read_path, size)
 
         # Out-of-band initial-title fetch runs outside the DB write lock but
         # inside the provider's complete callback context.

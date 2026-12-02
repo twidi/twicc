@@ -17,7 +17,7 @@ from twicc.providers import compute_work
 from twicc.providers import sessions_watcher as module
 from twicc.providers.sessions_watcher import BaseSessionsWatcher, ParsedSessionFile
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("compute_executor_started")]
 
 
 class _Compute:
@@ -39,10 +39,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry",
                         lambda: SimpleNamespace(get=lambda provider: manager))
 
-    async def failing_slice(function, *args, **kwargs):
+    def failing_slice(*args, **kwargs):
         raise OSError("read failed")
 
-    monkeypatch.setattr(module, "run_compute_sync", failing_slice)
+    monkeypatch.setattr(module, "_sync_live_session_items", failing_slice)
     Project.objects.create(id="-notify", directory=str(tmp_path))
     path = tmp_path / "rollout.jsonl"
     path.write_text('{"type": "session_meta"}\n')

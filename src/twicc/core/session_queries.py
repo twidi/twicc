@@ -20,13 +20,14 @@ from django.db.models import Count, Max, Min, Q
 from twicc.core.content_storage.readers import load_current
 from twicc.core.enums import Provider
 
-# The four aggregates that define a tool call's completion state, in SQL. The live
-# compute broadcast (``providers.compute_base``, through ``aggregate_tool_state``)
-# aggregates one call with them. The ``tool-states`` views, owner and share (through
-# ``aggregate_tool_states``), compute the same values in Python from one ordered read
-# of all the calls: ``tests/test_tool_states_aggregate.py`` checks that both paths
-# agree. ``Max`` on ``extra``/``error`` keeps the richest value regardless of arrival
-# order (Codex emits several links per ``tool_use_id``).
+# The four aggregates that define a tool call's completion state, in SQL
+# (``aggregate_tool_state`` aggregates one call with them). The live compute broadcast
+# (``providers.compute_base``, through ``tool_state_of_rows``) and the ``tool-states``
+# views, owner and share (through ``aggregate_tool_states``), compute the same values in
+# Python from the rows they read: ``tests/test_tool_states_aggregate.py`` and
+# ``tests/test_tool_result_link_fast_path.py`` check that the paths agree. ``Max`` on
+# ``extra``/``error`` keeps the richest value regardless of arrival order (Codex emits
+# several links per ``tool_use_id``).
 TOOL_STATE_ANNOTATIONS = {
     "result_count": Count("id"),
     "completed_at": Max("tool_result_at"),
@@ -69,6 +70,34 @@ def aggregate_tool_state(links_qs) -> dict:
                     .values_list("extra", flat=True).first())
     aggregated["extra"] = _correlated_error_extra(aggregated["extra"], selected)
     return aggregated
+
+
+def tool_state_of_rows(rows) -> dict:
+    """:func:`aggregate_tool_state` of one call, computed from its rows instead of in SQL.
+
+    ``rows`` are the call's ``(tool_result_line_num, tool_result_at, error, extra, id)``, in any
+    order, as the database returns them (``tool_result_at`` converted by Django). The same values
+    as the SQL aggregates (see :func:`aggregate_tool_states`, which computes them the same way for
+    every call), plus ``tool_result_line_nums``: the line of each row in ``(line, id)`` order.
+    """
+    result_count, completed_at, extra, selected = 0, None, None, None
+    ordered = sorted(rows, key=lambda row: (row[0], row[4]))
+    for _line_num, result_at, error, row_extra, row_id in ordered:
+        result_count += 1
+        if result_at is not None and (completed_at is None or result_at > completed_at):
+            completed_at = result_at
+        if row_extra is not None and (extra is None or row_extra > extra):
+            extra = row_extra
+        if error is not None and (selected is None or error > selected[0]
+                                  or (error == selected[0] and row_id < selected[1])):
+            selected = (error, row_id, row_extra)
+    return {
+        "result_count": result_count,
+        "completed_at": completed_at,
+        "error": selected[0] if selected else None,
+        "extra": _correlated_error_extra(extra, selected[2] if selected else None),
+        "tool_result_line_nums": tuple(row[0] for row in ordered),
+    }
 
 
 def message_items(session_id: str, message_id: str, *, below: int | None = None, through: int | None = None):

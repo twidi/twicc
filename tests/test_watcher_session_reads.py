@@ -74,8 +74,9 @@ def test_a_codex_append_reads_its_session_once_before_the_lock(provider_home, mo
     asyncio.run(run())
 
     assert Session.objects.get(id=SID).last_line == 3
-    # The rewrite check's read serves the checks before the lock; the slice reads it again under the lock.
-    assert reads == [SID, SID]
+    # The rewrite check's read serves the checks before the lock. The slice reads it again under the
+    # lock, inside its one hop to the writer's worker (``_locked_slice``), not through this helper.
+    assert reads == [SID]
 
 
 @pytest.mark.django_db(transaction=True)

@@ -36,6 +36,20 @@ _CONTENT_IDS = PreparedValues(
     lambda digests: SessionItemContent.objects.filter(sha256__in=digests).values_list('sha256', 'id'),
     digests=PreparedList(bytes),
 )
+
+
+def prefetch_content_ids(texts: Iterable[str]) -> None:
+    """Run the digest lookup of ``texts`` and discard its rows: pure performance, no result.
+
+    A live slice looks its new texts up in the digest index (:func:`intern_contents`) under the
+    writer lease. Each new digest lands on a random index page, often out of the OS cache, and the
+    storage may need to wake up first: several milliseconds of lock for one read. The same lookup
+    run just before, outside the lease, leaves those pages in the cache. Read-only, autocommit: it
+    changes nothing a slice reads or writes.
+    """
+    _CONTENT_IDS(digests=[encode_plain(text).sha256 for text in texts])
+
+
 _CONTENT_OWNERS = PreparedModels(
     SessionItemContent,
     lambda ids: SessionItemContent.objects.filter(pk__in=ids).only('id', 'session_ids'),

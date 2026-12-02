@@ -639,6 +639,19 @@ async def register_project(
         directory=directory, name=name, color=color, stale=stale,
         worktree_of_id=worktree_of_id,
     )
+    await announce_registered_project(project, created, adopted, worktree_of_id=worktree_of_id)
+    return project, created
+
+
+async def announce_registered_project(
+    project: Project, created: bool, adopted: bool, *, worktree_of_id: str | None = None,
+) -> None:
+    """The async half of :func:`register_project`, after :func:`register_project_db_only` returned
+    ``(project, created, adopted)``: the ``project_added`` broadcast and the directory hooks.
+
+    For a caller that ran the DB half itself, on a worker, with other work (the live watcher's
+    one-hop slice): it then runs this on the event loop, as ``register_project`` would have.
+    """
     if created:
         await _broadcast_project_added(project)
     if (created or adopted) and project.directory:
@@ -669,8 +682,6 @@ async def register_project(
         # Never touches Project.icon; broadcasts project_updated on discovery.
         from twicc.project_icons import ensure_project_icon
         await ensure_project_icon(project)
-
-    return project, created
 
 
 @transaction.atomic

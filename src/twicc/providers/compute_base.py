@@ -43,7 +43,7 @@ from typing import Any, ClassVar, Literal, NamedTuple
 import orjson
 from django.core.exceptions import MultipleObjectsReturned
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import F, Model, Q, signals
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_current_items, set_current_override
 from twicc.context_injection import (
@@ -72,7 +72,7 @@ from twicc.core.models import (
     Share,
     ToolResultLink,
 )
-from twicc.core.session_queries import aggregate_tool_state, message_items
+from twicc.core.session_queries import aggregate_tool_state, message_items, tool_state_of_rows
 from twicc.git import is_git_root_related, read_head_branch, resolve_git_from_path
 from twicc.inline_artifacts.publications import merge_publications
 from twicc.providers.enrichment_cache import BorrowedEnrichment, EnrichmentCache
@@ -1014,6 +1014,53 @@ _PREVIOUS_DISPLAYED_ITEM = PreparedModels(
     ).exclude(display_level=ItemDisplayLevel.DEBUG_ONLY).order_by('-line_num')[:1],
     session_id='\0prepared-session', before_line=987654321,
 )
+# The links of one tool call, read once per new live link (``_link_tool_result_live``), compiled once:
+# served by ``idx_tool_result_link_by_tool``. A call has a few rows (Codex shells: one per poll).
+_CALL_LINKS = PreparedValues(
+    lambda session_id, tool_use_id: ToolResultLink.objects.filter(
+        session_id=session_id, tool_use_id=tool_use_id,
+    ).order_by().values_list('id', 'tool_use_line_num', 'tool_result_line_num', 'tool_result_at', 'error', 'extra'),
+    session_id='\0prepared-session', tool_use_id='\0prepared-tool',
+)
+_LINK_FIELDS = tuple(field for field in ToolResultLink._meta.concrete_fields if not field.primary_key)
+_MODEL_SAVE_STEPS = ('save', 'save_base', '_save_table', '_do_insert')
+_INSERT_LINK_SQL: str | None = None
+
+
+def _plain_link_insert() -> bool:
+    """Whether ``ToolResultLink.objects.create`` is Django's plain insert, which the raw statement of
+    :func:`_insert_tool_result_link` stands for (as ``prepared_models.prepared_save``): no ``save`` of
+    the model's own and no ``pre_save`` / ``post_save`` listener. Otherwise the ORM path runs."""
+    if any(getattr(ToolResultLink, name) is not getattr(Model, name) for name in _MODEL_SAVE_STEPS):
+        return False
+    return not any(signal.has_listeners(ToolResultLink) for signal in (signals.pre_save, signals.post_save))
+
+
+def _insert_tool_result_link(link: ToolResultLink) -> tuple[int, dict]:
+    """Insert the unsaved ``link`` (what ``ToolResultLink.objects.create`` writes, in one statement).
+
+    Each value goes through its field's ``get_db_prep_save``, as ``Model.save()`` sends it (the
+    convention of ``session_timeline.insert_event_rows``). Returns the new row id and the stored
+    values by field ``attname``. ``ToolResultLink`` has no unique constraint: nothing is ignored.
+    """
+    global _INSERT_LINK_SQL
+    if _INSERT_LINK_SQL is None:
+        quote = connection.ops.quote_name
+        _INSERT_LINK_SQL = (
+            f"INSERT INTO {quote(ToolResultLink._meta.db_table)} "
+            f"({', '.join(quote(field.column) for field in _LINK_FIELDS)}) "
+            f"VALUES ({', '.join(['%s'] * len(_LINK_FIELDS))})"
+        )
+    params = [
+        field.get_db_prep_save(getattr(link, field.attname) if field.is_relation else field.pre_save(link, True),
+                               connection=connection)
+        for field in _LINK_FIELDS
+    ]
+    with connection.cursor() as cursor:
+        cursor.execute(_INSERT_LINK_SQL, params)
+        return cursor.lastrowid, dict(zip((field.attname for field in _LINK_FIELDS), params, strict=True))
+
+
 def _slice_session(session_id: str) -> Session:
     """The session row every live slice loads first, as ``Session.objects.get(id=...)`` loads it:
     one prepared statement (``twicc.core.prepared_models``), ``Session.DoesNotExist`` when it is gone."""
@@ -2544,6 +2591,12 @@ class BaseSessionCompute:
                 if error_override is not None:
                     error = error_override
                 extra = tool_error_extra(extra, error)
+                if (isinstance(session_id, str) and isinstance(tool_use_id, str)
+                        and isinstance(candidate.line_num, int) and isinstance(item.line_num, int)
+                        and _plain_link_insert()):
+                    return self._create_tool_result_link_fast(
+                        session_id, candidate.line_num, item, tool_use_id, tool_name, extra, error,
+                    )
                 link, created = ToolResultLink.objects.get_or_create(
                     session_id=session_id,
                     tool_use_line_num=candidate.line_num,
@@ -2595,6 +2648,49 @@ class BaseSessionCompute:
         if tool_use_item is None and self.accepts_early_result(tool_use_id):
             self.record_early_result(session_id, tool_use_id, item.line_num)
         return None
+
+    def _create_tool_result_link_fast(
+        self, session_id: str, tool_use_line_num: int, item: SessionItem, tool_use_id: str, tool_name: str,
+        extra: str | None, error: str | None,
+    ) -> ToolResultUpdate | None:
+        """The ``get_or_create`` of :meth:`_link_tool_result_live` and the call's new state, in two statements.
+
+        One prepared read of the call's links serves both: the existing-link check of
+        ``get_or_create`` (the same four compared columns; no unique constraint, so a second
+        match raises as ``get_or_create`` does) and the call's state after the insert, aggregated
+        from those rows and the inserted one (:func:`~twicc.core.session_queries.tool_state_of_rows`,
+        the values of ``aggregate_tool_state``). ``None`` when the link exists. The writer lease
+        serialises the writers: no row lands between the read and the insert.
+        """
+        rows = _CALL_LINKS(session_id=session_id, tool_use_id=tool_use_id)
+        matches = sum(1 for row in rows if row[1] == tool_use_line_num and row[2] == item.line_num)
+        if matches > 1:
+            # The error ``get_or_create`` raises for it.
+            ToolResultLink.objects.get(session_id=session_id, tool_use_line_num=tool_use_line_num,
+                                       tool_result_line_num=item.line_num, tool_use_id=tool_use_id)
+        if matches:
+            return None
+        link_id, stored = _insert_tool_result_link(ToolResultLink(
+            session_id=session_id, tool_use_line_num=tool_use_line_num, tool_result_line_num=item.line_num,
+            tool_use_id=tool_use_id, tool_name=tool_name, tool_result_at=item.timestamp, extra=extra, error=error,
+        ))
+        # The inserted row as a read returns it: its date converted back from the stored text.
+        result_at = connection.ops.convert_datetimefield_value(stored['tool_result_at'], None, connection)
+        state = tool_state_of_rows([
+            *((line_num, at, row_error, row_extra, row_id) for row_id, _use, line_num, at, row_error, row_extra in rows),
+            (item.line_num, result_at, stored['error'], stored['extra'], link_id),
+        ])
+        return ToolResultUpdate(
+            session_id=session_id,
+            tool_use_id=tool_use_id,
+            result_count=state['result_count'],
+            completed_at=state['completed_at'],
+            extra=state['extra'],
+            error=state['error'],
+            tool_result_line_nums=state['tool_result_line_nums'],
+            link_id=link_id,
+            tool_name=tool_name,
+        )
 
     def tool_call_candidates_live(self, session_id: str, tool_use_id: str, *, before_line: int) -> Iterator[SessionItem]:
         """The source items that may hold the call of ``tool_use_id``, newest first.

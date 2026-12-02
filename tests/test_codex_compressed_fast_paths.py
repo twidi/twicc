@@ -197,16 +197,22 @@ def test_real_plain_callback_adds_no_association_or_worker_cost(provider_home, m
             assert row.last_offset == len(records(2)) and row.last_line == 3
             print(f'PLAIN_CALLBACK unchanged={unchanged!r} appended={appended!r}')
             assert unchanged[0] == {'opens': 3}
-            assert appended[0] == {'opens': 3}
+            # One more open for an append only: the content prefetch reads the new lines before the
+            # DB write lock (their digest lookup warms the index; the slice under the lock then
+            # reads the same bytes again, from the OS cache). An unchanged source skips it.
+            assert appended[0] == {'opens': 4}
             # Pre-task-3 watcher measured with this same callback test: 15/59.
-            # The append adds one lookup for accepted endings with a pending final message.
+            # The append adds one lookup for accepted endings with a pending final message,
+            # and the prefetch's digest lookup.
             assert unchanged[1] <= 15
-            assert appended[1] <= 60
-            assert len(unchanged[2]) == 5 and len(appended[2]) == 8
+            assert appended[1] <= 61
+            # The prefetch adds three reads: the appended record, its read, the end probe.
+            assert len(unchanged[2]) == 5 and len(appended[2]) == 11
             # Existing snapshot, first-record metadata and incremental live reader.
             assert [entry for entry in unchanged[2] if entry[1] < 0] == [('readline', -1, 122)]
             assert [entry for entry in appended[2] if entry[1] < 0] == [('readline', -1, 122)]
-            assert sum(length for _, _, length in appended[2]) <= 5 * len(records(2))
+            # The prefetch reads only the appended bytes (twice: its probe, then the record).
+            assert sum(length for _, _, length in appended[2]) <= 5 * len(records(2)) + 2 * len(append)
         finally:
             watcher.stop_watcher()
             await watcher._drain_changes()
