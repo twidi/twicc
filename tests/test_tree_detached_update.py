@@ -127,7 +127,8 @@ def _patch(session, body):
 def test_rest_patch_accepts_boolean():
     session = _make_session()
     layer = SimpleNamespace(group_send=AsyncMock())
-    with patch("twicc.views.get_channel_layer", return_value=layer):
+    # The PATCH view broadcasts through ``broadcast_session_row`` (the row read again after the write).
+    with patch("twicc.core.services.session_update.get_channel_layer", return_value=layer):
         response = _patch(session, {"tree_detached": True})
     assert response.status_code == 200
     assert response.json()["tree_detached"] is True

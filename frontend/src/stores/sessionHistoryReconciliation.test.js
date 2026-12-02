@@ -43,6 +43,8 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     const requests = []
     // The reconciliation steps the store runs, in order.
     const calls = []
+    // The `since` of each `rereadRootRowsReadBefore`, and the time of each read of a pass (projects, records).
+    const rereads = [], readsAt = []
     let respond = async url => ({ ok: true, json: async () => copy(url.includes('metadata') ? metadata : transcript) })
     const deps = { i18n, hasContent, getParsedContent, clearParsedContent, setParsedContent, INITIAL_ITEMS_COUNT, DISPLAY_LEVEL, toRaw,
         isLaunchedEphemeral: s => !!s.ephemeral,
@@ -74,12 +76,26 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
                 for (const item of items) this.sessionItems[id][item.line_num - 1] = item
                 this.clearOptimisticMessageIfMatched(id, items)
             },
-            loadProjects: async () => { calls.push('loadProjects'); return new Set() }, loadSessions: async () => new Set(),
+            loadProjects: async () => {
+                calls.push('loadProjects')
+                readsAt.push(performance.now())
+                return new Set()
+            },
+            loadSessions: async () => new Set(),
             didSessionsFailToLoad: () => false, didSessionItemsFailToLoad() { return !!this.localState.sessions.s.itemsLoadingError },
             markNewTailItemsLive() {}, clearSyncBaseline() {},
-            refreshSessionRecord: async id => { calls.push(`refreshSessionRecord:${id}`); return true },
+            refreshSessionRecord: async id => {
+                calls.push(`refreshSessionRecord:${id}`)
+                readsAt.push(performance.now())
+                return true
+            },
             refreshAllLoadedToolStates: async () => { calls.push('refreshAllLoadedToolStates') },
             markSubagentRowsAfterReconnect() { calls.push('markSubagentRowsAfterReconnect') },
+            rereadRootRowsReadBefore(since) {
+                calls.push('rereadRootRowsReadBefore')
+                rereads.push(since)
+                return Promise.resolve([])
+            },
             markStatisticsStale() { calls.push('markStatisticsStale') },
             auditAllLoadedInflightSends() { calls.push('auditAllLoadedInflightSends') },
         },
@@ -90,7 +106,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     store.localState.optimisticMessages.s = optimistic
     const reconciliation = new Function('useDataStore', 'sweepLoadedSessions', 'createStatisticsRefresh', 'console',
         `${reconcileSource}; return useReconciliation()`)(() => store, sweepLoadedSessions, createStatisticsRefresh, quiet)
-    return { store, requests, calls, reconciliation, respond(fn) { respond = fn } }
+    return { store, requests, calls, rereads, readsAt, reconciliation, respond(fn) { respond = fn } }
 }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
@@ -502,29 +518,38 @@ test('a forced retry of a session known unavailable leaves the load in flight al
 })
 
 test('a real reconnect marks the subagent rows after the tool states; a first connect does not', async () => {
-    const { calls, reconciliation } = fixture({ fetched: true })
+    const { calls, rereads, readsAt, reconciliation } = fixture({ fetched: true })
+    const before = performance.now()
     await reconciliation.onReconnected('p', 's', true)
-    assert.deepEqual(calls.slice(-4),
-        ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale', 'auditAllLoadedInflightSends'])
+    assert.deepEqual(calls.slice(-5), ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'rereadRootRowsReadBefore', 'markStatisticsStale', 'auditAllLoadedInflightSends'])
+    // The root rows read again are those not read since the reconnect: the reads of this pass do not count.
+    assert.equal(rereads.length, 1)
+    assert.ok(rereads[0] >= before && rereads[0] <= readsAt[0], 'since = the reconnect, before the pass reads')
     calls.length = 0
     await reconciliation.onReconnected('p', 's', false)
     assert.ok(calls.includes('refreshAllLoadedToolStates'))
     assert.ok(!calls.includes('markSubagentRowsAfterReconnect'))
+    assert.ok(!calls.includes('rereadRootRowsReadBefore'), 'a first connect loads the rows fresh')
     assert.ok(!calls.includes('markStatisticsStale'), 'a first connect loads the statistics fresh')
 })
 
 test('a real reconnect during a first-connect reconciliation still marks the subagent rows, once', async () => {
-    const { store, calls, reconciliation } = fixture({ fetched: true })
+    const { store, calls, rereads, reconciliation } = fixture({ fetched: true })
     const gate = deferred()
     const loadProjects = store.loadProjects
     store.loadProjects = async () => { await gate.promise; return loadProjects() }
     const first = reconciliation.onReconnected('p', 's', false)
     await Promise.resolve()
     assert.equal(reconciliation.isReconciling, true)
+    const reconnectAt = performance.now()
     await reconciliation.onReconnected('p', 's', true)
     gate.resolve()
     await first
     assert.equal(calls.filter(call => call === 'markSubagentRowsAfterReconnect').length, 1)
+    // The rows read before the reconnect (by the first-connect pass) are read again.
+    assert.equal(rereads.length, 1)
+    assert.ok(rereads[0] >= reconnectAt)
     assert.equal(calls.filter(call => call === 'markStatisticsStale').length, 1)
     store.loadProjects = loadProjects
     calls.length = 0
@@ -534,11 +559,14 @@ test('a real reconnect during a first-connect reconciliation still marks the sub
 })
 
 test('onResyncKept runs the sweep, the tool states and the marks, not the full reconciliation', async () => {
-    const { calls, reconciliation } = fixture({ fetched: true })
+    const { calls, rereads, readsAt, reconciliation } = fixture({ fetched: true })
     assert.equal(reconciliation.onResyncKept.length, 0)
     await reconciliation.onResyncKept()
     assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'markStatisticsStale'])
+        'rereadRootRowsReadBefore', 'markStatisticsStale'])
+    // Every root row not read since the pass started is read again; the sweep read comes after.
+    assert.equal(rereads.length, 1)
+    assert.ok(rereads[0] <= readsAt[0])
 })
 
 test('a burst of onResyncKept calls runs one pass in flight and one trailing pass', async () => {
@@ -554,7 +582,9 @@ test('a burst of onResyncKept calls runs one pass in flight and one trailing pas
     gate.resolve()
     await Promise.all(burst)
     assert.deepEqual(calls, [
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale',
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect', 'markStatisticsStale',
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'rereadRootRowsReadBefore', 'markStatisticsStale',
+        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'rereadRootRowsReadBefore', 'markStatisticsStale',
     ], 'one pass in flight, one trailing pass for the two calls during it')
 })

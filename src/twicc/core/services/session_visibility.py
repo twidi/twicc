@@ -76,7 +76,7 @@ async def unhide_session(session) -> SessionVisibilityResult:
         return _ok(session)  # no-op: already visible
 
     await _apply_flip(session, new_hidden=False)
-    await _broadcast_session_updated(session)
+    await _broadcast_session_updated(session.id)
     await _broadcast_project_updated(session.project_id)
     await _broadcast_live_process_state(session.id)
     return _ok(session)
@@ -260,17 +260,16 @@ async def _broadcast_live_process_state(session_id: str) -> None:
         logger.exception("Failed to re-broadcast the process state of unhidden session %s", session_id)
 
 
-async def _broadcast_session_updated(session) -> None:
-    """Emit a session_updated WS event with the freshly visible session."""
-    from twicc.core.serializers import serialize_session
-    layer = get_channel_layer()
-    if layer is None:
-        return
-    payload = await sync_to_async(serialize_session)(session)
-    await layer.group_send("updates", {
-        "type": "broadcast",
-        "data": {"type": "session_updated", "session": payload},
-    })
+async def _broadcast_session_updated(session_id: str) -> None:
+    """Emit a session_updated WS event with the freshly visible session.
+
+    The row is read again here, after the flip and its side effects: the row the caller loaded predates
+    its wait for the DB write lock, and a hidden session keeps being written (live slices, compute)
+    without any frame. This frame is the first one clients get for the session again.
+    """
+    from twicc.core.services.session_update import broadcast_session_row
+
+    await broadcast_session_row(session_id)
 
 
 async def _broadcast_project_updated(project_id: str) -> None:

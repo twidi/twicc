@@ -129,10 +129,13 @@ async def _unarchive_if_needed(project) -> None:
     )
     from channels.layers import get_channel_layer
     from twicc.core.serializers import serialize_project
+    # Serialize the row as the database holds it now: ``project`` was loaded before the write waited for
+    # the lock, and a concurrent writer may have committed newer values (mtime, sessions_count, costs).
+    fresh = await Project.objects.filter(id=project.id).afirst() or project
     channel_layer = get_channel_layer()
     await channel_layer.group_send("updates", {
         "type": "broadcast",
-        "data": {"type": "project_updated", "project": serialize_project(project)},
+        "data": {"type": "project_updated", "project": serialize_project(fresh)},
     })
 
 

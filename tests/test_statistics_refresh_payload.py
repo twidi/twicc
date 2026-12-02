@@ -338,9 +338,10 @@ def test_a_large_payload_is_split_into_frames_of_at_most_1000_rows(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# A root's ``session_updated`` and a workflow owner's ``workflow_changed`` go out only when the batch changed
-# the costs they carry: the statistics consumer is the only writer of these cost columns, so an unchanged
-# value is a value every client already holds. ``project_updated`` still goes out for every project.
+# A batch sends no ``session_updated``: the three costs it writes reach clients in ``statistics_updated``.
+# A workflow owner's ``workflow_changed`` goes out only when the batch changed the workflow's costs: the
+# statistics consumer is the only writer of these cost columns, so an unchanged value is a value every client
+# already holds. ``project_updated`` still goes out for every project.
 # ---------------------------------------------------------------------------
 
 def add_cost(root_id, session_id, line_num, cost=Decimal(1)):
@@ -366,6 +367,11 @@ def row_frames(messages):
     return sorted((m['type'], keys[m['type']](m)) for m in messages if m['type'] in keys)
 
 
+def cost_ids(messages):
+    """The ids of the cost rows a batch's ``statistics_updated`` frames carry."""
+    return sorted(row['id'] for m in messages if m['type'] == 'statistics_updated' for row in m['sessions'])
+
+
 def make_workflow(root_id='root', run_id='run', agent_cost=Decimal(4)):
     """A workflow of ``root_id`` with one run-prefixed agent that costs ``agent_cost``."""
     from twicc.core.models import Session, SessionItem, Workflow
@@ -388,8 +394,8 @@ def test_a_batch_without_any_cost_change_sends_no_row_frame(admitted):
         await requeue()
         return first, await run()
     first, second = run_batches(runs)
-    assert row_frames(first) == [('project_updated', 'payload'), ('session_updated', 'root'),
-                                 ('workflow_changed', 'root')]
+    assert row_frames(first) == [('project_updated', 'payload'), ('workflow_changed', 'root')]
+    assert 'root' in cost_ids(first)
     # Nothing changed: the batch still says so in its statistics and activity frames; no root, no workflow.
     assert row_frames(second) == [('project_updated', 'payload')]
     assert frame(second, 'statistics_updated') == {'type': 'statistics_updated', 'root_ids': ['root'],
@@ -410,14 +416,15 @@ def test_each_row_frame_follows_its_own_value(admitted):
         await add_cost('root', agent.id, 2)
         return outside, await run()
     outside, inside = run_batches(runs)
-    assert row_frames(outside) == [('project_updated', 'payload'), ('session_updated', 'root')]
-    assert row_frames(inside) == [('project_updated', 'payload'), ('session_updated', 'root'),
-                                  ('workflow_changed', 'root')]
+    assert row_frames(outside) == [('project_updated', 'payload')]
+    assert cost_ids(outside) == ['child', 'root']
+    assert row_frames(inside) == [('project_updated', 'payload'), ('workflow_changed', 'root')]
+    assert cost_ids(inside) == sorted([agent.id, 'root'])
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_root_whose_costs_do_not_change_gets_no_session_updated(admitted):
-    """Two trees of one batch: only the root whose costs moved gets ``session_updated``."""
+def test_a_batch_sends_no_session_updated_and_only_the_changed_root_costs(admitted):
+    """Two trees of one batch: no ``session_updated``; only the root whose costs moved has a cost row."""
     make_tree('alpha', 'root-a', 'child-a')
     make_tree('beta', 'root-b', 'child-b')
 
@@ -427,8 +434,8 @@ def test_a_root_whose_costs_do_not_change_gets_no_session_updated(admitted):
         await requeue('root-b')
         return await run()
     messages = run_batches(runs)
-    assert row_frames(messages) == [('project_updated', 'alpha'), ('project_updated', 'beta'),
-                                    ('session_updated', 'root-a')]
+    assert row_frames(messages) == [('project_updated', 'alpha'), ('project_updated', 'beta')]
+    assert cost_ids(messages) == ['child-a', 'root-a']
     assert frame(messages, 'statistics_updated')['root_ids'] == ['root-a', 'root-b']
     assert frame(messages, 'statistics_updated')['project_ids'] == ['alpha', 'beta']
 
@@ -459,8 +466,8 @@ def test_a_failed_batch_still_sends_its_row_frames_next_time(admitted, monkeypat
         return first, await run()
     first, second = run_batches(runs)
     assert not [kind for kind, _ in row_frames(first) if kind != 'project_updated']
-    assert row_frames(second) == [('project_updated', 'payload'), ('session_updated', 'root'),
-                                  ('workflow_changed', 'root')]
+    assert row_frames(second) == [('project_updated', 'payload'), ('workflow_changed', 'root')]
+    assert 'root' in cost_ids(second)
 
 
 @pytest.mark.django_db(transaction=True)

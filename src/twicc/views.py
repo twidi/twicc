@@ -290,6 +290,46 @@ async def session_by_id(request, session_id):
     return JsonResponse(serialize_session(session))
 
 
+#: The most ids one ``POST /api/sessions/rows/`` reads (a session list page).
+SESSION_ROWS_MAX_IDS = SESSIONS_PAGE_SIZE
+
+
+async def session_rows(request):
+    """POST /api/sessions/rows/ - The rows of the given root sessions, in one read.
+
+    Body: ``{"ids": [...]}``, 1 to ``SESSION_ROWS_MAX_IDS`` session ids. Returns
+    ``{"sessions": [...]}``: the visible root rows among them (hidden rows,
+    subagents and unknown ids are left out), in no particular order.
+
+    After a WebSocket outage, or a ``resync_required`` that keeps the page, the
+    frontend reads again the root rows the reconciliation did not read (no
+    loaded items, project ``mtime`` unchanged): every frame of those rows may be
+    lost. One request reads exactly those rows, whatever their project.
+    """
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    try:
+        data = orjson.loads(request.body)
+    except orjson.JSONDecodeError:
+        return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if (not isinstance(ids, list) or not 0 < len(ids) <= SESSION_ROWS_MAX_IDS
+            or not all(isinstance(session_id, str) and session_id for session_id in ids)):
+        return JsonResponse(
+            ui_error(f"'ids' must be a list of 1 to {SESSION_ROWS_MAX_IDS} session IDs",
+                     'backend.sessions.ids_required', {"maximum": SESSION_ROWS_MAX_IDS}),
+            status=400,
+        )
+
+    def read():
+        # Serializing hundreds of rows takes milliseconds: off the event loop, like a session list page.
+        with transaction.atomic():
+            sessions = list(Session.objects.filter(pk__in=ids, type=SessionType.SESSION, hidden=False).order_by())
+        return serialize_sessions(sessions)
+
+    return JsonResponse({"sessions": await sync_to_async(read)()})
+
+
 async def session_plan_content(request, session_id):
     """GET /api/sessions/<session_id>/plan/ — the session's plan markdown.
 
@@ -720,6 +760,15 @@ async def project_worktree_adopt(request, project_id):
     return JsonResponse(serialize_project(result.project), status=201)
 
 
+async def _fresh_project(project):
+    """The project row as the database holds it after a write (the given row if it is gone).
+
+    A mutation loads its row before its write waits for the DB write lock: serializing that row would send
+    the older ``mtime``, ``sessions_count`` or ``total_cost`` a concurrent writer committed in between.
+    """
+    return await Project.objects.filter(id=project.id).afirst() or project
+
+
 async def project_detail(request, project_id):
     """GET/PUT/PATCH /api/projects/<id>/ - Detail of a project, update name/color/agent defaults, or archive."""
     try:
@@ -798,6 +847,9 @@ async def project_detail(request, project_id):
         await run_under_db_write_lock(
             lambda: project.asave(update_fields=update_fields)
         )
+        # Read the row again: it was loaded before the write waited for the lock, and a live slice or a
+        # statistics batch may have committed newer values (mtime, sessions_count, total_cost) meanwhile.
+        project = await _fresh_project(project)
 
         # Broadcast project_updated via WebSocket (out of the DB lock).
         channel_layer = get_channel_layer()
@@ -826,6 +878,7 @@ async def project_detail(request, project_id):
             await run_under_db_write_lock(
                 lambda: project.asave(update_fields=["archived"])
             )
+            project = await _fresh_project(project)
 
             # Broadcast project_updated via WebSocket
             channel_layer = get_channel_layer()
@@ -1451,20 +1504,15 @@ async def session_detail(request, project_id, session_id, parent_session_id=None
                 needs_broadcast = True
 
         # Broadcast explicit changes, including unchanged title text that
-        # validates an automatic title.
-        # Hidden sessions must not surface to the frontend via broadcast either.
-        if needs_broadcast and not session.hidden:
-            channel_layer = get_channel_layer()
-            await channel_layer.group_send(
-                "updates",
-                {
-                    "type": "broadcast",
-                    "data": {
-                        "type": "session_updated",
-                        "session": serialize_session(session),
-                    },
-                },
-            )
+        # validates an automatic title. The row is read again after the
+        # writes: ``session`` was loaded before they waited for the DB write
+        # lock, and a live slice (or a compute result, an agent start/stop)
+        # may have committed newer values in between. The response carries
+        # the same fresh row. Hidden sessions are not broadcast.
+        from twicc.core.services.session_update import broadcast_session_row, read_session_row
+        fresh = await (broadcast_session_row if needs_broadcast else read_session_row)(session.id)
+        if fresh is not None:
+            session = fresh
 
     return JsonResponse(serialize_session(session))
 

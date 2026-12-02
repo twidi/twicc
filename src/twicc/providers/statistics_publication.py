@@ -197,14 +197,14 @@ async def publish_workflow_cost(workflow_id: int, cost: Decimal, phases_cost: di
 
 async def notify_statistics_published(
     root_ids: tuple[str, ...], project_ids: tuple[str, ...], workflow_owner_ids: tuple[str, ...],
-    sessions: tuple[dict, ...] = (), activity_project_ids: tuple[str, ...] = (), *,
-    updated_root_ids: tuple[str, ...] | None = None,
+    sessions: tuple[dict, ...] = (), activity_project_ids: tuple[str, ...] = (),
 ) -> None:
     """Notify clients after derived publication, before queue acknowledgement.
 
-    ``updated_root_ids``: the roots that get a ``session_updated`` (``None``: every one of ``root_ids``).
-    The consumer names only the roots whose costs changed, and passes in ``workflow_owner_ids`` only the
-    owners of the workflows whose costs changed. ``root_ids`` of ``statistics_updated`` stays the whole batch's.
+    No ``session_updated``: the only root fields a batch writes are its three costs, and
+    ``statistics_updated`` carries them (``sessions``), with the same rule on the client. Every other
+    writer of a session row sends its own frame. ``workflow_owner_ids``: the owners of the workflows whose
+    costs changed (the consumer passes only those). ``root_ids`` are the whole batch's.
 
     ``sessions``: the costs of the changed sessions, so clients apply them without a read.
     The payload dicts of ``read_notified_costs``, sent as they are (built on the reader
@@ -213,10 +213,8 @@ async def notify_statistics_published(
     ``activity_project_ids``: the projects of the batch's daily rows.
     """
     from channels.layers import get_channel_layer
-    from twicc.providers.db_writer import broadcast_session_updated, _broadcast_project_updated
+    from twicc.providers.db_writer import _broadcast_project_updated
 
-    for root_id in dict.fromkeys(root_ids if updated_root_ids is None else updated_root_ids):
-        await broadcast_session_updated(root_id)
     for project_id in dict.fromkeys(project_ids):
         await _broadcast_project_updated(project_id)
     layer = get_channel_layer()

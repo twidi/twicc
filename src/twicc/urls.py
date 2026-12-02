@@ -40,9 +40,10 @@ urlpatterns = [
     path("api/timeline/", views.timeline),
     path("api/timeline/final-messages/", views.timeline_final_message_snapshots),
     path("api/sessions/", views.all_sessions),
-    # Static route must come BEFORE the <str:session_id> catch-all, otherwise
-    # `bulk-archive` is consumed as a session_id and matched by session_by_id.
+    # Static routes must come BEFORE the <str:session_id> catch-all, otherwise
+    # `bulk-archive` or `rows` is consumed as a session_id and matched by session_by_id.
     path("api/sessions/bulk-archive/", views.bulk_archive_sessions),
+    path("api/sessions/rows/", views.session_rows),
     path("api/sessions/<str:session_id>/", views.session_by_id),
     path("api/sessions/<str:session_id>/plan/", views.session_plan_content),
     path("api/sessions/<str:session_id>/inline-artifacts/<str:artifact_id>/<path:asset_path>", inline_artifact_asset),

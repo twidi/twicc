@@ -110,6 +110,7 @@ import { randomHexFromUUID } from '../utils/uploads/ids'
 import { generateUUID } from '../utils/crypto'
 import { debounce } from '../utils/debounce'
 import { apiFetch } from '../utils/api'
+import { noteRowRead, rereadRootRows } from '../utils/rootRowsReread.js'
 import { applySessionMuteOnUserTurn } from '../utils/sessionMute'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
 import { syncBaseline } from '../utils/syncBaseline'
@@ -1933,9 +1934,12 @@ export const useDataStore = defineStore('data', {
         // after that time holds newer costs than the response: its three cost
         // values replace the row's (row rule), the other fields apply. Without
         // a start time (no HTTP request), the row's own costs apply.
+        // The start time is also noted per row (`noteRowRead`): a reconnect reads
+        // again the root rows not read since (`rereadRootRowsReadBefore`).
         updateSessionFromServer(session, { requestStartedAt } = {}) {
             const recorded = requestStartedAt != null ? recordedCostsFor(session.id, requestStartedAt) : null
             this.updateSession({ ...session, ...(recorded ? rowCosts(recorded) : {}), draft: false })
+            if (requestStartedAt != null) noteRowRead(session.id, requestStartedAt)
         },
         /**
          * Apply the costs of a `statistics_updated` payload.
@@ -3624,6 +3628,21 @@ export const useDataStore = defineStore('data', {
                 }
             }
             return reads.length ? this.refreshSubagentRows(reads) : Promise.resolve()
+        },
+
+        /**
+         * Read again, in one request, the root rows whose last REST read started
+         * before `since` (`utils/rootRowsReread.js`): after a reconnect or a kept
+         * `resync_required`, the rows the reconciliation did not read (no loaded
+         * items, project `mtime` unchanged) missed every frame of the outage.
+         * @param {number} since - `performance.now()` of the reconnect.
+         * @returns {Promise<string[]>} the ids whose read failed (never rejects).
+         */
+        rereadRootRowsReadBefore(since) {
+            return rereadRootRows({
+                sessions: this.sessions, since, apiFetch,
+                merge: (row, requestStartedAt) => this.updateSessionFromServer(row, { requestStartedAt }),
+            })
         },
 
         /**

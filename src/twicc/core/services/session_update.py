@@ -98,6 +98,43 @@ class UpdateSessionResult(NamedTuple):
     errors: list[UpdateSessionError] | None
 
 
+async def read_session_row(session_id: str):
+    """The session row as the database holds it now, with its project; ``None`` when it is gone."""
+    from twicc.core.models import Session
+
+    return await sync_to_async(
+        lambda: Session.objects.select_related("project").filter(id=session_id).first()
+    )()
+
+
+async def broadcast_session_row(session_id: str):
+    """Read the session row again AFTER the caller's write, broadcast it unless hidden, and return it.
+
+    A mutation loads its row, then waits for the DB write lock. A live slice, a compute result, an
+    agent start or stop that holds the lock commits newer values in between (``last_line``, ``mtime``,
+    ``user_message_count``, ``context_usage``, ``tasks``, ``goals``, ``plan_paths``,
+    ``compute_version_up_to_date``, ``last_started_at``, ...). Serializing the row loaded first would
+    send those older values to every client, and nothing would correct them before the next frame of
+    the session. ``None`` when the row is gone (nothing is sent).
+    """
+    from twicc.core.serializers import serialize_session
+
+    session = await read_session_row(session_id)
+    channel_layer = get_channel_layer()
+    if session is not None and channel_layer is not None and not session.hidden:
+        await channel_layer.group_send(
+            "updates",
+            {
+                "type": "broadcast",
+                "data": {
+                    "type": "session_updated",
+                    "session": serialize_session(session),
+                },
+            },
+        )
+    return session
+
+
 async def _lookup_session_for_update(
     session_id: str | None,
 ):
@@ -305,9 +342,6 @@ async def update_session_settings_from_payload(payload: dict) -> UpdateSessionRe
     if error is not None:
         return error
 
-    from twicc.core.models import Session
-    from twicc.core.serializers import serialize_session
-
     # --- Hidden invariants guard (defence in depth) --------------------
     # The CLI pre-validates this too; the server re-checks because the
     # drop file is a trust boundary — a direct write or a race condition
@@ -340,22 +374,7 @@ async def update_session_settings_from_payload(payload: dict) -> UpdateSessionRe
         lambda: sync_to_async(persist_session_settings)(session_id, updates)
     )
 
-    updated_session = await sync_to_async(
-        lambda: Session.objects.select_related("project").filter(id=session_id).first()
-    )()
-
-    channel_layer = get_channel_layer()
-    if updated_session is not None and channel_layer is not None and not updated_session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(updated_session),
-                },
-            },
-        )
+    updated_session = await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_settings] session=%s replace_all=%s fields=%s",
@@ -478,19 +497,7 @@ async def update_session_title_from_payload(payload: dict) -> UpdateSessionResul
     # Always broadcast explicitly even though the provider rename usually
     # triggers a file-watcher broadcast too: the CLI needs a deterministic
     # outcome and the broadcast is idempotent for UI consumers.
-    from twicc.core.serializers import serialize_session
-    channel_layer = get_channel_layer()
-    if channel_layer is not None and not session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info("[update_session_title] session=%s title=%r", session_id, title)
 
@@ -685,19 +692,7 @@ async def update_session_archived_from_payload(payload: dict) -> UpdateSessionRe
     await apply_session_archived_change(session, archived, also_unpin=also_unpin)
 
     # Broadcast once, after the helper has applied every side effect.
-    from twicc.core.serializers import serialize_session
-    channel_layer = get_channel_layer()
-    if channel_layer is not None and not session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_archived] session=%s archived=%s also_unpin=%s",
@@ -830,7 +825,8 @@ async def apply_session_goal_dismissed_change(session, created_at: str) -> str |
     recompute, so mutating a possibly stale in-memory copy could resurrect old
     entries (both compute paths re-port the flag itself, see
     ``preserve_dismissed_flags``). The passed ``session`` instance is updated
-    in place so the caller's ``session_updated`` broadcast carries the change.
+    in place too; the caller broadcasts the row it reads again after the write
+    (``broadcast_session_row``).
 
     Returns ``None`` on success (including the already-dismissed no-op), or an
     error string for the caller to surface.
@@ -877,8 +873,8 @@ async def refresh_session_plan_existence(session) -> bool:
     watcher, subagent folds), so mutating a possibly stale in-memory copy could
     clobber entries this pass never saw. ``_plan_doc_roots`` and the
     ``os.path.exists`` probes are sync-only, so they run inside the locked
-    thread. The passed ``session`` instance is updated in place so the caller's
-    broadcast carries the change.
+    thread. The passed ``session`` instance is updated in place too; the caller
+    broadcasts the row it reads again after the write (``broadcast_session_row``).
 
     Returns ``True`` when at least one entry's ``exists`` flag flipped.
     """
@@ -949,19 +945,7 @@ async def update_session_pinned_from_payload(payload: dict) -> UpdateSessionResu
 
     await apply_session_pinned_change(session, pinned)
 
-    from twicc.core.serializers import serialize_session
-    channel_layer = get_channel_layer()
-    if channel_layer is not None and not session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_pinned] session=%s pinned=%r",
@@ -1006,20 +990,7 @@ async def update_session_mute_on_user_turn_from_payload(payload: dict) -> Update
 
     await apply_session_mute_on_user_turn_change(session, mute_on_user_turn)
 
-    from twicc.core.serializers import serialize_session
-
-    channel_layer = get_channel_layer()
-    if channel_layer is not None and not session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_mute_on_user_turn] session=%s mute_on_user_turn=%s",
@@ -1065,20 +1036,7 @@ async def update_session_tree_detached_from_payload(payload: dict) -> UpdateSess
 
     await apply_session_tree_detached_change(session, tree_detached)
 
-    from twicc.core.serializers import serialize_session
-
-    channel_layer = get_channel_layer()
-    if channel_layer is not None and not session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_tree_detached] session=%s tree_detached=%s",
@@ -1181,28 +1139,12 @@ async def update_session_annotations_from_payload(payload: dict) -> UpdateSessio
         return UpdateSessionResult(False, None, None, None, operation_errors)
 
     from twicc.core.models import Session
-    from twicc.core.serializers import serialize_session
 
     await run_under_db_write_lock(
         lambda: Session.objects.filter(id=session_id).aupdate(annotations=annotations)
     )
 
-    updated_session = await sync_to_async(
-        lambda: Session.objects.select_related("project").filter(id=session_id).first()
-    )()
-
-    channel_layer = get_channel_layer()
-    if updated_session is not None and channel_layer is not None and not updated_session.hidden:
-        await channel_layer.group_send(
-            "updates",
-            {
-                "type": "broadcast",
-                "data": {
-                    "type": "session_updated",
-                    "session": serialize_session(updated_session),
-                },
-            },
-        )
+    await broadcast_session_row(session_id)
 
     logger.info(
         "[update_session_annotations] session=%s operations=%s",

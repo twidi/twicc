@@ -288,12 +288,10 @@ class Recorder:
             }
             await publish_derived(projects=projects, workflows=workflows, weeklies=weeklies)
 
-        async def notify(root_ids, project_ids, owner_ids, sessions=(), activity_project_ids=(), *,
-                         updated_root_ids=None):
+        async def notify(root_ids, project_ids, owner_ids, sessions=(), activity_project_ids=()):
             self.batches[-1]["notified"] = {
                 "roots": list(root_ids), "projects": list(project_ids), "owners": list(owner_ids),
                 "sessions": [dict(row) for row in sessions], "activity": list(activity_project_ids),
-                "updated_roots": list(updated_root_ids),
             }
 
         monkeypatch.setattr(db_writer, "publish_statistics_sync", admitted)

@@ -309,8 +309,8 @@ def test_unhide_session_restates_the_live_agent_state_after_the_row():
     def _push(session_id, hidden):
         calls.append(("push", session_id, hidden))
 
-    async def _updated(session):
-        calls.append(("session_updated", session.id))
+    async def _updated(session_id):
+        calls.append(("session_updated", session_id))
 
     async def _project(project_id):
         calls.append(("project_updated", project_id))

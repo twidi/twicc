@@ -209,15 +209,13 @@ class StatisticsConsumer:
         # The values the database holds now, not the prepared ones: a later write may have won.
         costs = await self._read(read_notified_costs, tuple(self._notify_pending)) if self._notify_pending else ()
         activity = tuple(dict.fromkeys(day.project_id for day in days if day.project_id is not None))
-        # A root's ``session_updated`` goes out only when its costs changed: only this consumer writes them,
-        # so an unchanged root row holds nothing its clients do not have. Accepted lag: a root row left stale
-        # in a client (a frame lost, or a watcher frame built before a publication and delivered after it)
-        # keeps its costs until the next batch that CHANGES that root's costs, no longer until the next batch
-        # of its tree. ``_notify_pending`` lives in memory: a batch that wrote costs and was not notified
-        # before a server restart sends no frame for them; every client reconnects and reads again then.
+        # No root ``session_updated``: a batch writes only the three costs of its sessions, and
+        # ``statistics_updated`` carries them (``costs``: every visible session whose costs a batch wrote and no
+        # notification carried yet, roots included). ``_notify_pending`` lives in memory: a batch that wrote
+        # costs and was not notified before a server restart sends no frame for them; every client reconnects
+        # and reads again then.
         await publication.notify_statistics_published(
             roots, tree.project_ids, owners, sessions=costs, activity_project_ids=activity,
-            updated_root_ids=tuple(root for root in roots if root in self._notify_pending),
         )
         self._notify_pending.clear()
         self._notify_pending_workflows.clear()

@@ -367,8 +367,8 @@ async def refresh_project_directory_state(project_id: str) -> tuple[bool, Projec
 
     Returns ``(found, project)``. ``found=False`` means the project row does not
     exist (caller maps to 404) and ``project`` is ``None``. Otherwise *project*
-    is the refreshed row, with the fresh values mirrored onto the in-memory
-    instance (the writes below are bare ``UPDATE``s) so it is safe to serialise.
+    is the row read again after the write, safe to serialise (the in-memory
+    instance, with the fresh values mirrored onto it, if the row is gone).
     """
     from twicc.providers.db_writer import run_under_db_write_lock
 
@@ -394,7 +394,10 @@ async def refresh_project_directory_state(project_id: str) -> tuple[bool, Projec
     project.git_root = new_git_root
     if new_stale != old_stale or new_git_root != old_git_root:
         await _broadcast_project_updated(project_id)
-    return (True, project)
+    # Return the row as the database holds it now: ``project`` was loaded before the write waited for the
+    # lock, and a concurrent writer may have committed newer values (mtime, sessions_count, total_cost).
+    fresh = await Project.objects.filter(id=project_id).afirst()
+    return (True, fresh or project)
 
 
 async def refresh_all_project_directory_states() -> int:

@@ -5,6 +5,7 @@ import { remoteUiMessage } from '../i18n/remoteMessages.js'
 import { useSummariesStore } from '../stores/summaries'
 import { handleAgentEvent } from '../utils/agentLinkIndex'
 import { isLaunchedEphemeral } from '../utils/ephemeralSessions'
+import { noteRowFrame } from '../utils/rootRowsReread.js'
 // frontend/src/composables/useWebSocket.js
 
 import { ref, watch, h, defineAsyncComponent, onScopeDispose } from 'vue'
@@ -1237,6 +1238,8 @@ export function useWebSocket() {
                 break
             }
             case 'session_updated': {
+                // A reconnect reread started before this frame must not overwrite it.
+                noteRowFrame(msg.session.id)
                 const existingSession = store.getSession(msg.session.id)
                 if (isLaunchedEphemeral(existingSession)) {
                     console.warn('Unexpected server update for ephemeral session', msg.session.id)

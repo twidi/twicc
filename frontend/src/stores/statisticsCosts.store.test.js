@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { createPinia, defineStore } from 'pinia'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { noteRowRead } from '../utils/rootRowsReread.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 import { noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
 import * as statisticsCosts from '../utils/statisticsCosts.js'
@@ -35,7 +36,7 @@ function deferred() {
 let storeCount = 0
 function fixture({ sessions = { s: copy(base) }, apiFetch = async () => { throw new Error('unexpected fetch') } } = {}) {
     statisticsCosts.resetStatisticsCosts()
-    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
+    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
         recordStatisticsCosts: statisticsCosts.recordStatisticsCosts, recordedCostsFor: statisticsCosts.recordedCostsFor,
         rowCosts: statisticsCosts.rowCosts, metricsCosts: statisticsCosts.metricsCosts, patchAgentCosts,
         apiFetch: (...args) => apiFetch(...args), i18n: { global: { t: key => key } }, useSettingsStore: () => ({ isAutoUnpinOnArchive: false }) }
@@ -164,7 +165,7 @@ test('each request of a split first page uses its own start: a payload between t
             { ...copy(base), id: 'b', mtime: 10, self_cost: 9, subagents_cost: null, total_cost: 9 },
         ], has_more: false }) }
     }
-    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate,
+    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, jsonValuesEqual, noteUnavailableReasonUpdate,
         recordStatisticsCosts: statisticsCosts.recordStatisticsCosts, recordedCostsFor: statisticsCosts.recordedCostsFor,
         rowCosts: statisticsCosts.rowCosts, metricsCosts: statisticsCosts.metricsCosts, patchAgentCosts, apiFetch, localUiError: key => new Error(key),
         ALL_PROJECTS_ID: '__all__', isWorkspaceProjectId: () => false, extractWorkspaceId: () => null,

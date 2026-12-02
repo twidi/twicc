@@ -62,14 +62,8 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
     project.refresh_from_db()
     assert by_type['project_updated']['project']['id'] == 'notify'
     assert by_type['project_updated']['project']['total_cost'] == expected
-    if cost is None:
-        # The root's costs did not change: no ``session_updated`` (its clients already hold every value).
-        assert 'session_updated' not in by_type
-    else:
-        assert by_type['session_updated']['session']['id'] == 'root'
-        assert len([m for m in messages if m['type'] == 'session_updated']) == 1
-        assert by_type['session_updated']['session']['total_cost'] == expected
-        assert by_type['session_updated']['session']['subagents_cost'] == expected
+    # No ``session_updated``: the root's costs reach clients in ``statistics_updated`` (``rows`` above).
+    assert 'session_updated' not in by_type
     assert child.total_cost == cost
     assert project.total_cost == cost
     assert root.total_cost == cost
@@ -170,9 +164,10 @@ def test_statistics_notification_serialization_stays_off_event_loop(monkeypatch)
     threads = []
     for name in ('serialize_session', 'serialize_project'):
         original = getattr(serializers, name)
-        def serialize(value, original=original):
-            threads.append(current_thread() is main_thread())
+        def serialize(value, original=original, name=name):
+            threads.append((name, current_thread() is main_thread()))
             return original(value)
         monkeypatch.setattr(serializers, name, serialize)
     asyncio.run(notify_statistics_published((root.id,), (project.id,), ()))
-    assert threads == [False, False]
+    # The project row only: a batch serializes no session row (its costs ride ``statistics_updated``).
+    assert threads == [('serialize_project', False)]
