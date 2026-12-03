@@ -1,7 +1,7 @@
 """One ``watchfiles`` watch for the directories TwiCC watches all the time.
 
 Each directory watcher used its own ``watchfiles.awatch``. Every ``awatch`` keeps a worker
-thread in Rust code that sleeps ``step`` (50 ms) and then takes the GIL to check signals and
+thread in Rust code that sleeps ``step`` (50 ms by default) and then takes the GIL to check signals and
 its stop event, even when nothing changes: about 25 wakeups and 80-110 ms of CPU per minute
 for each directory, plus GIL handoffs with the event loop.
 
@@ -14,7 +14,8 @@ own ``awatch``, exactly as before.
 
 What the shared watch keeps from ``awatch``:
 
-- the same ``debounce`` and ``step`` (the ``awatch`` defaults);
+- the ``awatch`` default ``debounce``; ``step`` is :data:`WATCH_STEP_MS` for the shared watch and
+  for each directory's own ``awatch``;
 - each subscriber's ``watch_filter`` (``DefaultFilter`` by default), applied to its own paths;
 - a batch is a ``set`` of ``(Change, path)``; batches that arrive while the subscriber is busy
   are merged into one set, as the Rust watcher merges the changes it collects between two calls;
@@ -25,7 +26,7 @@ What the shared watch keeps from ``awatch``:
   (small directories first). Two limits, only after such an error: at the OS watch limit, the
   LAST directories to rebuild (the largest trees) can fail instead of the one that grew (the
   error does not tell which directory caused it); and the changes recorded since the last
-  batch (50-100 ms, up to ``debounce`` during a burst) plus those made during the rebuild are
+  batch (one to two ``step``, up to ``debounce`` during a burst) plus those made during the rebuild are
   lost, as the Rust watcher drops them with the error.
 
 One difference: the Rust watcher returns a batch once its set of changes stops growing for one
@@ -51,6 +52,12 @@ from watchfiles import Change, DefaultFilter, awatch
 from twicc.thread_lanes import thread_lane_task
 
 logger = logging.getLogger(__name__)
+
+# The Rust loop wakes up once per ``step``, even when nothing changes, to take the GIL and check
+# its stop event; a batch also needs one quiet ``step`` to close. 100 ms (the default is 50) halves
+# those idle wake-ups (about 44 ms of CPU per minute) and gives fewer, larger live slices under
+# load, for about 75 ms more latency per change (one to two steps: 100-200 ms instead of 50-100).
+WATCH_STEP_MS = 100
 
 FileChange = tuple[Change, str]
 WatchFilter = Callable[[Change, str], bool] | None
@@ -106,7 +113,8 @@ class SharedWatch:
         """Start the watch; return once the Rust watcher records changes."""
         # No timeout (0): without a change, the thread never comes back to the event loop. The stop
         # needs none, the Rust loop checks the stop event at each step.
-        changes = awatch(*self.roots, watch_filter=None, stop_event=self._stop, rust_timeout=0)
+        changes = awatch(*self.roots, watch_filter=None, stop_event=self._stop, rust_timeout=0,
+                         step=WATCH_STEP_MS)
         # ``awatch`` creates its Rust watcher before its first ``await``: once this first
         # step has run, every later change is recorded.
         first = asyncio.ensure_future(anext(changes))
@@ -231,5 +239,5 @@ async def watch_directory(
         finally:
             shared.unsubscribe(subscriber)
         logger.warning("Shared file watch failed: %s goes on with its own watch", root)
-    async for changes in awatch(directory, stop_event=stop_event, watch_filter=watch_filter):
+    async for changes in awatch(directory, stop_event=stop_event, watch_filter=watch_filter, step=WATCH_STEP_MS):
         yield changes
