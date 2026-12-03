@@ -93,9 +93,11 @@ def pytest_configure(config):
         settings.configure()
     django.setup()
     # Every statement waits on a shared-cache table lock (see the module).
-    from tests import shared_cache_locks
+    from tests import dead_thread_connections, shared_cache_locks
 
     shared_cache_locks.install()
+    # Ended threads' connections are closed after each test (see the module).
+    dead_thread_connections.install()
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -303,6 +305,21 @@ def fresh_process_state(monkeypatch):
     monkeypatch.setattr(pending_session_attributes, "_pending", {})
     yield
     clear_caches()
+
+
+@pytest.fixture(autouse=True)
+def close_dead_thread_connections():
+    """After each test, close the test database connections of the threads that ended.
+
+    They stay open until here, so the garbage collector never closes one
+    inside a SQLite function, which deadlocks the run. Here the close runs on
+    the main thread, outside any SQLite function (see
+    :mod:`tests.dead_thread_connections`).
+    """
+    from tests import dead_thread_connections
+
+    yield
+    dead_thread_connections.close_dead_thread_connections()
 
 
 @pytest.fixture(autouse=True)
