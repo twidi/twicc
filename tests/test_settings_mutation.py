@@ -57,8 +57,8 @@ class _NoAgentsRegistry:
 
     def get(self, provider):
         class _M:
-            def get_active_agents(self_inner):
-                return []
+            def active_session_ids(self_inner):
+                return frozenset()
 
         return _M()
 

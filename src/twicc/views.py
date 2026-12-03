@@ -251,7 +251,7 @@ async def all_sessions(request):
     active_session_ids: list[str] | None = None
     if has_process:
         from twicc.agent.registry import get_agent_manager_registry
-        active_session_ids = [info.session_id for info in get_agent_manager_registry().get_active_agents()]
+        active_session_ids = list(get_agent_manager_registry().active_session_ids())
 
     return JsonResponse(await _get_sessions_page(
         None,
@@ -1578,10 +1578,7 @@ async def bulk_archive_sessions(request):
     except (ValueError, AttributeError, TypeError):
         return JsonResponse(ui_error("Invalid older_than format", 'backend.sessions.archive.older_than_invalid'), status=400)
 
-    active_ids = {
-        info.session_id
-        for info in get_agent_manager_registry().get_active_agents()
-    }
+    active_ids = get_agent_manager_registry().active_session_ids()
 
     qs = Session.objects.filter(
         type=SessionType.SESSION,
@@ -1637,10 +1634,7 @@ async def bulk_archive_sessions(request):
         })
 
     # Re-check active_ids just before UPDATE to close the TOCTOU window.
-    active_ids_now = {
-        info.session_id
-        for info in get_agent_manager_registry().get_active_agents()
-    }
+    active_ids_now = get_agent_manager_registry().active_session_ids()
     ids -= active_ids_now
 
     # Atomic update under the DB write lock: flip ``archived`` AND reset

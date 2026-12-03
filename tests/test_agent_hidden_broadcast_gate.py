@@ -325,6 +325,9 @@ def test_unhide_session_restates_the_live_agent_state_after_the_row():
         def get_active_agents(self):
             return [info]
 
+        def active_session_ids(self):
+            return frozenset({info.session_id})
+
     with patch.object(session_visibility, "_push_hidden_to_live_agent", _push), \
             patch.object(session_visibility, "_broadcast_session_updated", _updated), \
             patch.object(session_visibility, "_broadcast_project_updated", _project), \

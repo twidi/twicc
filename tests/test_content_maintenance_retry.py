@@ -69,7 +69,7 @@ def retry_scenario(content_row_factory, writer_state, compute_executor_started, 
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
 
     def run(*, due=False, origin='startup', phase='prepare', failures=1, upgrade=False, block=None,
             cancel=False, child=False, stop_after_compression=False):

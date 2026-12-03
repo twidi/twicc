@@ -273,7 +273,7 @@ def test_archive_transition_requests_after_all_teardown(monkeypatch, requests, a
     ProcessRun.objects.create(session_id=session.id, provider=session.provider, started_at=now,
                               last_state_change_at=now, state=AgentState.DEAD.value)
     monkeypatch.setattr(registry, "get_agent_manager_registry", lambda: SimpleNamespace(
-        kill_agent=kill, get_active_agents=lambda: [] if already_dead else [SimpleNamespace(session_id=session.id)],
+        kill_agent=kill, active_session_ids=lambda: frozenset() if already_dead else frozenset({session.id}),
     ))
     monkeypatch.setattr(terminal, "kill_all_tmux_terminals", kill_tmux)
     # Real writer: the closing request must be made once the write lock is released.
@@ -292,7 +292,7 @@ def test_archive_without_false_to_true_transition_requests_nothing(monkeypatch, 
     session = Session.objects.create(id="archive-repeat", project=Project.objects.create(id="archive-repeat-project"),
                                      archived=before)
     monkeypatch.setattr(registry, "get_agent_manager_registry", lambda: SimpleNamespace(
-        kill_agent=AsyncMock(), get_active_agents=list,
+        kill_agent=AsyncMock(), active_session_ids=frozenset,
     ))
     monkeypatch.setattr(terminal, "kill_all_tmux_terminals", lambda scope: None)
     run_with_direct_writes(lambda: apply_session_archived_change(session, after))
@@ -312,9 +312,8 @@ def test_bulk_archive_requests_only_final_selected_ids(monkeypatch, requests, dr
     ]:
         values = {"user_message_count": 1, "created_at": timezone.now(), "mtime": 0, **options}
         Session.objects.create(id=session_id, project=project, file_path=f"{session_id}.jsonl", **values)
-    snapshots = iter([[SimpleNamespace(session_id="active")],
-                      [SimpleNamespace(session_id="active"), SimpleNamespace(session_id="became-active")]])
-    registry = SimpleNamespace(get_active_agents=lambda: next(snapshots))
+    snapshots = iter([frozenset({"active"}), frozenset({"active", "became-active"})])
+    registry = SimpleNamespace(active_session_ids=lambda: next(snapshots))
     monkeypatch.setattr(views, "get_agent_manager_registry", lambda: registry)
     monkeypatch.setattr(views, "kill_all_tmux_terminals", lambda scope: None)
     request = RequestFactory().post("/api/sessions/bulk-archive/", data=orjson.dumps({

@@ -157,7 +157,7 @@ def test_actual_registration_fences_prepared_compression(monkeypatch, failure):
     manager = BaseAgentManager()
     from twicc.agent import registry
     monkeypatch.setattr(registry, 'get_agent_manager_registry', lambda: SimpleNamespace(
-        get_active_agents=lambda: [SimpleNamespace(session_id=key) for key in manager._agents],
+        active_session_ids=lambda: frozenset(manager._agents),
     ))
 
     async def noop(*args, **kwargs):

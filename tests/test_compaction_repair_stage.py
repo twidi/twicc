@@ -421,7 +421,7 @@ def run_maintenance(monkeypatch, settings, *, work=None, on_loop=None):
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'INITIAL_DELAY', 0)
     outcomes = []
 

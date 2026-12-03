@@ -82,7 +82,9 @@ def test_snapshot_refreshes_agents_and_includes_unbound_admission():
         old = AgentInfo("old", "p", Provider.CODEX, AgentState.ASSISTANT_TURN, None, 1, 1, 1)
         new = old._replace(session_id="new", extra={"ephemeral": True, "ephemeral_draft_id": "draft"})
         agents = [old]
-        registry = SimpleNamespace(get_active_agents=lambda: list(agents), set_broadcast_callback=Mock())
+        registry = SimpleNamespace(get_active_agents=lambda: list(agents),
+                                   active_session_ids=lambda: frozenset(a.session_id for a in agents),
+                                   set_broadcast_callback=Mock())
 
         async def enrich(records):
             agents.append(new)

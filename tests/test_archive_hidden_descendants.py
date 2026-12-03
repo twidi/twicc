@@ -276,7 +276,7 @@ def test_archive_persists_the_flag_and_does_not_broadcast(project, target, monke
     selected = hidden(project, "selected", target)
     barrier = hidden(project, "barrier", target, pinned="project")
     monkeypatch.setattr(registry, "get_agent_manager_registry", lambda: SimpleNamespace(
-        kill_agent=AsyncMock(), get_active_agents=list,
+        kill_agent=AsyncMock(), active_session_ids=frozenset,
     ))
     monkeypatch.setattr(terminal, "kill_all_tmux_terminals", lambda scope: None)
     monkeypatch.setattr(title_auto_task, "request_title_check", lambda *args, **kwargs: None)

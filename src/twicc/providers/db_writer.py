@@ -1641,9 +1641,7 @@ async def _run_with_content_activity(coro_factory):
     from twicc.agent.registry import get_agent_manager_registry
     from twicc.core.content_storage.lifecycle import active_session_ids
 
-    token = active_session_ids.set(frozenset(
-        info.session_id for info in get_agent_manager_registry().get_active_agents()
-    ))
+    token = active_session_ids.set(get_agent_manager_registry().active_session_ids())
     try:
         return await coro_factory()
     finally:
@@ -2093,7 +2091,7 @@ async def _drain_one() -> bool:
 
 def _active_compute_ids():
     from twicc.agent.registry import get_agent_manager_registry
-    return frozenset(info.session_id for info in get_agent_manager_registry().get_active_agents())
+    return get_agent_manager_registry().active_session_ids()
 
 
 class _AbandonedComputeApplication(Exception):
@@ -2738,9 +2736,7 @@ async def _process_compute_message_body(msg: dict) -> None:
 
         from twicc.agent.registry import get_agent_manager_registry
 
-        msg['_active_session_ids'] = frozenset(
-            info.session_id for info in get_agent_manager_registry().get_active_agents()
-        )
+        msg['_active_session_ids'] = get_agent_manager_registry().active_session_ids()
         line_count = len(msg.get('item_updates', []))
         msg, chunk_outcome = await _apply_compute_items_in_chunks(msg)
         if chunk_outcome != "ok":

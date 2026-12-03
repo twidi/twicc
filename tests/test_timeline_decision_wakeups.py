@@ -34,7 +34,7 @@ def _live_agents(monkeypatch, *session_ids):
     """Sessions whose agent still runs: their missing references may still arrive."""
     from twicc.agent import registry
 
-    agents = SimpleNamespace(get_active_agents=lambda: [SimpleNamespace(session_id=sid) for sid in session_ids])
+    agents = SimpleNamespace(active_session_ids=lambda: frozenset(session_ids))
     monkeypatch.setattr(registry, 'get_agent_manager_registry', lambda: agents)
 
 

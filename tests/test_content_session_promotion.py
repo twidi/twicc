@@ -208,7 +208,7 @@ def test_coordinator_recovers_only_root_then_handles_explicit_child_resume(
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     from datetime import timedelta
 
@@ -289,7 +289,6 @@ def test_recovery_skips_cold_root_with_active_child_and_advances_to_hot_root(
 ):
     import asyncio
     from datetime import timedelta
-    from types import SimpleNamespace
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
@@ -303,8 +302,8 @@ def test_recovery_skips_cold_root_with_active_child_and_advances_to_hot_root(
         item(owner, row)
         rows.append(row)
     snapshot(root)
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents',
-                        lambda: [SimpleNamespace(session_id=child.id)])
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                        lambda: frozenset({child.id}))
 
     async def wait(stop, wake, timeout):
         stop.set()
@@ -368,7 +367,6 @@ def test_recovery_rechecks_persisted_hot_policy_across_admission_barriers(
 ):
     import asyncio
     from datetime import timedelta
-    from types import SimpleNamespace
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
@@ -379,8 +377,8 @@ def test_recovery_rechecks_persisted_hot_policy_across_admission_barriers(
     item(root, row)
     snapshot(root)
     monkeypatch.setattr(maintenance.timezone, 'now', lambda: now[0])
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents',
-                        lambda: [SimpleNamespace(session_id=child.id)])
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                        lambda: frozenset({child.id}))
     crossed = []
     name = 'recovery_promotion_plan' if barrier == 'filter_to_snapshot' else 'prepare_promotion_batch'
     original = getattr(maintenance, name)
@@ -418,7 +416,7 @@ def test_restart_recovers_hot_extracted_child_without_child_epochs(
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     old = timezone.now() - timedelta(days=20)
     root = session('root', archived=True, created_at=old, storage_incarnation='root-inc',
@@ -438,9 +436,8 @@ def test_restart_recovers_hot_extracted_child_without_child_epochs(
     # Commit the lifecycle change without retaining its wakeup or target.
     monkeypatch.setattr(lifecycle, 'request_root_promotion', lambda *args, **kwargs: None)
     if active:
-        from types import SimpleNamespace
-        monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents',
-                            lambda: [SimpleNamespace(session_id=child.id)])
+        monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                            lambda: frozenset({child.id}))
     else:
         lifecycle.update_lifecycle(Session.objects.filter(pk=child.id), archived=False)
     root.refresh_from_db()

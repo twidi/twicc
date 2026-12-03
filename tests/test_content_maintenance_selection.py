@@ -97,7 +97,7 @@ def periodic_scheduler(monkeypatch, settings):
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'pending_session_page', lambda *args: [])
     clock = [0]
     monkeypatch.setattr(maintenance, '_maintenance_time', lambda: clock[0])

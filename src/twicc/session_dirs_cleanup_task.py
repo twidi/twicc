@@ -186,7 +186,7 @@ def _prune_stale_session_dirs() -> tuple[int, int]:
         return (0, 0)
 
     registry = get_agent_manager_registry()
-    active_ids = {info.session_id for info in registry.get_active_agents()}
+    active_ids = registry.active_session_ids()
     active_paths = _FolderUsers(Path(path) for path in registry.get_active_work_dirs())
     states = dict(_session_states(
         Session.objects.values(*_SESSION_FIELDS).iterator(chunk_size=_QUERY_CHUNK), scratch_root, now, active_ids,

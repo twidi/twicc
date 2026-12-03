@@ -301,7 +301,6 @@ def test_recursive_removal_does_not_follow_symlinks(data_root, project, tmp_path
 
 
 def test_active_agent_protects_scratch(data_root, project, monkeypatch):
-    from types import SimpleNamespace
     from twicc.agent.registry import get_agent_manager_registry
 
     _, scratch = data_root
@@ -309,7 +308,7 @@ def test_active_agent_protects_scratch(data_root, project, monkeypatch):
     session.hidden = True
     session.save(update_fields=["hidden"])
     directory = _session_dir(scratch, session.id, empty=False)
-    monkeypatch.setattr(get_agent_manager_registry(), "get_active_agents", lambda: [SimpleNamespace(session_id=session.id)])
+    monkeypatch.setattr(get_agent_manager_registry(), "active_session_ids", lambda: frozenset({session.id}))
     assert _prune_stale_session_dirs() == (0, 0)
     assert directory.exists()
 
@@ -353,7 +352,6 @@ def test_active_unsynced_agent_protects_shared_work_folder(data_root, project, m
     manager = registry.items()[0][1]
     agent = SimpleNamespace(session_id="not-in-db", state=AgentState.STARTING, _work_dirs=[str(directory)])
     monkeypatch.setattr(manager, "_agents", {agent.session_id: agent})
-    monkeypatch.setattr(registry, "get_active_agents", lambda: [SimpleNamespace(session_id=agent.session_id)])
     assert _prune_stale_session_dirs() == (0, 0)
     assert directory.exists()
 
@@ -482,7 +480,6 @@ def test_native_scratch_user_inherits_cold_root(data_root, project):
 
 
 def test_active_native_child_protects_root_and_sibling_scratch(data_root, project, monkeypatch):
-    from types import SimpleNamespace
     from twicc.agent.registry import get_agent_manager_registry
 
     _, scratch = data_root
@@ -506,7 +503,7 @@ def test_active_native_child_protects_root_and_sibling_scratch(data_root, projec
     independent.spawned_by = root
     independent.save(update_fields=['archived', 'spawned_by'])
     registry = get_agent_manager_registry()
-    monkeypatch.setattr(registry, 'get_active_agents', lambda: [SimpleNamespace(session_id=active.id)])
+    monkeypatch.setattr(registry, 'active_session_ids', lambda: frozenset({active.id}))
     monkeypatch.setattr(registry, 'get_active_work_dirs', list)
     assert _prune_stale_session_dirs() == (0, 1)
     assert root_folder.exists() and sibling_folder.exists()

@@ -209,10 +209,10 @@ def test_content_writer_captures_actual_active_snapshot(writer_state, monkeypatc
 
     def snapshot():
         calls.append('snapshot')
-        return [SimpleNamespace(session_id='native-leaf')]
+        return frozenset({'native-leaf'})
 
     monkeypatch.setattr('twicc.agent.registry.get_agent_manager_registry', lambda: SimpleNamespace(
-        get_active_agents=snapshot,
+        active_session_ids=snapshot,
     ))
 
     async def job():
@@ -392,9 +392,9 @@ def test_combined_content_snapshot_and_origin_restore_after_failure(coordinated_
     def snapshot():
         assert db_writer._storage_admission_lock.locked()
         assert db_writer._db_write_lock.locked()
-        return [SimpleNamespace(session_id='live-leaf')]
+        return frozenset({'live-leaf'})
     monkeypatch.setattr('twicc.agent.registry.get_agent_manager_registry', lambda: SimpleNamespace(
-        get_active_agents=snapshot,
+        active_session_ids=snapshot,
     ))
     async def scenario():
         async def factory():

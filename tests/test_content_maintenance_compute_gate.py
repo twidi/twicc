@@ -169,7 +169,7 @@ def test_foreground_plaintext_demand_runs_while_periodic_is_overdue(
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     owner = session('demand', content_storage_version=1, storage_incarnation='demand-inc', content_state_epoch=3)
     row = content_row_factory('foreground text' * 1000, True, session_ids=[owner.id])
     SessionItem.objects.create(session=owner, line_num=1, content='', current_content=row)
@@ -395,7 +395,7 @@ def test_periodic_recovery_pauses_prepared_promotion_when_compute_restarts(
     from twicc.agent.registry import get_agent_manager_registry
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     owner = session('recovery', content_storage_version=1, storage_incarnation='recovery-inc', content_state_epoch=3)
     row = content_row_factory('recover content' * 1000, True, session_ids=[owner.id])
     SessionItem.objects.create(session=owner, line_num=1, content='', current_content=row)

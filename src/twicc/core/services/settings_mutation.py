@@ -238,7 +238,7 @@ def _merge_and_write(patch: dict, base_version: int | None) -> dict:
                     manager = registry.get(provider)
                 except KeyError:
                     continue
-                if manager.get_active_agents():
+                if manager.active_session_ids():
                     refused.add(value)
             if refused:
                 # new_disabled is the post-correction value (refused entries removed).

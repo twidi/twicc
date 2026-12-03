@@ -168,7 +168,7 @@ def test_actual_publication_accepts_current_cold_metadata_after_change_back(cont
     from twicc.core.content_storage import state
     from twicc.agent.registry import get_agent_manager_registry
 
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     owner = cold('cold')
     other = cold('other')
     row = content_row_factory('content' * 100, False, session_ids=[owner.id])
@@ -196,7 +196,6 @@ def test_actual_publication_accepts_current_cold_metadata_after_change_back(cont
 def test_actual_publication_ignores_unrelated_active_native_child(content_row_factory, writer_state,
                                                          compute_executor_started, monkeypatch, session_cache):
     import asyncio
-    from types import SimpleNamespace
     from twicc import content_maintenance_task as maintenance
     from twicc.agent.registry import get_agent_manager_registry
 
@@ -204,8 +203,8 @@ def test_actual_publication_ignores_unrelated_active_native_child(content_row_fa
     child = session('child', type='subagent', parent_session=owner)
     row = content_row_factory('content' * 100, False, session_ids=[owner.id])
     _, entries, _, _ = maintenance.prepare_compression_batch(0, session_cache=session_cache)
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents',
-                        lambda: [SimpleNamespace(session_id=child.id)])
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                        lambda: frozenset({child.id}))
     assert asyncio.run(maintenance._apply(partial(maintenance._publish, session_cache=session_cache), entries)).changed == 1
     row.refresh_from_db()
     assert row.codec == 'zstd'
@@ -260,7 +259,7 @@ def test_startup_recovers_metadata_and_publishes_bounded_readiness(content_row_f
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     root = session('root', content_storage_version=1, storage_incarnation='r', content_state_epoch=4)
     for line in range(1, 4):
@@ -298,7 +297,7 @@ def test_interactive_write_runs_between_maintenance_slices(content_row_factory, 
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     root = session('root', content_storage_version=1, storage_incarnation='r', content_state_epoch=4)
     for line in range(1, 4):
@@ -355,7 +354,7 @@ def test_hot_wakeup_promotes_without_timer_delay(content_row_factory, writer_sta
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='r',
                    content_state_epoch=4, plaintext_verified_epoch=4)
     row = content_row_factory('hot data' * 100, True, session_ids=[root.id])
@@ -389,7 +388,7 @@ def test_cancelled_coordinator_drains_admitted_publication(content_row_factory, 
     from twicc.providers import db_writer
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'INITIAL_DELAY', 0)
     owner = cold('cold')
     row = content_row_factory('content' * 100, False, session_ids=[owner.id])
@@ -436,7 +435,7 @@ def test_cancelled_promotion_restarts_proof_from_zero(content_row_factory, write
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     root = session('root', content_storage_version=1, storage_incarnation='r', content_state_epoch=4)
     rows = []
@@ -495,7 +494,7 @@ def test_promotion_failure_does_not_disable_periodic_recovery(content_row_factor
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='r', content_state_epoch=4)
     row = content_row_factory('hot data' * 100, True, session_ids=[root.id])
     SessionItem.objects.create(session=root, line_num=1, current_content=row, content='')
@@ -535,7 +534,7 @@ def test_hot_promotion_precedes_prepared_compression_publication(content_row_fac
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'INITIAL_DELAY', 0)
     cold_owner = cold('cold')
     cold_row = content_row_factory('cold data' * 100, False, session_ids=[cold_owner.id])
@@ -595,7 +594,7 @@ def test_root_readiness_does_not_wait_for_unextracted_empty_descendant(content_r
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     root = session('a-root', content_storage_version=1, storage_incarnation='r', content_state_epoch=4)
     session('b-child', type='subagent', parent_session=root, storage_incarnation='c')
@@ -707,7 +706,7 @@ def test_foreground_targets_interrupt_recovery_at_next_grant(
     from twicc.providers import db_writer
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     for name, count in [('a', 3), ('b', 1), ('c', 1)]:
         owner = session(name, content_storage_version=1, storage_incarnation=name, content_state_epoch=4,
@@ -771,7 +770,7 @@ def test_foreground_demand_interrupts_background_wait_without_self_blocking(
     from twicc.providers.write_coordinator import WritePriority, WriteResources
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     for name in ('a', 'b'):
         owner = session(name, content_storage_version=1, storage_incarnation=name, content_state_epoch=4,
                         plaintext_verified_epoch=None if name == 'a' else 4)
@@ -851,7 +850,7 @@ def test_recovery_upgrade_preserves_prepared_work_and_foreground_fifo(
     from twicc.providers.write_coordinator import WritePriority, write_priority
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     for name in ('a', 'b'):
         owner = session(name, content_storage_version=1, storage_incarnation=name, content_state_epoch=4,
                         plaintext_verified_epoch=None if name == 'a' else 4)
@@ -915,7 +914,7 @@ def test_foreground_pressure_settles_after_worker_drain(
     from twicc.providers import db_writer
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     owner = session('a', content_storage_version=1, storage_incarnation='a', content_state_epoch=4)
     row = content_row_factory('a' * 1000, True, session_ids=['a'])
     SessionItem.objects.create(session=owner, line_num=1, current_content=row, content='')
@@ -999,7 +998,7 @@ def test_background_deferral_coalesces_changed_epochs_and_preserves_exact_target
     # Missing deferral repeatedly scans the root after each binding generation change.
     assert hasattr(maintenance, 'defer_background_promotions'), 'Operation-scoped promotion deferral is required'
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='root-inc', content_state_epoch=4)
     child = session('child', type='subagent', parent_session=root, content_storage_version=1,
                     storage_incarnation='child-inc')
@@ -1085,7 +1084,7 @@ def test_deferral_pauses_existing_recovery_and_foreground_bypasses_it(
 
     assert hasattr(maintenance, 'defer_background_promotions'), 'Operation-scoped promotion deferral is required'
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='root-inc', content_state_epoch=4)
     row = content_row_factory('root' * 1000, True, session_ids=['root'])
     SessionItem.objects.create(session=root, line_num=1, current_content=row, content='')
@@ -1151,7 +1150,7 @@ def test_deferral_successor_survives_old_release_and_late_callback_across_restar
     from twicc.providers.write_coordinator import WritePriority
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='root-inc', content_state_epoch=4)
     row = content_row_factory('root' * 1000, True, session_ids=['root'])
     SessionItem.objects.create(session=root, line_num=1, current_content=row, content='')
@@ -1220,7 +1219,7 @@ def test_old_incarnation_deferral_cannot_pause_recreated_root(
     from twicc.core.models import SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     root = session('root', content_storage_version=1, storage_incarnation='new-inc', content_state_epoch=4)
     row = content_row_factory('root' * 1000, True, session_ids=['root'])
     SessionItem.objects.create(session=root, line_num=1, current_content=row, content='')
@@ -1261,7 +1260,8 @@ def test_explicit_upgrade_retries_recovery_eligibility_rejected_during_await(
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     active = []
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', lambda: active)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                        lambda: frozenset(agent.session_id for agent in active))
     now = [timezone.now()]
     root = session('root', archived=True, created_at=now[0] - timedelta(days=14),
                    content_storage_version=1, storage_incarnation='root-inc', content_state_epoch=4)
@@ -1350,7 +1350,7 @@ def test_hot_append_restart_does_not_recover_plaintext_scan(
     from twicc.core.content_storage import state
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     owner = _create([(1, '{}')])
     with transaction.atomic():
         assert state.verify_plaintext_root(state.snapshot_root_storage(owner.id))
@@ -1383,7 +1383,7 @@ def test_interrupted_resume_still_recovers_after_restart(
     from twicc.core.models import Session, SessionItem
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     # Aging does not change the epoch. A certificate from the former hot period remains equal.
     owner = session('aged', created_at=timezone.now() - timedelta(days=40),
                     content_storage_version=1, storage_incarnation='aged-inc',

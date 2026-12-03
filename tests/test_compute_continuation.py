@@ -791,7 +791,8 @@ def test_each_publication_captures_fresh_actual_active_child_ids(wal_runtime, mo
     active = []
     captured = []
     original = extraction.publish_compute_batch
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', lambda: list(active))
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids',
+                        lambda: frozenset(info.session_id for info in active))
 
     def publish(operation, batch, actual_ids):
         captured.append((batch.phase, actual_ids))

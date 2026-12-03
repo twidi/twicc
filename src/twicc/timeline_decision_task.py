@@ -629,7 +629,7 @@ class DecisionRuntime:
             # ``schedule_cycle`` prunes before its reads; a direct call prunes here.
             touched = True
             await self._prune_source_misses()
-        live = {info.session_id for info in get_agent_manager_registry().get_active_agents()}
+        live = get_agent_manager_registry().active_session_ids()
         for session_id, groups in tuple(self.pending_sources.items()):
             touched = True
             try:

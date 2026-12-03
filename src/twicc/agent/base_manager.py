@@ -176,6 +176,14 @@ class BaseAgentManager:
             if agent.state != AgentState.DEAD
         ]
 
+    def active_session_ids(self) -> frozenset[str]:
+        """Return the session ids of all non-dead agents, without building ``AgentInfo``."""
+        return frozenset(
+            agent.session_id
+            for agent in tuple(self._agents.values())
+            if agent.state != AgentState.DEAD
+        )
+
     def timeline_verified_message_refs(self, session_id: str) -> tuple[VerifiedMessageRef, ...] | None:
         """Copy verified interval identities before a live slice enters its worker."""
         agent = self._agents.get(session_id)

@@ -1065,9 +1065,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
     async def prepare(function, *args):
         from twicc.agent.registry import get_agent_manager_registry
 
-        token = active_session_ids.set(frozenset(
-            agent.session_id for agent in get_agent_manager_registry().get_active_agents()
-        ))
+        token = active_session_ids.set(get_agent_manager_registry().active_session_ids())
         try:
             # The codec worker keeps its connection between calls (not Channels' per-call
             # cleanup); one left inside a transaction is closed after the call.

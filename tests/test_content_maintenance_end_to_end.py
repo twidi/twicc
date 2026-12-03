@@ -212,7 +212,7 @@ def test_real_periodic_recovery_upgrade_and_cancel_drains_publication(
     from twicc.providers.write_coordinator import WritePriority, write_priority
 
     settings.SESSION_DIRS_CLEANUP_ENABLED = False
-    monkeypatch.setattr(get_agent_manager_registry(), 'get_active_agents', list)
+    monkeypatch.setattr(get_agent_manager_registry(), 'active_session_ids', frozenset)
     monkeypatch.setattr(maintenance, 'ROW_BUDGET', 1)
     clock, emissions, publications, caches = [0.0], [], [], []
     monkeypatch.setattr(maintenance, '_maintenance_time', lambda: clock[0])

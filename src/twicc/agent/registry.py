@@ -34,8 +34,8 @@ class AgentManagerRegistry:
     """Singleton-of-singletons holding one ``BaseAgentManager`` per provider.
 
     Mirrors the public surface of ``BaseAgentManager`` for the operations
-    that make sense across providers (``get_active_agents``, ``kill_agent``,
-    ``touch_agent_activity``, ``set_broadcast_callback``, ``shutdown``), so
+    that make sense across providers (``get_active_agents``, ``active_session_ids``,
+    ``kill_agent``, ``touch_agent_activity``, ``set_broadcast_callback``, ``shutdown``), so
     callers can use the registry as a drop-in for "any session, any provider"
     use cases.
     """
@@ -91,6 +91,10 @@ class AgentManagerRegistry:
             for mgr in self._managers.values()
             for info in mgr.get_active_agents()
         ]
+
+    def active_session_ids(self) -> frozenset[str]:
+        """Session ids of every non-dead agent across every provider (no ``AgentInfo`` build)."""
+        return frozenset().union(*(mgr.active_session_ids() for mgr in self._managers.values()))
 
     def get_agent_info(self, session_id: str) -> AgentInfo | None:
         """Look up a non-dead agent across all providers; first match wins.

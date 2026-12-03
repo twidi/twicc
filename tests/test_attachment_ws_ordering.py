@@ -117,6 +117,9 @@ class FakeRegistry:
     def get_active_agents(self):
         return []
 
+    def active_session_ids(self):
+        return frozenset()
+
     async def kill_agent(self, session_id: str, reason: str = "manual") -> bool:
         self.calls.append(f"kill:{session_id}")
         self.soft_kill_started.set()

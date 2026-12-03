@@ -52,6 +52,9 @@ class FakeRegistry:
     def get_active_agents(self):
         return list(self.agents.values())
 
+    def active_session_ids(self):
+        return frozenset(self.agents)
+
     def set_agent(
         self,
         session_id,
