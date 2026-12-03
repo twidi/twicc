@@ -4,17 +4,19 @@ The CLI reads ``<data_dir>/twicc.heartbeat`` to fail-fast when no server
 is running (or the server is still starting up before the heartbeat task
 has launched). The file is empty; only its mtime matters.
 
-Period: 5 seconds. The CLI's staleness threshold is 15 seconds (3x the
-period) to absorb GC pauses and load spikes.
+Period: 5 seconds, on the shared ticks of :mod:`twicc.periodic_ticks` (the
+first touch at start, then every multiple of 5 s of the loop clock). The
+CLI's staleness threshold is 15 seconds (3x the period) to absorb GC pauses
+and load spikes.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 
 from twicc.paths import get_data_dir
+from twicc.periodic_ticks import sleep_until_tick
 
 logger = logging.getLogger(__name__)
 
@@ -37,4 +39,4 @@ async def heartbeat_loop() -> None:
             os.chmod(path, 0o600)  # idempotent
         except Exception:
             logger.exception("heartbeat: failed to update %s", path)
-        await asyncio.sleep(HEARTBEAT_PERIOD_SECONDS)
+        await sleep_until_tick(HEARTBEAT_PERIOD_SECONDS)

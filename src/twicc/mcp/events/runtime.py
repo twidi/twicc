@@ -27,6 +27,7 @@ from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.prompts import first_non_command_prompt
 from twicc.mcp.oauth import storage
 from twicc.paths import get_data_dir
+from twicc.periodic_ticks import sleep_until_tick
 from twicc.thread_lanes import close_thread_lane, open_thread_lane, spawn_in_thread_lane, thread_lane_task
 
 logger = logging.getLogger(__name__)
@@ -263,7 +264,8 @@ class EventsRuntime:
 
     async def _supervise(self):
         while not self.stop_requested.is_set():
-            await asyncio.sleep(SUPERVISOR_INTERVAL_SECONDS)
+            # On the shared 5-second ticks (``twicc.periodic_ticks``): one loop wake-up with the heartbeat.
+            await sleep_until_tick(SUPERVISOR_INTERVAL_SECONDS)
             if self.stop_requested.is_set():
                 return
             try:

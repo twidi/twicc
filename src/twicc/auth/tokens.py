@@ -25,6 +25,7 @@ import orjson
 
 from twicc.atomic_json import locked_json_file
 from twicc.paths import get_api_tokens_path
+from twicc.periodic_ticks import stopped_before_tick
 
 logger = logging.getLogger(__name__)
 
@@ -212,11 +213,8 @@ async def start_last_used_flush_task(stop_event: asyncio.Event) -> None:
     """
     logger.info("Token last-used flush task started (every %ss)", LAST_USED_FLUSH_INTERVAL)
     while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=LAST_USED_FLUSH_INTERVAL)
-        except TimeoutError:
-            pass
-        else:
+        # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+        if await stopped_before_tick(stop_event, LAST_USED_FLUSH_INTERVAL):
             break  # stop_event fired — exit without another flush
 
         snapshot = _drain_pending_last_used()

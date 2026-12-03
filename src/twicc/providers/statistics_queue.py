@@ -128,7 +128,8 @@ def peek_changed_cost_sessions() -> frozenset[str] | None:
         return None if _changed_cost_sessions is None else frozenset(_changed_cost_sessions)
 
 
-# The consumer reads the queue twice per batch and once per wakeup: compiled once (``twicc.core.prepared_queries``).
+# The consumer reads the queue once per batch (and at start or after a failure): compiled once
+# (``twicc.core.prepared_queries``).
 _LAST_ID = PreparedValues(lambda: StatisticsQueueEntry.objects.order_by('-id').values_list('id')[:1])
 _ENTRIES = PreparedValues(
     lambda max_id: StatisticsQueueEntry.objects.filter(id__lte=max_id).order_by('id').values_list(

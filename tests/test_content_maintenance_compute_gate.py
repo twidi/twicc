@@ -305,6 +305,65 @@ def test_stop_wakes_timer_and_overdue_compute_wait(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('stop_kind', ['plain', 'wake'])
+def test_a_wait_watches_its_signals_without_a_task_each(
+    writer_state, compute_executor_started, monkeypatch, settings, stop_kind,
+):
+    """Each wake-up of the compute gate ends one wait; the wait takes no task per signal.
+
+    A plain stop event (the server's shutdown event) takes the only task; the dispatcher wake-up and the
+    compute and source signals it carries take none, and the ``_wait`` step runs in the dispatcher's own task.
+    """
+    from types import SimpleNamespace
+
+    from twicc.providers import db_writer
+    from twicc.wake_signals import WakeEvent
+
+    # The source signal as the writer holds it (``WriterSignals.sources``), not the fixture's plain event.
+    monkeypatch.setattr(db_writer, "_writer_signals", SimpleNamespace(sources=WakeEvent()))
+
+    settings.SESSION_DIRS_CLEANUP_ENABLED = False
+    clock = [1800]
+    work = ComputeWorkState()
+    work.set_pending('codex', True)
+    original_wait = maintenance._wait
+    monkeypatch.setattr(maintenance, '_maintenance_time', lambda: clock[0])
+    created, waits = [], []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        stop = asyncio.Event() if stop_kind == 'plain' else WakeEvent()
+
+        def factory(loop, coro, **kwargs):
+            created.append(getattr(coro, '__qualname__', type(coro).__name__))
+            return asyncio.Task(coro, loop=loop, **kwargs)
+
+        async def wait(stop, wake, timeout):
+            waits.append(timeout)
+            entered.set()
+            await original_wait(stop, wake, timeout)
+
+        monkeypatch.setattr(maintenance, '_wait', wait)
+        task = asyncio.create_task(maintenance.start_content_maintenance_task(stop, compute_work=work))
+        await asyncio.wait_for(entered.wait(), 2)
+        loop.set_task_factory(factory)
+        try:
+            for _ in range(5):
+                entered.clear()
+                work.changed.set()  # A compute signal: the gate inspects again, still pending, and waits again.
+                await asyncio.wait_for(entered.wait(), 2)
+        finally:
+            loop.set_task_factory(None)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(scenario())
+    assert len(waits) == 6  # The first wait, then one per signal.
+    assert created.count('test_a_wait_watches_its_signals_without_a_task_each.<locals>.scenario.<locals>.wait') == 0
+    assert created.count('Event.wait') == (5 if stop_kind == 'plain' else 0)
+
+
 def test_cleanup_rechecks_compute_after_waiting_for_manager_locks(monkeypatch):
     from contextlib import asynccontextmanager
     from twicc import session_dirs_cleanup_task as cleanup

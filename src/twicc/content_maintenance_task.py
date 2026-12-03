@@ -39,6 +39,7 @@ from twicc.core.content_storage.types import PreparedRepresentation, RootPromoti
 from twicc.core.models import ContentCompressionSweep, Session, SessionItem, SessionItemContent
 from twicc.core.content_storage.dictionaries import get_provider_dictionary
 from twicc.providers.compute_work import ComputeWorkState
+from twicc.wake_signals import WakeEvent, wait_any
 from twicc.providers.write_coordinator import WritePriority, WriteResources, write_priority
 
 logger = logging.getLogger(__name__)
@@ -929,15 +930,23 @@ def _maintenance_time():
     return asyncio.get_running_loop().time()
 
 
+class _DispatchWake(WakeEvent):
+    """The dispatcher's wake-up, with the other signals that end each of its waits (compute, sources)."""
+
+    def __init__(self, *signals):
+        super().__init__()
+        self.signals = signals
+
+
 async def _wait(stop_event, wake, timeout):
-    tasks = [asyncio.create_task(stop_event.wait()), asyncio.create_task(wake.wait())]
-    try:
-        done, _ = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-        return bool(done)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    """Wait for the stop, the dispatcher's wake-up (or a signal it carries) or ``timeout``: whether one is set.
+
+    One future for all of them (``wait_any``): the wake-up and its signals are ``WakeEvent``s; a plain
+    ``stop_event`` (the server's shutdown event) takes the only task.
+    """
+    signals = getattr(wake, 'signals', ())
+    await wait_any((stop_event, wake, *signals), timeout)
+    return stop_event.is_set() or any(signal.is_set() for signal in (wake, *signals))
 
 
 class _PromotionTarget:
@@ -1023,7 +1032,7 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
     def compute_pending():
         return compute_work.has_pending() or has_pending_source_applications()
 
-    wake = asyncio.Event()
+    wake = _DispatchWake(compute_work.changed, sources_changed)
     targets = {}
     # Sessions a recovery probe proved plaintext, certified when a background lease is free.
     proven_pending = {}
@@ -1074,18 +1083,8 @@ async def start_content_maintenance_task(stop_event: asyncio.Event, *, compute_w
         delay = retry_delay() if retry_wakeup else None
         if delay is not None:
             timeout = delay if timeout is None else min(timeout, delay)
-        tasks = [asyncio.create_task(_wait(stop_event, wake, timeout)),
-                 asyncio.create_task(compute_work.changed.wait()),
-                 asyncio.create_task(sources_changed.wait())]
-        try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in tasks:
-                if task.done():
-                    task.result()
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        # ``wake`` carries the compute and source signals: ``_wait`` watches all of them with one future.
+        await _wait(stop_event, wake, timeout)
 
     async def background_write(function, *args, waiting):
         """Run one maintenance write under a background lease; never await a grant here.

@@ -452,3 +452,39 @@ def test_live_slice_without_launcher_evidence_does_not_scan_tree_sidecars(tree):
     with patch.object(get_compute(), 'get_spawn_metas_for_tree', wraps=get_compute().get_spawn_metas_for_tree) as scans:
         live(owner, home, entry('user', 'work'), {'type': 'queue-operation'})
     assert scans.call_count == 0
+
+
+def test_idle_resolver_waits_without_a_task_per_wake_up():
+    """An idle resolver wakes on each enqueue and on the stop with one future: no task per wait."""
+    from twicc.providers.launcher_lookup import LauncherLookupResolver
+
+    created = []
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        async def publish(updates):
+            pytest.fail('nothing to resolve')
+
+        resolver = LauncherLookupResolver(on_resolved=publish)
+        stop = asyncio.Event()
+        task = asyncio.create_task(resolver.run(stop))
+        await asyncio.sleep(0.01)  # Idle: no request.
+
+        def factory(loop, coro, **kwargs):
+            created.append(getattr(coro, '__qualname__', type(coro).__name__))
+            return asyncio.Task(coro, loop=loop, **kwargs)
+
+        loop.set_task_factory(factory)
+        try:
+            for _ in range(5):
+                resolver.enqueue([])  # A wake-up without a request: the resolver waits again.
+                await asyncio.sleep(0.01)
+                assert not resolver._wake.is_set()
+        finally:
+            loop.set_task_factory(None)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(run())
+    assert created == []

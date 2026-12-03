@@ -106,6 +106,66 @@ def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeyp
 
 
 @pytest.mark.django_db(transaction=True)
+def test_selection_waits_create_no_task(recovery_runtime):
+    """The coordinator waits for its signals (selection change, stop, applied results, the worker's completion)
+    with one future: no task per signal and per wait, through a run with a deadline wait and a status poll."""
+    from contextlib import closing
+    import sqlite3
+    from twicc.providers.compute_work import ComputeWorkState
+    from twicc.providers import db_writer
+    from tests.test_background_compute_recovery import versions
+
+    path, _ = recovery_runtime
+    with closing(sqlite3.connect(path)) as database:
+        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (time.time() - 29.5,))
+        database.commit()
+    created = []
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        def factory(loop, coro, **kwargs):
+            created.append(getattr(coro, '__qualname__', type(coro).__name__))
+            return asyncio.Task(coro, loop=loop, **kwargs)
+
+        db_writer.start_db_writer()
+        ctx = background.ComputeContext(Provider.CLAUDE_CODE, 123, 'tests.test_background_compute_recovery:RecoveryCompute')
+        loop.set_task_factory(factory)
+        try:
+            await asyncio.wait_for(background.start_background_compute_task(ctx, work_state=ComputeWorkState()), 10)
+        finally:
+            loop.set_task_factory(None)
+            await background.retire_compute_run(ctx)
+            await db_writer.stop_db_writer()
+        assert versions(path) == {'faulty': 123, 'healthy': 123}
+    asyncio.run(run())
+    assert [name for name in created if name in ('Event.wait', 'Queue.get')] == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_applied_result_ends_the_selection_wait(recovery_runtime, monkeypatch):
+    """The writer's applied results wake the coordinator: the run does not wait for the status poll."""
+    from twicc.providers.compute_work import ComputeWorkState
+    from twicc.providers import db_writer
+    from tests.test_background_compute_recovery import versions
+
+    path, _ = recovery_runtime
+    # A poll far longer than the run: only the signals (an applied result first) can end a wait in time.
+    monkeypatch.setattr(background, 'COMPUTE_STATUS_POLL_SECONDS', 30)
+
+    async def run():
+        db_writer.start_db_writer()
+        ctx = background.ComputeContext(Provider.CLAUDE_CODE, 123, 'tests.test_background_compute_recovery:RecoveryCompute')
+        try:
+            await asyncio.wait_for(background.start_background_compute_task(ctx, work_state=ComputeWorkState()), 10)
+        finally:
+            await background.retire_compute_run(ctx)
+            await db_writer.stop_db_writer()
+        assert versions(path) == {'faulty': 123, 'healthy': 123}
+    asyncio.run(run())
+
+
+@pytest.mark.django_db(transaction=True)
 def test_source_commit_during_final_idle_transition_restarts_selection(recovery_runtime, monkeypatch):
     from contextlib import closing
     import sqlite3

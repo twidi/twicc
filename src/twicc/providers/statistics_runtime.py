@@ -82,6 +82,46 @@ def read_notified_costs(session_ids: tuple[str, ...]) -> tuple[dict, ...]:
                   'total_cost': number(total)} for sid, own, subagents, total in _NOTIFIED(ids=session_ids))
 
 
+# The reads of a batch between two of its writer transactions run as one reader job each: one thread hop instead
+# of one per read. Each ``statistics_prepare`` read still takes its own snapshot (none runs inside another's
+# transaction), so the reads see the database as they did when each was its own job, without the hops between.
+
+def _prepare_tree_slice(batch: QueueBatch, roots, full, hinted, partials, failed):
+    """The tree costs, the days they touch and those days' rows: what ``publish_tree_costs`` writes."""
+    tree = prepare.prepare_tree_costs(roots, batch.force_cost_session_ids, partials, full, batch.day_cost_sessions,
+                                      failed, batch.max_id)
+    # A root queued without days names no session: its tree's members are re-read on every cached day
+    # that holds them or where the read of the tree's days finds them.
+    days = tuple(dict.fromkeys((
+        *(prepare.prepare_affected_days(full, partials) if full else ()),
+        *(key for root in roots for key in hinted.get(root, ())),
+    )))
+    # One read of each day for its project and global keys; the costs of a cached day from the cache.
+    # The cache adds the keys it keeps to publish again (a note landed after a batch read the day, a
+    # periodic full read found a wrong cost): published, with their weeks, like the others. Called
+    # without days too: the noted sessions are re-read whatever the batch's days.
+    dailies = prepare.prepare_dailies(days, partials, batch.day_cost_sessions)
+    return tree, days, dailies
+
+
+def _prepare_derived(project_ids, workflow_ids, weeks):
+    """What reads the published tree costs and daily rows back: what ``publish_derived`` writes.
+
+    With the workflows whose costs change (``changed_workflows``), read before ``publish_derived`` stores them.
+    """
+    projects = prepare.prepare_project_costs(project_ids) if project_ids else ()
+    workflows = prepare.prepare_workflow_costs(workflow_ids) if workflow_ids else ()
+    weeklies = prepare.prepare_weeklies(weeks) if weeks else ()
+    changed = changed_workflows(workflows) if workflows else ()
+    return projects, workflows, weeklies, changed
+
+
+def _read_notified(workflow_ids, session_ids):
+    """The owners of the changed workflows and the current costs of the sessions to notify."""
+    return (_workflow_owners(workflow_ids) if workflow_ids else (),
+            read_notified_costs(session_ids) if session_ids else ())
+
+
 def _acknowledge(max_id):
     with transaction.atomic():
         acknowledge_queue(max_id)
@@ -143,13 +183,25 @@ class StatisticsConsumer:
 
     async def _run(self):
         retry = RETRY_SECONDS
+        # At the start and after a failure, the queue can hold entries no wake-up announces (queued before
+        # the start, kept by the failed batch): it is read before waiting. Otherwise a wake-up comes only
+        # from the commit of an append (``statistics_queue.append_roots``), so it is not read again before
+        # the collection or after the batch.
+        inspect = True
         while True:
             try:
-                self.wakeup.clear()
-                if await self._read(capture_queue) is None:
+                if inspect:
+                    self.wakeup.clear()
+                    if await self._read(capture_queue) is None:
+                        inspect = False
+                        continue
+                    inspect = False
+                else:
                     await self.wakeup.wait()
-                    continue
                 await sleep(COLLECTION_SECONDS)
+                # Cleared just before the capture: an append committed from now on wakes the next round. Its
+                # wake-up can land after a capture that already holds it: one empty capture then.
+                self.wakeup.clear()
                 batch = await self._read(capture_queue)
                 if batch is not None:
                     await self.run_batch(batch)
@@ -158,6 +210,7 @@ class StatisticsConsumer:
                 raise
             except Exception:
                 logger.exception('Statistics calculation failed; retaining queue for retry')
+                inspect = True
                 await sleep(retry)
                 retry = min(retry * 2, MAX_RETRY_SECONDS)
 
@@ -178,36 +231,24 @@ class StatisticsConsumer:
         # costs (from the session costs) and weekly rows (from the daily rows). A changed member's
         # own cost reads its items of the live day only (``statistics_prepare.OwnCostBases``).
         # A kept tree reads only the members the batch names (``statistics_prepare.TreeCache``).
-        tree = await self._read(prepare.prepare_tree_costs, roots, batch.force_cost_session_ids, self.cost_partials,
-                                full, batch.day_cost_sessions, self._batch_failed, batch.max_id)
+        tree, days, dailies = await self._read(_prepare_tree_slice, batch, roots, full, hinted, self.cost_partials,
+                                               self._batch_failed)
         self._batch_failed = False
-        # A root queued without days names no session: its tree's members are re-read on every cached day
-        # that holds them or where the read of the tree's days finds them.
-        days = tuple(dict.fromkeys((
-            *(await self._read(prepare.prepare_affected_days, full, self.cost_partials) if full else ()),
-            *(key for root in roots for key in hinted.get(root, ())),
-        )))
-        # One read of each day for its project and global keys; the costs of a cached day from the cache.
-        # The cache adds the keys it keeps to publish again (a note landed after a batch read the day, a
-        # periodic full read found a wrong cost): published, with their weeks, like the others. Called
-        # without days too: the noted sessions are re-read whatever the batch's days.
-        dailies = await self._read(prepare.prepare_dailies, days, self.cost_partials, batch.day_cost_sessions)
         days = tuple(dict.fromkeys((*days, *(key for key, _ in dailies))))
         self._notify_pending.update(row.session_id for row in tree.session_costs)
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
         project_ids = tuple(dict.fromkeys(tree.project_ids))
-        projects = await self._read(prepare.prepare_project_costs, project_ids) if project_ids else ()
         workflow_ids = tuple(dict.fromkeys(tree.workflow_ids))
-        workflows = await self._read(prepare.prepare_workflow_costs, workflow_ids) if workflow_ids else ()
-        weeks = dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days)
-        weeklies = await self._read(prepare.prepare_weeklies, tuple(weeks)) if weeks else ()
-        if workflows:
-            self._notify_pending_workflows.update(dict.fromkeys(await self._read(changed_workflows, tuple(workflows))))
+        weeks = tuple(dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days))
+        projects, workflows, weeklies, changed = await self._read(
+            _prepare_derived, project_ids, workflow_ids, weeks,
+        ) if project_ids or workflow_ids or weeks else ((), (), (), ())
+        self._notify_pending_workflows.update(dict.fromkeys(changed))
         await publication.publish_derived(projects=tuple(projects), workflows=tuple(workflows), weeklies=tuple(weeklies))
         workflows_changed = tuple(self._notify_pending_workflows)
-        owners = await self._read(_workflow_owners, workflows_changed) if workflows_changed else ()
         # The values the database holds now, not the prepared ones: a later write may have won.
-        costs = await self._read(read_notified_costs, tuple(self._notify_pending)) if self._notify_pending else ()
+        owners, costs = ((), ()) if not workflows_changed and not self._notify_pending else await self._read(
+            _read_notified, workflows_changed, tuple(self._notify_pending))
         activity = tuple(dict.fromkeys(day.project_id for day in days if day.project_id is not None))
         # No root ``session_updated``: a batch writes only the three costs of its sessions, and
         # ``statistics_updated`` carries them (``costs``: every visible session whose costs a batch wrote and no

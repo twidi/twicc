@@ -374,10 +374,11 @@ def test_cancel_and_wait_keeps_the_caller_cancel_when_the_child_swallows_it():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_cancellation_while_run_end_waiter_drains_is_not_lost(recovery_runtime, monkeypatch):
-    """A cancel landing while the run end awaits its cancelled stop waiter must end the task."""
+@pytest.mark.parametrize('moment', ['during', 'after'])
+def test_cancellation_at_the_run_end_wait_is_not_lost(recovery_runtime, monkeypatch, moment):
+    """A cancel landing while the run end waits for the writer's completion, or just after, must end the task."""
     path, _ = recovery_runtime
-    real_wait = asyncio.wait
+    real_wait = background.wait_any
     landed = []
 
     async def scenario():
@@ -385,32 +386,32 @@ def test_cancellation_while_run_end_waiter_drains_is_not_lost(recovery_runtime, 
         ctx = background.ComputeContext(Provider.CLAUDE_CODE, 123, f'{__name__}:RecoveryCompute')
         task = None
 
-        def is_run_end_wait(fs):
-            """The run end waits on the writer's plain completion Future and a ``stop_event`` waiter task."""
-            futures = [waiter for waiter in fs if not isinstance(waiter, asyncio.Task)]
-            tasks = [waiter for waiter in fs if isinstance(waiter, asyncio.Task)]
-            if len(futures) != 1 or len(tasks) != 1:
-                return False
-            frame = tasks[0].get_coro().cr_frame
-            return frame is not None and frame.f_locals.get('self') is ctx.stop_event
+        def is_run_end_wait(sources):
+            """The run end waits on the writer's plain completion Future and the ``stop_event``."""
+            return (len(sources) == 2 and isinstance(sources[0], asyncio.Future)
+                    and not isinstance(sources[0], asyncio.Task) and sources[1] is ctx.stop_event)
 
-        async def wait_then_cancel(fs, *args, **kwargs):
-            run_end = asyncio.current_task() is task and is_run_end_wait(fs)
-            result = await real_wait(fs, *args, **kwargs)
-            if run_end and not landed:
+        async def wait_then_cancel(sources, *args, **kwargs):
+            sources = tuple(sources)
+            run_end = asyncio.current_task() is task and is_run_end_wait(sources) and not landed
+            if run_end and moment == 'during':
                 landed.append(True)
-                # Runs while the task awaits the stop waiter it cancels next.
+                asyncio.get_running_loop().call_soon(task.cancel)
+            result = await real_wait(sources, *args, **kwargs)
+            if run_end and moment == 'after':
+                landed.append(True)
+                # Lands at the task's next await after the wait.
                 asyncio.get_running_loop().call_soon(task.cancel)
             return result
 
-        monkeypatch.setattr(asyncio, 'wait', wait_then_cancel)
+        monkeypatch.setattr(background, 'wait_any', wait_then_cancel)
         task = asyncio.create_task(background.start_background_compute_task(ctx, work_state=ComputeWorkState()))
         try:
             await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 20)
             assert landed
             assert task.cancelled(), 'the cancellation was swallowed at the end of the run'
         finally:
-            monkeypatch.setattr(asyncio, 'wait', real_wait)
+            monkeypatch.setattr(background, 'wait_any', real_wait)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await background.retire_compute_run(ctx)

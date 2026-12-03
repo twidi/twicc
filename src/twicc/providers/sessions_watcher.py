@@ -727,6 +727,10 @@ class BaseSessionsWatcher:
         """Record committed provider facts synchronously before any later await."""
         return
 
+    def _overrides_hook(self, name: str) -> bool:
+        """Whether this watcher replaces the base no-op hook ``name`` (its class, or the instance itself)."""
+        return name in vars(self) or getattr(type(self), name) is not getattr(BaseSessionsWatcher, name)
+
     async def _after_new_lines_synced(
         self,
         session: Session,
@@ -1047,8 +1051,7 @@ class BaseSessionsWatcher:
                 hook_errors.append(error)
 
         # The base hook does nothing: no loop callback then (each one writes to the loop's wake-up pipe).
-        hooked = ('_after_live_slice_committed' in vars(self) or type(self)._after_live_slice_committed
-                  is not BaseSessionsWatcher._after_live_slice_committed)
+        hooked = self._overrides_hook('_after_live_slice_committed')
 
         def committed(committed_session: Session, committed_result: LiveSyncResult) -> None:
             # Called on the worker once the slice committed. The hook runs on the event loop before
@@ -1903,18 +1906,17 @@ class BaseSessionsWatcher:
             path = Path(path_str)
 
             # Provider-specific path patterns (e.g. project directory
-            # creation/deletion for Claude Code). No-op for providers
-            # that only care about jsonl files (e.g. Codex). Wrapped
-            # under the DB write lock unconditionally — cheap when
-            # the handler is a no-op, and a safety net so any future
-            # override that writes is automatically serialised with
-            # every other DB writer.
-            handled = await run_under_db_write_lock(
-                lambda p=path, ct=change_type, cl=channel_layer:
-                    self.maybe_handle_special_change(p, ct, cl)
-            )
-            if handled:
-                return SessionChangeResult('failed')
+            # creation/deletion for Claude Code). An override runs under
+            # the DB write lock, so any hook that writes is serialised
+            # with every other DB writer. The base hook (Codex) writes
+            # nothing and returns False: no lease for it on every change.
+            if self._overrides_hook('maybe_handle_special_change'):
+                handled = await run_under_db_write_lock(
+                    lambda p=path, ct=change_type, cl=channel_layer:
+                        self.maybe_handle_special_change(p, ct, cl)
+                )
+                if handled:
+                    return SessionChangeResult('failed')
 
             # Skip non-jsonl files
             if not path_str.endswith(".jsonl"):

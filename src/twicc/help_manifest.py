@@ -26,6 +26,8 @@ from typing import NamedTuple
 
 import yaml
 
+from twicc.periodic_ticks import stopped_before_tick
+
 logger = logging.getLogger(__name__)
 
 KEY_PATTERN = re.compile(r"^[a-z0-9-]+$")
@@ -85,14 +87,9 @@ async def start_help_watcher_task(stop_event: asyncio.Event) -> None:
     )
 
     while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=HELP_WATCH_INTERVAL_S)
-        except TimeoutError:
-            # Timeout means it's time to re-scan
-            pass
-        else:
-            # stop_event fired — exit cleanly
-            break
+        # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+        if await stopped_before_tick(stop_event, HELP_WATCH_INTERVAL_S):
+            break  # stop_event fired — exit cleanly
 
         try:
             signature = await asyncio.to_thread(markdown_signature, get_help_assets_dir())

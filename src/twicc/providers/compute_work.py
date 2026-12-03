@@ -3,10 +3,13 @@
 import asyncio
 from collections.abc import Callable
 
+from twicc.wake_signals import WakeEvent
+
 
 class ComputeWorkState:
     def __init__(self):
-        self.changed = asyncio.Event()
+        # A ``WakeEvent``: waiters watch it with their other signals without a task (``twicc.wake_signals``).
+        self.changed = WakeEvent()
         self._pending: set[str] = set()
         self._source_wakeups: dict[str, tuple[asyncio.AbstractEventLoop, Callable]] = {}
 

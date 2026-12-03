@@ -103,7 +103,88 @@ def test_enqueue_during_empty_inspection_is_not_lost(monkeypatch):
         consumer.start()
         await asyncio.wait_for(done.wait(), 1)
         await consumer.close()
-        assert reads == 4  # Three queue reads, then reader connection closure.
+        assert reads == 3  # The start inspection, the capture, then reader connection closure.
+
+    asyncio.run(scenario())
+
+
+def test_one_queue_capture_per_batch_and_no_read_while_idle(monkeypatch):
+    """A wake-up comes only from a committed append: no probe of the queue before or after a batch."""
+    module = runtime()
+
+    async def scenario():
+        consumer = module.StatisticsConsumer()
+        queued = []
+        reads = []
+        batches = []
+
+        async def read(function, *args):
+            reads.append(function.__name__)
+            if function is module._close_connections or not queued:
+                return None
+            captured = QueueBatch(len(queued), tuple(queued))
+            queued.clear()
+            return captured
+
+        async def batch(value):
+            batches.append(value)
+
+        async def sleep(delay):
+            assert delay == module.COLLECTION_SECONDS
+
+        monkeypatch.setattr(consumer, '_read', read)
+        monkeypatch.setattr(consumer, 'run_batch', batch)
+        monkeypatch.setattr(module, 'sleep', sleep)
+        consumer.start()
+        await turns()
+        assert reads == ['capture_queue']  # The start inspection finds an empty queue, then waits.
+        for number in range(3):
+            queued.append(f'root-{number}')
+            consumer.wake()
+            await turns()
+        await turns()
+        assert batches == [QueueBatch(1, (f'root-{number}',)) for number in range(3)]
+        assert reads == ['capture_queue'] * 4  # One capture per batch, none while idle.
+        await consumer.close()
+
+    asyncio.run(scenario())
+
+
+def test_an_append_committed_during_the_capture_is_captured_next(monkeypatch):
+    """The wake-up is cleared before the capture: one that lands during the capture starts the next round."""
+    module = runtime()
+
+    async def scenario():
+        consumer = module.StatisticsConsumer()
+        queued, batches = [], []
+
+        async def read(function, *args):
+            if function is module._close_connections or not queued:
+                return None
+            captured = QueueBatch(len(queued), tuple(queued))
+            queued.clear()
+            if captured.root_ids == ('first',):
+                # A second append commits after this capture's snapshot; its wake-up lands before the capture returns.
+                queued.append('second')
+                consumer.wake()
+            return captured
+
+        async def batch(value):
+            batches.append(value.root_ids)
+
+        async def sleep(delay):
+            pass
+
+        monkeypatch.setattr(consumer, '_read', read)
+        monkeypatch.setattr(consumer, 'run_batch', batch)
+        monkeypatch.setattr(module, 'sleep', sleep)
+        consumer.start()
+        await turns()
+        queued.append('first')
+        consumer.wake()
+        await turns(60)
+        await consumer.close()
+        assert batches == [('first',), ('second',)]
 
     asyncio.run(scenario())
 
@@ -431,9 +512,18 @@ def test_a_batch_publishes_in_three_writer_transactions(monkeypatch):
         return await asyncio.to_thread(function, *args)
 
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    module = runtime()
+    reads = []
+    original_read = module.StatisticsConsumer._read
+
+    async def counted(self, function, /, *args):
+        reads.append(function.__name__)
+        return await original_read(self, function, *args)
+
+    monkeypatch.setattr(module.StatisticsConsumer, '_read', counted)
 
     async def scenario():
-        consumer = runtime().StatisticsConsumer()
+        consumer = module.StatisticsConsumer()
         try:
             await consumer.run_batch(batch)
         finally:
@@ -441,6 +531,8 @@ def test_a_batch_publishes_in_three_writer_transactions(monkeypatch):
 
     asyncio.run(scenario())
     assert publications == ['_session_slice', '_derived', '_acknowledge']
+    # One reader job before each writer transaction, one for the notification, one after the acknowledgement.
+    assert reads == ['_prepare_tree_slice', '_prepare_derived', '_read_notified', 'published', '_close_connections']
     root.refresh_from_db()
     project.refresh_from_db()
     workflow.refresh_from_db()

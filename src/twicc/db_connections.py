@@ -20,6 +20,8 @@ from asgiref.sync import sync_to_async
 from channels.consumer import get_handler_name
 from django.db import connections
 
+from twicc.periodic_ticks import stopped_before_tick
+
 logger = logging.getLogger(__name__)
 
 # How often the shared thread's connection is checked (seconds).
@@ -61,11 +63,8 @@ class KeptConnectionConsumerMixin:
 async def check_shared_thread_connection(stop_event: asyncio.Event) -> None:
     """Every ``SHARED_THREAD_CHECK_INTERVAL``, close the shared thread's connection if left broken."""
     while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=SHARED_THREAD_CHECK_INTERVAL)
-        except TimeoutError:
-            pass
-        else:
+        # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+        if await stopped_before_tick(stop_event, SHARED_THREAD_CHECK_INTERVAL):
             return
         try:
             # thread_sensitive, outside any request: asgiref's shared thread.

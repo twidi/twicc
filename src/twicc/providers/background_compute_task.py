@@ -49,6 +49,7 @@ from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.enums import Provider
 from twicc.logging_context import current_provider
 from twicc.startup_progress import broadcast_startup_progress
+from twicc.wake_signals import WakeEvent, WakeQueue, wait_any
 
 if TYPE_CHECKING:
     from twicc.providers.compute_base import BaseSessionCompute
@@ -195,7 +196,8 @@ class ComputeContext:
     status_queue: queue.Queue | None = None
     worker_stop_event: ComputeStopFlag = field(default_factory=lambda: ComputeStopFlag(_mp_ctx))
     result_stream: ComputeResultStream | None = None
-    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # A ``WakeEvent``: the coordinator waits on it with its other signals without a task (``wait_any``).
+    stop_event: asyncio.Event = field(default_factory=WakeEvent)
     process: _mp_ctx.Process | None = None
     # Set by start_background_compute_task before the worker is spawned. The
     # worker tags every result message with it so the DB writer can
@@ -546,7 +548,7 @@ async def start_background_compute_task(
     ctx: ComputeContext, initial_done: asyncio.Event | None = None, *, work_state,
 ) -> None:
     """Own callback registration and the actual-work gate through retirement."""
-    selection_changed = asyncio.Event()
+    selection_changed = WakeEvent()
     notified = set()
 
     def set_pending(pending):
@@ -642,7 +644,7 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
     # Dropped member roots return on a source change: discovery can repair them.
     dropped_member_roots: set[str] = set()
     active_root = None
-    applied: asyncio.Queue = asyncio.Queue()
+    applied: asyncio.Queue = WakeQueue()
     completion: asyncio.Future | None = None
     completed_normally = False
     # Startup completes once. Later source changes must not reopen it.
@@ -733,19 +735,9 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
         timeout = max(0, next_deadline - time.monotonic()) if next_deadline is not None else None
         if outstanding:
             timeout = min(timeout, COMPUTE_STATUS_POLL_SECONDS) if timeout is not None else COMPUTE_STATUS_POLL_SECONDS
-        changed = asyncio.create_task(selection_changed.wait())
-        stopped = asyncio.create_task(ctx.stop_event.wait())
-        outcome = asyncio.create_task(applied.get())
-        try:
-            done, _ = await asyncio.wait(
-                (changed, stopped, outcome), timeout=timeout, return_when=asyncio.FIRST_COMPLETED,
-            )
-            if outcome in done:
-                applied.put_nowait(outcome.result())
-        finally:
-            for waiter in (changed, stopped, outcome):
-                waiter.cancel()
-            await asyncio.gather(changed, stopped, outcome, return_exceptions=True)
+        # One future for the three signals (``wait_any``); an applied result stays queued, in order, for the
+        # loop that reads ``applied`` next.
+        await wait_any((selection_changed, ctx.stop_event, applied), timeout)
 
     startup_pending = True
     process_delay = 1.0
@@ -981,11 +973,7 @@ async def _run_background_compute(ctx, initial_done, selection_changed, notified
                         # Acknowledgments precede notifications and project work.
                         # Only the terminal writer future confirms their full drain.
                         ctx.command_queue.put_nowait(None)
-                        stopped = asyncio.create_task(ctx.stop_event.wait())
-                        try:
-                            await asyncio.wait((completion, stopped), return_when=asyncio.FIRST_COMPLETED)
-                        finally:
-                            await cancel_and_wait(stopped)
+                        await wait_any((completion, ctx.stop_event))
                         if ctx.stop_event.is_set():
                             break
                         failed_count = completion.result()

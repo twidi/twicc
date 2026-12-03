@@ -22,6 +22,7 @@ from asgiref.sync import sync_to_async
 
 from twicc.core.enums import Provider
 from twicc.outbound_tls import shared_ssl_context
+from twicc.periodic_ticks import stopped_before_tick
 from twicc.providers_status import broadcast_providers_status, record_status
 
 logger = logging.getLogger(__name__)
@@ -153,10 +154,8 @@ async def start_statuspage_task(provider: Provider) -> None:
                     logger.warning("Statuspage check failed for %s: %s", provider.value, exc)
             if client is not None:
                 await check_once(provider, client=client)
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=STATUSPAGE_INTERVAL)
-            except TimeoutError:
-                pass  # next tick
+            # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+            await stopped_before_tick(stop_event, STATUSPAGE_INTERVAL)
     finally:
         if client is not None:
             await client.aclose()

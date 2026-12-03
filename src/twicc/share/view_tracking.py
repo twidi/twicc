@@ -9,6 +9,8 @@ import asyncio
 import logging
 from datetime import datetime, UTC
 
+from twicc.periodic_ticks import stopped_before_tick
+
 logger = logging.getLogger(__name__)
 
 _FLUSH_INTERVAL = 30
@@ -136,11 +138,8 @@ async def start_share_view_flush_task(stop_event: asyncio.Event) -> None:
 
     logger.info("Share view-tracking flush task started (every %ss)", _FLUSH_INTERVAL)
     while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=_FLUSH_INTERVAL)
-        except TimeoutError:
-            pass
-        else:
+        # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+        if await stopped_before_tick(stop_event, _FLUSH_INTERVAL):
             break
         snapshot = _drain()
         if not snapshot:

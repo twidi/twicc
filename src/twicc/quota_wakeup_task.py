@@ -45,6 +45,7 @@ from django.utils import timezone
 from twicc.core.enums import Provider
 from twicc.core.models import UsageSnapshot
 from twicc.logging_context import provider_log_context
+from twicc.periodic_ticks import stopped_before_tick
 from twicc.providers.helpers import BaseProviderHelpers, get_provider_helpers_registry
 from twicc.providers.state import is_provider_enabled
 from twicc.synced_settings import read_synced_settings
@@ -165,8 +166,8 @@ async def start_quota_wakeup_task(stop_event: asyncio.Event) -> None:
 
     Mirrors :func:`twicc.pricing_task.start_price_sync_task`: a plain
     ``stop_event`` sleep with no presence gating, since the warm-up must fire
-    even when no human is present. Sleeps :data:`_TICK_INTERVAL` seconds
-    between checks; on each wake it compares the local clock against every
+    even when no human is present. Checks every :data:`_TICK_INTERVAL` seconds,
+    on the shared ticks of :mod:`twicc.periodic_ticks`; on each tick it compares the local clock against every
     provider's configured warm-up minute. The first sleep happens before the
     first tick, so a boot exactly at the target minute still relies on the
     minute match rather than firing unconditionally at startup.
@@ -174,11 +175,8 @@ async def start_quota_wakeup_task(stop_event: asyncio.Event) -> None:
     logger.info("Quota warm-up task started")
     try:
         while not stop_event.is_set():
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=_TICK_INTERVAL)
-            except TimeoutError:
-                pass  # interval elapsed — time to check
-            else:
+            # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+            if await stopped_before_tick(stop_event, _TICK_INTERVAL):
                 break  # stop_event fired
             try:
                 # The tick matches a user-configured local HH:MM, so it must read

@@ -24,6 +24,8 @@ from typing import NamedTuple
 
 import yaml
 
+from twicc.periodic_ticks import stopped_before_tick
+
 logger = logging.getLogger(__name__)
 
 KEY_PATTERN = re.compile(r"^[a-z0-9-]+$")
@@ -98,14 +100,9 @@ async def start_tips_watcher_task(stop_event: asyncio.Event) -> None:
     )
 
     while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=TIPS_WATCH_INTERVAL_S)
-        except TimeoutError:
-            # Timeout means it's time to re-scan
-            pass
-        else:
-            # stop_event fired — exit cleanly
-            break
+        # On the shared ticks (``twicc.periodic_ticks``): one loop wake-up with the other periodic tasks.
+        if await stopped_before_tick(stop_event, TIPS_WATCH_INTERVAL_S):
+            break  # stop_event fired — exit cleanly
 
         try:
             # The directory listing does file I/O too — run off the event loop.

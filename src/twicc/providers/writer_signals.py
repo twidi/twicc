@@ -6,13 +6,16 @@ import asyncio
 import queue
 from collections.abc import Callable
 
+from twicc.wake_signals import WakeEvent
+
 
 class WriterSignals:
     """Wake dispatch and source observers without carrying authoritative state."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self.dispatch = asyncio.Event()
-        self.sources = asyncio.Event()
+        # A ``WakeEvent``: waiters watch it with their other signals without a task (``twicc.wake_signals``).
+        self.sources = WakeEvent()
         self._loop = loop
         self._closed = False
 

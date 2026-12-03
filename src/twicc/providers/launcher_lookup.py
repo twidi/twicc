@@ -15,6 +15,7 @@ from django.db.models import Max
 
 from twicc.core.content_storage.readers import effective_current, load_current
 from twicc.core.models import Session, SessionItem
+from twicc.wake_signals import WakeEvent, wait_any
 
 if TYPE_CHECKING:
     from twicc.providers.compute_base import AgentLinkUpdate
@@ -115,7 +116,7 @@ class LauncherLookupResolver:
         self.on_resolved = on_resolved
         self._cursors = {}
         self._ready = deque()
-        self._wake = asyncio.Event()
+        self._wake = WakeEvent()
 
     def enqueue(self, requests) -> None:
         for request in requests:
@@ -134,12 +135,8 @@ class LauncherLookupResolver:
             while not stop_event.is_set():
                 if not self._ready:
                     self._wake.clear()
-                    wake = asyncio.create_task(self._wake.wait())
-                    try:
-                        await asyncio.wait((wake, stop), return_when=asyncio.FIRST_COMPLETED)
-                    finally:
-                        wake.cancel()
-                        await asyncio.gather(wake, return_exceptions=True)
+                    # One future for the wake-up and the run's stop task: no task per wait.
+                    await wait_any((self._wake, stop))
                     continue
                 request = self._ready.popleft()
                 page = await _drain_operation(database_sync_to_async(

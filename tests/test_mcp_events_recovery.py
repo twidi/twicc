@@ -447,10 +447,10 @@ def test_real_worker_initial_load_failure_is_supervised_and_closes_connections(e
 def test_supervisor_checks_writer_while_worker_is_alive_and_uses_five_seconds(env, monkeypatch):
     runtime = production_runtime(env)
     intervals = []
-    real_sleep = asyncio.sleep
     async def sleep(seconds):
+        # The supervisor ticks on the shared 5-second ticks (``twicc.periodic_ticks``).
         intervals.append(seconds)
-        await real_sleep(0)
+        await asyncio.sleep(0)
     async def run():
         runtime.loop = asyncio.get_running_loop()
         runtime.thread = SimpleNamespace(is_alive=lambda: True)
@@ -458,7 +458,7 @@ def test_supervisor_checks_writer_while_worker_is_alive_and_uses_five_seconds(en
             intervals.append("writer")
             runtime.request_stop()
         monkeypatch.setattr(runtime, "_ensure_writer", ensure)
-        monkeypatch.setattr(runtime_module.asyncio, "sleep", sleep)
+        monkeypatch.setattr(runtime_module, "sleep_until_tick", sleep)
         await runtime._supervise()
     asyncio.run(run())
     assert intervals == [5, "writer"]
