@@ -34,10 +34,11 @@ Selection: session_ids UNIONED with spawned_by/descendants/siblings/annotation. 
 sent means accepted, not completed. Each accepted send returns wait_token and last_line captured before provider delivery. For later waits, prefer session_wait_reply per returned token; reuse it after an ordinary timeout for the same input. Without a token, use each last_line as from_line. sessions_wait_reply accepts no tokens; for a batch, use since from before the send.
 
 wait_reply returns the last relevant indexed answer after confirmed logical completion, initially one second. Pending requests take priority over intermediate text. wait_first stops at the first conclusion. wait_background ignores answers during background work and waits for later intervals.""",
-    "session/wait-reply": """Wait for a confirmed logical answer or a blocking request. Sends nothing.
-Reuse create/send wait_token for the same input after timeout or request resolution. To follow later turns, pass reply.logical_turn_id as after_turn_id and reply.resume_from_line as from_line for the same transcript numbering. Omit wait_token. With wait_background, use resume_from_line alone after an ignored answer.
-from_line/since are strict and mutually exclusive. No token/bounds: after last user message; stale compute: last_line; unindexed: 0.
-On awaiting_user_input, reply.request_id is present when known. Read session_pending_requests for current details.
+    "session/wait-reply": """Wait for confirmed logical completion or a blocking request. Sends nothing.
+Prefer create/send wait_token: wait_token selects an accepted input using its stored admission cursor; reuse it after timeout or request resolution. No token: from_line=last_line.
+For later work, omit the old token: line_num after replied/provider_error or an ignored background answer; otherwise since_line_num. Or after a concluded turn: after_turn_id=reply.logical_turn_id, from_line=reply.resume_from_line (skips reply-less turns). Repeat wait_background.
+from_line/since: mutually exclusive, strict bounds. No token/bounds: after last user message; stale compute: last_line; unindexed: 0.
+Confirm after one second without root activity, pending delivery, or assistant holds. A pending request takes priority over intermediate text; reply.request_id names it when known.
 Exit 0 replied/awaiting_user_input; 5 timeout/ended/provider_error; 2 backend_gone; 1 wait_failed/refused.""",
     "sessions/wait-reply": """Wait for several sessions. Sends nothing. One wait_timeout covers all; wait_first stops at first conclusion. Same completion rules as session_wait_reply; wait_background applies per session.
 

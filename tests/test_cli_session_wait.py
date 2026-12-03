@@ -432,6 +432,10 @@ def test_the_mcp_description_carries_the_contract():
     assert 'stored admission cursor' in description
     assert 'line_num after replied/provider_error or an ignored background answer' in description
     assert 'otherwise since_line_num' in description
+    # The resume after a concluded logical turn, as a pairing too: the turn id
+    # goes with its resume line, not with the answer's line_num.
+    assert 'after_turn_id=reply.logical_turn_id, from_line=reply.resume_from_line' in description
+    assert 'reply.request_id' in description
     assert "from_line" in description and "since" in description
     assert "mutually exclusive" in description
     for outcome in ("replied", "ended", "timeout", "provider_error",
