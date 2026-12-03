@@ -7,6 +7,8 @@ re-clamped against the default model, and ``extract_runtime_fields`` recovers
 the values from the JSONL ``task_started`` lines (published as 95% of the
 nominal input window).
 
+GPT-5.6 Sol and Terra are retired: they resolve to GPT-6 Sol and GPT-6.1 Terra.
+
 NOTE: ``GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED`` is currently on — OpenAI
 rolled the GPT-5.6 tiers back to the pre-5.6 272K, so the 5.6 tiers resolve to
 272K here. The 372K plumbing stays wired up (catalogue value, ``372k`` form,
@@ -80,9 +82,10 @@ def test_astra_alias_resolves_to_the_codex_model(helpers):
         ("gpt-sol-6", "gpt-6-sol"),
         ("gpt-luna", "gpt-6-luna"),
         ("gpt-terra", "gpt-6.1-terra"),
-        ("gpt-terra-5.6", "gpt-5.6-terra"),
-        # The 5.6 tiers stay reachable through their versioned aliases.
-        ("gpt-sol-5.6", "gpt-5.6-sol"),
+        # Retired 5.6 tiers fall back to the nearest model by weight.
+        ("gpt-terra-5.6", "gpt-6.1-terra"),
+        ("gpt-sol-5.6", "gpt-6-sol"),
+        # GPT-5.6 Luna stays reachable through its versioned alias.
         ("gpt-luna-5.6", "gpt-5.6-luna"),
     ],
 )
@@ -110,7 +113,7 @@ def test_context_window_unknown_model_falls_back_to_default(helpers, temp_settin
 def test_enforce_pins_window_down_for_56_model_during_rollback(helpers):
     # While the GPT-5.6 window is rolled back to 272K, a stale 372K value on a
     # 5.6 tier is pinned back down to the temporary window.
-    s = AgentSettings(selected_model="gpt-terra-5.6", context_max=372_000)
+    s = AgentSettings(selected_model="gpt-luna-5.6", context_max=372_000)
     assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
 
 
@@ -128,10 +131,10 @@ def test_enforce_pins_window_down_when_leaving_a_500k_model(helpers):
     assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
 
 
-def test_enforce_pins_window_down_for_pre56_model(helpers):
-    # Bidirectional, unlike Claude's 1M cap: a 372K value on a pre-5.6 model
+def test_enforce_pins_window_down_for_272k_model(helpers):
+    # Bidirectional, unlike Claude's 1M cap: a 372K value on a 272K model
     # is replaced too.
-    s = AgentSettings(selected_model="gpt", context_max=372_000)
+    s = AgentSettings(selected_model="gpt-sol-6", context_max=372_000)
     assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
 
 
@@ -141,8 +144,8 @@ def test_enforce_leaves_none_context_max_untouched(helpers):
 
 
 def test_enforce_matching_window_returns_same_instance(helpers):
-    # gpt-terra-5.6 resolves to 272K during the rollback, so a matching value is a no-op.
-    s = AgentSettings(selected_model="gpt-terra-5.6", context_max=272_000)
+    # gpt-luna-5.6 resolves to 272K during the rollback, so a matching value is a no-op.
+    s = AgentSettings(selected_model="gpt-luna-5.6", context_max=272_000)
     assert helpers.enforce_agent_settings_consistency(s) is s
     s = AgentSettings(selected_model="gpt-sol", context_max=500_000)
     assert helpers.enforce_agent_settings_consistency(s) is s
@@ -160,15 +163,15 @@ def test_enforce_combines_effort_demotion_and_window_pin(helpers):
 # ─── enforce_synced_settings_consistency ────────────────────────────────────
 
 def test_synced_context_reclamped_against_default_model(helpers, temp_settings):
-    synced = {"codexDefaultModel": "gpt", "codexDefaultContextMax": 372_000}
+    synced = {"codexDefaultModel": "gpt-sol-6", "codexDefaultContextMax": 372_000}
     helpers.enforce_synced_settings_consistency(synced, dict(synced))
     assert synced["codexDefaultContextMax"] == 272_000
 
 
 def test_synced_context_not_written_back_when_absent_from_changes(helpers, temp_settings):
     # Base contract: never mutate a key the client didn't send.
-    synced = {"codexDefaultModel": "gpt", "codexDefaultContextMax": 372_000}
-    helpers.enforce_synced_settings_consistency(synced, {"codexDefaultModel": "gpt"})
+    synced = {"codexDefaultModel": "gpt-sol-6", "codexDefaultContextMax": 372_000}
+    helpers.enforce_synced_settings_consistency(synced, {"codexDefaultModel": "gpt-sol-6"})
     assert synced["codexDefaultContextMax"] == 372_000
 
 
