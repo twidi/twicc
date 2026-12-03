@@ -451,10 +451,12 @@ BUDGETS: dict[tuple[str, str], int] = {
     # existing lines come from one read, the content existence from the digest preparation, the
     # bindings from the rows read back after the insert, the owner is written with a new content
     # row, and the inserted rows' contributions are the inserted values (five statements gone).
+    # The lifecycle save of a child walks the new ancestry over the root row it read before the save
+    # (``save_lifecycle`` writes its own row only): no second read of the root.
     ("claude_code", "root"): 28,
     ("codex", "root"): 22,
-    ("claude_code", "child"): 35,
-    ("codex", "child"): 27,
+    ("claude_code", "child"): 34,
+    ("codex", "child"): 26,
 }
 
 

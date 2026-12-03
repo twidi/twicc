@@ -57,7 +57,7 @@ from twicc.core.services.attachments.types import UserTextSlot
 from twicc.core.content_storage.lifecycle import apply_compute_lifecycle, save_lifecycle, update_lifecycle
 from twicc.core.agent_runs import RunStateExclude, StopStepResult, interaction_payloads, run_stop_step
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
-from twicc.core.prepared_models import prepared_get
+from twicc.core.prepared_models import prepared_first, prepared_first_values, prepared_get
 from twicc.core.prepared_queries import PreparedModels, PreparedUpdate, PreparedValues
 from twicc.core.models import (
     AgentInteraction,
@@ -1059,6 +1059,17 @@ def _insert_tool_result_link(link: ToolResultLink) -> tuple[int, dict]:
     with connection.cursor() as cursor:
         cursor.execute(_INSERT_LINK_SQL, params)
         return cursor.lastrowid, dict(zip((field.attname for field in _LINK_FIELDS), params, strict=True))
+
+
+def _session_value(session_id: str, name: str):
+    """``Session.objects.filter(id=session_id).values_list(name, flat=True).first()``, through one
+    prepared statement (``twicc.core.prepared_models``): ``None`` when the session is gone."""
+    row = prepared_first_values(Session, session_id, (name,))
+    return None if row is None else row[0]
+
+
+# What a delayed automatic title echo is checked against (``_should_skip_title_echo``).
+_TITLE_ECHO_FIELDS = ('title', 'title_origin', 'provider')
 
 
 def _slice_session(session_id: str) -> Session:
@@ -2287,7 +2298,8 @@ class BaseSessionCompute:
     def _should_skip_title_echo(target_session_id: str, title: str) -> bool:
         from twicc.title_echo import should_skip_automatic_title_echo
 
-        current = Session.objects.filter(id=target_session_id).values('title', 'title_origin', 'provider').first()
+        row = prepared_first_values(Session, target_session_id, _TITLE_ECHO_FIELDS)
+        current = None if row is None else dict(zip(_TITLE_ECHO_FIELDS, row, strict=True))
         if current and current.pop('provider') == 'claude_code':
             return False
         return bool(current and should_skip_automatic_title_echo(target_session_id, title, **current))
@@ -2299,7 +2311,8 @@ class BaseSessionCompute:
 
         if BaseSessionCompute.apply_placeholder_title(target_session_id, title, record=True):
             return True
-        old_title = Session.objects.filter(id=target_session_id).values_list('title', flat=True).first()
+        row = prepared_first_values(Session, target_session_id, ('title',))
+        old_title = None if row is None else row[0]
         changed = bool(Session.objects.filter(id=target_session_id).exclude(title=title).update(title=title))
         if changed:
             record_title_change(target_session_id, title, source="agent", old=old_title)
@@ -2906,8 +2919,8 @@ class BaseSessionCompute:
         """Resolve known IDs from exact current facts or the launcher's registered records."""
         if history is not None and history.session_id != launcher_session_id:
             raise ValueError("Launcher history must belong to the launcher session")
-        child = Session.objects.filter(id=agent_id).first()
-        owner = Session.objects.filter(id=launcher_session_id).first()
+        child = prepared_first(Session, agent_id)
+        owner = prepared_first(Session, launcher_session_id)
         if child is None or owner is None:
             return None
         if (owner.parent_session_id or owner.id) != child.parent_session_id:
@@ -3077,7 +3090,7 @@ class BaseSessionCompute:
 
     def _resolve_queue_spawn(self, root, completion, *, owner_ids=None, metas=None, candidate_cache=None):
         """Resolve terminal evidence inside one tree, without changing database state."""
-        child = Session.objects.filter(id=completion.task_id).first()
+        child = prepared_first(Session, completion.task_id)
         if child is not None and child.parent_session_id != root.id:
             return None
         owners = (list(owner_ids) if owner_ids is not None else
@@ -3169,8 +3182,8 @@ class BaseSessionCompute:
         The completion's stop is not decided here: its ``AgentRunEnd`` row is
         closing evidence for the stop step at the end of the batch.
         """
-        root = Session.objects.get(id=root_session_id)
-        child = Session.objects.filter(id=completion.task_id).first()
+        root = prepared_get(Session, root_session_id)
+        child = prepared_first(Session, completion.task_id)
         if child is not None and child.parent_session_id != root.id:
             return None
         # A recovered queue link is always a background one for the completion's own tool id:
@@ -3242,8 +3255,8 @@ class BaseSessionCompute:
         - :meth:`extract_task_tool_use_prompts` for the per-candidate
           extraction of ``(tool_use_id, prompt, is_background)`` triples.
         """
-        child = Session.objects.filter(id=agent_id).first()
-        owner = Session.objects.filter(id=parent_session_id).first()
+        child = prepared_first(Session, agent_id)
+        owner = prepared_first(Session, parent_session_id)
         if child is None or owner is None or AgentLink.objects.filter(agent_id=agent_id).exists():
             return None
         info = self.get_subagent_spawn_meta(child)
@@ -3291,7 +3304,7 @@ class BaseSessionCompute:
         task_prompts = self.extract_task_tool_use_prompts(parsed_json)
         if not task_prompts:
             return []
-        owner = Session.objects.filter(id=session_id).first()
+        owner = prepared_first(Session, session_id)
         if owner is None:
             return []
         tasks = {}
@@ -3355,7 +3368,7 @@ class BaseSessionCompute:
             if not ancestor.parent_session_id:
                 ancestor = None
                 break
-            ancestor = Session.objects.filter(id=ancestor.parent_session_id).first()
+            ancestor = prepared_first(Session, ancestor.parent_session_id)
         else:
             ancestor = None
         if ancestor is None or ancestor.type != SessionType.SESSION or ancestor.id == session.id:
@@ -4789,15 +4802,27 @@ class BaseSessionCompute:
         timeline_since: datetime | None = None,
         verified_final_refs: tuple | None = None,
         get_input_origins: Callable[[], list] | None = None,
+        session: Session | None = None,
+        parent_metadata: dict | None = None,
     ) -> LiveSyncResult:
-        """Reload and commit one complete slice, including provider state protection."""
+        """Reload and commit one complete slice, including provider state protection.
+
+        ``session``: the session row, read by the caller under the same writer lease with no write to
+        it since (the watcher's ``_locked_slice``). The slice changes it: pass a copy of a row the
+        caller keeps. Without it, the slice reads the row itself.
+
+        ``parent_metadata``: the native metadata row of the session's parent
+        (:func:`~twicc.core.content_storage.state.native_metadata_row`), read by the caller under the
+        same writer lease with no write to it since. The slice's ancestry walk then reads no parent row.
+        """
         started = perf_counter()
         from twicc.core.services.async_questions import question_slice
         from twicc.providers.history_facts import slice_readiness
         # The question slice spans the source facts and the timeline capture: one row load at most,
         # one write at its exit, inside the slice transaction.
         with self.live_state_transaction(session_id), slice_readiness(), question_slice(session_id):
-            session = _slice_session(session_id)
+            if session is None:
+                session = _slice_session(session_id)
             if not file_path.exists():
                 raw = RawLiveSlice([], session.last_offset, False, 0)
                 updates = LiveSyncUpdates.empty()
@@ -4812,7 +4837,11 @@ class BaseSessionCompute:
                 # A storage-state value stays current only until a write to its own row other than
                 # the written-through incarnation (epoch bumps, certificate carries): later readers,
                 # such as the bindings, read the storage state fresh.
-                metadata = load_native_metadata([session.id], known={session.id: native_metadata_row(session)})
+                known = {session.id: native_metadata_row(session)}
+                if parent_metadata is not None and parent_metadata['id'] == session.parent_session_id:
+                    # A copy: the rows of ``metadata`` are written through.
+                    known[parent_metadata['id']] = dict(parent_metadata)
+                metadata = load_native_metadata([session.id], known=known)
                 with ingestion_plaintext_change(session, metadata=metadata):
                     updates = self._sync_session_slice(session, file_path, raw, metadata=metadata)
                     # No journal binding here: a live slice always runs under the writer lease without
@@ -5151,7 +5180,7 @@ class BaseSessionCompute:
                         subagent_needs_link = False
                     else:
                         from twicc.providers.launcher_lookup import LauncherLookupRequest
-                        owner = Session.objects.filter(id=launcher_id).first()
+                        owner = prepared_first(Session, launcher_id)
                         if owner is not None and not history_facts_are_current(owner):
                             unresolved_launcher_lookups.append(
                                 LauncherLookupRequest(launcher_id, agent_id, spawn_meta.tool_use_id),
@@ -5343,7 +5372,11 @@ class BaseSessionCompute:
             *title_updated_session_ids, *self.apply_provider_title_observations(tuple(title_observations)),
         )))
         if session.id in placeholder_titles or session.id in provider_titles or session.id in title_updated_session_ids:
-            session.refresh_from_db(fields=['title', 'title_origin'])
+            # ``refresh_from_db(fields=['title', 'title_origin'])``, through one prepared statement.
+            row = prepared_first_values(Session, session.id, ('title', 'title_origin'))
+            if row is None:
+                raise Session.DoesNotExist('Session matching query does not exist.')
+            session.title, session.title_origin = row
 
         # Update session tracking fields
         session.last_line = current_line_num
@@ -5482,7 +5515,7 @@ class BaseSessionCompute:
         # Persist a refreshed task snapshot only when this batch carried one, so
         # a batch with no task line leaves the stored Session.tasks intact.
         if last_tasks_snapshot is not None:
-            db_tasks = Session.objects.filter(id=session.id).values_list("tasks", flat=True).first()
+            db_tasks = _session_value(session.id, "tasks")
             session.tasks = select_tasks_snapshot(db_tasks or {}, last_tasks_snapshot)
             session_update_fields.append("tasks")
         # Merge this batch's plan-doc events into the stored list (additive —
@@ -5499,7 +5532,7 @@ class BaseSessionCompute:
             )
             if plan_paths_changed:
                 refresh_entries_existence(new_plan_paths, plan_doc_roots)
-                db_plan_paths = Session.objects.filter(id=session.id).values_list("plan_paths", flat=True).first()
+                db_plan_paths = _session_value(session.id, "plan_paths")
                 session.plan_paths = fold_concurrent_entries(
                     new_plan_paths, db_plan_paths, sources=FOLDED_SOURCES,
                 )
@@ -5510,7 +5543,7 @@ class BaseSessionCompute:
         # processed would be silently dropped — re-port it from a fresh read
         # just before writing.
         if goals_changed:
-            db_goals = Session.objects.filter(id=session.id).values_list("goals", flat=True).first()
+            db_goals = _session_value(session.id, "goals")
             if db_goals:
                 preserve_dismissed_flags(db_goals, goals)
             session.goals = goals

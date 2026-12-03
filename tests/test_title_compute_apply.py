@@ -258,7 +258,9 @@ def test_live_merged_slices_broadcast_changed_target_once(source, tmp_path, monk
     async def capture(group, event):
         sent.append(event["data"])
 
-    def merged_sync(compute, session_id, path, limits, timeline_since, verified_final_refs=None, get_input_origins=None):
+    def merged_sync(compute, session_id, path, limits, timeline_since, verified_final_refs=None, get_input_origins=None,
+                    **rows):
+        # Two slices: each reads its own session row (the watcher's row is the one before the first).
         first = compute.sync_session_slice(session_id, path, limits=LiveSyncLimits(max_lines=1),
                                            timeline_since=timeline_since, verified_final_refs=verified_final_refs,
                                            get_input_origins=get_input_origins)

@@ -37,6 +37,7 @@ from watchfiles import Change
 
 from twicc import search
 from twicc.core.content_storage.readers import load_current
+from twicc.core.content_storage.state import NATIVE_METADATA_FIELDS, native_metadata_row
 from twicc.core.agent_runs import late_tree_rule_payloads
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.core.session_queries import SpawnRef, spawn_display_names
@@ -50,7 +51,7 @@ from twicc.core.serializers import (
     session_compute_ready,
     session_items_metadata,
 )
-from twicc.core.prepared_models import prepared_get, prepared_refresh
+from twicc.core.prepared_models import prepared_first_only, prepared_get, prepared_refresh, prepared_reload
 from twicc.logging_context import current_provider
 from twicc.projects import (
     announce_registered_project,
@@ -86,11 +87,19 @@ def _sync_live_session_items(
     verified_final_refs=None,
     get_input_origins=None,
     read_path: Path | None = None,
+    *,
+    session: Session | None = None,
+    parent_metadata: dict | None = None,
 ):
-    """Load the ORM row and apply one live batch on the compute worker."""
+    """Apply one live batch on the compute worker. ``session`` and ``parent_metadata``: the rows
+    the caller read under the same lease (:meth:`BaseSessionCompute.sync_session_slice`); without
+    ``session``, the slice loads the ORM row itself."""
+    rows = {"session": session} if session is not None else {}
+    if parent_metadata is not None:
+        rows["parent_metadata"] = parent_metadata
     return compute.sync_session_slice(
         session_id, read_path if read_path is not None else path, limits=limits, timeline_since=timeline_since,
-        verified_final_refs=verified_final_refs, get_input_origins=get_input_origins,
+        verified_final_refs=verified_final_refs, get_input_origins=get_input_origins, **rows,
     )
 
 
@@ -369,8 +378,10 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
     updated, and with ``refresh_parent`` the parent of a subagent), and read the items the
     broadcasts send. Updates the given rows in place. ``new_contents`` holds the text the slice
     stored for its new lines (``LiveSyncUpdates.new_contents``): only their metadata are read
-    back. The caller sets ``refresh_parent`` from :func:`parent_changed_by_slice`. Without it,
-    ``parent_session`` stays as passed: only the availability gate reads it."""
+    back. The caller sets ``refresh_parent`` from :func:`parent_changed_by_slice`: the parent row
+    is then read again, every field (it may be the narrow row of :func:`_locked_slice`). Without
+    it, ``parent_session`` stays as passed: only the availability gate reads it (its ``id`` and
+    ``unavailable_reason``)."""
     # ``session`` still holds the row as it was before the slice.
     counted_before = counts_in_project(session)
     # Each refresh is one prepared statement (``twicc.core.prepared_models``): the slice runs it every time.
@@ -388,7 +399,8 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
         if new_items and modified_line_nums:
             updated_metadata = session_items_metadata(session.id, modified_line_nums)
     if is_subagent and parent_session and refresh_parent:
-        prepared_refresh(parent_session)
+        # Every field, the deferred ones of a narrow row included (a refresh reloads the loaded ones only).
+        prepared_reload(parent_session)
     prepared_refresh(project)
     # A subagent never counts in its project's sessions or date: no recount for it.
     if not is_subagent:
@@ -415,9 +427,42 @@ def parent_changed_by_slice(parent_session: Session | None, updates: LiveSyncUpd
     )
 
 
+# The columns of a subagent's parent that a live slice uses before its reads after the slice: the
+# availability gate (``unavailable_reason``), the parent frame's gate (``hidden``, read again with
+# the row when the frame is sent) and the slice's ancestry (its native metadata row).
+PARENT_ROW_FIELDS = tuple(dict.fromkeys((*NATIVE_METADATA_FIELDS, "unavailable_reason", "hidden")))
+
+ParentFailure = Literal["unresolved", "missing"]
+
+
+def _read_slice_parent(parent_session_id: str | None) -> tuple[str | None, Session | None]:
+    """A subagent's root id (:func:`resolve_flat_parent_id`, ``None`` for an unresolved ancestry)
+    and its narrow row (:data:`PARENT_ROW_FIELDS`, other fields deferred; ``None`` when it is gone).
+
+    Prepared statements (``twicc.core.prepared_models``): one per ancestor for the root lookup,
+    one for the row. Never read a deferred field of the row: each one costs a query.
+    """
+    root_id = resolve_flat_parent_id(parent_session_id)
+    if root_id is None:
+        return None, None
+    return root_id, prepared_first_only(Session, root_id, PARENT_ROW_FIELDS)
+
+
+def _log_parent_failure(parsed: ParsedSessionFile, failure: ParentFailure) -> None:
+    if failure == "unresolved":
+        logger.debug("Skipping subagent %s: unresolved root ancestry", parsed.session_id)
+    else:
+        # Parent session not yet synced, skip for now
+        logger.debug(
+            f"Skipping subagent {parsed.session_id}: "
+            f"parent session {parsed.parent_session_id} not found"
+        )
+
+
 class LockedSlice(NamedTuple):
     """What :func:`_locked_slice` did, in order. A step that did not run leaves its fields at their default."""
-    session: Session | None  # ``None``: the session has no row yet, nothing else ran
+    # ``None``: the session has no row yet, or its parent failed (``parent_failure``); nothing else ran
+    session: Session | None
     project: Project | None = None
     # The project row was just created: the slice did not run, the caller announces the project first.
     project_created: bool = False
@@ -429,52 +474,78 @@ class LockedSlice(NamedTuple):
     reads: SliceReads | None = None
     # Raised by the reads after the slice: the caller raises it after the slice's committed steps.
     read_error: BaseException | None = None
+    # A subagent's parent, read first: its resolved root id (``None``: unresolved ancestry) and its
+    # row. The narrow row (``PARENT_ROW_FIELDS``) once the session row is found, every field for the
+    # creation path (the new row links to it).
+    parent_root_id: str | None = None
+    parent_session: Session | None = None
+    # Why a subagent's slice stopped before its session read: no resolved root, or no root row.
+    parent_failure: ParentFailure | None = None
 
 
 def _locked_slice(
     compute: BaseSessionCompute, session_id: str, project_id: str, path: Path, line_limit: int,
     timeline_since, verified_final_refs, get_input_origins, read_path: Path | None,
-    parent_session: Session | None, is_subagent: bool,
+    parent_session_id: str | None, is_subagent: bool,
     committed: Callable[[Session, LiveSyncResult], None],
 ) -> LockedSlice:
-    """The locked database work of a live slice of a known session, in one call on the writer's worker.
+    """The locked database work of a live slice, in one call on the writer's worker.
 
-    In order: the session read, the project registration (its database half), the slice and the
-    reads after it (:func:`_read_after_slice`). Each was its own hop from the event loop to a
-    thread and back (about 1.4 ms each, writer lock held). It stops after a step whose outcome
-    needs the event loop before the next one: no session row (the creation path), or a project
-    row just created (announced before the slice). ``committed`` gets the slice's session (as
-    it was before the slice) and result as soon as the slice committed, before the reads: it
-    records the committed provider facts on the event loop, which a slow read cannot delay. A
-    failed read is returned, not raised: the slice committed, its follow-up runs first.
+    In order: for a subagent, its root's resolution and row (from ``parent_session_id``, the
+    parent its file names); the session read, the project registration (its database half), the
+    slice and the reads after it (:func:`_read_after_slice`). Each was its own hop from the event
+    loop to a thread and back (about 1.4 ms each, writer lock held). It stops after a step whose
+    outcome needs the event loop before the next one: a subagent without a resolved root or a
+    root row (before any write), no session row (the creation path), or a project row just
+    created (announced before the slice). ``committed`` gets the slice's session (as it was
+    before the slice) and result as soon as the slice committed, before the reads: it records the
+    committed provider facts on the event loop, which a slow read cannot delay. A failed read is
+    returned, not raised: the slice committed, its follow-up runs first.
+
+    The slice gets the session row read here (a copy: this one stays the row before the slice)
+    and the parent's native metadata row: nothing writes either between their read and the slice
+    start, under the same lease.
     """
+    parent = root_id = None
+    if is_subagent:
+        root_id, parent = _read_slice_parent(parent_session_id)
+        if root_id is None:
+            return LockedSlice(None, parent_failure="unresolved")
+        if parent is None:
+            return LockedSlice(None, parent_root_id=root_id, parent_failure="missing")
     try:
         session = prepared_get(Session, session_id)
     except Session.DoesNotExist:
-        return LockedSlice(None)
+        # The creation path links the new row to its parent: the whole row, as a full read gave it.
+        return LockedSlice(None, parent_root_id=root_id,
+                           parent_session=None if parent is None else prepared_get(Session, parent.pk))
     project, project_created, _adopted = register_project_db_only(project_id)
     project_had_no_directory = not project.directory
     if project_created:
-        return LockedSlice(session, project, True, project_had_no_directory)
+        return LockedSlice(session, project, True, project_had_no_directory,
+                           parent_root_id=root_id, parent_session=parent)
     old_title = session.title
     bounded = session.compute_version == compute.compute_version
     limit = line_limit if bounded else 500
     result = _sync_live_session_items(compute, session.id, path, LiveSyncLimits(limit), timeline_since,
                                       verified_final_refs, get_input_origins,
-                                      **({"read_path": read_path} if read_path is not None else {}))
+                                      **({"read_path": read_path} if read_path is not None else {}),
+                                      session=copy.copy(session),
+                                      parent_metadata=None if parent is None else native_metadata_row(parent))
     # The reads below refresh ``session`` in place: the hook gets the row as it was before the slice.
     committed(copy.copy(session), result)
     # As between two hops: never read inside a transaction the slice left open.
     close_if_broken()
     updates = result.updates
     try:
-        reads = _read_after_slice(session, project, parent_session, updates.new_line_nums,
+        reads = _read_after_slice(session, project, parent, updates.new_line_nums,
                                   updates.modified_line_nums, is_subagent, dict(updates.new_contents),
-                                  refresh_parent=parent_changed_by_slice(parent_session, updates))
+                                  refresh_parent=parent_changed_by_slice(parent, updates))
     except BaseException as error:  # noqa: BLE001 - raised by the caller, after the committed steps
         return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result,
-                           read_error=error)
-    return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result, reads)
+                           read_error=error, parent_root_id=root_id, parent_session=parent)
+    return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result, reads,
+                       parent_root_id=root_id, parent_session=parent)
 
 
 async def broadcast_message(channel_layer, message: dict) -> None:
@@ -1010,24 +1081,21 @@ class BaseSessionsWatcher:
         # The parent row went out in this slice's frames: the title broadcasts below skip it.
         parent_sent = False
 
-        # For subagents, verify parent session exists
+        # For subagents, verify parent session exists. A live slice reads it in its locked hop
+        # (``_locked_slice``), before anything else; a deleted file in two hops of its own.
         parent_session: Session | None = None
-        if is_subagent:
-            root_id = await sync_to_async(resolve_flat_parent_id)(parsed.parent_session_id)
-            if root_id is None:
-                logger.debug("Skipping subagent %s: unresolved root ancestry", parsed.session_id)
-                return SessionChangeResult('failed')
-            parsed.parent_session_id = root_id
-            parent_session = await get_session_by_id(parsed.parent_session_id)
-            if parent_session is None:
-                # Parent session not yet synced, skip for now
-                logger.debug(
-                    f"Skipping subagent {parsed.session_id}: "
-                    f"parent session {parsed.parent_session_id} not found"
-                )
-                return SessionChangeResult('failed')
 
         if change_type == Change.deleted:
+            if is_subagent:
+                root_id = await sync_to_async(resolve_flat_parent_id)(parsed.parent_session_id)
+                if root_id is None:
+                    _log_parent_failure(parsed, "unresolved")
+                    return SessionChangeResult('failed')
+                parsed.parent_session_id = root_id
+                parent_session = await get_session_by_id(parsed.parent_session_id)
+                if parent_session is None:
+                    _log_parent_failure(parsed, "missing")
+                    return SessionChangeResult('failed')
             # File deleted - mark as stale
             session = await get_session_by_id(parsed.session_id)
             if session and not session.stale:
@@ -1081,9 +1149,16 @@ class BaseSessionsWatcher:
             locked = await run_compute_sync(
                 _locked_slice, compute, parsed.session_id, parsed.project_id, path, self._line_limits.get(path, 500),
                 self.timeline_since, manager.timeline_verified_message_refs(parsed.session_id),
-                lambda: manager.timeline_input_origins(parsed.session_id), read_path, parent_session, is_subagent,
-                committed,
+                lambda: manager.timeline_input_origins(parsed.session_id), read_path,
+                parsed.parent_session_id if is_subagent else None, is_subagent, committed,
             )
+        if is_subagent:
+            if locked.parent_root_id is not None:
+                parsed.parent_session_id = locked.parent_root_id
+            if locked.parent_failure is not None:
+                _log_parent_failure(parsed, locked.parent_failure)
+                return SessionChangeResult('failed')
+            parent_session = locked.parent_session
         session = locked.session
 
         if session is None:

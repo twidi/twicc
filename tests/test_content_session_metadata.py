@@ -305,8 +305,9 @@ def storage_epochs(session_id):
     pytest.param('root', False, 7, id='root-unchanged'),
     pytest.param('child', False, 8, id='child-unchanged'),
     pytest.param('root', True, 10, id='root-changed'),
-    # The changed child's own certificate spares its plaintext probe.
-    pytest.param('child', True, 12, id='child-changed'),
+    # The changed child's own certificate spares its plaintext probe. Its new ancestry walks the root
+    # row read before the save (``writes_only_these``): no second read of it.
+    pytest.param('child', True, 11, id='child-changed'),
 ])
 def test_lifecycle_change_budget(target, changed, budget, django_assert_num_queries):
     from django.db import transaction

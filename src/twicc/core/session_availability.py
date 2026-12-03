@@ -64,11 +64,11 @@ def session_unavailable_reason(session: Session, *, parent: Session | None = Non
     if parent is not None and parent.pk == session.parent_session_id:
         return parent.unavailable_reason
     from twicc.core.models import Session
+    from twicc.core.prepared_models import prepared_first_values
 
-    return (
-        Session.objects.filter(pk=session.parent_session_id)
-        .values_list("unavailable_reason", flat=True).first()
-    )
+    # One prepared statement (``twicc.core.prepared_models``): ``values_list(...).first()``.
+    row = prepared_first_values(Session, session.parent_session_id, ("unavailable_reason",))
+    return None if row is None else row[0]
 
 
 async def asession_unavailable_reason(session: Session, *, parent: Session | None = None) -> str | None:

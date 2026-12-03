@@ -14,8 +14,16 @@ class SourceKey(NamedTuple):
     incarnation: str
 
 
+# The parent columns :func:`~twicc.providers.live_aggregates.session_contribution` reads.
+_PARENT_FIELDS = (
+    'id', 'storage_incarnation', 'project_id', 'provider', 'parent_session_id',
+    'type', 'hidden', 'created_at', 'user_message_count',
+)
+
+
 def _native_root(state, states):
     from twicc.core.models import Session, SessionType
+    from twicc.core.prepared_models import prepared_first_only
     from twicc.providers.live_aggregates import session_contribution
 
     visited = set()
@@ -25,10 +33,8 @@ def _native_root(state, states):
             return SourceKey(state.session_id, state.storage_incarnation)
         parent = states.get(state.parent_session_id)
         if parent is None:
-            row = Session.objects.filter(pk=state.parent_session_id).only(
-                'id', 'storage_incarnation', 'project_id', 'provider', 'parent_session_id',
-                'type', 'hidden', 'created_at', 'user_message_count',
-            ).first()
+            # One prepared statement (``twicc.core.prepared_models``): the row ``.only(...).first()`` loads.
+            row = prepared_first_only(Session, state.parent_session_id, _PARENT_FIELDS)
             parent = session_contribution(row) if row is not None else None
         state = parent
     return None

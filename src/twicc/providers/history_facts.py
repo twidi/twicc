@@ -15,6 +15,7 @@ from django.db.models import Q
 
 from twicc.core.content_storage.readers import effective_current, load_current
 from twicc.core.models import HistoryFactKind, Session, SessionHistoryFact, SessionItem
+from twicc.core.prepared_models import prepared_first_only
 from twicc.core.prepared_queries import PreparedModels, PreparedValues
 from twicc.providers.helpers import get_provider_helpers
 
@@ -313,11 +314,16 @@ def slice_readiness():
         _slice_readiness.reset(token)
 
 
+_READINESS_FIELDS = ("provider", "compute_version")
+
+
 def _readiness_session(session_id: str) -> Session | None:
     memo = _slice_readiness.get()
     if memo is not None and session_id in memo:
         return memo[session_id]
-    session = Session.objects.only("provider", "compute_version").filter(id=session_id).first()
+    # One prepared statement (``twicc.core.prepared_models``): the row the QuerySet
+    # ``Session.objects.only("provider", "compute_version").filter(id=session_id).first()`` loads.
+    session = prepared_first_only(Session, session_id, _READINESS_FIELDS)
     if memo is not None and session is not None:
         memo[session_id] = session
     return session

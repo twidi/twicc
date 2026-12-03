@@ -16,6 +16,7 @@ from twicc.core.content_storage.policy import COLD_FIELDS, CONTENT_STORAGE_VERSI
 from twicc.core.content_storage.types import RootDecision, RootStorageSnapshot, SessionPromotionSnapshot
 from twicc.core.content_storage.session_policy import resolve_content_decisions
 from twicc.core.models import ContentDictionary, Session, SessionItem, SessionItemContent
+from twicc.core.prepared_models import prepared_first_values
 from twicc.core.prepared_queries import PreparedList, PreparedUpdate, PreparedValues
 
 TREE_PAGE_SIZE = 128
@@ -246,6 +247,13 @@ def invalidate_roots(
                                   request_root_promotion(session_id, priority=priority))
 
 
+def _storage_state(session_id: str) -> dict | None:
+    """``Session.objects.filter(pk=session_id).values(*STORAGE_STATE_FIELDS).first()``, through one
+    prepared statement (``twicc.core.prepared_models``): ``None`` when the session is gone."""
+    row = prepared_first_values(Session, session_id, STORAGE_STATE_FIELDS)
+    return None if row is None else dict(zip(STORAGE_STATE_FIELDS, row, strict=True))
+
+
 def capture_plaintext_certificate(
     session_id: str, *, metadata: Mapping[str, Mapping | None] | None = None, storage_fields: Mapping | None = None,
 ) -> RootStorageSnapshot | None:
@@ -266,7 +274,7 @@ def capture_plaintext_certificate(
         return None
     fields = storage_fields
     if fields is None:
-        fields = Session.objects.filter(pk=session_id).values(*STORAGE_STATE_FIELDS).first()
+        fields = _storage_state(session_id)
     if (fields is None or not fields['storage_incarnation']
             or fields['content_storage_version'] != CONTENT_STORAGE_VERSION
             or fields['content_state_epoch'] is None
@@ -332,7 +340,7 @@ def certify_probed_plaintext_session(session_id: str) -> bool:
     _require_writer_transaction()
     if not _certificate_counts(session_id):
         return False
-    fields = Session.objects.filter(pk=session_id).values(*STORAGE_STATE_FIELDS).first()
+    fields = _storage_state(session_id)
     if (fields is None or not fields['storage_incarnation']
             or fields['content_storage_version'] != CONTENT_STORAGE_VERSION
             or fields['content_state_epoch'] is None):

@@ -1,6 +1,7 @@
-"""``Model.refresh_from_db()`` and ``Model.save(update_fields=...)`` through prepared statements.
+"""``Model.refresh_from_db()``, ``Model.save(update_fields=...)`` and point reads by primary key
+(``get``, ``first``, ``values_list(...).first()``, ``only(...).first()``) through prepared statements.
 
-Both run, on hot paths, the same statement for every call: Django builds and compiles it each time
+All run, on hot paths, the same statement for every call: Django builds and compiles it each time
 (``twicc.core.prepared_queries``). These helpers run the statement Django would run, compiled once
 per model (and field set) and thread, and change the instance as Django does. Any case outside the
 plain one is left to Django itself: a refresh with deferred fields or an overridden
@@ -14,10 +15,12 @@ from django.db import router
 from django.db.models import Model, signals
 from django.db.models.query import MAX_GET_RESULTS
 
-from twicc.core.prepared_queries import PreparedModels, PreparedUpdate
+from twicc.core.prepared_queries import PreparedModels, PreparedUpdate, PreparedValues
 
 _ROWS: dict[type[Model], PreparedModels] = {}
 _SAVES: dict[tuple[type[Model], tuple[str, ...]], PreparedUpdate] = {}
+_FIRST_VALUES: dict[tuple[type[Model], tuple[str, ...]], PreparedValues] = {}
+_FIRST_ONLY: dict[tuple[type[Model], tuple[str, ...]], PreparedModels] = {}
 _MODEL_SAVE_STEPS = ('save', 'save_base', '_save_table', '_do_update')
 
 
@@ -46,6 +49,56 @@ def prepared_get[M: Model](model: type[M], pk: str | int) -> M:
     return found[0]
 
 
+def prepared_first[M: Model](model: type[M], pk: str | int) -> M | None:
+    """``model.objects.filter(pk=pk).first()``: every field loaded, ``None`` when the row is gone.
+
+    The row :func:`prepared_get` loads (a primary key matches one row at most).
+    """
+    try:
+        return prepared_get(model, pk)
+    except model.DoesNotExist:
+        return None
+
+
+def _first(queryset):
+    """The QuerySet ``QuerySet.first()`` reads: ordered by the primary key when it has no ordering, one row."""
+    return (queryset if queryset.ordered else queryset.order_by('pk'))[:1]
+
+
+def prepared_first_values(model: type[Model], pk: str | int, names: tuple[str, ...]) -> tuple | None:
+    """``model.objects.filter(pk=pk).values_list(*names).first()``: the row's values, ``None`` when it is gone.
+
+    The same statement and converters, compiled once per model, field names and thread. A key of
+    another type than the model's (``None``, an int for a text key) is left to Django.
+    """
+    if not isinstance(pk, type(_pk_sample(model))):
+        return model._default_manager.filter(pk=pk).values_list(*names).first()
+    rows = _FIRST_VALUES.get((model, names))
+    if rows is None:
+        rows = _FIRST_VALUES.setdefault((model, names), PreparedValues(
+            lambda pk: _first(model._default_manager.filter(pk=pk).values_list(*names)), pk=_pk_sample(model),
+        ))
+    found = rows(pk=pk)
+    return found[0] if found else None
+
+
+def prepared_first_only[M: Model](model: type[M], pk: str | int, names: tuple[str, ...]) -> M | None:
+    """``model.objects.filter(pk=pk).only(*names).first()``: the other fields deferred, ``None`` when gone.
+
+    The same statement and converters, compiled once per model, field names and thread. A key of
+    another type than the model's is left to Django.
+    """
+    if not isinstance(pk, type(_pk_sample(model))):
+        return model._default_manager.filter(pk=pk).only(*names).first()
+    rows = _FIRST_ONLY.get((model, names))
+    if rows is None:
+        rows = _FIRST_ONLY.setdefault((model, names), PreparedModels(
+            model, lambda pk: _first(model._default_manager.filter(pk=pk).only(*names)), pk=_pk_sample(model),
+        ))
+    found = rows(pk=pk)
+    return found[0] if found else None
+
+
 def prepared_refresh(instance: Model) -> None:
     """``instance.refresh_from_db()``: every field reloaded, relation caches cleared, ``DoesNotExist`` if gone."""
     model = type(instance)
@@ -53,6 +106,25 @@ def prepared_refresh(instance: Model) -> None:
             or instance.get_deferred_fields() or not isinstance(instance.pk, type(_pk_sample(model)))):
         instance.refresh_from_db()
         return
+    _load_every_field(instance)
+
+
+def prepared_reload(instance: Model) -> None:
+    """``instance.refresh_from_db(fields=<every concrete field>)``: every field reloaded, the deferred
+    ones included (a plain refresh reloads only the loaded fields of an instance with deferred ones).
+    Relation caches cleared, ``DoesNotExist`` if gone. Same result as :func:`prepared_refresh` for an
+    instance without deferred fields."""
+    model = type(instance)
+    if (model.refresh_from_db is not Model.refresh_from_db or instance.pk is None
+            or not isinstance(instance.pk, type(_pk_sample(model)))):
+        instance.refresh_from_db(fields=[field.attname for field in model._meta.concrete_fields])
+        return
+    _load_every_field(instance)
+
+
+def _load_every_field(instance: Model) -> None:
+    """Load the row of ``instance`` into it as ``refresh_from_db()`` does, every concrete field."""
+    model = type(instance)
     loaded = prepared_get(model, instance.pk)
     instance._prefetched_objects_cache = {}
     for field in model._meta.fields:

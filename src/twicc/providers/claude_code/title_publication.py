@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager, contextmanager
 from threading import Lock
 from typing import Any, NamedTuple
 
+from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.thread_lanes import thread_lane_task
 
 from .title_control import TitleControlError, rename_running_session
@@ -531,14 +532,20 @@ def _restore_observations(records):
     return tuple(TitleObservation(SourceCursor(*record[0]), *record[1:]) for record in records)
 
 
-def _current_observations(records):
+def _identity_rows(ids):
     from twicc.core.models import Session
-    identities = {
-        row['id']: (row['storage_incarnation'], row['history_epoch'])
-        for row in Session.objects.filter(id__in={r.cursor.source_session_id for r in records}).values(
-            'id', 'storage_incarnation', 'history_epoch',
-        )
-    }
+    return Session.objects.filter(id__in=ids).values_list('id', 'storage_incarnation', 'history_epoch')
+
+
+# The source identities of a slice's title observations, compiled once per count (``twicc.core.prepared_queries``).
+_IDENTITIES = PreparedValues(_identity_rows, ids=PreparedList(str))
+
+
+def _current_observations(records):
+    ids = {r.cursor.source_session_id for r in records}
+    # Another key type than the compiled shape's: the QuerySet prepares it.
+    rows = _IDENTITIES(ids=ids) if all(isinstance(i, str) for i in ids) else _identity_rows(ids)
+    identities = {identity: (incarnation, epoch) for identity, incarnation, epoch in rows}
     return tuple(r for r in records if identities.get(r.cursor.source_session_id) == r.cursor[1:3])
 
 

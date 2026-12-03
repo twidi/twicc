@@ -1,6 +1,7 @@
 """Explicit transaction-owned lifecycle writes and post-commit promotion wakeups."""
 
 import logging
+from collections import ChainMap
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,8 +41,14 @@ def request_root_promotion(session_id: str, *, priority: WritePriority | None = 
 
 
 @contextmanager
-def lifecycle_change(session_ids: Iterable[str], *, defer_plaintext_inspection: bool = False):
-    """Invalidate changed lifecycle metadata and both native roots in the actual write transaction."""
+def lifecycle_change(session_ids: Iterable[str], *, defer_plaintext_inspection: bool = False,
+                     writes_only_these: bool = False):
+    """Invalidate changed lifecycle metadata and both native roots in the actual write transaction.
+
+    ``writes_only_these``: the block writes no row but the ``session_ids`` ones. The ancestors read
+    before it are then still current after it, in the same transaction: the new state of the changed
+    rows walks them again without a read (a new ancestor is still read).
+    """
     with transaction.atomic():
         ids = tuple(set(session_ids))
         before_rows = load_native_metadata(ids)
@@ -63,8 +70,11 @@ def lifecycle_change(session_ids: Iterable[str], *, defer_plaintext_inspection: 
                    or any(before[sid][field] != after[sid][field] for field in LIFECYCLE_FIELDS)}
         if not changed:
             return
-        # The new state is read after the write, with the fresh ancestors of the changed rows.
-        after_rows = load_native_metadata(changed, known=after_rows)
+        # The new state is read after the write, with the fresh ancestors of the changed rows. The
+        # changed rows are always in ``after_rows``: only their ancestors can come from ``before_rows``.
+        after_rows = load_native_metadata(
+            changed, known=ChainMap(after_rows, before_rows) if writes_only_these else after_rows,
+        )
         roots = {root or sid for sid, root in native_root_ids(changed, metadata=after_rows).items()}
         for session_id in changed:
             roots.add(old_roots[session_id])
@@ -119,7 +129,8 @@ def update_lifecycle(queryset, *, defer_plaintext_inspection: bool = False, **up
 
 def save_lifecycle(session, *, update_fields=None) -> None:
     """Save a model lifecycle mutation without changing unrelated save behavior."""
-    with lifecycle_change([session.id]):
+    # The save writes its own row only.
+    with lifecycle_change([session.id], writes_only_these=True):
         # Through one prepared statement (``twicc.core.prepared_models``) when it is a plain one.
         if not prepared_save(session, update_fields):
             session.save(update_fields=update_fields)

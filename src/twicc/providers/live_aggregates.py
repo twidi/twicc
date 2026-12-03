@@ -9,6 +9,7 @@ from django.db import connection
 
 from twicc.core.enums import ItemKind
 from twicc.core.models import Session, SessionItem
+from twicc.core.prepared_models import prepared_first, prepared_first_values
 from twicc.core.prepared_queries import PreparedList, PreparedValues
 
 COST_QUANTUM = Decimal("0.000001")
@@ -105,7 +106,8 @@ def changed_roots(before_items, after_items, before_sessions, after_sessions) ->
         for states in (before, after):
             state = states.get(sid)
             if state is None:
-                row = Session.objects.filter(pk=sid).first()
+                # One prepared statement (``twicc.core.prepared_models``): the row ``.first()`` loads.
+                row = prepared_first(Session, sid)
                 state = session_contribution(row) if row is not None else None
             if state is not None and (root := _native_root(state, states)) is not None:
                 roots.add(root.session_id)
@@ -127,7 +129,8 @@ def apply_message_count_changes(before_items, after_items) -> frozenset[str]:
     crossed = set()
     for sid, delta in counts.items():
         if delta:
-            current = Session.objects.filter(pk=sid).values_list('user_message_count', flat=True).first()
+            row = prepared_first_values(Session, sid, ('user_message_count',))
+            current = None if row is None else row[0]
             if current is not None:
                 count = max(0, current + delta)
                 Session.objects.filter(pk=sid).update(user_message_count=count)
