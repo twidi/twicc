@@ -1459,6 +1459,14 @@ class BaseSessionsWatcher:
         """
         return await get_session_by_id(parsed.session_id)
 
+    def _source_size_read_with(self, path: Path, session: Session, stat_path: Path) -> int | None:
+        """The size of ``stat_path`` a provider already read for this event, after reading ``session``.
+
+        ``session`` is the read :meth:`_existing_session` just returned. ``None``: no such read, so
+        the caller reads the size itself.
+        """
+        return None
+
     async def _prefetch_slice_contents(
         self, session: Session, path: Path, read_path: Path | None, size: int | None,
     ) -> None:
@@ -1494,7 +1502,10 @@ class BaseSessionsWatcher:
         if change_type != Change.deleted:
             session = await self._existing_session(path, parsed)
             if session is not None and session.last_offset:
-                size = (await asyncio.to_thread((read_path if read_path is not None else path).stat)).st_size
+                stat_path = read_path if read_path is not None else path
+                size = self._source_size_read_with(path, session, stat_path)
+                if size is None:
+                    size = (await asyncio.to_thread(stat_path.stat)).st_size
                 if path in self._replaced_paths or size < session.last_offset:
                     if path not in self._replaced_paths:
                         # Initial sync can precede the watcher's first snapshot.

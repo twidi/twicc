@@ -116,6 +116,13 @@ class _PreparationAttempt(NamedTuple):
     stop: threading.Event
 
 
+class _CheckedSize(NamedTuple):
+    """The source size the rewrite check read, right after reading ``session``."""
+    session: Session
+    stat_path: Path
+    size: int
+
+
 class CodexSessionsWatcher(BaseSessionsWatcher):
     """File watcher for Codex's ``<codex home>/sessions/`` layout.
 
@@ -143,6 +150,9 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         self._association_sessions: dict[Path, Session] = {}
         # The session the rewrite check read for the event in progress, reused before the lock.
         self._checked_sessions: dict[Path, Session] = {}
+        # The source size the same check read after that session, reused by the truncation check
+        # and the prefetch before the lock (no second stat).
+        self._checked_sizes: dict[Path, _CheckedSize] = {}
         self._prepared: dict[Path, PreparedRollout] = {}
         self._active_prepared: set[Path] = set()
         self._preparations: dict[Path, asyncio.Task] = {}
@@ -493,6 +503,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
         if reopening:
             self._association_sessions.clear()
             self._checked_sessions.clear()
+            self._checked_sizes.clear()
             self._physical_sources.clear()
             self._needs_resolution.clear()
 
@@ -570,8 +581,9 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
                 )
                 future = asyncio.get_running_loop().create_future()
                 event_token = self._queue.event_token(path)
-                # The repair writes the session row: the next read must be fresh.
+                # The repair writes the session row: the next read must be fresh (and its size too).
                 self._checked_sessions.pop(path, None)
+                self._checked_sizes.pop(path, None)
                 if not await submit_async_job(ReconcileCodexSourceJob(Provider.CODEX, payload, future)):
                     # Obsolete evidence admits catch-up through the writer.
                     # A stable conflict has no new event and must settle.
@@ -598,12 +610,21 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
             return result
         finally:
             self._checked_sessions.pop(path, None)
+            self._checked_sizes.pop(path, None)
             gate.release()
 
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         # Kept for the event in progress only: the same session, read moments ago.
         session = self._checked_sessions.pop(path, None)
         return session if session is not None else await super()._existing_session(path, parsed)
+
+    def _source_size_read_with(self, path: Path, session: Session, stat_path: Path) -> int | None:
+        # Only with the very session read it followed, and for the same file: a fresh session
+        # read (after a repair) or another read path (a new preparation) reads its own size.
+        checked = self._checked_sizes.pop(path, None)
+        if checked is None or checked.session is not session or checked.stat_path != stat_path:
+            return None
+        return checked.size
 
     def _wake_after_gate(
         self, session_id: str, path: Path, gate: asyncio.Lock, target: _GateWakeTarget,
@@ -675,10 +696,12 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
              or (path in self._prepared and (session.stale or session.unavailable_reason == 'rollout_missing')))
                 and logical_rollout_path(Path(stored_path)) == logical_rollout_path(Path(parsed.file_path))):
             self._association_sessions[path] = session
+        stat_path = read_path if read_path is not None else path
         try:
-            size = (read_path if read_path is not None else path).stat().st_size
+            size = stat_path.stat().st_size
         except OSError:
             return False
+        self._checked_sizes[path] = _CheckedSize(session, stat_path, size)
         rewritten = size < session.last_offset or path in self._replaced_paths
         if not rewritten and parsed.compute_ready_on_create and session.id not in self._paginated_in_db:
             try:
