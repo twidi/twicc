@@ -13,6 +13,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import AgentLink, Session, SessionType
 from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.compute_base import BaseSessionCompute
+from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
 from twicc.providers.compute_work import ComputeWorkState
 from tests.test_background_compute_recovery import RecoveryCompute, versions
 
@@ -135,20 +136,45 @@ def test_offline_lines_on_member_of_current_root_compute_only_the_member(recover
 
 @pytest.mark.django_db(transaction=True)
 def test_recent_member_of_current_root_waits_for_its_source_age(recovery_runtime, monkeypatch):
+    """The clocks are virtual (``tests.shifted_clock``): the member's source age is reached when the test
+    advances them, never while the coordinator starts or the machine is loaded."""
+    from tests.shifted_clock import ShiftedClock, run_shifted
+
     path, _ = recovery_runtime
     current_tree(path)
-    reset_offline_member(time.time() - 28.5)
+    clock = ShiftedClock()
+    monkeypatch.setattr(background, 'time', clock)
+    reset_offline_member(clock.time())
     admitted = record_admitted(monkeypatch)
+    waits = []
+    idle = asyncio.Event()
+    ordinary_wait = background.wait_any
+
+    async def recorded_wait(sources, timeout=None):
+        waits.append(timeout)
+        # A status poll lasts COMPUTE_STATUS_POLL_SECONDS; any longer wait is the idle one.
+        if timeout is None or timeout > 1:
+            idle.set()
+        await ordinary_wait(sources, timeout)
+    monkeypatch.setattr(background, 'wait_any', recorded_wait)
 
     async def scenario(task, work_state):
-        await asyncio.sleep(.5)
-        assert not task.done()
+        idle_wait = asyncio.create_task(idle.wait())
+        try:
+            await asyncio.wait((task, idle_wait), timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            idle_wait.cancel()
+        assert idle.is_set() and not task.done()
         assert work_state.has_pending()
         assert versions(path)['faulty'] is None
-        await asyncio.wait_for(task, 6)
+        # The coordinator sleeps until the member's source-age deadline.
+        assert waits[-1] is not None
+        assert COMPUTE_MIN_SOURCE_AGE_SECONDS / 2 < waits[-1] <= COMPUTE_MIN_SOURCE_AGE_SECONDS
+        clock.advance(COMPUTE_MIN_SOURCE_AGE_SECONDS + 1)
+        await asyncio.wait_for(task, 10)
         assert not work_state.has_pending()
 
-    asyncio.run(run_coordinator(scenario))
+    run_shifted(run_coordinator(scenario), clock)
     assert versions(path) == {'faulty': 123, 'healthy': 123}
     assert admitted == ['faulty']
     assert root_row(path) == (123, ROOT_UPDATED_AT)

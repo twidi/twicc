@@ -1170,12 +1170,17 @@ def test_unavailable_recovery_reads_one_page_and_advances_past_blocked_roots(
 
 @pytest.mark.django_db(transaction=True)
 def test_codex_source_age_deadline_wakes_without_notification(codex_recovery_runtime, monkeypatch):
+    """The clocks are virtual (``tests.shifted_clock``): the source age is reached when the test advances
+    them, never while the coordinator starts or the machine is loaded."""
     import sqlite3
-    import time
     from contextlib import closing
+    from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
+    from tests.shifted_clock import ShiftedClock, run_shifted
     path, _ = codex_recovery_runtime
+    clock = ShiftedClock()
+    monkeypatch.setattr(background_compute, 'time', clock)
     with closing(sqlite3.connect(path)) as database:
-        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (time.time() - 29,))
+        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (clock.time(),))
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
     monkeypatch.setattr(background_compute, 'sync_to_async', background.sync_to_async)
@@ -1186,23 +1191,52 @@ def test_codex_source_age_deadline_wakes_without_notification(codex_recovery_run
         db_writer.start_db_writer()
         ctx = background.ComputeContext(Provider.CODEX, 123, f'{__name__}:CodexRecoveryCompute')
         owner = CodexComputeCoordinator(ctx, asyncio.Event(), work_state=state)
-        owner.prepare_candidate = lambda candidate: _prepared(candidate.session_id)
+        admitted = []
+
+        def prepare(candidate):
+            admitted.append(candidate.session_id)
+            return _prepared(candidate.session_id)
+        owner.prepare_candidate = prepare
+        # Each selection's next deadline, and the coordinator's first wait for an event: its idle wait.
+        deadlines = []
+        select = owner._select_candidate
+
+        async def recorded_select():
+            selection = await select()
+            deadlines.append(selection[3])
+            return selection
+        owner._select_candidate = recorded_select
+        idle = asyncio.Event()
+        get = owner.events.get
+
+        async def recorded_get():
+            idle.set()
+            return await get()
+        owner.events.get = recorded_get
         task = asyncio.create_task(owner.run())
         try:
-            await asyncio.wait_for(owner.initial_done.wait(), 2)
+            await asyncio.wait_for(owner.initial_done.wait(), 10)
+            await asyncio.wait_for(idle.wait(), 10)
+            assert admitted == []
             assert versions(path)['faulty'] is None
             assert state.has_pending()
-            async with asyncio.timeout(6):
+            # The idle wait ends at the source-age deadline.
+            assert deadlines[-1] is not None
+            assert COMPUTE_MIN_SOURCE_AGE_SECONDS / 2 < deadlines[-1] - clock.monotonic() <= COMPUTE_MIN_SOURCE_AGE_SECONDS
+            # The source age is reached: no notification, only the deadline admits the session.
+            clock.advance(COMPUTE_MIN_SOURCE_AGE_SECONDS + 1)
+            async with asyncio.timeout(10):
                 while versions(path)['faulty'] != 123 or state.has_pending():
                     if task.done():
                         await task
                     await asyncio.sleep(.01)
             assert not task.done()
+            assert admitted == ['faulty']
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await db_writer.stop_db_writer()
-    asyncio.run(run())
+    run_shifted(run(), clock)
 
 
 @pytest.mark.django_db(transaction=True)

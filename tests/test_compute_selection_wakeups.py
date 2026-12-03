@@ -54,20 +54,42 @@ pytest_plugins = ['tests.test_background_compute_recovery']
 
 @pytest.mark.django_db(transaction=True)
 def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeypatch):
+    """Once only a recent root remains, the coordinator sleeps until its source-age deadline: one wait whose
+    timeout is that deadline, no session read meanwhile. The deadline alone then admits the root.
+
+    The clocks are virtual (``tests.shifted_clock``): the deadline passes when the test advances them, never
+    while the worker starts or the machine is loaded."""
     from contextlib import closing
     import sqlite3
     from django.db import connection
+    from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
     from twicc.providers.compute_work import ComputeWorkState
     from twicc.providers import db_writer
+    from tests.shifted_clock import ShiftedClock, run_shifted
     from tests.test_background_compute_recovery import versions
 
     path, _ = recovery_runtime
+    clock = ShiftedClock()
+    monkeypatch.setattr(background, 'time', clock)
+    # Changed just now: recent for COMPUTE_MIN_SOURCE_AGE_SECONDS of the frozen wall clock.
     with closing(sqlite3.connect(path)) as database:
-        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (time.time() - 28.5,))
+        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (clock.time(),))
         database.commit()
     reads = []
     ordinary = background.sync_to_async
     state = ComputeWorkState()
+    # Each coordinator wait: its timeout, and the session reads done before it started.
+    waits = []
+    parked = asyncio.Event()
+    ordinary_wait = background.wait_any
+
+    async def recorded_wait(sources, timeout=None):
+        waits.append((timeout, len(reads)))
+        # A status poll lasts COMPUTE_STATUS_POLL_SECONDS; any longer wait is the idle one.
+        if timeout is None or timeout > 1:
+            parked.set()
+        await ordinary_wait(sources, timeout)
+    monkeypatch.setattr(background, 'wait_any', recorded_wait)
 
     def reader(function):
         def read():
@@ -85,24 +107,35 @@ def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeyp
         db_writer.start_db_writer()
         ctx = background.ComputeContext(Provider.CLAUDE_CODE, 123, 'tests.test_background_compute_recovery:RecoveryCompute')
         task = asyncio.create_task(background.start_background_compute_task(ctx, asyncio.Event(), work_state=state))
+        parked_wait = asyncio.create_task(parked.wait())
         try:
-            async with asyncio.timeout(5):
-                while versions(path)['healthy'] != 123:
-                    await asyncio.sleep(.01)
-            await asyncio.sleep(.1)
-            before = len(reads)
-            await asyncio.sleep(.15)
-            assert len(reads) == before
+            # Generous: the first worker start of a test process starts its forkserver (tests.warm_spawn).
+            await asyncio.wait((task, parked_wait), timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            assert parked.is_set() and not task.done()
+            assert versions(path) == {'faulty': None, 'healthy': 123}
+            assert state.has_pending()
+            timeout, reads_before = waits[-1]
+            # The idle wait ends at the recent root's deadline, not at a poll.
+            assert timeout is not None
+            assert COMPUTE_MIN_SOURCE_AGE_SECONDS / 2 < timeout <= COMPUTE_MIN_SOURCE_AGE_SECONDS
+            # Nothing wakes it before the deadline: no new wait, no session read.
+            wait_count = len(waits)
+            await asyncio.sleep(.25)
+            assert len(waits) == wait_count
+            assert len(reads) == reads_before
             assert versions(path)['faulty'] is None
             assert state.has_pending()
-            await asyncio.wait_for(task, 6)
+            # The deadline passes: the root is admitted without any notification.
+            clock.advance(COMPUTE_MIN_SOURCE_AGE_SECONDS + 1)
+            await asyncio.wait_for(task, 10)
             assert versions(path) == {'faulty': 123, 'healthy': 123}
             assert not state.has_pending()
         finally:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            parked_wait.cancel()
+            await asyncio.gather(task, parked_wait, return_exceptions=True)
             await db_writer.stop_db_writer()
-    asyncio.run(run())
+    run_shifted(run(), clock)
 
 
 @pytest.mark.django_db(transaction=True)
