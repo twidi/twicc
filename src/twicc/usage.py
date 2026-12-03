@@ -9,35 +9,67 @@ fetching/parsing lives in each provider's module.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, time, timedelta, UTC
 from decimal import Decimal
 from pathlib import Path
 
 from twicc.core.ui_messages import ui_message_text
 from twicc.core.enums import Provider
-from twicc.core.models import SessionItem, UsageSnapshot
+from twicc.core.models import DailyActivity, SessionItem, UsageSnapshot
 
 
 # Duration of 30 days in seconds, for monthly cost projection.
 THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60
 
 
-def _sum_costs_since(provider: Provider, start: datetime) -> Decimal:
-    """Sum SessionItem costs for ``provider`` with timestamp >= ``start``.
+def _sum_costs_since(provider: Provider, start: datetime, end: datetime | None = None) -> Decimal:
+    """Sum SessionItem costs for ``provider`` with ``start <= timestamp`` (``< end`` when given).
+
+    The provider compares unindexed: SQLite (no ANALYZE) would otherwise start from every
+    session of the provider and probe ``idx_item_cost_session`` for each, a cost that grows
+    with the whole history. The window's timestamp range drives ``idx_item_cost_all`` instead.
 
     Returns ``Decimal(0)`` when no items match.
     """
     from django.db.models import Sum
 
+    from twicc.core.query_hints import unindexed
+
+    items = SessionItem.objects.filter(timestamp__gte=start, cost__isnull=False)
+    if end is not None:
+        items = items.filter(timestamp__lt=end)
     result = (
-        SessionItem.objects.filter(
-            session__provider=provider.value,
-            timestamp__gte=start,
-            cost__isnull=False,
-        )
+        items.alias(item_provider=unindexed("session__provider"))
+        .filter(item_provider=provider.value)
         .aggregate(total=Sum("cost"))
     )
     return result["total"] or Decimal(0)
+
+
+def _sum_costs_since_by_day(provider: Provider, start: datetime) -> Decimal:
+    """:func:`_sum_costs_since` without ``end``, its full UTC days read from the global daily rows.
+
+    The part of ``start``'s UTC day from ``start`` on is a raw sum. Every later day, with no upper
+    bound like the raw sum, comes from the global ``DailyActivity`` row of ``provider``, which holds
+    the same sum (same filter, same ``[00:00, next 00:00)`` UTC range). A missing row means no cost.
+    When ``start`` is exactly 00:00 UTC, its whole day comes from its row and no raw sum runs.
+    """
+    first_day = start.astimezone(UTC).date()
+    day_start = datetime.combine(first_day, time.min, tzinfo=UTC)
+    spent = Decimal(0)
+    if start > day_start:
+        first_day += timedelta(days=1)
+        spent = _sum_costs_since(provider, start, day_start + timedelta(days=1))
+    # The statistics consumer publishes these rows about 2 s after a change. They can stay below the
+    # raw sums after a restart, when the background compute fills the costs of lines written while the
+    # backend was down: a past day is published again only at its tree root's completion. Accepted: the
+    # usage panel does not need exact costs.
+    # One value per date: the consumer writes every global row of a date with the same values.
+    by_day = dict(
+        DailyActivity.objects.filter(project__isnull=True, provider=provider.value, date__gte=first_day)
+        .values_list("date", "cost")
+    )
+    return sum(by_day.values(), spent)
 
 
 def compute_period_costs(snapshot: UsageSnapshot) -> dict:
@@ -77,12 +109,16 @@ def compute_period_costs(snapshot: UsageSnapshot) -> dict:
     now = datetime.now(UTC)
     result: dict = {}
 
+    # The 5-hour window is shorter than a day: a raw sum. The 7-day window reads its full UTC days
+    # from the daily rows.
     periods = [
-        ("five_hour", snapshot.five_hour_resets_at, timedelta(hours=5), snapshot.five_hour_utilization),
-        ("seven_day", snapshot.seven_day_resets_at, timedelta(days=7), snapshot.seven_day_utilization),
+        ("five_hour", snapshot.five_hour_resets_at, timedelta(hours=5), snapshot.five_hour_utilization,
+         _sum_costs_since),
+        ("seven_day", snapshot.seven_day_resets_at, timedelta(days=7), snapshot.seven_day_utilization,
+         _sum_costs_since_by_day),
     ]
 
-    for key, resets_at, window, utilization in periods:
+    for key, resets_at, window, utilization, sum_costs in periods:
         if resets_at is None:
             result[key] = {
                 "spent": 0.0,
@@ -94,7 +130,7 @@ def compute_period_costs(snapshot: UsageSnapshot) -> dict:
             continue
 
         period_start = resets_at - window
-        spent = _sum_costs_since(Provider(snapshot.provider), period_start)
+        spent = sum_costs(Provider(snapshot.provider), period_start)
         spent_float = float(spent)
 
         # Time elapsed since period start
