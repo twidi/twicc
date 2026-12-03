@@ -608,7 +608,8 @@ def workflow(session_id: str, workflow_id: str) -> None:
 
 
 def wait_reply(session_id: str, *, from_line: int | None = None, since: str | None = None,
-               wait_token: str | None = None, timeout: float, want_text: bool = True, wait_background: bool = False) -> None:
+               wait_token: str | None = None, after_turn_id: str | None = None,
+               timeout: float, want_text: bool = True, wait_background: bool = False) -> None:
     """Block until confirmed logical completion, past the strict cursor.
 
     The initial confirmation interval is one second. Return the last relevant
@@ -661,6 +662,8 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
         emit_error(f"Error: --from-line must be >= 0 (got {from_line}).", code=1)
     if from_line is not None and since is not None:
         emit_error("Error: --from-line and --since name the same cursor; pass one.", code=1)
+    if after_turn_id is not None and (not after_turn_id or from_line is None or wait_token is not None):
+        emit_error("Error: --after-turn-id requires --from-line and cannot be used with --wait-token.", code=1)
     # Parsed here rather than inside the lookup below, for the same reason the
     # two checks above run first: a bad instant is a bad instant, not a session
     # that does not exist.
@@ -688,6 +691,7 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
         session_id, since_line_num=cursor, timeout=timeout, want_text=want_text,
         wait_background=wait_background,
         **({"wait_token": wait_token} if wait_token is not None else {}),
+        **({"after_turn_id": after_turn_id} if after_turn_id is not None else {}),
     )
     emit_json({"session_id": session_id, "reply": reply})
 

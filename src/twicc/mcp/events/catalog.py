@@ -9,6 +9,7 @@ from hashlib import sha256
 import orjson
 
 EVENT_NAME = "session.concluded"
+PROCESS_ENDED_EVENT = "process.ended"
 CAPABILITY_EXTENSION = "io.modelcontextprotocol/events"
 INVALID_PARAMS = -32602
 NOT_FOUND = -32011
@@ -94,6 +95,8 @@ EVENT_DEFINITION = {
         "properties": {
             "session_id": {"type": "string", "description": "Full id of the session."},
             "session_title": {"type": ["string", "null"], "description": "Session title, null when unknown."},
+            "history_epoch": {"type": "integer", "description": "Transcript numbering for the reply lines."},
+            "request_id": {"type": "string", "description": "Live request id, only for awaiting_user_input."},
             "request_type": {
                 "type": "string",
                 "description": "Only for awaiting_user_input: ask_user_question, tool_approval or hybrid_terminal.",
@@ -115,8 +118,17 @@ EVENT_DEFINITION = {
                 "properties": {
                     "outcome": {
                         "type": "string",
-                        "enum": ["replied", "awaiting_user_input", "provider_error", "ended"],
-                        "description": "Same values and meaning as the reply.outcome of session_wait_reply.",
+                        "enum": ["replied", "awaiting_user_input", "provider_error", "ended", "wait_failed"],
+                        "description": "Conclusion from the wait detector. wait_failed reports a detector failure.",
+                    },
+                    "error": {"type": "string", "description": "Optional detector diagnostic for wait_failed."},
+                    "logical_turn_id": {
+                        "type": "string",
+                        "description": "Logical turn id, when known. Matches the id on timeline turn boundaries.",
+                    },
+                    "resume_from_line": {
+                        "type": "integer",
+                        "description": "Transcript cursor to use with the concluded logical turn id.",
                     },
                     "line_num": {
                         "type": ["integer", "null"],
@@ -164,6 +176,33 @@ EVENT_DEFINITION = {
 
 INPUT_SCHEMA = EVENT_DEFINITION["inputSchema"]
 PAYLOAD_SCHEMA = EVENT_DEFINITION["payloadSchema"]
+
+EVENT_DEFINITIONS = {
+    EVENT_NAME: EVENT_DEFINITION,
+    PROCESS_ENDED_EVENT: {
+        "name": PROCESS_ENDED_EVENT,
+        "description": (
+            "A live session process stopped. Only stops recorded after subscription are delivered. "
+            "Read the timeline for historical stops and catch-up after downtime."
+        ),
+        "delivery": ["webhook"],
+        "inputSchema": {
+            "type": "object",
+            "properties": {"session_id": INPUT_SCHEMA["properties"]["session_id"]},
+            "required": ["session_id"],
+            "additionalProperties": False,
+        },
+        "payloadSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "timeline_event_id": {"type": "integer"},
+                "reason": {"type": "string"},
+            },
+            "required": ["session_id", "timeline_event_id", "reason"],
+        },
+    },
+}
 
 
 def canonical_identity(arguments: dict) -> bytes:

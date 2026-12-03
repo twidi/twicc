@@ -293,6 +293,21 @@ def test_complete_catalog_matches_authoritative_spec_json():
     background["description"] = background["description"].replace(
         "first final message", "first confirmed logical answer",
     )
+    properties = expected["payloadSchema"]["properties"]
+    properties["history_epoch"] = {"type": "integer", "description": "Transcript numbering for the reply lines."}
+    properties["request_id"] = {"type": "string", "description": "Live request id, only for awaiting_user_input."}
+    reply = properties["reply"]["properties"]
+    reply["outcome"]["enum"].append("wait_failed")
+    reply["outcome"]["description"] = "Conclusion from the wait detector. wait_failed reports a detector failure."
+    reply["error"] = {"type": "string", "description": "Optional detector diagnostic for wait_failed."}
+    reply["logical_turn_id"] = {
+        "type": "string",
+        "description": "Logical turn id, when known. Matches the id on timeline turn boundaries.",
+    }
+    reply["resume_from_line"] = {
+        "type": "integer",
+        "description": "Transcript cursor to use with the concluded logical turn id.",
+    }
     assert EVENT_DEFINITION == expected
     assert INPUT_SCHEMA == expected["inputSchema"]
     assert PAYLOAD_SCHEMA == expected["payloadSchema"]

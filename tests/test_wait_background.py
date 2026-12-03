@@ -183,6 +183,7 @@ def test_a_timeout_carries_the_last_ignored_final_message(project, on_tick):
     assert reply["line_num"] == 8
     assert reply["text"] == "second"
     assert reply["background_work_in_progress"] == SHELL
+    assert reply["resume_from_line"] == 8
 
 
 def test_a_timeout_honours_no_reply_text(project):

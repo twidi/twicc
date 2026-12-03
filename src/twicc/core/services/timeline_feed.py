@@ -668,7 +668,7 @@ def serialize_event(event: TimelineEvent, *, include_ui_messages: bool = False) 
     data = event.data
     if not include_ui_messages and event.kind == TimelineKind.PROCESS_ENDED and "error_ui_message" in data:
         data = {name: value for name, value in data.items() if name != "error_ui_message"}
-    return {
+    result = {
         "id": event.id,
         "kind": event.kind,
         "occurred_at": format_occurred_at(event.occurred_at),
@@ -683,6 +683,12 @@ def serialize_event(event: TimelineEvent, *, include_ui_messages: bool = False) 
         "project_id": event.project_id,
         "provider": event.provider,
     }
+    if event.kind in _TURN_BOUNDARIES and event.dedupe_key:
+        prefix, _, remainder = event.dedupe_key.partition(":")
+        turn_id, _, kind = remainder.partition(":")
+        if prefix == "turn" and turn_id and kind == event.kind:
+            result["logical_turn_id"] = turn_id
+    return result
 
 
 _TURN_BOUNDARIES = (TimelineKind.TURN_STARTED, TimelineKind.TURN_ENDED)

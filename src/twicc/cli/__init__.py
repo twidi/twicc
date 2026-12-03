@@ -812,6 +812,10 @@ def _session_wait_reply(
         ),
     ),
     from_legacy: int = typer.Option(None, "--from", hidden=True),
+    after_turn_id: str = typer.Option(
+        None, "--after-turn-id",
+        help="Skip a concluded logical turn by ID. Pair with --from-line using its resume_from_line. Omit --wait-token.",
+    ),
     since: str = typer.Option(
         None, "--since",
         help=(
@@ -887,7 +891,8 @@ def _session_wait_reply(
 
     Exit 0 when it answered or blocked, 5 when neither came, 2 when TwiCC
     stopped, 1 on a local refusal (a bad --from-line or --since, the two cursors
-    passed together, a non-positive --wait-timeout, an id with no session and
+    passed together, --after-turn-id without --from-line or with --wait-token,
+    a non-positive --wait-timeout, an id with no session and
     no live process) or the wait itself breaking — so a script can chain on
     it. A session whose live process runs but which is not indexed yet (just
     spawned) is waited on from line 0.
@@ -929,6 +934,7 @@ def _session_wait_reply(
         ctx.obj, from_line=from_line, since=since, timeout=wait_timeout,
         want_text=not no_reply_text, wait_background=wait_background,
         **({"wait_token": wait_token} if wait_token is not None else {}),
+        **({"after_turn_id": after_turn_id} if after_turn_id is not None else {}),
     )
 
 
@@ -1572,6 +1578,7 @@ def timeline(
     ),
     limit: int = typer.Option(None, "--limit", help="Maximum events per page (default: 20; range: 1–100)."),
     before: str = typer.Option(None, "--before", help="Previous next_cursor value; keep the same filters for older pages."),
+    after_id: int = typer.Option(None, "--after-id", help="Read new inserts in ID order after this exclusive cursor."),
     full: bool = typer.Option(False, "--full", help=FULL_HELP),
 ) -> None:
     """Read recorded timeline events, newest first, with cursor pagination.
@@ -1590,7 +1597,7 @@ def timeline(
         workspace=workspace, session=session, provider=provider, annotation=annotation,
         spawned_by=spawned_by, spawn_tree=spawn_tree, descendants=descendants, siblings=siblings,
         state=state, active=active, include_hidden=include_hidden, only_hidden=only_hidden,
-        include_archived=include_archived, limit=limit, before=before, full=full,
+        include_archived=include_archived, limit=limit, before=before, after_id=after_id, full=full,
     )
 
 

@@ -121,6 +121,14 @@ class NativeAnswerCache:
         return messages[-1]._replace(text='\n'.join(message.text for message in messages))
 
 
+def _source_changed(turn: LogicalTurn, session: Session) -> bool:
+    return (
+        turn.provider != session.provider
+        or turn.storage_incarnation is not None and turn.storage_incarnation != session.storage_incarnation
+        or turn.history_epoch is not None and turn.history_epoch != session.history_epoch
+    )
+
+
 def resolve_logical_answer(turn: LogicalTurn, *, cursor: int,
                            cache: NativeAnswerCache | None = None) -> LogicalAnswer:
     cache = cache or NativeAnswerCache(turn.session_id)
@@ -131,9 +139,7 @@ def resolve_logical_answer(turn: LogicalTurn, *, cursor: int,
         if turn.outcome == 'normal' and not turn.final_refs:
             return LogicalAnswer('ended', None)
         return LogicalAnswer('pending', None)
-    if (turn.provider != session.provider
-            or turn.storage_incarnation is not None and turn.storage_incarnation != session.storage_incarnation
-            or turn.history_epoch is not None and turn.history_epoch != session.history_epoch):
+    if _source_changed(turn, session):
         return LogicalAnswer('invalidated', None)
     if turn.outcome is None:
         return LogicalAnswer('pending', None)
@@ -165,7 +171,9 @@ def resolve_logical_answer(turn: LogicalTurn, *, cursor: int,
 
 def select_logical_turn(*, session_id: str, cursor: int, wait_token: str | None,
                         after_turn_id: str | None = None,
-                        cache: NativeAnswerCache | None = None) -> LogicalTurn | None:
+                        cache: NativeAnswerCache | None = None,
+                        turns: list[LogicalTurn] | None = None,
+                        validate_resume: bool = False) -> LogicalTurn | None:
     if wait_token is not None:
         from twicc.core.services.logical_turns import input_for_token
 
@@ -173,16 +181,22 @@ def select_logical_turn(*, session_id: str, cursor: int, wait_token: str | None,
         if association is None or association.status != 'accepted':
             raise ValueError('Invalid or unaccepted wait token for this session')
         return association.turn
-    turns = LogicalTurn.objects.filter(session_id=session_id).order_by('position')
-    if after_turn_id is not None:
-        try:
-            previous = turns.get(pk=after_turn_id)
-        except (LogicalTurn.DoesNotExist, ValueError) as exc:
-            raise ValueError('Invalid logical progress for this session') from exc
-        turns = turns.filter(position__gt=previous.position)
+    if turns is None:
+        turns = list(LogicalTurn.objects.filter(session_id=session_id).order_by('position'))
     cache = cache or NativeAnswerCache(session_id)
     session = cache.refresh()
-    turns = list(turns)
+    if after_turn_id is not None:
+        previous = next((index for index, turn in enumerate(turns) if str(turn.pk) == str(after_turn_id)), None)
+        if previous is None:
+            raise ValueError('Invalid logical progress for this session')
+        # A caller's line cursor belongs to the source of the supplied turn.
+        # The webhook worker owns its own cursor and has separate rebase guards.
+        if validate_resume:
+            if turns[previous].outcome is None:
+                raise ValueError('Resume requires a concluded logical turn')
+            if session is not None and _source_changed(turns[previous], session):
+                raise ValueError('Logical turn source changed')
+        turns = turns[previous + 1:]
     # Only a later native opening in the current bound source can establish
     # that an empty or exceptional closed interval precedes this cursor.
     # A normal interval with unresolved final evidence still owns its answer.

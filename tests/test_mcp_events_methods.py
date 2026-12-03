@@ -569,7 +569,7 @@ def test_sdk_wire_discovery_list_and_field_errors(env):
             assert discovered["capabilities"]["events"] == {}
             assert discovered["capabilities"]["extensions"][catalog.CAPABILITY_EXTENSION] == {}
             listed = (await call("events/list", {"_meta": {}, "future": 1}))["result"]
-            assert listed["events"] == [catalog.EVENT_DEFINITION]
+            assert listed["events"] == list(catalog.EVENT_DEFINITIONS.values())
             assert listed["resultType"] == "complete" and "nextCursor" not in listed
             for key, value in [("name", 1), ("ttlMs", True), ("arguments", []), ("delivery", "bad")]:
                 raw = params().model_dump(by_alias=True)

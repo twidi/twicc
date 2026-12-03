@@ -84,7 +84,8 @@ def test_authenticated_discovery_custom_results_legacy_and_internal_isolation():
             assert discovered["capabilities"]["extensions"][catalog.CAPABILITY_EXTENSION] == {}
             assert "tools" in discovered["capabilities"]
             listed = (await rpc(c, headers, "events/list"))["result"]
-            assert listed["events"] == [catalog.EVENT_DEFINITION] and listed["resultType"] == "complete"
+            assert listed["events"] == list(catalog.EVENT_DEFINITIONS.values())
+            assert listed["resultType"] == "complete"
             assert "nextCursor" not in listed
             legacy = (await rpc(c, headers, "initialize", {
                 "protocolVersion": "2025-06-18", "capabilities": {},
@@ -473,4 +474,41 @@ def test_minute_cleanups_take_the_writer_only_when_something_is_stale(env, monke
         assert await storage.cleanup() == 0  # the count is the expired consent requests'
         assert len(writes) == 2
         assert not await McpOAuthCredential.objects.filter(digest=storage.digest(expired)).aexists()
+    asyncio.run(run())
+
+
+def test_process_ended_subscription_delivers_the_committed_timeline_id(wire_session, monkeypatch):
+    from jsonschema import validate
+
+    from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_ended
+    from twicc.core.models import TimelineEvent
+
+    async def run():
+        delivered = asyncio.Queue()
+
+        async def receiver(url, *, headers, body):
+            message = orjson.loads(body)
+            if message.get("type") == "verification":
+                return PinnedResponse(200, orjson.dumps({"challenge": message["challenge"]}), False)
+            delivered.put_nowait(message)
+            return PinnedResponse(204, b"", False)
+
+        monkeypatch.setattr("twicc.mcp.pinned_https.post_webhook", receiver)
+        async with endpoint.mcp_lifespan(), client() as c:
+            headers = await authenticated(c)
+            arguments = params(arguments={"session_id": wire_session.id}).model_dump(by_alias=True)
+            arguments["name"] = "process.ended"
+            subscribed = await rpc(c, headers, "events/subscribe", arguments)
+            assert subscribed["result"]["id"]
+            agent = SimpleNamespace(session_id=wire_session.id, project_id=wire_session.project_id,
+                                    provider=SimpleNamespace(value=wire_session.provider), kill_reason="manual")
+            await sync_to_async(record_process_ended)(agent, ProcessSnapshot("user_turn", False, None))
+            payload = await asyncio.wait_for(delivered.get(), timeout=3)
+            assert payload["name"] == "process.ended"
+            event = await TimelineEvent.objects.aget(kind="process.ended", session_id=wire_session.id)
+            assert payload["data"] == {
+                "timeline_event_id": event.id, "session_id": wire_session.id, "reason": "manual",
+            }
+            validate(payload["data"], catalog.EVENT_DEFINITIONS["process.ended"]["payloadSchema"])
+
     asyncio.run(run())

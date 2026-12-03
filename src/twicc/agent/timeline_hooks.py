@@ -355,8 +355,19 @@ def record_process_ended(agent, prev: ProcessSnapshot | None, *, message_refs: l
     error_data = {"error": str(error)[:_ERROR_TEXT_LIMIT]} if error else None
     if error_data is not None and getattr(agent, "error_ui_message", None) is not None:
         error_data["error_ui_message"] = agent.error_ui_message
-    record_event_sync(
+    event = record_event_sync(
         TimelineKind.PROCESS_ENDED, session_id=agent.session_id, project_id=getattr(agent, "project_id", None),
         occurred_at=now, reason=reason, caused_by=caused_by, origin=ended_origin, provider=_provider_of(agent),
         data=error_data,
     )
+    if event is not None:
+        from django.db import transaction
+
+        from twicc.mcp.events import get_runtime
+
+        runtime = get_runtime()
+        if runtime is not None:
+            transaction.on_commit(lambda: runtime.process_ended(
+                session_id=event.session_id, timeline_event_id=event.pk,
+                occurred_at=event.occurred_at, reason=event.reason,
+            ), robust=True)

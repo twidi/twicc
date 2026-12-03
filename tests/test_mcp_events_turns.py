@@ -612,3 +612,37 @@ def test_pre_post_sink_failure_preserves_conclusion_state(env):
         env.tick()
     assert not env.emissions and not env.writes
     assert env.monitor.cursor_line == 0 and env.monitor.turn_open
+
+
+def test_live_process_end_wakes_only_the_lifecycle_subscription(env):
+    from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_ended
+    from twicc.mcp.events import get_runtime, set_runtime
+
+    lifecycle = SubscriptionSnapshot.from_row(env.row)._replace(
+        id="lifecycle", name="process.ended", created_at=env.clock.utcnow() - timedelta(seconds=1),
+    )
+    env.runtime.add(lifecycle)
+    env.runtime._drain_commands()
+    assert env.runtime.monitors["lifecycle"].wait is None
+    fake_agent = SimpleNamespace(session_id=env.session.id, project_id=env.session.project_id,
+                                 provider=SimpleNamespace(value=env.session.provider), kill_reason="manual")
+    previous = get_runtime()
+    set_runtime(env.runtime)
+    try:
+        # The test transaction does not commit. Capture and execute the commit callbacks.
+        from django.test import TestCase
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            record_process_ended(fake_agent, ProcessSnapshot("user_turn", False, None))
+            assert env.runtime.commands.empty()
+        with CaptureQueriesContext(connection) as queries:
+            env.runtime._drain_commands()
+        assert len(queries) == 0
+    finally:
+        set_runtime(previous)
+    event, = env.payloads()
+    assert event["name"] == "process.ended"
+    assert event["data"]["session_id"] == env.session.id
+    assert event["data"]["reason"] == "manual"
+    assert event["data"]["timeline_event_id"] > 0
+    assert env.emissions[0].id == "lifecycle"

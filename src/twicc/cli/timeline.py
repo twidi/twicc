@@ -54,7 +54,7 @@ def main(
     descendants: str | None = None, siblings: str | None = None,
     state: list[str] | None = None, active: bool = False,
     include_hidden: bool = False, only_hidden: bool = False, include_archived: bool = False,
-    limit: int | None = None, before: str | None = None, full: bool = False,
+    limit: int | None = None, before: str | None = None, after_id: int | None = None, full: bool = False,
 ) -> None:
     """Return a timeline page. Session filters use current metadata."""
     import django
@@ -63,7 +63,7 @@ def main(
 
     from twicc.cli._session_selection import reject_conflicting_scopes
     from twicc.cli.sessions import build_filtered_queryset
-    from twicc.core.services.timeline_feed import MAX_LIMIT, FeedError, parse_cursor
+    from twicc.core.services.timeline_feed import MAX_EVENT_ID, MAX_LIMIT, FeedError, parse_cursor
     from twicc.core.services.timeline_listing import fetch_timeline_page
 
     if sum(value is not None for value in (project, workspace, session)) > 1:
@@ -74,6 +74,11 @@ def main(
     limit = resolve_limit(limit)
     if not 1 <= limit <= MAX_LIMIT:
         emit_error(f"Error: --limit must be between 1 and {MAX_LIMIT}.", code=2)
+    if after_id is not None:
+        if before is not None:
+            emit_error("Error: --after-id and --before are mutually exclusive.", code=2)
+        if not 0 <= after_id <= MAX_EVENT_ID:
+            emit_error(f"Error: --after-id must be between 0 and {MAX_EVENT_ID}.", code=2)
     try:
         boundary = parse_cursor(before) if before is not None else None
     except FeedError as exc:
@@ -101,5 +106,5 @@ def main(
         require_session_metadata=require_metadata,
         include_instance=not require_metadata and scope.project_ids != (), limit=limit, before=boundary,
         known_projects=scope.projects, known_sessions=scope.sessions, workspace=scope.workspace,
-        full=full, process_rows=process_rows,
+        full=full, process_rows=process_rows, after_id=after_id,
     ))

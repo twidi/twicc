@@ -183,7 +183,7 @@ class EventMethods:
         self.data_dir = str(get_data_dir().resolve()) if data_dir is None else str(data_dir)
 
     async def list_events(self, ctx, params):
-        return {"events": [deepcopy(catalog.EVENT_DEFINITION)]}
+        return {"events": deepcopy(list(catalog.EVENT_DEFINITIONS.values()))}
 
     async def subscribe(self, ctx, params):
         loop = asyncio.get_running_loop()
@@ -195,12 +195,13 @@ class EventMethods:
         if not isinstance(params.arguments, dict):
             invalid("arguments must be an object")
         ttl = granted_ttl(params.ttlMs)
-        if params.name != catalog.EVENT_NAME:
+        definition = catalog.EVENT_DEFINITIONS.get(params.name)
+        if definition is None:
             raise MCPError(catalog.NOT_FOUND, "Unknown event", {"kind": "event"})
         if params.delivery["mode"] != "webhook":
             raise MCPError(catalog.UNSUPPORTED, "Unsupported delivery mode",
                            {"feature": "deliveryMode", "value": params.delivery["mode"]})
-        error = next(Draft202012Validator(catalog.INPUT_SCHEMA).iter_errors(params.arguments), None)
+        error = next(Draft202012Validator(definition["inputSchema"]).iter_errors(params.arguments), None)
         if error is not None:
             invalid(error.message)
         arguments = dict(params.arguments)
@@ -252,18 +253,19 @@ class EventMethods:
                     if row is not None:
                         row.delete()
                     cursor = arguments.get("since_line_num", initial_last_line)
-                    info = registry.get_agent_manager_registry().get_agent_info(arguments["session_id"])
                     turn_open, turn_started_at, opened_by = False, None, ""
-                    if info is not None and info.state in (AgentState.STARTING, AgentState.ASSISTANT_TURN):
-                        turn_open, turn_started_at, opened_by = True, info.state_changed_at, "initial"
-                    else:
-                        provider = session.provider if session is not None else Session.objects.filter(
-                            pk=arguments["session_id"],
-                        ).values_list("provider", flat=True).first()
-                        prompt = first_non_command_prompt(arguments["session_id"], provider, cursor) if provider else None
-                        if prompt is not None:
-                            turn_open, opened_by = True, "history"
-                            turn_started_at = prompt.timestamp.timestamp() if prompt.timestamp else 0.0
+                    if params.name == catalog.EVENT_NAME:
+                        info = registry.get_agent_manager_registry().get_agent_info(arguments["session_id"])
+                        if info is not None and info.state in (AgentState.STARTING, AgentState.ASSISTANT_TURN):
+                            turn_open, turn_started_at, opened_by = True, info.state_changed_at, "initial"
+                        else:
+                            provider = session.provider if session is not None else Session.objects.filter(
+                                pk=arguments["session_id"],
+                            ).values_list("provider", flat=True).first()
+                            prompt = first_non_command_prompt(arguments["session_id"], provider, cursor) if provider else None
+                            if prompt is not None:
+                                turn_open, opened_by = True, "history"
+                                turn_started_at = prompt.timestamp.timestamp() if prompt.timestamp else 0.0
                     row = McpEventSubscription.objects.create(
                         id=identity, connection_id=caller.connection_id, name=params.name, arguments=arguments,
                         session_id=arguments["session_id"], callback_url=url, secret=secret,

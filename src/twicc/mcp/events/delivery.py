@@ -100,9 +100,10 @@ class DeliveryService:
 
 def build_data(session_id: str, session_title: str | None, reply: dict, *, pending_request=None) -> dict:
     """Copy the detector's exact reply; never format a conclusion a second time."""
-    block = {key: value for key, value in reply.items() if key != "waited_seconds"}
+    block = {key: value for key, value in reply.items() if key not in ("waited_seconds", "request_id")}
     data = {"session_id": session_id, "session_title": session_title, "reply": block}
     if reply["outcome"] == "awaiting_user_input":
+        data["request_id"] = pending_request.request_id
         data["request_type"] = pending_request.request_type
         # An armed request clears itself at this instant
         # (docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md §6.3).
@@ -141,11 +142,15 @@ def build_occurrence(
             key = f"{numbering}:{line_num}" if line_num is not None else f"last_line:{numbering}:{last_line}"
         if outcome in ("replied", "provider_error") and item_timestamp is not None:
             timestamp = item_timestamp.isoformat()
+    data = build_data(session_id, session_title, reply, pending_request=pending_request)
+    data["history_epoch"] = numbering
+    if logical_turn_id is not None:
+        data["reply"]["logical_turn_id"] = logical_turn_id
     return {
         "eventId": event_id(subscription_id, outcome, key),
         "name": EVENT_NAME,
         "timestamp": timestamp,
-        "data": build_data(session_id, session_title, reply, pending_request=pending_request),
+        "data": data,
         "cursor": None,
     }
 
@@ -159,8 +164,8 @@ def fit_body(occurrence: dict) -> bytes | None:
     body = orjson.dumps(occurrence)
     if len(body) <= MAX_BODY_BYTES:
         return body
-    reply = occurrence["data"]["reply"]
-    if "text" in reply:
+    reply = occurrence["data"].get("reply")
+    if reply is not None and "text" in reply:
         fitted_reply = {**reply, "text": "", "text_truncated": True}
         fitted = {**occurrence, "data": {**occurrence["data"], "reply": fitted_reply}}
         body = orjson.dumps(fitted)

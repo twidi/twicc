@@ -103,6 +103,7 @@ class _Activity(NamedTuple):
     awaiting: bool        # blocked on a pending request
     background: dict | None  # ``background_work_in_progress``; None when nothing runs
     alive: bool           # any state but dead: the agent can still write
+    request_id: str | None = None  # only available from the live registry
 
 
 def degraded_reply(cursor: int, waited: float, exc: BaseException) -> dict:
@@ -166,6 +167,7 @@ def wait_for_reply_or_degrade(
     want_text: bool,
     wait_background: bool = False,
     wait_token: str | None = None,
+    after_turn_id: str | None = None,
 ) -> dict:
     """:func:`wait_for_reply`, unable to take its caller's payload down with it.
 
@@ -185,6 +187,7 @@ def wait_for_reply_or_degrade(
         return wait_for_reply(
             session_id, since_line_num=since_line_num, timeout=timeout,
             want_text=want_text, wait_background=wait_background, wait_token=wait_token,
+            **({"after_turn_id": after_turn_id} if after_turn_id is not None else {}),
         )
     except BaseException as exc:  # noqa: BLE001 - deliberate, see above
         return degraded_reply(since_line_num, time.monotonic() - started, exc)
@@ -258,6 +261,7 @@ def _agent_activity(session_id: str, twicc_pid: int | None) -> _Activity:
         return _Activity(
             awaiting or info.state in working_states, awaiting,
             info.background_work_in_progress or None, True,
+            info.pending_requests[0].request_id if awaiting else None,
         )
 
     from twicc.cli._process_state import (
@@ -372,7 +376,8 @@ class _SessionWait:
 
     def __init__(self, session_id: str, since_line_num: int | None = None, *, started: float,
                  twicc_pid, want_text: bool, wait_background: bool = False,
-                 wait_token: str | None = None, after_turn_id: str | None = None):
+                 wait_token: str | None = None, after_turn_id: str | None = None,
+                 resume_after_turn_id: str | None = None):
         self.session_id = session_id
         if since_line_num is None:
             from twicc.core.services.logical_turns import input_for_token
@@ -397,9 +402,10 @@ class _SessionWait:
         self.ignored_legacy_up_to = since_line_num
         self.background = None
         self.wait_token = wait_token
-        self.after_turn_id = after_turn_id
+        self.after_turn_id = resume_after_turn_id or after_turn_id
+        self.resume_after_turn_id = resume_after_turn_id
         self.consumed_up_to = since_line_num
-        self.last_logical_turn_id = after_turn_id
+        self.last_logical_turn_id = self.after_turn_id
         self.logical_turn_id = None
         self.empty_since = None
         self.empty_confirming = False
@@ -475,7 +481,10 @@ class _SessionWait:
         try:
             if self.logical_turn_id is None:
                 turn = select_logical_turn(session_id=self.session_id, cursor=self.since_line_num,
-                    wait_token=self.wait_token, after_turn_id=self.after_turn_id, cache=self.native_cache)
+                    wait_token=self.wait_token, after_turn_id=self.after_turn_id, cache=self.native_cache,
+                    turns=turns, validate_resume=(
+                        self.resume_after_turn_id is not None and self.after_turn_id == self.resume_after_turn_id
+                    ))
                 if turn is not None:
                     self.logical_turn_id = str(turn.pk)
                     self.empty_since = None
@@ -539,7 +548,7 @@ class _SessionWait:
                     block['text'] = text
                 return True, block
             if activity.awaiting:
-                return True, self.build(AWAITING)
+                return True, self.build_awaiting(activity)
             return True, self._stopped_backstop(activity)
         observed_messages = [self.native_cache.answer(ref, cursor=self.since_line_num)
                              for ref in turn.final_refs]
@@ -548,7 +557,7 @@ class _SessionWait:
             self.last_message = observed_messages[-1]
         if answer.status == 'pending':
             if activity.awaiting and turns and turn.pk == turns[-1].pk:
-                return True, self.build(AWAITING)
+                return True, self.build_awaiting(activity, logical_turn_id=str(turn.pk))
             return True, None
         if answer.status == 'ended' and turn.outcome == 'normal' and not turn.final_refs and not turn.first_ref:
             if empty_history and not self.empty_flush_ready:
@@ -562,7 +571,7 @@ class _SessionWait:
             self._consume_turn(turn, turns)
             if errors:
                 line, text = errors[-1]
-                block = self.build(PROVIDER_ERROR, line_num=line)
+                block = self.build(PROVIDER_ERROR, line_num=line, logical_turn_id=str(turn.pk))
                 if self.want_text:
                     block['text'] = text
                 return True, block
@@ -579,12 +588,18 @@ class _SessionWait:
             self.logical_turn_id = None
             self.wait_token = None
             if activity.awaiting:
-                return True, self.build(AWAITING)
+                return True, self.build_awaiting(activity)
             if activity.alive:
                 return True, None
-        return True, self.build(answer.status, answer.message)
+        return True, self.build(answer.status, answer.message, logical_turn_id=str(turn.pk))
 
-    def build(self, outcome: str, message=None, *, line_num=None) -> dict:
+    def build_awaiting(self, activity, *, logical_turn_id=None) -> dict:
+        block = self.build(AWAITING, logical_turn_id=logical_turn_id)
+        if activity.request_id is not None:
+            block["request_id"] = activity.request_id
+        return block
+
+    def build(self, outcome: str, message=None, *, line_num=None, logical_turn_id=None) -> dict:
         block = {
             "outcome": outcome,
             "line_num": message.line_num if message is not None else line_num,
@@ -594,6 +609,10 @@ class _SessionWait:
         }
         if self.want_text and message is not None:
             block["text"] = message.text
+        if logical_turn_id is not None:
+            block["logical_turn_id"] = logical_turn_id
+            if outcome in (REPLIED, ENDED, PROVIDER_ERROR):
+                block["resume_from_line"] = self.consumed_up_to
         return block
 
     def build_cut_short(self, outcome: str) -> dict:
@@ -611,6 +630,7 @@ class _SessionWait:
             return self.build(outcome, self.last_message)
         return self.build(outcome, self.last_ignored) | {
             "background_work_in_progress": self.background,
+            "resume_from_line": self.last_ignored.line_num,
         }
 
     def step(self) -> dict | None:
@@ -703,7 +723,7 @@ class _SessionWait:
             # Checked AFTER the transcript scan above, so a turn that both
             # answered and then blocked reports the answer: an arrived reply is
             # always the better ending.
-            return self.build(AWAITING)
+            return self.build_awaiting(activity)
 
         return self._stopped_backstop(activity)
 
@@ -776,6 +796,7 @@ def wait_for_replies(
     first: bool = False,
     wait_background: bool = False,
     wait_tokens: dict[str, str] | None = None,
+    after_turn_ids: dict[str, str] | None = None,
 ) -> dict:
     """Wait on one or more sessions; return one reply block per id.
 
@@ -814,6 +835,7 @@ def wait_for_replies(
             session_id, cursor, started=started, twicc_pid=twicc_pid,
             want_text=want_text, wait_background=wait_background,
             wait_token=(wait_tokens or {}).get(session_id),
+            resume_after_turn_id=(after_turn_ids or {}).get(session_id),
         )
         for session_id, cursor in cursors.items()
     }
@@ -867,6 +889,7 @@ def wait_for_reply(
     want_text: bool,
     wait_background: bool = False,
     wait_token: str | None = None,
+    after_turn_id: str | None = None,
 ) -> dict:
     """Poll until the session answers, blocks on a human, the turn ends, or
     ``timeout`` elapses.
@@ -881,4 +904,5 @@ def wait_for_reply(
         {session_id: since_line_num},
         timeout=timeout, want_text=want_text, wait_background=wait_background,
         wait_tokens={session_id: wait_token} if wait_token is not None else None,
+        **({"after_turn_ids": {session_id: after_turn_id}} if after_turn_id is not None else {}),
     )[session_id]

@@ -133,3 +133,12 @@ def test_exact_limit_does_not_add_truncation_marker():
     body = fit_body(event)
     assert len(body) == MAX_BODY_BYTES
     assert "text_truncated" not in orjson.loads(body)["data"]["reply"]
+
+
+def test_wait_failed_is_valid_against_the_advertised_schema():
+    validate(occurrence("wait_failed", text=None, line=None)["data"], PAYLOAD_SCHEMA)
+
+
+def test_webhook_exposes_the_request_identity():
+    data = occurrence("awaiting_user_input", text=None, line=None)["data"]
+    assert data["request_id"] == "request-1"

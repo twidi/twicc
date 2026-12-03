@@ -96,6 +96,10 @@ With `--workspace`, `workspace` contains the complete object returned by `twicc 
 
 When `has_more` is true, pass `pagination.next_cursor` unchanged as `--before`. Keep the same scope and filters. Stop when `has_more` is false. There is no `--offset` or `total`.
 
+Use `--after-id ID` to read newly inserted rows in ascending ID order. Save `pagination.next_after_id` and pass it on the next read. Keep the same scope and filters. Use one of `--after-id` and `--before`. Read the row again through history to see any updates to it.
+
+Logical turn boundaries include `logical_turn_id` when available. A `process.ended` MCP webhook names its history row in `timeline_event_id`.
+
 Newer events do not shift subsequent pages. Pagination is not a snapshot: metadata changes and late events can change subsequent results.
 
 ## Examples

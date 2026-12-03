@@ -21,6 +21,7 @@ from twicc.cli._wait_reply import POLL_INTERVAL_SECONDS, _SessionWait
 from twicc.core.models import LogicalTurn, McpEventSubscription, Session, SessionItem
 from twicc.core.serializers import session_compute_ready
 from twicc.mcp.events import SYSTEM_CLOCK
+from twicc.mcp.events.catalog import EVENT_NAME, PROCESS_ENDED_EVENT, event_id
 from twicc.mcp.events.delivery import DeliveryService, build_occurrence, fit_body
 from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.prompts import first_non_command_prompt
@@ -49,6 +50,13 @@ class RemoveCommand(NamedTuple):
 
 class RebaseCommand(NamedTuple):
     session_id: str
+
+
+class ProcessEndedCommand(NamedTuple):
+    session_id: str
+    timeline_event_id: int
+    occurred_at: datetime
+    reason: str
 
 
 class StopCommand(NamedTuple):
@@ -202,6 +210,10 @@ class EventsRuntime:
     def rebase(self, session_id):
         self.commands.put(RebaseCommand(session_id))
 
+    def process_ended(self, *, session_id, timeline_event_id, occurred_at, reason):
+        if not self.stop_requested.is_set():
+            self.commands.put(ProcessEndedCommand(session_id, timeline_event_id, occurred_at, reason))
+
     async def start(self):
         """Start consumers; even a failed initial load is supervised."""
         self.loop = asyncio.get_running_loop()
@@ -304,7 +316,7 @@ class EventsRuntime:
             command = None
             while self._drain_commands(command):
                 self._tick()
-                if any(not monitor.dormant for monitor in self.monitors.values()):
+                if any(monitor.wait is not None and not monitor.dormant for monitor in self.monitors.values()):
                     command = None
                     self.stop_requested.wait(POLL_INTERVAL_SECONDS)
                 else:
@@ -346,14 +358,15 @@ class EventsRuntime:
 
     def _add_monitor(self, snapshot):
         monitor = Monitor(snapshot)
-        monitor.wait = self._new_wait(monitor)
-        self._read_monitor_session(monitor)
+        if monitor.name == EVENT_NAME:
+            monitor.wait = self._new_wait(monitor)
+            self._read_monitor_session(monitor)
         self.monitors[snapshot.id] = monitor
 
     def _update_monitor(self, monitor, snapshot):
         for field in ("refresh_before", "secret", "previous_secret", "previous_secret_until", "arguments"):
             setattr(monitor, field, getattr(snapshot, field))
-        if monitor.dormant and monitor.refresh_before > self.clock.utcnow():
+        if monitor.wait is not None and monitor.dormant and monitor.refresh_before > self.clock.utcnow():
             monitor.wait = self._new_wait(monitor)
             self._read_monitor_session(monitor)
             monitor.dormant = False
@@ -377,8 +390,10 @@ class EventsRuntime:
                         del self.monitors[command.id]
                 elif isinstance(command, RebaseCommand):
                     for monitor in self.monitors.values():
-                        if monitor.session_id == command.session_id:
+                        if monitor.wait is not None and monitor.session_id == command.session_id:
                             self._read_monitor_session(monitor)
+                elif isinstance(command, ProcessEndedCommand):
+                    self._emit_process_ended(command)
                 elif isinstance(command, (AddCommand, UpdateCommand)):
                     snapshot = command.snapshot
                     monitor = self.monitors.get(snapshot.id)
@@ -391,12 +406,31 @@ class EventsRuntime:
             finally:
                 self.commands.task_done()
 
+    def _emit_process_ended(self, event):
+        now = self.clock.utcnow()
+        for monitor in self.monitors.values():
+            if (monitor.name != PROCESS_ENDED_EVENT or monitor.session_id != event.session_id
+                    or monitor.refresh_before <= now or monitor.created_at > event.occurred_at):
+                continue
+            identity = event_id(monitor.id, PROCESS_ENDED_EVENT, str(event.timeline_event_id))
+            occurrence = {
+                "eventId": identity,
+                "name": PROCESS_ENDED_EVENT,
+                "timestamp": event.occurred_at.isoformat(),
+                "data": {"session_id": event.session_id, "timeline_event_id": event.timeline_event_id,
+                         "reason": event.reason},
+                "cursor": None,
+            }
+            body = fit_body(occurrence)
+            if body is not None:
+                self.post_emission(Emission(*monitor.generation, identity, body, None))
+
     def _tick(self):
         now = self.clock.utcnow()
         for monitor in self.monitors.values():
             if monitor.refresh_before <= now:
                 monitor.dormant = True
-            if monitor.dormant:
+            if monitor.dormant or monitor.wait is None:
                 continue
             if self.clock.monotonic() < monitor.retry_at:
                 continue

@@ -160,3 +160,45 @@ def test_registry_renders_repeated_and_dash_prefixed_values(history):
     second = rpc(arguments)["result"]
     assert len(first["items"]) == len(second["items"]) == 1
     assert first["items"][0]["id"] > second["items"][0]["id"]
+
+
+def test_incremental_cursor_is_exclusive_and_advances_through_pages(history):
+    _, events = history
+    arguments = {"session": "child", "limit": 2, "after_id": events[0].id}
+    first = rpc(arguments)
+    assert first["exit_code"] == 0
+    page = first["result"]
+    assert [item["id"] for item in page["items"]] == [events[1].id, events[2].id]
+    assert page["pagination"]["has_more"]
+    assert page["pagination"]["next_after_id"] == events[2].id
+    next_page = rpc({**arguments, "after_id": page["pagination"]["next_after_id"]})["result"]
+    assert [item["id"] for item in next_page["items"]] == [events[3].id]
+    assert next_page["pagination"]["next_after_id"] == events[3].id
+    assert not next_page["pagination"]["has_more"]
+
+
+def test_incremental_listing_exposes_turn_id_even_for_backdated_rows(history):
+    project, events = history
+    from uuid import uuid4
+
+    turn_id = str(uuid4())
+    event = make_event("turn.ended", session_id="child", project=project, at=-1,
+                       dedupe_key=f"turn:{turn_id}:turn.ended")
+    page = rpc({"session": "child", "after_id": events[-1].id})["result"]
+    item, = page["items"]
+    assert item["id"] == event.id
+    assert item["logical_turn_id"] == turn_id
+    assert "dedupe_key" not in item
+
+
+def test_incremental_listing_reads_targets_and_instance_events_in_one_snapshot(history):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    _, events = history
+    instance = make_event("backend.started", session_id=None, at=-1)
+    with CaptureQueriesContext(connection) as queries:
+        page = invoke(["timeline", "--after-id", str(events[-2].id)]).result
+    assert [item["id"] for item in page["items"]] == [events[-1].id, instance.id]
+    reads = [query for query in queries if 'FROM "core_timelineevent"' in query["sql"]]
+    assert len(reads) == 1

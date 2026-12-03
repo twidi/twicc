@@ -62,6 +62,7 @@ def fetch_timeline_page(
     include_instance: bool, limit: int, before: tuple[datetime, int] | None,
     known_projects: dict[str, Project] | None = None, known_sessions: dict[str, Session] | None = None,
     workspace: dict | None = None, full: bool = False, process_rows: dict | None = None,
+    after_id: int | None = None,
 ) -> dict:
     """Select eligible target events before applying the event page boundary.
 
@@ -87,7 +88,7 @@ def fetch_timeline_page(
         # A broader selection keeps the query below: the scope index serves it well (13,939 sessions: 7.2 ms,
         # against 547 ms session-driven).
         selected_ids = None
-        if require_session_metadata and session_id is None:
+        if after_id is None and require_session_metadata and session_id is None:
             selected_ids = list(
                 selected_sessions.order_by().values_list("id", flat=True)[:LISTING_SESSION_IDS_MAX + 1]
             )
@@ -112,17 +113,26 @@ def fetch_timeline_page(
             eligible = Q(session_id__in=selected_sessions.order_by().values("id"))
             if not require_session_metadata:
                 eligible |= ~Q(session_id__in=Session.objects.order_by().values("id"))
-            branches.append(targets.filter(eligible)[:limit + 1])
-        if include_instance:
-            branches.append(sessionless_query(ordered, [], project_ids or ())[:limit + 1])
+            targets = targets.filter(eligible)
+            if after_id is not None:
+                # One snapshot prevents a newer instance row from carrying the
+                # cursor past a concurrent target insert between two reads.
+                if include_instance:
+                    targets |= sessionless_query(ordered, [], project_ids or ())
+                events = list(targets.filter(id__gt=after_id).order_by("id")[:limit + 1])
+            else:
+                branches.append(targets[:limit + 1])
 
-        merged = {event.id: event for branch in branches for event in branch}
-        events = sorted(merged.values(), key=lambda event: (event.occurred_at, event.id), reverse=True)[:limit + 1]
+        if after_id is None:
+            if include_instance:
+                branches.append(sessionless_query(ordered, [], project_ids or ())[:limit + 1])
+            merged = {event.id: event for branch in branches for event in branch}
+            events = sorted(merged.values(), key=lambda event: (event.occurred_at, event.id), reverse=True)[:limit + 1]
 
     has_more = len(events) > limit
     events = events[:limit]
     next_cursor = None
-    if has_more:
+    if has_more and after_id is None:
         last = events[-1]
         next_cursor = f"{format_occurred_at(last.occurred_at)},{last.id}"
     sessions, projects = _reference_tables(
@@ -136,4 +146,6 @@ def fetch_timeline_page(
     }
     if workspace is not None:
         result["workspace"] = workspace
+    if after_id is not None:
+        result["pagination"]["next_after_id"] = events[-1].id if events else after_id
     return result

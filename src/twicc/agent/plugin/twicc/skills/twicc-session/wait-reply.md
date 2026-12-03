@@ -13,7 +13,7 @@ Without an explicit cursor, the token uses its stored admission cursor. Explicit
 After an ordinary timeout, reuse the same token to wait for the same input. To wait for a later answer after a consumed or ignored answer, omit the old token and use that answer's `line_num` as `--from-line`; repeat `--wait-background` if needed.
 
 ```bash
-$TWICC session '<SESSION_ID>' wait-reply [--wait-token TOKEN] [--from-line N] [--since INSTANT] [--wait-timeout N] [--no-reply-text] [--wait-background]
+$TWICC session '<SESSION_ID>' wait-reply [--wait-token TOKEN] [--after-turn-id ID] [--from-line N] [--since INSTANT] [--wait-timeout N] [--no-reply-text] [--wait-background]
 ```
 
 The wait that `--wait-reply` runs on the commands that send, for a session **you did not just message**: spawned earlier, steered from the UI, messaged by someone else, or messaged by you without `--wait-reply`.
@@ -33,6 +33,8 @@ A token supplies its stored cursor unless you pass an explicit cursor. Only a li
 
 `--since INSTANT` — the same cursor as an ISO 8601 instant, when you have a time and not a line, or one moment for several sessions (a line number means a different place in each): the cursor goes just before the first line stamped strictly after it, so that line counts. A line with no timestamp is not a boundary, and such a line that sits before the boundary is not re-scanned, even if it was written after the instant. A timestamp going backwards can only move the cursor earlier, never past a line. Mutually exclusive with `--from-line`. Accepts `2026-09-19T05:38:20+00:00` (the format `messages` returns), `2026-09-19 05:38:20`, or a bare date (its midnight). **No offset means UTC.** An instant older than the session is not an error: the cursor goes just before its first stamped line, which counts.
 
+To continue after a concluded logical turn, pass its `logical_turn_id` as `--after-turn-id`. Pass `resume_from_line` as `--from-line` and omit the old token. Use these fields within the same transcript numbering. This also skips turns that wrote no reply line.
+
 ### Other options and limits
 
 - `--wait-timeout` (default 300 s) — caps the wait. An idle session with no answer past the cursor ends with `ended`, but only after a ~5 s flush window: below that, the wait can only report `timeout`.
@@ -46,10 +48,12 @@ A token supplies its stored cursor unless you pass an explicit cursor. Only a li
 
 `{"session_id": ..., "reply": {...}}`. The `reply` block is the one `--wait-reply` returns: `outcome`, `line_num`, `is_final`, `since_line_num`, `waited_seconds`, `text` (unless `--no-reply-text`), `error` (on `wait_failed`).
 
-With `--wait-background`, a `timeout` that ignored a final message carries the last one (`line_num`, `is_final`, `text`) plus `background_work_in_progress`, what still ran at the deadline. Resume from that `line_num` to wait for the next answer:
+An identified logical turn carries `logical_turn_id`. A concluded turn also carries `resume_from_line`. A live blocking request carries `request_id` when available. Read `pending-requests` for the current state. After resolution, reuse the receipt to continue waiting for that input.
+
+With `--wait-background`, a `timeout` that ignored a final message carries the last one (`line_num`, `is_final`, `text`) plus `background_work_in_progress`, what still ran at the deadline. Use `resume_from_line` without the old token to wait for the next answer:
 
 ```json
-{"session_id": "4a8352fb-...", "reply": {"outcome": "timeout", "line_num": 42, "is_final": true, "since_line_num": 30, "waited_seconds": 120.0, "text": "done", "background_work_in_progress": {"subagents": 0, "shells": 1, "monitors": 0, "scheduled_wakeup_at": null, "goal": false}}}
+{"session_id": "4a8352fb-...", "reply": {"outcome": "timeout", "line_num": 42, "resume_from_line": 42, "is_final": true, "since_line_num": 30, "waited_seconds": 120.0, "text": "done", "background_work_in_progress": {"subagents": 0, "shells": 1, "monitors": 0, "scheduled_wakeup_at": null, "goal": false}}}
 ```
 
 `outcome`:
@@ -67,7 +71,7 @@ No flag chooses between an answer and a pending request, and a block is an `outc
 - `0` — answered or blocked. So `$TWICC session <ID> wait-reply && …` chains.
 - `5` — neither came: `timeout`, `ended` or `provider_error`.
 - `2` — TwiCC stopped.
-- `1` — a local refusal: bad `--from-line` or `--since`, both passed, `--wait-timeout` not > 0, no session and no live process for the id, or the wait itself broke. Read it before retrying.
+- `1` — a local refusal: bad `--from-line` or `--since`, both passed, `--after-turn-id` without `--from-line` or with `--wait-token`, `--wait-timeout` not > 0, no session and no live process for the id, or the wait itself broke. Read it before retrying.
 
 
 ## Examples

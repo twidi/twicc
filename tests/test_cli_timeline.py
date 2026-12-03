@@ -182,7 +182,8 @@ def test_instance_policy_depends_on_supplied_filters(history, flags):
     ["--spawn-tree=A", "--descendants=A"], ["--include-hidden", "--only-hidden"],
     ["--state=dead", "--active"], ["--provider=invalid"], ["--state=invalid"],
     ["--annotation=invalid"], ["--limit=0"], ["--limit=-1"], ["--limit=101"],
-    ["--before=invalid"], ["--offset=1"], ["--after-id=1"], ["--paginated"],
+    ["--before=invalid"], ["--offset=1"], ["--after-id=-1"], ["--paginated"],
+    ["--after-id=1", "--before=invalid"],
     ["--spawn-tree=parent"], ["--siblings=parent"],
 ])
 def test_invalid_arguments_fail_before_empty_scope_shortcuts(history, flags):

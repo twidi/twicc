@@ -446,3 +446,21 @@ def test_background_consumption_keeps_safe_cursor_when_a_later_detector_failure_
     assert env.monitor.wait.since_line_num == 2
     assert env.emissions[0].event_id == event_id(env.row.id, "wait_failed", "last_line:0:2")
     assert not any(isinstance(write, LogicalProgressReset) for write in env.writes)
+
+
+def test_managed_wait_and_webhook_expose_the_same_turn_id(env):
+    turn = managed_turn(env.session, outcome="normal")
+    native_assistant(env.session, 2, "answer", "a1")
+    agent(env, state=AgentState.USER_TURN, at=999)
+    wait = env.runtime._new_wait(env.monitor)
+    assert wait.step()["logical_turn_id"] == str(turn.pk)
+    env.tick()
+    assert env.payloads()[0]["data"]["reply"]["logical_turn_id"] == str(turn.pk)
+
+
+def test_wait_returns_the_live_blocking_request_id(env):
+    turn = managed_turn(env.session)
+    agent(env, pending_requests=[pending("approval")])
+    reply = env.runtime._new_wait(env.monitor).step()
+    assert reply["request_id"] == "approval"
+    assert reply["logical_turn_id"] == str(turn.pk)

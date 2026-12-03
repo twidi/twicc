@@ -17,28 +17,16 @@ MAX_DESCRIPTION_LENGTH = 1024
 EXTERNAL_DESCRIPTION_SUFFIX = "\nExternal MCP: use explicit IDs. No self or parent references."
 
 MCP_DESCRIPTIONS: dict[str, str] = {
-    "timeline": """Read recorded timeline events, newest first, with cursor pagination.
-
-Scope: all projects by default, or project, workspace or session. A project includes its worktrees; \
-a worktree only itself. Session filters use current metadata: annotation, filiation, provider, state, active. \
-Hidden excluded by default; filiation includes them as in sessions. Use include_hidden or only_hidden. \
-Archived always included.
-
-Events carry IDs; sessions and projects map cited IDs to serialized objects. Sessions are reduced as in \
-sessions; full=true gives every field and process block. Workspace scope adds the workspace object. \
-pagination: limit (default 20, max 100), has_more, next_cursor. Pass next_cursor as before, same filters. \
-No offset or total. Events without a session (instance; project events in their project scope) appear \
-only without session filters. Peer events are redacted: no address or claimed name; inbound title once delivered, reply_to_title kept.""",
-    "create-session": """Create a session. PROMPT is required; other options use settings defaults.
-
-Asynchronous: created means started, not completed. wait_reply waits for confirmed logical completion and returns a reply block. Prefer the returned wait_token with session_wait_reply for a later wait. Reuse it after an ordinary timeout for the same input. Without a token, use from_line=0 for a new session. To wait past a consumed or ignored answer, omit the old token and use its line_num as from_line.
-
-Confirmation initially takes one second without root activity, pending delivery, or assistant holds. Return the last relevant indexed answer. A pending request takes priority over intermediate text. Background shells do not extend confirmation. wait_background ignores answers read during background work and continues into later intervals. Read reply.outcome; the exit code only reports creation. Read process.state to check whether the session still runs.""",
-    "send-message": """Send to an existing session. Keeps stored agent settings; change them with update_session_settings. prompt is optional with attach.
-
-Asynchronous: sent means accepted, not completed. wait_reply returns the last relevant indexed answer after confirmed logical completion, initially one second. A pending request takes priority over intermediate text. wait_background ignores answers read during background work and continues into later intervals.
-
-Accepted sends return wait_token and last_line captured before provider delivery. For a later wait, prefer session_wait_reply with that wait_token. Reuse it after an ordinary timeout for the same input. Without a token, use from_line=last_line. To wait past a consumed or ignored answer, omit the old token and use its line_num as from_line; repeat wait_background if needed. Read process.state from session or sessions_get to check whether it still runs.""",
+    "timeline": """Read recorded events. Default order is newest first. For older pages use before=pagination.next_cursor.
+Use after_id to read inserts in ascending ID order. Save pagination.next_after_id. Keep the same filters. Updates to existing rows require a fresh read.
+Scope: all projects, or project, workspace or session. A main project includes its worktrees. Filters use current session metadata. Hidden sessions are excluded by default; filiation includes them. Use include_hidden or only_hidden. Archived sessions are included.
+Returns items and reference tables for sessions and projects. full=true expands session details. A workspace read adds its workspace record. limit defaults to 20, max 100. Session filters exclude instance and project events without a session. Peer payloads are redacted.""",
+    "create-session": """Create a session. PROMPT is required. Omitted settings use defaults.
+created reports success of creation. With wait_reply, inspect reply.outcome separately. The wait returns the last indexed answer of a confirmed logical turn, or an earlier blocking request. Confirmation initially takes one second without root activity, pending delivery, or assistant holds. wait_background skips answers read during background work and can follow later turns.
+To keep a receipt across client disconnects, create without wait_reply, then call session_wait_reply with wait_token. Reuse it after an ordinary timeout on the same input. Without a token, use from_line=0. Read process.state for the agent lifecycle.""",
+    "send-message": """Send to an existing session. Settings stay as stored. With attach, prompt is optional.
+sent reports acceptance. With wait_reply, inspect reply.outcome separately. It waits for the last indexed answer after confirmed logical completion or an earlier blocking request. If wait_background skips an answer, the wait can follow later turns.
+To keep a receipt across client disconnects, send without wait_reply, then call session_wait_reply with wait_token. Reuse it after an ordinary timeout on the same input. Without a token, use the returned last_line as from_line. To continue after a concluded logical turn, pass reply.logical_turn_id and reply.resume_from_line to session_wait_reply.""",
     "send-messages": """Send the same message to several sessions. Each send runs an agent and spends tokens. message is optional with attach.
 
 Selection: session_ids UNIONED with spawned_by/descendants/siblings/annotation. Returns results by id and summary. Exit 0 for per-session failures; 6 if none sent.
@@ -46,12 +34,10 @@ Selection: session_ids UNIONED with spawned_by/descendants/siblings/annotation. 
 sent means accepted, not completed. Each accepted send returns wait_token and last_line captured before provider delivery. For later waits, prefer session_wait_reply per returned token; reuse it after an ordinary timeout for the same input. Without a token, use each last_line as from_line. sessions_wait_reply accepts no tokens; for a batch, use since from before the send.
 
 wait_reply returns the last relevant indexed answer after confirmed logical completion, initially one second. Pending requests take priority over intermediate text. wait_first stops at the first conclusion. wait_background ignores answers during background work and waits for later intervals.""",
-    "session/wait-reply": """Wait for confirmed logical completion. Sends nothing. Prefer create/send wait_token: wait_token selects an accepted input using its stored admission cursor. Reuse it after an ordinary timeout for the same input. No token: from_line=last_line. For later work, omit the old token: line_num after replied/provider_error or an ignored background answer; otherwise since_line_num. Repeat wait_background.
-
-from_line/since (ISO 8601): mutually exclusive, strict bounds. No token/bounds: after last user message; stale compute: last_line; unindexed: 0.
-
-Confirm after one second without root activity, pending delivery, or assistant holds. A pending request takes priority over intermediate text. Return last relevant indexed answer. Shells do not delay confirmation. wait_background skips background answers and waits for later intervals.
-
+    "session/wait-reply": """Wait for a confirmed logical answer or a blocking request. Sends nothing.
+Reuse create/send wait_token for the same input after timeout or request resolution. To follow later turns, pass reply.logical_turn_id as after_turn_id and reply.resume_from_line as from_line for the same transcript numbering. Omit wait_token. With wait_background, use resume_from_line alone after an ignored answer.
+from_line/since are strict and mutually exclusive. No token/bounds: after last user message; stale compute: last_line; unindexed: 0.
+On awaiting_user_input, reply.request_id is present when known. Read session_pending_requests for current details.
 Exit 0 replied/awaiting_user_input; 5 timeout/ended/provider_error; 2 backend_gone; 1 wait_failed/refused.""",
     "sessions/wait-reply": """Wait for several sessions. Sends nothing. One wait_timeout covers all; wait_first stops at first conclusion. Same completion rules as session_wait_reply; wait_background applies per session.
 

@@ -843,3 +843,41 @@ def test_expired_live_turn_accepts_native_steering_and_settles_receipt(bridge, s
         agent._cancel_compaction_timeout()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_autonomous_wait_can_resume_after_an_empty_turn(answer_fixture, monkeypatch):
+    from django.utils import timezone
+
+    from twicc.mcp import server
+
+    fixture = answer_fixture
+    fixture.session.created_at = timezone.now()
+    fixture.session.user_message_count = 1
+    fixture.session.save(update_fields=["created_at", "user_message_count"])
+    empty = fixture.turn(refs=(), first=None)
+    later = fixture.turn(refs=("B1",), first="B1", position=2)
+    fixture.index("B1", 8, "answer B")
+    monkeypatch.setattr("twicc.cli._twicc_info.resolve_live_twicc", lambda: SimpleNamespace(pid=1234))
+    arguments = {"session_id": fixture.session.id, "from_line": 0, "after_turn_id": str(empty.pk), "wait_timeout": 0.1}
+    response = asyncio.run(server.dispatch_tool("session_wait_reply", arguments, session_id=None))
+    assert response["exit_code"] == 0, response
+    reply = response["result"]["reply"]
+    assert reply["text"] == "answer B"
+    assert reply["logical_turn_id"] == str(later.pk)
+    assert reply["resume_from_line"] == 8
+
+
+@pytest.mark.django_db(transaction=True)
+def test_resume_after_turn_rejects_a_replaced_transcript(answer_fixture, monkeypatch):
+    from twicc.cli._wait_reply import wait_for_reply
+
+    fixture = answer_fixture
+    old = fixture.turn(refs=(), first=None)
+    fixture.session.history_epoch += 1
+    fixture.session.save(update_fields=["history_epoch"])
+    monkeypatch.setattr("twicc.cli._twicc_info.resolve_live_twicc", lambda: SimpleNamespace(pid=1234))
+    reply = wait_for_reply(fixture.session.id, since_line_num=0, after_turn_id=str(old.pk),
+                           timeout=0.1, want_text=True)
+    assert reply["outcome"] == "wait_failed"
+    assert reply["error"] == "Logical turn source changed"
