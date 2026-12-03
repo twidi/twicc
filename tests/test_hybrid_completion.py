@@ -277,7 +277,7 @@ def test_watcher_records_root_before_stalled_session_refresh(provider_home, monk
         entered, release = asyncio.Event(), threading.Event()
         # The reads after the slice (session refresh first, on the writer's worker, in the slice's
         # hop) stall: the root is recorded before.
-        def blocked_refresh(*args):
+        def blocked_refresh(*args, **kwargs):
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
             raise asyncio.CancelledError

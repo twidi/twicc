@@ -222,7 +222,11 @@ def test_a_codex_slice_broadcasts_the_stored_texts_of_its_rewritten_lines(provid
     assert "replacement_history" not in added["items"][2]["content"]
 
 
-def test_reads_after_a_slice_send_the_modified_lines_metadata_and_the_fresh_parent():
+@pytest.mark.parametrize("refresh_parent", [False, True])
+def test_reads_after_a_slice_send_the_modified_lines_metadata_and_refresh_the_parent_only_when_asked(
+        refresh_parent):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
     from twicc.core.serializers import serialize_session_items_metadata
 
     project = Project.objects.create(id="modified-project", directory="/tmp/modified")
@@ -234,14 +238,21 @@ def test_reads_after_a_slice_send_the_modified_lines_metadata_and_the_fresh_pare
         SessionItem.objects.create(session=child, line_num=line, content="{}", display_level=1,
                                    group_head=1 if line > 1 else None, group_tail=3)
     parent = Session.objects.get(id=root.id)
-    # The slice moved the parent's cost (another row than the one the watcher holds).
-    Session.objects.filter(id=root.id).update(total_cost="2.5")
-    reads = watcher_module._read_after_slice(child, project, parent, [3], [1], True, {3: "{}"})
+    # The slice folded a plan doc into the parent (another row than the one the watcher holds).
+    folded = [{"path": "docs/plans/x.md", "exists": True, "source": "subagent"}]
+    Session.objects.filter(id=root.id).update(plan_paths=folded)
+    kwargs = {"refresh_parent": True} if refresh_parent else {}
+    with CaptureQueriesContext(connection) as queries:
+        reads = watcher_module._read_after_slice(child, project, parent, [3], [1], True, {3: "{}"}, **kwargs)
     assert [item["line_num"] for item in reads.new_items] == [3]
     assert reads.updated_metadata == serialize_session_items_metadata(
         SessionItem.objects.filter(session=child, line_num__in=[1]))
     assert [row["line_num"] for row in reads.updated_metadata] == [1]
-    assert str(parent.total_cost) == "2.500000"
+    # The parent is read back only when the caller says the slice changed it (the default: no read).
+    parent_reads = [query["sql"] for query in queries.captured_queries
+                    if 'FROM "core_session"' in query["sql"] and root.id in query["sql"]]
+    assert len(parent_reads) == int(refresh_parent)
+    assert parent.plan_paths == (folded if refresh_parent else [])
 
 
 def test_reads_after_a_slice_read_a_new_line_s_content_the_slice_did_not_hand_over():

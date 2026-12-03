@@ -64,7 +64,7 @@ from twicc.projects import (
     update_project_metadata_after_slice,
 )
 from twicc.providers.compute_executor import run_compute_sync
-from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, SearchMessage, read_live_slice
+from twicc.providers.live_sync import LiveSyncLimits, LiveSyncResult, LiveSyncUpdates, SearchMessage, read_live_slice
 from twicc.providers.session_change_queue import MigrationRelease, PathDrainTarget, SessionChangeQueue
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.db_connections import close_if_broken
@@ -364,11 +364,13 @@ class SliceReads(NamedTuple):
 
 def _read_after_slice(session: Session, project: Project, parent_session: Session | None,
                       new_line_nums: list[int], modified_line_nums: list[int], is_subagent: bool,
-                      new_contents: Mapping[int, str] | None = None) -> SliceReads:
-    """Refresh ``session`` (and, for fresh lines of a published session, its parent and
-    ``project``, then updated), and read the items the broadcasts send. Updates the given
-    rows in place. ``new_contents`` holds the text the slice stored for its new lines
-    (``LiveSyncUpdates.new_contents``): only their metadata are read back."""
+                      new_contents: Mapping[int, str] | None = None, *, refresh_parent: bool = False) -> SliceReads:
+    """Refresh ``session`` (and, for fresh lines of a published session, ``project``, then
+    updated, and with ``refresh_parent`` the parent of a subagent), and read the items the
+    broadcasts send. Updates the given rows in place. ``new_contents`` holds the text the slice
+    stored for its new lines (``LiveSyncUpdates.new_contents``): only their metadata are read
+    back. The caller sets ``refresh_parent`` from :func:`parent_changed_by_slice`. Without it,
+    ``parent_session`` stays as passed: only the availability gate reads it."""
     # ``session`` still holds the row as it was before the slice.
     counted_before = counts_in_project(session)
     # Each refresh is one prepared statement (``twicc.core.prepared_models``): the slice runs it every time.
@@ -385,22 +387,32 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
             new_items = [serialize_session_item(item) for item in items]
         if new_items and modified_line_nums:
             updated_metadata = session_items_metadata(session.id, modified_line_nums)
-    if is_subagent and parent_session:
+    if is_subagent and parent_session and refresh_parent:
         prepared_refresh(parent_session)
     prepared_refresh(project)
-    # A subagent never counts in its project's sessions or date: only its cost moved, read above.
+    # A subagent never counts in its project's sessions or date: no recount for it.
     if not is_subagent:
         update_project_metadata_after_slice(project, recount=counted_before != counts_in_project(session))
     return SliceReads(new_items, updated_metadata)
 
 
-async def read_after_slice(*args) -> SliceReads:
+async def read_after_slice(*args, **kwargs) -> SliceReads:
     """:func:`_read_after_slice` on the writer's own worker, under the lease the slice holds.
 
     One hop instead of one shared-thread call per read: each of those queued behind the shared
     thread's other work while the write lock stayed held.
     """
-    return await run_compute_sync(_read_after_slice, *args)
+    return await run_compute_sync(_read_after_slice, *args, **kwargs)
+
+
+def parent_changed_by_slice(parent_session: Session | None, updates: LiveSyncUpdates) -> bool:
+    """Whether a subagent's slice changed its parent's row: a plan doc folded into its
+    ``plan_paths``, or a title directive aimed at it. A live slice writes no other field of the
+    parent (its costs go out with ``statistics_updated``): only then is the parent read and sent."""
+    return parent_session is not None and (
+        updates.folded_ancestor_id == parent_session.id
+        or parent_session.id in updates.title_updated_session_ids
+    )
 
 
 class LockedSlice(NamedTuple):
@@ -457,7 +469,8 @@ def _locked_slice(
     updates = result.updates
     try:
         reads = _read_after_slice(session, project, parent_session, updates.new_line_nums,
-                                  updates.modified_line_nums, is_subagent, dict(updates.new_contents))
+                                  updates.modified_line_nums, is_subagent, dict(updates.new_contents),
+                                  refresh_parent=parent_changed_by_slice(parent_session, updates))
     except BaseException as error:  # noqa: BLE001 - raised by the caller, after the committed steps
         return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result,
                            read_error=error)
@@ -994,6 +1007,8 @@ class BaseSessionsWatcher:
         compute = self.get_compute()
         is_subagent = parsed.type == SessionType.SUBAGENT
         indexing_request: IndexingRequest | None = None
+        # The parent row went out in this slice's frames: the title broadcasts below skip it.
+        parent_sent = False
 
         # For subagents, verify parent session exists
         parent_session: Session | None = None
@@ -1173,9 +1188,10 @@ class BaseSessionsWatcher:
         agent_interaction_updates = updates.agent_interaction_updates
         agent_run_state_updates = updates.agent_run_state_updates
         agents_resumed = updates.agents_resumed
+        parent_changed = parent_changed_by_slice(parent_session, updates)
         if locked.result is None:
             reads = await read_after_slice(session, project, parent_session, new_line_nums, modified_line_nums,
-                                           is_subagent, dict(updates.new_contents))
+                                           is_subagent, dict(updates.new_contents), refresh_parent=parent_changed)
         elif locked.read_error is not None:
             # The reads ran in ``_locked_slice``, right after the slice: their failure surfaces here,
             # after the committed steps above, where their own hop raised it.
@@ -1267,13 +1283,15 @@ class BaseSessionsWatcher:
                         message["updated_metadata"] = reads.updated_metadata
                     await broadcast_message(channel_layer, message)
 
-                # For subagents, broadcast parent session update (costs have changed)
-                if is_subagent and parent_session:
-                    if not parent_session.hidden:
-                        await broadcast_message(channel_layer, {
-                            "type": "session_updated",
-                            "session": serialize_session(parent_session),
-                        })
+                # For subagents, the parent row, refreshed by ``read_after_slice``, only when the
+                # slice changed it (a folded plan doc, a title): no other field of the parent moves
+                # in a live slice, and its costs go out with ``statistics_updated``.
+                if is_subagent and parent_changed and not parent_session.hidden:
+                    await broadcast_message(channel_layer, {
+                        "type": "session_updated",
+                        "session": serialize_session(parent_session),
+                    })
+                    parent_sent = True
 
                 # Project metadata (recounted by ``read_after_slice``; total_cost changes for subagents too)
                 await broadcast_message(channel_layer, {
@@ -1391,7 +1409,7 @@ class BaseSessionsWatcher:
         # A provider directive can target another session, including when
         # this source is hidden. Apply each target's normal visibility gate.
         broadcast_ids = {session.id}
-        if new_line_nums and parent_session is not None and (session.user_message_count > 0 or is_subagent):
+        if parent_sent:
             broadcast_ids.add(parent_session.id)
         for target_id in updates.title_updated_session_ids:
             if target_id in broadcast_ids:

@@ -133,6 +133,14 @@ def test_merged_slices_deduplicate_changed_targets():
     assert merge_live_updates(left, right).title_updated_session_ids == ("b", "a", "c")
 
 
+def test_merged_slices_keep_the_folded_ancestor():
+    empty = LiveSyncUpdates.empty()
+    folded = empty._replace(folded_ancestor_id="root")
+    assert merge_live_updates(folded, empty).folded_ancestor_id == "root"
+    assert merge_live_updates(empty, folded).folded_ancestor_id == "root"
+    assert merge_live_updates(empty, empty).folded_ancestor_id is None
+
+
 @pytest.mark.parametrize("path", ["live", "full"])
 @pytest.mark.parametrize("source_hidden", [False, True])
 @pytest.mark.parametrize("target_state", ["changed", "unchanged", "echo", "hidden", "empty"])

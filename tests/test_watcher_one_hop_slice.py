@@ -110,10 +110,10 @@ def test_the_committed_hook_runs_before_the_post_slice_reads_end(known_session, 
     release = threading.Event()
     original_read = watcher_module._read_after_slice
 
-    def slow_read(*args):
+    def slow_read(*args, **kwargs):
         entered.set()
         assert release.wait(5)
-        return original_read(*args)
+        return original_read(*args, **kwargs)
 
     hooked_sessions = []
 
@@ -150,7 +150,7 @@ def test_a_failed_post_slice_read_still_runs_the_committed_steps_first(known_ses
 
     steps = []
     monkeypatch.setattr(watcher_module, "_read_after_slice",
-                        lambda *args: (_ for _ in ()).throw(RuntimeError("read failed")))
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("read failed")))
     monkeypatch.setattr(known_session.watcher, "_after_live_slice_committed",
                         lambda session, result: steps.append("hook"))
     monkeypatch.setattr(compute_work, "notify_committed_source_changed",
@@ -193,7 +193,7 @@ def test_a_failed_slice_raises_before_any_follow_up(known_session, monkeypatch):
     calls = []
     monkeypatch.setattr(watcher_module, "_sync_live_session_items",
                         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("slice failed")))
-    monkeypatch.setattr(watcher_module, "_read_after_slice", lambda *args: calls.append("read"))
+    monkeypatch.setattr(watcher_module, "_read_after_slice", lambda *args, **kwargs: calls.append("read"))
     monkeypatch.setattr(known_session.watcher, "_after_live_slice_committed",
                         lambda session, result: calls.append("hook"))
 

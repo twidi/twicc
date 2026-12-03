@@ -5538,10 +5538,12 @@ class BaseSessionCompute:
         # object: read them from the database.
 
         # Fold subagent-detected plan docs into the top-level ancestor's
-        # plan_paths. The watcher's post-sync parent broadcast (a refreshed
-        # session_updated) carries the updated list to the frontend.
+        # plan_paths. The ancestor's id goes back in the result: the watcher
+        # then sends the refreshed parent row (its session_updated), which
+        # carries the updated list to the frontend.
+        folded_ancestor_id = None
         if plan_doc_events and not is_main_session:
-            self._fold_plan_doc_events_into_ancestor(
+            folded_ancestor_id = self._fold_plan_doc_events_into_ancestor(
                 session,
                 [(event._replace(source='subagent'), ts) for event, ts in plan_doc_events],
             )
@@ -5595,6 +5597,7 @@ class BaseSessionCompute:
             ),
             # The insertion attached each stored current text to its item: no read.
             new_contents=tuple((item.line_num, effective_current(item)) for item, _ in stored_records),
+            folded_ancestor_id=folded_ancestor_id,
         )
 
     def _search_messages(self, session, items_to_create, new_line_nums) -> tuple[SearchMessage, ...]:

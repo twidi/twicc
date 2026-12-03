@@ -96,6 +96,9 @@ class LiveSyncUpdates(NamedTuple):
     # The current text of each new line as stored, ``(line_num, text)``: the broadcast of the new
     # items reads only their metadata back.
     new_contents: tuple[tuple[int, str], ...] = ()
+    # The top-level ancestor whose ``plan_paths`` the slice changed (a subagent's plan-doc write
+    # folded into it), ``None`` when none: the parent row the slice changed, besides a title.
+    folded_ancestor_id: str | None = None
 
     @classmethod
     def empty(cls) -> LiveSyncUpdates:
@@ -162,4 +165,5 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
         search_messages=left.search_messages + right.search_messages,
         shell_records=left.shell_records + right.shell_records,
         new_contents=left.new_contents + right.new_contents,
+        folded_ancestor_id=right.folded_ancestor_id or left.folded_ancestor_id,
     )
