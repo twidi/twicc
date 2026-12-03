@@ -60,12 +60,19 @@ Two private-API measures keep Codex off that executor:
   ``GoalContinuation`` does the same for the goal route queue.
 - :class:`TwiccAsyncCodexClient` runs every other blocking call (its
   ``_call_sync``) on the dedicated ``twicc.blocking_waits.CODEX_WAITS`` pool.
+
+READER: the SDK's reader thread parses every app-server line (one per
+notification, response or server request). :class:`TwiccCodexClient` reads
+the line as bytes and parses it with ``orjson``; it falls back to the stdlib
+parser, so its result and errors stay the SDK's own. Every TwiCC client reads
+through it: :class:`TwiccAsyncCodexClient` builds it as its ``_sync``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import json  # stdlib on purpose: ``TwiccCodexClient._read_message`` falls back to the SDK's parser
 import logging
 import queue
 import threading
@@ -74,6 +81,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
+import orjson
 from openai_codex import AsyncCodex, AsyncThread, AsyncTurnHandle, CodexConfig, RunInput
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
 from openai_codex._message_router import MessageRouter, _TurnSubscription
@@ -803,12 +811,80 @@ class TwiccAsyncTurnHandle(AsyncTurnHandle):
             self._subscription.close()
 
 
+class TwiccCodexClient(CodexClient):
+    """``CodexClient`` whose reader thread parses each app-server line with ``orjson``.
+
+    ``_read_message`` is the SDK's, with a binary ``readline`` and ``orjson.loads``
+    instead of a text ``readline`` and ``json.loads``: it skips the UTF-8 decode
+    of the line and parses about three times faster, on the reader thread that
+    runs once per notification. When orjson refuses a line, the line goes
+    through the SDK's exact path (UTF-8 decode, stdlib ``json.loads``), so the
+    result and the errors stay the SDK's. orjson refuses what the stdlib accepts
+    for ``NaN``/``Infinity``, lone surrogate escapes and nesting deeper than
+    1024; the app-server (Rust ``serde_json``) writes none of them.
+
+    Known differences, all on input the app-server never writes (it writes
+    valid UTF-8, ends lines with ``\\n`` and escapes control characters):
+
+    - an integer beyond 64 bits becomes a float (orjson);
+    - a lone ``\\r`` does not end a line (text mode's universal newlines do);
+      a valid ``\\r\\n`` line gives the same parsed message (an invalid one
+      keeps its ``\\r`` in the ``CodexError`` text);
+    - invalid UTF-8 raises the same ``UnicodeDecodeError``, at the bad line;
+      the parent raises it when it decodes the pipe chunk, maybe one read
+      earlier, with another position in the message.
+
+    Reading ``stdout.buffer`` under the SDK's ``Popen(text=True)`` is safe:
+    ``_read_message`` is the only code that reads the process stdout, from the
+    start of the process (``tests/test_codex_stdout_reader.py`` checks it), so
+    the ``TextIOWrapper`` never holds decoded text that the binary read would
+    skip. stdin stays in text mode for the SDK's writes.
+
+    Keep this method in step with ``CodexClient._read_message``: the tests pin
+    the parent's source and compare both on real streams.
+    """
+
+    def _read_message(self) -> dict[str, Any]:
+        if self._proc is None or self._proc.stdout is None:
+            raise TransportClosedError("Codex process is not running")
+
+        line = self._proc.stdout.buffer.readline()
+        if not line:
+            raise TransportClosedError(
+                f"Codex process closed stdout. stderr_tail={self._stderr_tail()[:2000]}"
+            )
+
+        try:
+            message = orjson.loads(line)
+        except orjson.JSONDecodeError:
+            # The SDK's own path, on the text its text-mode ``readline`` returns.
+            text = line.decode("utf-8")
+            try:
+                message = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise CodexError(f"Invalid JSON-RPC line: {text!r}") from exc
+
+        if not isinstance(message, dict):
+            raise CodexError(f"Invalid JSON-RPC payload: {message!r}")
+        return message
+
+
 class TwiccAsyncCodexClient(AsyncCodexClient):
     """``AsyncCodexClient`` whose blocking calls run on ``CODEX_WAITS``, not the default executor.
 
     Each in-flight call holds one thread until the app-server answers. Above
     the pool's limit, Codex calls queue behind each other only.
+
+    Its transport is a :class:`TwiccCodexClient` (``orjson`` reader).
     """
+
+    def __init__(self, config: CodexConfig | None = None) -> None:
+        super().__init__(config=config)
+        # ``AsyncCodexClient.__init__`` builds a plain ``CodexClient`` and nothing
+        # else. Nothing has started yet (no process, no thread): replace it.
+        # ``CodexAgent`` and the hermetic runs patch ``_sync._approval_handler``
+        # later, on this instance.
+        self._sync = TwiccCodexClient(config=config)
 
     async def _call_sync(self, fn, /, *args, **kwargs):
         return await CODEX_WAITS.run(fn, *args, **kwargs)
