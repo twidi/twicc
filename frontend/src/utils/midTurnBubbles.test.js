@@ -47,6 +47,8 @@ test('showsMidTurnBubble only mid-turn and never for a / command', () => {
 test('carriesText matches whole lines only', () => {
     assert.equal(carriesText('ok', 'ok'), true)
     assert.equal(carriesText('first\nok', 'ok'), true)
+    assert.equal(carriesText('look\nok', 'ok'), true)
+    assert.equal(carriesText('a\nok\nb', 'ok'), true)
     assert.equal(carriesText('look', 'ok'), false)
     assert.equal(carriesText('ok then', 'ok'), false)
     assert.equal(carriesText('anything', ''), false)
@@ -96,6 +98,43 @@ test('matchMidTurnBubbles lets one merged line carry several bubbles', () => {
         { bubbleLineNum: -2001, lineNum: 12 },
         { bubbleLineNum: -2002, lineNum: 12 },
     ])
+})
+
+test('matchMidTurnBubbles consumes a line in pass 1 so equal texts pair in order', () => {
+    const result = matchMidTurnBubbles({
+        bubbles: [bubble(0, 'ok', 5), bubble(1, 'ok', 5)],
+        items: [item(10, 'ok'), item(11, 'ok')],
+        keyOf,
+        textOf,
+    })
+    assert.deepEqual(result, [
+        { bubbleLineNum: -2001, lineNum: 10 },
+        { bubbleLineNum: -2002, lineNum: 11 },
+    ])
+})
+
+test('matchMidTurnBubbles falls back in pass 2 onto a line consumed in pass 1', () => {
+    // Bubble 1 consumes line 12 by exact key; line 12 also carries bubble 2's text.
+    const result = matchMidTurnBubbles({
+        bubbles: [bubble(0, 'a\nb'), bubble(1, 'b')],
+        items: [item(12, 'a\nb')],
+        keyOf,
+        textOf,
+    })
+    assert.deepEqual(result, [
+        { bubbleLineNum: -2001, lineNum: 12 },
+        { bubbleLineNum: -2002, lineNum: 12 },
+    ])
+})
+
+test('matchMidTurnBubbles returns an empty list without bubbles, without a scan', () => {
+    const items = [item(10, 'a')]
+    const scan = () => { throw new Error('items scanned') }
+    items.filter = scan
+    items.find = scan
+    items[Symbol.iterator] = scan
+    const result = matchMidTurnBubbles({ bubbles: [], items, keyOf, textOf })
+    assert.deepEqual(result, [])
 })
 
 test('matchMidTurnBubbles leaves unmatched bubbles out', () => {

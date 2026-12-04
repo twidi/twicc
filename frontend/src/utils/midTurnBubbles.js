@@ -14,7 +14,7 @@ export const MID_TURN_ORPHAN_GRACE_MS = 5000
 /**
  * Synthetic line number of the mid-turn bubble with send sequence `seq`.
  * Wraps inside -2001 ... -2998, so it never reaches the failed-send range (<= -3000).
- * @param {number} seq
+ * @param {number} seq Send sequence, a non-negative integer.
  * @returns {number}
  */
 export function midTurnLineNum(seq) {
@@ -91,6 +91,7 @@ export function carriesText(realText, bubbleText) {
  * @returns {Array<{ bubbleLineNum: number, lineNum: number }>} One entry per matched bubble, in send order.
  */
 export function matchMidTurnBubbles({ bubbles, items, keyOf, textOf }) {
+    if (bubbles.length === 0) return []
     const userItems = items.filter(item => item.kind === 'user_message')
     const candidatesOf = (bubble) => userItems.filter(item => item.line_num > bubble.sendPoint)
 
