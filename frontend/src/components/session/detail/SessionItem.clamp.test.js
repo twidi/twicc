@@ -14,7 +14,7 @@ const norm = (s) => s.replace(/\s+/g, ' ').trim()
 // Every clamp wrapper opening tag of the template, with its index.
 function clampWrappers() {
     const found = []
-    const re = /<div\b[^>]*class="anchored-clamp"[^>]*>/g
+    const re = /<div\b[^>]*class="user-message-body"[^>]*>/g
     let match
     while ((match = re.exec(template)) !== null) found.push({ tag: match[0], index: match.index })
     return found
@@ -49,7 +49,7 @@ test('the clamp wraps the message content, not the failed-send banner', () => {
 
 test('the clamp height never hides the first line of text', () => {
     assert.equal(clampWrappers().length, 2)
-    for (const { tag } of clampWrappers()) assert.ok(tag.includes(':style="clampStyle"'), tag)
+    for (const { tag } of clampWrappers()) assert.ok(tag.includes(':style="clampActive ? clampStyle : null"'), tag)
     // max(clamp, floor): the floor is the bottom of the first text line (attachments above it
     // included), or one line of the wrapper when the message has no text.
     const style = script.match(/const clampStyle = computed\(\(\) => \(\{([\s\S]*?)\}\)\)/)
@@ -88,7 +88,7 @@ test('the floor is measured in a frame, never inside the resize observer, and th
 test('Show more emits expand-clamp and uses the i18n key', () => {
     assert.match(script, /clampMaxHeight: \{ type: Number, default: null \}/)
     assert.match(script, /defineEmits\(\[[^\]]*'expand-clamp'[^\]]*\]\)/)
-    assert.match(script, /const showClampMore = computed\(\(\) => props\.clampMaxHeight !== null && isOverflowing\.value\)/)
+    assert.match(script, /const showClampMore = computed\(\(\) => clampActive\.value && isOverflowing\.value\)/)
     // A real button styled as text: no wa-button chrome.
     assert.doesNotMatch(template, /<wa-button\b[^>]*anchored-clamp-more/)
     const button = template.match(/<button type="button" class="anchored-clamp-more" @click="expandClamp">([\s\S]*?)<\/button>/)
@@ -97,10 +97,17 @@ test('Show more emits expand-clamp and uses the i18n key', () => {
     assert.match(button[1], /<wa-icon name="chevron-down" aria-hidden="true">/)
 })
 
-test('after Show more, the focus moves to the message, not to the page', () => {
-    const expand = script.match(/async function expandClamp\(\) \{([\s\S]*?)\n\}/)
+test('Show more preserves the height when removing the footer could shrink the bubble', () => {
+    const expand = script.match(/async function expandClamp\(event\) \{([\s\S]*?)\n\}/)
     assert.ok(expand, 'expandClamp')
-    assert.match(norm(expand[1]), /^holdsExpandFocus\.value = true emit\('expand-clamp'\) await nextTick\(\) rootEl\.value\?\.focus\(\{ preventScroll: true \}\)$/)
+    assert.match(norm(expand[1]), /if \(body\.scrollHeight - body\.clientHeight <= footerSpace \+ 1\) \{ expandedMinHeight\.value = rootEl\.value\.getBoundingClientRect\(\)\.height \}.*emit\('expand-clamp'\)/)
+    assert.ok(template.includes(':style="expandedMinHeight === null ? null : { minHeight: `${expandedMinHeight}px` }"'))
+})
+
+test('after Show more, the focus moves to the message, not to the page', () => {
+    const expand = script.match(/async function expandClamp\(event\) \{([\s\S]*?)\n\}/)
+    assert.ok(expand, 'expandClamp')
+    assert.match(norm(expand[1]), /holdsExpandFocus\.value = true emit\('expand-clamp'\) await nextTick\(\) rootEl\.value\?\.focus\(\{ preventScroll: true \}\)$/)
     // The root is focusable only while it holds that focus.
     const root = template.match(/<div ref="rootEl" class="session-item"[^>]*>/)
     assert.ok(root, 'the focusable root')
@@ -144,25 +151,26 @@ test('the row after a clamped message footer keeps the gap it has after a timest
     assert.match(norm(style), /\.virtual-scroller-item:has\( > \.session-item > :is\(\.message-timestamp, \.anchored-clamp-footer\):last-child\) \+ \.virtual-scroller-item/)
 })
 
-test('the clamp exists only when clampMaxHeight is set', () => {
+test('only an active clamp applies the styles and observes overflow', () => {
     for (const { tag } of clampWrappers()) {
-        assert.match(tag, /v-if="kind === 'user_message' && clampMaxHeight !== null"/)
+        assert.ok(tag.includes(":class=\"{ 'anchored-clamp': clampActive, 'is-overflowing': showClampMore }\""), tag)
     }
-    // The overflow observer only runs while clamped, and stops on unmount.
+    assert.match(script, /const clampActive = computed\(\(\) => props\.clampMaxHeight !== null\)/)
+    assert.match(script, /watch\(\[clampEl, clampActive\], \(\[el, active\]\) => \{\s*stopClampObserver\(\)/)
+    assert.match(script, /if \(!el \|\| !active\) return/)
     assert.match(script, /new ResizeObserver\(/)
     assert.match(script, /onBeforeUnmount\(/)
     assert.match(script, /\.disconnect\(\)/)
     assert.match(script, /scrollHeight > [\w.]+clientHeight \+ 1/)
 })
 
-test('the clamp wrapper is rendered only for user messages, in both provider branches', () => {
-    // The unclamped renderer chain keeps every kind, so a user message without a clamp and
-    // every assistant / working / streaming row stay direct children of .session-item.
-    const claude = template.match(/<ClaudeCodeMessage\b[^>]*v-else-if="kind === 'user_message' \|\| kind === 'assistant_message'"/)
-    assert.ok(claude, 'the Claude unclamped renderer')
-    const codex = template.match(/<CodexMessage\b[^>]*v-else-if="kind === 'user_message' \|\| kind === 'assistant_message'"/)
-    assert.ok(codex, 'the Codex unclamped renderer')
-    // The clamped renderers render the user role only.
+test('both providers keep the same user message renderer when the clamp is removed', () => {
+    for (const { tag } of clampWrappers()) {
+        assert.match(tag, /v-if="kind === 'user_message'"/)
+    }
+    // Assistant and streaming rows still render outside the wrapper.
+    assert.match(template, /<ClaudeCodeMessage\b[^>]*v-else-if="kind === 'assistant_message'"[^>]*role="assistant"/)
+    assert.match(template, /<CodexMessage\b[^>]*v-else-if="kind === 'assistant_message'"[^>]*kind="assistant_message"/)
     const [first, second] = clampWrappers()
     const claudeInner = template.slice(first.index, closingIndex(first.index))
     assert.match(claudeInner, /<ClaudeCodeMessage\b[^>]*role="user"/)
@@ -170,9 +178,9 @@ test('the clamp wrapper is rendered only for user messages, in both provider bra
     assert.match(codexInner, /<CodexMessage\b[^>]*kind="user_message"/)
 })
 
-test('children inside the clamp wrapper keep the bubble spacing', () => {
-    assert.match(norm(style), /\.anchored-clamp > \*:not\(:last-child\) \{ margin-bottom: var\(--wa-space-s\); \}/)
-    for (const { tag } of clampWrappers()) assert.ok(tag.includes(":class=\"{ 'is-overflowing': isOverflowing }\""), tag)
+test('the stable body keeps spacing between parts and hides when empty', () => {
+    assert.match(norm(style), /\.user-message-body > \*:not\(:last-child\) \{ margin-bottom: var\(--wa-space-s\); \}/)
+    assert.match(norm(style), /\.user-message-body:empty \{ display: none; \}/)
 })
 
 test('the clamp clips and fades only when it cuts the message', () => {
