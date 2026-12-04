@@ -189,10 +189,13 @@ for (const provider of ['claude_code', 'codex']) {
             f.settings.getDisplayMode = mode; f.store.recomputeVisualItems('s')
             const o = order(f)
             assert.deepEqual(o.slice(-3), [-2001, -2002, WORKING.lineNum], mode)
-            assert.ok(o.indexOf(STREAMING.baseLineNum) < o.indexOf(-2001), mode)
+            if (mode === DISPLAY_MODE.CONVERSATION) {
+                // A non-detailed block hides the streaming rows in conversation mode.
+                assert.ok(!o.includes(STREAMING.baseLineNum), mode)
+            } else {
+                assert.equal(o.at(-4), STREAMING.baseLineNum, mode)
+            }
         }
-        f.settings.getDisplayMode = DISPLAY_MODE.NORMAL; f.store.recomputeVisualItems('s')
-        assert.ok(order(f).includes(STREAMING.baseLineNum))
     })
     test(`${provider}: mid-turn bubbles keep send order after an idle bubble`, async t => {
         const f = fixture(t, provider, [message(1, { kind: 'user_message' }), message(2)]); await f.complete([])

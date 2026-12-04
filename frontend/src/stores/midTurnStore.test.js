@@ -10,7 +10,8 @@ import { toRaw } from 'vue'
 import { DISPLAY_LEVEL, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
 import { matchMidTurnBubbles, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
 import { matchableUserMessage } from '../utils/attachmentStrip.js'
-import { getParsedContent, setParsedContent } from '../utils/parsedContent.js'
+import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
+import { i18n } from '../i18n/index.js'
 
 // data.js cannot be imported by Node: slice the real actions out of the source.
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -21,7 +22,15 @@ function action(name) {
     assert.ok(end > start, `Missing production action boundary ${name}`)
     return source.slice(start, end)
 }
-const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMessages', 'registerOutgoingSend']
+const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMessages', 'registerOutgoingSend',
+    'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent']
+// The apiErrorRecovery getter: `(state) => (sessionId, lineNum) => ...`.
+function getter(name) {
+    const start = source.indexOf(`        ${name}: (state) =>`)
+    assert.ok(start >= 0, `Missing production getter ${name}`)
+    const end = source.indexOf('\n        /**', start)
+    return source.slice(start + `        ${name}: `.length, end).trim().replace(/,$/, '')
+}
 
 let serial = 0
 function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9 } = {}) {
@@ -34,15 +43,16 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         getProviderHelpers: () => helpers, getParsedContent, setParsedContent,
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
         useSettingsStore: () => settings, inflightSends,
+        i18n, isLaunchedEphemeral: () => false, saveInflightSend: async () => {}, clearParsedContent,
     }
     const actions = new Function(...Object.keys(deps), `let midTurnSeq = 0; return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
-    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0 }
+    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0 }
     const store = defineStore(`mid-turn-${++serial}`, {
         state: () => ({
             sessions: { s: { id: 's', provider: 'codex', last_line: lastLine } },
             sessionItems: { s: Array.from({ length: itemsLength }, (_, i) => ({ line_num: i + 1 })) },
             processStates: { s: { state } },
-            localState: { midTurnMessages: {}, optimisticMessages: {} },
+            localState: { midTurnMessages: {}, optimisticMessages: {}, failedSends: {}, draftAliases: {} },
         }),
         actions: {
             ...actions,
@@ -54,6 +64,13 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             setOptimisticMessage(...args) { calls.optimistic.push(args) },
             setProcessState() {},
             registerInflightSend(id, snapshot) { inflightSends.set(id, { ...snapshot, sentAt: 1 }) },
+            clearOptimisticMessage() { calls.clearedOptimistic++ },
+            clearOptimisticMessageIfMatched() {},
+            _retireStreamingBlocks() {},
+            dropDiscardedSendFailure() { return false },
+            releaseAsyncQuestionSendLock() {},
+            lockAsyncQuestionSend() {},
+            _materializeFailedSendItem(failedSend) { return { failedSend } },
         },
     })(createPinia())
     return { store, calls, inflightSends, bubbles: () => store.localState.midTurnMessages.s ?? [] }
@@ -172,4 +189,81 @@ test('an idle send keeps the idle bubble path', () => {
     assert.equal(entry.midTurnSendPoint, null)
     assert.deepEqual(f.bubbles(), [])
     assert.equal(f.calls.optimistic.length, 1)
+})
+
+// Removal paths of a mid-turn bubble (spec §A4, §A5).
+
+/** Two mid-turn sends, r1 then r2, through the real registerOutgoingSend. */
+function twoMidTurnSends() {
+    const f = fixture({ itemsLength: 9, lastLine: 9 })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'one' })
+    f.store.registerOutgoingSend('s', 'p', 'r2', { text: 'two' })
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r1', 'r2'])
+    return f
+}
+
+test('cancelStagedOutgoingSend removes only that request\'s mid-turn bubble', () => {
+    const f = twoMidTurnSends()
+    const recomputes = f.calls.recompute
+    f.store.cancelStagedOutgoingSend('s', 'r1')
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r2'])
+    assert.equal(f.calls.recompute, recomputes + 1, 'the removed row leaves the list at once')
+    assert.equal(f.inflightSends.has('r1'), false)
+    assert.equal(f.calls.clearedOptimistic, 0, 'the idle bubble is not touched')
+})
+
+test('_applySendFailure removes only that request\'s mid-turn bubble and keeps its send point', () => {
+    const f = twoMidTurnSends()
+    const entry = f.inflightSends.get('r2')
+    f.inflightSends.delete('r2')
+    const recomputes = f.calls.recompute
+    f.store._applySendFailure('r2', entry, { code: 'send_failed', message: 'Failed' })
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r1'])
+    const failed = f.store.localState.failedSends.s.r2
+    assert.equal(failed.midTurnSendPoint, 9)
+    assert.equal(failed.sentAt, 1)
+    assert.equal(f.calls.recompute, recomputes + 1)
+    assert.equal(f.calls.clearedOptimistic, 0, 'the idle bubble is not touched')
+})
+
+test('_applySendFailure of an idle send sets no send point', () => {
+    const f = fixture({ state: PROCESS_STATE.USER_TURN })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    const entry = f.inflightSends.get('r1')
+    f.store._applySendFailure('r1', entry, { code: 'send_failed', message: 'Failed' })
+    assert.equal(f.store.localState.failedSends.s.r1.midTurnSendPoint, null)
+    assert.equal(f.calls.clearedOptimistic, 1)
+})
+
+test('an API content load with a matching line after the send point removes the bubble', () => {
+    const f = twoMidTurnSends()
+    // Metadata-only lines, as an API load finds them before their content arrives.
+    f.store.sessionItems.s.push({ line_num: 10, kind: 'user_message' }, { line_num: 11, kind: 'user_message' })
+    f.store.updateSessionItemsContent('s', [
+        { line_num: 5, kind: 'user_message', content: JSON.stringify({ text: 'two' }) },
+        { line_num: 10, kind: 'user_message', content: JSON.stringify({ text: 'one' }) },
+    ])
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r2'], 'an older identical line (5) never clears a bubble')
+    assert.deepEqual(f.calls.follow.map(args => args.slice(0, 3)), [['s', -2001, 10]])
+    f.store.updateSessionItemsContent('s', [{ line_num: 11, kind: 'user_message', content: JSON.stringify({ text: 'two' }) }])
+    assert.deepEqual(f.bubbles(), [])
+})
+
+test('apiErrorRecovery offers nothing while a mid-turn bubble exists', () => {
+    const apiErrorRecovery = new Function('PROCESS_STATE', 'DISPLAY_LEVEL', `return ${getter('apiErrorRecovery')}`)(PROCESS_STATE, DISPLAY_LEVEL)
+    const state = {
+        localState: { optimisticMessages: {}, failedSends: {}, midTurnMessages: {} },
+        processStates: { s: { state: PROCESS_STATE.USER_TURN } },
+        sessionItems: { s: [
+            { line_num: 1, kind: 'user_message', display_level: DISPLAY_LEVEL.ALWAYS },
+            { line_num: 2, kind: 'api_error', display_level: DISPLAY_LEVEL.ALWAYS },
+        ] },
+    }
+    assert.equal(apiErrorRecovery(state)('s', 2), 'resend')
+    state.localState.midTurnMessages.s = [{ line_num: -2001 }]
+    assert.equal(apiErrorRecovery(state)('s', 2), null)
+    state.localState.midTurnMessages.s = []
+    assert.equal(apiErrorRecovery(state)('s', 2), 'resend')
+    delete state.localState.midTurnMessages
+    assert.equal(apiErrorRecovery(state)('s', 2), 'resend', 'a state without the map still works')
 })
