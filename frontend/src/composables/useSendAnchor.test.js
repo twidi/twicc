@@ -50,7 +50,7 @@ function makeScroller(init, log) {
             s.scrollTop = clamped
         },
         async scrollToKey(key, options) {
-            log.push(['scrollToKey', key, options])
+            log.push(['scrollToKey', key, options.align])
             const row = s.positions.find(position => position.key === key)
             if (!row) return false
             s.revision++
@@ -102,11 +102,21 @@ async function appliedEnv(extra = {}) {
 
 test('apply scrolls to the row and then writes the exact top', async () => {
     const env = await appliedEnv()
-    assert.deepEqual(env.log, [['scrollToKey', -2001, { align: 'start' }], ['setScrollTop', 1000]])
+    assert.deepEqual(env.log, [['scrollToKey', -2001, 'start'], ['setScrollTop', 1000]])
     assert.equal(env.s.scrollTop, 1000)
     assert.equal(env.sa.tailHeight.value, 500) // 1000 + 600 - 1100
     assert.equal(env.sa.isApplied(), true)
     assert.equal(env.sa.scrolledSinceApply(), false)
+})
+
+test('the anchored tail tracks a keyboard resize with unchanged rows', async () => {
+    const env = await appliedEnv({ viewportHeight: 90, clientHeight: 90 })
+    assert.equal(env.sa.tailContentBelow.value, 100)
+    assert.equal(env.sa.tailHeight.value, 0)
+    env.s.clientHeight = 470
+    env.s.viewportHeight = 470
+    assert.equal(env.sa.tailContentBelow.value, 100)
+    assert.equal(env.sa.tailHeight.value, 370)
 })
 
 test('apply returns missing when the row is missing, hidden when the scroller is hidden, and always clears isApplying', async () => {
@@ -166,10 +176,10 @@ test('restoreRows keeps the anchored row offset when not scrolled, on the follow
     env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: 12 }
     const snapshot = env.sa.captureRows(rowsOf(env.s.positions))
     assert.equal(snapshot.anchorOffset, 0) // measured on the rendered key -2001
+    env.log.length = 0
     env.s.positions = layout([[1, 1000], [11, 200], [12, 100]]) // a merged line landed higher
     env.s.total = 1300
     await nextTick()
-    env.log.length = 0
     env.sa.restoreRows(snapshot, rowsOf(env.s.positions))
     assert.deepEqual(env.log, [['setScrollTop', 1200]])
     assert.equal(env.s.scrollTop, 1200)
@@ -501,8 +511,8 @@ test('a hide during the settle reports hidden, keeps the anchor live and not app
         assert.ok(env.sa.anchor.value, 'the anchor stays live')
         assert.equal(env.log.some(([name]) => name === 'setScrollTop'), false)
     }
-    // A visible scroller that cannot reach the row still reports it missing.
-    const missing = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
+    // A missing row on a visible scroller ends the anchor.
+    const missing = setup({ anchor: anchorAt(-2001), scroller: { total: 1000, positions: layout([[1, 1000]]) } })
     missing.scroller.scrollToKey = async () => false
     assert.equal(await missing.sa.apply(), 'missing')
 })
@@ -523,4 +533,48 @@ test('writeKeepingApplied: a list write keeps the applied state, and never creat
     let ran = false
     detached.sa.writeKeepingApplied(() => { ran = true })
     assert.equal(ran, true)
+})
+
+test('late measurements above a pinned send keep its row aligned after scrollTop rounding', async () => {
+    const env = await appliedEnv()
+    env.s.positions = layout([[1, 1000.375], [-2001, 100]])
+    await nextTick()
+    env.s.positions = layout([[1, 1305.375], [-2001, 100]])
+    env.s.total = 1405.375
+    await nextTick()
+    assert.ok(Math.abs(env.s.scrollTop - 1305.375) <= 0.5)
+    assert.equal(env.sa.scrolledSinceApply(), false)
+    userScroll(env, 710)
+    env.s.positions = layout([[1, 1450], [-2001, 100]])
+    await nextTick()
+    assert.equal(env.s.scrollTop, 710)
+})
+
+test('confirmation during an unsuccessful jump to the optimistic row still places the confirmed row', async () => {
+    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
+    env.scroller.scrollToKey = async () => {
+        env.store.localState.sendAnchors[SID] = { ...env.sa.anchor.value, rowLineNum: 12 }
+        env.s.positions = layout([[1, 1000], [12, 100]])
+        return false
+    }
+    assert.equal(await env.sa.apply(), true)
+    assert.equal(env.s.scrollTop, 1000)
+})
+
+test('a new send can take over while the preceding placement settles', async () => {
+    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1300, positions: layout([[1, 1000], [-2001, 100], [-2002, 200]]) } })
+    const pending = new Map()
+    env.scroller.scrollToKey = key => new Promise(resolve => pending.set(key, resolve))
+    const first = env.sa.apply()
+    await nextTick()
+    env.store.localState.sendAnchors[SID] = anchorAt(-2002, { seq: 2 })
+    assert.equal(env.sa.isApplying(), false, 'the previous placement cannot block this send')
+    const second = env.sa.apply()
+    await nextTick()
+    pending.get(-2001)(false)
+    assert.equal(await first, 'missing')
+    assert.equal(env.sa.isApplying(), true)
+    pending.get(-2002)(true)
+    assert.equal(await second, true)
+    assert.equal(env.s.scrollTop, 1100)
 })

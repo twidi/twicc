@@ -3,16 +3,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { anchoredClampPx, classifyScroll, computeTailSpace, planAnchoredRowRestore } from './sendAnchorGeometry.js'
+import { anchoredClampPx, classifyScroll, contentBelowReadingPosition, planAnchoredRowRestore } from './sendAnchorGeometry.js'
 
-test('computeTailSpace fills the viewport right after a send', () =>
-    assert.equal(computeTailSpace({ contentHeight: 1000, viewportHeight: 600, anchorTop: 900, restingTop: 0 }), 500))
-test('computeTailSpace shrinks to 0 as content grows', () =>
-    assert.equal(computeTailSpace({ contentHeight: 2000, viewportHeight: 600, anchorTop: 900, restingTop: 900 }), 0))
-test('computeTailSpace keeps the resting position reachable after a shrink', () =>
-    assert.equal(computeTailSpace({ contentHeight: 1450, viewportHeight: 600, anchorTop: null, restingTop: 900 }), 50))
-test('computeTailSpace is 0 with nothing to keep', () =>
-    assert.equal(computeTailSpace({ contentHeight: 100, viewportHeight: 600, anchorTop: null, restingTop: null }), 0))
+test('content below the reading position starts at the lower of the anchor and the resting position', () => {
+    assert.equal(contentBelowReadingPosition({ contentHeight: 1000, anchorTop: 900, restingTop: 0 }), 100)
+    assert.equal(contentBelowReadingPosition({ contentHeight: 1000, anchorTop: 900, restingTop: 950 }), 50)
+})
+test('content below the reading position can become negative after content shrinks', () =>
+    assert.equal(contentBelowReadingPosition({ contentHeight: 800, anchorTop: null, restingTop: 900 }), -100))
+test('no reading position requires no tail', () =>
+    assert.equal(contentBelowReadingPosition({ contentHeight: 100, anchorTop: null, restingTop: null }), null))
 test('anchoredClampPx is half the viewport', () => assert.equal(anchoredClampPx(601), 300))
 
 // base: a 50px content shrink at the end; clientHeight 600; before: total 1500, tail 0, top 900 (= max);

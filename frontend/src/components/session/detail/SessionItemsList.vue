@@ -2744,6 +2744,7 @@ defineExpose({
                     :unload-buffer="10000"
                     :prevent-auto-scroll-to-bottom="!!parentSessionId"
                     :tail-height="sendAnchor.tailHeight"
+                    :tail-content-below="sendAnchor.tailContentBelow"
                     :follow-bottom="!anchorMode"
                     :item-class="rowClass"
                     :item-style="rowStyle"
@@ -3166,7 +3167,8 @@ defineExpose({
 .session-items {
     flex: 1;
     min-height: 0;
-    padding-bottom: var(--wa-space-2xl);
+    --scroller-block-padding: var(--wa-space-2xl);
+    padding-bottom: var(--scroller-block-padding);
     /* No horizontal scrollbar flash while a user message enters from the right: no
        row is wider than the scroller (wide content scrolls inside its own card). */
     overflow-x: hidden;

@@ -92,3 +92,15 @@ test('a tail Ref updates the tail element without re-rendering the scroller', as
     assert.equal(classCalls, 0, 'the scroller render (itemClass per row) did not run')
     assert.deepEqual(f.updates, [], 'no row wrapper updated')
 })
+
+test('the anchored tail sizes itself against the current viewport before JS measures it', async t => {
+    // The old viewport fits the rows below the anchor. Its measured tail is still
+    // zero when the keyboard closes and the browser recalculates the scroll limit.
+    const tailContentBelow = ref(175)
+    const f = await fixture(t, { props: { tailHeight: 0, tailContentBelow } })
+    const [tail] = descendants(f.root, n => n.props.class === 'virtual-scroller-tail')
+    assert.equal(tail.props.style.height, 'max(0px, calc(100% + var(--scroller-block-padding, 0px) - 175px))')
+    tailContentBelow.value = null
+    await flush()
+    assert.equal(tail.props.style.height, '0px')
+})

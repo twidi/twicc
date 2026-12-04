@@ -2,16 +2,12 @@
 // The `useSendAnchor` composable feeds these functions with DOM values (see each function).
 
 /**
- * Smallest empty space after the content that keeps both kept positions reachable:
- * the anchored position (`anchorTop`, while an anchor is live) and the resting
- * position (`restingTop`, the position the user sits at). `null` means "nothing to keep".
- * @param {{ contentHeight: number, viewportHeight: number, anchorTop: number|null, restingTop: number|null }} geometry
- * @returns {number}
+ * Content remaining below the furthest scroll position to preserve. This can
+ * be negative after a content shrink. Null means no position needs a tail.
  */
-export function computeTailSpace({ contentHeight, viewportHeight, anchorTop, restingTop }) {
+export function contentBelowReadingPosition({ contentHeight, anchorTop, restingTop }) {
     const top = Math.max(anchorTop ?? -Infinity, restingTop ?? -Infinity)
-    if (top === -Infinity) return 0
-    return Math.max(0, top + viewportHeight - contentHeight)
+    return top === -Infinity ? null : contentHeight - top
 }
 
 /**

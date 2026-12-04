@@ -19,7 +19,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 
 import { captureEventScroll, planEventScrollRestore } from '../utils/chatEvents/scroll.js'
-import { classifyScroll, computeTailSpace, planAnchoredRowRestore } from '../utils/sendAnchorGeometry.js'
+import { classifyScroll, contentBelowReadingPosition, planAnchoredRowRestore } from '../utils/sendAnchorGeometry.js'
 
 /** Top of the row `key` in `positions`, or null. Searches from the end: the anchored row is recent. */
 function rowTopOf(positions, key) {
@@ -49,7 +49,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
     const restingTop = ref(null)
 
     let appliedSeq = null
-    let applying = false
+    let applyingSeq = null
     // Revision at the anchored position (input of scrolledSinceApply).
     let appliedRevision = null
     // Values seen at the previous scroll event (inputs of classifyScroll).
@@ -63,21 +63,24 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
     // action that changes the rows, before the rows watcher captures the old layout.
     let renderedAnchorKey = null
 
-    const tailHeight = computed(previous => {
-        if (!enabled.value) return 0
+    // CSS sizes the tail against the live scrollport during layout, including
+    // the frame when the keyboard closes and before ResizeObserver can run.
+    const tailContentBelow = computed(() => {
+        if (!enabled.value) return null
         const scroller = scrollerRef.value
-        if (!scroller) return 0
-        // Reactive triggers; the geometry itself uses the DOM clientHeight (its unit is stable).
-        const totalHeight = scroller.totalHeight
+        if (!scroller) return null
+        return contentBelowReadingPosition({ contentHeight: scroller.totalHeight,
+            anchorTop: rowTopOf(scroller.positions, anchor.value?.rowLineNum), restingTop: restingTop.value })
+    })
+    const tailHeight = computed(previous => {
+        const below = tailContentBelow.value
+        if (below === null) return 0
+        const scroller = scrollerRef.value
         void scroller.viewportHeight
-        const positions = scroller.positions
         const clientHeight = scroller.getScrollState().clientHeight
         // Hidden: no measure. Keep the tail, so the position restored on resume stays reachable.
         if (scroller.suspended || clientHeight === 0) return previous ?? 0
-        const current = anchor.value
-        const anchorTop = current ? rowTopOf(positions, current.rowLineNum) : null
-        return computeTailSpace({ contentHeight: totalHeight, viewportHeight: clientHeight, anchorTop,
-            restingTop: restingTop.value })
+        return Math.max(0, clientHeight - below)
     })
 
     function scrolledSinceApply() {
@@ -89,7 +92,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
     }
 
     function isApplying() {
-        return applying
+        return applyingSeq !== null && applyingSeq === anchor.value?.seq
     }
 
     /**
@@ -118,22 +121,26 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         const scroller = scrollerRef.value
         if (isHidden(scroller)) return 'hidden'
         appliedSeq = current.seq
-        applying = true
+        applyingSeq = current.seq
         try {
             await nextTick()
             // The store may have followed the anchor (bubble -> real line) meanwhile, or ended it.
             if (anchor.value?.seq !== current.seq) return 'missing'
             const userRevision = scroller.getUserScrollRevision()
-            if (!await scroller.scrollToKey(anchor.value.rowLineNum, { align: 'start' })) {
-                // Hidden during the settle (tab hide, KeepAlive deactivation): the row is not
-                // missing, the anchor stays live and not applied, so the next placement re-applies.
-                if (isHidden(scrollerRef.value)) {
-                    appliedSeq = null
-                    return 'hidden'
-                }
-                return 'missing'
-            }
+            const key = anchor.value.rowLineNum
+            await scroller.scrollToKey(key, { align: 'start', isCurrent: () =>
+                anchor.value?.seq === current.seq && anchor.value.rowLineNum === key
+                && scroller.getUserScrollRevision() === userRevision })
+            // A jump can end early when confirmation replaces its optimistic key.
+            // Test the current rendered row to decide whether the send still exists.
+            await nextTick()
             if (anchor.value?.seq !== current.seq) return 'missing'
+            if (isHidden(scrollerRef.value)) {
+                appliedSeq = null
+                return 'hidden'
+            }
+            const rowTop = rowTopOf(scroller.positions, anchor.value.rowLineNum)
+            if (rowTop === null) return 'missing'
             if (scroller.getUserScrollRevision() !== userRevision) {
                 // The user scrolled during the settle: never undo it. The anchor stays applied,
                 // the view counts as scrolled since apply, and onScroll keeps restingTop.
@@ -141,8 +148,6 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
                 return true
             }
             // scrollToKey succeeds as soon as the row is visible: write the exact top once.
-            const rowTop = rowTopOf(scroller.positions, anchor.value.rowLineNum)
-            if (rowTop === null) return 'missing'
             scroller.setScrollTop(rowTop)
             restingTop.value = rowTop
             // Unconditional: apply defines the anchored position.
@@ -150,7 +155,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
             recordSeen(scroller, scroller.getScrollState())
             return true
         } finally {
-            applying = false
+            if (applyingSeq === current.seq) applyingSeq = null
         }
     }
 
@@ -162,7 +167,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         if (!enabled.value) return null
         const scroller = scrollerRef.value
         if (isHidden(scroller)) return null
-        if (anchor.value && (applying || !isApplied())) return null
+        if (anchor.value && (isApplying() || !isApplied())) return null
         const anchorTop = rowTopOf(scroller.positions, renderedAnchorKey)
         return {
             anchorOffset: anchorTop === null ? null : anchorTop - scroller.getScrollState().scrollTop,
@@ -210,7 +215,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         const revision = scroller.getScrollRevision()
         // A viewport increase can clamp the scroll before VirtualScroller corrects
         // for older rows changing height. Keep the sent row itself as the target.
-        const keepAnchor = current?.preservePosition && isApplied() && !applying && !scrolledSinceApply()
+        const keepAnchor = current?.preservePosition && isApplied() && !isApplying() && !scrolledSinceApply()
             && lastClientHeight !== null && clientHeight > lastClientHeight + 0.5
             && anchorTop !== null && Math.abs(anchorTop - top) > 0.5
         const kind = previousTop === null ? 'rest' : classifyScroll({
@@ -260,9 +265,23 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
 
     watch(() => anchor.value?.rowLineNum ?? null, key => { renderedAnchorKey = key }, { flush: 'post', immediate: true })
 
+    // The browser can round scrollTop just inside the preceding row. When that
+    // row resizes, the virtual scroller preserves it as the first visible row.
+    // While the send still owns the position, keep the sent row itself at the top.
+    watch(() => anchor.value?.preservePosition
+        ? rowTopOf(scrollerRef.value?.positions, anchor.value.rowLineNum)
+        : null, top => {
+        const scroller = scrollerRef.value
+        if (top === null || isHidden(scroller) || isApplying() || !isApplied() || scrolledSinceApply()) return
+        if (Math.abs(scroller.getScrollState().scrollTop - top) > 0.5) {
+            writeKeepingApplied(scroller, () => scroller.setScrollTop(top))
+        }
+    }, { flush: 'post' })
+
     return {
         anchor,
         tailHeight,
+        tailContentBelow,
         apply,
         captureRows,
         restoreRows,

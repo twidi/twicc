@@ -103,6 +103,8 @@ const props = defineProps({
         type: [Number, Object],
         default: 0
     },
+    // When supplied, CSS can size the tail even before JS observes a viewport resize.
+    tailContentBelow: { type: [Number, Object], default: null },
     /**
      * When false, the container never gets the .at-bottom class: native scroll
      * anchoring never pins the view to the bottom. isAtBottom() still follows the
@@ -347,11 +349,19 @@ provide(RESIZE_OBSERVER_KEY, {
 // The tail space renders in its own component, reading the tail through a Ref: a tail
 // change (each streaming tick after a send) re-renders that element only. A plain object,
 // so the template passes the Ref itself, not its unwrapped value.
-const tail = { height: computed(() => unref(props.tailHeight) ?? 0) }
+const tail = {
+    height: computed(() => unref(props.tailHeight) ?? 0),
+    cssHeight: computed(() => {
+        const below = unref(props.tailContentBelow)
+        if (below == null) return `${unref(props.tailHeight) ?? 0}px`
+        // 100% is the content box. Include the padding to match clientHeight.
+        return `max(0px, calc(100% + var(--scroller-block-padding, 0px) - ${below}px))`
+    }),
+}
 const VirtualScrollerTail = {
     props: { height: { type: Object, required: true } },
     setup: tailProps => () => h('div', { class: 'virtual-scroller-tail', 'aria-hidden': 'true',
-        style: { height: `${tailProps.height.value}px` } }),
+        style: { height: tailProps.height.value } }),
 }
 
 const {
@@ -909,7 +919,7 @@ defineExpose({
 
         <!-- Tail space: empty room after the content, part of the scroll bounds, so a
              row near the end can reach the top of the viewport. -->
-        <VirtualScrollerTail :height="tail.height" />
+        <VirtualScrollerTail :height="tail.cssHeight" />
 
         <!-- Scroll anchor sentinel: enables native pin-to-bottom via overflow-anchor.
              When visible (user at bottom), the browser keeps it in viewport as content
