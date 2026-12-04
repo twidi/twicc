@@ -342,6 +342,20 @@ test('scrollToKey with another alignment keeps the overlap check', async () => {
     assert.equal(container.writes.length, 1)
 })
 
+test('scrollToKey start honors isCurrent before the first jump and during the settle', async () => {
+    const { vs, container } = setup()
+    let current = false
+    const options = { align: 'start', settleMs: SETTLE_MS, isCurrent: () => current }
+    assert.equal(await vs.scrollToKey('s30', options), false)
+    assert.deepEqual(container.writes, [])
+    current = true
+    const done = vs.scrollToKey('s30', options)
+    assert.equal(container.writes.length, 1)
+    current = false
+    assert.equal(await done, false)
+    assert.equal(container.writes.length, 1)
+})
+
 // ---------------------------------------------------------------------------
 // The user-input listeners
 // ---------------------------------------------------------------------------

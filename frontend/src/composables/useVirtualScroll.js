@@ -1648,8 +1648,8 @@ export function useVirtualScroll(options) {
      * @param {number} [options.offset=0] - Pixels of room to leave before the item (not for `nearest`)
      * @param {number} [options.marginTop=0] - `nearest` only: the top band, px (may be negative)
      * @param {number} [options.marginBottom=0] - `nearest` only: the bottom band, px
-     * @param {Function} [options.isCurrent] - `nearest` only: () => boolean, false once the
-     *   reveal no longer matters (the loop then returns)
+     * @param {Function} [options.isCurrent] - () => boolean, false once the caller no
+     *   longer wants the scroll (the loop then returns)
      * @param {boolean} [options.allowSmooth=false] - `nearest` only: see scrollToIndex
      * @param {Function} [options.onHeightChange] - Callback invoked on each height change (for abort detection)
      * @returns {Promise<boolean>} true if the item is visible in the viewport (`nearest`: in
@@ -1673,7 +1673,7 @@ export function useVirtualScroll(options) {
         const ownReveal = nearest ? ++revealSeq : 0
 
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            if (generation !== lifecycleGeneration || suspended.value || disposed) return false
+            if (generation !== lifecycleGeneration || suspended.value || disposed || (isCurrent && !isCurrent())) return false
             // Find the item index by key
             const index = items.value.findIndex(item => itemKey(item) === key)
             if (index === -1) return false
@@ -1692,15 +1692,14 @@ export function useVirtualScroll(options) {
 
             // Wait for heights to settle (no ResizeObserver changes for settleMs)
             await waitForHeightStability(settleMs, onHeightChange)
-            if (generation !== lifecycleGeneration || suspended.value || disposed) return false
+            if (generation !== lifecycleGeneration || suspended.value || disposed || (isCurrent && !isCurrent())) return false
 
             // A newer intent: the user scrolled, an explicit scroll or a newer reveal
-            // happened, or the target is no longer wanted. Leave the list where it is.
+            // happened. Leave the list where it is.
             if (nearest && (
                 userScrollSeq !== userSeqAtJump
                 || explicitScrollSeq !== explicitSeqAtJump
                 || revealSeq !== ownReveal
-                || (isCurrent && !isCurrent())
             )) {
                 return false
             }

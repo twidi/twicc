@@ -700,8 +700,8 @@ function scrollToIndex(index, options = {}) {
  * @param {'start' | 'center' | 'end' | 'nearest'} [options.align='center'] - Where to position the item
  * @param {number} [options.marginTop=0] - `nearest` only: the top band, px (may be negative)
  * @param {number} [options.marginBottom=0] - `nearest` only: the bottom band, px
- * @param {Function} [options.isCurrent] - `nearest` only: () => boolean, false once the
- *   reveal no longer matters (the loop then stops)
+ * @param {Function} [options.isCurrent] - () => boolean, false once the caller no
+ *   longer wants the scroll (the loop then stops)
  * @param {boolean} [options.allowSmooth=false] - `nearest` only: a short move scrolls
  *   smoothly; each attempt waits for the smooth scroll's end before its check
  * @returns {Promise<boolean>} true if the item is visible (`nearest`: in its zone) after scrolling

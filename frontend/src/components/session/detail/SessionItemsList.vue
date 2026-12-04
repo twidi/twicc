@@ -18,6 +18,7 @@ import { apiFetch } from '../../../utils/api'
 import { captureEventScroll, planEventScrollRestore, eventStructureChanged } from '../../../utils/chatEvents/scroll.js'
 import { isSessionEvent, isTranscriptLoadCandidate } from '../../../utils/chatEvents/rows.js'
 import { authorRunKey, authorRunPosition } from '../../../utils/timeline/authorLabel.js'
+import { buildTimelineUrl } from '../../../utils/timeline/feed.js'
 import { getParsedContent, hasContent } from '../../../utils/parsedContent'
 import { pendingSessionSearch } from '../../../utils/pendingSearch'
 import { createComputePendingHint } from '../../../utils/computePendingHint.js'
@@ -52,6 +53,7 @@ import { useGroupReveal } from '../../../composables/useGroupReveal.js'
 import { useListExit } from '../../../composables/useListExit.js'
 import { useChatReveal } from '../../../composables/useChatReveal.js'
 import { useSendAnchor } from '../../../composables/useSendAnchor.js'
+import { useTurnEndReveal } from '../../../composables/useTurnEndReveal.js'
 import { useUserMessageClamp } from '../../../composables/useUserMessageClamp.js'
 import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'
 import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance.js'
@@ -97,7 +99,10 @@ const sessionActive = inject('sessionActive', ref(true))
 // Used on reactivation to decide if we should auto-scroll to bottom.
 let scrollIntent = 0
 let scrollIntentAtDeactivation = null
-function noteScrollIntent() { scrollIntent++ }
+function noteScrollIntent() {
+    scrollIntent++
+    turnEndReveal.onManualNavigation()
+}
 let itemCountAtDeactivation = null
 let wasNearBottomAtDeactivation = false
 
@@ -610,6 +615,20 @@ const exits = useListExit({
     getHeight: lineNum => scrollerRef.value?.getItemHeight(lineNum) ?? 0,
 })
 const { displayItems } = exits
+const turnEndReveal = useTurnEndReveal({
+    anchor: sendAnchor.anchor,
+    sessionId: toRef(props, 'sessionId'),
+    active: computed(() => anchorMode.value && props.viewActive && sessionActive.value && !isEphemeral.value),
+    rows: visualItems,
+    sourceRows: items,
+    scrollerRef,
+    anchorIsReady: () => sendAnchor.isApplied() && !sendAnchor.isApplying(),
+    async fetchEndings(sessionId, signal) {
+        const url = buildTimelineUrl({ query: { session: sessionId, families: 'turns', include_muted: '1' }, limit: 12 })
+        const response = await apiFetch(url, { signal })
+        return response.ok ? (await response.json()).events : []
+    },
+})
 
 // Event structural scroll transaction.
 let pendingEventScroll = null
@@ -669,6 +688,7 @@ watch(() => sendAnchor.anchor.value?.seq, async (seq, previousSeq) => {
     if (seq === undefined || seq === previousSeq) return
     stopBottomFollowOperations()
     await placeAtBottomOrAnchor()
+    turnEndReveal.onLayout()
 })
 
 // Row wrapper classes: the motion classes, plus what the row and the next rendered row
@@ -1418,6 +1438,7 @@ function resolveStability() {
 function onItemResized() {
     // Row height changes also move retained frames below the resized row.
     inlineContext.value?.runtime.geometry.schedule()
+    turnEndReveal.onLayout()
     // If we're waiting for stability, reset the debounce timer
     if (onStabilizedCallback) {
         // Clear existing timeout
@@ -1434,8 +1455,9 @@ function onItemResized() {
 }
 
 /** A gesture owns the scroll immediately, including during the stability wait. */
-function onUserScroll() {
-    noteScrollIntent()
+function onUserScroll(event) {
+    scrollIntent++
+    turnEndReveal.onGesture(event)
     stopBottomFollowOperations()
 }
 
@@ -1759,6 +1781,7 @@ onBeforeUnmount(() => { gapMounted.value = false; cancelGapTimer() })
 
 function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
     gapMeasurementRevision.value++
+    turnEndReveal.onLayout()
     if (gapRange.value?.start === visibleStartIndex && gapRange.value?.end === visibleEndIndex) return
     gapRange.value = { start: visibleStartIndex, end: visibleEndIndex }
     scheduleGapLoad(true)
@@ -1767,6 +1790,7 @@ function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
 // A real scroll can retry an unchanged gap after failure without geometry churn.
 function onGapScroll() {
     sendAnchor.onScroll()
+    turnEndReveal.onScroll()
     inlineContext.value?.runtime.geometry.schedule()
     gapMeasurementRevision.value++
     scheduleGapLoad(true)
