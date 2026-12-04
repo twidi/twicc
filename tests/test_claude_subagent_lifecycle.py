@@ -58,9 +58,29 @@ class TestSubagentTurnBoundary:
     def test_end_turn_is_idle(self):
         parsed = {
             'type': 'assistant',
-            'message': {'role': 'assistant', 'stop_reason': 'end_turn', 'content': []},
+            'message': {'role': 'assistant', 'stop_reason': 'end_turn',
+                        'content': [{'type': 'text', 'text': 'done'}]},
         }
         assert self.compute.subagent_turn_boundary(parsed) is True
+
+    def test_thinking_line_of_a_final_message_is_not_a_boundary(self):
+        """The CLI writes the ``thinking`` block first, seconds before the ``text`` line that ends the turn."""
+        parsed = {
+            'type': 'assistant',
+            'message': {'role': 'assistant', 'stop_reason': 'end_turn',
+                        'content': [{'type': 'thinking', 'thinking': '...'}]},
+        }
+        assert self.compute.subagent_turn_boundary(parsed) is None
+
+    def test_rewritten_wake_up_is_working_again(self):
+        """The ingest rewrite turns a notification string into a ``tool_result``; the original still says wake-up."""
+        parsed = {
+            'type': 'user',
+            'origin': {'kind': 'task-notification'},
+            'twiccOriginalContent': '<task-notification><task-id>b1</task-id></task-notification>',
+            'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't', 'content': 'x'}]},
+        }
+        assert self.compute.subagent_turn_boundary(parsed) is False
 
     def test_tool_use_stop_reason_is_not_a_boundary(self):
         parsed = {
@@ -350,3 +370,51 @@ def test_explicit_last_child_stop_releases_parent_completion_without_notificatio
         assert agent.completion_controller.candidate() is not None
         agent._cancel_completion_timer()
     asyncio.run(scenario())
+
+
+# The manager writes from worker threads: they need committed rows, on their own connections.
+@pytest.mark.django_db(transaction=True)
+def test_parent_stop_stamps_only_the_subagents_still_working(parent_session, monkeypatch):
+    """A parent process death is the end of the subagents it cut, not of those that had already stopped."""
+    import asyncio
+
+    from tests.agent_helpers import InitializedAgent
+    from twicc.providers import db_writer
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    Session.objects.filter(id=parent_session.id).update(last_started_at=_T_SPAWN)
+
+    def subagent(session_id, **fields):
+        return Session.objects.create(
+            id=session_id, project=parent_session.project, provider=Provider.CLAUDE_CODE,
+            type='subagent', parent_session=parent_session, last_started_at=_T0,
+            file_path=f'test-project-subagent-lifecycle/{session_id}.jsonl', **fields,
+        )
+
+    stopped = subagent('agent-stopped', last_updated_at=_T1, last_stopped_at=_T1)
+    working = subagent('agent-working', last_updated_at=_T1, last_stopped_at=None)
+    # Started before this run of the parent: never touched.
+    earlier = subagent('agent-earlier', last_updated_at=_T1, last_stopped_at=None)
+    Session.objects.filter(id=earlier.id).update(last_started_at=datetime(2026, 1, 1, 11, 0, tzinfo=UTC))
+
+    manager = ClaudeCodeAgentManager()
+    monkeypatch.setattr(db_writer, '_db_write_lock', asyncio.Lock())
+    monkeypatch.setattr(db_writer, '_storage_admission_lock', asyncio.Lock())
+    monkeypatch.setattr(db_writer, '_db_writer_stop_event', asyncio.Event())
+    broadcast_ids = []
+
+    async def broadcast(session_id):
+        broadcast_ids.append(session_id)
+
+    monkeypatch.setattr(manager, '_broadcast_session_updated', broadcast)
+    agent = InitializedAgent(parent_session.id, parent_session.project_id, provider=Provider.CLAUDE_CODE)
+    asyncio.run(manager._update_session_stopped_at(agent))
+
+    parent_session.refresh_from_db()
+    assert parent_session.last_stopped_at is not None and parent_session.last_stopped_at > _T2
+    for row in (stopped, working, earlier):
+        row.refresh_from_db()
+    assert (stopped.last_stopped_at, stopped.last_updated_at) == (_T1, _T1)
+    assert working.last_stopped_at == working.last_updated_at == parent_session.last_stopped_at
+    assert (earlier.last_stopped_at, earlier.last_updated_at) == (None, _T1)
+    assert broadcast_ids == [parent_session.id, working.id]

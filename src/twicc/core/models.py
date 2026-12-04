@@ -1099,11 +1099,16 @@ class AgentLink(models.Model):
 
 
 class AgentInteractionKind(models.TextChoices):
-    """Action a control-tool call performs on a targeted agent."""
+    """Action a control-tool call performs on a targeted agent.
+
+    ``WAKE`` is no tool call: it is a turn a Claude subagent starts in its
+    own file (see ``AgentInteraction``).
+    """
     MESSAGE = "message"
     RESUME = "resume"
     STOP = "stop"
     OUTPUT = "output"
+    WAKE = "wake"
 
 
 class AgentInteraction(models.Model):
@@ -1116,6 +1121,14 @@ class AgentInteraction(models.Model):
     ``docs/plans/2026-09-26-subagent-runs-and-control-tools-design.md`` §5.1
     for the full write-time and read-time rules (duplicates, the tree rule,
     ``opens_run``/``started_at`` semantics).
+
+    One kind is not a call: a ``wake`` row is a turn a Claude subagent starts
+    in its own file after a turn end (``providers/claude_code/agent_runs.py``,
+    ``turn_start``). Its ``session`` and its ``agent_id`` are that subagent,
+    its two line fields are the line that starts the turn, and its
+    ``tool_use_id`` is a key built from that line (``wake:…``). It opens a
+    run unless a coordinator message started the turn: the sender's call is
+    then the run. It is never listed with the control calls.
     """
 
     session = models.ForeignKey(
@@ -1165,6 +1178,12 @@ class AgentRunEnd(models.Model):
     ``docs/plans/2026-09-26-subagent-runs-and-control-tools-design.md`` §5.2
     for the full write-time rules per signal kind and the meaning of each
     field per case.
+
+    A Claude subagent's file also writes one agent-level row per turn end
+    (``providers/claude_code/agent_runs.py``, ``is_turn_end``): status
+    ``wake_turn_end`` closes the run of a turn the agent started itself (a
+    ``wake`` ``AgentInteraction``), status ``turn_end`` is a boundary that
+    closes nothing.
     """
 
     session = models.ForeignKey(

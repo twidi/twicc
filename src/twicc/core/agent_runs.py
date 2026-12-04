@@ -1,7 +1,10 @@
 """The subagent run model: whether an agent runs, computed from its run evidence.
 
 A **run** is a spawn (``AgentLink``) or an ``AgentInteraction`` with
-``opens_run = true`` that passes the tree rule. :func:`agent_run_states` is the
+``opens_run = true`` that passes the tree rule: a control call that resumed
+the agent, or a turn a Claude subagent started in its own file (kind
+``wake``: the CLI woke it because one of its own background tasks finished;
+no call of the tree exists for that turn). :func:`agent_run_states` is the
 only place that decides whether an agent runs; the stop step, the Codex live
 process and the ``/subagents/`` snapshot all read its output. Design:
 ``docs/plans/2026-09-26-subagent-runs-and-control-tools-design.md`` §5.1
@@ -28,9 +31,16 @@ if TYPE_CHECKING:
     from twicc.core.models import AgentLink, Session
     from twicc.providers.compute_base import AgentStoppedUpdate
 
+# The end of a turn a Claude subagent started in its own file (a ``wake``
+# interaction that opens a run). Its other turn ends (status ``turn_end``)
+# are boundaries only and close nothing: see
+# ``providers/claude_code/agent_runs.py``.
+WAKE_TURN_END_STATUS = "wake_turn_end"
+
 # Agent-level end statuses read by rule 5 (``tool_use_id == ""``): the Codex
-# child's own turn end and the Claude child's user-interrupt marker (§5.2).
-AGENT_LEVEL_END_STATUSES = frozenset({"turn_complete", "interrupted"})
+# child's own turn end, the Claude child's user-interrupt marker (§5.2) and
+# the end of a turn a Claude child started itself.
+AGENT_LEVEL_END_STATUSES = frozenset({"turn_complete", "interrupted", WAKE_TURN_END_STATUS})
 
 
 class RunInfo(NamedTuple):
@@ -271,6 +281,17 @@ def agent_run_states(
     def owner_visible(owner_id: str) -> bool:
         return not frozen or owner_id == root_id or owner_id in visible
 
+    # Frozen path: the freeze time, read once and only when a row needs it.
+    freeze_times: list[datetime | None] = []
+
+    def after_freeze(at: datetime | None) -> bool:
+        """Whether a timed row with no root line is outside a frozen share (a null time is outside)."""
+        if not frozen:
+            return False
+        if not freeze_times:
+            freeze_times.append(_freeze_time(root, frozen_at_line))
+        return freeze_times[0] is None or at is None or at > freeze_times[0]
+
     # 2. Interactions targeting a linked agent, owned inside the tree.
     interactions = [
         row for row in AgentInteraction.objects.filter(owner_filter(root_id), agent_id__in=linked)
@@ -314,13 +335,15 @@ def agent_run_states(
         elif tool_use_id:
             call_ends.setdefault((agent_id, tool_use_id), []).append(ended_at)
         elif status in AGENT_LEVEL_END_STATUSES and ended_at is not None:
+            # A self-started turn lives in the child's file only: the freeze
+            # bounds its end by time, as it bounds its start below.
+            if status == WAKE_TURN_END_STATUS and after_freeze(ended_at):
+                continue
             agent_level_ends.setdefault(agent_id, []).append(ended_at)
 
     # 5. Frozen path: a root ui row counts when it is at or before the freeze time.
     if frozen and ui_rows:
-        freeze_time = _freeze_time(root, frozen_at_line)
-        ui_rows = [(agent_id, at) for agent_id, at in ui_rows
-                   if freeze_time is not None and at is not None and at <= freeze_time]
+        ui_rows = [(agent_id, at) for agent_id, at in ui_rows if not after_freeze(at)]
 
     # Runs.
     runs: dict[str, list[_Run]] = {}
@@ -334,6 +357,9 @@ def agent_run_states(
     for row in interactions:
         key = (row.session_id, row.tool_use_id)
         call_results = results.get(key, [])
+        if row.kind == AgentInteractionKind.WAKE and (not row.opens_run or after_freeze(row.started_at)):
+            # A turn boundary that opens no run, or a self-started turn after the freeze.
+            continue
         if row.opens_run and key not in exclude.run_interactions:
             opening_line = deciding_line(
                 row, min((result.line for result in call_results), default=None), is_codex=is_codex,
@@ -452,7 +478,14 @@ def serialize_interaction(root_id: str, interaction) -> dict:
 
 
 def _tree_rule_payloads(root_id: str, rows: list) -> list[dict]:
-    """Serialize the rows (already owned inside the tree) whose target has a tree link (design §5.1)."""
+    """Serialize the rows (already owned inside the tree) whose target has a tree link (design §5.1).
+
+    Control calls only: a ``wake`` row (a turn the agent started itself) has
+    no call and no card; its run reaches the client in the run state.
+    """
+    from twicc.core.models import AgentInteractionKind
+
+    rows = [row for row in rows if row.kind != AgentInteractionKind.WAKE]
     if not rows:
         return []
     linked = set(tree_links_to(root_id, {row.agent_id for row in rows}).values_list("agent_id", flat=True))

@@ -20,6 +20,27 @@ from typing import NamedTuple
 from twicc.core.enums import Provider
 from twicc.providers.helpers import AgentSettingCategory, ModelVersion, assert_unique_weights
 
+# The Messages API's ``stop_reason`` vocabulary, split by what it says about
+# the turn: four values end it (the model has stopped talking, whether it
+# finished, ran out of room, or declined) and two leave it open. Both sets
+# are listed in full rather than one being the complement of the other, so a
+# value added after this was written reports "unknown" instead of silently
+# joining a camp — guessing there is how a consumer ends up waiting for a
+# reply that already came.
+#
+# The sets come from the API's documented vocabulary, not from what has been
+# observed: a scan of the whole local corpus finds only ``tool_use``,
+# ``end_turn``, ``stop_sequence`` and ``refusal`` (plus lines carrying none),
+# never ``max_tokens`` or ``pause_turn``. Those are listed anyway — a value
+# seen for the first time in production has to be classified right, not
+# reported as unknown.
+#
+# Consumed by :meth:`ClaudeCodeHelpers.is_final_assistant_message` (a display
+# flag, read line by line) and by ``agent_runs.is_turn_end`` (the subagent
+# turn state machine, which also requires a ``text`` block on the line).
+FINAL_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "refusal"})
+CONTINUING_STOP_REASONS = frozenset({"tool_use", "pause_turn"})
+
 # Settings every TwiCC-launched Claude Code process gets through its flag-settings layer, whatever the
 # user's own settings.json says (the SDK agent and the hybrid CLI share this table).
 #

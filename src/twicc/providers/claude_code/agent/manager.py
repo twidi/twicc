@@ -1341,7 +1341,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         that, under a single DB write lock acquire, updates the agent's own
         ``last_stopped_at`` and then mirrors it onto every subagent that was
         started within the current run window (``last_started_at >=
-        previous_cutoff``). The broadcasts run after the lock, one per
+        previous_cutoff``) and is still working (``last_stopped_at`` null:
+        the live sync sets it at each turn end of the subagent's file and
+        clears it when the subagent works again). A subagent that already
+        stopped keeps its own stop time and its own last update: this
+        process's death is not its end. The broadcasts run after the lock, one per
         updated session id. Every log emission goes through
         :func:`provider_log_context` so records carry the Claude Code
         provider tag (agent message loops do not set it themselves).
@@ -1372,7 +1376,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     if session is None:
                         return []
 
-                    subagent_filter = Session.objects.filter(parent_session_id=agent.session_id)
+                    subagent_filter = Session.objects.filter(
+                        parent_session_id=agent.session_id, last_stopped_at__isnull=True,
+                    )
                     if previous_cutoff is not None:
                         subagent_filter = subagent_filter.filter(last_started_at__gte=previous_cutoff)
                     subagent_ids = await asyncio.to_thread(

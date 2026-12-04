@@ -19,7 +19,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from twicc.core.agent_runs import agent_run_states
+from twicc.core.agent_runs import agent_run_states, interaction_payloads, late_tree_rule_payloads
 from twicc.core.enums import Provider
 from twicc.core.models import (
     AgentInteraction,
@@ -33,13 +33,17 @@ from twicc.core.models import (
     SessionType,
     ToolResultLink,
 )
+from twicc.core.session_queries import tree_interactions
 from twicc.providers.claude_code.agent_runs import (
     ControlCall,
     RunEndNotification,
+    TurnStart,
     control_calls,
     is_plain_interrupt_marker,
+    is_turn_end,
     run_end_notification,
     send_message_opens_run,
+    turn_start,
 )
 from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
 
@@ -173,6 +177,23 @@ NOTIFICATION_FORMS = {"user": notif_user, "attachment": notif_attachment, "queue
 
 def interrupt(seconds, **extra):
     return line("user", INTERRUPT_TEXT, seconds, **extra)
+
+
+def said(seconds, *block_types, stop_reason="end_turn", **extra):
+    """One assistant line of a message: its content blocks by type, with the message's ``stop_reason``."""
+    blocks = [{"type": "thinking", "thinking": "hm"} if block_type == "thinking" else
+              {"type": "text", "text": "report"} for block_type in block_types]
+    entry = line("assistant", blocks, seconds, **extra)
+    entry["message"]["stop_reason"] = stop_reason
+    return entry
+
+
+def woken(seconds, kind="task-notification", **extra):
+    """The ``user`` line the CLI writes in a subagent file to start a new turn (``kind``: its ``origin.kind``)."""
+    if kind is not None:
+        extra["origin"] = {"kind": kind}
+    return line("user", "[SYSTEM NOTIFICATION - NOT USER INPUT]\nA background task finished.", seconds,
+                isMeta=True, **extra)
 
 
 # ---------------------------------------------------------------------------
@@ -746,3 +767,300 @@ def test_live_signals_describe_written_rows(tree):
     interrupt_signals = compute.live[(AGENT, 1)][0]
     assert interrupt_signals.run_end_ids == (AgentRunEnd.objects.get(session_id=AGENT).id,)
     assert all(signals.agents_resumed == () for signals, _ in compute.live.values())
+
+
+# ---------------------------------------------------------------------------
+# Turns a subagent starts in its own file (no call of the tree)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("parsed", "expected"), [
+    (said(1, "text"), True),
+    (said(1, "thinking", "text"), True),
+    # The thinking line of a final message comes first: the turn is not over.
+    (said(1, "thinking"), False),
+    (said(1, "text", stop_reason="tool_use"), False),
+    (said(1, "text", stop_reason=None), False),
+    # A synthetic API error line stops the turn; a refusal with no text is continued by the CLI.
+    (said(1, "text", stop_reason="stop_sequence"), True),
+    (said(1, "thinking", stop_reason="refusal"), False),
+    (line("user", "text", 1), False),
+    ({"type": "assistant"}, False),
+])
+def test_is_turn_end(parsed, expected):
+    assert is_turn_end(parsed) is expected
+
+
+@pytest.mark.parametrize(("parsed", "expected"), [
+    (woken(1, uuid="u1"), TurnStart("wake:u1", True)),
+    (woken(1, kind="a-kind-of-tomorrow", uuid="u1"), TurnStart("wake:u1", True)),
+    (woken(1, kind=None, uuid="u1"), TurnStart("wake:u1", True)),
+    (woken(1, kind="coordinator", uuid="u1"), TurnStart("wake:u1", False)),
+    # No uuid on the line: its line number keys it.
+    (woken(1), TurnStart("wake:L7", True)),
+    (line("user", [{"type": "text", "text": "Base directory for this skill: /x"}], 1, isMeta=True, uuid="u1"),
+     TurnStart("wake:u1", True)),
+    # The ingest rewrite of a notification string: the original is the wake-up.
+    ({**result("tool_monitor", "completed", 1), "origin": {"kind": "task-notification"}, "uuid": "u1",
+      "twiccOriginalContent": "<task-notification><task-id>b1</task-id></task-notification>"},
+     TurnStart("wake:u1", True)),
+    (result("tool_x", "ok", 1), None),
+    (interrupt(1), None),
+    (line("user", [{"type": "text", "text": "[Request interrupted by user for tool use]"}], 1), None),
+    (line("user", [], 1), None),
+    (said(1, "text"), None),
+])
+def test_turn_start(parsed, expected):
+    assert turn_start(parsed, 7) == expected
+
+
+def first_turn(child):
+    """Child lines: its prompt, then the two lines of its final message (the turn ends at line 3)."""
+    return (child, [line("user", "review the change", 2), said(3, "thinking"), said(4, "text")])
+
+
+def woken_tree(mode, tree, *child_lines):
+    """A background agent whose first turn is over and notified, then ``child_lines`` in its own file."""
+    root, children, _ = tree
+    child = children[AGENT]
+    play(mode, tree, (root, [spawn("tool_spawn", 1), ack("tool_spawn", AGENT, 2)]), first_turn(child),
+         (root, [notif_user(AGENT, "tool_spawn", 5)]))
+    if child_lines:
+        play(mode, tree, (child, list(child_lines)))
+    return root, child
+
+
+def wake_rows(child):
+    return list(AgentInteraction.objects.filter(session=child, kind=AgentInteractionKind.WAKE).order_by(
+        "event_line_num").values_list("tool_use_id", "event_line_num", "opens_run"))
+
+
+def turn_ends(child):
+    return [(end["line_num"], end["status"], end["ended_at"]) for end in ends(session_id=child.id)]
+
+
+def test_self_started_turn_is_a_run_until_its_end(tree, mode):
+    root, child = woken_tree(mode, tree)
+    current = state(root)
+    assert not current.running and current.stopped_at == at(5)
+    # The first turn's end is a boundary only: the notification closed the spawn run.
+    assert turn_ends(child) == [(3, "turn_end", at(4))]
+
+    play(mode, tree, (child, [woken(10, uuid="u-wake")]))
+    row = interaction(child, "wake:u-wake")
+    assert (row.kind, row.agent_id, row.opens_run, row.tool_use_line_num, row.event_line_num, row.started_at) == \
+        (AgentInteractionKind.WAKE, AGENT, True, 4, 4, at(10))
+    current = state(root)
+    assert current.running and current.run_started_at == at(10) and current.run_background
+
+    # Tool rounds, then the thinking line of the final message: still working.
+    play(mode, tree, (child, [calls(11, ("tool_bash", "Bash", {"command": "make"})), result("tool_bash", "ok", 12),
+                              said(18, "thinking")]))
+    assert state(root).running
+
+    play(mode, tree, (child, [said(20, "text")]))
+    assert turn_ends(child) == [(3, "turn_end", at(4)), (8, "wake_turn_end", at(20))]
+    current = state(root)
+    assert not current.running and current.stopped_at == at(20)
+    if mode == "live":
+        child.refresh_from_db()
+        assert child.last_stopped_at == at(20)
+        assert_batch_keeps_live_rows(root, child)
+
+
+@pytest.mark.parametrize("kind", ["task-notification", "a-kind-of-tomorrow", None])
+def test_any_new_input_after_a_turn_end_starts_a_run(tree, mode, kind):
+    root, child = woken_tree(mode, tree, woken(10, kind=kind))
+    assert wake_rows(child) == [("wake:L4", 4, True)]
+    assert state(root).running
+
+
+def test_each_self_started_turn_is_its_own_run(tree, mode):
+    root, child = woken_tree(mode, tree, woken(10), said(12, "text"), woken(20), said(25, "text"))
+    assert wake_rows(child) == [("wake:L4", 4, True), ("wake:L6", 6, True)]
+    assert turn_ends(child) == [(3, "turn_end", at(4)), (5, "wake_turn_end", at(12)), (7, "wake_turn_end", at(25))]
+    current = state(root)
+    assert not current.running and current.stopped_at == at(25)
+    assert [(run.tool_use_id, run.open, run.closed_at) for run in current.runs] == [
+        ("tool_spawn", False, at(5)), ("wake:L4", False, at(12)), ("wake:L6", False, at(25))]
+    if mode == "live":
+        assert_batch_keeps_live_rows(root, child)
+
+
+def test_coordinator_turn_keeps_its_callers_run(tree, mode):
+    """A turn a ``SendMessage`` started is the sender's run: its start and its end are boundaries only."""
+    root, child = woken_tree(mode, tree)
+    play(mode, tree, (root, [send("tool_send", AGENT, 10), resumed_ack("tool_send", AGENT, 11)]),
+         (child, [woken(11, kind="coordinator", uuid="u-co"),
+                  # Inside the turn: a skill's instructions start nothing.
+                  line("user", [{"type": "text", "text": "Base directory for this skill: /x"}], 12, isMeta=True),
+                  said(14, "text")]))
+    assert wake_rows(child) == [("wake:u-co", 4, False)]
+    assert turn_ends(child) == [(3, "turn_end", at(4)), (6, "turn_end", at(14))]
+    current = state(root)
+    # The child's own turn end does not close the run: its notification does.
+    assert current.running and current.run_started_at == at(11)
+    assert [run.tool_use_id for run in current.runs] == ["tool_spawn", "tool_send"]
+    play(mode, tree, (root, [notif_user(AGENT, "tool_send", 15)]))
+    current = state(root)
+    assert not current.running and current.stopped_at == at(15)
+    # The turn after it is the agent's own.
+    play(mode, tree, (child, [woken(20)]))
+    assert state(root).running
+    if mode == "live":
+        assert_batch_keeps_live_rows(root, child)
+
+
+def test_input_inside_a_turn_starts_nothing(tree, mode):
+    root, children, _ = tree
+    child = children[AGENT]
+    # The first turn, which the spawn started: no turn end before these lines.
+    play(mode, tree, (root, [spawn("tool_spawn", 1), ack("tool_spawn", AGENT, 2)]),
+         (child, [line("user", "review the change", 2), woken(3), woken(3, kind=None)]))
+    assert wake_rows(child) == []
+    assert [run.tool_use_id for run in state(root).runs] == ["tool_spawn"]
+    # A self-started turn: more input before its end is the same turn.
+    play(mode, tree, (child, [said(4, "text")]), (root, [notif_user(AGENT, "tool_spawn", 5)]),
+         (child, [woken(10), woken(11), woken(12, kind="coordinator")]))
+    assert wake_rows(child) == [("wake:L5", 5, True)]
+    play(mode, tree, (child, [said(15, "text")]))
+    current = state(root)
+    assert not current.running and current.stopped_at == at(15)
+
+
+@pytest.mark.parametrize("entry", [
+    interrupt(10),
+    line("user", [{"type": "text", "text": "[Request interrupted by user for tool use]"}], 10),
+    result("tool_late", "late", 10),
+])
+def test_lines_that_never_start_a_turn(tree, mode, entry):
+    root, child = woken_tree(mode, tree, entry)
+    assert wake_rows(child) == []
+    assert not state(root).running
+
+
+def test_cut_off_final_message_does_not_end_the_turn(tree, mode):
+    """A final message made of thinking only: the CLI asks the model to go on, inside the same turn."""
+    root, child = woken_tree(mode, tree, woken(10), said(12, "thinking"),
+                             line("user", "Your response above was cut off mid-stream.", 13, isMeta=True))
+    assert wake_rows(child) == [("wake:L4", 4, True)]
+    assert state(root).running
+    play(mode, tree, (child, [said(15, "text")]))
+    current = state(root)
+    assert not current.running and current.stopped_at == at(15)
+
+
+def test_api_error_ends_a_self_started_turn(tree, mode):
+    root, child = woken_tree(mode, tree, woken(10),
+                             said(12, "text", stop_reason="stop_sequence", isApiErrorMessage=True))
+    assert turn_ends(child)[-1] == (5, "wake_turn_end", at(12))
+    current = state(root)
+    assert not current.running and current.stopped_at == at(12)
+
+
+def test_interrupt_closes_a_self_started_turn(tree, mode):
+    root, child = woken_tree(mode, tree, woken(10), interrupt(13))
+    current = state(root)
+    assert not current.running and current.stopped_at == at(13)
+
+
+def test_duplicated_wake_line_keeps_the_first(tree, mode):
+    """A copied line keeps its uuid: it is the same turn start, not a new run."""
+    root, child = woken_tree(mode, tree, woken(10, uuid="u-wake"), said(12, "text"), woken(10, uuid="u-wake"))
+    assert wake_rows(child) == [("wake:u-wake", 4, True)]
+    assert not state(root).running
+    if mode == "live":
+        assert_batch_keeps_live_rows(root, child)
+
+
+def test_self_started_turn_in_a_frozen_share(tree, mode):
+    root, child = woken_tree(mode, tree, woken(10), said(20, "text"))
+    play(mode, tree, (root, [calls(15, ("tool_ls", "Bash", {"command": "ls"}))]))
+    root = Session.objects.get(id=root.id)
+    # Frozen before the wake-up (the root's line 3 is dated 5 s): that turn does not exist yet.
+    frozen = agent_run_states(root, [AGENT], frozen_at_line=3)[AGENT]
+    assert not frozen.running and frozen.stopped_at == at(5)
+    assert [run.tool_use_id for run in frozen.runs] == ["tool_spawn"]
+    # Frozen inside the turn (line 4, 15 s): started, its end not yet written.
+    frozen = agent_run_states(root, [AGENT], frozen_at_line=4)[AGENT]
+    assert frozen.running and frozen.run_started_at == at(10)
+    current = state(root)
+    assert not current.running and current.stopped_at == at(20)
+
+
+def test_turn_start_is_not_listed_with_the_control_calls(tree, mode):
+    root, child = woken_tree(mode, tree, woken(10, uuid="u-wake"))
+    root = Session.objects.get(id=root.id)
+    assert state(root).running
+    assert interaction_payloads(root.id, [(child.id, "wake:u-wake")]) == []
+    assert late_tree_rule_payloads(root.id, AGENT) == []
+    assert tree_interactions(root, [AGENT]) == {}
+
+
+def test_live_turn_boundary_signals_and_stop_step(tree):
+    """Only the rows of a self-started turn reach the stop step; its end stops the agent."""
+    root, children, home = tree
+    child = children[AGENT]
+    compute = RecordingCompute()
+    woken_tree("live", tree)
+    append_file(child, home, [woken(10)])
+    updates = drain_live_sync(compute, child, home / child.file_path)
+    start_signals = compute.live[(AGENT, 4)][0]
+    assert start_signals.run_interactions == ((AGENT, "wake:L4"),)
+    assert start_signals.affected_agent_ids == (AGENT,)
+    assert start_signals.changed_interactions == ()
+    assert [(payload["agent_session_id"], payload["running"]) for payload in updates.agent_run_state_updates] == \
+        [(AGENT, True)]
+    assert updates.agent_interaction_updates == [] and updates.agent_stopped_updates == []
+
+    append_file(child, home, [said(20, "text")])
+    updates = drain_live_sync(compute, child, home / child.file_path)
+    end_signals = compute.live[(AGENT, 5)][0]
+    assert end_signals.run_end_ids == (AgentRunEnd.objects.get(session=child, line_num=5).id,)
+    assert end_signals.affected_agent_ids == (AGENT,)
+    assert [(payload["agent_session_id"], payload["running"]) for payload in updates.agent_run_state_updates] == \
+        [(AGENT, False)]
+    assert [(update.agent_session_id, update.stopped_at, update.stamped)
+            for update in updates.agent_stopped_updates] == [(AGENT, at(20), True)]
+
+    # A turn a coordinator message started: boundaries only, nothing for the stop step.
+    append_file(child, home, [woken(30, kind="coordinator"), said(35, "text")])
+    updates = drain_live_sync(compute, child, home / child.file_path)
+    for line_num in (6, 7):
+        signals = compute.live[(AGENT, line_num)][0]
+        assert signals.affected_agent_ids == () and signals.run_end_ids == () and signals.run_interactions == ()
+    assert updates.agent_run_state_updates == [] and updates.agent_stopped_updates == []
+
+
+def test_first_turn_end_reaches_no_stop_step(tree):
+    """A plain subagent turn end writes its boundary row and nothing else."""
+    root, children, home = tree
+    child = children[AGENT]
+    compute = RecordingCompute()
+    play("live", tree, (root, [spawn("tool_spawn", 1), ack("tool_spawn", AGENT, 2)]))
+    append_file(child, home, first_turn(child)[1])
+    updates = drain_live_sync(compute, child, home / child.file_path)
+    assert turn_ends(child) == [(3, "turn_end", at(4))]
+    assert all(signals.affected_agent_ids == () for signals, _ in compute.live.values())
+    assert updates.agent_run_state_updates == [] and updates.agent_stopped_updates == []
+    assert state(root).running
+
+
+
+def test_replayed_line_decides_on_the_rows_before_it(tree):
+    """A line read again (its own row gone, later rows kept) gets the row its first reading wrote."""
+    root, child = woken_tree("live", tree)
+    coordinator_end, own_end = said(14, "text"), said(25, "text")
+    play("live", tree, (root, [send("tool_send", AGENT, 10), resumed_ack("tool_send", AGENT, 11)]),
+         (child, [woken(11, kind="coordinator"), coordinator_end]), (root, [notif_user(AGENT, "tool_send", 15)]),
+         (child, [woken(20), own_end, woken(30), said(35, "text")]))
+    expected = [(3, "turn_end", at(4)), (5, "turn_end", at(14)), (7, "wake_turn_end", at(25)),
+                (9, "wake_turn_end", at(35))]
+    assert turn_ends(child) == expected
+    compute = ClaudeCodeSessionCompute()
+    for line_num, parsed in ((5, coordinator_end), (7, own_end)):
+        AgentRunEnd.objects.filter(session=child, line_num=line_num).delete()
+        item = SessionItem.objects.get(session=child, line_num=line_num)
+        compute.apply_agent_run_signals(child.id, item, parsed)
+        # The row written again has a new id: compare by line.
+        assert sorted(turn_ends(child)) == expected

@@ -453,9 +453,12 @@ BUDGETS: dict[tuple[str, str], int] = {
     # row, and the inserted rows' contributions are the inserted values (five statements gone).
     # The lifecycle save of a child walks the new ancestry over the root row it read before the save
     # (``save_lifecycle`` writes its own row only): no second read of the root.
+    # A Claude child's ``user`` line that is no ``tool_result`` can start a turn of its own: one read of
+    # the file's newest turn end decides (none here, so its turn-start rows are not read). Its
+    # ``tool_result`` lines, the bulk of its ``user`` lines, make no such read.
     ("claude_code", "root"): 28,
     ("codex", "root"): 22,
-    ("claude_code", "child"): 34,
+    ("claude_code", "child"): 35,
     ("codex", "child"): 26,
 }
 

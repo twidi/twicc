@@ -390,14 +390,15 @@ def tree_interactions(root, agent_ids, *, frozen_at_line=None, visible=None, dis
     ``opens_run`` false (the predicate ``agent_run_states`` applies).
     """
     from twicc.core.agent_runs import deciding_line, opens_run_at_freeze, owner_filter
-    from twicc.core.models import AgentInteraction, ToolResultLink
+    from twicc.core.models import AgentInteraction, AgentInteractionKind, ToolResultLink
 
     if not agent_ids:
         return {}
+    # Control calls only: a ``wake`` row is a turn the agent started itself, with no call and no card.
     rows = list(
         AgentInteraction.objects.filter(
             owner_filter(root.id), agent_id__in=agent_ids,
-        ).order_by("session_id", "tool_use_line_num", "tool_use_id")
+        ).exclude(kind=AgentInteractionKind.WAKE).order_by("session_id", "tool_use_line_num", "tool_use_id")
     )
     first_results = {}
     if frozen_at_line is not None:

@@ -40,6 +40,8 @@ from .constants import (
     AGENT_SETTINGS_CATEGORIES as _AGENT_SETTINGS_CATEGORIES,
     AGENT_SETTINGS_DESCRIPTIONS as _AGENT_SETTINGS_DESCRIPTIONS,
     AGENT_SETTINGS_FIELDS_MAPPING as _AGENT_SETTINGS_FIELDS_MAPPING,
+    CONTINUING_STOP_REASONS as _CONTINUING_STOP_REASONS,
+    FINAL_STOP_REASONS as _FINAL_STOP_REASONS,
     MODEL_VERSIONS as _MODEL_VERSIONS,
     OBSOLETE_SYNCED_SETTINGS_KEYS as _OBSOLETE_SYNCED_SETTINGS_KEYS,
     RENAMED_SYNCED_SETTINGS_KEYS as _RENAMED_SYNCED_SETTINGS_KEYS,
@@ -67,27 +69,6 @@ logger = logging.getLogger(__name__)
 # ``claude-haiku-5-5[1m]`` is accepted). The model's full name carries the 1M
 # window instead.
 _ALIASES_WITHOUT_1M_FORM = frozenset({"haiku"})
-
-# The Messages API's ``stop_reason`` vocabulary, split by what it says about
-# the turn: four values end it (the model has stopped talking, whether it
-# finished, ran out of room, or declined) and two leave it open. Both sets
-# are listed in full rather than one being the complement of the other, so a
-# value added after this was written reports "unknown" instead of silently
-# joining a camp — guessing there is how a consumer ends up waiting for a
-# reply that already came.
-#
-# The sets come from the API's documented vocabulary, not from what has been
-# observed: a scan of the whole local corpus finds only ``tool_use``,
-# ``end_turn`` and ``stop_sequence`` (plus lines carrying none), never
-# ``max_tokens``, ``refusal`` or ``pause_turn``. Those are listed anyway — a
-# value seen for the first time in production has to be classified right,
-# not reported as unknown.
-#
-# Consumed by :meth:`ClaudeCodeHelpers.is_final_assistant_message` only;
-# ``compute.subagent_turn_boundary`` keeps its own narrower ``end_turn``
-# test on purpose — it drives a live state machine, not a display flag.
-_FINAL_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "refusal"})
-_CONTINUING_STOP_REASONS = frozenset({"tool_use", "pause_turn"})
 
 
 def _extract_text_from_message_content(content: str | list | None) -> str:

@@ -12,6 +12,9 @@ from typing import NamedTuple
 
 import orjson
 
+from twicc.core.agent_runs import WAKE_TURN_END_STATUS
+
+from .constants import FINAL_STOP_REASONS
 from .notifications import _TASK_NOTIFICATION_TAG, read_task_notification_text
 
 # Unlike ``parse_queue_completion`` (which keeps its own set for the link
@@ -32,6 +35,27 @@ _CONTROL_TOOLS = {
 _QUEUED_MESSAGE_PREFIX = "Message queued"
 
 PLAIN_INTERRUPT_MARKER = "[Request interrupted by user]"
+# Both interrupt breadcrumbs: the plain one and the ``… for tool use]`` variant.
+_INTERRUPT_MARKER_PREFIX = "[Request interrupted by user"
+
+# A subagent's own turn boundaries, kept as rows so that a turn the agent
+# starts with no call from its tree (see :func:`turn_start`) is a run.
+#
+# A turn start is an ``AgentInteraction`` of kind ``wake``; this is the prefix
+# of its key (the row's ``tool_use_id``: no tool call exists).
+WAKE_KEY_PREFIX = "wake:"
+# The message of an agent of the tree (``SendMessage``): its run is the
+# sender's call, so this turn start opens none.
+COORDINATOR_ORIGIN = "coordinator"
+# ``AgentRunEnd.status`` of a turn end (agent-level row, ``tool_use_id = ""``):
+# the first one closes the runs started before it (rule 5 of
+# ``core.agent_runs``), the second one closes nothing. A turn that a call of
+# the tree started keeps its own close evidence (the notification), so its
+# end is only a boundary: closing its run here too would take the stop away
+# from the batch that reads the notification.
+END_STATUS_WAKE_TURN_END = WAKE_TURN_END_STATUS
+END_STATUS_TURN_END = "turn_end"
+TURN_END_STATUSES = frozenset({END_STATUS_WAKE_TURN_END, END_STATUS_TURN_END})
 
 
 class ControlCall(NamedTuple):
@@ -44,6 +68,11 @@ class RunEndNotification(NamedTuple):
     task_id: str
     tool_use_id: str
     status: str | None
+
+
+class TurnStart(NamedTuple):
+    key: str  # the row's ``tool_use_id``
+    opens_run: bool  # False for a coordinator message
 
 
 def _message_content(parsed: dict):
@@ -213,3 +242,86 @@ def is_plain_interrupt_marker(parsed: dict) -> bool:
             return False
         content = content[0].get("text")
     return content == PLAIN_INTERRUPT_MARKER
+
+
+def is_turn_end(parsed: dict) -> bool:
+    """True for the assistant line that ends a turn of its file.
+
+    A final ``stop_reason`` on a line holding a ``text`` block. The CLI
+    writes one line per content block, all with the message's
+    ``stop_reason``: the ``thinking`` line of a final message comes first
+    (seconds before its ``text`` line) and is not the end. A final message
+    made of ``thinking`` only (a response cut off mid-stream, a refusal) is
+    none either: the CLI then asks the model to continue. A synthetic API
+    error line (``stop_sequence``, a ``text`` block) is one: the turn stops
+    there.
+    """
+    if parsed.get("type") != "assistant":
+        return False
+    message = parsed.get("message")
+    if not isinstance(message, dict):
+        return False
+    stop_reason = message.get("stop_reason")
+    if not isinstance(stop_reason, str) or stop_reason not in FINAL_STOP_REASONS:
+        return False
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "text" for block in content)
+
+
+def turn_start(parsed: dict, line_num: int) -> TurnStart | None:
+    """The turn start a ``user`` line can be, or ``None``.
+
+    The model speaks again after a turn end only when it gets a new input
+    message, so any ``user`` line can start a turn, whatever injected it: a
+    wake-up of the CLI (``origin.kind`` ``"task-notification"``: a
+    background task of the agent itself finished), a coordinator message,
+    or a kind this code does not know. Never a ``tool_result`` (the current
+    turn goes on) nor an interrupt breadcrumb (the turn is over). The
+    caller decides whether the line follows a turn end: a line of this
+    shape inside a turn (a skill's instructions, a "continue" request of
+    the CLI) starts nothing.
+
+    The ingest rewrite turns a ``<task-notification>`` line into a
+    ``tool_result``: the preserved original is read first.
+    """
+    if parsed.get("type") != "user":
+        return None
+    original = parsed.get("twiccOriginalContent")
+    content = original if isinstance(original, str) else _message_content(parsed)
+    if isinstance(content, list):
+        if not content or any(
+            not isinstance(block, dict) or block.get("type") != "text" for block in content
+        ):
+            return None
+        text = content[0].get("text")
+    else:
+        text = content
+    if not isinstance(text, str) or text.lstrip().startswith(_INTERRUPT_MARKER_PREFIX):
+        return None
+    origin = parsed.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    uuid = parsed.get("uuid")
+    key = f"{WAKE_KEY_PREFIX}{uuid}" if isinstance(uuid, str) and uuid else f"{WAKE_KEY_PREFIX}L{line_num}"
+    return TurnStart(key, kind != COORDINATOR_ORIGIN)
+
+
+def follows_turn_end(last_start_line: int | None, last_end_line: int | None) -> bool:
+    """Whether the file's newest boundary row is a turn end: a ``user`` line then starts a turn.
+
+    ``last_start_line``: the newest turn-start row of the file, whatever its
+    ``opens_run``. ``last_end_line``: its newest turn-end row. Both before
+    the line being decided. A file with no turn end yet is in its first
+    turn, which its spawn started.
+    """
+    return last_end_line is not None and (last_start_line is None or last_end_line > last_start_line)
+
+
+def wake_is_open(last_wake_line: int | None, last_end_line: int | None) -> bool:
+    """Whether the turn that ends now was started by a turn-start row that opened a run.
+
+    ``last_wake_line``: the newest turn-start row with ``opens_run`` true. A
+    start row is only written after a turn end, so that row is the current
+    turn's start exactly when no turn end follows it.
+    """
+    return last_wake_line is not None and (last_end_line is None or last_wake_line > last_end_line)

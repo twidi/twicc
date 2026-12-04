@@ -18,7 +18,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
-from django.db.models import Min, Q
+from django.db.models import Max, Min, Q
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_matching_items, iter_current_items
 from twicc.context_injection import ATTACHMENTS_KEY, GOAL_CLEAR_ARGS, INSTRUCTION_BLOCK_MARKER, strip_context_blocks
@@ -63,12 +63,19 @@ from twicc.providers.goals import GOAL_STATE_ACTIVE, GOAL_STATE_COMPLETED, GoalE
 from twicc.providers.plan_docs import DocEditEvent, extract_shell_write_targets, is_plan_doc_path
 from .agent import original_file_cache
 from .agent_runs import (
+    END_STATUS_TURN_END,
+    END_STATUS_WAKE_TURN_END,
     SEND_MESSAGE_TOOL,
+    TURN_END_STATUSES,
     carries_task_notification,
     control_calls,
+    follows_turn_end,
     is_plain_interrupt_marker,
+    is_turn_end,
     run_end_notification,
     send_message_opens_run,
+    turn_start,
+    wake_is_open,
 )
 from .code_mode import (
     NOT_SAVED_PLACEHOLDER,
@@ -2959,7 +2966,48 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
                 'status': status,
             },)
 
+        # The subagent's own turn boundaries: same decision as the live hook,
+        # on the rows of the earlier lines.
+        if batch_state.session_type == SessionType.SUBAGENT:
+            start = turn_start(parsed, item.line_num)
+            ending = start is None and is_turn_end(parsed)
+            if start is not None or ending:
+                starts = [row for row in batch_state.all_agent_interactions.values()
+                          if row['kind'] == AgentInteractionKind.WAKE]
+                last_start = max((row['event_line_num'] for row in starts), default=None)
+                last_wake = max((row['event_line_num'] for row in starts if row['opens_run']), default=None)
+                last_end = max(
+                    (line_num for (line_num, end_tool_use_id), row in batch_state.all_agent_run_ends.items()
+                     if not end_tool_use_id and row['status'] in TURN_END_STATUSES),
+                    default=None,
+                )
+                if start is not None and follows_turn_end(last_start, last_end):
+                    interactions += ({
+                        'session_id': session_id,
+                        'tool_use_line_num': item.line_num,
+                        'event_line_num': item.line_num,
+                        'tool_use_id': start.key,
+                        'agent_id': session_id,
+                        'kind': AgentInteractionKind.WAKE.value,
+                        'opens_run': start.opens_run,
+                        'started_at': at,
+                    },)
+                elif ending:
+                    run_ends += ({
+                        'session_id': session_id,
+                        'line_num': item.line_num,
+                        'tool_use_id': '',
+                        'agent_id': session_id,
+                        'ended_at': at,
+                        'status': self._turn_end_status(last_wake, last_end),
+                    },)
+
         return BatchAgentSignals(interactions=interactions, opens_run=opens_run, run_ends=run_ends)
+
+    @staticmethod
+    def _turn_end_status(last_wake_line: int | None, last_end_line: int | None) -> str:
+        """The status of a turn-end row: it closes runs only when a turn-start row opened one."""
+        return END_STATUS_WAKE_TURN_END if wake_is_open(last_wake_line, last_end_line) else END_STATUS_TURN_END
 
     def apply_agent_run_signals(
         self,
@@ -3039,6 +3087,61 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             if created:
                 run_end_ids.append(end.id)
                 affected.append(agent_id)
+
+        # The subagent's own turn boundaries (``agent_runs.turn_start`` /
+        # ``is_turn_end``). A turn the agent starts with no call from its
+        # tree — the CLI woke it because one of its own background tasks
+        # finished — is a run, opened at its first line and closed at its
+        # end. Every turn end is kept as a row, and so is a turn a
+        # coordinator message started: together they say whether a ``user``
+        # line follows a turn end. Only the rows of a self-started turn
+        # change the run state, so only they reach the stop step.
+        if item.session.type == SessionType.SUBAGENT:
+            start = turn_start(parsed, item.line_num)
+            ending = start is None and is_turn_end(parsed)
+            if start is not None or ending:
+                last_end = AgentRunEnd.objects.filter(
+                    session_id=session_id, source=AgentRunEndSource.TRANSCRIPT, tool_use_id='',
+                    status__in=TURN_END_STATUSES, line_num__lt=item.line_num,
+                ).aggregate(last=Max('line_num'))['last']
+                # A start row is only written after a turn end: a file with
+                # no turn end yet (its first turn, the prompt included) has none.
+                starts = {'last': None, 'wake': None}
+                if last_end is not None:
+                    starts = AgentInteraction.objects.filter(
+                        session_id=session_id, kind=AgentInteractionKind.WAKE, event_line_num__lt=item.line_num,
+                    ).aggregate(
+                        last=Max('event_line_num'), wake=Max('event_line_num', filter=Q(opens_run=True)),
+                    )
+                if start is not None and follows_turn_end(starts['last'], last_end):
+                    # An existing row wins: the first line of a duplicated one.
+                    _, created = AgentInteraction.objects.get_or_create(
+                        session_id=session_id,
+                        tool_use_id=start.key,
+                        defaults={
+                            'tool_use_line_num': item.line_num,
+                            'event_line_num': item.line_num,
+                            'agent_id': session_id,
+                            'kind': AgentInteractionKind.WAKE,
+                            'opens_run': start.opens_run,
+                            'started_at': item.timestamp,
+                        },
+                    )
+                    if created and start.opens_run:
+                        run_interactions.append((session_id, start.key))
+                        affected.append(session_id)
+                elif ending:
+                    status = self._turn_end_status(starts['wake'], last_end)
+                    end, created = AgentRunEnd.objects.get_or_create(
+                        session_id=session_id,
+                        line_num=item.line_num,
+                        tool_use_id='',
+                        source=AgentRunEndSource.TRANSCRIPT,
+                        defaults={'agent_id': session_id, 'ended_at': item.timestamp, 'status': status},
+                    )
+                    if created and status == END_STATUS_WAKE_TURN_END:
+                        run_end_ids.append(end.id)
+                        affected.append(session_id)
 
         return LiveAgentSignals(
             changed_interactions=tuple(changed),
@@ -3408,9 +3511,10 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         child completes, when the parent messages it, etc. Its file carries
         both boundaries:
 
-        - an ``assistant`` line whose ``message.stop_reason`` is
-          ``"end_turn"`` closes a turn (the CLI's parent-file
-          ``<task-notification>`` consistently follows within ~1s) → idle;
+        - the ``assistant`` line that ends a turn (``agent_runs.is_turn_end``:
+          a final ``stop_reason`` on a line with a ``text`` block; the CLI's
+          parent-file ``<task-notification>`` consistently follows within
+          ~1s) → idle;
         - a ``user`` line with *string* content and an ``origin.kind``
           (``"coordinator"`` = the parent's SendMessage, ``"task-notification"``
           = one of its own background children finishing) is a CLI-injected
@@ -3426,13 +3530,15 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         if not isinstance(message, dict):
             return None
         if entry_type == 'assistant':
-            if message.get('stop_reason') == 'end_turn':
-                return True
-            return None
+            return True if is_turn_end(parsed_json) else None
         if entry_type == 'user':
             origin = parsed_json.get('origin')
+            # The ingest rewrite turns a ``<task-notification>`` string into a
+            # ``tool_result``: the preserved original keeps the wake-up shape.
+            original = parsed_json.get('twiccOriginalContent')
+            content = original if isinstance(original, str) else message.get('content')
             if (
-                isinstance(message.get('content'), str)
+                isinstance(content, str)
                 and isinstance(origin, dict)
                 and origin.get('kind')
             ):
