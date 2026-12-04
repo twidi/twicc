@@ -1730,6 +1730,7 @@
     "session.agentSettings.presetCopy": "{name} (copie)",
     "session.agentSettings.projectDefault": "Valeur par défaut du projet",
     "session.agentSettings.worktreeDefault": "Valeur par défaut du worktree",
+    "session.anchoredMessage.showMore": "Voir plus",
     "session.apiError.message": "Erreur de {provider} : {message}",
     "session.apiError.resend": "Renvoyer votre message",
     "session.apiError.retryAttempt": "Tentative {attempt}/{max}",

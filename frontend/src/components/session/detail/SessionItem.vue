@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, provide, inject, unref } from 'vue'
+import { computed, ref, provide, inject, unref, watch, onBeforeUnmount } from 'vue'
 import { INLINE_ARTIFACT_CONTEXT } from '../../../inline-artifacts/context.js'
 import { useMessageSummary, MESSAGE_SUMMARY_CONTEXT, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
 import MessageSummaryView from './items/MessageSummaryView.vue'
@@ -114,10 +114,38 @@ const props = defineProps({
     isLiveTimestampAnchor: {
         type: Boolean,
         default: false
-    }
+    },
+    // Anchor mode: the frozen max height (px) of the anchored user message, or
+    // null when it is not clamped (not anchored, failed bubble, or expanded).
+    clampMaxHeight: { type: Number, default: null }
 })
 
-const emit = defineEmits(['toggle-suffix'])
+const emit = defineEmits(['toggle-suffix', 'expand-clamp'])
+
+// Anchored-message clamp: "Show more" shows only when the clamp actually cuts
+// the message. The wrapper keeps its max height when its content grows, so
+// the observer also watches the wrapper's children.
+const clampEl = ref(null)
+const isOverflowing = ref(false)
+let clampObserver = null
+
+function stopClampObserver() {
+    clampObserver?.disconnect()
+    clampObserver = null
+}
+
+watch(clampEl, (el) => {
+    stopClampObserver()
+    isOverflowing.value = false
+    if (!el) return
+    clampObserver = new ResizeObserver(() => {
+        isOverflowing.value = el.scrollHeight > el.clientHeight + 1
+    })
+    clampObserver.observe(el)
+    for (const child of el.children) clampObserver.observe(child)
+}, { flush: 'post' })
+
+onBeforeUnmount(stopClampObserver)
 
 // Conversation mode per-block detail toggle.
 // detailToggleFor is set by computeVisualItems to indicate this item should show the toggle.
@@ -283,8 +311,32 @@ function toggleJsonView() {
             <MessageSummaryView v-if="summary.isHost && summary.hasSummary" :summary="summary" />
             <BackgroundWorkStatus v-if="isBackgroundWorkStatus" :lines="content?.lines || []" />
             <template v-else-if="sessionProvider === PROVIDER.CLAUDE_CODE">
+                <!-- Anchored user message (anchor mode): clamped to its frozen max height
+                     until "Show more" (below) or the end of the anchor. -->
+                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="{ maxHeight: `max(${clampMaxHeight}px, 1lh)` }">
+                    <ClaudeCodeMessage
+                        :data="content"
+                        role="user"
+                        :inline-context="inlineContext"
+                        :project-id="projectId"
+                        :session-id="sessionId"
+                        :parent-session-id="parentSessionId"
+                        :line-num="lineNum"
+                        :externally-grouped="externallyGrouped"
+                        :group-head="groupHead"
+                        :group-tail="groupTail"
+                        :prefix-segment-range="prefixSegmentRange"
+                        :suffix-segment-range="suffixSegmentRange"
+                        :event-internal-controls="eventInternalControls"
+                        :prefix-expanded="prefixExpanded"
+                        :suffix-expanded="suffixExpanded"
+                        :is-block-start="isBlockStart"
+                        :is-block-end="isBlockEnd"
+                        @toggle-suffix="emit('toggle-suffix')"
+                    />
+                </div>
                 <ClaudeCodeMessage
-                    v-if="kind === 'user_message' || kind === 'assistant_message'"
+                    v-else-if="kind === 'user_message' || kind === 'assistant_message'"
                     :data="content"
                     :role="kind === 'user_message' ? 'user' : 'assistant'"
                     :inline-context="inlineContext"
@@ -336,8 +388,20 @@ function toggleJsonView() {
                 />
             </template>
             <template v-else-if="sessionProvider === PROVIDER.CODEX">
+                <!-- Same anchored-message clamp as the Claude branch above -->
+                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="{ maxHeight: `max(${clampMaxHeight}px, 1lh)` }">
+                    <CodexMessage
+                        :data="content"
+                        kind="user_message"
+                        :inline-context="inlineContext"
+                        :session-id="sessionId"
+                        :line-num="lineNum"
+                        :is-block-start="isBlockStart"
+                        :is-block-end="isBlockEnd"
+                    />
+                </div>
                 <CodexMessage
-                    v-if="kind === 'user_message' || kind === 'assistant_message'"
+                    v-else-if="kind === 'user_message' || kind === 'assistant_message'"
                     :data="content"
                     :kind="kind"
                     :inline-context="inlineContext"
@@ -396,6 +460,16 @@ function toggleJsonView() {
                 :session-id="sessionId"
                 :detail-key="`line:${lineNum}`"
             />
+
+            <!-- "Show more" of the clamped anchored message: shown only when the clamp cuts it -->
+            <wa-button
+                v-if="clampMaxHeight !== null && isOverflowing"
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                class="anchored-clamp-more"
+                @click="emit('expand-clamp')"
+            >{{ $t('session.anchoredMessage.showMore') }}</wa-button>
 
             <!-- Failed-send banner (messaging pattern): reason + Retry /
                  Edit / Delete under the bubble, provider-agnostic -->
@@ -860,6 +934,23 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 /* Assistant side: half the gap above the block's timestamp. */
 .session-items .session-item:not([data-kind="user_message"]) > *:nth-child(n + 2):has(+ .message-timestamp) {
     margin-bottom: calc(var(--wa-space-s) / 2);
+}
+
+/* Anchored user message clamped to its frozen max height (anchor mode). The message renderer
+   is a fragment, so inside the wrapper its parts lose the spacing above: give it back. */
+.session-items .session-item .anchored-clamp {
+    overflow: hidden;
+}
+.session-items .session-item .anchored-clamp > *:not(:last-child) {
+    margin-bottom: var(--wa-space-s);
+}
+/* A short fade at the bottom, only when the clamp cuts the message. */
+.session-items .session-item .anchored-clamp.is-overflowing {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - min(2rem, 50%)), transparent);
+}
+/* "Show more" reads in the bubble's own text colour (white on the light filled bubble). */
+.session-items .session-item .anchored-clamp-more::part(base) {
+    color: inherit;
 }
 
 /* Handle many wa-details one after the other */
