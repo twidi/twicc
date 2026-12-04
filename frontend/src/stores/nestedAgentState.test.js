@@ -723,3 +723,20 @@ test('fetchSubagentsState reads the stale subagent rows of the root once its ans
         assert.deepEqual(reads, [['root', true]], unavailable ? 'unavailable root' : 'snapshot read')
     }
 })
+
+test('unloadSession cancels the session\'s pending mid-turn orphan check', async () => {
+    const timers = new Map()
+    const store = makeStore({ overrides: { midTurnOrphanTimers: timers } })
+    // The real scheduler, sharing the timers of the sliced unloadSession.
+    Object.assign(store, new Function('midTurnOrphanTimers', 'MID_TURN_ORPHAN_GRACE_MS',
+        `return { ${action('_scheduleMidTurnOrphanCheck(')} }`)(timers, 0))
+    const converted = []
+    store._convertMidTurnOrphans = id => converted.push(id)
+    store.localState.midTurnMessages = { root: [{ line_num: -2001 }], other: [{ line_num: -2001 }] }
+    store._scheduleMidTurnOrphanCheck('root')
+    store._scheduleMidTurnOrphanCheck('other')
+    store.unloadSession('root')
+    assert.equal(timers.has('root'), false)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(converted, ['other'], 'only the unloaded session loses its check')
+})

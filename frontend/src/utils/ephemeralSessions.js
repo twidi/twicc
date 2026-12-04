@@ -1,5 +1,6 @@
 /** Browser-owned one-shot entries. This module never reads server session rows. */
 import { retainsAsyncQuestionSend } from './asyncQuestions.js'
+import { isUntakenMidTurnFailure } from './midTurnBubbles.js'
 
 export const isLaunchedEphemeral = session => session?.ephemeral === true && !session.draft
 
@@ -56,7 +57,8 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
             let entry = inflightSends.get(requestId)
             if (!entry) {
                 const failed = this.localState.failedSends[sessionId]?.[requestId]
-                if (failed) {
+                // A mid-turn message the agent did not take stays failed: only its real line heals it.
+                if (failed && !isUntakenMidTurnFailure(failed)) {
                     entry = { ...failed, sessionId }
                     inflightSends.set(requestId, entry)
                     this.removeFailedSend(sessionId, requestId, { preserveSnapshot: true })
@@ -73,6 +75,9 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
             return true
         },
         confirmInflightSend(sessionId, requestId, options) {
+            // A late ack of a mid-turn message the agent did not take keeps its
+            // failed bubble and its stored snapshot: only its real line heals it.
+            if (!inflightSends.has(requestId) && isUntakenMidTurnFailure(this.localState.failedSends?.[sessionId]?.[requestId])) return
             if (!this._dropInflightSend(requestId, options)) return
             if (sessionId) this.removeFailedSend(sessionId, requestId)
         },

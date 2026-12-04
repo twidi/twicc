@@ -8,10 +8,11 @@ import { readFileSync } from 'node:fs'
 import { createPinia, defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import { DISPLAY_LEVEL, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
-import { matchMidTurnBubbles, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
+import { matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
 import { matchableUserMessage } from '../utils/attachmentStrip.js'
 import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { i18n } from '../i18n/index.js'
+import { retainsAsyncQuestionSend } from '../utils/asyncQuestions.js'
 
 // data.js cannot be imported by Node: slice the real actions out of the source.
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -35,7 +36,7 @@ function getter(name) {
 
 let serial = 0
 function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false } = {}) {
-    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [] }
+    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [], inflightAtFailure: [] }
     const helpers = { buildOptimisticUserMessageContent: text => ({ text }), extractUserMessageText: parsed => parsed?.text }
     const settings = {}
     const inflightSends = new Map()
@@ -46,6 +47,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
         useSettingsStore: () => settings, inflightSends,
         i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
+        MID_TURN_NOT_TAKEN_CODE, retainsAsyncQuestionSend,
         saveInflightSend: async (...args) => { calls.saved.push(args) },
     }
     const actions = new Function(...Object.keys(deps),
@@ -54,6 +56,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
     const failureStub = {
         _applySendFailure(requestId, entry, info) {
             calls.failures.push([requestId, { ...entry }, info])
+            calls.inflightAtFailure.push(inflightSends.has(requestId))
             this._removeMidTurnMessage(entry.sessionId, requestId)
         },
     }
@@ -354,6 +357,7 @@ test('conversion consumes the in-flight entry', async () => {
     f.store._scheduleMidTurnOrphanCheck('s')
     await nextTimers()
     assert.equal(f.inflightSends.has('r1'), false, 'a late error frame or the audit cannot fail it twice')
+    assert.deepEqual(f.calls.inflightAtFailure, [false], 'consumed before the failure applies')
     assert.deepEqual(f.calls.failures.map(([requestId, , info]) => [requestId, info]), [['r1', NOT_TAKEN]])
 })
 
@@ -371,4 +375,16 @@ test('an orphan becomes a failed bubble with the dedicated reason and its send p
     assert.notEqual(failed.message, 'session.sendFailure.midTurnNotTaken', 'the catalog carries the reason')
     assert.equal(failed.midTurnSendPoint, 9)
     assert.equal(failed.text, 'go')
+})
+
+test('an async-question answer stays pending after its turn ended', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'answer', async_questions: { batch_ids: ['q1'], answers: [] } })
+    f.store.registerOutgoingSend('s', 'p', 'r2', { text: 'plain' })
+    f.store.processStates.s.state = PROCESS_STATE.USER_TURN
+    f.store._scheduleMidTurnOrphanCheck('s')
+    await nextTimers()
+    assert.deepEqual(f.calls.failures.map(([requestId]) => requestId), ['r2'], 'question resolution governs the answer')
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r1'])
+    assert.ok(f.inflightSends.has('r1'), 'its in-flight entry is not consumed')
 })

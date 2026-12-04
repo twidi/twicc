@@ -543,3 +543,18 @@ it('an older identical line does not heal a mid-turn failed bubble', () => {
         { line_num: 10, kind: 'user_message', parsed: { text: 'ok' } }])
     assert.equal(state.localState.failedSends.s, undefined)
 })
+
+it('an older identical line does not resolve a mid-turn in-flight send', () => {
+    const disk = { inflight: { r: {}, idle: {} } }
+    const pending = new Map([['r', { sessionId: 's', text: 'ok', midTurnSendPoint: 9 }], ['idle', { sessionId: 's', text: 'idle' }]])
+    const state = { sessions: { s: { provider: 'codex' } }, localState: {}, recomputeVisualItems() {},
+        ...createSendFailureActions(pending, { deleteInflight: async id => { delete disk.inflight[id] } }) }
+    attachActualStoreActions(state, pending, disk)
+    state.localState.failedSends = {}
+    state.resolveInflightSends('s', [{ line_num: 5, kind: 'user_message', parsed: { text: 'ok' } },
+        { line_num: 9, kind: 'user_message', parsed: { text: 'ok' } }, { line_num: 3, kind: 'user_message', parsed: { text: 'idle' } }])
+    assert.ok(pending.has('r'), 'lines at or before the send point are not the sent message')
+    assert.equal(pending.has('idle'), false, 'a send without a send point resolves as before')
+    state.resolveInflightSends('s', [{ line_num: 10, kind: 'user_message', parsed: { text: 'ok' } }])
+    assert.equal(pending.has('r'), false)
+})

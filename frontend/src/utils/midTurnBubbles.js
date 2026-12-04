@@ -11,6 +11,20 @@ const MID_TURN_LAST_LINE_NUM = MID_TURN_FIRST_LINE_NUM - (MID_TURN_SPAN - 1)
 /** Delay before a bubble without a matching real line counts as an orphan. */
 export const MID_TURN_ORPHAN_GRACE_MS = 5000
 
+/** Failure code of a mid-turn bubble whose real line never came after its turn ended. */
+export const MID_TURN_NOT_TAKEN_CODE = 'mid_turn_not_taken'
+
+/**
+ * True for the failed bubble of a mid-turn message the agent did not take
+ * (code MID_TURN_NOT_TAKEN_CODE). An acknowledgement proves acceptance, not
+ * that the message reached the conversation: only its real line heals it.
+ * @param {{ code?: string }|null|undefined} failedSend
+ * @returns {boolean}
+ */
+export function isUntakenMidTurnFailure(failedSend) {
+    return failedSend?.code === MID_TURN_NOT_TAKEN_CODE
+}
+
 /**
  * Synthetic line number of the mid-turn bubble with send sequence `seq`.
  * Wraps inside -2001 ... -2998, so it never reaches the failed-send range (<= -3000).

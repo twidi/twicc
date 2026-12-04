@@ -118,7 +118,7 @@ import { getParsedContent, setParsedContent, clearParsedContent, hasContent } fr
 import { createStreamPublicationIdentity } from '../utils/streamPublicationRegistry'
 import { initBuffer, feedDelta, flushBuffer, destroySessionBuffers, destroyAllBuffers, isBufferActive } from '../utils/streamingBuffer'
 import { visualItemsViews } from '../utils/visualItemsViews.js'
-import { failedSendHealsWith, matchMidTurnBubbles, MID_TURN_ORPHAN_GRACE_MS, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
+import { failedSendHealsWith, matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, MID_TURN_ORPHAN_GRACE_MS, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
 
 /**
  * The local preview URLs the optimistic bubbles show (`attachmentItems[].src`,
@@ -4621,7 +4621,9 @@ export const useDataStore = defineStore('data', {
          * the dedicated "not taken" reason, in send order (spec §A5). Each keeps
          * its send point: only a matching line after it heals the failed bubble
          * (resolveInflightSends). A new assistant turn cancels the conversion:
-         * the agent may take the queued messages in it.
+         * the agent may take the queued messages in it. An async-question answer
+         * stays pending: question-resolution evidence governs it, as in
+         * failPendingSendsForSession and shouldAuditInflightSend.
          * @param {string} sessionId
          */
         _convertMidTurnOrphans(sessionId) {
@@ -4630,12 +4632,13 @@ export const useDataStore = defineStore('data', {
             if (!bubbles?.length) return
             for (const bubble of [...bubbles]) {
                 const { requestId, sendPoint, entry } = bubble._midTurn
+                if (retainsAsyncQuestionSend(entry)) continue
                 // Consumed first, as failInflightSend does: a late error frame, the
                 // audit or failPendingSendsForSession cannot fail it a second time.
                 inflightSends.delete(requestId)
                 // _applySendFailure removes the bubble. The raw entry: it is persisted.
                 this._applySendFailure(requestId, { ...toRaw(entry), midTurnShown: true, midTurnSendPoint: sendPoint }, {
-                    code: 'mid_turn_not_taken',
+                    code: MID_TURN_NOT_TAKEN_CODE,
                     messageKey: 'session.sendFailure.midTurnNotTaken',
                 })
             }
@@ -4789,13 +4792,18 @@ export const useDataStore = defineStore('data', {
             for (const item of items) {
                 if (item?.kind !== 'user_message') continue
                 const key = userMessageMatchKey(providerHelpers, getParsedContent(item))
-                if (key) keys.set(key, [...(keys.get(key) ?? []), item])
+                if (!key) continue
+                const matching = keys.get(key)
+                if (matching) matching.push(item)
+                else keys.set(key, [item])
             }
             if (!keys.size) return
+            // A mid-turn send resolves only with a line after its send point
+            // (failedSendHealsWith): an older identical line is not the sent message.
             for (const [id, entry] of inflightSends) {
                 if (entry.sessionId !== sessionId) continue
                 const key = inflightSendMatchKey(entry)
-                if (key && keys.has(key)) this._dropInflightSend(id)
+                if (key && keys.get(key)?.some(item => failedSendHealsWith(entry, item))) this._dropInflightSend(id)
             }
             // A failed bubble whose message finally arrived was delivered after
             // all (audited failures are best-effort guesses) — self-heal by
