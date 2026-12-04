@@ -340,6 +340,27 @@ test('repeated scrolls to the bottom keep the tail constant', async () => {
     }
 })
 
+test('scroll events just below the DOM max never push the bottom further down', async () => {
+    // A wheel, a fling or a scrollbar drag towards the bottom fires scroll events a few pixels
+    // above the DOM max. Recording them as the resting position must not grow the tail: the
+    // over-allocation (bottom padding) would then move the DOM max down at every event.
+    const env = await appliedEnv({ pad: 20 })
+    await nextTick()
+    const tail = env.sa.tailHeight.value
+    for (let i = 0; i < 10; i++) {
+        userScroll(env, env.domMax() - 5)
+        assert.equal(env.sa.tailHeight.value, tail)
+    }
+})
+
+test('with no anchor, approaching the content end never creates a tail', () => {
+    const env = setup({ scroller: { total: 1500, pad: 20 } })
+    for (let i = 0; i < 10; i++) {
+        userScroll(env, env.domMax() - 5)
+        assert.equal(env.sa.tailHeight.value, 0)
+    }
+})
+
 // No anchor, clientHeight 600, bottom padding 20; the user sits at the DOM max (920) of 1500 of content.
 function atContentEnd() {
     const env = setup({ scroller: { total: 1500, pad: 20 } })

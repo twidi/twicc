@@ -227,13 +227,16 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
                 if (!enabled.value || current !== scroller || isHidden(current)) return
                 writeKeepingApplied(current, () => current.setScrollTop(target))
             })
-        } else if (top >= currentMax - 1) {
-            // At the DOM max (kept positions plus the over-allocation): never record `top`
-            // itself, or the tail would grow at every scroll event at the bottom.
-            const anchorTop = anchor.value ? rowTopOf(scroller.positions, anchor.value.rowLineNum) : null
-            restingTop.value = Math.max(restingTop.value ?? -Infinity, anchorTop ?? -Infinity, totalHeight - clientHeight)
         } else {
-            restingTop.value = top
+            // The resting position never goes past what is already kept: the anchored position
+            // (while live), the end of the content, or the resting position the tail already
+            // keeps (after a content shrink it legitimately exceeds the content end). Past it,
+            // the user is in the tail's over-allocation (bottom padding, sentinel): recording
+            // `top` there would grow the tail, move the DOM max down by up to that padding, and
+            // repeat at every scroll event towards the bottom (an endless empty space).
+            const anchorTop = anchor.value ? rowTopOf(scroller.positions, anchor.value.rowLineNum) : null
+            const ceiling = Math.max(anchorTop ?? -Infinity, totalHeight - clientHeight, restingTop.value ?? -Infinity)
+            restingTop.value = Math.min(top, ceiling)
         }
         recordSeen(scroller, state)
     }
