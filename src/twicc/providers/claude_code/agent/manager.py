@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 
 from twicc.agent import (
@@ -39,6 +40,13 @@ if TYPE_CHECKING:
     from twicc.providers.helpers import AgentSettings
 
 logger = logging.getLogger(__name__)
+
+
+def _session_launch_location(session_id: str) -> tuple[str, str | None] | None:
+    """Return the current project and its directory for a session restart."""
+    from twicc.core.models import Session
+
+    return Session.objects.filter(id=session_id).values_list("project_id", "project__directory").first()
 
 
 def read_hybrid_flag(session_id: str) -> bool:
@@ -218,7 +226,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                   getattr(agent, 'is_hybrid', False))
 
     async def _title_lane(self, operation):
-        from asgiref.sync import sync_to_async
         from twicc.providers.claude_code.title_publication import title_state_transaction
         def mutate():
             with title_state_transaction():
@@ -290,7 +297,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             await self._broadcast_session_updated(session_id)
 
     async def _attach_title_process(self, agent):
-        from asgiref.sync import sync_to_async
         from twicc.core.models import Session
         from twicc.providers.claude_code.title_publication import (
             attach_claude_process_locked, read_claude_title_baseline,
@@ -2017,6 +2023,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             has_crons = await self._session_has_crons(agent)
             has_pending = agent.session_id in self._pending_after_restart
             will_restart = has_crons or has_pending
+            project_id, cwd = agent.project_id, agent.cwd
             if will_restart:
                 # Before the kill and the STARTING broadcast: the session's history
                 # became unavailable, so the agent keeps running as it is and the
@@ -2027,12 +2034,16 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     self._pending_after_restart.pop(agent.session_id, None)
                     logger.info("Pending startup settings for session %s not applied: %s", agent.session_id, error)
                     return
+                location = await sync_to_async(_session_launch_location)(agent.session_id)
+                if location is not None:
+                    project_id, directory = location
+                    cwd = directory or cwd
             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
             await agent.note_interrupt_requested(stop=True)
             await agent.interrupt_or_kill(reason="apply-settings")
             if will_restart:
                 await self._broadcast_agent_state(
-                    agent.session_id, agent.project_id, AgentState.STARTING,
+                    agent.session_id, project_id, AgentState.STARTING,
                 )
             # If no crons but has pending text → start directly
             if not has_crons and has_pending:
@@ -2042,7 +2053,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 try:
                     with system_marker():
                         await self._restart_after_kill(
-                            agent.session_id, agent.project_id, agent.cwd,
+                            agent.session_id, project_id, cwd,
                             pending["text"], settings=requested_settings,
                             images=pending.get("images"), documents=pending.get("documents"),
                             report_start_failure=False,

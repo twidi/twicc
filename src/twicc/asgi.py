@@ -166,6 +166,13 @@ def get_session_provider(session_id: str) -> str | None:
     return Session.objects.filter(id=session_id).values_list("provider", flat=True).first()
 
 
+def get_session_project_id(session_id: str) -> str | None:
+    """Return the project that owns the session, if the session exists."""
+    from twicc.core.models import Session
+
+    return Session.objects.filter(id=session_id).values_list("project_id", flat=True).first()
+
+
 def _get_project_display_name(project) -> str:
     """Compute a human-readable display name for a project.
 
@@ -1275,6 +1282,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         if exists:
             if ephemeral_admission is not None:
                 ephemeral_runs.release(ephemeral_admission)
+            row_project_id = await sync_to_async(get_session_project_id)(session_id)
+            if row_project_id is not None:
+                project_id = row_project_id
             try:
                 await aensure_session_id_available(session_id)
             except SessionUnavailableError as e:
