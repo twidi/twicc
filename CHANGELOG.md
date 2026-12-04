@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Android app: share to TwiCC** — Share files or text from any app to a TwiCC session.
 - **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
 - **Clear options in the message box** — The Clear button now has an arrow. It lets you clear only the text, only the attachments, or only the settings. The button itself works as before.
-- **Agent memory limits on Linux** — Set a memory limit for each Claude Code or Codex session to protect TwiCC and other sessions.
+- **Agent memory limits on Linux** — Set a memory limit for each Claude Code or Codex session to protect TwiCC and other sessions ([details in the README on GitHub](https://github.com/twidi/twicc#limit-agent-memory-on-linux)).
 - **Claude Code's Code Mode (experimental)** — Support for Claude Code's new experimental Code Mode: its sessions display and resume like any other. It stays off unless you enable it in Claude Code.
 
 ### Changed
@@ -26,18 +26,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Performance** — TwiCC is much faster and lighter: pages load quicker, the chat no longer stutters while agents work, and the server uses far less CPU (work started in v1.97.0).
 - **Automatic titles** — You can now have new sessions titled automatically without their titles changing later: the title setting is split in two in Settings → Titles.
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
+- **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
 - **Codex runtime** — Update from v0.169.0 to v0.174.0.
-- **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.189 (bundled Claude Code CLI: 2.1.325 → 2.1.332)
+- **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.189 (bundled Claude Code CLI: 2.1.325 → 2.1.332). Not the latest Claude Code: Anthropic's package publishing is currently broken.
 
 ### Fixed
 
 - **Messages sent while Claude works** — A message you send to Claude Code while it is working now appears in the chat, like any other message.
 - **Codex background shells** — Shells that have ended no longer show as still running in sessions using subagents.
-- **Android app: empty space above the keyboard** — With the keyboard open, the app no longer scrolls up and leaves an empty space above it.
-- **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
 - **Android app: speech on the move** — A reading no longer fails when your phone switches between Wi-Fi and mobile data.
 - **Peer notifications** — The sound and notification you pick for “A peer needs you” are now remembered instead of being reset when you reload the page.
 - **File downloads** — Downloading a file from the Files tab now works in some cases where it failed before.
+- **Android app: empty space above the keyboard** — With the keyboard open, the app no longer scrolls up and leaves an empty space above it.
 
 ## [1.97.1] - 2026-11-15
 
