@@ -389,7 +389,7 @@ async function initializeApp() {
 
         // Hydrate code comments from IndexedDB (async, non-blocking)
         const codeCommentsStore = useCodeCommentsStore()
-        codeCommentsStore.hydrateComments()
+        codeCommentsStore.hydrateComments({ readRows: ids => dataStore.readSessionRowsById(ids) })
     }
 
     app.mount('#app')

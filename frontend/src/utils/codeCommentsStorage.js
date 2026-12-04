@@ -51,3 +51,23 @@ export async function getAllCodeComments() {
         request.onerror = () => reject(request.error)
     })
 }
+
+/** Change the keys in one transaction so a failed put preserves the old keys. */
+export async function moveCodeComments(moved) {
+    const db = await getDb()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(CODE_COMMENTS_STORE, 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error || new Error('Comment move aborted'))
+        const store = tx.objectStore(CODE_COMMENTS_STORE)
+        try {
+            for (const { oldKey, comment } of moved) {
+                store.delete(oldKey)
+                store.put(comment)
+            }
+        } catch (error) {
+            tx.abort()
+            reject(error)
+        }
+    })
+}

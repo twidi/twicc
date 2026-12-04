@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createPinia, defineStore } from 'pinia'
+import { useCodeCommentsStore } from './codeComments.js'
 import { toRaw } from 'vue'
 import { i18n } from '../i18n/index.js'
 import { hasContent, getParsedContent, clearParsedContent, setParsedContent } from '../utils/parsedContent.js'
@@ -100,13 +101,14 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
             auditAllLoadedInflightSends() { calls.push('auditAllLoadedInflightSends') },
         },
     })
-    const store = useFixture(createPinia())
+    const pinia = createPinia()
+    const store = useFixture(pinia)
     const optimistic = { kind: 'user_message', _optimisticCreatedAtMs: Date.parse('2026-10-08T06:23:49Z') }
     setParsedContent(optimistic, payload('Hello'))
     store.localState.optimisticMessages.s = optimistic
-    const reconciliation = new Function('useDataStore', 'sweepLoadedSessions', 'createStatisticsRefresh', 'console',
-        `${reconcileSource}; return useReconciliation()`)(() => store, sweepLoadedSessions, createStatisticsRefresh, quiet)
-    return { store, requests, calls, rereads, readsAt, reconciliation, respond(fn) { respond = fn } }
+    const reconciliation = new Function('useDataStore', 'useCodeCommentsStore', 'sweepLoadedSessions', 'createStatisticsRefresh', 'console',
+        `${reconcileSource}; return useReconciliation()`)(() => store, () => useCodeCommentsStore(pinia), sweepLoadedSessions, createStatisticsRefresh, quiet)
+    return { store, comments: useCodeCommentsStore(pinia), requests, calls, rereads, readsAt, reconciliation, respond(fn) { respond = fn } }
 }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
@@ -587,4 +589,19 @@ test('a burst of onResyncKept calls runs one pass in flight and one trailing pas
         'refreshSessionRecord:s', 'rereadRootRowsReadBefore', 'refreshAllLoadedToolStates',
         'markSubagentRowsAfterReconnect', 'markStatisticsStale',
     ], 'one pass in flight, one trailing pass for the two calls during it')
+})
+
+test('reconnect and kept resync repair comments before their session opens', async () => {
+    const { store, comments, reconciliation } = fixture()
+    comments.comments = { key: { sessionId: 'unopened', projectId: 'a' } }
+    const reads = []
+    store.readSessionRowsById = async ids => {
+        reads.push(ids)
+        return []
+    }
+    await reconciliation.onReconnected(null, null, false)
+    assert.deepEqual(reads, [])
+    await reconciliation.onReconnected(null, null, true)
+    await reconciliation.onResyncKept()
+    assert.deepEqual(reads, [['unopened'], ['unopened']])
 })

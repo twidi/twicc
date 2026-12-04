@@ -110,7 +110,8 @@ import { randomHexFromUUID } from '../utils/uploads/ids'
 import { generateUUID } from '../utils/crypto'
 import { debounce } from '../utils/debounce'
 import { apiFetch } from '../utils/api'
-import { noteRowRead, noteRowRemoval, rereadRootRows, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
+import { useCodeCommentsStore } from './codeComments.js'
+import { noteRowRead, noteRowRemoval, rereadRootRows, ROOT_ROWS_PER_READ, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
 import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { applySessionMuteOnUserTurn } from '../utils/sessionMute'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
@@ -3676,6 +3677,23 @@ export const useDataStore = defineStore('data', {
         applySessionRehomed({ session_id, new_project_id }) {
             const process = this.processStates[session_id]
             if (process) process.project_id = new_project_id
+            useCodeCommentsStore().rekeySessionComments(session_id, new_project_id)
+        },
+
+        /** Read visible session rows without adding them to the store. */
+        async readSessionRowsById(ids) {
+            const rows = []
+            for (let start = 0; start < ids.length; start += ROOT_ROWS_PER_READ) {
+                const response = await apiFetch('/api/sessions/rows/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: ids.slice(start, start + ROOT_ROWS_PER_READ) }),
+                })
+                if (!response.ok) throw new Error(`HTTP ${response.status}`)
+                const data = await response.json()
+                rows.push(...data.sessions)
+            }
+            return rows
         },
 
         /**

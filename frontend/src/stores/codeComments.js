@@ -3,7 +3,7 @@
 
 import { toRaw } from 'vue'
 import { defineStore, acceptHMRUpdate } from 'pinia'
-import { getAllCodeComments, saveCodeComment, deleteCodeComment } from '../utils/codeCommentsStorage.js'
+import { getAllCodeComments, saveCodeComment, deleteCodeComment, moveCodeComments } from '../utils/codeCommentsStorage.js'
 import { getLanguageFromPath } from '../utils/languages.js'
 import { makeContainerMarker } from '../utils/containerMarker.js'
 
@@ -22,6 +22,25 @@ export function buildCommentKey({ projectId, sessionId, filePath, source, source
  */
 export function buildKeyArray({ projectId, sessionId, filePath, source, sourceRef, lineNumber }) {
     return [projectId, sessionId, filePath, source, sourceRef, lineNumber]
+}
+
+/** Return the updated map and the IndexedDB keys that need replacement. */
+export function rekeyedComments(comments, sessionId, projectId) {
+    const moved = []
+    let updated = comments
+    for (const [key, original] of Object.entries(comments)) {
+        if (original.sessionId !== sessionId || original.projectId === projectId) continue
+        if (updated === comments) updated = { ...comments }
+        const comment = { ...original, projectId }
+        delete updated[key]
+        updated[buildCommentKey(comment)] = comment
+        moved.push({ oldKey: buildKeyArray(original), comment })
+    }
+    return { comments: updated, moved }
+}
+
+export function commentedSessionIds(comments) {
+    return [...new Set(Object.values(comments).map(comment => comment.sessionId))].sort()
 }
 
 // ─── Count cache key builders ───────────────────────────────────────────────
@@ -178,7 +197,7 @@ export const useCodeCommentsStore = defineStore('codeComments', {
         /**
          * Hydrate the store from IndexedDB at app startup.
          */
-        async hydrateComments() {
+        async hydrateComments({ readRows } = {}) {
             try {
                 const all = await getAllCodeComments()
                 const comments = {}
@@ -190,6 +209,42 @@ export const useCodeCommentsStore = defineStore('codeComments', {
                 this._rebuildCounts()
             } catch (err) {
                 console.error('[codeComments] Failed to hydrate from IndexedDB:', err)
+            }
+            if (readRows) this.reconcileCommentProjects(readRows)
+        },
+
+        /** Move comments and their counts when their session changes project. */
+        rekeySessionComments(sessionId, projectId) {
+            const { comments, moved } = rekeyedComments(this.comments, sessionId, projectId)
+            if (!moved.length) return
+            this.comments = comments
+            moveCodeComments(moved).catch(error =>
+                console.error('[codeComments] Failed to move comments:', error)
+            )
+            this._rebuildCounts()
+        },
+
+        /** Repair comments after the browser missed a session move. */
+        async reconcileCommentProjects(readRows) {
+            const ids = commentedSessionIds(this.comments)
+            if (!ids.length) return
+            // A newer read or live move can arrive while these requests are in flight.
+            const pending = new Set(ids)
+            const unsubscribe = this.$onAction(({ name, args }) => {
+                if (name === 'rekeySessionComments') pending.delete(args[0])
+                if (name === 'reconcileCommentProjects') pending.clear()
+            }, true)
+            let rows
+            try {
+                rows = await readRows(ids)
+            } catch (error) {
+                console.warn('[codeComments] Failed to read session projects:', error)
+                return
+            } finally {
+                unsubscribe()
+            }
+            for (const row of rows) {
+                if (pending.has(row.id)) this.rekeySessionComments(row.id, row.project_id)
             }
         },
 

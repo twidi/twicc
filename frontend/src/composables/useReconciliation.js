@@ -1,6 +1,7 @@
 // frontend/src/composables/useReconciliation.js
 
 import { useDataStore } from '../stores/data'
+import { useCodeCommentsStore } from '../stores/codeComments.js'
 import { sweepLoadedSessions } from './reconcileSweep'
 import { createStatisticsRefresh } from './statisticsRefresh'
 
@@ -25,6 +26,7 @@ let lastReconnectAt = null
 
 export function useReconciliation() {
     const store = useDataStore()
+    const readRows = ids => store.readSessionRowsById(ids)
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Public API
@@ -90,6 +92,7 @@ export function useReconciliation() {
         // outage (design 2026-11-28-statistics-refresh-traffic §4.5.2). Only
         // after a real outage: a first connect loaded them fresh.
         if (realReconnect) {
+            await useCodeCommentsStore().reconcileCommentProjects(readRows)
             store.markSubagentRowsAfterReconnect(sweepFailed)
             // An `activity_updated` may have been lost during the outage: the
             // displayed statistics views read now, the others on show (§7).
@@ -124,6 +127,7 @@ export function useReconciliation() {
         // Frames were dropped up to now: every root row not read since (the
         // sweep reads the rows with loaded items) is read again.
         const since = performance.now()
+        await useCodeCommentsStore().reconcileCommentProjects(readRows)
         const sweepFailed = await sweepLoadedSessions(store, since)
         if (sweepFailed.length) {
             console.warn('Resync sweep: coverage still incomplete for', sweepFailed)

@@ -2,7 +2,7 @@
 //
 // Run with:  node --test src/stores/codeComments.test.js   (from the frontend dir)
 //
-// Covers formatComment's markdown output only — the `:::` container it emits
+// Covers session project changes and formatComment's markdown output — the `:::` container it emits
 // and the way each source's selection is quoted. The container is parsed back
 // with markdown-it (the same rule the renderer installs) so the assertions are
 // about what the user actually sees, not about string shapes.
@@ -11,7 +11,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 
-import { formatComment, formatAllComments } from './codeComments.js'
+import { createPinia } from 'pinia'
+import { buildCommentKey, commentedSessionIds, rekeyedComments, useCodeCommentsStore, formatComment, formatAllComments } from './codeComments.js'
 import { installColonBlocks } from '../utils/markdownColonBlocks.js'
 
 const md = MarkdownIt({ html: false, breaks: true })
@@ -145,4 +146,99 @@ test('formatAllComments yields one container per comment', () => {
 test('inserted after existing text, it still opens its own block', () => {
     const out = formatComment({ lineText: 'a', content: 'b' }, { isSelectedText: true, quoteMode: 'quote' })
     assert.deepEqual(rootTypes(`already typed${out}\n`), ['paragraph_open', 'container_open'])
+})
+
+const comment = { projectId: 'a', sessionId: 's', filePath: 'x.py', source: 'file', sourceRef: '', lineNumber: 3, content: 'hi' }
+
+test('comments of a re-homed session move to its new project', () => {
+    const other = { ...comment, sessionId: 't' }
+    const before = { [buildCommentKey(comment)]: comment, [buildCommentKey(other)]: other }
+    const { comments, moved } = rekeyedComments(before, 's', 'b')
+    const expected = { ...comment, projectId: 'b' }
+    assert.deepEqual(comments, { [buildCommentKey(expected)]: expected, [buildCommentKey(other)]: other })
+    assert.deepEqual(moved, [{ oldKey: ['a', 's', 'x.py', 'file', '', 3], comment: expected }])
+})
+
+test('a session already in its project moves nothing', () => {
+    const before = { [buildCommentKey(comment)]: comment }
+    const { comments, moved } = rekeyedComments(before, 's', 'a')
+    assert.equal(comments, before)
+    assert.deepEqual(moved, [])
+})
+
+test('the commented sessions are listed once each', () => {
+    const second = { ...comment, lineNumber: 4 }
+    const other = { ...comment, sessionId: 't' }
+    const all = { [buildCommentKey(comment)]: comment, [buildCommentKey(second)]: second, [buildCommentKey(other)]: other }
+    assert.deepEqual(commentedSessionIds(all), ['s', 't'])
+})
+
+function commentsFixture(comments = [comment]) {
+    const store = useCodeCommentsStore(createPinia())
+    store.comments = Object.fromEntries(comments.map(c => [buildCommentKey(c), c]))
+    return store
+}
+
+test('reconciliation applies each visible row and leaves hidden sessions alone', async () => {
+    const store = commentsFixture([comment, { ...comment, sessionId: 'hidden' }])
+    const rekeys = []
+    store.rekeySessionComments = (...args) => rekeys.push(args)
+    await store.reconcileCommentProjects(async ids => {
+        assert.deepEqual(ids, ['hidden', 's'])
+        return [{ id: 's', project_id: 'b' }]
+    })
+    assert.deepEqual(rekeys, [['s', 'b']])
+})
+
+test('reconciliation skips the read when there are no comments', async t => {
+    const read = t.mock.fn()
+    await commentsFixture([]).reconcileCommentProjects(read)
+    assert.equal(read.mock.callCount(), 0)
+})
+
+test('a failed read logs the error and keeps the comments', async t => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const store = commentsFixture()
+    const before = store.comments
+    await store.reconcileCommentProjects(async () => { throw new Error('network') })
+    assert.equal(store.comments, before)
+    assert.equal(warn.mock.callCount(), 1)
+})
+
+test('a live move supersedes an older row read even when the frame already matches the comment', async () => {
+    const store = commentsFixture()
+    let finish
+    const pending = store.reconcileCommentProjects(() => new Promise(resolve => { finish = resolve }))
+    store.rekeySessionComments('s', 'a')
+    finish([{ id: 's', project_id: 'b' }])
+    await pending
+    assert.deepEqual(Object.values(store.comments), [comment])
+})
+
+test('moving comments uses one IndexedDB transaction and reports an aborted commit', async t => {
+    const { moveCodeComments } = await import('../utils/codeCommentsStorage.js')
+    const operations = []
+    const objectStore = {
+        delete: key => operations.push(['delete', key]),
+        put: value => operations.push(['put', value]),
+    }
+    const error = new Error('transaction aborted')
+    const transactions = []
+    const db = { transaction(name, mode) {
+        transactions.push([name, mode])
+        const tx = { objectStore: () => objectStore, error }
+        setImmediate(() => tx.onabort())
+        return tx
+    } }
+    t.after(() => { delete globalThis.indexedDB })
+    globalThis.indexedDB = { open() {
+        const request = { result: db }
+        queueMicrotask(() => request.onsuccess())
+        return request
+    } }
+    const before = { [buildCommentKey(comment)]: comment }
+    const { moved } = rekeyedComments(before, 's', 'b')
+    await assert.rejects(() => moveCodeComments(moved), error)
+    assert.deepEqual(transactions, [['codeComments', 'readwrite']])
+    assert.deepEqual(operations, [['delete', moved[0].oldKey], ['put', moved[0].comment]])
 })
