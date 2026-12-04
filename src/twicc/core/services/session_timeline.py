@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections import OrderedDict
+from collections import ChainMap, OrderedDict
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -75,8 +75,25 @@ def clear_provider_cache() -> None:
 
 
 def set_session_project_override(session_ids: Iterable[str], project_id: str) -> None:
-    """Use the committed project for subsequent events of these sessions."""
-    _session_project_overrides.update(dict.fromkeys(session_ids, project_id))
+    """Expose the move to its transaction, then to every writer after commit."""
+    changes = dict.fromkeys(session_ids, project_id)
+
+    def committed():
+        _session_project_overrides.update(changes)
+
+    committed.session_project_changes = changes
+    transaction.on_commit(committed)
+
+
+def _current_project_overrides():
+    # Django discards these callbacks on savepoint rollback. Newer moves take precedence.
+    pending = [
+        changes for _, callback, _ in reversed(connection.run_on_commit)
+        if (changes := getattr(callback, "session_project_changes", None)) is not None
+    ]
+    if pending:
+        return ChainMap(*pending, _session_project_overrides)
+    return _session_project_overrides
 
 
 def clear_session_project_overrides() -> None:
@@ -190,9 +207,8 @@ def record_event_sync_outcome(
     admission.
     """
     try:
-        # A move records its destination before the new override becomes visible at commit.
-        if session_id is not None and (kind != TimelineKind.SESSION_PROJECT_CHANGED or project_id is None):
-            project_id = _session_project_overrides.get(session_id, project_id)
+        if session_id is not None:
+            project_id = _current_project_overrides().get(session_id, project_id)
         if final_message_resolution is not None:
             ending = _resolve_final_message(kind, session_id=session_id, project_id=project_id,
                 provider=provider, occurred_at=occurred_at, dedupe_key=dedupe_key,
@@ -376,6 +392,7 @@ def record_events_bulk_sync(specs: list[EventSpec]) -> int:
     try:
         now = timezone.now()
         built: list[tuple[EventSpec, TimelineEvent, RequestOrigin]] = []
+        overrides = _current_project_overrides()
         for spec in specs:
             try:
                 resolved = resolve_event_origin(spec.actor, spec.origin)
@@ -385,7 +402,7 @@ def record_events_bulk_sync(specs: list[EventSpec]) -> int:
                 payload = validate_data(spec.kind, data)
                 project_id = spec.project_id
                 if spec.session_id is not None:
-                    project_id = _session_project_overrides.get(spec.session_id, project_id)
+                    project_id = overrides.get(spec.session_id, project_id)
                 built.append((spec, TimelineEvent(
                     session_id=spec.session_id, project_id=project_id, kind=spec.kind,
                     occurred_at=spec.occurred_at or now, precision=spec.precision,

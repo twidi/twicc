@@ -109,14 +109,11 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     ArtifactBookmark.objects.filter(session_id=session_id).update(project_id=new_project_id)
     update_project_metadata(old_project_id)
     update_project_metadata(new_project_id)
+    set_session_project_override(ids, new_project_id)
     record_event_sync(TimelineKind.SESSION_PROJECT_CHANGED, session_id=session_id, project_id=new_project_id,
                       provider=root.provider, actor=TimelineActor.SYSTEM,
                       data={"old_project_id": old_project_id, "new_project_id": new_project_id})
     outcome = RehomeOutcome(session_id, root.provider, old_project_id, new_project_id, child_ids, root.hidden)
 
-    def committed():
-        set_session_project_override(ids, new_project_id)
-        _pending_rehomes.append(outcome)
-
-    transaction.on_commit(committed)
+    transaction.on_commit(lambda: _pending_rehomes.append(outcome))
     return outcome

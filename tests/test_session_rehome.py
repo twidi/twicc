@@ -8,7 +8,7 @@ from twicc.core.models import (
 from twicc.core.services.session_rehome import (
     has_pending_rehome, rehome_session_sync, take_pending_rehomes, update_subagent_path_sync,
 )
-from twicc.core.services.session_timeline import record_event_sync
+from twicc.core.services.session_timeline import EventSpec, record_event_sync, record_events_bulk_sync
 from twicc.provider_homes import claude_projects_dir
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -150,3 +150,20 @@ def test_missing_root_subagent_and_late_sidecar(setup):
     assert update_subagent_path_sync("sub", "b/sub")
     assert row("sub").stale is False
     assert not update_subagent_path_sync("sub", "b/sub")
+
+
+def test_timeline_writes_follow_pending_moves_and_savepoint_rollback(setup):
+    move()
+    with transaction.atomic():
+        move("a")
+        assert event("s", "b").project_id == "a"
+        with pytest.raises(RuntimeError), transaction.atomic():
+            move("b")
+            assert event("s", "a").project_id == "b"
+            raise RuntimeError
+        assert record_events_bulk_sync([
+            EventSpec(TimelineKind.HIDDEN_STARTED, session_id="sub", project_id="b", provider="claude_code"),
+        ]) == 1
+        assert TimelineEvent.objects.get(session_id="sub").project_id == "a"
+    assert event("sub", "b").project_id == "a"
+    assert not TimelineEvent.objects.exclude(project_id="a").exists()
