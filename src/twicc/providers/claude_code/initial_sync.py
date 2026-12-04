@@ -108,6 +108,7 @@ class FolderMoves(NamedTuple):
     moved_in: dict[str, frozenset[str]]
     moved_out: dict[str, frozenset[str]]
     foreign: dict[str, frozenset[str]]
+    stale_without_folder: tuple[str, ...]
 
 
 def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
@@ -120,6 +121,7 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
     moved = []
     moved_in = defaultdict(set)
     moved_out = defaultdict(set)
+    stale_without_folder = []
     foreign = defaultdict(set)
     roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
     for session_id, recorded_path, old_folder in roots.values_list("id", "file_path", "project_id").iterator():
@@ -131,6 +133,9 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
             moved_in[folder].add(session_id)
             moved_out[old_folder].add(session_id)
         else:
+            # A missing source folder has no per-project stale pass.
+            if len(folders) > 1 and old_folder not in inventory and not (projects_dir / recorded_path).exists():
+                stale_without_folder.append(session_id)
             for folder in folders:
                 if folder != old_folder:
                     foreign[folder].add(session_id)
@@ -140,6 +145,7 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
         {folder: frozenset(ids) for folder, ids in moved_in.items()},
         {folder: frozenset(ids) for folder, ids in moved_out.items()},
         {folder: frozenset(ids) for folder, ids in foreign.items()},
+        tuple(stale_without_folder),
     )
 
 
@@ -615,6 +621,9 @@ def sync_all(
         sync_queue.put(RehomeSessionPayload(
             Provider.CLAUDE_CODE, move.session_id, move.new_project_id, move.new_file_path,
         ))
+    if moves.stale_without_folder:
+        sync_queue.put(MarkSessionsStalePayload(Provider.CLAUDE_CODE, list(moves.stale_without_folder)))
+        stats["sessions_stale"] += len(moves.stale_without_folder)
     total_projects = len(projects_to_sync)
 
     logger.info(f"Sync started — {total_projects} projects found")

@@ -121,3 +121,17 @@ def test_late_subagent_copy_does_not_append_to_recorded_transcript(tree):
     stats, _ = sync()
     child = Session.objects.get(pk="ab")
     assert (child.file_path, child.last_line, stats["items_added"]) == ("a/s/subagents/agent-ab.jsonl", 1, 0)
+
+
+def test_ambiguous_destinations_after_source_folder_disappears(tree):
+    (tree / "c").mkdir()
+    (tree / "a/s.jsonl").unlink()
+    (tree / "a").rmdir()
+    for folder in ("b", "c"):
+        (tree / folder / "s.jsonl").write_text(LINE * 2)
+    stats, payloads = sync()
+    session = Session.objects.get(pk="s")
+    assert session.stale
+    assert (session.project_id, session.file_path, session.last_line) == ("a", "a/s.jsonl", 1)
+    assert (stats["items_added"], stats["sessions_stale"]) == (0, 1)
+    assert not any(isinstance(p, (db_writer.RehomeSessionPayload, db_writer.CreateSessionPayload)) for p in payloads)
