@@ -94,6 +94,24 @@ const props = defineProps({
         default: false
     },
     /**
+     * Height in pixels of an empty element after the content (and before the bottom
+     * sentinel). The scroll bounds include it, so a row near the end can reach the top
+     * of the viewport.
+     */
+    tailHeight: {
+        type: Number,
+        default: 0
+    },
+    /**
+     * When false, the container never gets the .at-bottom class: native scroll
+     * anchoring never pins the view to the bottom. isAtBottom() still follows the
+     * sentinel.
+     */
+    followBottom: {
+        type: Boolean,
+        default: true
+    },
+    /**
      * Optional per-item CSS min-height provider: (item) => px | null.
      * Used to bridge item swaps whose replacement re-renders its content
      * asynchronously (streaming-to-real): the floor keeps the DOM height
@@ -327,6 +345,9 @@ const {
     positions,
     scrollTop: composableScrollTop,
     totalHeight,
+    viewportHeight,
+    scrollableHeight,
+    anchorCorrectionSeq,
     renderRange,
     visibleRange,
     spacerBeforeHeight,
@@ -364,6 +385,7 @@ const {
     containerRef,
     preventAutoScrollToBottom: props.preventAutoScrollToBottom,
     onUserScroll: event => emit('user-scroll', event),
+    tailHeight: toRef(props, 'tailHeight'),
 })
 
 // Publication observation has its own epoch. Retained rows become unknown on recovery.
@@ -807,6 +829,12 @@ defineExpose({
     // pixels rather than in item indices (chat navigation) read these.
     positions,
     scrollTop: composableScrollTop,
+    // Scroll bounds: the content, the viewport, and the content plus the tail.
+    totalHeight,
+    viewportHeight,
+    scrollableHeight,
+    // Bumped by each height compensation of the scroller (tells it from a browser clamp).
+    anchorCorrectionSeq,
     // Prevent implicit "stay at bottom" on resize (writable ref)
     preventAutoScrollToBottom: composablePreventAutoScrollToBottom,
     // KeepAlive support (also called automatically via onActivated/onDeactivated)
@@ -825,7 +853,7 @@ defineExpose({
     <div
         ref="containerRef"
         class="virtual-scroller"
-        :class="{ 'at-bottom': isAtBottomRef && !scrollHold }"
+        :class="{ 'at-bottom': followBottom && isAtBottomRef && !scrollHold }"
         @scroll.passive="onScroll"
     >
         <!-- Optional content placed before everything else (e.g. a list's gliding ink,
@@ -857,6 +885,14 @@ defineExpose({
         <div
             class="virtual-scroller-spacer virtual-scroller-spacer-after"
             :style="{ height: spacerAfterHeight + 'px' }"
+        />
+
+        <!-- Tail space: empty room after the content, part of the scroll bounds, so a
+             row near the end can reach the top of the viewport. -->
+        <div
+            class="virtual-scroller-tail"
+            aria-hidden="true"
+            :style="{ height: tailHeight + 'px' }"
         />
 
         <!-- Scroll anchor sentinel: enables native pin-to-bottom via overflow-anchor.
@@ -924,6 +960,12 @@ defineExpose({
    to a single, predictable target: pinning to the bottom when the sentinel is
    visible, and doing nothing when the user has scrolled away. */
 .virtual-scroller :deep(*) {
+    overflow-anchor: none;
+}
+
+.virtual-scroller-tail {
+    flex-shrink: 0;
+    /* Like the spacers: never a scroll-anchor candidate. */
     overflow-anchor: none;
 }
 

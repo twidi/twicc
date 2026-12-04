@@ -61,6 +61,8 @@ const USER_SCROLL_LISTENER_OPTIONS = { passive: true }
  * @param {number} [options.unloadBuffer=1000] - Buffer in pixels before unloading items
  * @param {import('vue').Ref<HTMLElement|null>} options.containerRef - Ref to the scroll container element
  * @param {Function} [options.onUserScroll] - Called synchronously for navigation input
+ * @param {import('vue').Ref<number>} [options.tailHeight] - Height of the empty tail element
+ *   after the content; the scroll bounds include it (default 0)
  * @returns {Object} Virtual scroll state and methods
  */
 export function useVirtualScroll(options) {
@@ -71,6 +73,7 @@ export function useVirtualScroll(options) {
         buffer = DEFAULT_BUFFER,
         unloadBuffer = DEFAULT_UNLOAD_BUFFER,
         containerRef,
+        tailHeight = ref(0),
     } = options
 
     /**
@@ -279,6 +282,39 @@ export function useVirtualScroll(options) {
         if (suspended.value) return suspendedSnapshot.totalHeight
         return totalHeightForPositions(positions.value)
     })
+
+    /**
+     * Height the scroll bounds reason in: the content plus the tail element after it.
+     * Item lookups (findIndexAtPosition) keep totalHeight: the tail holds no item.
+     */
+    const scrollableHeight = computed(() => totalHeight.value + tailHeight.value)
+
+    /**
+     * Bumped each time batchUpdateItemHeights applies its height compensation, so a
+     * consumer can tell the scroller's own scroll write from a browser clamp.
+     */
+    const anchorCorrectionSeq = ref(0)
+
+    /**
+     * Upper bound for the writes that restore a real position or reach the real end
+     * (writeAnchor, scrollToAnchor, setScrollTop, scrollToBottom).
+     *
+     * viewportHeight is sometimes the content box and sometimes clientHeight (after
+     * performResume / syncScrollPosition), and the list has a bottom padding: the reactive
+     * limit can be up to one padding (+1px sentinel) smaller than the browser's real limit.
+     * The larger of the two wins, so a user at the very bottom stays there. While the DOM
+     * is still collapsed (a resume), the reactive limit is the larger one; while it is
+     * still taller than the new content, the browser clamps the write after the re-render.
+     * Containers without a finite scrollHeight (test fakes) keep the reactive limit.
+     *
+     * @param {HTMLElement} container - The scroll container
+     * @returns {number}
+     */
+    function positionMaxScrollTop(container) {
+        const reactiveMax = scrollableHeight.value - viewportHeight.value
+        const domMax = container.scrollHeight - container.clientHeight
+        return Math.max(0, Number.isFinite(domMax) ? Math.max(reactiveMax, domMax) : reactiveMax)
+    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Binary Search
@@ -625,10 +661,11 @@ export function useVirtualScroll(options) {
                 // Firefox's compositor can already be farther into a touch gesture
                 // than the main-thread scrollTop. An absolute write discards that
                 // movement. Apply only the height delta to the browser's position.
+                anchorCorrectionSeq.value++
                 if (typeof container.scrollBy === 'function') {
                     container.scrollBy({ top: heightDelta, behavior: 'instant' })
                 } else {
-                    const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+                    const maxScrollTop = Math.max(0, scrollableHeight.value - viewportHeight.value)
                     container.scrollTop = Math.max(0, Math.min(currentScrollTop + heightDelta, maxScrollTop))
                 }
                 // The browser can clamp the correction at a scroll boundary.
@@ -989,7 +1026,7 @@ export function useVirtualScroll(options) {
         }
 
         // Clamp to valid scroll range
-        const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+        const maxScrollTop = Math.max(0, scrollableHeight.value - viewportHeight.value)
         targetScrollTop = Math.max(0, Math.min(targetScrollTop - offset, maxScrollTop))
 
         writeProgrammaticScroll(container, targetScrollTop, behavior)
@@ -1056,7 +1093,7 @@ export function useVirtualScroll(options) {
         const container = containerRef.value
         if (!container) return
 
-        const targetScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+        const targetScrollTop = positionMaxScrollTop(container)
 
         endSmooth()
         explicitScrollSeq++
@@ -1398,7 +1435,7 @@ export function useVirtualScroll(options) {
         const targetScrollTop = resolved.item.top + resolved.offset
         if (!Number.isFinite(targetScrollTop)) return null
 
-        const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+        const maxScrollTop = positionMaxScrollTop(container)
         const wanted = Math.max(0, Math.min(targetScrollTop, maxScrollTop))
 
         endSmooth()
@@ -1541,7 +1578,7 @@ export function useVirtualScroll(options) {
 
         if (anchorItem) {
             const targetScrollTop = anchorItem.top + anchor.offset
-            const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+            const maxScrollTop = positionMaxScrollTop(container)
             const clampedScrollTop = Math.max(0, Math.min(targetScrollTop, maxScrollTop))
 
             endSmooth()
@@ -1565,7 +1602,7 @@ export function useVirtualScroll(options) {
         const container = containerRef.value
         if (!container || !Number.isFinite(value)) return
 
-        const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value)
+        const maxScrollTop = positionMaxScrollTop(container)
         const clamped = Math.max(0, Math.min(value, maxScrollTop))
         if (Math.abs(container.scrollTop - clamped) <= 0.5) return
 
@@ -1838,6 +1875,8 @@ export function useVirtualScroll(options) {
         // State (readonly refs/computed)
         positions,
         totalHeight,
+        scrollableHeight,
+        anchorCorrectionSeq,
         renderRange,
         visibleRange,
         spacerBeforeHeight,

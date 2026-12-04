@@ -578,6 +578,9 @@ test('resume selects surviving anchor offset, then falls back to index and final
 
     scroller.suspend()
     items.value = Array.from({ length: 2 }, (_, index) => ({ id: `suspension-test:short-${index}` }))
+    // The restore honours the browser's real limit when it sits further down: size the
+    // fake DOM to the short list, so the maximum is the list's own.
+    container.domHeight = 200
     scroller.resume()
     assert.equal(container.scrollTop, 100, 'short lists use their final item and clamp to their maximum')
 })

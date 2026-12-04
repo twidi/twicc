@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { h, reactive, ref, onUpdated } from 'vue'
 import { virtualScroller, makeRenderer, flush, descendants } from '../../../tests/helpers/scrollerComponentHarness.js'
 
-async function fixture(t, { memo = true } = {}) {
+async function fixture(t, { memo = true, props = {} } = {}) {
     const { renderer, root } = makeRenderer()
     const items = ref([reactive({ id: 1, text: 'one' }), reactive({ id: 2, text: 'two' })])
     const label = ref('initial'), indexLabels = ref(false), animation = reactive({}), updates = []
@@ -18,9 +18,10 @@ async function fixture(t, { memo = true } = {}) {
         itemClass: row => animation[row.id] ? 'entering' : '',
         itemStyle: row => animation[row.id] ? { opacity: 0.5 } : null,
         itemMinHeight: row => animation[row.id] ? 80 : null,
+        ...props,
     }, { default: ({ item, index }) => h('span', `${label.value}:${item.text}${indexLabels.value ? `:${index}` : ''}`) }) })
     app.mount(root); t.after(() => app.unmount()); await flush(); updates.length = 0
-    return { items, label, indexLabels, animation, updates, text: () => descendants(root, n => n.type === 'span').map(n => n.text) }
+    return { root, items, label, indexLabels, animation, updates, text: () => descendants(root, n => n.type === 'span').map(n => n.text) }
 }
 
 test('replacing one row does not update unchanged wrappers', async t => {
@@ -63,4 +64,16 @@ test('callers without memo dependencies retain normal slot updates', async t => 
     f.label.value = 'changed'
     await flush()
     assert.deepEqual(f.text(), ['changed:one', 'changed:two'])
+})
+
+test('the tail element sits between the after-spacer and the sentinel with the given height', async t => {
+    const f = await fixture(t, { props: { tailHeight: 120 } })
+    const [container] = descendants(f.root, n => typeof n.props.class === 'string' && n.props.class.split(' ').includes('virtual-scroller'))
+    const classes = container.children.map(n => n.props.class).filter(Boolean)
+    const after = classes.findIndex(c => c.includes('virtual-scroller-spacer-after'))
+    assert.equal(classes[after + 1], 'virtual-scroller-tail')
+    assert.equal(classes[after + 2], 'virtual-scroller-anchor')
+    const tail = container.children.find(n => n.props.class === 'virtual-scroller-tail')
+    assert.equal(tail.props['aria-hidden'], 'true')
+    assert.equal(tail.props.style.height, '120px')
 })

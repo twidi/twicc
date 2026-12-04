@@ -81,8 +81,9 @@ function makeContainer() {
  * A scroller over `count` rows, wired like VirtualScroller: the container's scroll event
  * goes to handleScroll; `height` measures every row, `estimated` leaves them unmeasured.
  */
-function setup({ count = 40, height = 36, estimated = null, buffer = undefined, unloadBuffer = undefined } = {}) {
+function setup({ count = 40, height = 36, estimated = null, buffer = undefined, unloadBuffer = undefined, tail = undefined } = {}) {
     const items = ref(Array.from({ length: count }, (_, i) => ({ id: `s${i}` })))
+    const tailHeight = ref(tail ?? 0)
     const container = makeContainer()
     // shallowRef: like a template ref to a DOM element, the value is the element itself (a
     // plain-object fake in a ref() would be a reactive proxy, never === event.target).
@@ -92,16 +93,16 @@ function setup({ count = 40, height = 36, estimated = null, buffer = undefined, 
     console.warn = (...args) => { if (!String(args[0]).includes('onUnmounted')) warn(...args) }
     let vs
     try {
-        vs = useVirtualScroll({ items, itemKey: (item) => item.id, minItemHeight: estimated ?? height, buffer, unloadBuffer, containerRef })
+        vs = useVirtualScroll({ items, itemKey: (item) => item.id, minItemHeight: estimated ?? height, buffer, unloadBuffer, containerRef, tailHeight })
     } finally {
         console.warn = warn
     }
-    container.contentHeight = () => vs.totalHeight.value
+    container.contentHeight = () => vs.totalHeight.value + tailHeight.value
     container.addEventListener('scroll', vs.handleScroll)
     if (estimated === null) vs.batchUpdateItemHeights(new Map(items.value.map((item) => [item.id, height])))
     vs.syncScrollPosition()
     container.writes.length = 0
-    return { vs, container, containerRef, items }
+    return { vs, container, containerRef, items, tailHeight }
 }
 
 /** Set the scroll like a user would (no explicit call), then sync the scroller's state. */
@@ -671,4 +672,116 @@ test('smooth: a second no-write reveal during it, heights change after the scrol
     container.finishSmooth()
     assert.equal(await second, true)
     assert.equal(await first, false)
+})
+
+// ---------------------------------------------------------------------------
+// Tail space and scroll bounds
+// ---------------------------------------------------------------------------
+
+/** The browser's real scroll limit of the fake container. */
+const domMax = (container) => container.scrollHeight - container.clientHeight
+
+test('scrollToIndex start can reach a row near the end thanks to the tail', () => {
+    const { vs, container } = setup({ tail: CLIENT_HEIGHT - 36 })
+    vs.scrollToIndex(39, { align: 'start' })
+    assert.equal(container.scrollTop, 39 * 36)
+    assert.equal(vs.scrollTop.value, 39 * 36)
+    assert.equal(vs.scrollableHeight.value, vs.totalHeight.value + CLIENT_HEIGHT - 36)
+})
+
+test('scrollToBottom includes the tail', () => {
+    const { vs, container } = setup({ tail: 100 })
+    vs.scrollToBottom()
+    assert.equal(container.scrollTop, domMax(container))
+    assert.equal(container.scrollTop, vs.totalHeight.value + 100 + 2 * PADDING - CLIENT_HEIGHT)
+    assert.equal(vs.scrollTop.value, container.scrollTop)
+})
+
+test('without a tail the clamps are unchanged', () => {
+    const { vs, container } = setup()
+    assert.equal(vs.scrollableHeight.value, vs.totalHeight.value)
+    vs.scrollToIndex(39, { align: 'start' })
+    assert.equal(container.scrollTop, vs.totalHeight.value - CLIENT_HEIGHT)
+})
+
+test('the height compensation bumps anchorCorrectionSeq', () => {
+    // The fake has no scrollBy: the scrollTop fallback applies the compensation.
+    const { vs, container } = setup()
+    placeAt(vs, container, 500)
+    const before = vs.anchorCorrectionSeq.value
+    grow(vs, 0, 2, 50)
+    assert.equal(container.scrollTop, 500 + 3 * 14)
+    assert.equal(vs.anchorCorrectionSeq.value, before + 1)
+    // A change below the viewport needs no compensation: no bump.
+    grow(vs, 39, 39, 50)
+    assert.equal(vs.anchorCorrectionSeq.value, before + 1)
+    // The scrollBy path bumps it too.
+    container.scrollBy = ({ top }) => { container.scrollTop = container.scrollTop + top }
+    grow(vs, 0, 2, 60)
+    assert.equal(vs.anchorCorrectionSeq.value, before + 2)
+})
+
+test('setScrollTop reaches the DOM max when viewportHeight holds clientHeight', () => {
+    // The fake's scrollHeight carries the list padding (top and bottom) beyond content + tail.
+    const { vs, container } = setup({ tail: 100 })
+    vs.syncScrollPosition()
+    assert.equal(vs.viewportHeight.value, container.clientHeight)
+    const target = domMax(container)
+    assert.ok(target > vs.scrollableHeight.value - vs.viewportHeight.value, 'the DOM limit sits below the reactive one')
+    vs.setScrollTop(target)
+    assert.equal(container.scrollTop, target)
+    assert.equal(vs.scrollTop.value, target)
+    vs.setScrollTop(target + 500)
+    assert.equal(container.scrollTop, target, 'still clamped to the DOM max')
+})
+
+test('scrollToAnchor and the KeepAlive restore reach the DOM max the same way', async () => {
+    const { vs, container } = setup()
+    const bottom = domMax(container)
+    const last = vs.positions.value[39]
+    vs.scrollToAnchor({ index: 39, key: last.key, offset: bottom - last.top })
+    assert.equal(container.scrollTop, bottom)
+    assert.equal(vs.scrollTop.value, bottom)
+
+    // The KeepAlive cycle: suspended at the very bottom, resumed with the same DOM.
+    placeAt(vs, container, bottom)
+    vs.suspend()
+    vs.resume()
+    assert.equal(container.scrollTop, bottom)
+    assert.equal(vs.scrollTop.value, bottom)
+    assert.equal(vs.suspended.value, false)
+})
+
+test('scrollToBottom reaches the DOM max on the first attempt', async () => {
+    const { vs, container } = setup()
+    const reached = await vs.scrollToEdge('bottom', { settleMs: 5 })
+    assert.equal(reached, true)
+    assert.deepEqual(container.writes, [domMax(container)])
+})
+
+test('a container without scrollHeight keeps the reactive limit', () => {
+    const items = ref(Array.from({ length: 40 }, (_, i) => ({ id: `s${i}` })))
+    const writes = []
+    let top = 0
+    const container = {
+        clientHeight: CLIENT_HEIGHT,
+        get scrollTop() { return top },
+        set scrollTop(value) { top = value; writes.push(value) },
+        addEventListener() {},
+        removeEventListener() {},
+    }
+    const warn = console.warn
+    console.warn = (...args) => { if (!String(args[0]).includes('onUnmounted')) warn(...args) }
+    let vs
+    try {
+        vs = useVirtualScroll({ items, itemKey: (item) => item.id, minItemHeight: 36, containerRef: shallowRef(container), tailHeight: ref(64) })
+    } finally {
+        console.warn = warn
+    }
+    vs.syncScrollPosition()
+    const reactiveMax = 40 * 36 + 64 - CLIENT_HEIGHT
+    vs.setScrollTop(5000)
+    vs.scrollToBottom()
+    vs.scrollToAnchor({ index: 0, key: 's0', offset: 5000 })
+    assert.deepEqual(writes, [reactiveMax, reactiveMax, reactiveMax])
 })
