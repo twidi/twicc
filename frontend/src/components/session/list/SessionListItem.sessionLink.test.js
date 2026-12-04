@@ -45,7 +45,10 @@ function fixture(t, { target = 'open', props: extraProps = {} } = {}) {
         sessionLinkDrag: dragState,
         isSidebarGroupingSession: placementUtils.isSidebarGroupingSession,
         isSessionLinkDragActive: () => false,
-        startSessionLinkDrag: (session, pointer) => drags.push({ session, pointer }),
+        startSessionLinkDrag: (session, pointer) => {
+            drags.push({ session, pointer })
+            return () => {}
+        },
         buildSessionLinkMarkdown: session => `[${session.title}](/project/${session.project_id}/session/${session.id})`,
         getSessionDisplayName: session => session.title || session.id,
         window: win,
@@ -266,9 +269,9 @@ test('the menu entry emits once, after the dropdown is hidden', t => {
     assert.equal(gone.events.length, 0, 'no emit when the chat went away meanwhile')
 })
 
-test('the sidebar list keeps its position from the long press until the finger lifts', t => {
-    const f = fixture(t); f.mock = t.mock
-    const scroller = { scrollTop: 120, style: { overflowY: '' } }
+test('a vertical grouping drag keeps the rows pinned until the controller releases the pin', t => {
+    const f = fixture(t, { props: { sidebarDrop: { root: {} } } })
+    const scroller = Object.assign(new EventTarget(), { scrollTop: 120, style: { overflowY: '' } })
     const start = { ...touch(), currentTarget: { closest: () => scroller } }
     f.row.handleTouchStart(start)
     t.mock.timers.tick(500)
@@ -278,7 +281,23 @@ test('the sidebar list keeps its position from the long press until the finger l
     assert.equal(scroller.scrollTop, 120, 'a scroll started anyway is undone on each move')
     assert.equal(f.drags.length, 1)
     scroller.scrollTop = 175
-    f.row.handleTouchEnd(touch(20, 60))
+    f.row.handleTouchMove(touch(20, 80))
+    assert.equal(scroller.scrollTop, 120)
+    assert.equal(scroller.style.overflowY, 'hidden', 'another vertical move does not unpin the list')
+    scroller.scrollTop = 180
+    scroller.dispatchEvent(new Event('scroll'))
+    assert.equal(scroller.scrollTop, 120, 'scroll without a touch move does not change the pinned position')
+    f.row.handleTouchEnd(touch(20, 80))
+    f.drags[0].pointer.releaseScrollPin()
     assert.equal(scroller.style.overflowY, '')
     assert.equal(scroller.scrollTop, 120, 'the position is restored at the end')
+
+    scroller.scrollTop = 230
+    f.row.handleTouchStart(start)
+    t.mock.timers.tick(500)
+    f.drags[0].pointer.releaseScrollPin()
+    assert.equal(scroller.style.overflowY, 'hidden', 'the old callback cannot release the new pin')
+    f.row.handleTouchCancel()
+    assert.equal(scroller.style.overflowY, '')
+    assert.equal(scroller.scrollTop, 230)
 })

@@ -80,6 +80,10 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
+    exitSidebarDragToChat: {
+        type: Function,
+        default: null
+    },
     // Show the provider icon on each row.
     showProviderIcons: {
         type: Boolean,
@@ -432,6 +436,7 @@ const sidebarDrop = computed(() => treeActive.value && scrollerEl.value ? {
     eligibility: sidebarDropEligibilityAt,
     move: commitSidebarDrop,
     rejectCycle: () => toast.error(localUiMessage('backend.sessions.sidebar_placement_cycle')),
+    exitToChat: props.exitSidebarDragToChat,
 } : null)
 
 async function handleSidebarPlacementAction(sourceId, action) {

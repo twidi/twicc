@@ -4,7 +4,11 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { createPinia, setActivePinia } from 'pinia'
+import { useFramePoolStore } from '../../../stores/framePool.js'
 import { useSessionSelectionStore } from '../../../stores/sessionSelection.js'
+import {
+    cancelSessionLinkDrag, isSessionLinkDragActive, startSessionLinkDrag,
+} from '../../../composables/useSessionLinkDrag.js'
 import * as placementUtils from '../../../utils/sidebarPlacement.js'
 
 const source = readFileSync(new URL('./SessionListItem.vue', import.meta.url), 'utf8')
@@ -87,6 +91,18 @@ test('a tree row with no chat still selects after a long press without a drag', 
     assert.deepEqual(events, [])
 })
 
+test('a second finger releases a pin before the touch drag starts', t => {
+    const { row } = fixture(t, { linkSource: true, sidebarDrop: { root: {} } })
+    const scroller = Object.assign(new EventTarget(), { scrollTop: 120, style: { overflowY: 'auto' } })
+    row.handleTouchStart({ ...touch(), currentTarget: { closest: () => scroller } })
+    t.mock.timers.tick(500)
+    assert.equal(scroller.style.overflowY, 'hidden')
+    row.handleTouchMove(touch(20, 20, 2))
+    assert.equal(row.linkArmed.value, false)
+    assert.equal(scroller.style.overflowY, 'auto')
+    assert.equal(scroller.scrollTop, 120)
+})
+
 test('a short touch toggles selection only while selection mode is active', t => {
     const { row, store, events } = fixture(t)
     row.handleTouchStart(touch())
@@ -155,6 +171,60 @@ test('recycling or unmounting a row cancels its pending long press', t => {
     for (const callback of cleanup) callback()
     t.mock.timers.tick(600)
     assert.equal(store.active, false)
+})
+
+function useDragController(t) {
+    const window = new EventTarget()
+    const document = { body: { style: {}, classList: { add() {}, remove() {} } } }
+    Object.assign(globalThis, { window, document })
+    t.after(() => {
+        cancelSessionLinkDrag()
+        delete globalThis.window
+        delete globalThis.document
+    })
+    return { window, isSessionLinkDragActive, startSessionLinkDrag }
+}
+
+test('recycling or unmounting an active touch source cancels its drag and restores scrolling', t => {
+    const controller = useDragController(t)
+    const scroller = Object.assign(new EventTarget(), { scrollTop: 120, style: { overflowY: 'auto' } })
+    const { row, props, watchers, cleanup } = fixture(t, { linkSource: true, sidebarDrop: { root: scroller } }, controller)
+    const framePool = useFramePoolStore()
+    const depth = framePool.dividerDragDepth
+    const start = { ...touch(), currentTarget: { closest: () => scroller } }
+    const recycle = () => {
+        props.session = { id: 'second' }
+        watchers.forEach(callback => callback())
+    }
+    const unmount = () => cleanup.forEach(callback => callback())
+    for (const end of [recycle, unmount]) {
+        row.handleTouchStart(start)
+        t.mock.timers.tick(500)
+        row.handleTouchMove(touch(20, 40))
+        assert.equal(isSessionLinkDragActive(), true)
+        assert.equal(framePool.dividerDragDepth, depth + 1)
+        assert.equal(scroller.style.overflowY, 'hidden')
+        scroller.scrollTop = 150
+        end()
+        assert.equal(isSessionLinkDragActive(), false)
+        assert.equal(framePool.dividerDragDepth, depth)
+        assert.equal(scroller.style.overflowY, 'auto')
+        assert.equal(scroller.scrollTop, 120)
+    }
+})
+
+test('unmounting the source row preserves a mouse drag followed on the window', t => {
+    const controller = useDragController(t)
+    const root = new EventTarget()
+    const { row, cleanup } = fixture(t, { linkSource: true, sidebarDrop: { root } }, controller)
+    const pointer = (type, x) => Object.assign(new Event(type), {
+        pointerId: 7, pointerType: 'mouse', clientX: x, clientY: 20, button: 0,
+    })
+    row.handlePointerDown(pointer('pointerdown', 20))
+    controller.window.dispatchEvent(pointer('pointermove', 26))
+    assert.equal(isSessionLinkDragActive(), true)
+    cleanup.forEach(callback => callback())
+    assert.equal(isSessionLinkDragActive(), true)
 })
 
 test('touch context menus are blocked while mouse context menus remain native', t => {

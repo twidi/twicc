@@ -452,6 +452,7 @@ let linkArmPoint = null
 registerSelectedActiveRow(() => (selected.value || linkArmed.value) && showActiveStyle.value)
 let lastTouchPoint = null
 let linkDragStarted = false
+let cancelOwnedTouchDrag = null
 let mouseGesture = null
 
 function linkSessionSnapshot() {
@@ -494,9 +495,8 @@ function onMouseGestureMove(event) {
     })
 }
 
-// From the long press until the finger lifts, the sidebar list keeps its position:
-// it cannot scroll, a scroll the browser starts anyway is undone on each move, and
-// the position is restored at the end (the drawer reopens where it was).
+// Pin the list after the long press. Restore its position and scrolling when
+// the gesture ends or hands off to the chat.
 let touchScroller = null
 let scrollPin = null
 
@@ -504,26 +504,31 @@ function pinListScroll() {
     if (!touchScroller || scrollPin) return
     scrollPin = { el: touchScroller, top: touchScroller.scrollTop, overflowY: touchScroller.style.overflowY }
     touchScroller.style.overflowY = 'hidden'
+    touchScroller.addEventListener('scroll', keepListPinned, { passive: true })
 }
 
 function keepListPinned() {
     if (scrollPin && scrollPin.el.scrollTop !== scrollPin.top) scrollPin.el.scrollTop = scrollPin.top
 }
 
-function unpinListScroll() {
-    if (!scrollPin) return
-    const { el, top, overflowY } = scrollPin
+function unpinListScroll(pin) {
+    if (!pin || scrollPin !== pin) return
+    const { el, top, overflowY } = pin
     scrollPin = null
+    el.removeEventListener('scroll', keepListPinned)
     el.style.overflowY = overflowY
     el.scrollTop = top
 }
 
 function beginTouchLinkDrag(touch) {
+    const pin = scrollPin
     linkArmed.value = false
     linkDragStarted = true
-    startSessionLinkDrag(linkSessionSnapshot(), {
+    touchOrigin = null
+    cancelOwnedTouchDrag = startSessionLinkDrag(linkSessionSnapshot(), {
         pointerType: 'touch', touchId: touch.identifier, x: touch.clientX, y: touch.clientY,
         sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
+        releaseScrollPin: pin ? () => unpinListScroll(pin) : undefined,
     })
 }
 
@@ -561,10 +566,13 @@ function clearLongPressTimer() {
 }
 
 function handleTouchCancel() {
+    // A recycled or unmounted row may lose the original touch event target.
+    cancelOwnedTouchDrag?.()
+    cancelOwnedTouchDrag = null
     clearLongPressTimer()
     touchOrigin = null
     linkArmed.value = false
-    unpinListScroll()
+    if (!linkDragStarted) unpinListScroll(scrollPin)
 }
 
 function handleTouchStart(event) {
@@ -600,7 +608,7 @@ function handleTouchMove(event) {
     keepListPinned()
     const touch = event.touches[0]
     if (linkArmed.value) {
-        if (event.touches.length !== 1) linkArmed.value = false
+        if (event.touches.length !== 1) handleTouchCancel()
         else if (Math.hypot(touch.clientX - linkArmPoint.x, touch.clientY - linkArmPoint.y) > TOUCH_DRAG_DISTANCE) {
             beginTouchLinkDrag(touch)
         }
@@ -629,7 +637,7 @@ function handleTouchEnd(event) {
     touchOrigin = null
     longPressTriggered = false
     linkArmed.value = false
-    unpinListScroll()
+    if (!linkDragStarted) unpinListScroll(scrollPin)
 }
 
 function handleContextMenu(event) {

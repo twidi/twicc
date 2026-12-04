@@ -29,7 +29,7 @@ import ProviderIcon from '../components/ui/ProviderIcon.vue'
 import { toWorkspaceProjectId } from '../utils/workspaceIds'
 import SessionList from '../components/session/list/SessionList.vue'
 import SessionLinkDragGhost from '../components/session/list/SessionLinkDragGhost.vue'
-import { useSessionLinkTarget } from '../composables/useSessionLinkDrag.js'
+import { sessionLinkDrag, useSessionLinkTarget } from '../composables/useSessionLinkDrag.js'
 import { buildSessionLinkMarkdown } from '../utils/sessionLink.js'
 import SessionsSidebarControls from '../components/session/SessionsSidebarControls.vue'
 import ArtifactBookmarksSidebarControls from '../components/artifacts/ArtifactBookmarksSidebarControls.vue'
@@ -1683,10 +1683,15 @@ function syncSidebarState() {
     if (checkbox) checked.value = checkbox.checked
 }
 
-// Session link drag (composables/useSessionLinkDrag.js): in the narrow layout the
-// drawer covers the chat, so it closes when the drag starts, and reopens if the
-// drag ends without inserting the link.
-let drawerClosedBySessionLinkDrag = false
+// A chat-only drag closes the narrow drawer at the start. A grouping drag
+// keeps it open until the pointer crosses the edge toward an eligible chat.
+const sidebarDrawerRef = ref(null)
+const drawerClosedBySessionLinkDrag = ref(null)
+let currentSessionLinkDragId = null
+
+// A drag records ownership after syncing its close. Any later checkbox
+// change supersedes that close.
+watch(checked, () => { drawerClosedBySessionLinkDrag.value = null }, { flush: 'sync' })
 
 /** Close the mobile drawer if it is open. Returns whether it closed it. */
 function closeDrawerIfNarrowOpen() {
@@ -1697,13 +1702,34 @@ function closeDrawerIfNarrowOpen() {
     return true
 }
 
-function onSessionLinkDragStart() {
-    drawerClosedBySessionLinkDrag = closeDrawerIfNarrowOpen()
+function closeDrawerForSessionLinkDrag(dragId) {
+    if (!closeDrawerIfNarrowOpen()) return false
+    drawerClosedBySessionLinkDrag.value = dragId
+    return true
+}
+
+function exitSidebarDragToChat(dragId, x, y) {
+    if (dragId !== currentSessionLinkDragId || !sidebarDrawerRef.value) return false
+    const targetId = sessionLinkTargetId.value
+    if (!targetId || targetId === sessionLinkDrag.session?.id) return false
+    const { right, top, bottom } = sidebarDrawerRef.value.getBoundingClientRect()
+    if (right <= 0 || x <= right || y < top || y >= bottom) return false
+    return closeDrawerForSessionLinkDrag(dragId)
+}
+
+function onSessionLinkDragStart(event) {
+    const { dragId, sidebarGrouping } = event.detail
+    currentSessionLinkDragId = dragId
+    drawerClosedBySessionLinkDrag.value = null
+    if (!sidebarGrouping) closeDrawerForSessionLinkDrag(dragId)
 }
 
 function onSessionLinkDragEnd(event) {
-    const reopen = drawerClosedBySessionLinkDrag && !event.detail?.inserted
-    drawerClosedBySessionLinkDrag = false
+    const { dragId, inserted } = event.detail
+    if (dragId !== currentSessionLinkDragId) return
+    currentSessionLinkDragId = null
+    const reopen = dragId === drawerClosedBySessionLinkDrag.value && !inserted
+    drawerClosedBySessionLinkDrag.value = null
     const checkbox = document.getElementById('sidebar-toggle-state')
     if (!reopen || !isMobile() || !checkbox) return
     checkbox.checked = true
@@ -1759,6 +1785,7 @@ function openPeerInbox() {
 <template>
     <div class="project-view-wrapper"
          :class="{ 'project-view-wrapper--peer': peerSystemConfigured, 'sidebar-toggle-checked': checked }"
+         :data-sidebar-drag-closed="!checked && drawerClosedBySessionLinkDrag !== null ? '' : null"
          :data-rail-when-closed="settingsStore.isSidebarRailVisibleWhenClosed ? 'visible' : 'hidden'">
         <!-- Hidden checkbox for pure CSS sidebar toggle -->
         <input type="checkbox" id="sidebar-toggle-state" class="sidebar-toggle-checkbox" :checked="checked" @change="handleSidebarToggle"/>
@@ -1801,7 +1828,7 @@ function openPeerInbox() {
             <span slot="divider" class="panel-grip" aria-hidden="true"></span>
 
             <!-- Sidebar -->
-        <aside slot="start" class="sidebar" :class="{ 'sidebar--no-footer': !hasSidebarFooter }">
+        <aside ref="sidebarDrawerRef" slot="start" class="sidebar" :class="{ 'sidebar--no-footer': !hasSidebarFooter }">
             <div class="sidebar-header" :class="{ 'sidebar-header--list-has-items': hasDisplayedItems }">
                 <div class="sidebar-header-row">
                     <wa-dropdown
@@ -2118,6 +2145,7 @@ function openPeerInbox() {
                         :show-as-tree="showAsTree"
                         :show-provider-icons="showProviderIcons"
                         :show-active-across-filters="showActiveAcrossFilters"
+                        :exit-sidebar-drag-to-chat="isNarrowViewport ? exitSidebarDragToChat : null"
                         @select="handleSessionSelect"
                         @drop-data="handleDropOnSession"
                         @insert-link="handleInsertSessionLink"
@@ -3664,6 +3692,13 @@ html.wa-dark .usage-burn-chip-danger {
             visibility: visible;
             transition-delay: 0s, 0s;
         }
+    }
+
+    /* A drag can reach the chat while the drawer and its veil animate out. */
+    [data-sidebar-drag-closed] .sidebar,
+    [data-sidebar-drag-closed] .sidebar :deep(*),
+    [data-sidebar-drag-closed] .sidebar-backdrop {
+        pointer-events: none;
     }
 }
 

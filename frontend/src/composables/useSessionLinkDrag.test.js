@@ -173,6 +173,92 @@ test('a grouping drag can still insert a link into a chat', async t => {
     assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: true, grouped: false }])
 })
 
+test('a sidebar handoff respects the travel threshold and releases the scroll pin once', async t => {
+    const { sidebarDrop } = sidebarFixture()
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); cancelSessionLinkDrag() })
+    zoneAt = () => null
+    const exits = []
+    let pinsReleased = 0
+    sidebarDrop.exitToChat = (...args) => { exits.push(args); return true }
+    startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 100, y: 30, sidebarDrop,
+        releaseScrollPin: () => { pinsReleased++ } })
+    win.dispatchEvent(touchEvent('touchmove', [[109, 30]]))
+    assert.deepEqual(exits, [])
+    assert.equal(pinsReleased, 0)
+    win.dispatchEvent(touchEvent('touchmove', [[110, 30]]))
+    assert.deepEqual(exits, [[starts[0].dragId, 110, 30]])
+    assert.equal(pinsReleased, 1)
+    win.dispatchEvent(touchEvent('touchmove', [[125, 30]]))
+    win.dispatchEvent(touchEvent('touchend', [], [[125, 30]]))
+    await flush()
+    assert.equal(exits.length, 1)
+    assert.equal(pinsReleased, 1)
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: false, grouped: false }])
+})
+
+test('a release waiting for the drawer can be cancelled without inserting or ending twice', async t => {
+    const { sidebarDrop } = sidebarFixture()
+    const { starts, ends, stop } = recordDragEvents()
+    let inserted = 0
+    const unregister = registerSessionLinkComposer('target', { insert: async () => { inserted++; return true } })
+    t.after(() => { unregister(); stop(); cancelSessionLinkDrag() })
+    sidebarDrop.exitToChat = () => true
+    zoneAt = () => chat('target')
+    startSessionLinkDrag(session, { pointerType: 'mouse', pointerId: 7, x: 100, y: 30, sidebarDrop })
+    win.dispatchEvent(move('pointerup', 120, 30))
+    assert.equal(isSessionLinkDragActive(), true, 'the release waits for the drawer')
+    win.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+    await flush()
+    assert.equal(inserted, 0)
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: false, grouped: false }])
+})
+
+test('a touch gesture releases its own scroll pin before the placement write settles', async t => {
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); cancelSessionLinkDrag() })
+    let settle
+    const { row, sidebarDrop } = sidebarFixture({ write: () => new Promise(resolve => { settle = resolve }) })
+    zoneAt = () => row('parent')
+    let firstPin = true
+    let nextPin = true
+    const touch = { pointerType: 'touch', touchId: 1, x: 20, y: 20, sidebarDrop }
+    startSessionLinkDrag(session, { ...touch, releaseScrollPin: () => { firstPin = false } })
+    win.dispatchEvent(touchEvent('touchend', [], [[20, 40]]))
+    assert.equal(firstPin, false)
+    assert.deepEqual(ends, [])
+    startSessionLinkDrag(session, { ...touch, releaseScrollPin: () => { nextPin = false } })
+    settle(true)
+    await flush()
+    assert.equal(nextPin, true)
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: false, grouped: true }])
+})
+
+test('Escape and touch cancel release the owning scroll pin once', t => {
+    t.after(cancelSessionLinkDrag)
+    for (const event of [Object.assign(new Event('keydown'), { key: 'Escape' }),
+        touchEvent('touchcancel', [], [[10, 10]])]) {
+        let releases = 0
+        startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 0, y: 0,
+            releaseScrollPin: () => { releases++ } })
+        win.dispatchEvent(event)
+        assert.equal(releases, 1)
+        cancelSessionLinkDrag()
+        assert.equal(releases, 1)
+    }
+})
+
+test('a stale ownership callback cannot cancel a newer drag', t => {
+    t.after(cancelSessionLinkDrag)
+    const pointer = { pointerId: 7, pointerType: 'mouse', x: 0, y: 0 }
+    const cancelFirst = startSessionLinkDrag(session, pointer)
+    const cancelSecond = startSessionLinkDrag({ ...session, id: 'next' }, pointer)
+    cancelFirst()
+    assert.equal(sessionLinkDrag.session?.id, 'next')
+    cancelSecond()
+    assert.equal(isSessionLinkDragActive(), false)
+})
+
 test('ineligible rows, rows outside the scope, Escape, and touch cancel cannot group or insert', async t => {
     const inserted = []
     const unregister = registerSessionLinkComposer('chat', { insert: async () => { inserted.push(true); return true } })

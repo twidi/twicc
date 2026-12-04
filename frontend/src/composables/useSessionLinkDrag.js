@@ -51,7 +51,7 @@ let active = null
 let nextDragId = 0
 
 function destinationAt(x, y) {
-    if (active.travel < MIN_DROP_TRAVEL) return null
+    if (active.travel < MIN_DROP_TRAVEL || active.chatExitFlush) return null
     const element = document.elementFromPoint(x, y)
     const { session } = sessionLinkDrag
     const { sidebarDrop } = active
@@ -72,8 +72,21 @@ function destinationAt(x, y) {
 }
 
 function moveTo(x, y) {
+    if (active.releasing) return
     recordPoint(x, y)
+    exitSidebarToChat(x, y)
     refreshDestination()
+}
+
+function exitSidebarToChat(x, y) {
+    const drag = active
+    if (drag.travel < MIN_DROP_TRAVEL || drag.exitedToChat || !drag.sidebarDrop?.exitToChat?.(drag.dragId, x, y)) return
+    drag.exitedToChat = true
+    releaseScrollPin(drag)
+    drag.chatExitFlush = nextTick(() => {
+        drag.chatExitFlush = null
+        if (active === drag && !drag.releasing) refreshDestination()
+    })
 }
 
 function refreshDestination() {
@@ -105,13 +118,20 @@ function recordPoint(x, y) {
 }
 
 async function release(x, y) {
-    const { dragId, sidebarDrop } = active
+    const drag = active
+    if (drag.releasing) return
+    drag.releasing = true
+    const { dragId, sidebarDrop } = drag
     const { session, pointerType } = sessionLinkDrag
     let inserted = false
     let grouped = false
     try {
         // The pointer and the row at this point can both have changed since the last move.
         recordPoint(x, y)
+        exitSidebarToChat(x, y)
+        // The drawer can still intercept hit tests until Vue applies the close.
+        if (drag.chatExitFlush) await drag.chatExitFlush
+        if (active !== drag) return
         const destination = destinationAt(x, y)
         finish()
         if (destination?.kind === 'chat') {
@@ -124,8 +144,8 @@ async function release(x, y) {
     } catch (error) {
         console.error('Failed to complete the session drag', error)
     } finally {
-        if (active?.dragId === dragId) finish()
-        notifyEnd(dragId, inserted, grouped)
+        if (active === drag) finish()
+        if (!drag.cancelled) notifyEnd(dragId, inserted, grouped)
     }
 }
 
@@ -180,6 +200,12 @@ function onCapturedClick(event) {
 let suppressClickUntil = 0
 let clickGuardInstalled = false
 
+function releaseScrollPin(drag) {
+    const releasePin = drag.releaseScrollPin
+    drag.releaseScrollPin = null
+    releasePin?.()
+}
+
 function finish() {
     active.sidebarDrop?.root.removeEventListener('scroll', onSidebarScroll)
     if (active.sidebarScrollFrame !== null) window.cancelAnimationFrame(active.sidebarScrollFrame)
@@ -191,6 +217,7 @@ function finish() {
     window.removeEventListener('touchend', onTouchEnd)
     window.removeEventListener('touchcancel', onTouchEnd)
     window.removeEventListener('keydown', onKeydown)
+    releaseScrollPin(active)
     document.body.style.userSelect = active.previousUserSelect
     document.body.classList.remove('session-link-dragging')
     active.framePool.endDividerDrag()
@@ -213,6 +240,7 @@ function notifyEnd(dragId, inserted = false, grouped = false) {
  * @param {{ id: string, title: string, projectId: string, markdown: string }} session
  * @param {{
  *     pointerId?: number, pointerType: string, touchId?: number, x: number, y: number,
+ *     releaseScrollPin?: () => void,
  *     sidebarDrop?: {
  *         root: HTMLElement,
  *         eligibility: (sourceId: string, targetId: string) => 'eligible' | 'same_parent' | 'cycle' | 'invalid',
@@ -221,8 +249,9 @@ function notifyEnd(dragId, inserted = false, grouped = false) {
  *         exitToChat?: (dragId: number, x: number, y: number) => boolean,
  *     } | null,
  * }} options
+ * @returns {() => void} Cancel this drag if it is still active.
  */
-export function startSessionLinkDrag(session, { pointerId, pointerType, touchId, x, y, sidebarDrop }) {
+export function startSessionLinkDrag(session, { pointerId, pointerType, touchId, x, y, sidebarDrop, releaseScrollPin }) {
     if (active) cancelSessionLinkDrag()
     if (!clickGuardInstalled) {
         window.addEventListener('click', onCapturedClick, true)
@@ -235,6 +264,7 @@ export function startSessionLinkDrag(session, { pointerId, pointerType, touchId,
     const dragId = ++nextDragId
     active = {
         dragId, pointerId, touchId, sidebarDrop, sidebarScrollFrame: null, travel: 0,
+        releaseScrollPin, releasing: false, cancelled: false, exitedToChat: false, chatExitFlush: null,
         previousUserSelect: document.body.style.userSelect, framePool,
     }
     Object.assign(sessionLinkDrag, { session, x, y, pointerType })
@@ -254,11 +284,15 @@ export function startSessionLinkDrag(session, { pointerId, pointerType, touchId,
     }
     window.addEventListener('keydown', onKeydown)
     window.dispatchEvent(new CustomEvent('twicc:session-link-drag-start', { detail: { dragId, sidebarGrouping: !!sidebarDrop } }))
+    return () => {
+        if (active?.dragId === dragId) cancelSessionLinkDrag()
+    }
 }
 
 export function cancelSessionLinkDrag() {
     if (!active) return
     const { dragId } = active
+    active.cancelled = true
     finish()
     notifyEnd(dragId)
 }
