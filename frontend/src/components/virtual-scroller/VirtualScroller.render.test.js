@@ -77,3 +77,18 @@ test('the tail element sits between the after-spacer and the sentinel with the g
     assert.equal(tail.props['aria-hidden'], 'true')
     assert.equal(tail.props.style.height, '120px')
 })
+
+test('a tail Ref updates the tail element without re-rendering the scroller', async t => {
+    const tailHeight = ref(40)
+    let classCalls = 0
+    const f = await fixture(t, { props: { tailHeight, itemClass: () => { classCalls++; return '' } } })
+    const container = f.root.children[0]
+    const tail = () => container.children.find(n => n.props.class === 'virtual-scroller-tail')
+    assert.equal(tail().props.style.height, '40px')
+    classCalls = 0
+    tailHeight.value = 260
+    await flush()
+    assert.equal(tail().props.style.height, '260px')
+    assert.equal(classCalls, 0, 'the scroller render (itemClass per row) did not run')
+    assert.deepEqual(f.updates, [], 'no row wrapper updated')
+})

@@ -629,11 +629,20 @@ watch(displayItems, (next, previous) => {
 }, { flush: 'pre' })
 // End event structural scroll transaction.
 
+/** Same row keys in the same order: a recompute that moved nothing. */
+function sameRowKeys(previous, next) {
+    if (!previous || previous.length !== next.length) return false
+    for (let index = 0; index < next.length; index += 1) {
+        if (previous[index].lineNum !== next[index].lineNum) return false
+    }
+    return true
+}
+
 // Anchor mode: any rows change (events included, the transaction above stands aside) keeps
 // the view still: the anchored row at the top while the user has not scrolled, else the
 // rows on screen (useSendAnchor captureRows / restoreRows, spec §B3).
 watch(displayItems, (next, previous) => {
-    if (!anchorMode.value) return
+    if (!anchorMode.value || sameRowKeys(previous, next)) return
     const scroller = scrollerRef.value
     if (!scroller || !sessionActive.value || !props.viewActive || unref(scroller.suspended)
         || scroller.getScrollState()?.clientHeight === 0) return
@@ -2686,7 +2695,7 @@ defineExpose({
                     :buffer="5000"
                     :unload-buffer="10000"
                     :prevent-auto-scroll-to-bottom="!!parentSessionId"
-                    :tail-height="sendAnchor.tailHeight.value"
+                    :tail-height="sendAnchor.tailHeight"
                     :follow-bottom="!anchorMode"
                     :item-class="rowClass"
                     :item-style="rowStyle"

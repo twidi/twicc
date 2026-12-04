@@ -124,7 +124,10 @@ test('the anchored row gets its clamp, and the row memo follows it', () => {
 })
 
 test('the VirtualScroller receives the tail and the follow switch', () => {
-    assert.ok(source.includes(':tail-height="sendAnchor.tailHeight.value"'))
+    // The Ref itself: a tail change re-renders the scroller's tail element only, never this list.
+    assert.ok(source.includes(':tail-height="sendAnchor.tailHeight"'))
+    const template = source.slice(source.indexOf('<template>'))
+    assert.doesNotMatch(template, /tailHeight\.value/, 'the list render never reads the tail value')
     assert.ok(source.includes(':follow-bottom="!anchorMode"'))
 })
 
@@ -214,4 +217,14 @@ test('placeAtBottomOrAnchor: a superseded apply leaves the newer anchor alone', 
     const v = placement({ result: 'missing', during: anchor => { anchor.value = { seq: 2 } } })
     await v.place()
     assert.deepEqual(v.calls, ['apply'], 'neither ends the new anchor nor scrolls')
+})
+
+test('the anchor-mode rows watcher skips a recompute that keeps the same row keys', () => {
+    assert.ok(source.includes('if (!anchorMode.value || sameRowKeys(previous, next)) return'))
+    const sameRowKeys = new Function(`${functionSource('sameRowKeys')}; return sameRowKeys`)()
+    const rows = keys => keys.map(lineNum => ({ lineNum }))
+    assert.equal(sameRowKeys(rows([1, 2, -2001]), rows([1, 2, -2001])), true)
+    assert.equal(sameRowKeys(rows([1, 2, -2001]), rows([1, 2, 3])), false)
+    assert.equal(sameRowKeys(rows([1, 2]), rows([1, 2, 3])), false)
+    assert.equal(sameRowKeys(undefined, rows([1])), false)
 })

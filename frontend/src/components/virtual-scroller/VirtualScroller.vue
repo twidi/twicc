@@ -21,7 +21,7 @@
  * NOTE: This component is client-only (SSR is not supported due to
  * ResizeObserver and DOM measurement requirements).
  */
-import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated, toRef, nextTick, provide, normalizeClass, normalizeStyle } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated, toRef, unref, h, nextTick, provide, normalizeClass, normalizeStyle } from 'vue'
 import { useVirtualScroll } from '../../composables/useVirtualScroll'
 import { createVirtualScrollRangeUpdates } from '../../utils/virtualScrollRangeUpdates.js'
 import { createRowVisibilityObserver } from '../../utils/rowVisibilityObserver.js'
@@ -96,10 +96,11 @@ const props = defineProps({
     /**
      * Height in pixels of an empty element after the content (and before the bottom
      * sentinel). The scroll bounds include it, so a row near the end can reach the top
-     * of the viewport.
+     * of the viewport. A number, or a Ref of a number: with a Ref, a tail change updates
+     * the tail element only, never this component's render nor the parent's.
      */
     tailHeight: {
-        type: Number,
+        type: [Number, Object],
         default: 0
     },
     /**
@@ -341,6 +342,17 @@ provide(RESIZE_OBSERVER_KEY, {
 // because the composable design reads them once during initialization.
 // Making them reactive would require significant refactoring of the composable.
 
+
+// The tail space renders in its own component, reading the tail through a Ref: a tail
+// change (each streaming tick after a send) re-renders that element only. A plain object,
+// so the template passes the Ref itself, not its unwrapped value.
+const tail = { height: computed(() => unref(props.tailHeight) ?? 0) }
+const VirtualScrollerTail = {
+    props: { height: { type: Object, required: true } },
+    setup: tailProps => () => h('div', { class: 'virtual-scroller-tail', 'aria-hidden': 'true',
+        style: { height: `${tailProps.height.value}px` } }),
+}
+
 const {
     positions,
     scrollTop: composableScrollTop,
@@ -386,7 +398,7 @@ const {
     containerRef,
     preventAutoScrollToBottom: props.preventAutoScrollToBottom,
     onUserScroll: event => emit('user-scroll', event),
-    tailHeight: toRef(props, 'tailHeight'),
+    tailHeight: tail.height,
 })
 
 // Publication observation has its own epoch. Retained rows become unknown on recovery.
@@ -892,11 +904,7 @@ defineExpose({
 
         <!-- Tail space: empty room after the content, part of the scroll bounds, so a
              row near the end can reach the top of the viewport. -->
-        <div
-            class="virtual-scroller-tail"
-            aria-hidden="true"
-            :style="{ height: tailHeight + 'px' }"
-        />
+        <VirtualScrollerTail :height="tail.height" />
 
         <!-- Scroll anchor sentinel: enables native pin-to-bottom via overflow-anchor.
              When visible (user at bottom), the browser keeps it in viewport as content
