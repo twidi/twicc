@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, provide, inject, unref, watch, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, provide, inject, unref, watch, onBeforeUnmount } from 'vue'
 import { INLINE_ARTIFACT_CONTEXT } from '../../../inline-artifacts/context.js'
 import { useMessageSummary, MESSAGE_SUMMARY_CONTEXT, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
 import MessageSummaryView from './items/MessageSummaryView.vue'
@@ -135,40 +135,46 @@ const isOverflowing = ref(false)
 const textFloorPx = ref(null)
 const showClampMore = computed(() => props.clampMaxHeight !== null && isOverflowing.value)
 // The clamp never hides the first line of text, nor what comes before it
-// (attachments). A message without text keeps a one-line floor.
+// (attachments). A message without text keeps a one-line floor. The bottom
+// fade never starts above the floor (--anchored-clamp-floor, CSS below).
 const clampStyle = computed(() => ({
     maxHeight: textFloorPx.value === null
         ? `max(${props.clampMaxHeight}px, 1lh)`
         : `max(${props.clampMaxHeight}px, ${textFloorPx.value}px)`,
+    '--anchored-clamp-floor': textFloorPx.value === null ? null : `${textFloorPx.value}px`,
 }))
 let clampResizeObserver = null
 let clampChildObserver = null
+let clampMeasureFrame = null
 
-// The first rendered text node of the message text (toolbar and table of
-// contents excluded), and the bottom of its first line box.
+// The first rendered text node of the message text (every .text-content in
+// order; toolbar and table of contents excluded), and the bottom of its first
+// line box.
 function measureTextFloor(el) {
-    const text = el.querySelector('.text-content')
-    if (!text) return null
-    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, {
-        acceptNode: node => (node.data.trim() && !node.parentElement?.closest('.markdown-toolbar, .markdown-toc')
-            ? NodeFilter.FILTER_ACCEPT
-            : NodeFilter.FILTER_SKIP),
-    })
     const range = document.createRange()
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        range.selectNodeContents(node)
-        const line = range.getClientRects()[0]
-        if (!line) continue
-        const computedStyle = getComputedStyle(node.parentElement)
-        const lineHeight = parseFloat(computedStyle.lineHeight) || parseFloat(computedStyle.fontSize) * 1.2
-        // The glyph box sits in the middle of its line box.
-        const bottom = line.top + line.height / 2 + lineHeight / 2
-        return Math.ceil(bottom - el.getBoundingClientRect().top)
+    for (const text of el.querySelectorAll('.text-content')) {
+        const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, {
+            acceptNode: node => (node.data.trim() && !node.parentElement?.closest('.markdown-toolbar, .markdown-toc')
+                ? NodeFilter.FILTER_ACCEPT
+                : NodeFilter.FILTER_SKIP),
+        })
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            range.selectNodeContents(node)
+            const line = range.getClientRects()[0]
+            if (!line) continue
+            const computedStyle = getComputedStyle(node.parentElement)
+            const lineHeight = parseFloat(computedStyle.lineHeight) || parseFloat(computedStyle.fontSize) * 1.2
+            // The glyph box sits in the middle of its line box.
+            const bottom = line.top + line.height / 2 + lineHeight / 2
+            return Math.ceil(bottom - el.getBoundingClientRect().top)
+        }
     }
     return null
 }
 
 function stopClampObserver() {
+    if (clampMeasureFrame !== null) cancelAnimationFrame(clampMeasureFrame)
+    clampMeasureFrame = null
     clampResizeObserver?.disconnect()
     clampResizeObserver = null
     clampChildObserver?.disconnect()
@@ -180,11 +186,16 @@ watch(clampEl, (el) => {
     isOverflowing.value = false
     textFloorPx.value = null
     if (!el) return
+    // Never resize the wrapper inside the observer ("ResizeObserver loop"): measure
+    // in the next frame, once per frame. A new floor changes the wrapper height:
+    // the observer runs again and updates the overflow state.
     const resizeObserver = new ResizeObserver(() => {
-        // A new floor changes the wrapper height: the observer runs again and
-        // updates the overflow state.
-        textFloorPx.value = measureTextFloor(el)
-        isOverflowing.value = el.scrollHeight > el.clientHeight + 1
+        if (clampMeasureFrame !== null) return
+        clampMeasureFrame = requestAnimationFrame(() => {
+            clampMeasureFrame = null
+            textFloorPx.value = measureTextFloor(el)
+            isOverflowing.value = el.scrollHeight > el.clientHeight + 1
+        })
     })
     resizeObserver.observe(el)
     for (const child of el.children) resizeObserver.observe(child)
@@ -200,6 +211,17 @@ watch(clampEl, (el) => {
 }, { flush: 'post' })
 
 onBeforeUnmount(stopClampObserver)
+
+// "Show more" unmounts itself: keep the keyboard focus on the message, which
+// is focusable only for that (tabindex -1 until it loses the focus).
+const rootEl = ref(null)
+const holdsExpandFocus = ref(false)
+async function expandClamp() {
+    holdsExpandFocus.value = true
+    emit('expand-clamp')
+    await nextTick()
+    rootEl.value?.focus({ preventScroll: true })
+}
 
 // Conversation mode per-block detail toggle.
 // detailToggleFor is set by computeVisualItems to indicate this item should show the toggle.
@@ -299,7 +321,7 @@ function toggleJsonView() {
 </script>
 
 <template>
-    <div class="session-item" :class="{ 'effective-debug': isEffectiveDebug }" :data-kind="kind" :data-synthetic-kind="syntheticKind" :data-line-num="lineNum">
+    <div ref="rootEl" class="session-item" :class="{ 'effective-debug': isEffectiveDebug }" :tabindex="holdsExpandFocus ? -1 : undefined" @focusout.self="holdsExpandFocus = false" :data-kind="kind" :data-synthetic-kind="syntheticKind" :data-line-num="lineNum">
         <div><!-- all non-content stuff must be in this div for complex css rules of content stuff assuming they always start at 2nd place-->
             <!-- Detail toggle button for conversation mode (on assistant_message when collapsed,
                  or on first visible item of block when detailed) -->
@@ -527,7 +549,7 @@ function toggleJsonView() {
             <!-- The clamped anchored message (never a failed bubble), when the clamp cuts it:
                  "Show more" and the time on one footer line, very last -->
             <div v-if="showClampMore" class="anchored-clamp-footer">
-                <button type="button" class="anchored-clamp-more" @click="emit('expand-clamp')">{{ $t('session.anchoredMessage.showMore') }}</button>
+                <button type="button" class="anchored-clamp-more" @click="expandClamp">{{ $t('session.anchoredMessage.showMore') }}</button>
                 <MessageTimestamp v-if="showTimestamp" :timestamp="content.timestamp" />
             </div>
             <!-- Per-block timestamp: very last, after the rendered markdown -->
@@ -726,6 +748,7 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .messa
 }
 html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .anchored-clamp-more {
     color: oklch(1 0 0 / 0.78);
+    outline-color: #fff;
 }
 /* The attachment strip (AttachmentStrip.vue) sits in the message but outside its markdown: the
    same white-on-accent colours, read through its custom properties. Names inherit the white text;
@@ -994,10 +1017,11 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 /* Clip and fade only when the clamp cuts the message: a short message keeps its markdown
    toolbar, which sits outside the bubble. `clip`, not `hidden`: the box is not a scroll
    container, so focus or find-in-page cannot scroll it to a middle slice. Its scrollHeight
-   still reports the overflow, which drives isOverflowing. */
+   still reports the overflow, which drives isOverflowing. The fade never starts above the
+   guaranteed first line of text (--anchored-clamp-floor, set by clampStyle). */
 .session-items .session-item .anchored-clamp.is-overflowing {
     overflow: clip;
-    mask-image: linear-gradient(to bottom, #000 calc(100% - min(2rem, 50%)), transparent);
+    mask-image: linear-gradient(to bottom, #000 max(calc(100% - min(2rem, 50%)), var(--anchored-clamp-floor, 0px)), transparent);
 }
 /* The clamped message's footer line: "Show more" on the left edge of the text, the time on the
    right (MessageTimestamp), on one baseline. The line takes over the time's sink into the card's
@@ -1015,6 +1039,9 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 .session-items .session-item .anchored-clamp-more {
     appearance: none;
     padding: 0;
+    /* A taller tap target, without moving the line. */
+    padding-block: 0.375rem;
+    margin-block: -0.375rem;
     border: 0;
     background: none;
     font: inherit;
@@ -1229,8 +1256,8 @@ wa-details.item-details {
     /* The USER_TURN background-work status line, or a live placeholder while
        the agent works (see markLiveTimestampAnchor), under a timestamped
        message: the time keeps its own line (see MessageTimestamp), the next
-       row starts below it. */
-    .virtual-scroller-item:has( > .session-item > .message-timestamp:last-child)
+       row starts below it. The same for the footer line of a clamped message. */
+    .virtual-scroller-item:has( > .session-item > :is(.message-timestamp, .anchored-clamp-footer):last-child)
     + .virtual-scroller-item > .session-item:is(
         [data-synthetic-kind="background-work-status"],
         [data-synthetic-kind="starting-assistant-message"],
