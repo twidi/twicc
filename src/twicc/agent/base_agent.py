@@ -2268,6 +2268,11 @@ class BaseAgent(StopOriginMixin):
             return False
         return all_targets_within_work_dirs(candidate_paths, self._work_dirs)
 
+    def set_project(self, project_id: str, cwd: str | None) -> None:
+        self.project_id = project_id
+        if cwd is not None:
+            self.cwd = cwd
+
     def set_hidden(self, hidden: bool) -> None:
         """Record a ``Session.hidden`` flip pushed by the visibility service.
 

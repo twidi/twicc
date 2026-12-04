@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from twicc.core.enums import Provider
 from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
@@ -163,6 +163,26 @@ class AgentManagerRegistry:
         if mgr is None:
             return False
         return mgr.set_session_hidden(session_id, hidden)
+
+    def update_rehomed_agent(
+        self, session_id: str, project_id: str, cwd: str | None,
+    ) -> Literal["updated", "idle"] | None:
+        mgr = self.find_manager_for_session(session_id)
+        if mgr is None:
+            return None
+        return mgr.update_rehomed_agent(session_id, project_id, cwd)
+
+    async def stop_rehomed_agent(
+        self, session_id: str, project_id: str, cwd: str | None,
+    ) -> Literal["stopped", "updated"] | None:
+        mgr = self.find_manager_for_session(session_id)
+        if mgr is None:
+            return None
+        return await mgr.stop_rehomed_agent(session_id, project_id, cwd)
+
+    def set_project_directory(self, project_id: str, directory: str) -> None:
+        for mgr in self._managers.values():
+            mgr.set_project_directory(project_id, directory)
 
     def set_broadcast_callback(self, callback: BroadcastCallback) -> None:
         """Register the same broadcast callback on every manager."""

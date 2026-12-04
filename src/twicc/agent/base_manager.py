@@ -16,7 +16,7 @@ import os
 import time
 import weakref
 from collections.abc import Callable, Coroutine
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from asgiref.sync import sync_to_async
 
@@ -24,6 +24,7 @@ from twicc.core.session_availability import aensure_session_id_available
 from twicc.core.ui_messages import ui_message
 from twicc.logging_context import provider_log_context
 from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.request_origin import system_marker
 from twicc.thread_lanes import await_like_direct, register_test_reset, thread_lane_task
 
 from .base_agent import BaseAgent
@@ -263,12 +264,48 @@ class BaseAgentManager:
             )
             return True
 
-    async def kill_agent(self, session_id: str, reason: str = "manual") -> bool:
+    def update_rehomed_agent(
+        self, session_id: str, project_id: str, cwd: str | None,
+    ) -> Literal["updated", "idle"] | None:
+        agent = self.get_live_agent(session_id)
+        if agent is None:
+            return None
+        if agent.state == AgentState.USER_TURN and not getattr(agent, "is_hybrid", False):
+            return "idle"
+        agent.set_project(project_id, cwd)
+        return "updated"
+
+    async def stop_rehomed_agent(
+        self, session_id: str, project_id: str, cwd: str | None,
+    ) -> Literal["stopped", "updated"] | None:
+        with system_marker():
+            stopped = await self.kill_agent(session_id, reason="manual", only_if_state=AgentState.USER_TURN)
+        if stopped:
+            return "stopped"
+        agent = self.get_live_agent(session_id)
+        if agent is None:
+            return None
+        agent.set_project(project_id, cwd)
+        return "updated"
+
+    def set_project_directory(self, project_id: str, directory: str) -> None:
+        for agent in self._agents.values():
+            if agent.state != AgentState.DEAD and agent.project_id == project_id:
+                agent.set_project(project_id, directory)
+
+    async def kill_agent(
+        self, session_id: str, reason: str = "manual", *, only_if_state: AgentState | None = None,
+    ) -> bool:
         """Stop one agent. Returns ``True`` if a kill was actually issued."""
-        _cancel_auto_resume_on_stop(session_id, reason)
+        if only_if_state is None:
+            _cancel_auto_resume_on_stop(session_id, reason)
         with provider_log_context(self.provider):
             async with self._lock:
                 agent = self._agents.get(session_id)
+                if only_if_state is not None:
+                    if agent is None or agent.state != only_if_state:
+                        return False
+                    _cancel_auto_resume_on_stop(session_id, reason)
                 if agent is None:
                     logger.debug("kill_agent: session %s not found", session_id)
                     return False
