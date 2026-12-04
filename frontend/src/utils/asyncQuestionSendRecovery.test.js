@@ -7,6 +7,7 @@ import * as questions from './asyncQuestions.js'
 import * as storage from './draftStorage.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
 import { setAttachmentPayloadFields, sendComposerMessage, snapshotAttachments, snapshotAttachmentRefs } from './composerAttachments.js'
+import { SYNTHETIC_ITEM } from '../constants.js'
 
 const record = (id, bucket = 'b1') => ({ id, bucket, sessionId: 's', position: 0, name: `${id}.png`, size: 3, mimeType: 'image/png', kind: 'image' })
 const attachmentDeps = (records = []) => ({
@@ -264,7 +265,7 @@ it('staged media copies retain the existing cap without duplicate SDK blobs', ()
 
 const dataSource = readFileSync(new URL('../stores/data.js', import.meta.url), 'utf8')
 function storeActions(deps, names) {
-    deps = { i18n, ...deps }
+    deps = { i18n, SYNTHETIC_ITEM, ...deps }
     const source = names.map(name => {
         let start = dataSource.indexOf(`        ${name}(`)
         if (start < 0) start = dataSource.indexOf(`        async ${name}(`)
@@ -310,6 +311,7 @@ it('correlated uncertain failure stays locked while a definite failure releases 
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
     h.state._removeMidTurnMessage = () => null
+    h.state._followSendAnchor = () => {}
     Object.assign(h.state, storeActions(deps, ['_applySendFailure']))
     h.state.lockAsyncQuestionSend('s', 'new', { batch_ids: ['new-batch'] })
     h.state.lockAsyncQuestionSend('s', 'old', outgoing().asyncQuestions)
@@ -612,6 +614,7 @@ function recoveryBrowser(status, storedStatus = 'dispatched') {
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
     h.state._removeMidTurnMessage = () => null
+    h.state._followSendAnchor = () => {}
     h.state.auditAllLoadedInflightSends = () => {}
     Object.assign(h.state, createSendFailureActions(h.pending, { deleteInflight: async id => { delete h.disk.sends[id] } }))
     Object.assign(h.state, storeActions({

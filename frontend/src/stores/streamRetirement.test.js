@@ -51,7 +51,7 @@ function makeRetirementFixture({ provider = 'codex', fetches = [] } = {}) {
                 }
                 recomputations.push({ id, blocks: (stream?.blocks ?? []).map(b => ({ ...b })) })
             },
-            resolveInflightSends() {}, resolveMidTurnMessages() {}, clearOptimisticMessageIfMatched() {}, ensureSessionItemsCoverage: async () => {} } })(createPinia())
+            resolveInflightSends() {}, resolveMidTurnMessages() {}, _followSendAnchor() {}, clearOptimisticMessageIfMatched() {}, ensureSessionItemsCoverage: async () => {} } })(createPinia())
     store.$onAction(({ name, after }) => { if (name === '_retireStreamingBlocks') after(result => retirements.push(result)) })
     return { store, sessionId, otherSessionId, recomputations, retirements, deferred }
 }

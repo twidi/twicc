@@ -459,6 +459,7 @@ function attachActualStoreActions(state, pending, disk) {
     state.processStates = {}
     state.getSession = id => state.sessions[id]
     state.auditAllLoadedInflightSends = () => state.auditInflightSends('s')
+    state._followSendAnchor = () => {}
 }
 
 it('production native-source, expiry, audit, and late-failure paths retain identity during delayed ack', async () => {

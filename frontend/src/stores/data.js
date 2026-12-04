@@ -119,6 +119,7 @@ import { createStreamPublicationIdentity } from '../utils/streamPublicationRegis
 import { initBuffer, feedDelta, flushBuffer, destroySessionBuffers, destroyAllBuffers, isBufferActive } from '../utils/streamingBuffer'
 import { visualItemsViews } from '../utils/visualItemsViews.js'
 import { failedSendHealsWith, matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, MID_TURN_ORPHAN_GRACE_MS, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
+import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
 
 /**
  * The local preview URLs the optimistic bubbles show (`attachmentItems[].src`,
@@ -434,6 +435,8 @@ let midTurnSeq = 0
 // Pending orphan check of each session's mid-turn bubbles, after its turn ended
 // (sessionId → timeout id, see _scheduleMidTurnOrphanCheck).
 const midTurnOrphanTimers = new Map()
+// Monotonic counter giving each send anchor its `seq` (see _setSendAnchor).
+let sendAnchorSeq = 0
 
 // Identity of a user message for "is this the same send?" comparisons
 // (utils/attachmentStrip.js): its text when there is any, else its TOTAL
@@ -956,6 +959,14 @@ export const useDataStore = defineStore('data', {
             // bubble by a matching real line (resolveMidTurnMessages) or by a
             // send failure (_applySendFailure).
             midTurnMessages: {},
+            // Send anchors - with the anchorSentMessage setting on, the message
+            // the user last sent from this tab, kept at the top of the chat view
+            // (utils/sendAnchor.js). { sessionId: SendAnchor }. The anchor follows
+            // its message's row (idle or mid-turn bubble → real line, → failed
+            // bubble) and ends when that row disappears with no replacement
+            // (checked by recomputeVisualItems), at the unload of the session,
+            // or when the setting is turned off.
+            sendAnchors: {},
             // Failed sends, rendered in the conversation flow as red
             // user-message bubbles with Retry/Edit/Delete actions (messaging
             // pattern). Set when a send_message error frame matches an
@@ -2451,12 +2462,16 @@ export const useDataStore = defineStore('data', {
             // real user_message from the JSONL — a short flicker we want to
             // avoid. ``addSessionItems`` clears the entry as soon as the real
             // message arrives, so this is purely about closing the gap.
+            // The send anchor and the mid-turn bubbles follow too: the anchor
+            // survives the draft → real id switch (spec §B2).
+            moveSessionKeyed(this.localState.sendAnchors, draftId, sessionId)
+            moveSessionKeyed(this.localState.midTurnMessages, draftId, sessionId)
             const optimistic = this.localState.optimisticMessages[draftId]
             if (optimistic) {
                 this.localState.optimisticMessages[sessionId] = optimistic
                 delete this.localState.optimisticMessages[draftId]
-                this.recomputeVisualItems(sessionId)
             }
+            if (optimistic || this.localState.midTurnMessages?.[sessionId]?.length) this.recomputeVisualItems(sessionId)
 
             // Rehome the optimistic ``starting`` process state onto the canonical
             // key. The send path sets it under the only id it has — the draft id
@@ -2660,8 +2675,13 @@ export const useDataStore = defineStore('data', {
             this.resolveMidTurnMessages(sessionId, newItems)
 
             // Clear optimistic message when a real user_message arrives from the backend
-            if (this.localState.optimisticMessages[sessionId] &&
-                newItems.some(item => item.kind === 'user_message')) {
+            const optimistic = this.localState.optimisticMessages[sessionId]
+            if (optimistic && newItems.some(item => item.kind === 'user_message')) {
+                // The send anchor follows its message to the real line; an
+                // unrelated line ends it (spec §B3).
+                const match = this.localState.sendAnchors?.[sessionId]
+                    && newItems.find(item => userMessageMatchesOptimistic(getProviderHelpers(this.getSession(sessionId)?.provider), optimistic, item))
+                this._followSendAnchor(sessionId, SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, match ? match.line_num : null)
                 delete this.localState.optimisticMessages[sessionId]
             }
 
@@ -3854,6 +3874,7 @@ export const useDataStore = defineStore('data', {
             delete this.localState.workingTools?.[sessionId]
             delete this.localState.optimisticMessages[sessionId]
             delete this.localState.midTurnMessages?.[sessionId]
+            delete this.localState.sendAnchors?.[sessionId]
             clearTimeout(midTurnOrphanTimers.get(sessionId))
             midTurnOrphanTimers.delete(sessionId)
             this.clearAgentLinks(sessionId)
@@ -3991,6 +4012,8 @@ export const useDataStore = defineStore('data', {
                     this.localState.visualItemCache[sessionId] = new Map()
                 }
                 debugAppendSafeSessions.delete(sessionId)
+                // No row at all: a send anchor has lost its row (spec §B3).
+                if (this.localState.sendAnchors?.[sessionId]) delete this.localState.sendAnchors[sessionId]
                 return
             }
 
@@ -4338,6 +4361,11 @@ export const useDataStore = defineStore('data', {
                 || stableItems.some((item, index) => item !== previousItems[index])) {
                 this.localState.sessionVisualItems[sessionId] = stableItems
             }
+            // Safety net: a send anchor whose row disappeared with no replacement
+            // ends, whatever removed the row (spec §B3). The actions that replace
+            // a row carry the anchor over before they recompute.
+            const anchor = this.localState.sendAnchors?.[sessionId]
+            if (anchor && anchorRowMissing(anchor, stableItems)) delete this.localState.sendAnchors[sessionId]
         },
 
         /**
@@ -4478,6 +4506,8 @@ export const useDataStore = defineStore('data', {
          */
         clearOptimisticMessage(sessionId) {
             if (this.localState.optimisticMessages[sessionId]) {
+                // No line replaces the bubble: its send anchor ends.
+                this._followSendAnchor(sessionId, SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, null)
                 delete this.localState.optimisticMessages[sessionId]
                 this.recomputeVisualItems(sessionId)
             }
@@ -4499,7 +4529,9 @@ export const useDataStore = defineStore('data', {
             if (!optimistic || !items?.length) return
 
             const providerHelpers = getProviderHelpers(this.getSession(sessionId)?.provider)
-            if (items.some(item => userMessageMatchesOptimistic(providerHelpers, optimistic, item))) {
+            const matchedItem = items.find(item => userMessageMatchesOptimistic(providerHelpers, optimistic, item))
+            if (matchedItem) {
+                this._followSendAnchor(sessionId, SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, matchedItem.line_num)
                 delete this.localState.optimisticMessages[sessionId]
             }
         },
@@ -4645,14 +4677,74 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * Move the send anchor from a removed bubble row to the row that
-         * replaces it. No send anchor exists yet: nothing to move.
+         * Move the session's send anchor from a removed row to the row that
+         * replaces it (utils/sendAnchor.js followSendAnchor). An anchor on
+         * another row stays; `toLineNum === null` ends the anchor. Callers
+         * follow before their recompute: the recompute ends an anchor whose
+         * row is missing.
          * @param {string} sessionId
-         * @param {number} fromLineNum - The removed bubble's line number
-         * @param {number} toLineNum - The line number of the row that replaces it
-         * @param {Object} [options]
+         * @param {number|null} fromLineNum - The removed row's line number
+         * @param {number|null} toLineNum - The line number of the row that
+         *   replaces it, or null when none does
+         * @param {{ clamp?: boolean }} [options] - `clamp: false` drops the clamp (a failed bubble)
          */
-        _followSendAnchor(sessionId, fromLineNum, toLineNum, options) {},
+        _followSendAnchor(sessionId, fromLineNum, toLineNum, options) {
+            const anchor = this.localState.sendAnchors?.[sessionId]
+            if (!anchor) return
+            const next = followSendAnchor(anchor, fromLineNum, toLineNum, options)
+            if (next === anchor) return
+            if (next) this.localState.sendAnchors[sessionId] = next
+            else delete this.localState.sendAnchors[sessionId]
+        },
+
+        /**
+         * Anchor a send of this tab on its bubble row (spec §B2). Replaces the
+         * session's previous anchor: it ends at the next anchoring send.
+         * @param {string} sessionId
+         * @param {number} rowLineNum - The bubble's line number
+         * @param {string} requestId - The send's request id
+         */
+        _setSendAnchor(sessionId, rowLineNum, requestId) {
+            const anchors = this.localState.sendAnchors ??= {}
+            anchors[sessionId] = createSendAnchor(++sendAnchorSeq, rowLineNum, requestId)
+        },
+
+        /**
+         * End the session's send anchor.
+         * @param {string} sessionId
+         */
+        endSendAnchor(sessionId) {
+            delete this.localState.sendAnchors?.[sessionId]
+        },
+
+        /**
+         * Freeze the clamp height of the session's send anchor, when the anchor
+         * applies (spec §B4). A frozen height never changes.
+         * @param {string} sessionId
+         * @param {number} clampPx
+         */
+        freezeSendAnchorClamp(sessionId, clampPx) {
+            const anchor = this.localState.sendAnchors?.[sessionId]
+            if (!anchor || anchor.clampPx !== null) return
+            this.localState.sendAnchors[sessionId] = { ...anchor, clampPx }
+        },
+
+        /**
+         * Show the whole anchored message ("Show more", spec §B4).
+         * @param {string} sessionId
+         */
+        expandSendAnchorClamp(sessionId) {
+            const anchor = this.localState.sendAnchors?.[sessionId]
+            if (!anchor || anchor.expanded) return
+            this.localState.sendAnchors[sessionId] = { ...anchor, expanded: true }
+        },
+
+        /**
+         * End every send anchor (the anchorSentMessage setting was turned off).
+         */
+        clearAllSendAnchors() {
+            this.localState.sendAnchors = {}
+        },
 
         // Send-failure recovery actions (see registerInflightSend for the flow)
 
@@ -4762,7 +4854,9 @@ export const useDataStore = defineStore('data', {
                 ? { images, documents }
                 : undefined
             // The registry entry carries sentAt: a failed bubble keeps send order.
-            if (midTurnShown) this.addMidTurnMessage(sessionId, requestId, inflightSends.get(requestId), sdkAttachments, attachments)
+            const bubbleLineNum = midTurnShown
+                ? this.addMidTurnMessage(sessionId, requestId, inflightSends.get(requestId), sdkAttachments, attachments)
+                : null
             if (optimisticShown) {
                 if (!ephemeralSend) this.setOptimisticMessage(sessionId, text, sdkAttachments, attachments)
                 // The backend broadcasts STARTING before spawning the
@@ -4772,6 +4866,11 @@ export const useDataStore = defineStore('data', {
                 if (startingSet) {
                     this.setProcessState(sessionId, projectId, PROCESS_STATE.STARTING)
                 }
+            }
+            // A send of this tab that shows a bubble anchors it (spec §B2). The
+            // idle bubble and the ephemeral prompt bubble share the idle line.
+            if ((midTurnShown || optimisticShown) && useSettingsStore().isAnchorSentMessageEnabled) {
+                this._setSendAnchor(sessionId, midTurnShown ? bubbleLineNum : SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, requestId)
             }
         },
 
@@ -4813,8 +4912,12 @@ export const useDataStore = defineStore('data', {
             if (hasFailed) {
                 for (const entry of Object.values(failed)) {
                     const key = inflightSendMatchKey(entry)
-                    const heals = key && keys.get(key)?.some(item => failedSendHealsWith(entry, item))
-                    if (heals && !retainsAsyncQuestionSend(entry)) this.removeFailedSend(sessionId, entry.requestId)
+                    const healing = key && keys.get(key)?.find(item => failedSendHealsWith(entry, item))
+                    if (healing && !retainsAsyncQuestionSend(entry)) {
+                        // The send anchor follows its message to the real line, still unclamped (spec §B3).
+                        this._followSendAnchor(sessionId, entry.item?.line_num, healing.line_num, { clamp: false })
+                        this.removeFailedSend(sessionId, entry.requestId)
+                    }
                 }
             }
         },
@@ -4842,12 +4945,9 @@ export const useDataStore = defineStore('data', {
             if (isLaunchedEphemeral(session)) sessionId = this.recoverEphemeralDraft(sessionId)
             entry.sessionId = sessionId
             // Undo what the optimistic send did to the chat: the ghost user
-            // message (idle, or this send's mid-turn bubble only), and the
-            // optimistic "starting" process state (only if no real broadcast
-            // replaced it in the meantime). The recompute below drops the
-            // mid-turn bubble's row.
-            if (entry.optimisticShown) this.clearOptimisticMessage(sessionId)
-            if (entry.midTurnShown) this._removeMidTurnMessage(sessionId, requestId)
+            // message (idle, or this send's mid-turn bubble only, both removed
+            // below, once the failed row exists), and the optimistic "starting"
+            // process state (only if no real broadcast replaced it in the meantime).
             if (entry.startingSet && this.processStates[sessionId]?.state === PROCESS_STATE.STARTING) {
                 delete this.processStates[sessionId]
             }
@@ -4882,10 +4982,24 @@ export const useDataStore = defineStore('data', {
                 midTurnSendPoint: entry.midTurnSendPoint ?? null,
             }
             failedSend.item = this._materializeFailedSendItem(failedSend)
+            // No recompute runs from here to the final one: it would end the
+            // send anchor before the failed row exists (recomputeVisualItems).
+            // _removeMidTurnMessage does not recompute.
+            const bubbleLineNum = entry.midTurnShown ? this._removeMidTurnMessage(sessionId, requestId)
+                : entry.optimisticShown ? SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum : null
+            // The send anchor follows its own message to the failed bubble,
+            // without the clamp (spec §B3, §B4). Two quick idle sends share the
+            // idle line: the request id tells whose anchor it is.
+            if (this.localState.sendAnchors?.[sessionId]?.requestId === requestId) {
+                this._followSendAnchor(sessionId, bubbleLineNum, failedSend.item?.line_num ?? null, { clamp: false })
+            }
             if (!this.localState.failedSends[sessionId]) {
                 this.localState.failedSends[sessionId] = {}
             }
             this.localState.failedSends[sessionId][requestId] = failedSend
+            // The idle bubble goes without its own recompute (clearOptimisticMessage
+            // recomputes): the final recompute below drops its row.
+            if (entry.optimisticShown) delete this.localState.optimisticMessages[sessionId]
             saveInflightSend(requestId, { ...entry, failed: { code, message, messageKey, messageParams, ui_message: failedSend.ui_message, failedAt } }).catch(err =>
                 console.warn('Failed to persist send failure:', err)
             )
@@ -4970,6 +5084,9 @@ export const useDataStore = defineStore('data', {
         removeFailedSend(sessionId, requestId, { preserveSnapshot = false } = {}) {
             const failed = this.localState.failedSends[sessionId]
             if (!failed?.[requestId]) return
+            // No line replaces the failed bubble here: its send anchor ends.
+            // (A heal carries the anchor to the real line first: resolveInflightSends.)
+            this._followSendAnchor(sessionId, failed[requestId].item?.line_num, null)
             delete failed[requestId]
             if (!Object.keys(failed).length) {
                 delete this.localState.failedSends[sessionId]

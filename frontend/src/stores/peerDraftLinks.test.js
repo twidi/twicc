@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
 import { ephemeralFields, isLaunchedEphemeral, serializeDraftSession } from '../utils/ephemeralSessions.js'
+import { moveSessionKeyed } from '../utils/sendAnchor.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
 const action = name => {
@@ -19,6 +20,7 @@ function fixture({ drafts = {} } = {}) {
     const saved = new Map()
     const deps = {
         addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds, ephemeralFields, isLaunchedEphemeral,
+        moveSessionKeyed,
         apiFetch: async (url, options) => {
             posts.push({ url, body: JSON.parse(options.body) })
             return { ok: true }

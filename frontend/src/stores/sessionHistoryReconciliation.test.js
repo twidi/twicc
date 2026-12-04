@@ -5,7 +5,7 @@ import { createPinia, defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import { i18n } from '../i18n/index.js'
 import { hasContent, getParsedContent, clearParsedContent, setParsedContent } from '../utils/parsedContent.js'
-import { DISPLAY_LEVEL, INITIAL_ITEMS_COUNT } from '../constants.js'
+import { DISPLAY_LEVEL, INITIAL_ITEMS_COUNT, SYNTHETIC_ITEM } from '../constants.js'
 import { userMessageText, userMessageAttachmentCount } from '../providers/codex/canonical.js'
 import { attachmentMatchKey, attachmentCountForMessage, matchableUserMessage } from '../utils/attachmentStrip.js'
 import { sweepLoadedSessions } from '../composables/reconcileSweep.js'
@@ -46,7 +46,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     // The `since` of each `rereadRootRowsReadBefore`, and the time of each read of a pass (projects, records).
     const rereads = [], readsAt = []
     let respond = async url => ({ ok: true, json: async () => copy(url.includes('metadata') ? metadata : transcript) })
-    const deps = { i18n, hasContent, getParsedContent, clearParsedContent, setParsedContent, INITIAL_ITEMS_COUNT, DISPLAY_LEVEL, toRaw,
+    const deps = { i18n, hasContent, getParsedContent, clearParsedContent, setParsedContent, INITIAL_ITEMS_COUNT, DISPLAY_LEVEL, SYNTHETIC_ITEM, toRaw,
         isLaunchedEphemeral: s => !!s.ephemeral,
         itemsCoverageInFlight: new Function(`return ${source.match(/const itemsCoverageInFlight = (new \w+\(\))/)[1]}`)(),
         readJsonWithProgress: new Function(`return ${source.match(/async function readJsonWithProgress[\s\S]*?\n}\n/)[0]}`)(),
@@ -70,7 +70,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
             last_line: lastLine, compute_version_up_to_date: true } }, sessionItems: { s: [] },
             localState: { sessions: { s: { itemsFetched: fetched } }, optimisticMessages: {} } }),
         actions: { ...actions, getSession(id) { return this.sessions[id] }, recomputeVisualItems() {},
-            resolveInflightSends() {}, resolveMidTurnMessages() {}, _retireStreamingBlocks() {}, auditInflightSends() {},
+            resolveInflightSends() {}, resolveMidTurnMessages() {}, _followSendAnchor() {}, _retireStreamingBlocks() {}, auditInflightSends() {},
             loadAsyncQuestions: async () => {},
             addSessionItems(id, items) {
                 for (const item of items) this.sessionItems[id][item.line_num - 1] = item

@@ -13,6 +13,16 @@ import { matchableUserMessage } from '../utils/attachmentStrip.js'
 import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { i18n } from '../i18n/index.js'
 import { carriesAsyncQuestionAnswers } from '../utils/asyncQuestions.js'
+import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
+import { normalizeChatTimestamp, placeSessionEvents, orderCompactItems } from '../utils/chatEvents/placement.js'
+import { projectEventSegments } from '../utils/chatEvents/segments.js'
+import { createVisualItemsViews } from '../utils/visualItemsViews.js'
+import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEvents/rows.js'
+import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { DISPLAY_MODE } from '../constants.js'
+import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
+import { isBufferActive } from '../utils/streamingBuffer.js'
 
 // data.js cannot be imported by Node: slice the real actions out of the source.
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -25,7 +35,7 @@ function action(name) {
 }
 const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMessages', 'registerOutgoingSend',
     'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent', '_scheduleMidTurnOrphanCheck',
-    '_convertMidTurnOrphans']
+    '_convertMidTurnOrphans', '_followSendAnchor']
 // The apiErrorRecovery getter: `(state) => (sessionId, lineNum) => ...`.
 function getter(name) {
     const start = source.indexOf(`        ${name}: (state) =>`)
@@ -35,10 +45,11 @@ function getter(name) {
 }
 
 let serial = 0
-function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false } = {}) {
+function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false, anchorOn = false,
+    realAnchor = false } = {}) {
     const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [], inflightAtFailure: [] }
     const helpers = { buildOptimisticUserMessageContent: text => ({ text }), extractUserMessageText: parsed => parsed?.text }
-    const settings = {}
+    const settings = anchorOn ? { isAnchorSentMessageEnabled: true } : {}
     const inflightSends = new Map()
     const deps = {
         SYNTHETIC_ITEM, DISPLAY_LEVEL, PROCESS_STATE, midTurnLineNum, matchMidTurnBubbles, showsMidTurnBubble, matchableUserMessage,
@@ -49,9 +60,26 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (...args) => { calls.saved.push(args) },
+        followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
     }
     const actions = new Function(...Object.keys(deps),
-        `let midTurnSeq = 0; const midTurnOrphanTimers = new Map(); return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
+        `let midTurnSeq = 0; let sendAnchorSeq = 0; const midTurnOrphanTimers = new Map(); return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
+    // The real anchor follow, with a recompute that only runs the anchor safety net
+    // over the rows the store shows: real lines, failed bubbles, idle bubble, mid-turn bubbles.
+    const anchorStubs = realAnchor ? {
+        recomputeVisualItems() {
+            calls.recompute++
+            const { optimisticMessages, midTurnMessages, failedSends, sendAnchors } = this.localState
+            const rows = [
+                ...this.sessionItems.s.map(item => ({ lineNum: item.line_num })),
+                ...Object.values(failedSends.s ?? {}).map(failedSend => ({ lineNum: failedSend.item.line_num })),
+                ...(optimisticMessages.s ? [{ lineNum: SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum }] : []),
+                ...(midTurnMessages.s ?? []).map(item => ({ lineNum: item.line_num })),
+            ]
+            if (sendAnchors.s && anchorRowMissing(sendAnchors.s, rows)) delete sendAnchors.s
+        },
+        _materializeFailedSendItem() { return { line_num: -3000 } },
+    } : { _followSendAnchor(...args) { calls.follow.push(args) } }
     // Records the conversion calls; removes the bubble like the real action.
     const failureStub = {
         _applySendFailure(requestId, entry, info) {
@@ -65,13 +93,12 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             sessions: { s: { id: 's', provider: 'codex', last_line: lastLine } },
             sessionItems: { s: Array.from({ length: itemsLength }, (_, i) => ({ line_num: i + 1 })) },
             processStates: { s: { state } },
-            localState: { midTurnMessages: {}, optimisticMessages: {}, failedSends: {}, draftAliases: {} },
+            localState: { midTurnMessages: {}, optimisticMessages: {}, failedSends: {}, draftAliases: {}, sendAnchors: {} },
         }),
         actions: {
             ...actions,
             getSession(id) { return this.sessions[id] },
             recomputeVisualItems() { calls.recompute++ },
-            _followSendAnchor(...args) { calls.follow.push(args) },
             _setSendAnchor(...args) { calls.anchor.push(args) },
             promoteEphemeralSession() { return false },
             setOptimisticMessage(...args) { calls.optimistic.push(args) },
@@ -85,6 +112,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             lockAsyncQuestionSend() {},
             _materializeFailedSendItem(failedSend) { return { failedSend } },
             ...(stubFailure ? failureStub : {}),
+            ...anchorStubs,
         },
     })(createPinia())
     return { store, calls, inflightSends, bubbles: () => store.localState.midTurnMessages.s ?? [] }
@@ -243,10 +271,14 @@ test('_applySendFailure removes only that request\'s mid-turn bubble and keeps i
 test('_applySendFailure of an idle send sets no send point', () => {
     const f = fixture({ state: PROCESS_STATE.USER_TURN })
     f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    f.store.localState.optimisticMessages.s = { line_num: SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum }
     const entry = f.inflightSends.get('r1')
+    const recomputes = f.calls.recompute
     f.store._applySendFailure('r1', entry, { code: 'send_failed', message: 'Failed' })
     assert.equal(f.store.localState.failedSends.s.r1.midTurnSendPoint, null)
-    assert.equal(f.calls.clearedOptimistic, 1)
+    assert.equal(f.store.localState.optimisticMessages.s, undefined, 'the idle bubble goes')
+    assert.equal(f.calls.clearedOptimistic, 0, 'without its own recompute')
+    assert.equal(f.calls.recompute, recomputes + 1, 'one final recompute')
 })
 
 test('an API content load with a matching line after the send point removes the bubble', () => {
@@ -402,3 +434,115 @@ test('an acknowledged plain mid-turn send still converts after its turn ended', 
     assert.equal(f.inflightSends.has('r1'), false)
 })
 
+
+// The send anchor (spec §B2, §B3): it follows the sent message's row.
+
+test('bindDraftSession carries sendAnchors and midTurnMessages', () => {
+    const start = source.indexOf('        async bindDraftSession(')
+    const body = source.slice(start, source.indexOf('\n        /**', start))
+    const recompute = body.indexOf('this.recomputeVisualItems(sessionId)')
+    const anchors = body.indexOf('moveSessionKeyed(this.localState.sendAnchors, draftId, sessionId)')
+    const bubbles = body.indexOf('moveSessionKeyed(this.localState.midTurnMessages, draftId, sessionId)')
+    assert.ok(recompute > 0)
+    assert.ok(anchors > 0 && anchors < recompute, 'the anchor moves before the canonical recompute')
+    assert.ok(bubbles > 0 && bubbles < recompute, 'the mid-turn bubbles move before the canonical recompute')
+    assert.ok(anchors > body.indexOf('if (draftId === sessionId)'), 'only when the id changes')
+})
+
+const anchorAt = (rowLineNum, requestId = 'r1') => ({ ...createSendAnchor(1, rowLineNum, requestId), clampPx: 200 })
+
+test('a failed send keeps its anchor on the failed row', () => {
+    const f = fixture({ state: PROCESS_STATE.USER_TURN, realAnchor: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    f.store.localState.optimisticMessages.s = { line_num: SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum }
+    f.store.localState.sendAnchors.s = anchorAt(-2000)
+    f.store._applySendFailure('r1', f.inflightSends.get('r1'), { code: 'send_failed', message: 'Failed' })
+    assert.equal(f.store.localState.optimisticMessages.s, undefined)
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), clamp: false })
+})
+
+test('a failed mid-turn send keeps its anchor on the failed row', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    f.store.localState.sendAnchors.s = anchorAt(-2001)
+    f.store._applySendFailure('r1', f.inflightSends.get('r1'), { code: 'send_failed', message: 'Failed' })
+    assert.deepEqual(f.bubbles(), [])
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), clamp: false })
+})
+
+test('a failed send never carries the anchor of another send', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'one' })
+    f.store.registerOutgoingSend('s', 'p', 'r2', { text: 'two' })
+    f.store.localState.sendAnchors.s = anchorAt(-2002, 'r2')
+    f.store._applySendFailure('r1', f.inflightSends.get('r1'), { code: 'send_failed', message: 'Failed' })
+    assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(-2002, 'r2'), 'r2 keeps its bubble and its anchor')
+})
+
+test('registerOutgoingSend sets the anchor only with the setting on', () => {
+    const idle = fixture({ state: PROCESS_STATE.USER_TURN, anchorOn: true })
+    idle.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    assert.deepEqual(idle.calls.anchor, [['s', SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, 'r1']])
+    const midTurn = fixture({ anchorOn: true })
+    midTurn.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+    assert.deepEqual(midTurn.calls.anchor, [['s', -2001, 'r1']], 'the bubble line from addMidTurnMessage')
+    const command = fixture({ anchorOn: true })
+    command.store.registerOutgoingSend('s', 'p', 'r1', { text: '/x' })
+    assert.deepEqual(command.calls.anchor, [], 'a mid-turn / command shows no bubble')
+    const idleCommand = fixture({ state: PROCESS_STATE.USER_TURN, anchorOn: true })
+    idleCommand.store.registerOutgoingSend('s', 'p', 'r1', { text: '/x' })
+    assert.deepEqual(idleCommand.calls.anchor, [['s', SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, 'r1']], 'an idle / command shows the idle bubble')
+    for (const state of [PROCESS_STATE.USER_TURN, PROCESS_STATE.ASSISTANT_TURN]) {
+        const off = fixture({ state })
+        off.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+        assert.deepEqual(off.calls.anchor, [], 'setting off')
+    }
+})
+
+// The real recomputeVisualItems, sliced like sessionEvents.integration.test.js.
+function recomputeFixture({ bubble }) {
+    const section = (startText, endText) => {
+        const start = source.indexOf(startText), end = source.indexOf(endText, start)
+        assert.ok(start >= 0 && end > start); return source.slice(start, end)
+    }
+    const settings = { getDisplayMode: DISPLAY_MODE.SIMPLIFIED, areMessageTimestampsShown: false }
+    const deps = { placeSessionEvents, orderCompactItems, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators,
+        jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
+        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor,
+        getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
+        getProviderHelpers: () => ({}), toRaw, normalizeChatTimestamp, anchorRowMissing,
+        debugAppendSafeSessions: new Set(), visualItemsViews: createVisualItemsViews({ document: null }) }
+    const helpers = section('function computeLastToolVisible(', '\n/**') + section('function getStreamingItemMetadata(', '\n/**')
+    const actions = new Function(...Object.keys(deps),
+        `${helpers}; return { ${section('        recomputeVisualItems(', '\n        /**')} }`)(...Object.values(deps))
+    const midTurn = { line_num: -2001, content: null, kind: 'user_message', syntheticKind: SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.kind,
+        display_level: DISPLAY_LEVEL.ALWAYS, group_head: null, group_tail: null }
+    setParsedContent(midTurn, { type: 'user', message: { role: 'user', content: 'hello' } })
+    return defineStore(`mid-turn-recompute-${++serial}`, {
+        state: () => ({
+            sessions: { s: { id: 's', provider: 'codex', last_line: 1 } },
+            sessionItems: { s: [userLine(1, 'first')] },
+            processStates: {},
+            localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, sessionEventHistory: {},
+                failedSends: {}, optimisticMessages: {}, midTurnMessages: bubble ? { s: [midTurn] } : {}, sessionDebugOverride: {},
+                sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {}, sessionVisualItems: {}, visualItemCache: {},
+                workingToolVisibility: {}, sendAnchors: { s: createSendAnchor(1, -2001, 'r1') } },
+        }),
+        actions: { ...actions, getSession(id) { return this.sessions[id] } },
+    })(createPinia())
+}
+
+test('an anchored row missing after a recompute ends the anchor', () => {
+    const missing = recomputeFixture({ bubble: false })
+    missing.recomputeVisualItems('s')
+    assert.ok(missing.localState.sessionVisualItems.s.some(row => row.lineNum === 1), 'the recompute ran')
+    assert.equal(missing.localState.sendAnchors.s, undefined)
+    const present = recomputeFixture({ bubble: true })
+    present.recomputeVisualItems('s')
+    assert.ok(present.localState.sessionVisualItems.s.some(row => row.lineNum === -2001))
+    assert.deepEqual(present.localState.sendAnchors.s, createSendAnchor(1, -2001, 'r1'))
+    const empty = recomputeFixture({ bubble: false })
+    empty.sessionItems.s = []
+    empty.recomputeVisualItems('s')
+    assert.equal(empty.localState.sendAnchors.s, undefined, 'the early empty path ends it too')
+})

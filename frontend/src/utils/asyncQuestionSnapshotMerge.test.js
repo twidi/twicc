@@ -6,6 +6,7 @@ import * as questions from './asyncQuestions.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
 import { createSendFailureActions } from './ephemeralSessions.js'
 import { updateInflightSend } from './inflightStorage.js'
+import { SYNTHETIC_ITEM } from '../constants.js'
 
 const B2 = { item_id: 'q2', status: 'ready', questions: [{ index: 0, title: 'Pick?', options: ['Yes'] }] }
 const B1 = { item_id: 'q1', status: 'ready', questions: [{ index: 0, title: 'Choose?', options: ['Yes'] }] }
@@ -38,7 +39,7 @@ function fakeDb(records) {
 // Run the real store actions: Node cannot load the store's extensionless browser imports.
 const dataSource = readFileSync(new URL('../stores/data.js', import.meta.url), 'utf8')
 function storeActions(deps, names) {
-    deps = { i18n, ...deps }
+    deps = { i18n, SYNTHETIC_ITEM, ...deps }
     const source = names.map(name => {
         let start = dataSource.indexOf(`        ${name}(`)
         if (start < 0) start = dataSource.indexOf(`        async ${name}(`)
@@ -84,6 +85,7 @@ function page(records, { fetchCalls = [], reconcileStatus = 'uncertain', loadSna
     owner.auditAllLoadedInflightSends = () => {}
     owner.recomputeVisualItems = () => {}
     owner._removeMidTurnMessage = () => null
+    owner._followSendAnchor = () => {}
     owner._materializeFailedSendItem = send => ({ failedSend: send })
     owner.removeFailedSend = (sessionId, id) => { delete owner.localState.failedSends[sessionId]?.[id] }
     owner.getFailedSend = (sessionId, id) => owner.localState.failedSends[sessionId]?.[id]

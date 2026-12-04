@@ -1601,6 +1601,17 @@ export function initSettings() {
             useDataStore().recomputeAllVisualItems()
         }
     )
+
+    // Turning the anchor-sent-message setting off ends every send anchor
+    // (docs/plans/2026-12-04-anchor-sent-message-design.md §B3).
+    watch(
+        () => store.anchorSentMessage,
+        async (enabled) => {
+            if (enabled) return
+            const { useDataStore } = await import('./data')
+            useDataStore().clearAllSendAnchors()
+        }
+    )
 }
 
 // Pinia HMR support: allows Vite to hot-replace the store definition

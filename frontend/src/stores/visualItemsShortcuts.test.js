@@ -72,7 +72,7 @@ function makeStore(body, { items, events = [], mode = DISPLAY_MODE.NORMAL, proce
                     displayedText: 'Part', stopped: false, publicationIdentity: 'p' }] } } : {},
                 sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {},
                 sessionEventHistory: { main: { snapshot: { events, sessions: {} } } } } }),
-        actions: { ...actions, resolveInflightSends() {}, resolveMidTurnMessages() {}, ensureSessionItemsCoverage: async () => true,
+        actions: { ...actions, resolveInflightSends() {}, resolveMidTurnMessages() {}, _followSendAnchor() {}, ensureSessionItemsCoverage: async () => true,
             _retireStreamingBlocks: () => [], _migrateInternalSuffixToExternal() {} },
     })(createPinia())
 }
