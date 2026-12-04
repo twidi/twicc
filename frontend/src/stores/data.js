@@ -2681,12 +2681,14 @@ export const useDataStore = defineStore('data', {
                 // unrelated line ends it (spec §B3). Content key only, like the
                 // mid-turn bubbles: a live line is fresh, and a browser clock
                 // ahead of the agent host must not end the anchor (no timestamp
-                // guard of userMessageMatchesOptimistic here).
+                // guard of userMessageMatchesOptimistic here). The newest match
+                // wins: a batch can carry older identical lines missed during a
+                // WebSocket gap.
                 let match = null
                 if (this.localState.sendAnchors?.[sessionId]) {
                     const helpers = getProviderHelpers(this.getSession(sessionId)?.provider)
                     const key = helpers ? userMessageMatchKey(helpers, getParsedContent(optimistic)) : null
-                    if (key) match = newItems.find(item => item.kind === 'user_message'
+                    if (key) match = newItems.findLast(item => item.kind === 'user_message'
                         && userMessageMatchKey(helpers, getParsedContent(item)) === key)
                 }
                 this._followSendAnchor(sessionId, SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, match ? match.line_num : null)

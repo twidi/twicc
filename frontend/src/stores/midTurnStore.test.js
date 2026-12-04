@@ -596,6 +596,13 @@ test('a live matching line moves the idle anchor whatever the clocks say', () =>
     assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(10))
 })
 
+test('a live batch with an older identical line moves the idle anchor to the newest one', () => {
+    // Lines missed during a WebSocket gap arrive with the new one.
+    const f = idleAnchored('ok')
+    f.store.addSessionItems('s', [userLine(5, 'ok'), userLine(12, 'ok')])
+    assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(12))
+})
+
 test('a live unrelated line ends the idle anchor', () => {
     const f = idleAnchored()
     f.store.addSessionItems('s', [userLine(10, 'from another device')])
