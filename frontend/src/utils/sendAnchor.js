@@ -10,10 +10,7 @@
  * @property {number} seq - Send sequence: a new anchor has a new value
  * @property {number} rowLineNum - Line number of the row the anchor follows
  * @property {string} requestId - The send's request id: a failure follows only its own send
- * @property {boolean} clamp - Whether the anchored message is clamped ("Show more", §B4)
- * @property {number|null} clampPx - The bubble height budget, set when the anchor applies and
- *   updated as the message list resizes
- * @property {boolean} expanded - Whether the user clicked "Show more"
+ * @property {boolean} preservePosition - Keep the anchor offset while its row follows the send
  */
 
 /**
@@ -24,7 +21,7 @@
  * @returns {SendAnchor}
  */
 export function createSendAnchor(seq, rowLineNum, requestId) {
-    return { seq, rowLineNum, requestId, clamp: true, clampPx: null, expanded: false }
+    return { seq, rowLineNum, requestId, preservePosition: true }
 }
 
 /**
@@ -59,12 +56,12 @@ export function anchorRowMissing(anchor, visualItems) {
  * @param {SendAnchor|null|undefined} anchor
  * @param {number|null|undefined} fromLineNum - The removed row's line number
  * @param {number|null} toLineNum - The replacing row's line number, or null when none replaces it
- * @param {{ clamp?: boolean }} [options] - `clamp: false` drops the clamp (a failed bubble)
+ * @param {{ preservePosition?: boolean }} [options] - Failed sends use the normal reading-position restore
  * @returns {SendAnchor|null|undefined} The same anchor when it is on another row,
  *   null when the anchor ends, else a new anchor on `toLineNum`
  */
-export function followSendAnchor(anchor, fromLineNum, toLineNum, { clamp } = {}) {
+export function followSendAnchor(anchor, fromLineNum, toLineNum, { preservePosition } = {}) {
     if (!anchor || anchor.rowLineNum !== fromLineNum) return anchor
     if (toLineNum === null) return null
-    return { ...anchor, rowLineNum: toLineNum, clamp: clamp ?? anchor.clamp }
+    return { ...anchor, rowLineNum: toLineNum, preservePosition: preservePosition ?? anchor.preservePosition }
 }

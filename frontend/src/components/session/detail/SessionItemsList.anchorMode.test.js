@@ -110,17 +110,17 @@ test('scroll events and rows changes reach the send anchor', () => {
     assert.match(source, /sendAnchor\.restoreRows\(snapshot, displayItems\.value\)/)
 })
 
-test('only search navigation expands the clamp', () => {
-    assert.match(functionSource('handleSearchNavigate'), /store\.expandSendAnchorClamp\(props\.sessionId\)/)
-    assert.doesNotMatch(functionSource('scrollToLineNum'), /expandSendAnchorClamp/)
-    assert.ok(source.includes('@expand-clamp="store.expandSendAnchorClamp(sessionId)"'))
-    const script = source.slice(0, source.indexOf('</script>'))
-    assert.equal(script.split('expandSendAnchorClamp').length - 1, 1, 'the script expands the clamp only in handleSearchNavigate')
+test('search navigation expands the matching message before scrolling', () => {
+    assert.match(functionSource('handleSearchNavigate'), /userMessageClamp\.expandForSearch\(lineNum\)[\s\S]*scrollToLineNum\(lineNum\)/)
+    assert.doesNotMatch(functionSource('scrollToLineNum'), /expandForSearch/)
 })
 
-test('the anchored row gets its clamp, and the row memo follows it', () => {
-    assert.ok(source.includes(':clamp-max-height="sendAnchor.clampFor(item.lineNum)"'))
-    assert.match(functionSource('rowMemo'), /sendAnchor\.clampFor\(item\.lineNum\)/)
+test('the message row gets its own clamp and expansion state', () => {
+    assert.ok(source.includes(':clamp-max-height="userMessageClamp.budgetFor(item)"'))
+    assert.ok(source.includes(':clamp-expanded="userMessageClamp.isExpanded(item.lineNum)"'))
+    assert.ok(source.includes('@toggle-clamp="userMessageClamp.toggle(item.lineNum, $event)"'))
+    assert.match(functionSource('rowMemo'), /userMessageClamp\.budgetFor\(item\)/)
+    assert.match(functionSource('rowMemo'), /userMessageClamp\.isExpanded\(item\.lineNum\)/)
 })
 
 test('the VirtualScroller receives the tail and the follow switch', () => {

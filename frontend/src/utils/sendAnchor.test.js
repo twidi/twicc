@@ -7,7 +7,7 @@ import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed 
 
 test('createSendAnchor starts clamped and not expanded', () => {
     assert.deepEqual(createSendAnchor(1, -2000, 'r1'),
-        { seq: 1, rowLineNum: -2000, requestId: 'r1', clamp: true, clampPx: null, expanded: false })
+        { seq: 1, rowLineNum: -2000, requestId: 'r1', preservePosition: true })
 })
 
 test('moveSessionKeyed moves an entry and ignores a missing one', () => {
@@ -40,7 +40,7 @@ test('followSendAnchor ignores another row', () => {
 test('followSendAnchor moves to the real line', () => {
     const anchor = createSendAnchor(1, -2001, 'r1')
     const moved = followSendAnchor(anchor, -2001, 12)
-    assert.deepEqual(moved, { ...anchor, rowLineNum: 12, clamp: true })
+    assert.deepEqual(moved, { ...anchor, rowLineNum: 12, preservePosition: true })
     assert.notStrictEqual(moved, anchor)
     assert.equal(anchor.rowLineNum, -2001, 'the anchor is never mutated')
 })
@@ -54,11 +54,11 @@ test('followSendAnchor moves to the merged line', () => {
     assert.equal(matches.reduce((anchor, [from, to]) => followSendAnchor(anchor, from, to), second).rowLineNum, 12)
 })
 
-test('followSendAnchor to a failed bubble drops the clamp', () => {
-    const anchor = { ...createSendAnchor(1, -2001, 'r1'), clampPx: 240 }
-    const moved = followSendAnchor(anchor, -2001, -3000, { clamp: false })
-    assert.deepEqual(moved, { ...anchor, rowLineNum: -3000, clamp: false })
-    assert.equal(followSendAnchor(moved, -3000, 14).clamp, false, 'a later heal keeps the clamp off')
+test('following a failed send keeps the normal reading-position restore', () => {
+    const anchor = createSendAnchor(1, -2001, 'r1')
+    const moved = followSendAnchor(anchor, -2001, -3000, { preservePosition: false })
+    assert.deepEqual(moved, { ...anchor, rowLineNum: -3000, preservePosition: false })
+    assert.equal(followSendAnchor(moved, -3000, 14).preservePosition, false, 'a later heal keeps the reading position')
 })
 
 test('followSendAnchor to null ends the anchor', () => {

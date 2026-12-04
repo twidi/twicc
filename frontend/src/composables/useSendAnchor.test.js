@@ -9,8 +9,7 @@ import { effectScope, nextTick, reactive, ref, shallowRef } from 'vue'
 import { useSendAnchor } from './useSendAnchor.js'
 
 const SID = 's1'
-const anchorAt = (rowLineNum, extra = {}) => ({ seq: 1, rowLineNum, requestId: 'r1', clamp: true, clampPx: null,
-    expanded: false, ...extra })
+const anchorAt = (rowLineNum, extra = {}) => ({ seq: 1, rowLineNum, requestId: 'r1', preservePosition: true, ...extra })
 const layout = rows => {
     let top = 0
     return rows.map(([key, height]) => { const position = { key, top, height }; top += height; return position })
@@ -31,7 +30,6 @@ function makeScroller(init, log) {
     const scroller = {
         get totalHeight() { return s.total },
         get viewportHeight() { return s.viewportHeight },
-        get observedClientHeight() { return s.clientHeight },
         get positions() { return s.positions },
         get anchorCorrectionSeq() { return s.correctionSeq },
         get suspended() { return s.suspended },
@@ -75,17 +73,6 @@ function setup({ enabled = true, anchor = null, scroller: init = {}, attach = tr
     const log = []
     const store = reactive({
         localState: { sendAnchors: anchor ? { [SID]: anchor } : {} },
-        setSendAnchorClamp(sessionId, clampPx) {
-            log.push(['clamp', sessionId, clampPx])
-            const current = this.localState.sendAnchors?.[sessionId]
-            if (!current || current.clampPx === clampPx) return
-            this.localState.sendAnchors[sessionId] = { ...current, clampPx }
-        },
-        expandSendAnchorClamp(sessionId) {
-            const current = this.localState.sendAnchors?.[sessionId]
-            if (!current || current.expanded) return
-            this.localState.sendAnchors[sessionId] = { ...current, expanded: true }
-        },
         endSendAnchor(sessionId) { delete this.localState.sendAnchors?.[sessionId] },
     })
     const fake = makeScroller(init, log)
@@ -113,78 +100,13 @@ async function appliedEnv(extra = {}) {
     return env
 }
 
-test('clampFor returns the list height budget only for the anchored row', () => {
-    const { sa } = setup({ anchor: anchorAt(-2001, { clampPx: 300 }) })
-    assert.equal(sa.clampFor(-2001), 300)
-    assert.equal(sa.clampFor(5), null)
-})
-
-test('clampFor is null once expanded, for a failed-bubble anchor, or when disabled', async () => {
-    const env = setup({ anchor: anchorAt(-2001, { clampPx: 300 }) })
-    env.store.expandSendAnchorClamp(SID)
-    assert.equal(env.sa.clampFor(-2001), null)
-    const failed = setup({ anchor: anchorAt(-3001, { clampPx: 300, clamp: false }) })
-    assert.equal(failed.sa.clampFor(-3001), null)
-    const disabled = setup({ enabled: false, anchor: anchorAt(-2001, { clampPx: 300 }) })
-    assert.equal(disabled.sa.clampFor(-2001), null)
-    assert.equal(disabled.sa.anchor.value, null)
-})
-
-test('apply sets the clamp before scrolling, then writes the exact top', async () => {
+test('apply scrolls to the row and then writes the exact top', async () => {
     const env = await appliedEnv()
-    assert.deepEqual(env.log, [['clamp', SID, 300], ['scrollToKey', -2001, { align: 'start' }], ['setScrollTop', 1000]])
+    assert.deepEqual(env.log, [['scrollToKey', -2001, { align: 'start' }], ['setScrollTop', 1000]])
     assert.equal(env.s.scrollTop, 1000)
-    assert.equal(env.store.localState.sendAnchors[SID].clampPx, 300)
     assert.equal(env.sa.tailHeight.value, 500) // 1000 + 600 - 1100
     assert.equal(env.sa.isApplied(), true)
     assert.equal(env.sa.scrolledSinceApply(), false)
-})
-
-// The visible height changes (mobile keyboard): the DOM client height changes.
-async function resizeViewport(env, height) {
-    env.s.clientHeight = height
-    await nextTick()
-}
-const clampWrites = env => env.log.filter(entry => entry[0] === 'clamp')
-
-test('the clamp follows the list as the keyboard or composer changes its height', async () => {
-    const env = await appliedEnv()
-    assert.equal(env.store.localState.sendAnchors[SID].clampPx, 300)
-    env.s.viewportHeight = 570
-    await nextTick()
-    assert.deepEqual(clampWrites(env), [['clamp', SID, 300]], 'ignore the virtual scroll viewport estimate')
-    await resizeViewport(env, 900)
-    assert.deepEqual(clampWrites(env).at(-1), ['clamp', SID, 450])
-    assert.equal(env.sa.clampFor(-2001), 450)
-    await resizeViewport(env, 400)
-    assert.equal(env.sa.clampFor(-2001), 200)
-})
-
-test('the clamp does not update before apply, once expanded, without a clamp, when hidden or disabled', async () => {
-    const before = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
-    await resizeViewport(before, 900)
-    assert.deepEqual(clampWrites(before), [])
-
-    const expanded = await appliedEnv()
-    expanded.store.expandSendAnchorClamp(SID)
-    await resizeViewport(expanded, 900)
-    assert.deepEqual(clampWrites(expanded), [['clamp', SID, 300]])
-
-    const failed = await appliedEnv()
-    failed.store.localState.sendAnchors[SID] = { ...failed.store.localState.sendAnchors[SID], clamp: false }
-    await resizeViewport(failed, 900)
-    assert.deepEqual(clampWrites(failed), [['clamp', SID, 300]])
-
-    const hidden = await appliedEnv()
-    hidden.s.suspended = true
-    await resizeViewport(hidden, 900)
-    assert.deepEqual(clampWrites(hidden), [['clamp', SID, 300]])
-
-    const disabled = await appliedEnv()
-    disabled.enabledRef.value = false
-    await nextTick()
-    await resizeViewport(disabled, 900)
-    assert.deepEqual(clampWrites(disabled), [['clamp', SID, 300]])
 })
 
 test('apply returns missing when the row is missing, hidden when the scroller is hidden, and always clears isApplying', async () => {
@@ -275,7 +197,7 @@ test('restoreRows keeps the view when the anchor followed to a failed bubble', a
         positions: layout([[1, 1000], [-2001, 100], [7, 200]]) } })
     await env.sa.apply()
     await nextTick()
-    env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: -3001, clamp: false }
+    env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: -3001, preservePosition: false }
     const snapshot = env.sa.captureRows(rowsOf(env.s.positions))
     env.s.positions = layout([[1, 1000], [7, 200], [-3001, 100]])
     await nextTick()

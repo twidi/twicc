@@ -39,8 +39,8 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent', '_scheduleMidTurnOrphanCheck',
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
-const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend', 'setSendAnchorClamp',
-    'expandSendAnchorClamp', 'clearAllSendAnchors', 'endSendAnchor']
+const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend',
+    'clearAllSendAnchors', 'endSendAnchor']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
     source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
@@ -465,7 +465,7 @@ test('bindDraftSession carries sendAnchors and midTurnMessages', () => {
     assert.ok(anchors > body.indexOf('if (draftId === sessionId)'), 'only when the id changes')
 })
 
-const anchorAt = (rowLineNum, requestId = 'r1') => ({ ...createSendAnchor(1, rowLineNum, requestId), clampPx: 200 })
+const anchorAt = (rowLineNum, requestId = 'r1') => createSendAnchor(1, rowLineNum, requestId)
 
 test('a failed send keeps its anchor on the failed row', () => {
     const f = fixture({ state: PROCESS_STATE.USER_TURN, realAnchor: true })
@@ -474,7 +474,7 @@ test('a failed send keeps its anchor on the failed row', () => {
     f.store.localState.sendAnchors.s = anchorAt(-2000)
     f.store._applySendFailure('r1', f.inflightSends.get('r1'), { code: 'send_failed', message: 'Failed' })
     assert.equal(f.store.localState.optimisticMessages.s, undefined)
-    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), clamp: false })
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), preservePosition: false })
 })
 
 test('a failed mid-turn send keeps its anchor on the failed row', () => {
@@ -483,7 +483,7 @@ test('a failed mid-turn send keeps its anchor on the failed row', () => {
     f.store.localState.sendAnchors.s = anchorAt(-2001)
     f.store._applySendFailure('r1', f.inflightSends.get('r1'), { code: 'send_failed', message: 'Failed' })
     assert.deepEqual(f.bubbles(), [])
-    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), clamp: false })
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(-3000), preservePosition: false })
 })
 
 test('a failed send never carries the anchor of another send', () => {
@@ -611,51 +611,26 @@ test('a live unrelated line ends the idle anchor', () => {
     assert.equal(f.store.localState.sendAnchors.s, undefined)
 })
 
-/** A failed bubble at -3000 for request r1, with its unclamped anchor. */
+/** A failed bubble at -3000 for request r1, with its failed-send anchor. */
 function failedAnchored({ midTurnSendPoint = null } = {}) {
     const f = fixture({ state: PROCESS_STATE.USER_TURN, realAnchor: true, itemsLength: 9, lastLine: 9 })
     f.store.localState.failedSends.s = { r1: { requestId: 'r1', sessionId: 's', text: 'hello', midTurnSendPoint, item: { line_num: -3000 } } }
-    f.store.localState.sendAnchors.s = { ...anchorAt(-3000), clamp: false }
+    f.store.localState.sendAnchors.s = { ...anchorAt(-3000), preservePosition: false }
     return f
 }
 
-test('a healed failed send moves its anchor to the real line, unclamped', () => {
+test('a healed failed send moves its anchor to the real line without applying it again', () => {
     const f = failedAnchored()
     // Live: addSessionItems places the line, then resolveInflightSends heals the bubble.
     f.store.addSessionItems('s', [userLine(10, 'hello')])
     assert.equal(f.store.localState.failedSends.s, undefined)
-    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(10), clamp: false })
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(10), preservePosition: false })
 })
 
 test('removing a failed send ends its anchor', () => {
     const f = failedAnchored()
     f.store.removeFailedSend('s', 'r1')
     assert.equal(f.store.localState.sendAnchors.s, undefined)
-})
-
-test('setSendAnchorClamp follows the current list height and needs an anchor', () => {
-    const f = fixture({ realAnchor: true })
-    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
-    f.store.setSendAnchorClamp('s', 120)
-    assert.equal(f.store.localState.sendAnchors.s.clampPx, 120)
-    f.store.setSendAnchorClamp('s', 240)
-    assert.equal(f.store.localState.sendAnchors.s.clampPx, 240)
-    f.store.setSendAnchorClamp('s', 100)
-    assert.equal(f.store.localState.sendAnchors.s.clampPx, 100)
-    const current = f.store.localState.sendAnchors.s
-    f.store.setSendAnchorClamp('s', 100)
-    assert.equal(f.store.localState.sendAnchors.s, current, 'an equal height writes nothing')
-    f.store.setSendAnchorClamp('other', 300)
-    assert.equal(f.store.localState.sendAnchors.other, undefined)
-})
-
-test('expandSendAnchorClamp sets expanded', () => {
-    const f = fixture({ realAnchor: true })
-    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
-    f.store.expandSendAnchorClamp('s')
-    assert.deepEqual(f.store.localState.sendAnchors.s, { ...createSendAnchor(1, -2001, 'r1'), expanded: true })
-    f.store.expandSendAnchorClamp('other')
-    assert.equal(f.store.localState.sendAnchors.other, undefined)
 })
 
 test('clearAllSendAnchors empties the map and endSendAnchor ends one', () => {

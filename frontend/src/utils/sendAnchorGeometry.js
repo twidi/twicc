@@ -15,8 +15,8 @@ export function computeTailSpace({ contentHeight, viewportHeight, anchorTop, res
 }
 
 /**
- * Maximum height of the anchored message: half of the visible height when the anchor
- * applies (the one-line minimum is applied in CSS).
+ * A user message gets half the visible message list height. CSS applies the
+ * first-line minimum.
  * @param {number} viewportHeight - The DOM clientHeight of the scroller.
  * @returns {number}
  */

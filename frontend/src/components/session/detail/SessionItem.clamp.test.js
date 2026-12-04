@@ -1,6 +1,4 @@
-// Source tests for the anchored-message clamp in SessionItem.vue (spec §B4 of
-// docs/plans/2026-12-04-anchor-sent-message-design.md): the anchored user message is
-// clamped to a max height, with a "Show more" control that emits expand-clamp.
+// Source tests for the collapsible user message and its footer.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -49,7 +47,7 @@ test('the clamp wraps the message content, not the failed-send banner', () => {
 
 test('the clamp height never hides the first line of text', () => {
     assert.equal(clampWrappers().length, 2)
-    for (const { tag } of clampWrappers()) assert.ok(tag.includes(':style="clampActive ? clampStyle : null"'), tag)
+    for (const { tag } of clampWrappers()) assert.ok(tag.includes(':style="clampEnabled ? clampStyle : null"'), tag)
     // max(clamp, floor): the floor is the bottom of the first text line (attachments above it
     // included), or one line of the wrapper when the message has no text.
     const style = script.match(/const clampStyle = computed\(\(\) => \(\{([\s\S]*?)\}\)\)/)
@@ -72,7 +70,7 @@ test('the clamp height never hides the first line of text', () => {
 })
 
 test('the bubble budget includes padding, borders and the Show more footer', () => {
-    assert.match(norm(style), /max-height: max\( calc\(var\(--anchored-clamp-budget\) - 2 \* var\(--user-card-border-width\) - 1\.5 \* var\(--card-spacing\) - 1lh - var\(--anchored-clamp-gap\)\), var\(--anchored-clamp-floor, 1lh\) \);/)
+    assert.match(norm(style), /--clamp-content-limit: calc\(var\(--anchored-clamp-budget\) - 2 \* var\(--user-card-border-width\) - 1\.5 \* var\(--card-spacing\) - 1lh - var\(--anchored-clamp-gap\)\);/)
 })
 
 test('the floor is measured in a frame, never inside the resize observer, and the frame is cancelled', () => {
@@ -80,43 +78,25 @@ test('the floor is measured in a frame, never inside the resize observer, and th
     assert.ok(observer, 'the resize observer callback')
     // The callback only schedules one frame at a time; the frame measures.
     assert.match(observer[1], /^\s*if \(clampMeasureFrame !== null\) return\s*clampMeasureFrame = requestAnimationFrame\(\(\) => \{/)
-    assert.match(observer[1], /requestAnimationFrame\(\(\) => \{[\s\S]*measureClampLines\(el, overflowing\)/)
+    assert.match(observer[1], /requestAnimationFrame\(\(\) => \{[\s\S]*measureClamp\(el\)/)
     const stop = script.match(/function stopClampObserver\(\) \{([\s\S]*?)\n\}/)
     assert.match(stop[1], /cancelAnimationFrame\(clampMeasureFrame\)/)
 })
 
-test('Show more emits expand-clamp and uses the i18n key', () => {
-    assert.match(script, /clampMaxHeight: \{ type: Number, default: null \}/)
-    assert.match(script, /defineEmits\(\[[^\]]*'expand-clamp'[^\]]*\]\)/)
-    assert.match(script, /const showClampMore = computed\(\(\) => clampActive\.value && isOverflowing\.value\)/)
-    // A real button styled as text: no wa-button chrome.
-    assert.doesNotMatch(template, /<wa-button\b[^>]*anchored-clamp-more/)
-    const button = template.match(/<button type="button" class="anchored-clamp-more" @click="expandClamp">([\s\S]*?)<\/button>/)
-    assert.ok(button, 'the show-more button')
-    assert.ok(button[1].includes('session.anchoredMessage.showMore'))
-    assert.match(button[1], /<wa-icon name="chevron-down" aria-hidden="true">/)
-})
-
-test('Show more preserves the height when removing the footer could shrink the bubble', () => {
-    const expand = script.match(/async function expandClamp\(event\) \{([\s\S]*?)\n\}/)
-    assert.ok(expand, 'expandClamp')
-    assert.match(norm(expand[1]), /if \(body\.scrollHeight - body\.clientHeight <= footerSpace \+ 1\) \{ expandedMinHeight\.value = rootEl\.value\.getBoundingClientRect\(\)\.height \}.*emit\('expand-clamp'\)/)
-    assert.ok(template.includes(':style="expandedMinHeight === null ? null : { minHeight: `${expandedMinHeight}px` }"'))
-})
-
-test('after Show more, the focus moves to the message, not to the page', () => {
-    const expand = script.match(/async function expandClamp\(event\) \{([\s\S]*?)\n\}/)
-    assert.ok(expand, 'expandClamp')
-    assert.match(norm(expand[1]), /holdsExpandFocus\.value = true emit\('expand-clamp'\) await nextTick\(\) rootEl\.value\?\.focus\(\{ preventScroll: true \}\)$/)
-    // The root is focusable only while it holds that focus.
-    const root = template.match(/<div ref="rootEl" class="session-item"[^>]*>/)
-    assert.ok(root, 'the focusable root')
-    assert.ok(root[0].includes(':tabindex="holdsExpandFocus ? -1 : undefined"'))
-    assert.ok(root[0].includes('@focusout.self="holdsExpandFocus = false"'))
+test('one button toggles the same message body in both directions', () => {
+    assert.match(script, /defineEmits\(\[[^\]]*'toggle-clamp'[^\]]*\]\)/)
+    assert.match(script, /const showClampToggle = computed\(\(\) => clampEnabled\.value && isOverflowing\.value\)/)
+    assert.match(script, /getRetainedRange: \(\) => \(\{/)
+    const buttons = template.match(/<button[^>]*class="anchored-clamp-more"[^>]*>[\s\S]*?<\/button>/g)
+    assert.equal(buttons.length, 1)
+    assert.match(buttons[0], /:aria-expanded="clampExpanded" @click="toggleClamp"/)
+    assert.ok(buttons[0].includes('session.anchoredMessage.showMore'))
+    assert.ok(buttons[0].includes('session.anchoredMessage.showLess'))
+    assert.ok(buttons[0].includes("clampExpanded ? 'chevron-up' : 'chevron-down'"))
 })
 
 test('Show more and the time share one footer line, after the failed-send banner', () => {
-    const footer = template.match(/<div v-if="showClampMore" class="anchored-clamp-footer">([\s\S]*?)<\/div>/)
+    const footer = template.match(/<div v-if="showClampToggle" class="anchored-clamp-footer">([\s\S]*?)<\/div>/)
     assert.ok(footer, 'the footer line')
     const inner = norm(footer[1])
     assert.match(inner, /^<button type="button" class="anchored-clamp-more"/)
@@ -151,13 +131,13 @@ test('the row after a clamped message footer keeps the gap it has after a timest
     assert.match(norm(style), /\.virtual-scroller-item:has\( > \.session-item > :is\(\.message-timestamp, \.anchored-clamp-footer\):last-child\) \+ \.virtual-scroller-item/)
 })
 
-test('only an active clamp applies the styles and observes overflow', () => {
+test('the enabled clamp observes overflow in both states', () => {
     for (const { tag } of clampWrappers()) {
-        assert.ok(tag.includes(":class=\"{ 'anchored-clamp': clampActive, 'is-overflowing': showClampMore }\""), tag)
+        assert.ok(tag.includes("'anchored-clamp': clampActive, 'is-overflowing': clampActive && showClampToggle"), tag)
     }
-    assert.match(script, /const clampActive = computed\(\(\) => props\.clampMaxHeight !== null\)/)
-    assert.match(script, /watch\(\[clampEl, clampActive\], \(\[el, active\]\) => \{\s*stopClampObserver\(\)/)
-    assert.match(script, /if \(!el \|\| !active\) return/)
+    assert.match(script, /const clampEnabled = computed\(\(\) => props\.clampMaxHeight !== null\)/)
+    assert.match(script, /watch\(\[clampEl, clampEnabled\], \(\[el, enabled\]\) => \{\s*stopClampObserver\(\)/)
+    assert.match(script, /if \(!el \|\| !enabled\) return/)
     assert.match(script, /new ResizeObserver\(/)
     assert.match(script, /onBeforeUnmount\(/)
     assert.match(script, /\.disconnect\(\)/)

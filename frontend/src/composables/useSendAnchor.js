@@ -8,7 +8,6 @@
  * - `captureRows()` / `restoreRows()`: keep the view in place across a rows change.
  * - `onScroll()`: undoes a browser clamp (content shrink, viewport growth) and records the
  *   resting position.
- * - a watch on the list height updates the anchored message's clamp.
  * - `writeKeepingApplied(write)`: runs a programmatic scroll write of the list without
  *   counting it as a user scroll since the apply.
  *
@@ -20,7 +19,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 
 import { captureEventScroll, planEventScrollRestore } from '../utils/chatEvents/scroll.js'
-import { anchoredClampPx, classifyScroll, computeTailSpace, planAnchoredRowRestore } from '../utils/sendAnchorGeometry.js'
+import { classifyScroll, computeTailSpace, planAnchoredRowRestore } from '../utils/sendAnchorGeometry.js'
 
 /** Top of the row `key` in `positions`, or null. Searches from the end: the anchored row is recent. */
 function rowTopOf(positions, key) {
@@ -41,7 +40,7 @@ function isHidden(scroller) {
  * @param {import('vue').Ref<string>} options.sessionId
  * @param {import('vue').Ref<boolean>} options.enabled - The anchorSentMessage setting.
  * @param {import('vue').Ref<Object|null>} options.scrollerRef - The VirtualScroller instance.
- * @param {Object} options.store - The data store (localState.sendAnchors, setSendAnchorClamp).
+ * @param {Object} options.store - The data store (localState.sendAnchors).
  */
 export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
     const anchor = computed(() => (enabled.value && store.localState.sendAnchors?.[sessionId.value]) || null)
@@ -80,12 +79,6 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         return computeTailSpace({ contentHeight: totalHeight, viewportHeight: clientHeight, anchorTop,
             restingTop: restingTop.value })
     })
-
-    function clampFor(lineNum) {
-        const current = anchor.value
-        if (!current || !current.clamp || current.expanded || lineNum !== current.rowLineNum) return null
-        return current.clampPx ?? null
-    }
 
     function scrolledSinceApply() {
         return scrollerRef.value?.getScrollRevision() !== appliedRevision
@@ -127,8 +120,6 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         appliedSeq = current.seq
         applying = true
         try {
-            // The clamp shapes the row height: set it before the scroll.
-            store.setSendAnchorClamp(sessionId.value, anchoredClampPx(scroller.getScrollState().clientHeight))
             await nextTick()
             // The store may have followed the anchor (bubble -> real line) meanwhile, or ended it.
             if (anchor.value?.seq !== current.seq) return 'missing'
@@ -188,7 +179,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         const scroller = scrollerRef.value
         if (isHidden(scroller)) return
         const current = anchor.value
-        if (current && !scrolledSinceApply() && current.clamp !== false && snapshot.anchorOffset !== null) {
+        if (current && !scrolledSinceApply() && current.preservePosition && snapshot.anchorOffset !== null) {
             const plan = planAnchoredRowRestore({ anchorKeyBefore: renderedAnchorKey, anchorOffset: snapshot.anchorOffset,
                 rowLineNum: current.rowLineNum, positions: scroller.positions })
             if (plan.action === 'top') {
@@ -259,21 +250,9 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
 
     watch(() => anchor.value?.rowLineNum ?? null, key => { renderedAnchorKey = key }, { flush: 'post', immediate: true })
 
-    // Follow the current list height as the composer or mobile keyboard changes size.
-    // The ResizeObserver value is stable across scrolls, unlike viewportHeight.
-    watch([() => scrollerRef.value?.observedClientHeight, () => scrollerRef.value?.suspended], () => {
-        const current = anchor.value
-        if (!current || !isApplied() || !current.clamp || current.expanded) return
-        const scroller = scrollerRef.value
-        if (!scroller || scroller.suspended) return
-        const { clientHeight } = scroller.getScrollState()
-        if (clientHeight > 0) store.setSendAnchorClamp(sessionId.value, anchoredClampPx(clientHeight))
-    })
-
     return {
         anchor,
         tailHeight,
-        clampFor,
         apply,
         captureRows,
         restoreRows,

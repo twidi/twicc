@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, provide, inject, unref, watch, onBeforeUnmount } from 'vue'
+import { computed, ref, provide, inject, unref, watch, onBeforeUnmount } from 'vue'
 import { INLINE_ARTIFACT_CONTEXT } from '../../../inline-artifacts/context.js'
 import { useMessageSummary, MESSAGE_SUMMARY_CONTEXT, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
 import MessageSummaryView from './items/MessageSummaryView.vue'
@@ -115,14 +115,14 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
-    // Anchor mode: the max height (px) of the anchored user message, or null
-    // when it is not clamped (not anchored, failed bubble, or expanded).
-    clampMaxHeight: { type: Number, default: null }
+    // Height budget for a user bubble in the experimental chat mode.
+    clampMaxHeight: { type: Number, default: null },
+    clampExpanded: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['toggle-suffix', 'expand-clamp'])
+const emit = defineEmits(['toggle-suffix', 'toggle-clamp'])
 
-// Anchored-message clamp: "Show more" shows only when the clamp actually cuts
+// User-message clamp: "Show more" shows only when the clamp actually cuts
 // the message. The wrapper keeps its max height when its content grows, so
 // the resize observer also watches the wrapper's element children. The
 // message renderer is a fragment whose parts can appear later (attachment
@@ -134,9 +134,9 @@ const isOverflowing = ref(false)
 // Bottom of the first line of text, from the wrapper's top (null: no text).
 const textFloorPx = ref(null)
 const lastVisibleLine = ref(null)
-const expandedMinHeight = ref(null)
-const clampActive = computed(() => props.clampMaxHeight !== null)
-const showClampMore = computed(() => clampActive.value && isOverflowing.value)
+const clampEnabled = computed(() => props.clampMaxHeight !== null)
+const clampActive = computed(() => clampEnabled.value && !props.clampExpanded)
+const showClampToggle = computed(() => clampEnabled.value && isOverflowing.value)
 const clampStyle = computed(() => ({
     '--anchored-clamp-budget': `${props.clampMaxHeight}px`,
     '--anchored-clamp-floor': textFloorPx.value === null ? null : `${textFloorPx.value}px`,
@@ -209,13 +209,26 @@ function stopClampObserver() {
     clampChildObserver = null
 }
 
-watch([clampEl, clampActive], ([el, active]) => {
+function measureClamp(el) {
+    const clipped = clampActive.value && el.scrollHeight > el.clientHeight + 1
+    const { firstLineBottom, lastLine } = measureClampLines(el, clipped)
+    textFloorPx.value = firstLineBottom
+    lastVisibleLine.value = lastLine
+    if (clampActive.value) {
+        isOverflowing.value = clipped
+    } else {
+        const limit = parseFloat(getComputedStyle(el, '::before').height)
+        const floor = firstLineBottom ?? parseFloat(getComputedStyle(el).lineHeight)
+        isOverflowing.value = el.scrollHeight > Math.max(limit, floor) + 1
+    }
+}
+
+watch([clampEl, clampEnabled], ([el, enabled]) => {
     stopClampObserver()
     isOverflowing.value = false
     textFloorPx.value = null
     lastVisibleLine.value = null
-    if (!el || !active) return
-    expandedMinHeight.value = null
+    if (!el || !enabled) return
     // Never resize the wrapper inside the observer ("ResizeObserver loop"): measure
     // in the next frame, once per frame. A new floor changes the wrapper height:
     // the observer runs again and updates the overflow state.
@@ -223,11 +236,7 @@ watch([clampEl, clampActive], ([el, active]) => {
         if (clampMeasureFrame !== null) return
         clampMeasureFrame = requestAnimationFrame(() => {
             clampMeasureFrame = null
-            const overflowing = el.scrollHeight > el.clientHeight + 1
-            const { firstLineBottom, lastLine } = measureClampLines(el, overflowing)
-            textFloorPx.value = firstLineBottom
-            lastVisibleLine.value = lastLine
-            isOverflowing.value = overflowing
+            measureClamp(el)
         })
     })
     resizeObserver.observe(el)
@@ -245,25 +254,25 @@ watch([clampEl, clampActive], ([el, active]) => {
 
 onBeforeUnmount(stopClampObserver)
 
-// "Show more" unmounts itself: keep the keyboard focus on the message, which
-// is focusable only for that (tabindex -1 until it loses the focus).
-const rootEl = ref(null)
-const holdsExpandFocus = ref(false)
-async function expandClamp(event) {
-    const body = clampEl.value
-    const footer = event.currentTarget.parentElement
-    // When the footer takes more space than the hidden content, removing it
-    // would shrink the bubble and could move the browser's scroll boundary.
-    const footerSpace = footer.getBoundingClientRect().height + parseFloat(getComputedStyle(body).marginBottom)
-        + parseFloat(getComputedStyle(footer).marginBottom)
-    // The DOM scroll heights are rounded to whole CSS pixels.
-    if (body.scrollHeight - body.clientHeight <= footerSpace + 1) {
-        expandedMinHeight.value = rootEl.value.getBoundingClientRect().height
+// Measure the retained text after the toggle patch, before the list restores
+// the reading position. An expanded body also needs to check budget changes.
+watch([() => props.clampExpanded, () => props.clampMaxHeight], ([expanded], [wasExpanded]) => {
+    if (clampEl.value && clampEnabled.value && (expanded || expanded !== wasExpanded)) {
+        measureClamp(clampEl.value)
     }
-    holdsExpandFocus.value = true
-    emit('expand-clamp')
-    await nextTick()
-    rootEl.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
+
+const rootEl = ref(null)
+function toggleClamp() {
+    const body = clampEl.value
+    emit('toggle-clamp', {
+        bubble: rootEl.value,
+        body,
+        getRetainedRange: () => ({
+            end: lastVisibleLine.value?.bottom ?? body.clientHeight,
+            lineTop: lastVisibleLine.value?.top ?? Math.max(0, body.clientHeight - parseFloat(getComputedStyle(body).lineHeight)),
+        }),
+    })
 }
 
 // Conversation mode per-block detail toggle.
@@ -365,8 +374,7 @@ function toggleJsonView() {
 
 <template>
     <div ref="rootEl" class="session-item" :class="{ 'effective-debug': isEffectiveDebug }"
-        :style="expandedMinHeight === null ? null : { minHeight: `${expandedMinHeight}px` }"
-        :tabindex="holdsExpandFocus ? -1 : undefined" @focusout.self="holdsExpandFocus = false" :data-kind="kind" :data-synthetic-kind="syntheticKind" :data-line-num="lineNum">
+        :data-kind="kind" :data-synthetic-kind="syntheticKind" :data-line-num="lineNum">
         <div><!-- all non-content stuff must be in this div for complex css rules of content stuff assuming they always start at 2nd place-->
             <!-- Detail toggle button for conversation mode (on assistant_message when collapsed,
                  or on first visible item of block when detailed) -->
@@ -435,8 +443,8 @@ function toggleJsonView() {
                 <!-- Keep the renderer mounted when the clamp is removed. Rebuilding its
                      Markdown briefly shrinks the row and can clamp the scroll position. -->
                 <div v-if="kind === 'user_message'" ref="clampEl" class="user-message-body"
-                    :class="{ 'anchored-clamp': clampActive, 'is-overflowing': showClampMore }"
-                    :style="clampActive ? clampStyle : null">
+                    :class="{ 'anchored-clamp': clampActive, 'is-overflowing': clampActive && showClampToggle, 'has-clamp-toggle': showClampToggle, 'is-clamp-expanded': clampEnabled && clampExpanded }"
+                    :style="clampEnabled ? clampStyle : null">
                     <ClaudeCodeMessage
                         :data="content"
                         role="user"
@@ -512,8 +520,8 @@ function toggleJsonView() {
             </template>
             <template v-else-if="sessionProvider === PROVIDER.CODEX">
                 <div v-if="kind === 'user_message'" ref="clampEl" class="user-message-body"
-                    :class="{ 'anchored-clamp': clampActive, 'is-overflowing': showClampMore }"
-                    :style="clampActive ? clampStyle : null">
+                    :class="{ 'anchored-clamp': clampActive, 'is-overflowing': clampActive && showClampToggle, 'has-clamp-toggle': showClampToggle, 'is-clamp-expanded': clampEnabled && clampExpanded }"
+                    :style="clampEnabled ? clampStyle : null">
                     <CodexMessage
                         :data="content"
                         kind="user_message"
@@ -594,12 +602,10 @@ function toggleJsonView() {
                 :session-id="sessionId"
             />
 
-            <!-- The clamped anchored message (never a failed bubble), when the clamp cuts it:
-                 "Show more" and the time on one footer line, very last -->
-            <div v-if="showClampMore" class="anchored-clamp-footer">
-                <button type="button" class="anchored-clamp-more" @click="expandClamp">
-                    {{ $t('session.anchoredMessage.showMore') }}
-                    <wa-icon name="chevron-down" aria-hidden="true"></wa-icon>
+            <div v-if="showClampToggle" class="anchored-clamp-footer">
+                <button type="button" class="anchored-clamp-more" :aria-expanded="clampExpanded" @click="toggleClamp">
+                    {{ clampExpanded ? $t('session.anchoredMessage.showLess') : $t('session.anchoredMessage.showMore') }}
+                    <wa-icon :name="clampExpanded ? 'chevron-up' : 'chevron-down'" aria-hidden="true"></wa-icon>
                 </button>
                 <MessageTimestamp v-if="showTimestamp" :timestamp="content.timestamp" />
             </div>
@@ -1062,11 +1068,22 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 
 /* Reserve space for both borders, card padding (the footer sinks into half the
    bottom padding), and the footer line with its gap. The text floor wins. */
+.session-items .session-item .user-message-body {
+    --clamp-content-limit: calc(var(--anchored-clamp-budget) - 2 * var(--user-card-border-width) - 1.5 * var(--card-spacing) - 1lh - var(--anchored-clamp-gap));
+}
 .session-items .session-item .anchored-clamp {
-    max-height: max(
-        calc(var(--anchored-clamp-budget) - 2 * var(--user-card-border-width) - 1.5 * var(--card-spacing) - 1lh - var(--anchored-clamp-gap)),
-        var(--anchored-clamp-floor, 1lh)
-    );
+    max-height: max(var(--clamp-content-limit), var(--anchored-clamp-floor, 1lh));
+}
+/* Resolve the same CSS limit while expanded. Keep the probe out of the body's
+   scrollable overflow so it cannot make a short message look long. */
+.session-items .session-item .user-message-body.is-clamp-expanded::before {
+    content: "";
+    position: absolute;
+    bottom: 100%;
+    width: 0;
+    height: max(0px, var(--clamp-content-limit));
+    visibility: hidden;
+    pointer-events: none;
 }
 /* The message renderer is a fragment. Restore spacing between its parts. */
 .session-items .session-item .user-message-body > *:not(:last-child) {
@@ -1092,6 +1109,9 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 }
 .session-items .session-item > .anchored-clamp.is-overflowing {
     margin-bottom: calc(var(--anchored-clamp-gap) - var(--anchored-clamp-trailing-space, 0px));
+}
+.session-items .session-item > .user-message-body.is-clamp-expanded.has-clamp-toggle {
+    margin-bottom: var(--anchored-clamp-gap);
 }
 /* The clamped message's footer line: "Show more" on the left edge of the text, the time on the
    right (MessageTimestamp), on one baseline. The line takes over the time's sink into the card's

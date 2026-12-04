@@ -212,6 +212,8 @@ Part A adds **mid-turn bubbles** next to the existing idle bubble. The idle bubb
 
 ### B4. Long anchored message: "Show more"
 
+Superseded by [Expandable user messages](2026-12-04-expandable-user-messages-design.md).
+
 - Only the **anchored** message is clamped (owner's choice among three options).
 - Maximum bubble height: half the current message list viewport. The header and composer are outside that viewport. The budget follows list resizes, including when the mobile keyboard opens or closes.
 - The first full line of text and any attachments above it take priority over the height budget. A message without text keeps a one-line minimum.

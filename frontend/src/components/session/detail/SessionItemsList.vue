@@ -52,6 +52,7 @@ import { useGroupReveal } from '../../../composables/useGroupReveal.js'
 import { useListExit } from '../../../composables/useListExit.js'
 import { useChatReveal } from '../../../composables/useChatReveal.js'
 import { useSendAnchor } from '../../../composables/useSendAnchor.js'
+import { useUserMessageClamp } from '../../../composables/useUserMessageClamp.js'
 import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'
 import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance.js'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
@@ -244,6 +245,12 @@ const settingsStore = useSettingsStore()
 const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)
 const followsBottom = () => !anchorMode.value
 const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
+const userMessageClamp = useUserMessageClamp({
+    enabled: computed(() => settingsStore.isAnchorSentMessageEnabled), scrollerRef, sendAnchor, onItemResized,
+})
+store.$onAction(({ name, args: [sessionId, from, to] }) => {
+    if (name === '_followSendAnchor' && sessionId === props.sessionId) userMessageClamp.follow(from, to)
+})
 // The list's remount ends the anchor (spec §B3 lifetime). A KeepAlive return keeps it; the
 // Codex draft instance stays cached, so an anchor moved to the real id survives.
 onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })
@@ -1899,7 +1906,8 @@ function rowMemo(item) {
         item.isGroupHead ? groupReveal.isHeadLeaving(item.lineNum) : false,
         item.isGroupHead ? groupReveal.headLeaveClass(item.lineNum) : null,
         item.isGroupHead ? JSON.stringify(groupReveal.headLeaveStyle(item.lineNum)) : null,
-        sendAnchor.clampFor(item.lineNum)]
+        userMessageClamp.budgetFor(item),
+        item.kind === 'user_message' && userMessageClamp.isExpanded(item.lineNum)]
 }
 
 /**
@@ -2392,9 +2400,9 @@ provide(INLINE_ARTIFACT_NAVIGATION, async (lineNum, publicationKey) => {
  * Handle navigate event from the search bar.
  */
 function handleSearchNavigate(lineNum) {
-    // A match inside the clamped anchored message shows it whole (spec §B4). Only here:
-    // scrollToLineNum also serves block navigation and other visits.
-    if (lineNum === sendAnchor.anchor.value?.rowLineNum) store.expandSendAnchorClamp(props.sessionId)
+    if (visualItems.value.some(item => item.lineNum === lineNum && item.kind === 'user_message')) {
+        userMessageClamp.expandForSearch(lineNum)
+    }
     scrollToLineNum(lineNum)
 }
 
@@ -2701,7 +2709,7 @@ defineExpose({
                     :item-style="rowStyle"
                     :item-memo="rowMemo"
                     class="session-items"
-                    :class="{ 'initial-scrolling': reveal.hidden.value }"
+                    :class="{ 'initial-scrolling': reveal.hidden.value, 'user-message-clamp-enabled': settingsStore.isAnchorSentMessageEnabled }"
                     @update="onScrollerUpdate"
                     @scroll="onGapScroll"
                     @user-scroll="onUserScroll"
@@ -2785,8 +2793,9 @@ defineExpose({
                             :is-block-end="item.isBlockEnd || false"
                             @toggle-suffix="toggleGroup(item.suffixGroupHead)"
                             :is-live-timestamp-anchor="item.isLiveTimestampAnchor || false"
-                            :clamp-max-height="sendAnchor.clampFor(item.lineNum)"
-                            @expand-clamp="store.expandSendAnchorClamp(sessionId)"
+                            :clamp-max-height="userMessageClamp.budgetFor(item)"
+                            :clamp-expanded="userMessageClamp.isExpanded(item.lineNum)"
+                            @toggle-clamp="userMessageClamp.toggle(item.lineNum, $event)"
                         />
                     </template>
                 </VirtualScroller>
@@ -3117,6 +3126,12 @@ defineExpose({
        row is wider than the scroller (wide content scrolls inside its own card). */
     overflow-x: hidden;
     transition: opacity var(--motion-dur-2) var(--motion-ease);
+}
+
+/* Expanding can introduce a scrollbar. Reserve its width so visible text keeps
+   the same line breaks before and after the toggle. */
+.session-items.user-message-clamp-enabled {
+    scrollbar-gutter: stable;
 }
 
 /* Hide the scroller while the chat loads and positions itself, to prevent visible

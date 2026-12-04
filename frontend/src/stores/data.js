@@ -4739,7 +4739,7 @@ export const useDataStore = defineStore('data', {
          * @param {number|null} fromLineNum - The removed row's line number
          * @param {number|null} toLineNum - The line number of the row that
          *   replaces it, or null when none does
-         * @param {{ clamp?: boolean }} [options] - `clamp: false` drops the clamp (a failed bubble)
+         * @param {{ preservePosition?: boolean }} [options] - Failed sends use the normal reading-position restore
          */
         _followSendAnchor(sessionId, fromLineNum, toLineNum, options) {
             const anchor = this.localState.sendAnchors?.[sessionId]
@@ -4768,27 +4768,6 @@ export const useDataStore = defineStore('data', {
          */
         endSendAnchor(sessionId) {
             delete this.localState.sendAnchors?.[sessionId]
-        },
-
-        /**
-         * Set the clamp height of the session's send anchor from the current list height.
-         * @param {string} sessionId
-         * @param {number} clampPx
-         */
-        setSendAnchorClamp(sessionId, clampPx) {
-            const anchor = this.localState.sendAnchors?.[sessionId]
-            if (!anchor || anchor.clampPx === clampPx) return
-            this.localState.sendAnchors[sessionId] = { ...anchor, clampPx }
-        },
-
-        /**
-         * Show the whole anchored message ("Show more", spec §B4).
-         * @param {string} sessionId
-         */
-        expandSendAnchorClamp(sessionId) {
-            const anchor = this.localState.sendAnchors?.[sessionId]
-            if (!anchor || anchor.expanded) return
-            this.localState.sendAnchors[sessionId] = { ...anchor, expanded: true }
         },
 
         /**
@@ -4966,8 +4945,8 @@ export const useDataStore = defineStore('data', {
                     const key = inflightSendMatchKey(entry)
                     const healing = key && keys.get(key)?.find(item => failedSendHealsWith(entry, item))
                     if (healing && !retainsAsyncQuestionSend(entry)) {
-                        // The send anchor follows its message to the real line, still unclamped (spec §B3).
-                        this._followSendAnchor(sessionId, entry.item?.line_num, healing.line_num, { clamp: false })
+                        // The send anchor follows its message to the real line without applying it again (spec §B3).
+                        this._followSendAnchor(sessionId, entry.item?.line_num, healing.line_num, { preservePosition: false })
                         this.removeFailedSend(sessionId, entry.requestId)
                     }
                 }
@@ -5040,10 +5019,10 @@ export const useDataStore = defineStore('data', {
             const bubbleLineNum = entry.midTurnShown ? this._removeMidTurnMessage(sessionId, requestId)
                 : entry.optimisticShown ? SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum : null
             // The send anchor follows its own message to the failed bubble,
-            // without the clamp (spec §B3, §B4). Two quick idle sends share the
+            // without applying it again (spec §B3). Two quick idle sends share the
             // idle line: the request id tells whose anchor it is.
             if (this.localState.sendAnchors?.[sessionId]?.requestId === requestId) {
-                this._followSendAnchor(sessionId, bubbleLineNum, failedSend.item?.line_num ?? null, { clamp: false })
+                this._followSendAnchor(sessionId, bubbleLineNum, failedSend.item?.line_num ?? null, { preservePosition: false })
             }
             if (!this.localState.failedSends[sessionId]) {
                 this.localState.failedSends[sessionId] = {}

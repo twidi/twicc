@@ -166,7 +166,7 @@ test('mid-turn bubbles alone move with the bound draft and recompute the real se
     const recomputed = []
     store.recomputeVisualItems = id => recomputed.push(id)
     const bubble = { line_num: -2001 }
-    const anchor = { seq: 1, rowLineNum: -2001, requestId: 'r1', clamp: true, clampPx: null, expanded: false }
+    const anchor = { seq: 1, rowLineNum: -2001, requestId: 'r1', preservePosition: true }
     store.localState.midTurnMessages = { d: [bubble] }
     store.localState.sendAnchors = { d: anchor }
     store.sessions.d = draft('d')

@@ -1,0 +1,91 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { ref, shallowRef } from 'vue'
+import { SYNTHETIC_ITEM } from '../constants.js'
+import { useUserMessageClamp } from './useUserMessageClamp.js'
+
+const userItem = { kind: 'user_message' }
+
+function setup() {
+    const enabled = ref(true)
+    const height = ref(400)
+    const writes = []
+    let scrollTop = 1040
+    let userRevision = 0
+    const container = {
+        clientTop: 0, clientHeight: 400,
+        contains: () => true,
+        getBoundingClientRect: () => ({ top: 80 }),
+    }
+    const scroller = {
+        $el: container,
+        get observedClientHeight() { return height.value },
+        getScrollState: () => ({ scrollTop, scrollHeight: 3000, clientHeight: 400 }),
+        getScrollRevision: () => userRevision,
+        holdScrollPosition() {},
+        setScrollTop(top) { writes.push(top); scrollTop = top },
+    }
+    const clamp = useUserMessageClamp({
+        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { writeKeepingApplied: write => write() },
+        onItemResized() {},
+    })
+    const payload = {
+        bubble: {
+            closest: () => null,
+            getBoundingClientRect: () => ({ bottom: 80 + (clamp.isExpanded(7) ? 1600 : 1200) - scrollTop }),
+        },
+        body: { getBoundingClientRect: () => ({ top: 1080 - scrollTop }) },
+        getRetainedRange: () => ({ end: 175, lineTop: 150 }),
+    }
+    return {
+        clamp, enabled, height, payload, writes,
+        move: top => { scrollTop = top; userRevision++ },
+    }
+}
+
+test('the viewport budget applies to all user history, and follows list resizes', () => {
+    const { clamp, enabled, height } = setup()
+    assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 200)
+    assert.equal(clamp.budgetFor({ ...userItem, lineNum: 100 }), 200)
+    assert.equal(clamp.budgetFor({ kind: 'assistant_message' }), null)
+    assert.equal(clamp.budgetFor({ ...userItem, syntheticKind: SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind }), null)
+    height.value = 240
+    assert.equal(clamp.budgetFor(userItem), 120)
+    height.value = 0
+    assert.equal(clamp.budgetFor(userItem), 120)
+    enabled.value = false
+    assert.equal(clamp.budgetFor(userItem), null)
+})
+
+test('expansion is local to the row and follows an optimistic replacement', async () => {
+    const { clamp, payload, writes } = setup()
+    await clamp.toggle(7, payload)
+    assert.equal(clamp.isExpanded(7), true)
+    assert.equal(clamp.isExpanded(8), false)
+    assert.deepEqual(writes, [])
+    clamp.follow(7, 17)
+    assert.equal(clamp.isExpanded(7), false)
+    assert.equal(clamp.isExpanded(17), true)
+    clamp.expandForSearch(8)
+    assert.equal(clamp.isExpanded(8), true)
+    clamp.follow(17, null)
+    assert.equal(clamp.isExpanded(17), false)
+})
+
+test('closing from the removed passage falls back to the last retained line', async () => {
+    const { clamp, payload, move, writes } = setup()
+    await clamp.toggle(7, payload)
+    move(1300)
+    await clamp.toggle(7, payload)
+    assert.deepEqual(writes, [1150])
+    assert.equal(clamp.isExpanded(7), false)
+})
+
+test('a gesture during the toggle owns the scroll position', async () => {
+    const { clamp, payload, move, writes } = setup()
+    const pending = clamp.toggle(7, payload)
+    move(1100)
+    await pending
+    assert.equal(clamp.isExpanded(7), true)
+    assert.deepEqual(writes, [])
+})
