@@ -448,7 +448,7 @@ def test_deferred_settings_restart_keeps_the_admission_token(monkeypatch):
         original._state_change_callback = AsyncMock()
         manager._agents[original.session_id] = original
         manager._session_has_crons = AsyncMock(return_value=True)
-        manager._check_session_writable = AsyncMock()
+        manager._check_session_writable = AsyncMock(return_value=(original.project_id, original.cwd))
         manager._broadcast_agent_state = AsyncMock()
         original.interrupt_or_kill = AsyncMock()
         origin = RequestOrigin("agent", "cli", "sending-session")

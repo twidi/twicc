@@ -591,7 +591,7 @@ def test_service_observes_real_claude_restart_receipt_and_manager_owned_refs(bri
     manager = ClaudeCodeAgentManager()
     manager._agents[old.session_id] = old
     manager._session_has_crons = AsyncMock(return_value=restart_mode == "cron")
-    manager._check_session_writable = AsyncMock()
+    manager._check_session_writable = AsyncMock(return_value=(old.project_id, old.cwd))
     manager._broadcast_agent_state = AsyncMock()
     Session.objects.filter(pk=old.session_id).update(provider="claude_code", effort="max", last_line=17)
     helpers = SimpleNamespace(resolve_agent_settings=lambda value: value,

@@ -255,7 +255,7 @@ def test_deferred_restart_delivery_is_noted_inside_agent_start(monkeypatch):
 
     agent = _start_agent(monkeypatch)
     manager = ClaudeCodeAgentManager()
-    manager._check_session_writable = AsyncMock()
+    manager._check_session_writable = AsyncMock(return_value=(agent.project_id, agent.cwd))
     manager._check_launch_directory = AsyncMock()
     manager._create_agent = AsyncMock(return_value=agent)
 

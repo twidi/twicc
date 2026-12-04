@@ -105,7 +105,7 @@ def test_send_after_idle_move_waits_for_stop(provider, monkeypatch):
 
         monkeypatch.setattr(manager, "_start_agent", restart)
         monkeypatch.setattr(manager, "kill_agent", kill)
-        monkeypatch.setattr(manager, "_check_session_writable", AsyncMock())
+        monkeypatch.setattr(manager, "_check_session_writable", AsyncMock(return_value=("b", "/srv/b")))
         monkeypatch.setattr(manager, "_completion_admission_cursor", AsyncMock(return_value=0))
         agent.send = AsyncMock(side_effect=AssertionError("sent to the old process"))
         assert manager.update_rehomed_agent("s", "b", "/srv/b") == "idle"
