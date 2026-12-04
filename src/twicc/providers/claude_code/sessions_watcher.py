@@ -423,23 +423,24 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         recorded = self.projects_dir / recorded_path
         return recorded == root or (not recorded.exists() and stat.st_size >= offset)
 
-    async def verify_restored_move_source(self, path, session_id):
-        """Clear a delete marker only when the restored file preserves the complete DB prefix."""
-        if path not in self._replaced_paths:
-            return
+    async def verify_restored_move_source(self, path: Path, session_id: str, *, session=None) -> bool:
+        """A stale DB checkpoint requires proof even after a fresh watcher loses its delete marker."""
         await self._observe_source(path)
         generation = self._queue.source_generation(path)
-        session = await get_session_by_id(session_id)
+        if session is None:
+            session = await get_session_by_id(session_id)
         if not (session and session.stale and session.type == SessionType.SESSION
                 and self.projects_dir / session.file_path == path):
-            return
+            return False
         cancelled = threading.Event()
         try:
             matched = await sync_to_async(_restored_prefix_matches)(path, session, cancelled)
         finally:
             cancelled.set()
-        if matched and self._queue.source_generation(path) == generation:
-            self._replaced_paths.discard(path)
+        if not matched or self._queue.source_generation(path) != generation:
+            return False
+        self._replaced_paths.discard(path)
+        return True
 
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         session = await super()._existing_session(path, parsed)
@@ -461,6 +462,15 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             else:
                 self._relocations[path] = "move"
                 self._replaced_paths.discard(path)
+        elif getattr(session, "stale", False):
+            from twicc.agent.session_move_gate import is_move_destination
+
+            # An ordinary change notification can precede status reconciliation.
+            # Keep the DB row stale if the native ID now refers to different history.
+            if is_move_destination(parsed.session_id, parsed.project_id) and not await self.verify_restored_move_source(
+                path, parsed.session_id, session=session,
+            ):
+                self._relocations[path] = "copy"
         return session
 
     async def sync_and_broadcast(

@@ -290,7 +290,8 @@ async def _process_verified_file(target):
         path = claude_projects_dir() / target.destination_id / (target.session_id + ".jsonl")
         watcher = get_watcher()
         if await Session.objects.filter(pk=target.session_id, stale=True, project_id=target.destination_id).aexists():
-            await watcher.verify_restored_move_source(path, target.session_id)
+            if not await watcher.verify_restored_move_source(path, target.session_id):
+                return
     else:
         from twicc.providers.codex.sessions_watcher import get_watcher
         filename = await Session.objects.values_list("file_path", flat=True).aget(pk=target.session_id)

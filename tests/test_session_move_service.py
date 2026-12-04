@@ -380,7 +380,10 @@ async def test_status_reconciles_destination_archived_after_apply(setup):
 
 
 @pytest.mark.parametrize("intact", [True, False])
-async def test_status_catches_up_a_stale_destination_before_releasing_sends(setup, provider_home, monkeypatch, intact):
+@pytest.mark.parametrize("restart,passive", [(False, False), (True, False), (True, True)])
+async def test_status_catches_up_a_stale_destination_before_releasing_sends(
+    setup, provider_home, monkeypatch, intact, restart, passive,
+):
     import orjson
     from watchfiles import Change
     from twicc.providers import db_writer
@@ -409,12 +412,24 @@ async def test_status_catches_up_a_stale_destination_before_releasing_sends(setu
         await watcher._consumer_task
         assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=True).aexists()
         assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+        if restart:
+            watcher.stop_watcher()
+            await watcher._drain_changes()
+            watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
+            assert path not in watcher._replaced_paths
         # Both files identify the session. Only the intact history can resume its offset.
         path.write_bytes(record if intact else record.replace(b"hello", b"other"))
+        if passive:
+            watcher._enqueue(path, Change.added)
+            await watcher._consumer_task
+            assert await Session.objects.filter(pk=s.sid, stale=not intact).aexists()
         process = AsyncMock(wraps=watcher.process_path)
         monkeypatch.setattr(watcher, "process_path", process)
         assert await moves.reconcile_move(s.sid, s.dst.pk) == ("succeeded" if intact else "awaiting_observation")
-        process.assert_awaited_once_with(path)
+        if intact and not passive:
+            process.assert_awaited_once_with(path)
+        else:
+            process.assert_not_awaited()
         s.adapter.move_session.assert_awaited_once()
         assert gate.unconfirmed_destination(s.sid) == (None if intact else s.dst.pk)
         assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=not intact).aexists()

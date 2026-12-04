@@ -295,6 +295,16 @@ def unconfirmed_destination(session_id):
     return slot.destination if slot and not slot.known else None
 
 
+def is_move_destination(session_id, project_id):
+    """Does an active or unconfirmed move rely on this destination's native file?"""
+    slot = _sessions.get(session_id)
+    if slot is None:
+        return False
+    if slot.reservation:
+        return slot.reservation.destination_project_id == project_id
+    return not slot.known and slot.destination == project_id
+
+
 def held_sends(session_id):
     slot = _sessions.get(session_id)
     return [
