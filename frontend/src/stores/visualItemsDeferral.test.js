@@ -99,7 +99,7 @@ function makeStore({ body = actionSource, document = null, onSkip = null } = {})
         state: () => ({ sessions: { main: { id: 'main', provider: 'claude_code' } }, sessionItems: { main: [] }, processStates: {},
             localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, failedSends: {},
                 optimisticMessages: {}, sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {},
-                sessionVisualItems: {}, visualItemCache: {}, openDetails: {}, sessionEventHistory: { main: { snapshot: { events: [], sessions: {} } } } } }),
+                sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {}, openDetails: {}, sessionEventHistory: { main: { snapshot: { events: [], sessions: {} } } } } }),
         actions: { ...actions, getSession(id) { return this.sessions[id] }, resolveInflightSends() {}, ensureSessionItemsCoverage: async () => true,
             setDetailOpen(id, key, open) { (this.localState.openDetails[id] ??= {})[key] = open },
             isDetailOpen(id, key) { return !!this.localState.openDetails[id]?.[key] } },

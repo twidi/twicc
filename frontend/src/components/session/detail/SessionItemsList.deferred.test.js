@@ -67,7 +67,7 @@ function makeStore(page, { defers = true } = {}) {
         state: () => ({ sessions: { main: { id: 'main' }, other: { id: 'other' } }, sessionItems: {}, processStates: {},
             localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, failedSends: {},
                 optimisticMessages: {}, sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {},
-                sessionVisualItems: {}, visualItemCache: {}, sessionEventHistory: {} } }),
+                sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {}, sessionEventHistory: {} } }),
         actions: { ...actions, resolveInflightSends() {}, ensureSessionItemsCoverage: async () => true, _retireStreamingBlocks: () => [],
             areSessionItemsFetched: () => true },
     })(createPinia())

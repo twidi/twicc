@@ -70,7 +70,7 @@ function makeStore(body, { items, events = [], mode = DISPLAY_MODE.NORMAL, proce
                 sessionExpandedGroups: { main: expanded }, sessionDetailedBlocks: { main: detailed },
                 streamingBlocks: streaming ? { main: { messageId: 'm', blocks: [{ blockIndex: 0, blockType: 'text', text: 'Part',
                     displayedText: 'Part', stopped: false, publicationIdentity: 'p' }] } } : {},
-                sessionVisualItems: {}, visualItemCache: {},
+                sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {},
                 sessionEventHistory: { main: { snapshot: { events, sessions: {} } } } } }),
         actions: { ...actions, resolveInflightSends() {}, ensureSessionItemsCoverage: async () => true,
             _retireStreamingBlocks: () => [], _migrateInternalSuffixToExternal() {} },

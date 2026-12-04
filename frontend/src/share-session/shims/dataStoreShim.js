@@ -87,6 +87,8 @@ export const useDataStore = defineStore('shareData', {
         getToolState: (s) => (id, toolId) => s.toolStates[id]?.[toolId] || null,
         getProcessState: () => () => null,               // never live → no spinners/stop
         getPendingRequests: () => () => [],
+        isWorkingToolVisible: () => () => true,          // no live tools in a share (no process state)
+        getWorkingTools: () => () => null,
         isItemLive: () => () => false,
         isStartupInProgress: () => () => false,
         getProjectIndicatorScopeIds: () => () => [],
@@ -248,7 +250,7 @@ export const useDataStore = defineStore('shareData', {
                 }
                 setParsedContent(working, {
                     type: 'assistant', syntheticKind,
-                    label: null, tools: [], lastStartedToolId: null, lastToolVisible: true,
+                    label: null,
                     message: { role: 'assistant', content: [] },
                 })
                 allItems = [...items, working]

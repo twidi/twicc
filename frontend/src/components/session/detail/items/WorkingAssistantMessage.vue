@@ -18,14 +18,26 @@ const props = defineProps({
     label: { type: String, default: null },
     labelUiMessage: { type: Object, default: null },
     processState: { type: String, default: 'assistant_turn' },
-    tools: { type: Array, default: () => [] },
-    lastStartedToolId: { type: String, default: null },
-    lastToolVisible: { type: Boolean, default: true },
+    // Show the running tools of the session's process (Claude). Without it, the line never names a tool.
+    liveTools: { type: Boolean, default: false },
     sessionId: { type: String, default: null },
 })
 
 const dataStore = useDataStore()
 const { t, locale } = useI18n({ useScope: 'global' })
+
+// The running tools, read from the store's copy for this line (getWorkingTools), not through
+// the working row: a process_tools message (several per second while the agent works) then
+// re-renders this line only, with no visual-item rebuild. The copy stays frozen while the
+// session's list is deferred, as the row did (stores/data.js syncWorkingTools).
+const NO_TOOLS = Object.freeze([])
+const workingTools = computed(() => (props.liveTools && props.sessionId ? dataStore.getWorkingTools(props.sessionId) : null))
+const tools = computed(() => workingTools.value?.tools || NO_TOOLS)
+const lastStartedToolId = computed(() => workingTools.value?.lastStartedToolId || null)
+// Whether the card of the last started tool shows in the chat. The store answers for the
+// state of its last rebuild (new items, mode, groups, detail toggles each rebuild).
+const lastToolVisible = computed(() => (props.sessionId
+    ? dataStore.isWorkingToolVisible(props.sessionId, lastStartedToolId.value) : true))
 
 // Tools old enough to show (see TOOL_STATUS_DELAY_MS). A timer re-runs the filter when the youngest
 // hidden tool comes of age — without it a long tool would only show on the next event.
@@ -34,11 +46,11 @@ const settledTools = shallowRef([])
 let settleTimer = null
 function updateSettledTools() {
     clearTimeout(settleTimer)
-    const { tools, nextCheckInMs } = settleTools(props.tools || [], firstSeen, Date.now(), TOOL_STATUS_DELAY_MS)
-    settledTools.value = tools
-    if (nextCheckInMs !== null) settleTimer = setTimeout(updateSettledTools, nextCheckInMs)
+    const settled = settleTools(tools.value, firstSeen, Date.now(), TOOL_STATUS_DELAY_MS)
+    settledTools.value = settled.tools
+    if (settled.nextCheckInMs !== null) settleTimer = setTimeout(updateSettledTools, settled.nextCheckInMs)
 }
-watch(() => props.tools, updateSettledTools, { immediate: true })
+watch(tools, updateSettledTools, { immediate: true })
 onBeforeUnmount(() => clearTimeout(settleTimer))
 
 const sessionBaseDir = computed(() => {
@@ -95,7 +107,7 @@ const phraseGroups = computed(() => {
     if (!props.sessionId) return []
     const session = dataStore.getSession(props.sessionId)
     const helpers = getToolHelpers(session?.provider)
-    return buildPhraseGroups(settledTools.value, sessionBaseDir.value, props.lastStartedToolId, props.lastToolVisible, helpers)
+    return buildPhraseGroups(settledTools.value, sessionBaseDir.value, lastStartedToolId.value, lastToolVisible.value, helpers)
 })
 
 // Intl.ListFormat supplies the locale's separators without splitting the sentence into English fragments.

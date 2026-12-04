@@ -28,8 +28,10 @@ const ACTIONS = [
     'applyAgentRunState(', 'setAgentRunState(', 'setAgentInteraction(', 'async fetchSubagentsState(',
     'setSyntheticProcessState(', 'removeSyntheticProcessState(', '_cleanStaleChildSynthetics(', 'unloadSession(',
     'updateSession(', 'setActiveProcesses(', 'setProcessState(', '_dropProcessState(',
-    'async refreshAllLoadedToolStates(', 'markAgentStopped(', 'unloadProject(',
+    'async refreshAllLoadedToolStates(', 'markAgentStopped(', 'unloadProject(', 'syncWorkingTools(',
 ]
+// The working line's tools copy (module helper of data.js).
+const writeWorkingToolsSource = source.slice(source.indexOf('function writeWorkingTools('), source.indexOf('\n}\n', source.indexOf('function writeWorkingTools(')) + 2)
 const PROCESS_STATE = { STARTING: 'starting', ASSISTANT_TURN: 'assistant_turn', USER_TURN: 'user_turn', DEAD: 'dead' }
 
 const T0 = '2026-09-07T01:00:00Z'
@@ -67,7 +69,9 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
         applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts,
-        metricsCosts, patchAgentCosts, ...overrides,
+        metricsCosts, patchAgentCosts,
+        writeWorkingTools: new Function('isLaunchedEphemeral', 'jsonValuesEqual', `${writeWorkingToolsSource}; return writeWorkingTools`)(() => false, jsonValuesEqual),
+        ...overrides,
     }
     const methods = new Function(...Object.keys(deps), `return { ${ACTIONS.map(action).join('')} }`)(...Object.values(deps))
     const store = Object.assign(methods, {
@@ -78,7 +82,7 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
             agentFetchStarts: {},
             sessions: { root: { itemsFetched: true } },
             sessionExpandedGroups: {}, sessionDebugOverride: {}, sessionInternalExpandedGroups: {}, sessionVisualItems: {},
-            visualItemCache: {}, optimisticMessages: {}, workflowLinks: {}, toolStates: {}, liveItems: {}, openDetails: {},
+            visualItemCache: {}, workingToolVisibility: {}, workingTools: {}, optimisticMessages: {}, workflowLinks: {}, toolStates: {}, liveItems: {}, openDetails: {},
             streamingBlocks: {},
         },
         sessions: { root: { id: 'root', project_id: 'p', provider: 'claude_code', last_started_at: T0, last_stopped_at: null } },
@@ -458,18 +462,85 @@ test('refreshAllLoadedToolStates bumps connectionEpoch once, after the refreshes
     assert.equal(store.connectionEpoch, 1)
 })
 
-test('a same-state process refresh that changes the working label or tools recomputes the visual rows', () => {
+test('a same-state process refresh that changes the working label recomputes the visual rows, a tools change does not', () => {
     const store = makeStore()
     store.localState.sessionVisualItems.root = []
     let recomputes = 0
-    store.recomputeVisualItems = () => { recomputes++ }
+    // A rebuild with a working row publishes the line's probe.
+    store.recomputeVisualItems = () => { recomputes++; store.localState.workingToolVisibility.root = () => true }
     const extra = { started_at: unix(T0), active_tools: [{ id: 't1', name: 'Bash' }], last_started_tool_id: 't1', label: 'Running' }
     store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, extra)
     assert.equal(recomputes, 1)
     store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, extra)
     assert.equal(recomputes, 1, 'an identical refresh does not recompute')
+    // The working line reads a copy of the tools (syncWorkingTools), not the row.
+    store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { ...extra, active_tools: [{ id: 't2', name: 'Read' }], last_started_tool_id: 't2' })
+    assert.equal(recomputes, 1, 'a tools-only refresh does not recompute')
+    assert.deepEqual(store.localState.workingTools.root, { tools: [{ id: 't2', name: 'Read' }], lastStartedToolId: 't2' })
     store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { ...extra, active_tools: [], last_started_tool_id: null })
+    assert.equal(recomputes, 1)
+    assert.deepEqual(store.localState.workingTools.root, { tools: [], lastStartedToolId: null })
+    store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { ...extra, active_tools: [], last_started_tool_id: null, label: 'Compacting' })
     assert.equal(recomputes, 2)
+})
+
+test('a tools-only refresh of a deferred session leaves the line frozen and marks the session stale', () => {
+    const views = createVisualItemsViews({ document: null }), view = {}
+    const store = makeStore({ overrides: { visualItemsViews: views } })
+    store.localState.sessionVisualItems.root = []
+    let recomputes = 0
+    store.recomputeVisualItems = () => { recomputes++ }
+    // The list has its working row (probe published), so only the stale state asks for a rebuild.
+    store.localState.workingToolVisibility.root = () => true
+    store.localState.workingTools.root = { tools: [], lastStartedToolId: null }
+    const frozen = store.localState.workingTools.root
+    views.register('root', view, () => {}); views.unregister('root', view)
+    store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { started_at: unix(T0), active_tools: [{ id: 't1', name: 'Bash' }], last_started_tool_id: 't1' })
+    assert.equal(recomputes, 0)
+    assert.strictEqual(store.localState.workingTools.root, frozen)
+    assert.equal(views.isStale('root'), true, 'the catch-up rebuild brings the copy')
+    // Shown again but still stale: the rebuild it owes runs now.
+    views.register('root', view, () => {})
+    store.setProcessState('root', 'p', PROCESS_STATE.ASSISTANT_TURN, { started_at: unix(T0), active_tools: [{ id: 't2', name: 'Bash' }], last_started_tool_id: 't2' })
+    assert.equal(recomputes, 1)
+})
+
+test('the process ending releases the line probe and its tools copy, even while deferred', () => {
+    const views = createVisualItemsViews({ document: null }), view = {}
+    const store = makeStore({ overrides: { visualItemsViews: views } })
+    store.localState.sessionVisualItems.root = []
+    store.recomputeVisualItems = () => {}
+    views.register('root', view, () => {}); views.unregister('root', view)
+    store.localState.workingToolVisibility.root = () => true
+    store.localState.workingTools.root = { tools: [{ id: 't1' }], lastStartedToolId: 't1' }
+    store.setProcessState('root', 'p', PROCESS_STATE.DEAD)
+    assert.equal(store.localState.workingToolVisibility.root, undefined)
+    assert.equal(store.localState.workingTools.root, undefined)
+})
+
+test('reconnect: a session idle before gets its working row at the next process_tools message, as before', () => {
+    const store = makeStore()
+    store.processStates.root = { state: PROCESS_STATE.USER_TURN, started_at: unix(T0) }
+    store.localState.sessionVisualItems.root = []
+    store.getSession = id => store.sessions[id]
+    const recomputed = []
+    // A rebuild in assistant turn has the working row: it publishes the line's probe.
+    store.recomputeVisualItems = id => {
+        recomputed.push(id)
+        if (store.processStates[id]?.state === PROCESS_STATE.ASSISTANT_TURN) store.localState.workingToolVisibility[id] = () => true
+    }
+    store.setActiveProcesses([{ session_id: 'root', project_id: 'p', state: PROCESS_STATE.ASSISTANT_TURN, started_at: unix(T0) }])
+    assert.deepEqual(recomputed, [], 'no rebuild at the reconnect: no working row yet')
+    const wsSource = readFileSync(new URL('../composables/useWebSocket.js', import.meta.url), 'utf8')
+    const start = wsSource.indexOf("case 'process_tools':")
+    const dispatch = new Function('store', 'isLaunchedEphemeral', 'msg',
+        `switch (msg.type) { ${wsSource.slice(start, wsSource.indexOf("            case '", start + 1))} }`)
+    const tools = (list, last) => dispatch(store, () => false, { type: 'process_tools', session_id: 'root', tools: list, last_started_id: last })
+    tools([{ id: 't1', name: 'Bash' }], 't1')
+    assert.deepEqual(recomputed, ['root'], 'the next process_tools message rebuilds: the row appears')
+    tools([{ id: 't2', name: 'Bash' }], 't2')
+    assert.deepEqual(recomputed, ['root'], 'the row exists: the copy alone follows')
+    assert.deepEqual(store.localState.workingTools.root, { tools: [{ id: 't2', name: 'Bash' }], lastStartedToolId: 't2' })
 })
 
 // The snapshot follows the statistics-payload rule and feeds the rows

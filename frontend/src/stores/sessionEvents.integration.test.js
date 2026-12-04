@@ -58,7 +58,7 @@ function fixture(t, provider = 'codex', items = tools(provider)) {
     const actions = new Function(...Object.keys(dependencies), `${helpers}; return { ${actionNames.map(name => section(`        ${name}(`, '\n        /**')).join('\n')} }`)(...Object.values(dependencies))
     const store = defineStore(`event-integration-${++serial}`, { state: () => ({ sessions: { s: { id: 's', provider, last_line: items.length } }, sessionItems: { s: items }, processStates: {},
         localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, sessionEventHistory: {}, failedSends: {}, optimisticMessages: {},
-            sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {}, sessionVisualItems: {}, visualItemCache: {} } }),
+            sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {}, sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {} } }),
         actions: { ...history, ...actions, getSession(id) { return this.sessions[id] }, isDetailOpen: () => false } })(createPinia())
     store.recomputeVisualItems('s')
     const controller = store.ensureSessionEventHistory('s')

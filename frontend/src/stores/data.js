@@ -596,6 +596,33 @@ function computeLastToolVisible(items, lastStartedToolId, mode, expandedGroups, 
     return false
 }
 
+// The working line's tool-card visibility, published by recomputeVisualItems for the state of one
+// rebuild: the line asks it for the id of the tool that started last. A process_tools message
+// changes that id and the tools, but no rebuild input (items, mode, groups, detail toggles), so the
+// line asks again without a rebuild. Each answer is kept for the probe's lifetime (one rebuild).
+function createToolVisibilityProbe(items, mode, expandedGroups, isCurrentBlockDetailed) {
+    const known = new Map()
+    return toolId => {
+        if (!known.has(toolId)) known.set(toolId, computeLastToolVisible(items, toolId, mode, expandedGroups, isCurrentBlockDetailed))
+        return known.get(toolId)
+    }
+}
+
+// The tools the working line shows, per session: a copy of the process's tools, refreshed only
+// where the working row used to be rebuilt with them. A deferred session (no view shows it, or
+// the page is hidden) keeps its copy until the catch-up rebuild, so a tool that started while
+// hidden still waits its 500 ms on return (WorkingAssistantMessage, TOOL_STATUS_DELAY_MS).
+// A launched ephemeral session never shows tools. Writes only on a real change.
+function writeWorkingTools(localState, sessionId, processState, session) {
+    const ephemeral = isLaunchedEphemeral(session)
+    const tools = ephemeral ? [] : processState?.tools || []
+    const lastStartedToolId = ephemeral ? null : processState?.lastStartedToolId || null
+    const copies = (localState.workingTools ??= {})
+    const current = copies[sessionId]
+    if (current && current.lastStartedToolId === lastStartedToolId && jsonValuesEqual(current.tools, tools)) return
+    copies[sessionId] = { tools, lastStartedToolId }
+}
+
 // Whether the debug view is forced for a session: its own override or the one of
 // any ancestor (a subagent inherits the override of the session that spawned it).
 function isDebugForced(localState, sessions, sessionId) {
@@ -757,6 +784,16 @@ export const useDataStore = defineStore('data', {
             // Internal reactive Pinia state. Map access returns row proxies shared
             // with the visual list; templates do not read the cache directly.
             visualItemCache: {},
+
+            // Tool-card visibility of the working line, per session with a working row:
+            // { sessionId: (toolId) => boolean }, replaced by every rebuild that has the row
+            // (createToolVisibilityProbe). A function, so Vue stores it as is (no proxy).
+            workingToolVisibility: {},
+
+            // Tools shown by the working line, per session: { sessionId: { tools,
+            // lastStartedToolId } }, a copy of processStates refreshed by syncWorkingTools and by
+            // the rebuilds that have the working row (writeWorkingTools).
+            workingTools: {},
 
             // Open tabs per session - for tab restoration when returning to a session
             // { sessionId: { tabs: ['main', 'agent-xxx', ...], activeTab: 'agent-xxx' } }
@@ -1240,6 +1277,17 @@ export const useDataStore = defineStore('data', {
 
         // Process state getter - returns { state, error?, pending_requests? } or null if no active process
         getProcessState: (state) => (sessionId) => state.processStates[sessionId] || null,
+
+        // Whether the tool card of `toolId` shows in the chat, as the working line needs it
+        // (computeLastToolVisible). It reads the probe of the last rebuild, so the line
+        // re-evaluates when a rebuild replaces it, and on its own when the tool id changes.
+        isWorkingToolVisible: (state) => (sessionId, toolId) => {
+            const probe = state.localState.workingToolVisibility?.[sessionId]
+            return probe ? probe(toolId) : true
+        },
+
+        // The tools the working line shows ({ tools, lastStartedToolId }), or null.
+        getWorkingTools: (state) => (sessionId) => state.localState.workingTools?.[sessionId] || null,
 
         // Effective context max for a session — provider-specific rules (such
         // as Claude Code's auto-promote-to-1M when usage > 85% of the 200K
@@ -3778,6 +3826,8 @@ export const useDataStore = defineStore('data', {
             delete this.localState.sessionInternalExpandedGroups[sessionId]
             delete this.localState.sessionVisualItems[sessionId]
             delete this.localState.visualItemCache[sessionId]
+            delete this.localState.workingToolVisibility?.[sessionId]
+            delete this.localState.workingTools?.[sessionId]
             delete this.localState.optimisticMessages[sessionId]
             this.clearAgentLinks(sessionId)
             delete this.localState.workflowLinks[sessionId]
@@ -4060,9 +4110,8 @@ export const useDataStore = defineStore('data', {
                     syntheticKind,
                     label: isLaunchedEphemeral(this.sessions[sessionId]) ? null : processState?.label || null,
                     labelUiMessage: isLaunchedEphemeral(this.sessions[sessionId]) ? null : processState?.label_ui_message || null,
-                    tools: isLaunchedEphemeral(this.sessions[sessionId]) ? [] : processState?.tools || [],
-                    lastStartedToolId: isLaunchedEphemeral(this.sessions[sessionId]) ? null : processState?.lastStartedToolId || null,
-                    lastToolVisible: false,
+                    // No tools here: WorkingAssistantMessage reads its copy (workingTools), so a
+                    // process_tools message needs no rebuild (see writeWorkingTools below).
                     message: {
                         role: 'assistant',
                         content: []
@@ -4116,11 +4165,18 @@ export const useDataStore = defineStore('data', {
             }
             if (workingMessage) {
                 const status = getParsedContent(workingMessage)
-                status.lastToolVisible = computeLastToolVisible(projection.items, processState?.lastStartedToolId,
-                    mode, projection.expandedHeads, isCurrentBlockDetailed)
                 // The stabilizer skips parsed content. Include every mutable status field.
-                workingMessage.workingStatusKey = JSON.stringify([status.label, status.labelUiMessage, status.tools,
-                    status.lastStartedToolId, status.lastToolVisible])
+                workingMessage.workingStatusKey = JSON.stringify([status.label, status.labelUiMessage])
+                // The line's tools live outside the row (process_tools needs no rebuild): bring
+                // its copy up to date, and publish what tells whether a tool's card shows, for
+                // this rebuild's items, mode and groups.
+                writeWorkingTools(this.localState, sessionId, processState, this.sessions[sessionId])
+                ;(this.localState.workingToolVisibility ??= {})[sessionId] = createToolVisibilityProbe(projection.items,
+                    mode, projection.expandedHeads, isCurrentBlockDetailed)
+            } else {
+                // No working line: release the probe (it holds the items) and the tools copy.
+                if (this.localState.workingToolVisibility?.[sessionId]) delete this.localState.workingToolVisibility[sessionId]
+                if (this.localState.workingTools?.[sessionId]) delete this.localState.workingTools[sessionId]
             }
             let visualItems = computeVisualItems(projection.items, mode, projection.expandedHeads, isAssistantTurn, detailedBlocks)
 
@@ -4144,7 +4200,7 @@ export const useDataStore = defineStore('data', {
                 } else if (vi.lineNum === SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.lineNum && workingMessage) {
                     vi.syntheticKind = workingMessage.syntheticKind
                     // Carry the status signature onto the visual item so the
-                    // stabilizer detects label/tools changes (see above).
+                    // stabilizer detects label changes (see above).
                     vi.workingStatusKey = workingMessage.workingStatusKey
                 } else if (streamingLineNums?.has(vi.lineNum)) {
                     vi.syntheticKind = SYNTHETIC_ITEM.STREAMING_BLOCK.kind
@@ -4264,6 +4320,29 @@ export const useDataStore = defineStore('data', {
             for (const sessionId of new Set([...Object.keys(this.sessionItems), ...Object.keys(this.localState.sessionEventHistory || {}), ...Object.keys(this.localState.optimisticMessages || {})])) {
                 this.recomputeVisualItems(sessionId)
             }
+        },
+
+        /**
+         * The process's tools changed (process_tools, a same-state process refresh): refresh
+         * the working line's copy, where a rebuild used to refresh the working row. A deferred
+         * session only goes stale, as its rebuild did: the catch-up rebuild brings the copy.
+         * Two cases still rebuild, as the process_tools rebuild did: a stale session that is no
+         * longer deferred (it owes that rebuild), and a rendered list without a working row yet
+         * (no probe: e.g. a turn that started while the socket was down), so the row appears
+         * at this message, as before.
+         * @param {string} sessionId
+         */
+        syncWorkingTools(sessionId) {
+            if (visualItemsViews.defers(sessionId) && this.localState.sessionVisualItems[sessionId]) {
+                visualItemsViews.markStale(sessionId)
+                return
+            }
+            if (visualItemsViews.isStale(sessionId)
+                || (this.localState.sessionVisualItems[sessionId] && !this.localState.workingToolVisibility?.[sessionId])) {
+                this.recomputeVisualItems(sessionId)
+                return
+            }
+            writeWorkingTools(this.localState, sessionId, this.processStates[sessionId], this.sessions[sessionId])
         },
 
         /**
@@ -5931,6 +6010,10 @@ export const useDataStore = defineStore('data', {
             }
             destroySessionBuffers(sessionId)
             delete this.localState.streamingBlocks[sessionId]
+            // No working line without a process: release its tool-card probe (it holds the
+            // items) and its tools copy now, even when the session's rebuild is deferred.
+            delete this.localState.workingToolVisibility?.[sessionId]
+            delete this.localState.workingTools?.[sessionId]
             // The process is gone, and so are its pending requests and the
             // forms that carried them — drop whatever answers the user had
             // started typing into them. Waiting for the next
@@ -5961,12 +6044,18 @@ export const useDataStore = defineStore('data', {
             const previousBackgroundStatusKey = backgroundWorkStatusKey(this.processStates[sessionId], nowSeconds)
             const wasAssistantTurn = previousState === PROCESS_STATE.ASSISTANT_TURN
             const wasStarting = previousState === PROCESS_STATE.STARTING
-            // Signature of what the working row shows, before the update (see the end).
+            // Signature of what the working row carries, before the update (see the end), and of
+            // the tools its line shows (a copy outside the row, see syncWorkingTools).
             const workingSignature = () => {
                 const current = this.processStates[sessionId]
-                return JSON.stringify([current?.label ?? null, current?.label_ui_message ?? null, current?.tools ?? [], current?.lastStartedToolId ?? null])
+                return JSON.stringify([current?.label ?? null, current?.label_ui_message ?? null])
+            }
+            const workingToolsSignature = () => {
+                const current = this.processStates[sessionId]
+                return JSON.stringify([current?.tools ?? [], current?.lastStartedToolId ?? null])
             }
             const previousWorkingSignature = workingSignature()
+            const previousWorkingToolsSignature = workingToolsSignature()
             // Keep an in-flight "stopping" flag across non-dead transitions so
             // the spinner reflects the whole kill, not just the first state
             // change the interrupt produces (e.g. assistant_turn → user_turn).
@@ -6077,8 +6166,8 @@ export const useDataStore = defineStore('data', {
                 this.recomputeVisualItems(sessionId)
             } else if (isAssistantTurn && this.localState.sessionVisualItems[sessionId]
                 && workingSignature() !== previousWorkingSignature) {
-                // A same-state refresh that changes the label or the tools must reach the
-                // working row: no later recompute is due (DEBUG_ONLY appends skip theirs).
+                // A same-state refresh that changes the label must reach the working
+                // row: no later recompute is due (DEBUG_ONLY appends skip theirs).
                 this.recomputeVisualItems(sessionId)
             } else if (
                 // Same for the USER_TURN bottom status line: a cron added or
@@ -6087,6 +6176,11 @@ export const useDataStore = defineStore('data', {
                 && backgroundWorkStatusKey(this.processStates[sessionId], nowSeconds) !== previousBackgroundStatusKey
             ) {
                 this.recomputeVisualItems(sessionId)
+            } else if (isAssistantTurn && this.localState.sessionVisualItems[sessionId]
+                && workingToolsSignature() !== previousWorkingToolsSignature) {
+                // A same-state refresh that changes only the tools reaches the working line
+                // through its copy, without a rebuild.
+                this.syncWorkingTools(sessionId)
             }
         },
 

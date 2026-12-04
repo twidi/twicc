@@ -38,7 +38,7 @@ function fixture({ working = false, items = [message(1)], sessions = {}, extraIt
         state: () => ({ sessions: { main: { id: 'main', provider: 'claude_code' }, ...sessions }, sessionItems: { main: items, ...extraItems },
             processStates: working ? { main: { state: PROCESS_STATE.ASSISTANT_TURN, label: 'working', tools: [] } } : {},
             localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, sessionEventHistory: {}, failedSends: {}, optimisticMessages: {}, sessionDebugOverride: {}, sessionExpandedGroups: {},
-                sessionDetailedBlocks: {}, streamingBlocks: {}, sessionVisualItems: {}, visualItemCache: {} } }), actions,
+                sessionDetailedBlocks: {}, streamingBlocks: {}, sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {} } }), actions,
     })(createPinia())
     store.recomputeVisualItems('main')
     return { store, settings, rows: () => store.localState.sessionVisualItems.main }
@@ -109,19 +109,37 @@ test('unchanged working status preserves parsed content', () => {
     assert.strictEqual(getParsedContent(f.rows().at(-1)), parsed)
 })
 
-test('working label tools and target changes remain visible', () => {
+test('working label changes remain visible', () => {
     const f = fixture({ working: true })
     for (const change of [
         { label: 'waiting for sub-agent' },
         { label: 'compacting' },
-        { tools: [{ id: 'read', name: 'Read', input: { file_path: '/fixture/file' } }] },
-        { lastStartedToolId: 'read' },
+        { label_ui_message: { key: 'session.working.compacting' } },
     ]) {
         const before = f.rows().at(-1)
         Object.assign(f.store.processStates.main, change)
         f.store.recomputeVisualItems('main')
         assert.notStrictEqual(f.rows().at(-1), before)
-        for (const [key, value] of Object.entries(change)) assert.deepEqual(getParsedContent(f.rows().at(-1))[key], value)
+        const parsed = getParsedContent(f.rows().at(-1))
+        assert.deepEqual([parsed.label, parsed.labelUiMessage], [f.store.processStates.main.label, f.store.processStates.main.label_ui_message ?? null])
+    }
+})
+
+test('working tools stay out of the row: a tools or target change keeps the list and its working row', () => {
+    // WorkingAssistantMessage reads the store's copy of the tools (getWorkingTools), so they must not churn the list.
+    const f = fixture({ working: true })
+    for (const change of [
+        { tools: [{ id: 'read', name: 'Read', input: { file_path: '/fixture/file' } }] },
+        { lastStartedToolId: 'read' },
+        { tools: [] },
+    ]) {
+        const before = f.rows(), row = before.at(-1)
+        Object.assign(f.store.processStates.main, change)
+        f.store.recomputeVisualItems('main')
+        assert.strictEqual(f.rows(), before)
+        assert.strictEqual(f.rows().at(-1), row)
+        const parsed = getParsedContent(row)
+        for (const key of ['tools', 'lastStartedToolId', 'lastToolVisible']) assert.equal(Object.hasOwn(parsed, key), false, key)
     }
 })
 
@@ -170,5 +188,8 @@ test('working status follows the displayed event segment containing its last too
     f.store.recomputeVisualItems('main')
     f.store.localState.sessionEventSegments.main = f.store.localState.sessionEventSegments.main.map(segment => ({ ...segment, expanded: segment.head === 3 }))
     f.store.recomputeVisualItems('main')
-    assert.equal(getParsedContent(f.rows().find(row => row.syntheticKind === SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind)).lastToolVisible, true)
+    assert.ok(f.rows().some(row => row.syntheticKind === SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind))
+    assert.equal(f.store.localState.workingToolVisibility.main('tool-4'), true)
+    // tool-2 sits in the collapsed segment.
+    assert.equal(f.store.localState.workingToolVisibility.main('tool-2'), false)
 })

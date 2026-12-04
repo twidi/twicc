@@ -1708,12 +1708,14 @@ export function useWebSocket() {
             }
             case 'process_tools': {
                 if (isLaunchedEphemeral(store.getSession(msg.session_id))) break
-                // Active-tool list for the WorkingAssistantMessage status line.
+                // Active-tool list for the WorkingAssistantMessage status line. The line
+                // reads a copy of it (syncWorkingTools): no visual-item rebuild, which would
+                // re-render the whole list for this one row at each tool event.
                 const ps = store.processStates[msg.session_id]
                 if (!ps) break
                 ps.tools = Array.isArray(msg.tools) ? msg.tools : []
                 ps.lastStartedToolId = msg.last_started_id || null
-                store.recomputeVisualItems(msg.session_id)
+                store.syncWorkingTools(msg.session_id)
                 break
             }
             case 'agent_link_created':
