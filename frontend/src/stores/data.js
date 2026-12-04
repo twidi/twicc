@@ -2678,9 +2678,17 @@ export const useDataStore = defineStore('data', {
             const optimistic = this.localState.optimisticMessages[sessionId]
             if (optimistic && newItems.some(item => item.kind === 'user_message')) {
                 // The send anchor follows its message to the real line; an
-                // unrelated line ends it (spec §B3).
-                const match = this.localState.sendAnchors?.[sessionId]
-                    && newItems.find(item => userMessageMatchesOptimistic(getProviderHelpers(this.getSession(sessionId)?.provider), optimistic, item))
+                // unrelated line ends it (spec §B3). Content key only, like the
+                // mid-turn bubbles: a live line is fresh, and a browser clock
+                // ahead of the agent host must not end the anchor (no timestamp
+                // guard of userMessageMatchesOptimistic here).
+                let match = null
+                if (this.localState.sendAnchors?.[sessionId]) {
+                    const helpers = getProviderHelpers(this.getSession(sessionId)?.provider)
+                    const key = helpers ? userMessageMatchKey(helpers, getParsedContent(optimistic)) : null
+                    if (key) match = newItems.find(item => item.kind === 'user_message'
+                        && userMessageMatchKey(helpers, getParsedContent(item)) === key)
+                }
                 this._followSendAnchor(sessionId, SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, match ? match.line_num : null)
                 delete this.localState.optimisticMessages[sessionId]
             }

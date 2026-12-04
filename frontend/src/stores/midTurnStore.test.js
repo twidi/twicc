@@ -12,7 +12,9 @@ import { matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, midTurnLineNum, showsMidT
 import { matchableUserMessage } from '../utils/attachmentStrip.js'
 import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { i18n } from '../i18n/index.js'
-import { carriesAsyncQuestionAnswers } from '../utils/asyncQuestions.js'
+import { carriesAsyncQuestionAnswers, retainsAsyncQuestionSend } from '../utils/asyncQuestions.js'
+import { failedSendHealsWith } from '../utils/midTurnBubbles.js'
+import { hasContent } from '../utils/parsedContent.js'
 import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
 import { normalizeChatTimestamp, placeSessionEvents, orderCompactItems } from '../utils/chatEvents/placement.js'
 import { projectEventSegments } from '../utils/chatEvents/segments.js'
@@ -36,6 +38,12 @@ function action(name) {
 const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMessages', 'registerOutgoingSend',
     'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent', '_scheduleMidTurnOrphanCheck',
     '_convertMidTurnOrphans', '_followSendAnchor']
+// With realAnchor: the other anchor transitions, sliced too.
+const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend', 'freezeSendAnchorClamp',
+    'expandSendAnchorClamp', 'clearAllSendAnchors', 'endSendAnchor']
+// The module-level matcher of data.js (API loads), for the actions that call it.
+const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
+    source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
 // The apiErrorRecovery getter: `(state) => (sessionId, lineNum) => ...`.
 function getter(name) {
     const start = source.indexOf(`        ${name}: (state) =>`)
@@ -61,9 +69,14 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (...args) => { calls.saved.push(args) },
         followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
+        hasContent, debugAppendSafeSessions: new Set(), failedSendHealsWith, retainsAsyncQuestionSend,
+        inflightSendMatchKey: entry => entry?.text ? 't:' + entry.text : null,
+        deleteInflightSend: async () => {},
     }
+    const names = realAnchor ? [...ACTIONS, ...ANCHOR_ACTIONS] : ACTIONS
     const actions = new Function(...Object.keys(deps),
-        `let midTurnSeq = 0; let sendAnchorSeq = 0; const midTurnOrphanTimers = new Map(); return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
+        `${userMessageMatchesOptimisticSource}
+        let midTurnSeq = 0; let sendAnchorSeq = 0; const midTurnOrphanTimers = new Map(); return { ${names.map(action).join('\n')} }`)(...Object.values(deps))
     // The real anchor follow, with a recompute that only runs the anchor safety net
     // over the rows the store shows: real lines, failed bubbles, idle bubble, mid-turn bubbles.
     const anchorStubs = realAnchor ? {
@@ -79,6 +92,8 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             if (sendAnchors.s && anchorRowMissing(sendAnchors.s, rows)) delete sendAnchors.s
         },
         _materializeFailedSendItem() { return { line_num: -3000 } },
+        _dropInflightSend(id) { inflightSends.delete(id) },
+        ensureSessionItemsCoverage: async () => true,
     } : { _followSendAnchor(...args) { calls.follow.push(args) } }
     // Records the conversion calls; removes the bubble like the real action.
     const failureStub = {
@@ -545,4 +560,97 @@ test('an anchored row missing after a recompute ends the anchor', () => {
     empty.sessionItems.s = []
     empty.recomputeVisualItems('s')
     assert.equal(empty.localState.sendAnchors.s, undefined, 'the early empty path ends it too')
+})
+
+// Every anchor transition, through the sliced actions (spec §B3).
+
+/** An idle bubble at -2000, sent at `createdAtMs`, with its anchor. */
+function idleAnchored(text = 'hello', createdAtMs = Date.parse('2026-12-04T10:00:00Z')) {
+    const f = fixture({ state: PROCESS_STATE.USER_TURN, realAnchor: true, itemsLength: 9, lastLine: 9 })
+    const optimistic = { line_num: SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, kind: 'user_message', _optimisticCreatedAtMs: createdAtMs }
+    setParsedContent(optimistic, { text })
+    f.store.localState.optimisticMessages.s = optimistic
+    f.store.localState.sendAnchors.s = anchorAt(-2000)
+    return f
+}
+
+/** A live user_message line with a timestamp in its parsed content. */
+function timedUserLine(lineNum, text, timestamp) {
+    const item = { line_num: lineNum, kind: 'user_message', display_level: DISPLAY_LEVEL.ALWAYS }
+    setParsedContent(item, { text, timestamp })
+    return item
+}
+
+test('a live matching line moves the idle anchor to the real line', () => {
+    const f = idleAnchored()
+    f.store.addSessionItems('s', [userLine(10, 'hello')])
+    assert.equal(f.store.localState.optimisticMessages.s, undefined)
+    assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(10))
+})
+
+test('a live matching line moves the idle anchor whatever the clocks say', () => {
+    // The agent host's clock is behind the browser's: the line looks older than the bubble.
+    const createdAtMs = Date.parse('2026-12-04T10:00:00Z')
+    const f = idleAnchored('hello', createdAtMs)
+    f.store.addSessionItems('s', [timedUserLine(10, 'hello', new Date(createdAtMs - 60000).toISOString())])
+    assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(10))
+})
+
+test('a live unrelated line ends the idle anchor', () => {
+    const f = idleAnchored()
+    f.store.addSessionItems('s', [userLine(10, 'from another device')])
+    assert.equal(f.store.localState.optimisticMessages.s, undefined, 'unchanged idle rule')
+    assert.equal(f.store.localState.sendAnchors.s, undefined)
+})
+
+/** A failed bubble at -3000 for request r1, with its unclamped anchor. */
+function failedAnchored({ midTurnSendPoint = null } = {}) {
+    const f = fixture({ state: PROCESS_STATE.USER_TURN, realAnchor: true, itemsLength: 9, lastLine: 9 })
+    f.store.localState.failedSends.s = { r1: { requestId: 'r1', sessionId: 's', text: 'hello', midTurnSendPoint, item: { line_num: -3000 } } }
+    f.store.localState.sendAnchors.s = { ...anchorAt(-3000), clamp: false }
+    return f
+}
+
+test('a healed failed send moves its anchor to the real line, unclamped', () => {
+    const f = failedAnchored()
+    // Live: addSessionItems places the line, then resolveInflightSends heals the bubble.
+    f.store.addSessionItems('s', [userLine(10, 'hello')])
+    assert.equal(f.store.localState.failedSends.s, undefined)
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...anchorAt(10), clamp: false })
+})
+
+test('removing a failed send ends its anchor', () => {
+    const f = failedAnchored()
+    f.store.removeFailedSend('s', 'r1')
+    assert.equal(f.store.localState.sendAnchors.s, undefined)
+})
+
+test('freezeSendAnchorClamp sets the clamp height once', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
+    f.store.freezeSendAnchorClamp('s', 240)
+    assert.equal(f.store.localState.sendAnchors.s.clampPx, 240)
+    f.store.freezeSendAnchorClamp('s', 120)
+    assert.equal(f.store.localState.sendAnchors.s.clampPx, 240, 'a frozen height never changes')
+    f.store.freezeSendAnchorClamp('other', 120)
+    assert.equal(f.store.localState.sendAnchors.other, undefined)
+})
+
+test('expandSendAnchorClamp sets expanded', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
+    f.store.expandSendAnchorClamp('s')
+    assert.deepEqual(f.store.localState.sendAnchors.s, { ...createSendAnchor(1, -2001, 'r1'), expanded: true })
+    f.store.expandSendAnchorClamp('other')
+    assert.equal(f.store.localState.sendAnchors.other, undefined)
+})
+
+test('clearAllSendAnchors empties the map and endSendAnchor ends one', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
+    f.store.localState.sendAnchors.t = createSendAnchor(2, -2000, 'r2')
+    f.store.endSendAnchor('t')
+    assert.deepEqual(Object.keys(f.store.localState.sendAnchors), ['s'])
+    f.store.clearAllSendAnchors()
+    assert.deepEqual(f.store.localState.sendAnchors, {})
 })

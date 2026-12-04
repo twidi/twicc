@@ -160,3 +160,29 @@ test('a redelivery to an existing session drops every draft link of that message
     store._tryLinkPeerDelivery(store.sessions.a)
     assert.equal(posts.length, 0)
 })
+
+test('mid-turn bubbles alone move with the bound draft and recompute the real session', async () => {
+    const { store } = fixture()
+    const recomputed = []
+    store.recomputeVisualItems = id => recomputed.push(id)
+    const bubble = { line_num: -2001 }
+    const anchor = { seq: 1, rowLineNum: -2001, requestId: 'r1', clamp: true, clampPx: null, expanded: false }
+    store.localState.midTurnMessages = { d: [bubble] }
+    store.localState.sendAnchors = { d: anchor }
+    store.sessions.d = draft('d')
+    store.sessions.c = { id: 'c', project_id: 'p', provider: 'codex', draft: false }
+    await store.bindDraftSession('d', 'c')
+    assert.deepEqual(store.localState.midTurnMessages, { c: [bubble] })
+    assert.deepEqual(store.localState.sendAnchors, { c: anchor })
+    assert.deepEqual(recomputed, ['c'], 'no optimistic message: the bubbles alone recompute')
+})
+
+test('a bound draft without bubble or optimistic message does not recompute', async () => {
+    const { store } = fixture()
+    const recomputed = []
+    store.recomputeVisualItems = id => recomputed.push(id)
+    store.sessions.d = draft('d')
+    store.sessions.c = { id: 'c', project_id: 'p', provider: 'codex', draft: false }
+    await store.bindDraftSession('d', 'c')
+    assert.deepEqual(recomputed, [])
+})
