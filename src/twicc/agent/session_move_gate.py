@@ -47,6 +47,7 @@ class Ticket:
     session_id: str
     request_id: str | None
     origin: str
+    changes_goal: bool = False
     retryable: bool = False
     retrying: bool = False
     ticket_id: str = field(default_factory=lambda: str(uuid4()))
@@ -114,6 +115,7 @@ def reserve(session_id, request_id, *, destination_project_id=None):
     reservation = Reservation(session_id, request_id, destination_project_id, agent)
     if hasattr(type(agent), "capture_move_boundary"):
         reservation.boundary = agent.capture_move_boundary()
+    reservation.superseded_goal = any(t.changes_goal for t in slot.tickets if t is not slot.admitting)
     reservation.reconciliation_required = not slot.known
     reservation.paused_goal = slot.paused_goal
     reservation.permission_mode = slot.permission_mode
@@ -207,15 +209,21 @@ async def finish(reservation, outcome, *, location_known=True):
         if reservation.paused_goal and location_known:
             agent = _live_agent(reservation.session_id)
             if agent is not None:
-                await agent.resume_move_goal(reservation.paused_goal)
+                await agent.resume_move_goal(reservation)
                 reservation.paused_goal = None
     except Exception:
         outcome = "failed"
         raise
     finally:
+        persistence_error = None
         if not location_known or slot.location_fence:
             from twicc.providers.claude_code.agent.move_recovery import save_location_fence
-            await save_location_fence(reservation.session_id, reservation.destination_project_id, uncertain=not location_known)
+            try:
+                await save_location_fence(reservation.session_id, reservation.destination_project_id,
+                                          uncertain=not location_known)
+            except BaseException as exc:
+                # The durable fence can no longer certify either result.
+                outcome, location_known, persistence_error = "failed", False, exc
             slot.location_fence = not location_known
         slot.paused_goal = reservation.paused_goal
         slot.permission_mode = reservation.permission_mode
@@ -233,6 +241,10 @@ async def finish(reservation, outcome, *, location_known=True):
         slot.reservation = None
         slot.notify()
         _clean(reservation.session_id, slot)
+        if persistence_error is not None:
+            if isinstance(persistence_error, Exception):
+                raise GateError("move_recovery_unavailable") from persistence_error
+            raise persistence_error
 
 
 async def confirm_location(reservation, project_id, *, policy_confirmed):
@@ -412,10 +424,10 @@ def retain_native(session_id, request_id, origin, deliver, *, refs=(), recovery=
         while True:
             async with send_admission(session_id, origin=origin, ticket=ticket, refs=refs):
                 try:
-                    await deliver()
+                    after_admission = await deliver()
                     if ticket.delivery_result and not ticket.delivery_result.done():
                         ticket.delivery_result.set_result(None)
-                    return
+                    break
                 except Exception:
                     if not recovery:
                         raise
@@ -431,6 +443,9 @@ def retain_native(session_id, request_id, origin, deliver, *, refs=(), recovery=
                     ticket.expected_project = None
                     if ticket.delivery_result and not ticket.delivery_result.done():
                         ticket.delivery_result.set_result("move_send_retained" if recovery.phase == "held" else "move_send_uncertain")
+
+        if recovery and after_admission:
+            await after_admission()
 
     task = thread_lane_task(f"move-send:{session_id}", replay())
     _native_tasks.add(task)
@@ -478,11 +493,11 @@ def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None
     """Take FIFO order in the ingress frame, before the detached task starts."""
     ticket = new_ticket(session_id, origin, request_id)
     ticket.retryable = True
-    reservation = _sessions[session_id].reservation
-    if reservation and text and hasattr(type(reservation.agent), "resume_move_goal"):
+    if not refs and isinstance(text, str) and text.lstrip().startswith("/"):
         from twicc.providers.codex.agent.hardcoded_commands import parse_hardcoded_command
-        command = parse_hardcoded_command(text) if isinstance(text, str) else None
-        if command and command.name == "goal" and command.args and not refs:
+        command = parse_hardcoded_command(text)
+        ticket.changes_goal = bool(command and command.name == "goal" and command.args)
+        if ticket.changes_goal and (reservation := _sessions[session_id].reservation):
             reservation.superseded_goal = True
     return _dispatch(ticket, deliver, refs)
 
@@ -541,6 +556,8 @@ async def send_admission(session_id, *, origin, request_id=None, refs=(), ticket
                 try:
                     yield ticket
                 except MoveWon:
+                    if ticket.changes_goal and slot.reservation:
+                        slot.reservation.superseded_goal = True
                     ticket.retrying = True
                     ticket.intercepted = True
                     raise

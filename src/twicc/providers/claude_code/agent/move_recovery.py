@@ -105,6 +105,8 @@ class Record:
 
     async def reconcile(self):
         """Return delivered, held or uncertain. Absence of a UUID proves no delivery outcome."""
+        if self.phase == "accepted":
+            return "delivered"
         if self.phase == "held":
             return "held"
         if await asyncio.to_thread(_confirmed_user_input, self.session, self.native):
@@ -142,33 +144,85 @@ class Record:
         actual = await locate_session(target, session_move_gate._live_agent(self.session))
         return actual == ("source" if project_id == self.source else "destination")
 
+    async def read_payload(self):
+        def read():
+            with _connection() as db:
+                raw, = db.execute("SELECT payload FROM inputs WHERE ticket=?", (self.ticket,)).fetchone()
+            return _decode(raw)
+        return await asyncio.to_thread(read)
+
+    async def complete(self, original_turn, cursor):
+        if original_turn:
+            from asgiref.sync import sync_to_async
+            from twicc.providers.db_writer import run_under_db_write_lock
+            await run_under_db_write_lock(lambda: sync_to_async(_settle_recovered_receipt)(self, cursor))
+        await self.forget()
+        session_move_gate.remember_recovered_ack(self.session, self.request, self.origin)
+
     async def send(self):
         from .manager import get_claude_code_agent_manager
 
         verdict = await self.reconcile()
         if verdict == "uncertain":
             raise session_move_gate.GateError("move_send_uncertain")
-        if verdict == "held":
-            def read():
-                with _connection() as db:
-                    raw, = db.execute("SELECT payload FROM inputs WHERE ticket=?", (self.ticket,)).fetchone()
-                return _decode(raw)
-            kwargs, origin = await asyncio.to_thread(read)
-            if original_turn := kwargs.get("withdrawn_turn"):
-                # The process can stop between the exact cancellation reply and
-                # marking its source receipt pending. Repeat that write safely.
-                from twicc.core.models import LogicalTurnInput
-                from twicc.providers.db_writer import run_under_db_write_lock
-                await run_under_db_write_lock(lambda: LogicalTurnInput.objects.filter(
-                    pk=self.logical, turn_id=original_turn, turn__session_id=self.session,
-                    admission_cursor=kwargs["completion_cursor"],
-                ).aupdate(status="pending"))
-            with origin_scope(origin):
-                accepted = await get_claude_code_agent_manager()._send_saved_content(self.session, kwargs, self.logical)
-            if accepted is not True:
-                raise session_move_gate.GateError("move_send_retained")
-        await self.forget()
-        session_move_gate.remember_recovered_ack(self.session, self.request, self.origin)
+        kwargs, origin = await self.read_payload()
+        original_turn, cursor = kwargs.get("withdrawn_turn"), kwargs.get("completion_cursor")
+        if verdict == "delivered":
+            await self.complete(original_turn, cursor)
+            return
+        if original_turn:
+            # Repeat the write if the process stopped after the cancellation reply
+            # and before the original receipt was marked pending.
+            from twicc.core.models import LogicalTurnInput
+            from twicc.providers.db_writer import run_under_db_write_lock
+            await run_under_db_write_lock(lambda: LogicalTurnInput.objects.filter(
+                pk=self.logical, turn_id=original_turn, turn__session_id=self.session,
+                admission_cursor=cursor,
+            ).aupdate(status="pending"))
+        manager = get_claude_code_agent_manager()
+        with origin_scope(origin):
+            accepted = await manager._send_saved_content(self.session, kwargs, self.logical)
+        if accepted is not True:
+            raise session_move_gate.GateError("move_send_retained")
+        if original_turn:
+            # Release provider admission before the durable receipt can wait.
+            # A crash at either side of the ACK still leaves a recoverable record.
+            await self.set_phase("accepted")
+            session_move_gate.remember_recovered_ack(self.session, self.request, self.origin)
+
+            async def finish_receipt():
+                from twicc.agent.exceptions import SendDeliveryError
+                try:
+                    await manager.wait_for_completion_input(self.logical)
+                except SendDeliveryError:
+                    pass
+                await self.complete(original_turn, cursor)
+            return finish_receipt
+        await self.complete(original_turn, cursor)
+
+
+def _settle_recovered_receipt(record, cursor):
+    """Repair an exact binding or terminate its wait before discarding the payload."""
+    from django.db import transaction
+    from twicc.core.models import LogicalTurn, LogicalTurnInput
+    from twicc.core.services.logical_turns import bind_turn_input
+
+    with transaction.atomic():
+        item = LogicalTurnInput.objects.filter(pk=record.logical, turn__session_id=record.session,
+                                               admission_cursor=cursor).first()
+        if item and item.status == "accepted":
+            return
+        matches = list(LogicalTurn.objects.filter(
+            session_id=record.session, provider="claude_code", first_ref__kind="claude_uuid",
+            first_ref__native_id=record.native,
+        ).values_list("pk", flat=True)[:2])
+        if len(matches) == 1:
+            if item:
+                LogicalTurnInput.objects.filter(pk=item.pk).update(turn_id=matches[0], status="accepted")
+            else:
+                bind_turn_input(token=record.logical, turn_id=str(matches[0]), admission_cursor=cursor, status="accepted")
+        elif item:
+            LogicalTurnInput.objects.filter(pk=item.pk).update(status="uncertain")
 
 
 def _confirmed_user_input(session_id, native_uuid):
@@ -246,8 +300,9 @@ async def restore():
     for session, destination in fences:
         session_move_gate.restore_location_fence(session, destination)
     for record in records:
-        if record.phase != "held" and await asyncio.to_thread(_confirmed_user_input, record.session, record.native):
-            await record.forget()
-            session_move_gate.remember_recovered_ack(record.session, record.request, record.origin)
+        if record.phase == "accepted" or (record.phase != "held" and await asyncio.to_thread(
+                _confirmed_user_input, record.session, record.native)):
+            kwargs, _ = await record.read_payload()
+            await record.complete(kwargs.get("withdrawn_turn"), kwargs.get("completion_cursor"))
         else:
             session_move_gate.restore_native(record)

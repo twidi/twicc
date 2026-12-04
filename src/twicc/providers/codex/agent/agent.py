@@ -2718,12 +2718,13 @@ class CodexAgent(BaseAgent):
             if physical_turn and physical_turn != reservation.boundary:
                 raise GateError("move_changed")
 
-    async def resume_move_goal(self, paused):
+    async def resume_move_goal(self, reservation):
         """Restore the exact paused goal only while its native identity still matches."""
-        revision, paused_goal = paused
+        revision, paused_goal = reservation.paused_goal
         async with self._goal_change_lock:
             goal = await self._thread.goal_get()
-            if (self._goal_revision != revision or goal is None or goal.status != ThreadGoalStatus.paused
+            if (reservation.superseded_goal or self._goal_revision != revision
+                    or goal is None or goal.status != ThreadGoalStatus.paused
                     or (goal.created_at, goal.objective, goal.token_budget)
                     != (paused_goal.created_at, paused_goal.objective, paused_goal.token_budget)):
                 return

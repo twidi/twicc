@@ -2515,6 +2515,9 @@ class ClaudeCodeAgent(BaseAgent):
         item = self._completion_inputs.pop(token, None)
         if item is None:
             return
+        receipt = self._completion_input_receipts.get(token)
+        if receipt is not None and receipt.done():
+            self._completion_input_receipts.pop(token)
         delivery.kwargs["completion_cursor"] = item.admission_cursor
         self._completion_durable_inputs.pop(token, None)
         ref = self._timeline_input_refs.pop(token, None)

@@ -469,3 +469,176 @@ async def test_ambiguous_native_handoff_only_reconciles_exact_uuid(live, monkeyp
     assert not gate.held_sends("s")
     assert gate.browser_acknowledged("s", "r")
     provider_send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timing", ["before_reserve", "during_goal_read"])
+async def test_goal_clear_fences_native_reactivation_at_command_admission(live, timing):
+    from unittest.mock import AsyncMock, Mock
+    from twicc.asgi import WSConsumer
+    from twicc.providers.codex.agent.agent import CodexAgent, ThreadGoalStatus
+
+    goal = SimpleNamespace(status=ThreadGoalStatus.paused, created_at=1, objective="old", token_budget=42)
+    reading, release_read = asyncio.Event(), asyncio.Event()
+    async def read_goal():
+        reading.set()
+        await release_read.wait()
+        return goal
+
+    class GoalAgent:
+        resume_move_goal = CodexAgent.resume_move_goal
+
+    agent = live[0] = GoalAgent()
+    agent._goal_change_lock = asyncio.Lock()
+    agent._goal_revision = 0
+    agent._thread = SimpleNamespace(goal_get=read_goal, set_automatic_goal_status=AsyncMock())
+    agent._goal_monitor = SimpleNamespace(command_done=asyncio.Event())
+    agent._turn_task = SimpleNamespace(done=lambda: False)
+    agent._set_state = Mock()
+    agent._notify_state_change = AsyncMock()
+    ws = WSConsumer()
+    body = {"session_id": "s", "project_id": "source", "text": "/goal clear", "request_id": "clear"}
+    ws._send_message_in_lane = AsyncMock()
+    async with send_lane("s"):
+        if timing == "before_reserve":
+            await ws._handle_send_message(body)
+            await asyncio.sleep(0)
+        move = gate.reserve("s", "move")
+        move.paused_goal = (0, goal)
+        finish = asyncio.create_task(gate.finish(move, "success"))
+        if timing == "during_goal_read":
+            await asyncio.wait_for(reading.wait(), 1)
+            await ws._handle_send_message(body)
+        release_read.set()
+        await finish
+    await wait_for_send_barrier("s")
+    agent._thread.set_automatic_goal_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fence_write_failure_releases_reservation_and_allows_reconciliation(live, monkeypatch):
+    import sqlite3
+    from unittest.mock import AsyncMock
+    from twicc.providers.claude_code.agent import move_recovery
+
+    move = gate.reserve("s", "move", destination_project_id="destination")
+    retained = asyncio.create_task(deliver([], ["destination"], "first"))
+    await asyncio.sleep(0)
+    with monkeypatch.context() as failing:
+        failing.setattr(move_recovery, "save_location_fence",
+                        AsyncMock(side_effect=sqlite3.OperationalError("disk full")))
+        with pytest.raises(gate.GateError, match="move_recovery_unavailable"):
+            await gate.finish(move, "failed", location_known=False)
+    assert gate.unconfirmed_destination("s") == "destination"
+    assert len(gate.held_sends("s")) == 1
+    with pytest.raises(gate.GateError, match="move_location_unconfirmed"):
+        gate.new_ticket("s", "browser")
+    retry = gate.reserve("s", "retry", destination_project_id="destination")
+    monkeypatch.setattr(gate, "_project", AsyncMock(return_value="destination"))
+    assert retry.reconciliation_required
+    assert await gate.confirm_location(retry, "destination", policy_confirmed=True)
+    await gate.finish(retry, "success")
+    await asyncio.wait_for(retained, 1)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("exact_turn", [False, True])
+@pytest.mark.parametrize("recovery_path", ["restart", "explicit", "ack_before_bind"])
+def test_restart_after_native_receipt_before_logical_bind(live, tmp_path, monkeypatch, exact_turn, recovery_path):
+    import time
+    from uuid import uuid4
+    from unittest.mock import AsyncMock, Mock
+    import orjson
+    from django.utils import timezone
+    from twicc.cli import _wait_reply
+    from twicc.core.models import LogicalTurn, LogicalTurnInput, Project, Session
+    from twicc.providers.claude_code.agent import move_recovery
+    from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
+    from twicc.providers.claude_code.agent.move_boundary import Delivery
+    from twicc.request_origin import UI_ORIGIN
+
+    source = Project.objects.create(id="source", directory=str(tmp_path))
+    sid, token = str(uuid4()), str(uuid4())
+    session = Session.objects.create(id=sid, project=source, provider="claude_code", storage_incarnation=str(uuid4()))
+    def turn(position, ref):
+        return LogicalTurn.objects.create(id=uuid4(), run_id=uuid4(), ordinal=1, session_id=sid, position=position,
+            provider="claude_code", first_ref=ref, source_floor=0, storage_incarnation=session.storage_incarnation,
+            history_epoch=session.history_epoch, opened_at=timezone.now(), closed_at=timezone.now(), outcome="ended")
+    original = turn(1, None)
+    destination = turn(2, {"kind": "claude_uuid", "native_id": "replacement", "turn_id": None} if exact_turn else None)
+    row = LogicalTurnInput.objects.create(id=token, turn=original, admission_cursor=17, status="pending")
+    transcript = tmp_path / "source" / (sid + ".jsonl")
+    transcript.parent.mkdir()
+    transcript.write_bytes(orjson.dumps({"type": "user", "uuid": "replacement", "sessionId": sid}) + b"\n")
+    monkeypatch.setattr(move_recovery, "claude_projects_dir", lambda: tmp_path)
+    manager = get_claude_code_agent_manager()
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(manager, "_send_saved_content", send)
+    async def crash():
+        monkeypatch.setattr("twicc.providers.db_writer._db_write_lock", asyncio.Lock())
+        monkeypatch.setattr("twicc.providers.db_writer._db_writer_stop_event", asyncio.Event())
+        reservation = gate.reserve(sid, "move", destination_project_id="destination")
+        agent = SimpleNamespace(project_id="source", _completion_persist_callback=Mock(),
+                                _completion_inputs={token: SimpleNamespace(turn_id=original.id, admission_cursor=17)})
+        delivery = Delivery("original", token, 0, {"text": "once"}, UI_ORIGIN, "request", "drop")
+        record = await move_recovery.prepare(agent, reservation, delivery)
+        if recovery_path == "ack_before_bind":
+            async def accept(*_):
+                await record.set_phase("sending", "replacement")
+                return True
+            send.side_effect = accept
+            waiting = asyncio.Event()
+            async def wait_receipt(_):
+                waiting.set()
+                await asyncio.Future()
+            monkeypatch.setattr(manager, "wait_for_completion_input", wait_receipt)
+            await record.set_phase("held")
+            gate.retain_native(sid, record.request, record.origin, record.send, recovery=record)
+            await gate.finish(reservation, "success")
+            await asyncio.wait_for(waiting.wait(), 1)
+            await asyncio.wait_for(wait_for_send_barrier(sid), 1)
+            tasks = list(gate._native_tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            send.assert_awaited_once()
+            send.reset_mock()
+        else:
+            await record.set_phase("sending", "replacement")
+        gate._sessions.clear()
+        if recovery_path == "explicit":
+            await record.send()
+        else:
+            await move_recovery.restore()
+    asyncio.run(crash())
+    row.refresh_from_db()
+    send.assert_not_awaited()
+    assert not gate.held_sends(sid)
+    assert row.admission_cursor == 17
+    if exact_turn:
+        assert row.status == "accepted" and row.turn_id == destination.id
+    else:
+        wait = _wait_reply._SessionWait(sid, 17, started=time.monotonic(), twicc_pid=None,
+                                        want_text=True, wait_token=token)
+        assert wait.step()["outcome"] == "wait_failed"
+
+
+@pytest.mark.asyncio
+async def test_goal_replacement_already_in_provider_admission_can_resume(live):
+    from unittest.mock import AsyncMock
+
+    class GoalAgent:
+        resume_move_goal = AsyncMock()
+    agent = live[0] = GoalAgent()
+    entered, finish_command = asyncio.Event(), asyncio.Event()
+    async def replace_goal():
+        entered.set()
+        await finish_command.wait()
+    sent = asyncio.create_task(gate.dispatch("s", replace_goal, origin="browser", text="/goal replacement"))
+    await entered.wait()
+    move = gate.reserve("s", "move")
+    finish_command.set()
+    await sent
+    move.paused_goal = ("replacement",)
+    await gate.finish(move, "success")
+    agent.resume_move_goal.assert_awaited_once()
