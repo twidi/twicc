@@ -225,6 +225,26 @@ test('a detached rail row shows its project mark even with its spawner project',
     assert.notEqual(rows.find(r => r.session.id === 'b').groupId, 'a')
 })
 
+test('moving an active session moves its rail branch and collapsed activity', () => {
+    const sessions = {
+        a: s('a', 1), b: s('b', 1, { spawned_by: 'a' }), c: s('c', 1, { spawned_by: 'b' }), d: s('d', 1),
+    }
+    const processStates = { c: proc(30, { state: 'assistant_turn', spawn_ancestors: ['b', 'a'] }) }
+    const rows = collapsed => select({ sessions, processStates, collapsed })
+
+    assert.equal(rows([])[0].groupId, 'a')
+    assert.deepEqual(ids(rows(['a', 'd'])), ['a'])
+    assert.equal(rows(['a'])[0].cumulative.processCount, 1)
+    assert.deepEqual(ids(rows(['b'])[0].activeDescendants), ['c'])
+
+    sessions.c.sidebar_parent_id = 'd'
+    assert.equal(rows([])[0].groupId, 'd')
+    const collapsed = rows(['a', 'b', 'd'])
+    assert.deepEqual(ids(collapsed), ['d'])
+    assert.equal(collapsed[0].cumulative.processCount, 1)
+    assert.deepEqual(ids(collapsed[0].activeDescendants), ['c'])
+})
+
 test('a collapsed node exposes the unread children with a shell as unread background work', () => {
     const sessions = { p: s('p', 1), c: s('c', 1, { spawned_by: 'p', ...unreadSession }) }
     const shell = { background_work_in_progress: { subagents: 0, shells: 1, monitors: 0, scheduled_wakeup_at: null, goal: false } }

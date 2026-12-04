@@ -8,6 +8,8 @@ import { retainSessionArray, resolveSessionScope } from '../../../utils/sessionL
 import { retainIds } from '../../../utils/retain.js'
 import { getSessionCutoffMs } from '../../../utils/sessions.js'
 import { jsonValuesEqual } from '../../../utils/jsonValuesEqual.js'
+import { rowReadPredatesRemoval } from '../../../utils/rootRowsReread.js'
+import { mergeSidebarPlacement } from '../../../utils/sidebarPlacement.js'
 import * as workspaceIds from '../../../utils/workspaceIds.js'
 import * as treeRootWindows from '../../../utils/treeRootWindows.js'
 // Execute the production request registration, merge, loading flag, and finally ordering.
@@ -18,8 +20,9 @@ const createStoreActions = new Function('sessionsLoadInFlight', 'syncBaseline', 
     `return { ${storeSource.slice(storeStart, storeEnd)} }`)
 const updateStart = storeSource.indexOf('        updateSession(session)')
 const updateEnd = storeSource.indexOf('        /**', updateStart)
-const updateActions = new Function('getSessionCutoffMs', 'markAgentIdle', 'jsonValuesEqual',
-    `return { ${storeSource.slice(updateStart, updateEnd)} }`)(getSessionCutoffMs, () => {}, jsonValuesEqual)
+const updateDeps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, rowReadPredatesRemoval, mergeSidebarPlacement }
+const updateActions = new Function(...Object.keys(updateDeps),
+    `return { ${storeSource.slice(updateStart, updateEnd)} }`)(...Object.values(updateDeps))
 // The animation-frame globals of a test: the originals are saved at its first
 // mount and restored after its last unmount, so the globals end exactly as they
 // started even with several mounts per test (`t.after` runs its hooks in FIFO order).

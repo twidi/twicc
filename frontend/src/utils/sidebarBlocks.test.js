@@ -858,6 +858,34 @@ test('a removed session leaves Active elsewhere at once', () => {
     }
 })
 
+test('manual ancestry extends the scoped natural block like spawn ancestry', () => {
+    function setupBranch(field) {
+        return setup({ prepare(state) {
+            addRoot(state, 'middle', 'p8')
+            state.sessions.middle[field] = ID.ancestor
+            state.sessions[ID.child].spawned_by = null
+            state.sessions[ID.child][field] = 'middle'
+        } })
+    }
+
+    for (const scope of [...SCOPES, ALL]) {
+        const spawned = setupBranch('spawned_by')
+        const grouped = setupBranch('sidebar_parent_id')
+        const tree = { showAsTree: true }
+        const spawnView = mountView(spawned, scope, tree)
+        const manualView = mountView(grouped, scope, tree)
+        assertSameBlocks(manualView.blocks.value, spawnView.blocks.value, scope)
+        assert.ok(ids(manualView.blocks.value.natural).includes(ID.ancestor), scope)
+        assert.equal(ids(manualView.blocks.value.natural).includes('middle'), scope === ALL, scope)
+
+        grouped.state.sessions.middle.hidden = true
+        spawned.state.sessions.middle.hidden = true
+        assertSameBlocks(manualView.blocks.value, spawnView.blocks.value, `${scope}: hidden middle`)
+        assert.ok(!ids(manualView.blocks.value.natural).includes(ID.ancestor), scope)
+        assert.ok(!ids(manualView.blocks.value.natural).includes('middle'), scope)
+    }
+})
+
 test('a selected subagent is never extra', () => {
     for (const scope of SCOPES) {
         const context = setup()

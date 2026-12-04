@@ -113,9 +113,9 @@ test('handleMenuSelect branches call the store action after the ephemeral guard'
     assert.match(source, /if \(action === 'rename'\) \{\s*openRenameDialog\(session\)\s*\} else if \(action === 'detach-tree'\) \{\s*store\.setSessionTreeDetached\(session\.project_id, session\.id, true\)\s*\.catch\(error => console\.error\('Failed to update the tree detachment', error\)\)\s*\} else if \(action === 'attach-tree'\) \{\s*store\.setSessionTreeDetached\(session\.project_id, session\.id, false\)\s*\.catch\(error => console\.error\('Failed to update the tree detachment', error\)\)/)
 })
 
-test('store action setSessionTreeDetached is optimistic, patches and rolls back', () => {
+test('detach and manual parenting use the shared confirmed placement request', () => {
     const data = readFileSync(new URL('../../../stores/data.js', import.meta.url), 'utf8')
-    assert.match(data, /async setSessionTreeDetached\(projectId, sessionId, value\) \{\s*\/\/ Optimistic update\s*const session = this\.sessions\[sessionId\]\s*const oldValue = session\?\.tree_detached\s*if \(session\) \{\s*session\.tree_detached = value\s*\}/)
-    assert.match(data, /body: JSON\.stringify\(\{ tree_detached: value \}\)/)
-    assert.match(data, /this\.updateSessionFromServer\(\{ id: sessionId, \.\.\.updatedSession \}, \{ requestStartedAt \}\)\s*\} catch \(error\) \{\s*\/\/ Rollback on error\s*if \(session && oldValue !== undefined\) \{\s*session\.tree_detached = oldValue\s*\}\s*throw error/)
+    assert.match(data, /setSessionTreeDetached\(projectId, sessionId, value\) \{\s*return this\._patchSessionPlacement\(projectId, sessionId, \{ tree_detached: value \}\)\s*\}/)
+    assert.match(data, /setSessionSidebarParent\(projectId, sessionId, parentId\) \{\s*return this\._patchSessionPlacement\(projectId, sessionId, \{ sidebar_parent_id: parentId \}\)\s*\}/)
+    assert.match(data, /async _patchSessionPlacement\(projectId, sessionId, patch\) \{[\s\S]*?body: JSON\.stringify\(patch\)[\s\S]*?this\.updateSessionFromServer\([^\n]*\{ requestStartedAt \}\)/)
 })

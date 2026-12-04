@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs'
 import { createPinia, defineStore } from 'pinia'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
-import { noteRowRead } from '../utils/rootRowsReread.js'
+import { noteRowRead, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
+import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
 import { recordedCostsFor, resetStatisticsCosts, rowCosts } from '../utils/statisticsCosts.js'
 import { createStatisticsRefresh } from '../composables/statisticsRefresh.js'
@@ -49,7 +50,8 @@ function fixture({ sessions = {}, localSessions = {}, agentLoaded = {}, staleSub
     })
     const subagentChangeTimes = moduleValue('subagentChangeTimes')
     const subagentRowReads = moduleValue('subagentRowReads')
-    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, jsonValuesEqual, noteUnavailableReasonUpdate,
+    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement,
+        jsonValuesEqual, noteUnavailableReasonUpdate,
         recordedCostsFor, rowCosts, apiFetch, createStatisticsRefresh,
         SUBAGENT_CHANGE_MEMORY_MS: MEMORY_MS, SUBAGENT_ROW_READS_MAX: READS_MAX, subagentChangeTimes, subagentRowReads }
     const names = ['updateSession', 'async refreshSessionRecord', 'refreshSubagentRows', '_noteSessionEntered',

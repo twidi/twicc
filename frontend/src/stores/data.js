@@ -110,7 +110,8 @@ import { randomHexFromUUID } from '../utils/uploads/ids'
 import { generateUUID } from '../utils/crypto'
 import { debounce } from '../utils/debounce'
 import { apiFetch } from '../utils/api'
-import { noteRowRead, rereadRootRows } from '../utils/rootRowsReread.js'
+import { noteRowRead, noteRowRemoval, rereadRootRows, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
+import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { applySessionMuteOnUserTurn } from '../utils/sessionMute'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
 import { syncBaseline } from '../utils/syncBaseline'
@@ -1968,6 +1969,7 @@ export const useDataStore = defineStore('data', {
             // When lifecycle timestamps change, clean up stale synthetic process states
             // for child agents that predate the new cutoff
             const prev = this.sessions[session.id]
+            session = mergeSidebarPlacement(prev, session)
             const startedAt = Object.hasOwn(session, 'last_started_at') ? session.last_started_at : prev?.last_started_at
             const stoppedAt = Object.hasOwn(session, 'last_stopped_at') ? session.last_stopped_at : prev?.last_stopped_at
             const parentId = Object.hasOwn(session, 'parent_session_id') ? session.parent_session_id : prev?.parent_session_id
@@ -2040,6 +2042,7 @@ export const useDataStore = defineStore('data', {
         // The start time is also noted per row (`noteRowRead`): a reconnect reads
         // again the root rows not read since (`rereadRootRowsReadBefore`).
         updateSessionFromServer(session, { requestStartedAt } = {}) {
+            if (rowReadPredatesRemoval(session.id, requestStartedAt)) return
             const recorded = requestStartedAt != null ? recordedCostsFor(session.id, requestStartedAt) : null
             this.updateSession({ ...session, ...(recorded ? rowCosts(recorded) : {}), draft: false })
             if (requestStartedAt != null) noteRowRead(session.id, requestStartedAt)
@@ -2089,6 +2092,7 @@ export const useDataStore = defineStore('data', {
          * @param {string} sessionId
          */
         removeSession(sessionId) {
+            noteRowRemoval(sessionId)
             this.reconcileAsyncQuestionExistence([sessionId]).catch(error => console.warn('Failed to check removed session:', error))
             this.unloadSession(sessionId)
             if (dropsProcessStateOnRemoval(this.processStates, sessionId)) {
@@ -3172,17 +3176,26 @@ export const useDataStore = defineStore('data', {
                 return this.sessions[sessionId]
             }
             try {
-                const requestStartedAt = performance.now()
-                const response = await fetch(`/api/sessions/${sessionId}/`)
-                if (response.status === 404) {
-                    return null
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const requestStartedAt = performance.now()
+                    const response = await fetch(`/api/sessions/${sessionId}/`)
+                    const notFound = response.status === 404
+                    if (!response.ok && !notFound) {
+                        throw localUiError('session.data.errors.session', { status: response.status })
+                    }
+                    const session = notFound ? null : await response.json()
+                    // The sidebar caches a 404. Retry when a removal could have made
+                    // either a row or a 404 obsolete, unless a newer row is already here.
+                    if (rowReadPredatesRemoval(sessionId, requestStartedAt)) {
+                        const current = this.sessions[sessionId]
+                        if (current) return current
+                        continue
+                    }
+                    if (notFound) return null
+                    this.updateSessionFromServer(session, { requestStartedAt })
+                    return this.sessions[session.id]
                 }
-                if (!response.ok) {
-                    throw localUiError('session.data.errors.session', { status: response.status })
-                }
-                const session = await response.json()
-                this.updateSessionFromServer(session, { requestStartedAt })
-                return this.sessions[session.id]
+                throw new Error('Session visibility changed during both reads')
             } catch (error) {
                 console.error(`Failed to load session ${sessionId}:`, error)
                 throw error
@@ -7523,43 +7536,50 @@ export const useDataStore = defineStore('data', {
          * @param {string} projectId - The project ID
          * @param {string} sessionId - The session ID
          * @param {boolean} value - True to detach, false to reattach
+         * @returns {Promise<Object>} The confirmed session row
          * @throws {Error} If the update fails
          */
-        async setSessionTreeDetached(projectId, sessionId, value) {
-            // Optimistic update
-            const session = this.sessions[sessionId]
-            const oldValue = session?.tree_detached
+        setSessionTreeDetached(projectId, sessionId, value) {
+            return this._patchSessionPlacement(projectId, sessionId, { tree_detached: value })
+        },
 
-            if (session) {
-                session.tree_detached = value
-            }
+        /**
+         * Set or clear a manual sidebar parent.
+         * @param {string} projectId - The source project ID
+         * @param {string} sessionId - The source session ID
+         * @param {string|null} parentId - The target session ID, or null to restore default placement
+         * @returns {Promise<Object>} The confirmed session row
+         * @throws {Error} If the update fails
+         */
+        setSessionSidebarParent(projectId, sessionId, parentId) {
+            return this._patchSessionPlacement(projectId, sessionId, { sidebar_parent_id: parentId })
+        },
 
+        /** Apply a placement change after the server confirms it. */
+        async _patchSessionPlacement(projectId, sessionId, patch) {
+            const requestStartedAt = performance.now()
+            let response, row
             try {
-                const requestStartedAt = performance.now()
-                const response = await apiFetch(
+                response = await apiFetch(
                     `/api/projects/${projectId}/sessions/${sessionId}/`,
                     {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ tree_detached: value })
+                        body: JSON.stringify(patch),
                     }
                 )
-
-                if (!response.ok) {
-                    const data = await response.json()
-                    throw remoteUiError(data, data.error || i18n.global.t('session.data.errors.updateSession'))
-                }
-
-                const updatedSession = await response.json()
-                this.updateSessionFromServer({ id: sessionId, ...updatedSession }, { requestStartedAt })
-
-            } catch (error) {
-                // Rollback on error
-                if (session && oldValue !== undefined) {
-                    session.tree_detached = oldValue
-                }
-                throw error
+                row = await response.json()
+            } catch {
+                throw localUiError('session.data.errors.updateSession')
             }
+            if (!response.ok) {
+                const error = remoteUiError(row)
+                throw error.uiMessage ? error : localUiError('session.data.errors.updateSession')
+            }
+            if (this.sessions[sessionId]) {
+                this.updateSessionFromServer(row, { requestStartedAt })
+            }
+            return row
         },
 
         /**

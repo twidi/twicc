@@ -5,7 +5,7 @@ import { remoteUiMessage } from '../i18n/remoteMessages.js'
 import { useSummariesStore } from '../stores/summaries'
 import { handleAgentEvent } from '../utils/agentLinkIndex'
 import { isLaunchedEphemeral } from '../utils/ephemeralSessions'
-import { noteRowFrame } from '../utils/rootRowsReread.js'
+import { noteRowFrame, noteRowRemoval } from '../utils/rootRowsReread.js'
 // frontend/src/composables/useWebSocket.js
 
 import { ref, watch, h, defineAsyncComponent, onScopeDispose } from 'vue'
@@ -1408,6 +1408,8 @@ export function useWebSocket() {
                 // rather than the client inferring it from an absence.
                 for (const id of msg.session_ids || []) {
                     if (store.getSession(id)) store.removeSession(id)
+                    // A read may still be in flight for a row absent from the store.
+                    else noteRowRemoval(id)
                 }
                 break
             case 'mcp_updated':

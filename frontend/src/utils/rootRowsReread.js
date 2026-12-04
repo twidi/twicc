@@ -34,6 +34,9 @@ export const ROOT_ROWS_PER_READ = 1000
 const readStartedAt = new Map()
 // sessionId -> `performance.now()` at the arrival of its latest `session_updated` frame.
 const frameArrivedAt = new Map()
+// Keep removal times for the life of the page. A pending list can contain a
+// removed row even after the row reappears or the reconnect prunes other notes.
+const removedAt = new Map()
 
 /**
  * Note that a REST read of a session row, started at `startedAt`, was merged.
@@ -53,10 +56,21 @@ export function noteRowFrame(sessionId, arrivedAt = performance.now()) {
     frameArrivedAt.set(sessionId, arrivedAt)
 }
 
-/** Forget every noted read and frame (tests). */
+/** Note that the server removed a row. */
+export function noteRowRemoval(sessionId) {
+    removedAt.set(sessionId, performance.now())
+}
+
+/** Skip reads started before a removal, even when both share one clock tick. */
+export function rowReadPredatesRemoval(sessionId, requestStartedAt) {
+    return requestStartedAt != null && requestStartedAt <= removedAt.get(sessionId)
+}
+
+/** Forget every noted read, frame and removal (tests). */
 export function resetRowReads() {
     readStartedAt.clear()
     frameArrivedAt.clear()
+    removedAt.clear()
 }
 
 /** Drop the notes of the rows that left the store. */

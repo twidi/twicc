@@ -10,11 +10,12 @@ import { unreadBackgroundKind } from './backgroundWork.js'
 export const isParticipant = (session) => !session.ephemeral && !session.draft
 
 /**
- * Id of the session's parent in the tree: its spawner, unless the session is
- * detached (then it is a root of the tree and nothing above it is walked).
+ * Id of the session's parent in the sidebar: the manual parent takes precedence.
+ * A deletion fallback or explicit detachment stops the walk at this session.
  */
 export function treeParentId(session) {
-    return session.tree_detached ? null : session.spawned_by || null
+    if (session.sidebar_parent_id != null) return session.sidebar_parent_id
+    return session.sidebar_tree_root || session.tree_detached ? null : session.spawned_by || null
 }
 
 /** A session that can never be a tree ancestor nor give a hint. */

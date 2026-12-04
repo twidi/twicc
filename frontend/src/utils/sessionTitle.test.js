@@ -7,7 +7,8 @@ import { reactive, watch, nextTick } from 'vue'
 import { getSessionCutoffMs } from './sessions.js'
 import { jsonValuesEqual } from './jsonValuesEqual.js'
 import { recordedCostsFor, rowCosts } from './statisticsCosts.js'
-import { noteRowRead } from './rootRowsReread.js'
+import { noteRowRead, rowReadPredatesRemoval } from './rootRowsReread.js'
+import { mergeSidebarPlacement } from './sidebarPlacement.js'
 
 const title = await import('./sessionTitle.js').catch(() => ({}))
 const enabled = { titleAutoApply: true, titleGenerationEnabled: true }
@@ -190,10 +191,10 @@ test('renameSession sends a real PATCH even when the current title is unchanged'
     const updateCode = data.slice(updateStart, data.indexOf('        /**', updateStart))
     const requests = []
     const actions = new Function('apiFetch', 'getSessionCutoffMs', 'markAgentIdle', 'jsonValuesEqual', 'recordedCostsFor', 'rowCosts',
-        'noteRowRead', `return { ${code} ${updateCode} }`)(async (url, options) => {
+        'noteRowRead', 'rowReadPredatesRemoval', 'mergeSidebarPlacement', `return { ${code} ${updateCode} }`)(async (url, options) => {
         requests.push([url, options.method, JSON.parse(options.body)])
         return { ok: true, json: async () => ({ title: 'Current', title_origin: 'user' }) }
-    }, getSessionCutoffMs, () => {}, jsonValuesEqual, recordedCostsFor, rowCosts, noteRowRead)
+    }, getSessionCutoffMs, () => {}, jsonValuesEqual, recordedCostsFor, rowCosts, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement)
     const store = { ...actions, sessions: { s: { title: 'Current', title_origin: 'auto' } },
         localState: { agentRunStates: {}, sessions: {} }, $patch(apply) { apply(this) },
         _hydrateSessionLayoutFromPersisted() {}, tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},

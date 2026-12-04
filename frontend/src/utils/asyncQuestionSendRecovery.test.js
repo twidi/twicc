@@ -7,6 +7,7 @@ import * as questions from './asyncQuestions.js'
 import * as storage from './draftStorage.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
 import { setAttachmentPayloadFields, sendComposerMessage, snapshotAttachments, snapshotAttachmentRefs } from './composerAttachments.js'
+import { noteRowRemoval } from './rootRowsReread.js'
 import { SYNTHETIC_ITEM } from '../constants.js'
 
 const record = (id, bucket = 'b1') => ({ id, bucket, sessionId: 's', position: 0, name: `${id}.png`, size: 3, mimeType: 'image/png', kind: 'image' })
@@ -709,7 +710,7 @@ it('session_removed production action probes existence and preserves hidden sess
     h.state.reconcileAsyncQuestionExistence = ids => { checked = probe(ids); return checked }
     h.state.unloadSession = () => {}
     h.state.removeMruSession = () => {}
-    Object.assign(h.state, storeActions({ dropsProcessStateOnRemoval: () => false }, ['removeSession']))
+    Object.assign(h.state, storeActions({ dropsProcessStateOnRemoval: () => false, noteRowRemoval }, ['removeSession']))
     h.state.removeSession('s')
     await checked
     assert.equal(h.state.sessions.s, undefined)

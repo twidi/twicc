@@ -461,6 +461,33 @@ test('extension does not cross a hidden middle session', () => {
     assert.deepEqual(extend([root], [root, mid, leaf]), [])
 })
 
+test('manual ancestry uses the same filter traversal, hints and project marks as spawn ancestry', () => {
+    const root = s('root')
+    for (const field of ['spawned_by', 'sidebar_parent_id']) {
+        const mid = s('mid', { [field]: 'root', project_id: 'other' })
+        const leaf = s('leaf', { [field]: 'mid' })
+        const inScope = session => session.project_id === 'p'
+        assert.deepEqual(extend([leaf], [root, mid, leaf], { inScope }), ['root'], field)
+        const filtered = build([root, leaf], [mid])
+        assert.equal(parent(filtered, 'leaf'), 'root', field)
+        assert.equal(hint(filtered, 'leaf'), null, field)
+        assert.equal(sharesProjectWithParent(filtered, 'leaf'), true, field)
+
+        assert.equal(sharesProjectWithParent(build([root, mid, leaf]), 'leaf'), false, field)
+        const hinted = build([leaf], [mid, root])
+        assert.equal(parent(hinted, 'leaf'), null, field)
+        assert.equal(hint(hinted, 'leaf'), 'mid', field)
+        assert.deepEqual(findMissingAncestorIds([leaf], lookupOf([leaf, mid]), new Set()), ['root'], field)
+
+        const hidden = { ...mid, hidden: true }
+        assert.deepEqual(extend([leaf], [root, hidden, leaf], { inScope }), [], field)
+        assert.deepEqual(extend([root], [root, hidden, leaf], { inScope }), [], field)
+        const blocked = build([root, leaf], [hidden])
+        assert.equal(parent(blocked, 'leaf'), null, field)
+        assert.equal(hint(blocked, 'leaf'), null, field)
+    }
+})
+
 test('extension does not cross a draft or ephemeral middle session', () => {
     for (const flag of [{ draft: true }, { ephemeral: true }]) {
         const root = s('root'), mid = s('mid', { spawned_by: 'root', ...flag })
@@ -590,6 +617,17 @@ test('treeParentId: attached, detached and no spawner', () => {
     assert.equal(treeParentId(s('b', { spawned_by: 'a' })), 'a')
     assert.equal(treeParentId(s('b', { spawned_by: 'a', tree_detached: true })), null)
     assert.equal(treeParentId(s('b')), null)
+})
+
+test('manual parent wins and deletion fallback is a root', () => {
+    const child = s('child', { spawned_by: 'spawner' })
+    assert.equal(treeParentId(child), 'spawner')
+    assert.equal(treeParentId({ ...child, sidebar_parent_id: 'manual' }), 'manual')
+    assert.equal(treeParentId({ ...child, sidebar_parent_id: 'manual', tree_detached: true }), 'manual')
+    assert.equal(treeParentId({ ...child, sidebar_parent_id: 'manual', sidebar_tree_root: true }), 'manual')
+    assert.equal(treeParentId({ ...child, sidebar_parent_id: null, sidebar_tree_root: true }), null)
+    assert.equal(treeParentId({ ...child, tree_detached: true }), null)
+    assert.equal(treeParentId(s('independent')), null)
 })
 
 test('detached child is a root with no hint and its spawner has no child', () => {

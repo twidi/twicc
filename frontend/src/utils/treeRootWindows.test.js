@@ -14,6 +14,7 @@ import { sessionSortComparator } from './sessionSort.js'
 import { getTreeRootWindows, nextRootWindows, collectProcessInputs, processAncestry, NO_ROOT_WINDOWS } from './treeRootWindows.js'
 import { observeStageRuns } from './stageRuns.js'
 import { computeSidebarSessionBlocks } from './sidebarSessions.js'
+import { descendantActiveProcessStates } from './orchestrationActivity.js'
 import { isSessionUnread } from './sessions.js'
 import { buildSidebarState, createFixtureStores, applyStep, FIXTURE_IDS, FIXTURE_SCOPES,
     FIXTURE_UPDATE_SEQUENCE } from '../../tests/helpers/sidebarFixture.js'
@@ -60,6 +61,38 @@ function leaderWorld({ workers = ['A', 'B'], rStartedAt = T(150) } = {}) {
     w.start('R', rStartedAt)
     return { ...w, ids: ['L', ...workers, 'R'] }
 }
+
+test('moving a live process changes sidebar windows but preserves orchestration ancestry', async () => {
+    const w = world()
+    const ids = ['A', 'B', 'C', 'D']
+    w.session('A')
+    w.session('B', { spawned_by: 'A' })
+    w.session('C', { spawned_by: 'B' })
+    w.session('D')
+    w.start('C', T(200), { spawn_ancestors: ['B', 'A'] })
+    await flush()
+    assert.deepEqual(w.activeRoots(w.tree(ids)), ['A'])
+    assert.equal(w.key('A'), T(200))
+    assert.equal(w.key('B'), T(200))
+    assert.equal(w.key('D'), undefined)
+
+    w.state.sessions.C.sidebar_parent_id = 'D'
+    await flush()
+    const moved = w.tree(ids)
+    assert.deepEqual(w.activeRoots(moved), ['D'])
+    assert.equal(moved.nodes.get('C').parentId, 'D')
+    assert.equal(moved.nodes.get('A').effective.active, false)
+    assert.equal(moved.nodes.get('B').effective.active, false)
+    assert.equal(w.key('A'), undefined)
+    assert.equal(w.key('B'), undefined)
+    assert.equal(w.key('D'), T(200))
+
+    const { processStates, sessions } = w.state
+    assert.deepEqual(processStates.C.spawn_ancestors, ['B', 'A'])
+    assert.deepEqual(descendantActiveProcessStates(processStates, sessions, 'A'), [processStates.C])
+    assert.deepEqual(descendantActiveProcessStates(processStates, sessions, 'B'), [processStates.C])
+    assert.deepEqual(descendantActiveProcessStates(processStates, sessions, 'D'), [])
+})
 
 // --- 1. A worker start or restart does not move the leader ---
 

@@ -8,6 +8,7 @@ import {
 } from '../utils/agentLinkIndex.js'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { metricsCosts, recordStatisticsCosts, recordedCostsFor, resetStatisticsCosts, rowCosts } from '../utils/statisticsCosts.js'
 import { withAutoDenyDeadlines } from '../utils/autoDeny.js'
 import { createVisualItemsViews } from '../utils/visualItemsViews.js'
@@ -68,7 +69,7 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         sweepPendingRequestDrafts: async () => {}, liveDraftKey: (a, b) => `${a}:${b}`, getToolHelpers: () => null,
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
-        applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts,
+        applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts, mergeSidebarPlacement,
         metricsCosts, patchAgentCosts, midTurnOrphanTimers: new Map(),
         writeWorkingTools: new Function('isLaunchedEphemeral', 'jsonValuesEqual', `${writeWorkingToolsSource}; return writeWorkingTools`)(() => false, jsonValuesEqual),
         ...overrides,

@@ -5,11 +5,12 @@ import { createPinia, defineStore } from 'pinia'
 import { computed, nextTick, watch } from 'vue'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
 const start = source.indexOf('        updateSession(session)')
 const end = source.indexOf('        /**', start)
-const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual }
+const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, mergeSidebarPlacement }
 const actions = new Function(...Object.keys(deps), `return { ${source.slice(start, end)} }`)(...Object.values(deps))
 const copy = value => JSON.parse(JSON.stringify(value))
 const session = {
