@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createPinia, setActivePinia } from 'pinia'
+import { ref, watch } from 'vue'
 import { useFramePoolStore } from '../stores/framePool.js'
 import {
     registerSessionLinkComposer, getSessionLinkComposer, useSessionLinkTarget,
@@ -11,6 +12,20 @@ import {
 // The module reads `window` and `document` only while a drag runs; stub them
 // after the imports (Vue's DOM runtime probes `document` when it loads).
 const win = new EventTarget()
+const animationFrames = new Map()
+let frameId = 0
+win.requestAnimationFrame = callback => {
+    const id = ++frameId
+    animationFrames.set(id, callback)
+    return id
+}
+win.cancelAnimationFrame = id => animationFrames.delete(id)
+function runAnimationFrame() {
+    const callbacks = [...animationFrames.values()]
+    animationFrames.clear()
+    callbacks.forEach(callback => callback())
+}
+
 let zoneAt = () => null
 globalThis.window = win
 globalThis.document = {
@@ -22,17 +37,47 @@ setActivePinia(createPinia())
 
 const session = { id: 'src', title: 'Source', projectId: 'p', markdown: '[Source](/project/p/session/src)' }
 const move = (type, x, y) => Object.assign(new Event(type), { pointerId: 7, clientX: x, clientY: y })
-const chat = id => ({ closest: () => ({ getAttribute: () => id }) })
-const point = ([clientX, clientY]) => ({ clientX, clientY })
+const chat = id => ({ closest: selector => selector === '[data-session-link-drop]' ? { getAttribute: () => id } : null })
+const point = ([clientX, clientY, identifier = 1]) => ({ clientX, clientY, identifier })
 const touchEvent = (type, touches, changed = touches) => Object.assign(new Event(type),
     { touches: touches.map(point), changedTouches: changed.map(point) })
 
-function recordEnds() {
+function recordDragEvents() {
+    const starts = []
     const ends = []
-    const listener = event => ends.push(event.detail.inserted)
-    win.addEventListener('twicc:session-link-drag-end', listener)
-    return { ends, stop: () => win.removeEventListener('twicc:session-link-drag-end', listener) }
+    const start = event => starts.push(event.detail)
+    const end = event => ends.push(event.detail)
+    win.addEventListener('twicc:session-link-drag-start', start)
+    win.addEventListener('twicc:session-link-drag-end', end)
+    return { starts, ends, stop() {
+        win.removeEventListener('twicc:session-link-drag-start', start)
+        win.removeEventListener('twicc:session-link-drag-end', end)
+    } }
 }
+
+function sidebarFixture({ eligibility = () => 'eligible', write = async () => true } = {}) {
+    const rows = new Set()
+    const root = Object.assign(new EventTarget(), { contains: row => rows.has(row) })
+    const moves = []
+    let cycles = 0
+    return {
+        row(id, withinRoot = true, chatId = null) {
+            const row = { getAttribute: () => id }
+            if (withinRoot) rows.add(row)
+            return { closest: selector => selector === '[data-sidebar-session-drop]'
+                ? row : chatId ? chat(chatId).closest(selector) : null }
+        },
+        sidebarDrop: {
+            root, eligibility,
+            move: (source, target) => { moves.push([source, target]); return write() },
+            rejectCycle: () => { cycles++ },
+        },
+        moves,
+        cycleCount: () => cycles,
+    }
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
 
 test('the registry follows the mounted composers and drives the link target', () => {
     const entry = { el: () => null, insert: async () => true }
@@ -50,10 +95,11 @@ test('the registry follows the mounted composers and drives the link target', ()
     assert.equal(targetSessionId.value, null)
 })
 
-test('a release over another chat after 10 px of travel inserts the link', async () => {
+test('a release over another chat after 10 px of travel inserts the link', async t => {
     const inserted = []
     const unregister = registerSessionLinkComposer('target', { el: () => null, insert: async (markdown, opts) => { inserted.push([markdown, opts]); return true } })
-    const { ends, stop } = recordEnds()
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); unregister() })
     zoneAt = () => chat('target')
     startSessionLinkDrag(session, { pointerType: 'touch', x: 0, y: 0 })
     win.dispatchEvent(move('pointercancel', 0, 6))
@@ -63,18 +109,18 @@ test('a release over another chat after 10 px of travel inserts the link', async
     win.dispatchEvent(touchEvent('touchmove', [[6, 12]]))
     assert.equal(sessionLinkDrag.overSessionId, 'target')
     win.dispatchEvent(touchEvent('touchend', [], [[6, 12]]))
-    await new Promise(resolve => setImmediate(resolve))
+    await flush()
     assert.deepEqual(inserted, [[session.markdown, { input: 'touch' }]])
-    assert.deepEqual(ends, [true])
+    assert.equal(starts[0].sidebarGrouping, false)
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: true, grouped: false }])
     assert.equal(isSessionLinkDragActive(), false)
     assert.equal(sessionLinkDrag.session, null)
-    stop(); unregister()
 })
 
 test('a release elsewhere, on the source chat, or after Escape inserts nothing', async () => {
     let calls = 0
     const unregisters = ['target', 'src'].map(id => registerSessionLinkComposer(id, { el: () => null, insert: async () => { calls++; return true } }))
-    const { ends, stop } = recordEnds()
+    const { ends, stop } = recordDragEvents()
     for (const [zone, end] of [[null, 'up'], ['src', 'up'], ['target', 'escape']]) {
         zoneAt = () => (zone ? chat(zone) : null)
         startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0 })
@@ -84,8 +130,205 @@ test('a release elsewhere, on the source chat, or after Escape inserts nothing',
         await new Promise(resolve => setImmediate(resolve))
     }
     assert.equal(calls, 0)
-    assert.deepEqual(ends, [false, false, false])
+    assert.deepEqual(ends.map(end => end.inserted), [false, false, false])
     stop(); unregisters.forEach(unregister => unregister())
+})
+
+test('mouse and touch releases group a session without any composer', async t => {
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); cancelSessionLinkDrag() })
+    const { row, sidebarDrop, moves } = sidebarFixture()
+    const destination = row('parent')
+    zoneAt = x => x >= 10 ? destination : null
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 20, 0))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'parent')
+    assert.equal(sessionLinkDrag.overSessionId, null)
+    win.dispatchEvent(move('pointerup', 20, 0))
+    await flush()
+
+    startSessionLinkDrag(session, { pointerType: 'touch', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(touchEvent('touchend', [], [[20, 0]]))
+    await flush()
+    assert.deepEqual(moves, [['src', 'parent'], ['src', 'parent']])
+    assert.equal(starts.length, 2)
+    assert.ok(starts.every(start => start.sidebarGrouping && typeof start.dragId === 'number'))
+    assert.notEqual(starts[0].dragId, starts[1].dragId)
+    assert.deepEqual(ends, starts.map(({ dragId }) => ({ dragId, inserted: false, grouped: true })))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, null)
+})
+
+test('a grouping drag can still insert a link into a chat', async t => {
+    const inserted = []
+    const unregister = registerSessionLinkComposer('target', { insert: async (...args) => { inserted.push(args); return true } })
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); unregister(); cancelSessionLinkDrag() })
+    const { sidebarDrop, moves } = sidebarFixture()
+    zoneAt = () => chat('target')
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointerup', 20, 0))
+    await flush()
+    assert.deepEqual(inserted, [[session.markdown, { input: 'mouse' }]])
+    assert.deepEqual(moves, [])
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: true, grouped: false }])
+})
+
+test('ineligible rows, rows outside the scope, Escape, and touch cancel cannot group or insert', async t => {
+    const inserted = []
+    const unregister = registerSessionLinkComposer('chat', { insert: async () => { inserted.push(true); return true } })
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); unregister(); cancelSessionLinkDrag() })
+    const { row, sidebarDrop, moves } = sidebarFixture({
+        eligibility: (_, id) => id === 'same' ? 'same_parent' : 'eligible',
+    })
+    const mouse = { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop }
+    for (const zone of [row('same', true, 'chat'), row('elsewhere', false), null]) {
+        zoneAt = () => zone
+        startSessionLinkDrag(session, mouse)
+        win.dispatchEvent(move('pointerup', 30, 0))
+    }
+    zoneAt = () => row('valid')
+    startSessionLinkDrag(session, mouse)
+    win.dispatchEvent(move('pointermove', 30, 0))
+    win.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+    win.dispatchEvent(move('pointerup', 30, 0))
+    startSessionLinkDrag(session, { pointerType: 'touch', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(touchEvent('touchmove', [[30, 0]]))
+    win.dispatchEvent(touchEvent('touchcancel', [], [[30, 0]]))
+    win.dispatchEvent(touchEvent('touchend', [], [[30, 0]]))
+    await flush()
+    assert.deepEqual(moves, [])
+    assert.deepEqual(inserted, [])
+    assert.equal(starts.length, 5)
+    assert.deepEqual(ends, starts.map(({ dragId }) => ({ dragId, inserted: false, grouped: false })))
+})
+
+test('release rechecks the node at the release coordinates', async t => {
+    const { row, sidebarDrop, moves } = sidebarFixture({
+        eligibility: (_, id) => id === 'invalid' ? 'invalid' : 'eligible',
+    })
+    t.after(cancelSessionLinkDrag)
+    const mouse = { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop }
+    const old = row('old')
+    for (const id of ['current', 'invalid']) {
+        zoneAt = () => old
+        startSessionLinkDrag(session, mouse)
+        win.dispatchEvent(move('pointermove', 20, 0))
+        assert.equal(sessionLinkDrag.overSidebarSessionId, 'old')
+        const replacement = row(id)
+        zoneAt = x => x === 30 ? replacement : old
+        win.dispatchEvent(move('pointerup', 30, 0))
+        await flush()
+    }
+    assert.deepEqual(moves, [['src', 'current']])
+})
+
+test('scrolling updates sidebar feedback at the stationary pointer', t => {
+    const { row, sidebarDrop } = sidebarFixture()
+    t.after(cancelSessionLinkDrag)
+    const old = row('old')
+    const current = row('current')
+    zoneAt = () => old
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, null, 'scroll does not satisfy the travel threshold')
+    win.dispatchEvent(move('pointermove', 20, 0))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'old')
+    zoneAt = () => current
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'current')
+    cancelSessionLinkDrag()
+    assert.equal(animationFrames.size, 0)
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, null)
+})
+
+test('sidebar feedback follows a new row mounted after consecutive scroll events', async t => {
+    const { row, sidebarDrop } = sidebarFixture()
+    const old = row('old')
+    const current = row('current')
+    const renderedStart = ref(0)
+    const stop = watch(renderedStart, () => { zoneAt = () => current }, { flush: 'post' })
+    t.after(() => { stop(); cancelSessionLinkDrag() })
+    // VirtualScroller reschedules its range update on each scroll. Vue then
+    // mounts the rows while the pointer stays over the spacer.
+    let renderFrame = null
+    sidebarDrop.root.addEventListener('scroll', () => {
+        if (renderFrame !== null) win.cancelAnimationFrame(renderFrame)
+        renderFrame = win.requestAnimationFrame(() => { renderedStart.value++ })
+    })
+    zoneAt = () => old
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 20, 0))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'old')
+    zoneAt = () => null
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, null)
+    runAnimationFrame()
+    await flush()
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'current')
+})
+
+test('a trailing sidebar scroll refresh belongs to the drag that scheduled it', async t => {
+    const { row, sidebarDrop } = sidebarFixture()
+    const old = row('old')
+    const current = row('current')
+    t.after(cancelSessionLinkDrag)
+    const pointer = { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop }
+    zoneAt = () => old
+    startSessionLinkDrag(session, pointer)
+    win.dispatchEvent(move('pointermove', 20, 0))
+    sidebarDrop.root.dispatchEvent(new Event('scroll'))
+    assert.equal(animationFrames.size, 1)
+    runAnimationFrame()
+    cancelSessionLinkDrag()
+
+    zoneAt = () => current
+    startSessionLinkDrag(session, pointer)
+    win.dispatchEvent(move('pointermove', 20, 0))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'current')
+    zoneAt = () => old
+    await flush()
+    assert.equal(sessionLinkDrag.overSidebarSessionId, 'current')
+})
+
+test('a cycle has no highlight and only reports a refusal on release', async t => {
+    const inserted = []
+    const unregister = registerSessionLinkComposer('chat', { insert: async () => { inserted.push(true); return true } })
+    t.after(() => { unregister(); cancelSessionLinkDrag() })
+    const { row, sidebarDrop, moves, cycleCount } = sidebarFixture({ eligibility: () => 'cycle' })
+    zoneAt = () => row('descendant', true, 'chat')
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 20, 0))
+    assert.equal(sessionLinkDrag.overSidebarSessionId, null)
+    assert.equal(cycleCount(), 0)
+    win.dispatchEvent(move('pointerup', 20, 0))
+    await flush()
+    assert.equal(cycleCount(), 1)
+    assert.deepEqual(moves, [])
+    assert.deepEqual(inserted, [])
+})
+
+test('a rejected group callback cleans up immediately and reports an unsuccessful end', async t => {
+    const { starts, ends, stop } = recordDragEvents()
+    t.after(() => { stop(); cancelSessionLinkDrag() })
+    let reject
+    const framePool = useFramePoolStore()
+    const before = framePool.dividerDragDepth
+    const { row, sidebarDrop } = sidebarFixture({ write: () => new Promise((_, fail) => { reject = fail }) })
+    zoneAt = () => row('parent')
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointerup', 20, 0))
+    assert.equal(isSessionLinkDragActive(), false)
+    assert.equal(framePool.dividerDragDepth, before)
+    assert.equal(document.body.style.userSelect, '')
+    assert.deepEqual(ends, [])
+    const consoleError = t.mock.method(console, 'error', () => {})
+    reject(new Error('Placement callback rejected'))
+    await flush()
+    assert.equal(consoleError.mock.callCount(), 1)
+    assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: false, grouped: false }])
 })
 
 test('a click right after a drag is swallowed', () => {
@@ -121,4 +364,30 @@ test('a second finger or a touchcancel cancels a touch drag', async () => {
     }
     assert.equal(calls, 0)
     unregister()
+})
+
+test('a second touch cancels even with no touchmove before either touch ends', async t => {
+    const { row, sidebarDrop, moves } = sidebarFixture()
+    const destination = row('parent')
+    zoneAt = x => x >= 20 ? destination : null
+    t.after(cancelSessionLinkDrag)
+    startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(touchEvent('touchstart', [[0, 0, 1], [40, 0, 2]], [[40, 0, 2]]))
+    assert.equal(isSessionLinkDragActive(), false)
+    win.dispatchEvent(touchEvent('touchend', [[40, 0, 2]], [[0, 0, 1]]))
+    win.dispatchEvent(touchEvent('touchend', [], [[40, 0, 2]]))
+    await flush()
+    assert.deepEqual(moves, [])
+})
+
+test('a release from a different touch cannot group the source', async t => {
+    const { row, sidebarDrop, moves } = sidebarFixture()
+    const destination = row('parent')
+    zoneAt = () => destination
+    t.after(cancelSessionLinkDrag)
+    startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(touchEvent('touchend', [], [[40, 0, 2]]))
+    await flush()
+    assert.deepEqual(moves, [])
+    assert.equal(isSessionLinkDragActive(), false)
 })

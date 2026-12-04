@@ -18,6 +18,8 @@ import * as retain from '../../../utils/retain.js'
 import * as projectScopes from '../../../utils/projectScopes.js'
 import * as workspaceIds from '../../../utils/workspaceIds.js'
 import * as sessionTree from '../../../utils/sessionTree.js'
+import { sidebarDropEligibility } from '../../../utils/sidebarPlacement.js'
+import { localUiMessage } from '../../../i18n/uiMessages.js'
 import * as unreadMemos from '../../../utils/unreadMemos.js'
 import * as treeRootWindows from '../../../utils/treeRootWindows.js'
 import * as textFilter from '../../../utils/textFilter.js'
@@ -118,6 +120,9 @@ function mountList(t, state, props) {
         '../../../composables/useListExit': { useListExit: ({ items }) => ({ displayItems: items, exitClass() {}, exitStyle() {} }) },
         '../../../composables/useGlideInk': { useGlideInk() {} },
         '../../../composables/useSidebarScrollbar': { useSidebarScrollbar() {} },
+        '../../../utils/sidebarPlacement.js': { sidebarDropEligibility },
+        '../../../composables/useToast': { toast: { success() {}, error() {} } },
+        '../../../i18n/uiMessages.js': { localUiMessage },
         '../../../utils/sidebarRows': { activeRowBase() {}, entranceOffset() {}, revealBands() {}, revealMargins() {} },
         '../../../utils/scrollerLoadWindow.js': scrollerLoadWindow,
         '../../../utils/sessionTitle': sessionTitle,

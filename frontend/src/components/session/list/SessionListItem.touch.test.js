@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSessionSelectionStore } from '../../../stores/sessionSelection.js'
+import * as placementUtils from '../../../utils/sidebarPlacement.js'
 
 const source = readFileSync(new URL('./SessionListItem.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: 'SessionListItem.vue' })
@@ -33,6 +34,7 @@ function fixture(t, overrides = {}, contextOverrides = {}) {
         setTimeout, clearTimeout,
         ref: value => ({ value }),
         useSessionLinkTarget: () => ({ targetSessionId: { value: null } }),
+        isSidebarGroupingSession: placementUtils.isSidebarGroupingSession,
         window: { addEventListener() {}, removeEventListener() {} },
         ...contextOverrides,
     }
@@ -68,6 +70,20 @@ test('a stationary long press selects the touched session without navigation or 
     assert.equal(end.prevented, true)
     row.handleClick(click())
     assert.deepEqual([...store.selectedIds], ['first'])
+    assert.deepEqual(events, [])
+})
+
+test('a tree row with no chat still selects after a long press without a drag', t => {
+    const { row, store, events } = fixture(t, { linkSource: true, sidebarDrop: { root: {} } })
+    row.handleTouchStart(touch())
+    t.mock.timers.tick(500)
+    assert.equal(row.linkArmed.value, true)
+    assert.equal(store.active, false)
+    const end = touch()
+    row.handleTouchEnd(end)
+    assert.equal(end.prevented, true)
+    assert.deepEqual([...store.selectedIds], ['first'])
+    row.handleClick(click({ pointerType: 'touch' }))
     assert.deepEqual(events, [])
 })
 

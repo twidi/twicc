@@ -9,7 +9,8 @@ import { retainIds } from '../../../utils/retain.js'
 import { getSessionCutoffMs } from '../../../utils/sessions.js'
 import { jsonValuesEqual } from '../../../utils/jsonValuesEqual.js'
 import { rowReadPredatesRemoval } from '../../../utils/rootRowsReread.js'
-import { mergeSidebarPlacement } from '../../../utils/sidebarPlacement.js'
+import { mergeSidebarPlacement, sidebarDropEligibility } from '../../../utils/sidebarPlacement.js'
+import { localUiMessage } from '../../../i18n/uiMessages.js'
 import * as workspaceIds from '../../../utils/workspaceIds.js'
 import * as treeRootWindows from '../../../utils/treeRootWindows.js'
 // Execute the production request registration, merge, loading flag, and finally ordering.
@@ -108,6 +109,9 @@ function mount(t, { initialLoading = false, height = 140, more = true, initialSe
         '../../../composables/useListExit': { useListExit: ({ items }) => ({ displayItems: items, exitClass() {}, exitStyle() {} }) },
         '../../../composables/useGlideInk': { useGlideInk() {} },
         '../../../composables/useSidebarScrollbar': { useSidebarScrollbar() {} },
+        '../../../utils/sidebarPlacement.js': { sidebarDropEligibility },
+        '../../../composables/useToast': { toast: { success() {}, error() {} } },
+        '../../../i18n/uiMessages.js': { localUiMessage },
         '../../../utils/sidebarRows': { activeRowBase() {}, entranceOffset() {}, revealBands() {}, revealMargins() {} },
         '../../../utils/sessionTitle': { getSessionDisplayName: s => s.title || s.id },
         '../../../utils/scrollerLoadWindow.js': helpers,

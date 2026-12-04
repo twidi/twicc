@@ -33,8 +33,11 @@ import { markSessionReadState, cancelSessionViewedThrottle, interruptSession } f
 import { stopSessionProcess } from '../../../composables/useStopSessionProcess'
 import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useDragHover } from '../../../composables/useDragHover'
-import { isSessionLinkDragActive, startSessionLinkDrag, useSessionLinkTarget } from '../../../composables/useSessionLinkDrag.js'
+import {
+    isSessionLinkDragActive, sessionLinkDrag, SIDEBAR_SESSION_DROP_ATTR, startSessionLinkDrag, useSessionLinkTarget,
+} from '../../../composables/useSessionLinkDrag.js'
 import { buildSessionLinkMarkdown } from '../../../utils/sessionLink.js'
+import { isSidebarGroupingSession } from '../../../utils/sidebarPlacement.js'
 import { registerSelectedActiveRow } from '../../../utils/sidebarSelectedActiveRows.js'
 import ProjectBadge from '../../project/ProjectBadge.vue'
 import ProjectMark from '../../project/ProjectMark.vue'
@@ -57,9 +60,11 @@ const props = defineProps({
     // Main sidebar rows only: the session can be dragged onto the open chat to
     // insert a link to it.
     linkSource: { type: Boolean, default: false },
+    // Set by the interactive sidebar list when it displays the tree.
+    sidebarDrop: { type: Object, default: null },
     // Preview rows keep active semantics without the sidebar selection style.
     highlightActive: { type: Boolean, default: true },
-    // Offers "Detach from parent" / "Reattach to parent" (tree option on).
+    // Offers sidebar placement actions when the tree option is on.
     canDetachFromTree: {
         type: Boolean,
         default: false
@@ -126,7 +131,7 @@ function rowId(name) {
     return `${props.idPrefix}${name}-${props.session.id}`
 }
 
-const emit = defineEmits(['select', 'drop-data', 'selection-click', 'toggle-tree', 'insert-link'])
+const emit = defineEmits(['select', 'drop-data', 'selection-click', 'toggle-tree', 'insert-link', 'sidebar-placement-action'])
 
 /** Indentation steps of a tree row, capped. Carried by the wrapper, never by the button. */
 const treeIndentLevel = computed(() => props.treeRow ? Math.min(props.treeRow.depth, TREE_MAX_INDENT_LEVEL) : 0)
@@ -411,7 +416,7 @@ let longPressTriggered = false
 let suppressTouchClick = false
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Session link drag: drop this session on the open chat to insert a link to it.
+// Drop this session on the open chat to insert a link, or on a sidebar row to group it.
 // Mouse: pointer events, the drag starts after a 5 px move (same model as the
 // layout tab drag). Touch: the long press arms it, then a move starts it. The
 // touch drag follows touch events, not pointer events: the row wears
@@ -424,11 +429,15 @@ const TOUCH_DRAG_DISTANCE = 9
 
 const sessionLinkTarget = useSessionLinkTarget()
 const isLinkable = computed(() => !props.session.draft && !props.session.ephemeral)
+const isGroupingSession = computed(() => isSidebarGroupingSession(props.session))
+// Cross-filter rows can accept a drop even when they have no tree row metadata.
+const sidebarDropId = computed(() =>
+    props.linkSource && props.selectionEnabled && props.sidebarDrop && isGroupingSession.value ? props.session.id : null)
+const sidebarDropActive = computed(() =>
+    sidebarDropId.value !== null && sessionLinkDrag.overSidebarSessionId === sidebarDropId.value)
 
 function canStartLinkDrag() {
-    const targetId = sessionLinkTarget.targetSessionId.value
-    return props.linkSource && isLinkable.value && !selectionStore.active
-        && !!targetId && targetId !== props.session.id
+    return !selectionStore.active && (sidebarDropId.value !== null || showInsertLinkEntry.value)
 }
 
 // The long press armed a touch drag: the row already looks selected (as the
@@ -479,7 +488,10 @@ function onMouseGestureMove(event) {
     if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < MOUSE_DRAG_DISTANCE || !canStartLinkDrag()) return
     endMouseGesture()
     linkDragStarted = true
-    startSessionLinkDrag(linkSessionSnapshot(), { pointerId: gesture.pointerId, pointerType: 'mouse', x: event.clientX, y: event.clientY })
+    startSessionLinkDrag(linkSessionSnapshot(), {
+        pointerId: gesture.pointerId, pointerType: 'mouse', x: event.clientX, y: event.clientY,
+        sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
+    })
 }
 
 // From the long press until the finger lifts, the sidebar list keeps its position:
@@ -506,14 +518,16 @@ function unpinListScroll() {
     el.scrollTop = top
 }
 
-function beginTouchLinkDrag(x, y) {
+function beginTouchLinkDrag(touch) {
     linkArmed.value = false
     linkDragStarted = true
-    startSessionLinkDrag(linkSessionSnapshot(), { pointerType: 'touch', x, y })
+    startSessionLinkDrag(linkSessionSnapshot(), {
+        pointerType: 'touch', touchId: touch.identifier, x: touch.clientX, y: touch.clientY,
+        sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
+    })
 }
 
-// Row menu entry "Insert link in message": same rules as the drag, minus the
-// multi-select restriction (it acts on this one session only).
+// The menu can insert a link to this row even during multi-select.
 const showInsertLinkEntry = computed(() => {
     const targetId = sessionLinkTarget.targetSessionId.value
     return props.linkSource && isLinkable.value && !!targetId && targetId !== props.session.id
@@ -588,7 +602,7 @@ function handleTouchMove(event) {
     if (linkArmed.value) {
         if (event.touches.length !== 1) linkArmed.value = false
         else if (Math.hypot(touch.clientX - linkArmPoint.x, touch.clientY - linkArmPoint.y) > TOUCH_DRAG_DISTANCE) {
-            beginTouchLinkDrag(touch.clientX, touch.clientY)
+            beginTouchLinkDrag(touch)
         }
         return
     }
@@ -693,8 +707,10 @@ const openRenameDialog = inject('openRenameDialog', null)
 
 /** Whether the menu offers detach/reattach: regular spawned sessions only. */
 const showTreeDetachEntry = computed(() =>
-    props.canDetachFromTree && !!props.session.spawned_by
-    && !props.session.draft && !props.session.ephemeral && !props.session.parent_session_id)
+    props.canDetachFromTree && isGroupingSession.value && !!props.session.spawned_by)
+const showRemoveSidebarParentEntry = computed(() =>
+    props.linkSource && isGroupingSession.value
+    && (props.session.sidebar_parent_id != null || !!props.session.sidebar_tree_root))
 
 /**
  * Handle dropdown menu selection for a session.
@@ -724,12 +740,8 @@ function handleMenuSelect(event) {
     }
     if (action === 'rename') {
         openRenameDialog(session)
-    } else if (action === 'detach-tree') {
-        store.setSessionTreeDetached(session.project_id, session.id, true)
-            .catch(error => console.error('Failed to update the tree detachment', error))
-    } else if (action === 'attach-tree') {
-        store.setSessionTreeDetached(session.project_id, session.id, false)
-            .catch(error => console.error('Failed to update the tree detachment', error))
+    } else if (action === 'remove-sidebar-parent' || action === 'detach-tree' || action === 'attach-tree') {
+        emit('sidebar-placement-action', session.id, action)
     } else if (action === 'share') {
         // Open the globally-mounted ShareDialog (ProjectView) for this session.
         window.dispatchEvent(new CustomEvent('twicc:open-share-dialog', {
@@ -793,6 +805,7 @@ function handleMenuSelect(event) {
             'sidebar-row-wrapper--compact': compactView,
             'sidebar-row-wrapper--selected': selected || linkArmed,
         }"
+        :[SIDEBAR_SESSION_DROP_ATTR]="sidebarDropId"
         :style="treeRow ? { '--tree-indent-level': treeIndentLevel } : undefined"
         @dragenter="selectionEnabled && onDragenter($event)"
         @dragleave="selectionEnabled && onDragleave($event)"
@@ -834,6 +847,7 @@ function handleMenuSelect(event) {
                 'sidebar-row--highlighted': highlighted,
                 'session-item--touch-selectable': selectionEnabled,
                 'session-item--link-source': linkSource,
+                'session-item--sidebar-drop-active': sidebarDropActive,
             }"
             @click="handleClick"
             @mousedown="handleMousedown"
@@ -1065,6 +1079,10 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" :name="session.mute_on_user_turn ? 'bell' : 'bell-slash'"></wa-icon>
                 {{ session.mute_on_user_turn ? $t('session.list.unmute') : $t('session.list.mute') }}
             </wa-dropdown-item>
+            <wa-dropdown-item v-if="showRemoveSidebarParentEntry" value="remove-sidebar-parent">
+                <wa-icon slot="icon" name="sitemap"></wa-icon>
+                {{ $t('session.list.removeSidebarParent') }}
+            </wa-dropdown-item>
             <wa-dropdown-item v-if="showTreeDetachEntry" :value="session.tree_detached ? 'attach-tree' : 'detach-tree'">
                 <wa-icon slot="icon" name="sitemap"></wa-icon>
                 {{ session.tree_detached ? $t('session.list.reattach') : $t('session.list.detach') }}
@@ -1126,6 +1144,12 @@ function handleMenuSelect(event) {
    sideways move (towards the chat) is ours. */
 .session-item--link-source {
     touch-action: pan-y;
+}
+
+.session-item--sidebar-drop-active {
+    outline: 2px solid var(--wa-color-brand-border-loud);
+    outline-offset: -2px;
+    border-radius: var(--wa-form-control-border-radius);
 }
 
 

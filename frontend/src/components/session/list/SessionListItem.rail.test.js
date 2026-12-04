@@ -72,6 +72,7 @@ test('preview modifier clicks never enter multi-selection or emit drag selection
         useDragHover: options => { dragOptions = options; return { cancel() {} } },
         ref: value => ({ value }),
         useSessionLinkTarget: () => ({ targetSessionId: { value: null } }),
+        sessionLinkDrag: { overSidebarSessionId: 'same-session' },
         window: { addEventListener() {}, removeEventListener() {} },
     }
     for (const match of source.matchAll(/import ([\s\S]*?) from ['"][^'"]+['"]/g)) {
@@ -88,6 +89,8 @@ test('preview modifier clicks never enter multi-selection or emit drag selection
     assert.equal(prevented, 0)
     assert.deepEqual(events, [])
     assert.equal(row.selected.value, false)
+    assert.equal(row.sidebarDropId.value, null)
+    assert.equal(row.sidebarDropActive.value, false)
     assert.equal(dragOptions.shouldActivate(), false)
     row.handleClick({ button: 0, preventDefault() { prevented++ } })
     assert.equal(prevented, 1)
@@ -137,6 +140,7 @@ test('active preview keeps unread suppression without active row styling', () =>
         const binding = node.props.find(prop => prop.type === 7 && prop.arg?.content === name)
         return runInNewContext(`(${binding.exp.content})`, {
             ...props, showActiveStyle: row.showActiveStyle.value, selected: false, isDragPending: false, linkArmed: false, linkSource: false,
+            sidebarDropActive: false,
         })
     }
     const wrapperClasses = evaluate(element, 'class')

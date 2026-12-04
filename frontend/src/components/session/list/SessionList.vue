@@ -16,7 +16,8 @@ import { useSessionSelectionStore } from '../../../stores/sessionSelection'
 import { useSessionTreeExpansionStore } from '../../../stores/sessionTreeExpansion'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../../utils/workspaceIds'
 import { useSidebarSessionBlocks } from '../../../utils/sidebarSessions'
-import { buildSessionTree, flattenTree, treeActivity, sharesProjectWithParent } from '../../../utils/sessionTree.js'
+import { buildSessionTree, flattenTree, treeActivity, sharesProjectWithParent, treeParentId } from '../../../utils/sessionTree.js'
+import { sidebarDropEligibility } from '../../../utils/sidebarPlacement.js'
 import { getTreeRootWindows } from '../../../utils/treeRootWindows.js'
 import { getUnreadMemos } from '../../../utils/unreadMemos.js'
 import { retainSessionArray, resolveSessionScope } from '../../../utils/sessionLists.js'
@@ -28,6 +29,8 @@ import { useListCascade } from '../../../composables/useListCascade'
 import { useListExit } from '../../../composables/useListExit'
 import { useGlideInk } from '../../../composables/useGlideInk'
 import { useSidebarScrollbar } from '../../../composables/useSidebarScrollbar'
+import { toast } from '../../../composables/useToast'
+import { localUiMessage } from '../../../i18n/uiMessages.js'
 import { activeRowBase, entranceOffset, revealBands, revealMargins } from '../../../utils/sidebarRows'
 import { hasScrollerPaginationProgress } from '../../../utils/scrollerLoadWindow.js'
 import { getSessionDisplayName } from '../../../utils/sessionTitle'
@@ -71,7 +74,7 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
-    // "Show as tree" mode: sessions are nested under the session that spawned them.
+    // "Show as tree" mode: sessions follow their configured sidebar parent.
     // Ignored (flat list) while a search query is active.
     showAsTree: {
         type: Boolean,
@@ -392,6 +395,59 @@ const rowStyle = (session) => exits.exitStyle(session) ?? cascade.itemStyle(sess
 const inkRef = ref(null)
 const scrollerEl = computed(() => scrollerRef.value?.$el ?? null)
 useSidebarScrollbar(scrollerEl, 'sessions')
+
+function showSidebarPlacementError(error) {
+    const message = error?.uiMessage
+    // The store uses a generic update error when there is no semantic response.
+    toast.error(message && message.key !== 'session.data.errors.updateSession'
+        ? message : localUiMessage('session.list.sidebarPlacementFailed'))
+}
+
+async function commitSidebarDrop(sourceId, targetId) {
+    const source = store.sessions[sourceId]
+    if (!source) return false
+    try {
+        await store.setSessionSidebarParent(source.project_id, sourceId, targetId)
+    } catch (error) {
+        showSidebarPlacementError(error)
+        return false
+    }
+
+    // A newer WebSocket update can supersede the PATCH before its response arrives.
+    const liveSource = store.sessions[sourceId]
+    if (!liveSource || treeParentId(liveSource) !== targetId) return false
+    if (tree.value?.nodes.get(sourceId)?.parentId !== targetId) {
+        toast.success(localUiMessage('session.list.sidebarPlacementSaved'))
+    }
+    return true
+}
+
+function sidebarDropEligibilityAt(sourceId, targetId) {
+    if (!treeActive.value) return 'invalid'
+    return sidebarDropEligibility(store.sessions[sourceId], store.sessions[targetId], id => store.sessions[id])
+}
+
+const sidebarDrop = computed(() => treeActive.value && scrollerEl.value ? {
+    root: scrollerEl.value,
+    eligibility: sidebarDropEligibilityAt,
+    move: commitSidebarDrop,
+    rejectCycle: () => toast.error(localUiMessage('backend.sessions.sidebar_placement_cycle')),
+} : null)
+
+async function handleSidebarPlacementAction(sourceId, action) {
+    const source = store.sessions[sourceId]
+    if (!source) return
+    try {
+        if (action === 'remove-sidebar-parent') {
+            await store.setSessionSidebarParent(source.project_id, sourceId, null)
+        } else {
+            await store.setSessionTreeDetached(source.project_id, sourceId, action === 'detach-tree')
+        }
+    } catch (error) {
+        showSidebarPlacementError(error)
+    }
+}
+
 useGlideInk({
     container: scrollerEl,
     flushTarget: inkRef,
@@ -1007,6 +1063,7 @@ defineExpose({
                 <SessionListItem
                     :session="session"
                     link-source
+                    :sidebar-drop="sidebarDrop"
                     :active="session.id === sessionId"
                     :highlighted="index === highlightedIndex"
                     :compact-view="compactView"
@@ -1020,6 +1077,7 @@ defineExpose({
                     @select="handleSelect"
                     @drop-data="handleDropData"
                     @insert-link="emit('insert-link', $event)"
+                    @sidebar-placement-action="handleSidebarPlacementAction"
                     @selection-click="handleSelectionClick"
                 />
             </template>

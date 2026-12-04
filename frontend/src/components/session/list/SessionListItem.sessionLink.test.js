@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSessionSelectionStore } from '../../../stores/sessionSelection.js'
+import * as placementUtils from '../../../utils/sidebarPlacement.js'
 
 // Same vm harness as SessionListItem.touch.test.js, with a real EventTarget as
 // `window` so the row's pointer listeners can be driven.
@@ -27,6 +28,7 @@ function fixture(t, { target = 'open', props: extraProps = {} } = {}) {
     const win = new EventTarget()
     const drags = []
     const events = []
+    const dragState = { overSidebarSessionId: null }
     const targetRef = { value: target }
     const props = { session: { id: 'first', project_id: 'p', title: 'First' }, selectionEnabled: true, linkSource: true, ...extraProps }
     const context = {
@@ -40,6 +42,8 @@ function fixture(t, { target = 'open', props: extraProps = {} } = {}) {
         useSessionSelectionStore: () => store,
         useDragHover: () => ({ cancel() {} }),
         useSessionLinkTarget: () => ({ targetSessionId: targetRef }),
+        sessionLinkDrag: dragState,
+        isSidebarGroupingSession: placementUtils.isSidebarGroupingSession,
         isSessionLinkDragActive: () => false,
         startSessionLinkDrag: (session, pointer) => drags.push({ session, pointer }),
         buildSessionLinkMarkdown: session => `[${session.title}](/project/${session.project_id}/session/${session.id})`,
@@ -54,10 +58,12 @@ function fixture(t, { target = 'open', props: extraProps = {} } = {}) {
     }
     const component = runInNewContext(`${compiled}; component`, context)
     const row = component.setup(props, { expose() {}, emit: (...args) => events.push(args) })
-    return { row, store, win, drags, events, targetRef }
+    return { row, store, win, drags, events, targetRef, props, dragState }
 }
 
-const touch = (x = 20, y = 20) => ({ touches: [{ clientX: x, clientY: y }], preventDefault() {} })
+const touch = (x = 20, y = 20) => ({
+    touches: [{ clientX: x, clientY: y, identifier: 11 }], preventDefault() {},
+})
 const pointer = (type, x, y, pointerType = 'touch') => Object.assign(new Event(type),
     { pointerId: 1, pointerType, clientX: x, clientY: y, button: 0 })
 
@@ -88,6 +94,7 @@ test('a move in any direction after the long press drags the session link', t =>
         assert.equal(f.drags.length, 1)
         assert.deepEqual({ ...f.drags[0].session }, { id: 'first', projectId: 'p', title: 'First', markdown: '[First](/project/p/session/first)' })
         assert.equal(f.drags[0].pointer.pointerType, 'touch')
+        assert.equal(f.drags[0].pointer.touchId, 11)
         f.row.handleTouchEnd(touch(x, y))
         assert.equal(f.store.active, false, 'the drag never enters multi-select')
     }
@@ -133,6 +140,71 @@ test('a mouse drag starts after 5 px, only when a chat can receive the link', t 
     none.row.handlePointerDown(pointer('pointerdown', 10, 10, 'mouse'))
     none.win.dispatchEvent(pointer('pointermove', 30, 10, 'mouse'))
     assert.equal(none.drags.length, 0)
+})
+
+test('a regular cross-filter row starts a grouping drag with no open chat', t => {
+    const sidebarDrop = { root: {} }
+    const f = fixture(t, { target: null, props: { sidebarDrop, treeRow: null, scopeProjectIds: ['another-project'] } })
+    f.row.handlePointerDown(pointer('pointerdown', 10, 10, 'mouse'))
+    f.win.dispatchEvent(pointer('pointermove', 10, 30, 'mouse'))
+    assert.equal(f.drags.length, 1)
+    assert.equal(f.drags[0].pointer.sidebarDrop, sidebarDrop)
+    assert.equal(f.row.sidebarDropId.value, 'first')
+    assert.equal(f.store.active, false)
+    assert.deepEqual(f.events, [])
+})
+
+test('chat-only rows still drag with no grouping adapter', t => {
+    const f = fixture(t, { props: { sidebarDrop: null } })
+    f.row.handlePointerDown(pointer('pointerdown', 10, 10, 'mouse'))
+    f.win.dispatchEvent(pointer('pointermove', 30, 10, 'mouse'))
+    assert.equal(f.drags.length, 1)
+    assert.equal(f.drags[0].pointer.sidebarDrop, null)
+    assert.equal(f.row.sidebarDropId.value, null)
+})
+
+test('a reused row shows drop feedback only for the current session ID', t => {
+    const f = fixture(t, { props: { sidebarDrop: { root: {} }, treeRow: null } })
+    f.dragState.overSidebarSessionId = 'first'
+    assert.equal(f.row.sidebarDropId.value, 'first')
+    assert.equal(f.row.sidebarDropActive.value, true)
+    f.props.session = { ...f.props.session, id: 'next' }
+    assert.equal(f.row.sidebarDropId.value, 'next')
+    assert.equal(f.row.sidebarDropActive.value, false)
+    f.dragState.overSidebarSessionId = 'next'
+    assert.equal(f.row.sidebarDropActive.value, true)
+    f.props.session = { ...f.props.session, parent_session_id: 'agent-parent' }
+    assert.equal(f.row.sidebarDropId.value, null)
+    assert.equal(f.row.sidebarDropActive.value, false)
+})
+
+test('placement menu offers manual removal and preserves explicit detach and reattach', t => {
+    const f = fixture(t, { props: { canDetachFromTree: true } })
+    assert.equal(f.row.showRemoveSidebarParentEntry.value, false)
+    assert.equal(f.row.showTreeDetachEntry.value, false)
+    f.props.session = { ...f.props.session, sidebar_parent_id: 'manual-parent' }
+    assert.equal(f.row.showRemoveSidebarParentEntry.value, true)
+    f.props.session = { ...f.props.session, sidebar_parent_id: null, sidebar_tree_root: true, spawned_by: 'spawner' }
+    assert.equal(f.row.showRemoveSidebarParentEntry.value, true)
+    assert.equal(f.row.showTreeDetachEntry.value, true)
+    for (const value of ['remove-sidebar-parent', 'detach-tree', 'attach-tree']) {
+        f.row.handleMenuSelect({ detail: { item: { value } } })
+    }
+    assert.deepEqual(f.events, [
+        ['sidebar-placement-action', 'first', 'remove-sidebar-parent'],
+        ['sidebar-placement-action', 'first', 'detach-tree'],
+        ['sidebar-placement-action', 'first', 'attach-tree'],
+    ])
+})
+
+test('a regular sidebar row can remove its saved manual parent in flat mode', t => {
+    const f = fixture(t, { props: {
+        canDetachFromTree: false, session: { id: 'first', sidebar_parent_id: 'manual-parent', spawned_by: 'spawner' },
+    } })
+    assert.equal(f.row.showRemoveSidebarParentEntry.value, true)
+    assert.equal(f.row.showTreeDetachEntry.value, false)
+    f.props.linkSource = false
+    assert.equal(f.row.showRemoveSidebarParentEntry.value, false)
 })
 
 test('no link drag in multi-select mode, for drafts, or outside the main sidebar list', t => {

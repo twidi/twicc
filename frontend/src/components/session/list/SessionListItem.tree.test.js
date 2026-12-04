@@ -104,13 +104,15 @@ test('canDetachFromTree prop defaults to false', () => {
     assert.match(source, /canDetachFromTree: \{\s*type: Boolean,\s*default: false\s*\}/)
 })
 
-test('the menu offers detach/reattach right before archive, for regular spawned sessions only', () => {
-    assert.match(source, /const showTreeDetachEntry = computed\(\(\) =>\s*props\.canDetachFromTree && !!props\.session\.spawned_by\s*&& !props\.session\.draft && !props\.session\.ephemeral && !props\.session\.parent_session_id\)/)
+test('the menu offers manual removal and detach/reattach before archive', () => {
+    assert.match(source, /<wa-dropdown-item v-if="showRemoveSidebarParentEntry" value="remove-sidebar-parent">[\s\S]*?\$t\('session\.list\.removeSidebarParent'\)/)
     assert.match(source, /<wa-dropdown-item v-if="showTreeDetachEntry" :value="session\.tree_detached \? 'attach-tree' : 'detach-tree'">\s*<wa-icon slot="icon" name="sitemap"><\/wa-icon>\s*\{\{ session\.tree_detached \? \$t\('session\.list\.reattach'\) : \$t\('session\.list\.detach'\) \}\}\s*<\/wa-dropdown-item>\s*<wa-dropdown-item v-if="!session\.draft && !session\.ephemeral && !session\.archived" value="archive">/)
 })
 
-test('handleMenuSelect branches call the store action after the ephemeral guard', () => {
-    assert.match(source, /if \(action === 'rename'\) \{\s*openRenameDialog\(session\)\s*\} else if \(action === 'detach-tree'\) \{\s*store\.setSessionTreeDetached\(session\.project_id, session\.id, true\)\s*\.catch\(error => console\.error\('Failed to update the tree detachment', error\)\)\s*\} else if \(action === 'attach-tree'\) \{\s*store\.setSessionTreeDetached\(session\.project_id, session\.id, false\)\s*\.catch\(error => console\.error\('Failed to update the tree detachment', error\)\)/)
+test('the row wrapper carries the sidebar drop marker and uses the eligible feedback state', () => {
+    assert.equal(bind(root, 'SIDEBAR_SESSION_DROP_ATTR')?.exp.content, 'sidebarDropId')
+    const button = root.children.find(node => node.type === 1 && node.tag === 'wa-button')
+    assert.match(bind(button, 'class').exp.content, /'session-item--sidebar-drop-active': sidebarDropActive/)
 })
 
 test('detach and manual parenting use the shared confirmed placement request', () => {

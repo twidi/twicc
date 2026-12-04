@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parse, compileScript } from '@vue/compiler-sfc'
+import * as Vue from 'vue'
+import { buildSessionTree, treeParentId } from '../../../utils/sessionTree.js'
+import * as placementUtils from '../../../utils/sidebarPlacement.js'
+import { localUiError, localUiMessage } from '../../../i18n/uiMessages.js'
+import { remoteUiError } from '../../../i18n/remoteMessages.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const sfc = read('./SessionList.vue')
@@ -88,4 +94,118 @@ test('row metadata carries sameProjectAsParent from the pure helper and compares
 test('rows get can-detach-from-tree from the option, not from treeActive', () => {
     assert.ok(sfc.includes(':can-detach-from-tree="showAsTree"'))
     assert.ok(!sfc.includes(':can-detach-from-tree="treeActive"'))
+})
+
+const { descriptor } = parse(sfc)
+const compiled = compileScript(descriptor, { id: 'list-sidebar-drop-test' }).content
+    .replace(/import[\s\S]*?from ['"][^'"]+['"]\s*;?/g, '')
+    .replace('export default', 'const component =')
+
+function sidebarFixture(natural = []) {
+    const source = { id: 'source', project_id: 'source-project', tree_placement_revision: 0 }
+    const target = { id: 'target', project_id: 'target-project' }
+    const sessions = Vue.reactive({ source, target })
+    const requests = []
+    const updates = row => Object.assign(sessions[row.id], placementUtils.mergeSidebarPlacement(sessions[row.id], row))
+    const action = name => {
+        const start = dataStore.indexOf(`        ${name}(`)
+        assert.notEqual(start, -1)
+        return dataStore.slice(start, dataStore.indexOf('        /**', start))
+    }
+    const actions = new Function('apiFetch', 'localUiError', 'remoteUiError', `return {
+        ${['setSessionSidebarParent', 'setSessionTreeDetached', 'async _patchSessionPlacement'].map(action).join('')}
+    }`)((url, options) => new Promise(resolve => requests.push({ url, options, resolve })), localUiError, remoteUiError)
+    const notifications = []
+    const props = Vue.reactive({ projectId: 'filtered-project', showAsTree: true, searchQuery: '' })
+    const context = {
+        ...Vue,
+        watch() {}, provide() {}, onMounted() {}, onActivated() {}, onDeactivated() {}, onBeforeUnmount() {},
+        useRoute: () => ({ query: {} }),
+        useDataStore: () => ({ sessions, $onAction() {}, updateSessionFromServer: updates, ...actions }),
+        useI18n: () => ({}),
+        useSidebarSessionBlocks: () => ({
+            blocks: Vue.computed(() => ({ natural: natural.map(id => sessions[id]) })),
+        }),
+        getTreeRootWindows: () => ({}),
+        getUnreadMemos: () => ({ unread: () => false }),
+        useListExit: () => ({}),
+        buildSessionTree, treeParentId,
+        sidebarDropEligibility: placementUtils.sidebarDropEligibility,
+        localUiMessage,
+        toast: {
+            success: message => notifications.push(['success', message.key]),
+            error: message => notifications.push(['error', message.key]),
+        },
+    }
+    for (const match of sfc.matchAll(/import ([\s\S]*?) from ['"][^'"]+['"]/g)) {
+        for (const name of match[1].replace(/[{}]/g, '').split(',').map(value => value.trim()).filter(Boolean)) {
+            if (!(name in context)) context[name] = () => {}
+        }
+    }
+    const component = new Function(...Object.keys(context), `${compiled}; return component`)(...Object.values(context))
+    const list = component.setup(props, { expose() {}, emit() {} })
+    const root = {}
+    list.scrollerRef.value = Vue.markRaw({ $el: root })
+    return { list, props, root, source, sessions, requests, updates, notifications }
+}
+
+test('search leaves the interactive list in chat-only drag mode', () => {
+    const { props, list, root } = sidebarFixture()
+    assert.equal(list.sidebarDrop.value.root, root)
+    assert.equal(list.sidebarDrop.value.eligibility('source', 'target'), 'eligible')
+    props.searchQuery = ' source '
+    assert.equal(list.sidebarDrop.value, null)
+    assert.match(sfc, /<SessionListItem\s+[^>]*\slink-source\s[^>]*:sidebar-drop="sidebarDrop"/)
+})
+
+test('superseded drop reports no success', async () => {
+    const { list, source, sessions, requests, updates, notifications } = sidebarFixture()
+    const pending = list.sidebarDrop.value.move('source', 'target')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, '/api/projects/source-project/sessions/source/')
+    assert.equal(requests[0].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(requests[0].options.body), { sidebar_parent_id: 'target' })
+    updates({ id: 'source', sidebar_parent_id: 'other', tree_placement_revision: 2 })
+    requests[0].resolve({ ok: true, json: async () => ({ ...source, sidebar_parent_id: 'target', tree_placement_revision: 1 }) })
+    assert.equal(await pending, false)
+    assert.equal(sessions.source.sidebar_parent_id, 'other')
+    assert.deepEqual(notifications, [])
+})
+
+test('confirmed drops toast only when the projected direct edge is missing', async () => {
+    for (const natural of [[], ['source', 'target']]) {
+        const { list, source, requests, notifications } = sidebarFixture(natural)
+        const pending = list.sidebarDrop.value.move('source', 'target')
+        requests[0].resolve({ ok: true, json: async () => ({ ...source, sidebar_parent_id: 'target', tree_placement_revision: 1 }) })
+        assert.equal(await pending, true)
+        assert.deepEqual(notifications, natural.length ? [] : [['success', 'session.list.sidebarPlacementSaved']])
+    }
+})
+
+test('placement refusal reports a semantic error or the grouping fallback', async () => {
+    for (const ui_message of [{ key: 'backend.sessions.sidebar_placement_cycle', params: {} }, null]) {
+        const { list, requests, notifications } = sidebarFixture()
+        const pending = list.sidebarDrop.value.move('source', 'target')
+        requests[0].resolve({ ok: false, json: async () => ({ ui_message }) })
+        assert.equal(await pending, false)
+        assert.deepEqual(notifications, [['error', ui_message?.key ?? 'session.list.sidebarPlacementFailed']])
+    }
+})
+
+test('the placement menu updates the current source, including explicit detach and reattach', async () => {
+    const { list, requests, notifications } = sidebarFixture()
+    const actions = [
+        ['remove-sidebar-parent', { sidebar_parent_id: null }],
+        ['detach-tree', { tree_detached: true }],
+        ['attach-tree', { tree_detached: false }],
+    ]
+    for (const [action, payload] of actions) {
+        const pending = list.handleSidebarPlacementAction('source', action)
+        const request = requests.at(-1)
+        assert.equal(request.url, '/api/projects/source-project/sessions/source/')
+        assert.deepEqual(JSON.parse(request.options.body), payload)
+        request.resolve({ ok: false, json: async () => ({ ui_message: { key: 'backend.sessions.sidebar_placement_cycle', params: {} } }) })
+        await pending
+        assert.deepEqual(notifications.pop(), ['error', 'backend.sessions.sidebar_placement_cycle'])
+    }
 })

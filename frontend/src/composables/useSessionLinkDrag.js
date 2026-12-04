@@ -1,8 +1,6 @@
-// Shared state for inserting session links into a composer: the chats that can
-// receive one (registered while their composer is mounted) and the drag of a
-// sidebar session in progress.
+// Shared session drag state and the registry of chats that can receive a link.
 
-import { computed, reactive, shallowReactive } from 'vue'
+import { computed, nextTick, reactive, shallowReactive } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFramePoolStore } from '../stores/framePool.js'
 
@@ -37,43 +35,98 @@ export function useSessionLinkTarget(route = useRoute()) {
     return { targetSessionId }
 }
 
-// The drag of a sidebar session in progress: `session` is `{ id, title, projectId,
-// markdown }`, `x`/`y` the pointer position, `pointerType` the input, and
-// `overSessionId` the chat a release would insert the link into.
-export const sessionLinkDrag = reactive({ session: null, x: 0, y: 0, pointerType: null, overSessionId: null })
+// Eligible destinations drive feedback in the chat and the sidebar.
+export const sessionLinkDrag = reactive({
+    session: null, x: 0, y: 0, pointerType: null, overSessionId: null, overSidebarSessionId: null,
+})
 
 // A release counts as a drop only after this much travel since the drag started:
 // in the narrow layout the finger is already over the chat when the drawer closes.
 const MIN_DROP_TRAVEL = 10
 // Elements of the chat that can receive a dropped link carry this attribute.
 export const SESSION_LINK_DROP_ATTR = 'data-session-link-drop'
+export const SIDEBAR_SESSION_DROP_ATTR = 'data-sidebar-session-drop'
 
 let active = null
+let nextDragId = 0
 
-function chatSessionIdAt(x, y) {
-    const zone = document.elementFromPoint(x, y)?.closest?.(`[${SESSION_LINK_DROP_ATTR}]`)
-    return zone?.getAttribute(SESSION_LINK_DROP_ATTR) || null
-}
+function destinationAt(x, y) {
+    if (active.travel < MIN_DROP_TRAVEL) return null
+    const element = document.elementFromPoint(x, y)
+    const { session } = sessionLinkDrag
+    const { sidebarDrop } = active
+    if (sidebarDrop) {
+        const row = element?.closest(`[${SIDEBAR_SESSION_DROP_ATTR}]`)
+        if (row) {
+            if (!sidebarDrop.root.contains(row)) return null
+            const id = row.getAttribute(SIDEBAR_SESSION_DROP_ATTR)
+            if (!id) return null
+            return { kind: 'sidebar', id, eligibility: sidebarDrop.eligibility(session.id, id) }
+        }
+    }
 
-function updateOver() {
-    const { session, x, y } = sessionLinkDrag
-    const id = active.travel >= MIN_DROP_TRAVEL ? chatSessionIdAt(x, y) : null
-    sessionLinkDrag.overSessionId = id && id !== session.id && composers.has(id) ? id : null
+    const zone = element?.closest(`[${SESSION_LINK_DROP_ATTR}]`)
+    const id = zone?.getAttribute(SESSION_LINK_DROP_ATTR)
+    const composer = id !== session.id && getSessionLinkComposer(id)
+    return composer ? { kind: 'chat', id, composer } : null
 }
 
 function moveTo(x, y) {
+    recordPoint(x, y)
+    refreshDestination()
+}
+
+function refreshDestination() {
+    const { x, y } = sessionLinkDrag
+    const destination = destinationAt(x, y)
+    sessionLinkDrag.overSessionId = destination?.kind === 'chat' ? destination.id : null
+    sessionLinkDrag.overSidebarSessionId = destination?.kind === 'sidebar' && destination.eligibility === 'eligible'
+        ? destination.id : null
+}
+
+function onSidebarScroll() {
+    const drag = active
+    refreshDestination()
+    // VirtualScroller requeues its frame on each scroll. Requeue this one as
+    // well, so Vue can flush the latest range before the trailing hit test.
+    if (drag.sidebarScrollFrame !== null) window.cancelAnimationFrame(drag.sidebarScrollFrame)
+    drag.sidebarScrollFrame = window.requestAnimationFrame(() => {
+        drag.sidebarScrollFrame = null
+        nextTick(() => {
+            if (active === drag) refreshDestination()
+        })
+    })
+}
+
+function recordPoint(x, y) {
     active.travel += Math.hypot(x - sessionLinkDrag.x, y - sessionLinkDrag.y)
     sessionLinkDrag.x = x
     sessionLinkDrag.y = y
-    updateOver()
 }
 
-async function release() {
-    const { session, overSessionId, pointerType } = sessionLinkDrag
-    const entry = overSessionId && composers.get(overSessionId)
-    finish()
-    const inserted = entry ? await entry.insert(session.markdown, { input: pointerType === 'mouse' ? 'mouse' : 'touch' }) : false
-    window.dispatchEvent(new CustomEvent('twicc:session-link-drag-end', { detail: { inserted } }))
+async function release(x, y) {
+    const { dragId, sidebarDrop } = active
+    const { session, pointerType } = sessionLinkDrag
+    let inserted = false
+    let grouped = false
+    try {
+        // The pointer and the row at this point can both have changed since the last move.
+        recordPoint(x, y)
+        const destination = destinationAt(x, y)
+        finish()
+        if (destination?.kind === 'chat') {
+            inserted = await destination.composer.insert(session.markdown, { input: pointerType === 'mouse' ? 'mouse' : 'touch' })
+        } else if (destination?.eligibility === 'eligible') {
+            grouped = await sidebarDrop.move(session.id, destination.id)
+        } else if (destination?.eligibility === 'cycle') {
+            sidebarDrop.rejectCycle()
+        }
+    } catch (error) {
+        console.error('Failed to complete the session drag', error)
+    } finally {
+        if (active?.dragId === dragId) finish()
+        notifyEnd(dragId, inserted, grouped)
+    }
 }
 
 // Mouse: pointer events.
@@ -84,7 +137,7 @@ function onPointerMove(event) {
 }
 
 function onPointerUp(event) {
-    if (event.pointerId === active.pointerId) release()
+    if (event.pointerId === active.pointerId) release(event.clientX, event.clientY)
 }
 
 function onPointerCancel(event) {
@@ -92,18 +145,24 @@ function onPointerCancel(event) {
 }
 
 // Touch: touch events, which keep coming even when the browser scrolls the list
-// under the finger (pointer events would be cancelled). A second finger cancels.
+// under the finger (pointer events would be cancelled). Only the initiating finger
+// can move and release this drag.
+function activeTouch(touches) {
+    const touch = touches[0]
+    return touches.length === 1 && (active.touchId == null || touch.identifier === active.touchId) ? touch : null
+}
+
 function onTouchMove(event) {
-    if (event.touches.length !== 1) return cancelSessionLinkDrag()
-    moveTo(event.touches[0].clientX, event.touches[0].clientY)
+    const touch = activeTouch(event.touches)
+    if (!touch) return cancelSessionLinkDrag()
+    moveTo(touch.clientX, touch.clientY)
 }
 
 function onTouchEnd(event) {
-    if (event.touches.length > 0) return
-    if (event.type === 'touchcancel') return cancelSessionLinkDrag()
-    const touch = event.changedTouches[0]
-    if (touch) moveTo(touch.clientX, touch.clientY)
-    release()
+    if (event.type === 'touchcancel' || event.touches.length > 0) return cancelSessionLinkDrag()
+    const touch = activeTouch(event.changedTouches)
+    if (touch) release(touch.clientX, touch.clientY)
+    else cancelSessionLinkDrag()
 }
 
 function onKeydown(event) {
@@ -122,9 +181,12 @@ let suppressClickUntil = 0
 let clickGuardInstalled = false
 
 function finish() {
+    active.sidebarDrop?.root.removeEventListener('scroll', onSidebarScroll)
+    if (active.sidebarScrollFrame !== null) window.cancelAnimationFrame(active.sidebarScrollFrame)
     window.removeEventListener('pointermove', onPointerMove)
     window.removeEventListener('pointerup', onPointerUp)
     window.removeEventListener('pointercancel', onPointerCancel)
+    window.removeEventListener('touchstart', cancelSessionLinkDrag, true)
     window.removeEventListener('touchmove', onTouchMove)
     window.removeEventListener('touchend', onTouchEnd)
     window.removeEventListener('touchcancel', onTouchEnd)
@@ -134,17 +196,33 @@ function finish() {
     active.framePool.endDividerDrag()
     suppressClickUntil = Date.now() + 500
     active = null
-    Object.assign(sessionLinkDrag, { session: null, pointerType: null, overSessionId: null })
+    Object.assign(sessionLinkDrag, { session: null, pointerType: null, overSessionId: null, overSidebarSessionId: null })
+}
+
+function notifyEnd(dragId, inserted = false, grouped = false) {
+    window.dispatchEvent(new CustomEvent('twicc:session-link-drag-end', { detail: { dragId, inserted, grouped } }))
 }
 
 /**
  * Start dragging a sidebar session, followed on the window: pointer events for
  * the mouse (`pointerId` required), touch events for touch. `session` is
  * `{ id, title, projectId, markdown }`.
- * Emits `twicc:session-link-drag-start` and, when it ends, `twicc:session-link-drag-end`
- * with `{ inserted }`, so the mobile drawer can close and reopen.
+ * The optional `sidebarDrop` adapter provides the list root, live eligibility,
+ * move and cycle feedback. Start and end events identify this drag so the
+ * mobile drawer can coordinate its state.
+ * @param {{ id: string, title: string, projectId: string, markdown: string }} session
+ * @param {{
+ *     pointerId?: number, pointerType: string, touchId?: number, x: number, y: number,
+ *     sidebarDrop?: {
+ *         root: HTMLElement,
+ *         eligibility: (sourceId: string, targetId: string) => 'eligible' | 'same_parent' | 'cycle' | 'invalid',
+ *         move: (sourceId: string, targetId: string) => Promise<boolean>,
+ *         rejectCycle: () => void,
+ *         exitToChat?: (dragId: number, x: number, y: number) => boolean,
+ *     } | null,
+ * }} options
  */
-export function startSessionLinkDrag(session, { pointerId, pointerType, x, y }) {
+export function startSessionLinkDrag(session, { pointerId, pointerType, touchId, x, y, sidebarDrop }) {
     if (active) cancelSessionLinkDrag()
     if (!clickGuardInstalled) {
         window.addEventListener('click', onCapturedClick, true)
@@ -154,27 +232,35 @@ export function startSessionLinkDrag(session, { pointerId, pointerType, x, y }) 
     // pointer events, so the drag keeps receiving them and sees the chat under an iframe.
     const framePool = useFramePoolStore()
     framePool.beginDividerDrag()
-    active = { pointerId, travel: 0, previousUserSelect: document.body.style.userSelect, framePool }
-    Object.assign(sessionLinkDrag, { session, x, y, pointerType, overSessionId: null })
+    const dragId = ++nextDragId
+    active = {
+        dragId, pointerId, touchId, sidebarDrop, sidebarScrollFrame: null, travel: 0,
+        previousUserSelect: document.body.style.userSelect, framePool,
+    }
+    Object.assign(sessionLinkDrag, { session, x, y, pointerType })
     document.body.style.userSelect = 'none'
     document.body.classList.add('session-link-dragging')
+    // The virtual scroller can move a different row under a stationary pointer.
+    sidebarDrop?.root.addEventListener('scroll', onSidebarScroll, { passive: true })
     if (pointerType === 'mouse') {
         window.addEventListener('pointermove', onPointerMove, { passive: false })
         window.addEventListener('pointerup', onPointerUp)
         window.addEventListener('pointercancel', onPointerCancel)
     } else {
+        window.addEventListener('touchstart', cancelSessionLinkDrag, { capture: true, passive: true })
         window.addEventListener('touchmove', onTouchMove, { passive: true })
         window.addEventListener('touchend', onTouchEnd)
         window.addEventListener('touchcancel', onTouchEnd)
     }
     window.addEventListener('keydown', onKeydown)
-    window.dispatchEvent(new CustomEvent('twicc:session-link-drag-start'))
+    window.dispatchEvent(new CustomEvent('twicc:session-link-drag-start', { detail: { dragId, sidebarGrouping: !!sidebarDrop } }))
 }
 
 export function cancelSessionLinkDrag() {
     if (!active) return
+    const { dragId } = active
     finish()
-    window.dispatchEvent(new CustomEvent('twicc:session-link-drag-end', { detail: { inserted: false } }))
+    notifyEnd(dragId)
 }
 
 export function isSessionLinkDragActive() {
