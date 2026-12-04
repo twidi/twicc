@@ -123,7 +123,7 @@ def test_destination_directory(setup, directory, expected):
 @pytest.mark.parametrize(("directory", "expected"), [(None, "docs/p.md"), ("/srv/a", "/srv/a/docs/p.md")])
 def test_relative_plan_paths(setup, directory, expected):
     Project.objects.filter(pk="a").update(directory=directory)
-    entry = dict(path="docs/p.md", exists=False, created_at=None, updated_at=None, source="root")
+    entry = {"path": "docs/p.md", "exists": False, "created_at": None, "updated_at": None, "source": "root"}
     Session.objects.filter(pk="s").update(plan_paths=[entry])
     move("unknown")
     assert row("s").plan_paths == [dict(entry, path=expected)]

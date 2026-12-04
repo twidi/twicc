@@ -928,7 +928,7 @@ def assert_moved_costs(world):
     world.exact()
     assert not DailyActivity.objects.filter(project_id='p', cost__gt=0).exists()
     assert not WeeklyActivity.objects.filter(project_id='p', cost__gt=0).exists()
-    assert Project.objects.get(id='p').total_cost in (None, Decimal('0'))
+    assert Project.objects.get(id='p').total_cost in (None, Decimal(0))
     assert Project.objects.get(id='q').total_cost == Decimal('1.25')
 
 

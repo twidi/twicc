@@ -94,7 +94,7 @@ def completed(item):
 
 def test_a_plan_doc_event_in_the_slice_that_rehomes_keeps_the_rewritten_paths(case):
     session, ingest = case
-    entry = dict(path="docs/p.md", exists=False, created_at=None, updated_at=None, source="detected")
+    entry = {"path": "docs/p.md", "exists": False, "created_at": None, "updated_at": None, "source": "detected"}
     Session.objects.filter(pk=session.pk).update(plan_paths=[entry])
     ingest(turn("/srv/b"), completed({
         "type": "FileChange", "id": "patch", "status": "completed", "stdout": "Success.", "stderr": "",
@@ -219,7 +219,7 @@ def test_colliding_directory_and_rewritten_paths_commit_together(case):
 
     session, _ = case
     Project.objects.create(id="-srv-a-b", directory="/srv/a-b")
-    entry = dict(path="b/docs/plan.md", exists=False, created_at=None, updated_at=None, source="detected")
+    entry = {"path": "b/docs/plan.md", "exists": False, "created_at": None, "updated_at": None, "source": "detected"}
     Session.objects.filter(pk=session.pk).update(plan_paths=[entry])
     load_project_directories()
     with pytest.raises(RuntimeError, match="roll back"), transaction.atomic():

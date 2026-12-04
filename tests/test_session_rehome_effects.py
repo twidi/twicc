@@ -59,7 +59,7 @@ def test_visible_session_frames_and_subagents(effects):
     assert [f["type"] for f in effects.sent] == [
         "session_updated", "project_updated", "project_updated", "session_rehomed",
     ]
-    assert effects.sent[-1] == dict(type="session_rehomed", session_id="s", old_project_id="a", new_project_id="b")
+    assert effects.sent[-1] == {"type": "session_rehomed", "session_id": "s", "old_project_id": "a", "new_project_id": "b"}
     assert [call.args for call in effects.noted.call_args_list] == [("sub",), ("sub2",)]
     effects.update.assert_called_once_with("s", "b", "/srv/b")
 

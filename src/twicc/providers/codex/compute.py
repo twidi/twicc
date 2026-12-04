@@ -209,6 +209,7 @@ from twicc.core.models import (
     AgentLink,
     AgentRunEnd,
     AgentRunEndSource,
+    Session,
     SessionHistoryFact,
     SessionItem,
     SessionType,
