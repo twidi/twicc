@@ -26,22 +26,40 @@ export async function sweepLoadedSessions(store) {
         .map(([sessionId]) => sessionId)
 
     const failed = []
-    await Promise.all(sessionIds.map(async (sessionId) => {
-        let ok = true
+    async function readRecord(sessionId) {
         try {
             // A failed refresh is not fatal for the scan: the record may
             // already be current (refreshed by a live frame), and the scan
             // costs nothing when it finds no hole.
-            ok = await store.refreshSessionRecord(sessionId)
+            return await store.refreshSessionRecord(sessionId)
         } catch {
-            ok = false
+            return false
         }
-        try {
-            ok = (await store.ensureSessionItemsCoverage(sessionId)) && ok
-        } catch {
-            ok = false
+    }
+    const roots = new Set(sessionIds.filter(id => !store.sessions[id].parent_session_id))
+    for (const session of Object.values(store.sessions)) {
+        const parentId = session.parent_session_id
+        if (!parentId || !store.sessions[parentId] || store.sessions[parentId].ephemeral) continue
+        // Loaded children are read here. Cached children of loaded agent trees
+        // are read just after this sweep. Both URLs need the current root.
+        if (store.localState.sessions[session.id]?.itemsFetched || store.localState.agentLoaded?.[parentId]) {
+            roots.add(parentId)
         }
-        if (!ok) failed.push(sessionId)
+    }
+    const rootReads = new Map([...roots].map(id => [id, readRecord(id)]))
+    const loaded = new Set(sessionIds)
+    await Promise.all([...new Set([...roots, ...sessionIds])].map(async id => {
+        const parent = rootReads.get(store.sessions[id]?.parent_session_id)
+        if (parent) await parent
+        let ok = await (rootReads.get(id) ?? readRecord(id))
+        if (loaded.has(id)) {
+            try {
+                ok = (await store.ensureSessionItemsCoverage(id)) && ok
+            } catch {
+                ok = false
+            }
+        }
+        if (!ok) failed.push(id)
     }))
     return failed
 }

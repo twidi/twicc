@@ -33,3 +33,11 @@ export function bindTimelineEvents(target, feed) {
         target.removeEventListener(WS_FIRST_OPEN_EVENT, onOpen)
     }
 }
+
+export const SESSION_REHOMED_EVENT = 'twicc:session-rehomed'
+
+export function bindSessionRehomed(target, feed) {
+    const onRehomed = () => feed.reload()
+    target.addEventListener(SESSION_REHOMED_EVENT, onRehomed)
+    return () => target.removeEventListener(SESSION_REHOMED_EVENT, onRehomed)
+}

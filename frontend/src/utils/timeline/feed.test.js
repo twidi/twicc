@@ -1683,3 +1683,14 @@ test('a live response does not touch turnsBelow, and a new first page starts it 
     await feed.idle()
     assert.deepEqual(state.turnsBelow, { a: null })
 })
+
+test('reload replaces the first page with the current scope and query', async () => {
+    const { server, feed, state } = setup(five())
+    feed.setScope(['p1'], { session: 's1' })
+    await feed.idle()
+    server.table.splice(0, server.table.length, event(6, at(6)))
+    feed.reload()
+    await feed.idle()
+    assert.deepEqual(server.calls, Array(2).fill({ projectIds: ['p1'], query: { session: 's1' }, before: null, afterId: null }))
+    assert.deepEqual(ids(state), [6])
+})

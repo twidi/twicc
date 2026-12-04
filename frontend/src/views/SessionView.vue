@@ -510,8 +510,7 @@ async function ensureSessionResolved() {
 
 ensureSessionResolved()
 
-// Session's project (data-driven). Stable per KeepAlive instance because
-// sessionId is frozen and session.project_id is immutable for a given session.
+// projectId follows session.project_id when the session moves to another project.
 // Used for API calls, code-comments lookups, WS payloads, and template props
 // that identify the session's project (not the sidebar filter).
 const projectId = computed(() => session.value?.project_id)

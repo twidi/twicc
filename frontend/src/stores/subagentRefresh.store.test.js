@@ -256,3 +256,13 @@ test('a marked row is read once when its subagent tab opens, then its mark clear
     await store.readStaleSubagentRow('b')
     assert.equal(requests.length, 0, 'an unmarked row is not read')
 })
+
+test('a subagent row uses the current project of its parent', async () => {
+    const { store, requests, respond } = fixture({
+        sessions: { r1: { ...root('r1'), project_id: 'b' }, x: subagent('x') },
+    })
+    const done = store.refreshSessionRecord('x')
+    assert.equal(requests[0].url, '/api/projects/b/sessions/r1/subagent/x/')
+    await respond('x')
+    await done
+})

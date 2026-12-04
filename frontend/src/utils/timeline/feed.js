@@ -400,6 +400,10 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
         scopeKey = key
         scope = projectIds === null ? null : [...projectIds]
         query = { ...filterQuery }
+        startGeneration(afterId)
+    }
+
+    function startGeneration(afterId) {
         generation += 1
         chain = Promise.resolve()
         reset()
@@ -489,6 +493,10 @@ export function createTimelineFeed({ fetchPage, state = createFeedState(), onLiv
          * @param {{afterId?: number|null}} [options] - An optional live cursor seed.
          */
         setScope,
+        reload() {
+            if (!disposed) startGeneration(null)
+            return idle()
+        },
         /** Pause queued work while hidden. An in-flight response may finish; its follow-ups wait for resume. */
         setActive,
         /** Ask for the next page. A no-op while a load is pending, after a failure (use `retry`) or at the end. */

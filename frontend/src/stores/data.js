@@ -3653,8 +3653,9 @@ export const useDataStore = defineStore('data', {
             const session = this.sessions[sessionId]
             if (!session) return false
             const parentSessionId = session.parent_session_id || null
+            const projectId = this.sessions[parentSessionId]?.project_id ?? session.project_id
             const url = parentSessionId
-                ? `/api/projects/${session.project_id}/sessions/${parentSessionId}/subagent/${sessionId}/`
+                ? `/api/projects/${projectId}/sessions/${parentSessionId}/subagent/${sessionId}/`
                 : `/api/sessions/${sessionId}/`
             try {
                 const requestStartedAt = performance.now()
@@ -3669,6 +3670,12 @@ export const useDataStore = defineStore('data', {
                 console.error('Failed to refresh session record:', sessionId, error)
                 return false
             }
+        },
+
+        /** Keep an existing live process in its session's current project. */
+        applySessionRehomed({ session_id, new_project_id }) {
+            const process = this.processStates[session_id]
+            if (process) process.project_id = new_project_id
         },
 
         /**

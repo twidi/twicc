@@ -1748,6 +1748,11 @@ export function useWebSocket() {
                 store.applyStatisticsCosts(msg.sessions || [])
                 break
             }
+            case 'session_rehomed':
+                store.applySessionRehomed(msg)
+                window.dispatchEvent(new CustomEvent('twicc:session-rehomed', { detail: msg }))
+                break
+
             case 'subagents_changed': {
                 // Subagent rows that `session_updated` skips: re-read the ones in the store.
                 store.refreshSubagentRows(msg.session_ids || [])

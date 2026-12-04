@@ -31,7 +31,7 @@ import { useTimelineFiltersStore } from '../../stores/timelineFilters'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { getProviderHelpers } from '../../providers'
 import { compactHeight } from '../../utils/compactHeight'
-import { bindTimelineEvents } from '../../utils/timeline/liveEvents'
+import { bindTimelineEvents, bindSessionRehomed } from '../../utils/timeline/liveEvents'
 import { timeColumnSizer } from '../../utils/timeline/eventTime'
 import { VIEWS, queryKey, showsTurnRail, toQuery } from '../../utils/timeline/filters'
 import { buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd } from '../../utils/timeline/rows'
@@ -110,9 +110,15 @@ function updateLiveEvents(active) {
     unbindEvents?.()
     unbindEvents = active ? bindTimelineEvents(window, feed) : null
 }
-onMounted(() => { feed.setActive(props.active); updateLiveEvents(props.active) })
+let unbindRehomed
+onMounted(() => {
+    feed.setActive(props.active)
+    updateLiveEvents(props.active)
+    unbindRehomed = bindSessionRehomed(window, feed)
+})
 onBeforeUnmount(() => {
     unbindEvents?.()
+    unbindRehomed?.()
     feed.dispose()
 })
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-    TIMELINE_CHANGED_EVENT, WS_FIRST_OPEN_EVENT, WS_RECONNECTED_EVENT, bindTimelineEvents,
+    TIMELINE_CHANGED_EVENT, WS_FIRST_OPEN_EVENT, WS_RECONNECTED_EVENT, bindTimelineEvents, SESSION_REHOMED_EVENT, bindSessionRehomed,
 } from './liveEvents.js'
 
 function setup() {
@@ -54,4 +54,15 @@ test('unbinding removes every listener', () => {
     target.dispatchEvent(new Event(WS_RECONNECTED_EVENT))
     target.dispatchEvent(new Event(WS_FIRST_OPEN_EVENT))
     assert.deepEqual(calls, [])
+})
+
+test('a session move reloads the feed until unbound', () => {
+    const target = new EventTarget()
+    let count = 0
+    const unbind = bindSessionRehomed(target, { reload: () => count++ })
+    assert.equal(SESSION_REHOMED_EVENT, 'twicc:session-rehomed')
+    target.dispatchEvent(new Event(SESSION_REHOMED_EVENT))
+    unbind()
+    target.dispatchEvent(new Event(SESSION_REHOMED_EVENT))
+    assert.equal(count, 1)
 })

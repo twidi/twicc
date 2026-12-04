@@ -81,3 +81,25 @@ test('a throwing action counts as a failure without aborting the other sessions'
     assert.deepEqual(failed, ['a'])
     assert.deepEqual(store.calls.filter(([, id]) => id === 'b'), [['refresh', 'b'], ['coverage', 'b']])
 })
+
+test('a subagent refresh waits for its root record to merge', async () => {
+    const store = makeStore({ loaded: ['child', 'root'], known: ['root', 'child'] })
+    store.sessions.child.parent_session_id = 'root'
+    const order = []
+    store.refreshSessionRecord = async id => {
+        order.push(id)
+        await Promise.resolve()
+        order.push(id + ':merged')
+        return true
+    }
+    await sweepLoadedSessions(store)
+    assert.ok(order.indexOf('root:merged') < order.indexOf('child'))
+})
+
+test('a root with loaded agent state is current before reconnect refreshes its subagent rows', async () => {
+    const store = makeStore({ loaded: [], known: ['root', 'child'] })
+    store.localState.agentLoaded = { root: true }
+    store.sessions.child.parent_session_id = 'root'
+    await sweepLoadedSessions(store)
+    assert.deepEqual(store.calls, [['refresh', 'root']])
+})
