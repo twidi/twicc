@@ -453,9 +453,11 @@ const histInsertPosition = ref(null)   // cursor position for insertion (pageup 
 const histButtonMode = ref(false)     // true when opened via snippets bar button (no focus given back to the textarea on touch)
 let histLastCloseTime = 0              // timestamp of last close (to prevent reopen on same click)
 
-// Extract the text from the optimistic user message (if any) to pass to the history picker
+// Extract the text from the optimistic user message (if any) to pass to the history picker:
+// the last mid-turn bubble (the latest send) when there is one, else the idle bubble.
 const optimisticMessageText = computed(() => {
-    const optimistic = store.localState.optimisticMessages[props.sessionId]
+    const midTurn = store.localState.midTurnMessages?.[props.sessionId]
+    const optimistic = midTurn?.length ? midTurn[midTurn.length - 1] : store.localState.optimisticMessages[props.sessionId]
     if (!optimistic) return null
     const helpers = getProviderHelpers(session.value?.provider)
     if (!helpers) return null

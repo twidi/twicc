@@ -177,6 +177,44 @@ for (const provider of ['claude_code', 'codex']) {
         f.store.recomputeVisualItems('s')
         assert.deepEqual(order(f), [1, 2, 'event:1', 'event:2', 12, 13])
     })
+    // Mid-turn bubbles (docs/plans/2026-12-04-anchor-sent-message-design.md §A2, §A3).
+    const bubble = line => untimed(line, { kind: 'user_message' })
+    test(`${provider}: mid-turn bubbles sit after streaming blocks and before the working row, in every display mode`, async t => {
+        const f = fixture(t, provider, [message(1, { kind: 'user_message' }), message(2)]); await f.complete([])
+        f.store.processStates.s = { state: PROCESS_STATE.ASSISTANT_TURN }
+        // A stopped block: an active text block would hide the working row.
+        f.store.localState.streamingBlocks.s = { messageId: 'm', blocks: [{ blockIndex: 0, blockType: 'text', uuid: 'm', stopped: true, text: 'Answer' }] }
+        f.store.localState.midTurnMessages = { s: [bubble(-2001), bubble(-2002)] }
+        for (const mode of Object.values(DISPLAY_MODE)) {
+            f.settings.getDisplayMode = mode; f.store.recomputeVisualItems('s')
+            const o = order(f)
+            assert.deepEqual(o.slice(-3), [-2001, -2002, WORKING.lineNum], mode)
+            assert.ok(o.indexOf(STREAMING.baseLineNum) < o.indexOf(-2001), mode)
+        }
+        f.settings.getDisplayMode = DISPLAY_MODE.NORMAL; f.store.recomputeVisualItems('s')
+        assert.ok(order(f).includes(STREAMING.baseLineNum))
+    })
+    test(`${provider}: mid-turn bubbles keep send order after an idle bubble`, async t => {
+        const f = fixture(t, provider, [message(1, { kind: 'user_message' }), message(2)]); await f.complete([])
+        f.store.localState.optimisticMessages.s = bubble(OPTIMISTIC.lineNum)
+        f.store.localState.midTurnMessages = { s: [bubble(-2001), bubble(-2002)] }
+        f.store.processStates.s = { state: PROCESS_STATE.ASSISTANT_TURN }; f.store.recomputeVisualItems('s')
+        assert.deepEqual(order(f), [1, 2, OPTIMISTIC.lineNum, -2001, -2002, WORKING.lineNum])
+    })
+    test(`${provider}: mid-turn bubbles are tagged with the optimistic synthetic kind`, async t => {
+        const f = fixture(t, provider, [message(1, { kind: 'user_message' }), message(2)]); await f.complete([])
+        f.store.localState.midTurnMessages = { s: [bubble(-2001), bubble(-2002)] }
+        f.store.processStates.s = { state: PROCESS_STATE.ASSISTANT_TURN }; f.store.recomputeVisualItems('s')
+        const bubbles = f.rows().filter(row => row.lineNum <= -2001 && row.lineNum >= -2998)
+        assert.equal(bubbles.length, 2)
+        assert.ok(bubbles.every(row => row.syntheticKind === 'optimistic-user-message'))
+    })
+    test(`${provider}: a session with only mid-turn bubbles is not rendered empty`, async t => {
+        const f = fixture(t, provider, []); await f.complete([])
+        assert.deepEqual(f.rows(), [])
+        f.store.localState.midTurnMessages = { s: [bubble(-2001)] }; f.store.recomputeVisualItems('s')
+        assert.deepEqual(order(f), [-2001])
+    })
     test(`${provider}: trailing notices render before the starting row and a failed send`, async t => {
         const f = fixture(t, provider, [message(1, { kind: 'user_message' }), message(2)]); await f.complete([event(1, 10)])
         f.store.processStates.s = { state: PROCESS_STATE.STARTING }; f.store.recomputeVisualItems('s')

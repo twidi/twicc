@@ -9,6 +9,7 @@
 // first loads, lazy fills and synthetic-row swaps never enter.
 
 import { PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
+import { isOptimisticUserLineNum } from './midTurnBubbles.js'
 
 export const CHAT_ENTRANCE_STAGGER_MS = 70
 export const CHAT_ENTRANCE_MAX_BATCH = 6
@@ -18,7 +19,6 @@ export const CHAT_ENTRANCE_MAX_BATCH = 6
 export const STREAMED_KINDS = new Set(['assistant_message', 'content_items', 'reasoning'])
 
 const STREAMING_BLOCK_KIND = SYNTHETIC_ITEM.STREAMING_BLOCK.kind
-const OPTIMISTIC = SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum
 const STARTING = SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.lineNum
 const WORKING = SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.lineNum
 const FAILED_BASE = SYNTHETIC_ITEM.FAILED_USER_MESSAGE.baseLineNum
@@ -37,6 +37,8 @@ export function keyLineNum(key) {
 
 const isDaySeparatorKey = (key) => typeof key === 'string' && DAYSEP_KEY.test(key)
 const isFailedKey = (key) => keyLineNum(key) <= FAILED_BASE
+// The idle optimistic bubble or a mid-turn one.
+const isOptimisticKey = (key) => isOptimisticUserLineNum(keyLineNum(key))
 
 /** True when a process state adds or removes rows (the starting or working message). */
 export function isInTurnState(state) {
@@ -133,11 +135,11 @@ export function planChatEntrances({
     }
     const isRealUserMessage = (key, item) => typeof key === 'number' && key > 0 && item?.kind === 'user_message'
 
-    if (removed.has(OPTIMISTIC)) {
+    if ([...removed].some(isOptimisticKey)) {
         drop((key, item) => isRealUserMessage(key, item) || isFailedKey(key))
     }
     if ([...removed].some(isFailedKey)) {
-        drop((key, item) => key === OPTIMISTIC || isRealUserMessage(key, item))
+        drop((key, item) => isOptimisticKey(key) || isRealUserMessage(key, item))
     }
     if (removed.has(STARTING)) {
         drop((key) => key === WORKING)

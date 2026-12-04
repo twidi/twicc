@@ -82,7 +82,7 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
             agentFetchStarts: {},
             sessions: { root: { itemsFetched: true } },
             sessionExpandedGroups: {}, sessionDebugOverride: {}, sessionInternalExpandedGroups: {}, sessionVisualItems: {},
-            visualItemCache: {}, workingToolVisibility: {}, workingTools: {}, optimisticMessages: {}, workflowLinks: {}, toolStates: {}, liveItems: {}, openDetails: {},
+            visualItemCache: {}, workingToolVisibility: {}, workingTools: {}, optimisticMessages: {}, midTurnMessages: {}, workflowLinks: {}, toolStates: {}, liveItems: {}, openDetails: {},
             streamingBlocks: {},
         },
         sessions: { root: { id: 'root', project_id: 'p', provider: 'claude_code', last_started_at: T0, last_stopped_at: null } },

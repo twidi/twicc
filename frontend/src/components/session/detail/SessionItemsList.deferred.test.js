@@ -68,7 +68,7 @@ function makeStore(page, { defers = true } = {}) {
             localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, failedSends: {},
                 optimisticMessages: {}, sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {},
                 sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {}, sessionEventHistory: {} } }),
-        actions: { ...actions, resolveInflightSends() {}, ensureSessionItemsCoverage: async () => true, _retireStreamingBlocks: () => [],
+        actions: { ...actions, resolveInflightSends() {}, resolveMidTurnMessages() {}, ensureSessionItemsCoverage: async () => true, _retireStreamingBlocks: () => [],
             areSessionItemsFetched: () => true },
     })(createPinia())
 }

@@ -83,6 +83,7 @@ function page(records, { fetchCalls = [], reconcileStatus = 'uncertain', loadSna
     owner.isEphemeralDiscarded = () => false
     owner.auditAllLoadedInflightSends = () => {}
     owner.recomputeVisualItems = () => {}
+    owner._removeMidTurnMessage = () => null
     owner._materializeFailedSendItem = send => ({ failedSend: send })
     owner.removeFailedSend = (sessionId, id) => { delete owner.localState.failedSends[sessionId]?.[id] }
     owner.getFailedSend = (sessionId, id) => owner.localState.failedSends[sessionId]?.[id]

@@ -100,7 +100,7 @@ function makeStore({ body = actionSource, document = null, onSkip = null } = {})
             localState: { sessionEventSegments: {}, sessionEventRetired: {}, sessionInternalExpandedGroups: {}, failedSends: {},
                 optimisticMessages: {}, sessionDebugOverride: {}, sessionExpandedGroups: {}, sessionDetailedBlocks: {}, streamingBlocks: {},
                 sessionVisualItems: {}, visualItemCache: {}, workingToolVisibility: {}, openDetails: {}, sessionEventHistory: { main: { snapshot: { events: [], sessions: {} } } } } }),
-        actions: { ...actions, getSession(id) { return this.sessions[id] }, resolveInflightSends() {}, ensureSessionItemsCoverage: async () => true,
+        actions: { ...actions, getSession(id) { return this.sessions[id] }, resolveInflightSends() {}, resolveMidTurnMessages() {}, ensureSessionItemsCoverage: async () => true,
             setDetailOpen(id, key, open) { (this.localState.openDetails[id] ??= {})[key] = open },
             isDetailOpen(id, key) { return !!this.localState.openDetails[id]?.[key] } },
     })(createPinia())

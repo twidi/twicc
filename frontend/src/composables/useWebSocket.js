@@ -2043,8 +2043,10 @@ export function useWebSocket() {
                 // Positive delivery acknowledgement for a send: the message
                 // reached the agent. Drop its in-flight snapshot (and heal any
                 // failed bubble produced by a lost/premature failure signal).
-                // This is the only delivery confirmation for messages Claude
-                // Code accepts mid-turn — they never get a user_message line.
+                // For a message Claude Code accepts mid-turn, it is the first
+                // confirmation: its user_message line only appears when the
+                // agent takes it, at the end of the current step (a slash
+                // command never gets one).
                 if (msg.request_id) {
                     store.acknowledgeInflightSend(msg.session_id, msg.request_id).catch(error => console.warn('Failed to persist accepted async question send:', error))
                 }

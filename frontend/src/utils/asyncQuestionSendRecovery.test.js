@@ -309,6 +309,7 @@ it('correlated uncertain failure stays locked while a definite failure releases 
     h.state.dropDiscardedSendFailure = () => false
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
+    h.state._removeMidTurnMessage = () => null
     Object.assign(h.state, storeActions(deps, ['_applySendFailure']))
     h.state.lockAsyncQuestionSend('s', 'new', { batch_ids: ['new-batch'] })
     h.state.lockAsyncQuestionSend('s', 'old', outgoing().asyncQuestions)
@@ -610,6 +611,7 @@ function recoveryBrowser(status, storedStatus = 'dispatched') {
     h.state.dropDiscardedSendFailure = () => false
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
+    h.state._removeMidTurnMessage = () => null
     h.state.auditAllLoadedInflightSends = () => {}
     Object.assign(h.state, createSendFailureActions(h.pending, { deleteInflight: async id => { delete h.disk.sends[id] } }))
     Object.assign(h.state, storeActions({

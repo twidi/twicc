@@ -405,6 +405,11 @@ const LIVE_PLACEHOLDER_KINDS = new Set([
     SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind,
 ])
 
+/** An optimistic user bubble row (idle or mid-turn: same synthetic kind). */
+function isOptimisticUserRow(vi) {
+    return vi.kind === 'user_message' && vi.syntheticKind === SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.kind
+}
+
 /**
  * While the agent works, the last block ends with a live placeholder (starting,
  * streaming or working message) that has no timestamp. Flag the last real item
@@ -415,15 +420,28 @@ const LIVE_PLACEHOLDER_KINDS = new Set([
  * Collapsed group heads are skipped: their toggle renders no message, hence no
  * time. The walk stops at the block start (never crosses a user message).
  *
+ * Trailing optimistic user bubbles (mid-turn bubbles, possibly after the idle
+ * one), optionally followed by the working message, are skipped first: the
+ * block they close is the one before them. It gets an anchor only when it ends
+ * with a live placeholder; a real item there shows its own time.
+ *
  * Requires the `syntheticKind` tags and the block flags to already be set.
  *
  * @param {Array} visualItems - Flagged visual items (mutated in place).
  */
 export function markLiveTimestampAnchor(visualItems) {
-    const last = visualItems?.[visualItems.length - 1]
+    if (!visualItems?.length) return
+    let end = visualItems.length - 1
+    if (visualItems[end].syntheticKind === SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind) end--
+    let start = end
+    while (start >= 0 && isOptimisticUserRow(visualItems[start])) start--
+    // No optimistic row skipped: the list ends as before mid-turn bubbles existed.
+    if (start === end) start = visualItems.length - 1
+
+    const last = visualItems[start]
     if (!last || last.kind === 'user_message' || !LIVE_PLACEHOLDER_KINDS.has(last.syntheticKind)) return
 
-    for (let i = visualItems.length - 1; i >= 0; i--) {
+    for (let i = start; i >= 0; i--) {
         const vi = visualItems[i]
         if (vi.kind === 'user_message') return
         if (vi.lineNum >= 0 && !(vi.isGroupHead && !vi.isExpanded)) {

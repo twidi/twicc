@@ -126,6 +126,57 @@ test('live timestamp anchor: none when the block ends with a real item', () => {
     assert.deepEqual(anchors(items), [])
 })
 
+// Mid-turn bubbles sit between the live placeholders and the working row
+// (docs/plans/2026-12-04-anchor-sent-message-design.md §A2).
+const midTurnBubble = (lineNum, extra = {}) => vi(lineNum, 'user_message', { syntheticKind: SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.kind, ...extra })
+
+test('live timestamp anchor skips trailing mid-turn bubbles and the working row', () => {
+    const { STREAMING_BLOCK: streaming, WORKING_ASSISTANT_MESSAGE: working } = SYNTHETIC_ITEM
+    const items = [
+        vi(5, 'assistant_message', { isBlockStart: true }),
+        vi(streaming.baseLineNum, 'assistant_message', { syntheticKind: streaming.kind, isBlockEnd: true }),
+        midTurnBubble(-2001, { isBlockStart: true }),
+        midTurnBubble(-2002, { isBlockEnd: true }),
+        vi(working.lineNum, 'assistant_message', { syntheticKind: working.kind, isBlockStart: true, isBlockEnd: true }),
+    ]
+    markLiveTimestampAnchor(items)
+    assert.deepEqual(anchors(items), [5])
+})
+
+test('live timestamp anchor skips a trailing bubble when the working row is hidden', () => {
+    const streaming = SYNTHETIC_ITEM.STREAMING_BLOCK
+    const items = [
+        vi(5, 'assistant_message', { isBlockStart: true }),
+        vi(streaming.baseLineNum, 'assistant_message', { syntheticKind: streaming.kind, isBlockEnd: true }),
+        midTurnBubble(-2001, { isBlockStart: true, isBlockEnd: true }),
+    ]
+    markLiveTimestampAnchor(items)
+    assert.deepEqual(anchors(items), [5])
+})
+
+test('live timestamp anchor: none when a real item precedes the trailing bubbles', () => {
+    const working = SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE
+    const items = [
+        vi(4, 'assistant_message', { isBlockStart: true }),
+        vi(5, 'content_items', { isBlockEnd: true }),
+        midTurnBubble(-2001, { isBlockStart: true, isBlockEnd: true }),
+        vi(working.lineNum, 'assistant_message', { syntheticKind: working.kind, isBlockStart: true, isBlockEnd: true }),
+    ]
+    markLiveTimestampAnchor(items)
+    assert.deepEqual(anchors(items), [])
+})
+
+test('idle bubble before the working row keeps today\'s result', () => {
+    const { OPTIMISTIC_USER_MESSAGE: optimistic, WORKING_ASSISTANT_MESSAGE: working } = SYNTHETIC_ITEM
+    const items = [
+        vi(5, 'assistant_message', { isBlockStart: true, isBlockEnd: true }),
+        vi(optimistic.lineNum, 'user_message', { syntheticKind: optimistic.kind, isBlockStart: true, isBlockEnd: true }),
+        vi(working.lineNum, 'assistant_message', { syntheticKind: working.kind, isBlockStart: true, isBlockEnd: true }),
+    ]
+    markLiveTimestampAnchor(items)
+    assert.deepEqual(anchors(items), [])
+})
+
 test('live timestamp anchor: none after an ephemeral result', () => {
     const result = SYNTHETIC_ITEM.EPHEMERAL_RESULT
     const items = [

@@ -70,7 +70,7 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
             last_line: lastLine, compute_version_up_to_date: true } }, sessionItems: { s: [] },
             localState: { sessions: { s: { itemsFetched: fetched } }, optimisticMessages: {} } }),
         actions: { ...actions, getSession(id) { return this.sessions[id] }, recomputeVisualItems() {},
-            resolveInflightSends() {}, _retireStreamingBlocks() {}, auditInflightSends() {},
+            resolveInflightSends() {}, resolveMidTurnMessages() {}, _retireStreamingBlocks() {}, auditInflightSends() {},
             loadAsyncQuestions: async () => {},
             addSessionItems(id, items) {
                 for (const item of items) this.sessionItems[id][item.line_num - 1] = item

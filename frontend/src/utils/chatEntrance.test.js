@@ -139,6 +139,26 @@ test('optimistic ↔ failed swaps: nothing enters', () => {
     assert.deepEqual(plan([row(1), failed()], [row(1), optimistic()]).entering, [])
 })
 
+// Mid-turn bubbles (docs/plans/2026-12-04-anchor-sent-message-design.md §A4, §A5).
+const midTurn = (lineNum) => user(lineNum, { kind: undefined, syntheticKind: 'optimistic-user-message' })
+
+test('a mid-turn bubble replaced by its real line does not enter', () => {
+    const result = plan([row(1), midTurn(-2001), working()], [row(1), user(12), working()], { live: [12] })
+    assert.deepEqual(result.entering, [])
+})
+
+test('a mid-turn bubble turned failed does not enter', () => {
+    assert.deepEqual(plan([row(1), midTurn(-2001)], [row(1), failed()]).entering, [])
+})
+
+test('a failed bubble retried mid-turn does not re-enter', () => {
+    assert.deepEqual(plan([row(1), failed(), working()], [row(1), midTurn(-2002), working()]).entering, [])
+})
+
+test('a new mid-turn bubble enters', () => {
+    assert.deepEqual(enteringKeys(plan([row(1), working()], [row(1), midTurn(-2001), working()])), [-2001])
+})
+
 test('starting → working: nothing enters; working alone enters', () => {
     assert.deepEqual(plan([row(1), starting()], [row(1), working()]).entering, [])
     assert.deepEqual(enteringKeys(plan([row(1)], [row(1), working()])), [-500])

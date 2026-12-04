@@ -118,17 +118,20 @@ import { getParsedContent, setParsedContent, clearParsedContent, hasContent } fr
 import { createStreamPublicationIdentity } from '../utils/streamPublicationRegistry'
 import { initBuffer, feedDelta, flushBuffer, destroySessionBuffers, destroyAllBuffers, isBufferActive } from '../utils/streamingBuffer'
 import { visualItemsViews } from '../utils/visualItemsViews.js'
+import { matchMidTurnBubbles, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
 
 /**
  * The local preview URLs the optimistic bubbles show (`attachmentItems[].src`,
- * always `blob:` object URLs). Reactive on the optimistic message map.
+ * always `blob:` object URLs): the idle bubbles and the mid-turn bubbles.
+ * Reactive on both maps.
  *
  * @param {object} optimisticMessages - `sessionId → item`
+ * @param {object} [midTurnMessages] - `sessionId → item[]`
  * @returns {string[]}
  */
-function optimisticPreviewUrls(optimisticMessages) {
+function optimisticPreviewUrls(optimisticMessages, midTurnMessages = {}) {
     const urls = []
-    for (const item of Object.values(optimisticMessages)) {
+    for (const item of [...Object.values(optimisticMessages), ...Object.values(midTurnMessages || {}).flat()]) {
         for (const attachment of getParsedContent(item)?.attachmentItems || []) {
             if (attachment?.src) urls.push(attachment.src)
         }
@@ -167,7 +170,7 @@ function composerAttachmentsFor(store) {
                 randomHex: randomHexFromUUID,
                 // A sent attachment's local preview stays alive while its
                 // optimistic bubble shows it (spec 2026-10-03 §9.4).
-                previewUrlsInUse: () => optimisticPreviewUrls(store.localState.optimisticMessages),
+                previewUrlsInUse: () => optimisticPreviewUrls(store.localState.optimisticMessages, store.localState.midTurnMessages),
             })
             return composerAttachmentsInstance
         }).catch(error => {
@@ -425,6 +428,9 @@ const INFLIGHT_AUDIT_FETCH_CAP = 300
 // synthetic lineNum (FAILED_USER_MESSAGE.baseLineNum - seq) for the
 // visual-item cache. Display order is by sentAt, not by lineNum.
 let failedSendSeq = 0
+// Monotonic counter giving each mid-turn bubble its synthetic lineNum
+// (midTurnLineNum, wrapping inside SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE).
+let midTurnSeq = 0
 
 // Identity of a user message for "is this the same send?" comparisons
 // (utils/attachmentStrip.js): its text when there is any, else its TOTAL
@@ -930,11 +936,23 @@ export const useDataStore = defineStore('data', {
             // ids yet.
             displayedArtifactBookmarkCount: 0,
 
-            // Optimistic messages - user messages displayed immediately after send,
-            // before the backend confirms with a real user_message item.
+            // Optimistic messages - user messages displayed immediately after an
+            // idle send, before the backend confirms with a real user_message item.
+            // One per session, line SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.
             // { sessionId: { syntheticKind, content, kind } }
-            // Cleared when the real user_message arrives in addSessionItems.
+            // Cleared when any real user_message arrives live (addSessionItems),
+            // when an API-loaded user_message matches it
+            // (clearOptimisticMessageIfMatched), and by the command completions
+            // (compaction, goal, plan) that write no matching line.
             optimisticMessages: {},
+            // Mid-turn bubbles - messages sent while the agent works, shown at
+            // once until their real user_message line arrives (several per
+            // session, in send order, lines SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE).
+            // { sessionId: [item] }, each item carrying `_midTurn`
+            // ({ requestId, sendPoint, matchKey, text, entry }). Cleared per
+            // bubble by a matching real line (resolveMidTurnMessages) or by a
+            // send failure (_applySendFailure).
+            midTurnMessages: {},
             // Failed sends, rendered in the conversation flow as red
             // user-message bubbles with Retry/Edit/Delete actions (messaging
             // pattern). Set when a send_message error frame matches an
@@ -1229,6 +1247,7 @@ export const useDataStore = defineStore('data', {
             // A send/recovery already in progress (optimistic bubble, failed-send
             // bubble, or the agent already starting/working) → offer nothing.
             if (state.localState.optimisticMessages[sessionId]) return null
+            if (state.localState.midTurnMessages?.[sessionId]?.length) return null
             const failed = state.localState.failedSends[sessionId]
             if (failed && Object.keys(failed).length) return null
             const procState = state.processStates[sessionId]?.state
@@ -2634,6 +2653,8 @@ export const useDataStore = defineStore('data', {
             // sends would keep their persisted snapshot until the audit
             // mistakes them for lost ones).
             this.resolveInflightSends(sessionId, newItems)
+            // Mid-turn bubbles clear only on a matching line after their send point.
+            this.resolveMidTurnMessages(sessionId, newItems)
 
             // Clear optimistic message when a real user_message arrives from the backend
             if (this.localState.optimisticMessages[sessionId] &&
@@ -3829,6 +3850,7 @@ export const useDataStore = defineStore('data', {
             delete this.localState.workingToolVisibility?.[sessionId]
             delete this.localState.workingTools?.[sessionId]
             delete this.localState.optimisticMessages[sessionId]
+            delete this.localState.midTurnMessages?.[sessionId]
             this.clearAgentLinks(sessionId)
             delete this.localState.workflowLinks[sessionId]
             delete this.localState.toolStates[sessionId]
@@ -3954,7 +3976,9 @@ export const useDataStore = defineStore('data', {
             }
             const failedSends = this.localState.failedSends[sessionId]
             const hasFailedSends = !!failedSends && Object.keys(failedSends).length > 0
-            if (!sourceItems.length && !events.length && !this.localState.optimisticMessages[sessionId] && !hasFailedSends) {
+            const midTurnItems = this.localState.midTurnMessages?.[sessionId]
+            if (!sourceItems.length && !events.length && !this.localState.optimisticMessages[sessionId] && !hasFailedSends
+                && !midTurnItems?.length) {
                 if (!this.localState.sessionVisualItems[sessionId] || this.localState.sessionVisualItems[sessionId].length) {
                     this.localState.sessionVisualItems[sessionId] = []
                 }
@@ -4060,6 +4084,13 @@ export const useDataStore = defineStore('data', {
                     streamingItems.push(streamItem)
                     allItems = allItems === items ? [...items, streamItem] : [...allItems, streamItem]
                 }
+            }
+
+            // Append the mid-turn bubbles, in send order: after the streaming blocks
+            // (the rest of the step in progress goes above them, where the agent
+            // writes the real line) and before the working message, which stays last.
+            if (midTurnItems?.length) {
+                allItems = [...allItems, ...midTurnItems]
             }
 
             // Get detailed blocks for conversation mode (per-block detail toggle).
@@ -4195,6 +4226,9 @@ export const useDataStore = defineStore('data', {
                     vi.syntheticKind = SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind
                 } else if (vi.lineNum === SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum && optimistic) {
                     vi.syntheticKind = optimistic.syntheticKind
+                } else if (vi.lineNum <= SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.baseLineNum
+                    && vi.lineNum > SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.baseLineNum - SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.span) {
+                    vi.syntheticKind = SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.kind
                 } else if (vi.lineNum === SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.lineNum && startingMessage) {
                     vi.syntheticKind = startingMessage.syntheticKind
                 } else if (vi.lineNum === SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.lineNum && workingMessage) {
@@ -4317,7 +4351,8 @@ export const useDataStore = defineStore('data', {
         },
 
         recomputeAllVisualItems() {
-            for (const sessionId of new Set([...Object.keys(this.sessionItems), ...Object.keys(this.localState.sessionEventHistory || {}), ...Object.keys(this.localState.optimisticMessages || {})])) {
+            for (const sessionId of new Set([...Object.keys(this.sessionItems), ...Object.keys(this.localState.sessionEventHistory || {}), ...Object.keys(this.localState.optimisticMessages || {}),
+                ...Object.keys(this.localState.midTurnMessages || {})])) {
                 this.recomputeVisualItems(sessionId)
             }
         },
@@ -4464,12 +4499,117 @@ export const useDataStore = defineStore('data', {
             }
         },
 
+        /**
+         * Show a message sent while the agent works as a mid-turn bubble, at once.
+         * It stays at the end of the conversation (before the working message)
+         * until its real user_message line arrives (resolveMidTurnMessages) or
+         * the send fails (_applySendFailure). Bubbles keep send order.
+         * @param {string} sessionId
+         * @param {string} requestId - The send's request id
+         * @param {Object} entry - The in-flight registry entry (snapshot + sentAt),
+         *   with `midTurnSendPoint` (last source line at send time)
+         * @param {Object} [sdkAttachments] - { images, documents } in SDK format
+         * @param {Array} [composerAttachments] - Composer attachment metadata
+         *   (see setOptimisticMessage)
+         * @returns {number} The bubble's synthetic line number
+         */
+        addMidTurnMessage(sessionId, requestId, entry, sdkAttachments, composerAttachments) {
+            const lineNum = midTurnLineNum(midTurnSeq++)
+            const helpers = getProviderHelpers(this.getSession(sessionId)?.provider)
+            // Same parsed content and match key as the idle bubble (setOptimisticMessage).
+            const parsed = helpers.buildOptimisticUserMessageContent(entry.text, sdkAttachments)
+            if (composerAttachments?.length) Object.assign(parsed, optimisticAttachmentFields(composerAttachments))
+            const item = {
+                line_num: lineNum,
+                content: null,
+                kind: 'user_message',
+                syntheticKind: SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE.kind,
+                display_level: DISPLAY_LEVEL.ALWAYS,
+                group_head: null,
+                group_tail: null,
+                _optimisticCreatedAtMs: Date.now(),
+                _midTurn: {
+                    requestId,
+                    sendPoint: entry.midTurnSendPoint,
+                    matchKey: userMessageMatchKey(helpers, parsed),
+                    text: entry.text,
+                    entry,
+                },
+            }
+            setParsedContent(item, parsed)
+            const bubbles = this.localState.midTurnMessages ??= {}
+            bubbles[sessionId] = [...(bubbles[sessionId] ?? []), item]
+            this.recomputeVisualItems(sessionId)
+            return lineNum
+        },
+
+        /**
+         * Remove the mid-turn bubble of a send. Does not recompute the visual
+         * items: the caller does, after any follow-up on the removed row.
+         * @param {string} sessionId
+         * @param {string} requestId
+         * @returns {number|null} The removed bubble's line number, or null when the send has none
+         */
+        _removeMidTurnMessage(sessionId, requestId) {
+            const bubbles = this.localState.midTurnMessages?.[sessionId]
+            const removed = bubbles?.find(item => item._midTurn.requestId === requestId)
+            if (!removed) return null
+            const remaining = bubbles.filter(item => item !== removed)
+            if (remaining.length) this.localState.midTurnMessages[sessionId] = remaining
+            else delete this.localState.midTurnMessages[sessionId]
+            return removed.line_num
+        },
+
+        /**
+         * Remove the mid-turn bubbles whose real user_message line is in `items`
+         * (live additions and API loads alike): a line after the bubble's send
+         * point that matches its content (utils/midTurnBubbles.js
+         * matchMidTurnBubbles). An unrelated or older line never clears a bubble.
+         * Does not recompute the visual items: the caller does.
+         * @param {string} sessionId
+         * @param {Array<Object>} items - Real session items just added or loaded
+         */
+        resolveMidTurnMessages(sessionId, items) {
+            const bubbles = this.localState.midTurnMessages?.[sessionId]
+            if (!bubbles?.length || !items?.length) return
+            const helpers = getProviderHelpers(this.getSession(sessionId)?.provider)
+            if (!helpers) return
+            // The matcher takes the first candidate in array order: give it source order.
+            const sorted = items.every((item, index) => index === 0 || items[index - 1].line_num <= item.line_num)
+                ? items : [...items].sort((a, b) => a.line_num - b.line_num)
+            const matches = matchMidTurnBubbles({
+                bubbles: bubbles.map(item => ({ lineNum: item.line_num, sendPoint: item._midTurn.sendPoint,
+                    matchKey: item._midTurn.matchKey, text: item._midTurn.text })),
+                items: sorted,
+                keyOf: item => userMessageMatchKey(helpers, getParsedContent(item)),
+                // Same normalisation as userMessageMatchKey.
+                textOf: item => helpers.extractUserMessageText(matchableUserMessage(getParsedContent(item))) ?? '',
+            })
+            if (!matches.length) return
+            const matched = new Set(matches.map(match => match.bubbleLineNum))
+            const remaining = bubbles.filter(item => !matched.has(item.line_num))
+            if (remaining.length) this.localState.midTurnMessages[sessionId] = remaining
+            else delete this.localState.midTurnMessages[sessionId]
+            for (const { bubbleLineNum, lineNum } of matches) this._followSendAnchor(sessionId, bubbleLineNum, lineNum)
+        },
+
+        /**
+         * Move the send anchor from a removed bubble row to the row that
+         * replaces it. No send anchor exists yet: nothing to move.
+         * @param {string} sessionId
+         * @param {number} fromLineNum - The removed bubble's line number
+         * @param {number} toLineNum - The line number of the row that replaces it
+         * @param {Object} [options]
+         */
+        _followSendAnchor(sessionId, fromLineNum, toLineNum, options) {},
+
         // Send-failure recovery actions (see registerInflightSend for the flow)
 
         /** Undo an undispatched send after its atomic draft restore commits. */
         cancelStagedOutgoingSend(sessionId, requestId) {
             const entry = inflightSends.get(requestId)
             if (entry?.optimisticShown) this.clearOptimisticMessage(sessionId)
+            if (entry?.midTurnShown && this._removeMidTurnMessage(sessionId, requestId) !== null) this.recomputeVisualItems(sessionId)
             if (entry?.startingSet && this.processStates[sessionId]?.state === PROCESS_STATE.STARTING) delete this.processStates[sessionId]
             inflightSends.delete(requestId) // The restore transaction already deletes its durable record.
         },
@@ -4506,8 +4646,10 @@ export const useDataStore = defineStore('data', {
          * Shared post-send bookkeeping for the composer and the failed-bubble
          * Retry: snapshot the outgoing send, show the optimistic bubble, and
          * set the optimistic "starting" process state when no process runs.
-         * (During an assistant turn the message is queued backend-side and
-         * its user_message line only appears later — no bubble then.)
+         * During an assistant turn the agent takes the message at the end of
+         * its current step, and its user_message line only appears then: a
+         * mid-turn bubble shows it meanwhile (addMidTurnMessage), except for a
+         * slash command (no matching line would replace it).
          * @param {string} sessionId
          * @param {string} projectId
          * @param {string} requestId
@@ -4526,11 +4668,21 @@ export const useDataStore = defineStore('data', {
             const state = this.processStates[sessionId]?.state
             const optimisticShown = state !== PROCESS_STATE.ASSISTANT_TURN
             const startingSet = optimisticShown && !state
-            // Claude Code folds a message accepted mid-turn into the running
-            // turn and never writes a user_message line for it (hybrid CLI
-            // sessions DO — they are excluded). Absence of a line is then no
-            // evidence of non-delivery: only the backend send_ack confirms
-            // these, so the audit must never flag them as undelivered.
+            // A mid-turn bubble records the send point: the last source line at
+            // send time. Only a matching line after it replaces the bubble.
+            const midTurnShown = !ephemeralSend && showsMidTurnBubble({ state, text })
+            const midTurnSendPoint = midTurnShown
+                ? Math.max(this.sessionItems[sessionId]?.length ?? 0, this.sessions[sessionId]?.last_line ?? 0)
+                : null
+            // Claude Code (SDK) folds a message accepted mid-turn into the
+            // running turn. Since commit ea16c1b27 the compute turns its
+            // queued_command record into a user_message line (a slash command
+            // or an empty prompt stays a debug-only system line), but that line
+            // only appears when the agent takes the message, at the end of its
+            // current step. The flag predates that change (hybrid CLI sessions,
+            // which always wrote a line, are excluded) and stays: it keeps the
+            // audit from flagging these sends as undelivered, and it only
+            // matters until the backend send_ack confirms them.
             const session = this.getSession(sessionId)
             const noLineExpected = ephemeralSend || session?.provider === 'claude_code'
                 && !session?.hybrid
@@ -4546,12 +4698,16 @@ export const useDataStore = defineStore('data', {
                 optimisticShown,
                 startingSet,
                 noLineExpected,
+                midTurnShown,
+                midTurnSendPoint,
                 ephemeral: ephemeralSend,
             }, { prePersisted })
+            const sdkAttachments = (images?.length || documents?.length)
+                ? { images, documents }
+                : undefined
+            // The registry entry carries sentAt: a failed bubble keeps send order.
+            if (midTurnShown) this.addMidTurnMessage(sessionId, requestId, inflightSends.get(requestId), sdkAttachments, attachments)
             if (optimisticShown) {
-                const sdkAttachments = (images?.length || documents?.length)
-                    ? { images, documents }
-                    : undefined
                 if (!ephemeralSend) this.setOptimisticMessage(sessionId, text, sdkAttachments, attachments)
                 // The backend broadcasts STARTING before spawning the
                 // subprocess, but the SDK connect() blocks the event loop so
@@ -4621,9 +4777,12 @@ export const useDataStore = defineStore('data', {
             if (isLaunchedEphemeral(session)) sessionId = this.recoverEphemeralDraft(sessionId)
             entry.sessionId = sessionId
             // Undo what the optimistic send did to the chat: the ghost user
-            // message, and the optimistic "starting" process state (only if
-            // no real broadcast replaced it in the meantime).
+            // message (idle, or this send's mid-turn bubble only), and the
+            // optimistic "starting" process state (only if no real broadcast
+            // replaced it in the meantime). The recompute below drops the
+            // mid-turn bubble's row.
             if (entry.optimisticShown) this.clearOptimisticMessage(sessionId)
+            if (entry.midTurnShown) this._removeMidTurnMessage(sessionId, requestId)
             if (entry.startingSet && this.processStates[sessionId]?.state === PROCESS_STATE.STARTING) {
                 delete this.processStates[sessionId]
             }
@@ -4654,6 +4813,8 @@ export const useDataStore = defineStore('data', {
                 projectId: entry.projectId,
                 // Survives the hydration paths that rebuild the bubble from the stored snapshot.
                 reconciledUncertain: !!entry.reconciledUncertain,
+                // A send made mid-turn: only a line after this point heals the bubble.
+                midTurnSendPoint: entry.midTurnSendPoint ?? null,
             }
             failedSend.item = this._materializeFailedSendItem(failedSend)
             if (!this.localState.failedSends[sessionId]) {
@@ -4848,9 +5009,11 @@ export const useDataStore = defineStore('data', {
             for (const [id, entry] of inflightSends) {
                 if (entry.sessionId !== sessionId) continue
                 if (!this.shouldAuditInflightSend(id)) continue
-                // No user_message line will ever confirm these (Claude Code
-                // mid-turn); only the backend send_ack does. Absence here is
-                // not evidence of failure — never declare them undelivered.
+                // Claude Code mid-turn sends: their user_message line only
+                // appears when the agent takes them (since commit ea16c1b27;
+                // a slash command never gets one). The backend send_ack
+                // confirms them: absence of a line here is not evidence of
+                // failure — never declare them undelivered.
                 if (entry.noLineExpected) continue
                 if (now - entry.sentAt < INFLIGHT_AUDIT_MIN_AGE_MS) continue
                 candidates.push(id)
@@ -5234,6 +5397,7 @@ export const useDataStore = defineStore('data', {
             }
 
             this.clearOptimisticMessageIfMatched(sessionId, updatedItems)
+            this.resolveMidTurnMessages(sessionId, updatedItems)
             this._retireStreamingBlocks(sessionId, updatedItems)
 
             // Recompute visual items in case metadata changed
