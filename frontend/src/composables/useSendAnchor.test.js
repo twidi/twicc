@@ -270,6 +270,41 @@ test('onScroll restores the previous position after a clamp', async () => {
     assert.equal(env.sa.tailHeight.value, 50)
 })
 
+function growViewportAndHistory(env) {
+    // The browser clamps the viewport before the older row grows by 90 px.
+    // VirtualScroller compensates for that row's growth relative to the clamped view.
+    const transientMax = env.domMax() - 300
+    env.s.clientHeight += 300
+    env.s.viewportHeight = env.s.clientHeight
+    env.s.positions = layout([[1, 1090], [-2001, 165]])
+    env.s.total = 1255
+    env.s.scrollTop = Math.min(env.s.scrollTop, transientMax) + 90
+    env.s.correctionSeq++
+    env.sa.onScroll()
+}
+
+test('viewport growth keeps the sent message at the top when an older row grows too', async () => {
+    const env = await appliedEnv()
+    growViewportAndHistory(env)
+    await nextTick()
+    assert.equal(env.s.scrollTop, 1090)
+    assert.equal(env.sa.scrolledSinceApply(), false)
+})
+
+test('viewport growth does not restore an anchor that a newer scroll displaced', async () => {
+    const reading = await appliedEnv()
+    userScroll(reading, 650)
+    growViewportAndHistory(reading)
+    await nextTick()
+    assert.equal(reading.s.scrollTop, 740)
+
+    const interrupted = await appliedEnv()
+    growViewportAndHistory(interrupted)
+    userScroll(interrupted, 625)
+    await nextTick()
+    assert.equal(interrupted.s.scrollTop, 625)
+})
+
 test('onScroll ignores events while suspended or hidden', async () => {
     const env = setup({ scroller: { total: 1500 } })
     userScroll(env, 700)

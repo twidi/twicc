@@ -5,6 +5,7 @@ import { getTurnEndRevealDecision, turnEndingForMessage, turnEndTextTarget } fro
 
 export const TURN_END_READING_DELAY_MS = 30_000
 const SCROLL_MOMENTUM_GAP_MS = 250
+const VISIBLE_BLOCK_SETTLE_MS = 150
 
 function rowTop(scroller, lineNum, scrollTop, text = false) {
     const container = scroller.$el
@@ -92,7 +93,7 @@ export function useTurnEndReveal({
         if (textTop !== null) scroller.setScrollTop(Math.min(textTop, scrollHeight - clientHeight))
     }
 
-    function tryReveal(current) {
+    function tryReveal(current, layoutSettled = false) {
         if (current.done || !owns(current) || !anchorIsReady()) return
         if (!current.ending && current.lastManualAt === null) return
         clearTimeout(current.timer)
@@ -115,7 +116,10 @@ export function useTurnEndReveal({
         const textTop = rowTop(scroller, key, state.scrollTop, true)
         if (textTop === null) return
         if (getTurnEndRevealDecision(state, userTop, textTop).action === 'none') {
-            finish(current)
+            // The ending and the final rows can arrive before the list measures
+            // changes above the text. Confirm visibility once the layout settles.
+            if (layoutSettled) finish(current)
+            else current.timer = setTimeout(() => tryReveal(current, true), VISIBLE_BLOCK_SETTLE_MS)
             return
         }
         const delay = current.lastManualAt === null ? 0 : TURN_END_READING_DELAY_MS - (now() - current.lastManualAt)

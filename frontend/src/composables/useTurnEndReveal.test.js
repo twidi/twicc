@@ -134,6 +134,31 @@ test('leaves the view in place after the reader reaches the final text', async t
     assert.deepEqual(view.jumps, [])
 })
 
+test('still reveals a final block that moves below the viewport while the layout settles', async t => {
+    const view = setup(t)
+    view.scroller.positions[1].top = 880
+    await view.updateTimeline([ending])
+    assert.deepEqual(view.jumps, [])
+    await view.elapse(50)
+
+    view.scroller.positions[1].top = 1300
+    view.controller.onLayout()
+    await flush()
+    assert.deepEqual(view.jumps, [3])
+})
+
+test('a later layout change does not reveal a final block that was already visible', async t => {
+    const view = setup(t)
+    view.scroller.positions[1].top = 880
+    await view.updateTimeline([ending])
+    await view.elapse(250)
+
+    view.scroller.positions[1].top = 1300
+    view.controller.onLayout()
+    await flush()
+    assert.deepEqual(view.jumps, [])
+})
+
 test('hiding the chat cancels a delayed reveal even if the chat reopens', async t => {
     const view = setup(t)
     await view.wheel(650)

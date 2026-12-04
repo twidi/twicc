@@ -205,19 +205,30 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         const currentMax = state.scrollHeight - clientHeight
         const totalHeight = scroller.totalHeight
         const tail = tailHeight.value
+        const current = anchor.value
+        const anchorTop = rowTopOf(scroller.positions, current?.rowLineNum)
+        const revision = scroller.getScrollRevision()
+        // A viewport increase can clamp the scroll before VirtualScroller corrects
+        // for older rows changing height. Keep the sent row itself as the target.
+        const keepAnchor = current?.preservePosition && isApplied() && !applying && !scrolledSinceApply()
+            && lastClientHeight !== null && clientHeight > lastClientHeight + 0.5
+            && anchorTop !== null && Math.abs(anchorTop - top) > 0.5
         const kind = previousTop === null ? 'rest' : classifyScroll({
             previousTop, top, currentMax,
-            revisionChanged: scroller.getScrollRevision() !== lastRevision,
+            revisionChanged: revision !== lastRevision,
             compensated: scroller.anchorCorrectionSeq !== lastCorrectionSeq,
             totalHeight, lastTotal, clientHeight, lastClientHeight, tailHeight: tail, lastTail,
         })
-        if (kind === 'clamp') {
-            // restingTop stays: the tail already keeps previousTop reachable.
-            const target = previousTop
+        if (keepAnchor || kind === 'clamp') {
+            // Keep restingTop until the tail makes the position reachable again.
+            const previousPosition = previousTop
             nextTick(() => {
-                const current = scrollerRef.value
-                if (!enabled.value || current !== scroller || isHidden(current)) return
-                writeKeepingApplied(current, () => current.setScrollTop(target))
+                if (!enabled.value || scrollerRef.value !== scroller || isHidden(scroller)
+                    || scroller.getScrollRevision() !== revision || anchor.value?.seq !== current?.seq) return
+                const target = keepAnchor
+                    ? rowTopOf(scroller.positions, anchor.value?.rowLineNum)
+                    : previousPosition
+                if (target !== null) writeKeepingApplied(scroller, () => scroller.setScrollTop(target))
             })
         } else {
             // The resting position never goes past what is already kept: the anchored position
@@ -226,7 +237,6 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
             // the user is in the tail's over-allocation (bottom padding, sentinel): recording
             // `top` there would grow the tail, move the DOM max down by up to that padding, and
             // repeat at every scroll event towards the bottom (an endless empty space).
-            const anchorTop = anchor.value ? rowTopOf(scroller.positions, anchor.value.rowLineNum) : null
             const ceiling = Math.max(anchorTop ?? -Infinity, totalHeight - clientHeight, restingTop.value ?? -Infinity)
             restingTop.value = Math.min(top, ceiling)
         }
