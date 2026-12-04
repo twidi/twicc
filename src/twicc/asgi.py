@@ -537,6 +537,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._move_socket = None
         self._provider_handlers: dict[Provider, object] = {
             key: cls(self) for key, cls in self.PROVIDER_HANDLERS.items()
         }
@@ -556,6 +557,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
     async def _cleanup_connection(self) -> None:
         """Remove group membership once, including partial connect and cancellation."""
+        if self._move_socket is not None:
+            self._move_socket.close()
+            self._move_socket = None
         transport = getattr(self, "_heartbeat_transport", None)
         if transport is not None:
             transport.disable_heartbeat()
@@ -639,6 +643,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
         await self.channel_layer.group_add("updates", self.channel_name)
         await self.accept()
+        if self._subscribe_filter is None:
+            from twicc.core.services.session_move_socket import MoveSocket
+            self._move_socket = MoveSocket(self.send_json)
         self._heartbeat_transport.enable_heartbeat()
         log_slow('websocket_handshake', (perf_counter() - handshake_started) * 1000,
                  threshold_ms=1000, connection=id(self))
@@ -966,6 +973,10 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
         if msg_type == "ping":
             await self.send_json({"type": "pong"})
+
+        elif isinstance(msg_type, str) and msg_type.startswith("session_move_"):
+            if self._move_socket is not None:
+                await self._move_socket.handle(content)
 
         elif msg_type == "telemetry_activity":
             from twicc.telemetry.activity import record_report

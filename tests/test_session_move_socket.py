@@ -1,0 +1,435 @@
+"""Private move protocol on the same accepted socket used by the browser."""
+
+import asyncio
+import secrets
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import pytest_asyncio
+from asgiref.sync import sync_to_async
+
+from tests import test_session_move_service
+from tests.test_session_move_targets import project
+from twicc import asgi
+from twicc.agent import session_move_gate as gate
+from twicc.agent.states import AgentState
+from twicc.core.models import Project, Session
+from twicc.core.services import session_move as moves, session_rehome
+from twicc.providers.session_move import ProviderMoveResult
+
+setup = test_session_move_service.setup
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
+
+
+class Browser:
+    def __init__(self):
+        self.ws = asgi.WSConsumer()
+        self.frames = asyncio.Queue()
+        self.drop = False
+        self.ws.send_json = self.receive
+        self.ws.accept = AsyncMock()
+        self.ws.close = AsyncMock()
+        self.ws.channel_layer = AsyncMock()
+        self.ws.channel_name = secrets.token_hex(16)
+        self.ws.scope = {"query_string": b"", "client": ("127.0.0.1", 1234), "headers": []}
+        self.ws._heartbeat_transport = Mock()
+        self.ws._should_send = lambda _: False
+        self.ws._provider_handlers.clear()
+
+    async def receive(self, frame):
+        if not self.drop:
+            self.frames.put_nowait(frame)
+
+    async def send(self, action, request, session="saved", **fields):
+        await self.ws.receive_json(dict(type="session_move_" + action, session_id=session, request_id=request, **fields))
+
+    async def result(self, phase=None):
+        async with asyncio.timeout(2):
+            while True:
+                frame = await self.frames.get()
+                assert frame["type"] == "session_move_result"
+                if phase is None or frame["phase"] == phase:
+                    return frame
+
+    async def preview(self, destination):
+        await self.send("preview", "lookup", destination_id=destination)
+        return (await self.result("preview"))["preview_id"]
+
+
+@pytest_asyncio.fixture
+async def tabs(setup, tmp_path, monkeypatch):
+    from twicc.core.services import session_move_socket
+
+    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: tmp_path / "db")
+    browsers = [Browser(), Browser()]
+    for tab in browsers:
+        await tab.ws.connect()
+    yield browsers
+    for tab in browsers:
+        await tab.ws.disconnect(1000)
+    await asyncio.gather(*(op.task for op in list(moves._operations.values())))
+
+
+async def test_preview_owner_and_validation(setup, tabs):
+    s = setup
+    a, b = tabs
+    await a.send("targets", "targets")
+    targets = await a.result()
+    assert (targets["phase"], targets["source_id"], targets["target_ids"]) == ("targets", s.src.pk, [s.dst.pk])
+    await a.send("preview", "bad", destination_id=s.dst.directory)
+    assert (await a.result())["code"] == "invalid_target"
+    token = await a.preview(s.dst.pk)
+    start = {"preview_id": token, "receipt": secrets.token_hex(32), "after_turn": False}
+    for tab, override in [(b, {}), (a, {"edit": {"trusted": False}}), (a, {"after_turn": 1}),
+                          (a, {"directory": s.dst.directory}), (a, {"receipt": "x"})]:
+        await tab.send("start", "op", **(start | override))
+        failure = await tab.result()
+        assert failure["phase"] == "failed"
+        assert failure["ui_message"]["key"].startswith("backend.")
+    s.adapter.move_session.assert_not_awaited()
+
+
+@pytest.mark.parametrize("disconnect_during_io", [True, False])
+async def test_double_start_and_disconnect(setup, tabs, monkeypatch, disconnect_during_io):
+    s = setup
+    a, b = tabs
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def control(*args, **kwargs):
+        entered.set()
+        await finish.wait()
+        return ProviderMoveResult("applied")
+
+    observing = asyncio.Event()
+    observe = moves._observe
+
+    async def observe_applied(*args):
+        observing.set()
+        return await observe(*args)
+
+    monkeypatch.setattr(moves, "_observe", observe_applied)
+    s.adapter.move_session.side_effect = control
+    token = await a.preview(s.dst.pk)
+    proof = secrets.token_hex(32)
+    start = {"preview_id": token, "receipt": proof, "after_turn": False}
+    a.drop = True
+    await a.send("start", "op", **start)
+    await asyncio.wait_for(entered.wait(), 2)
+    await a.send("start", "op", **start)
+    await b.send("cancel", "op")
+    assert (await b.result())["phase"] == "failed"
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=secrets.token_hex(32))
+    assert (await b.result())["phase"] == "failed"
+    # Drop every start reply. Disconnect after the native control applied, before row observation.
+    if disconnect_during_io:
+        await a.ws.disconnect(1000)
+    finish.set()
+    await asyncio.wait_for(observing.wait(), 2)
+    if not disconnect_during_io:
+        await a.ws.disconnect(1000)
+    assert a.frames.empty()
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+    assert (await b.result())["phase"] == "awaiting_observation"
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    s.adapter.locate_session.return_value = "destination"
+    await b.result("succeeded")
+    # Simulate lost in-memory results. Neither the ID nor an arbitrary receipt authorizes recovery.
+    moves._operations.clear()
+    await b.send("status", "op", destination_id=s.dst.pk)
+    assert (await b.result())["phase"] == "failed"
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=secrets.token_hex(32))
+    assert (await b.result())["phase"] == "failed"
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+    assert (await b.result())["phase"] == "succeeded"
+    assert s.adapter.move_session.await_count == 1
+    for tab in tabs:
+        tab.ws.channel_layer.group_send.assert_not_awaited()
+
+
+async def test_waiting_updates_and_disconnect(setup, tabs):
+    s = setup
+    a, b = tabs
+    token = await a.preview(s.dst.pk)
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN, pending_requests=[])
+    proof = secrets.token_hex(32)
+    await a.send("start", "immediate", preview_id=token, receipt=proof, after_turn=False)
+    changed = await a.result("changed")
+    assert changed["preview"]["busy"]
+    proof = secrets.token_hex(32)
+    await a.send("start", "wait", preview_id=changed["preview"]["preview_id"], receipt=proof, after_turn=True)
+    assert not (await a.result("waiting"))["requires_response"]
+    s.live[0].pending_requests.append("approval")
+    gate.state_changed(s.sid)
+    assert (await a.result("waiting"))["requires_response"]
+    await b.send("start", "steal", preview_id=await b.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=True)
+    assert (await b.result())["code"] == "move_busy"
+    await a.ws.disconnect(1000)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await b.send("status", "wait", destination_id=s.dst.pk, receipt=proof)
+    assert (await b.result())["phase"] == "cancelled"
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_hidden_session_cannot_disclose_progress_or_targets(setup, tabs):
+    a, _ = tabs
+    await a.preview(setup.dst.pk)
+    await Session.objects.filter(pk=setup.sid).aupdate(hidden=True)
+    for action, fields in [("targets", {}), ("release_send", {"ticket_id": "id", "project_id": setup.src.pk})]:
+        await a.send(action, "hidden", **fields)
+        result = await a.result()
+        assert result["code"] == "session_not_found"
+        assert "held_sends" not in result and "target_ids" not in result
+
+
+@pytest.mark.parametrize("invalidate", ["selection", "trust", "cancel", None])
+async def test_scoped_single_use_reapplication(setup, tabs, tmp_path, invalidate):
+    s = setup
+    a, _ = tabs
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, "/wider/root")
+    await a.send("start", "first", preview_id=await a.preview(s.dst.pk), edit={"trusted": True, "propagation": False},
+                 receipt=secrets.token_hex(32), after_turn=False)
+    first = await a.result("needs_trust")
+    assert first["edit_saved"] and first["trust_root"] == "/wider/root"
+    if invalidate == "selection":
+        third = await sync_to_async(project)(tmp_path / "third")
+        await a.preview(third.pk)
+    elif invalidate == "trust":
+        await Project.objects.filter(pk=s.dst.pk).aupdate(trust_propagation=True)
+    elif invalidate == "cancel":
+        await a.send("cancel", "first")
+        await a.result()
+    retry = {"preview_id": await a.preview(s.dst.pk), "challenge_id": first["challenge_id"],
+                 "after_turn": False, "receipt": secrets.token_hex(32)}
+    await a.send("start", "retry", **retry)
+    if invalidate:
+        assert (await a.result())["code"] == "invalid_challenge"
+        assert s.adapter.move_session.await_count == 1
+    else:
+        await a.result("needs_trust")
+        await a.send("start", "retry", **retry)
+        assert (await a.result())["phase"] == "needs_trust"
+        await a.send("start", "third", **(retry | {"receipt": secrets.token_hex(32)}))
+        assert (await a.result())["phase"] == "failed"
+        assert s.adapter.move_session.await_count == 2
+
+
+async def test_hidden_during_wait_discards_trust_edit(setup, tabs):
+    s = setup
+    a, _ = tabs
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    await a.send("start", "op", after_turn=True, preview_id=await a.preview(s.dst.pk),
+                 edit={"trusted": True}, receipt=secrets.token_hex(32))
+    await a.result("waiting")
+    await Session.objects.filter(pk=s.sid).aupdate(hidden=True)
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await s.dst.arefresh_from_db()
+    assert s.dst.trust is False
+    s.adapter.move_session.assert_not_awaited()
+    assert (await a.result())["code"] == "session_not_found"
+
+
+async def test_rejected_competing_request_has_no_recovery_claim(setup, tabs):
+    s = setup
+    a, b = tabs
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    await a.send("start", "owner", after_turn=True, preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32))
+    await a.result("waiting")
+    rejected = secrets.token_hex(32)
+    await b.send("start", "other", after_turn=True, preview_id=await b.preview(s.dst.pk), receipt=rejected)
+    assert (await b.result())["code"] == "move_busy"
+    await b.send("status", "other", destination_id=s.dst.pk, receipt=rejected)
+    assert (await b.result())["phase"] == "failed"
+
+
+async def test_subscribed_and_rejected_sockets_have_no_move_protocol(setup, settings):
+    tab = Browser()
+    tab.ws.scope["query_string"] = b"subscribe=session_move_result"
+    await tab.ws.connect()
+    await tab.send("targets", "op")
+    assert tab.frames.empty()
+    await tab.ws.disconnect(1000)
+    tab = Browser()
+    settings.TWICC_PASSWORD_HASH = "test-password-fingerprint"
+    tab.ws.scope["client"] = ("198.51.100.10", 1234)
+    await tab.ws.connect()
+    assert (await tab.frames.get())["type"] == "auth_failure"
+    await tab.send("targets", "op")
+    assert tab.frames.empty()
+
+
+async def test_policy_recovery_needs_new_explicit_confirmation(setup, tabs):
+    s = setup
+    a, b = tabs
+    await Session.objects.filter(pk=s.sid).aupdate(provider="codex")
+    s.live[0] = SimpleNamespace(state=AgentState.USER_TURN, project_id=s.src.pk, _untrusted=False)
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    proof = secrets.token_hex(32)
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), receipt=proof, after_turn=False)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+    status = await b.result()
+    assert status["can_reconcile"]
+    s.adapter.reconcile_live_policy.assert_not_awaited()
+    retry = {"destination_id": s.dst.pk, "after_turn": False, "receipt": secrets.token_hex(32)}
+    await b.send("reconcile", "retry", **retry)
+    assert (await b.result())["phase"] == "failed"
+    await b.send("reconcile", "retry", **retry, confirm_policy=True, reconciliation_id="invalid")
+    assert (await b.result())["phase"] == "failed"
+    await b.send("reconcile", "retry", **retry, confirm_policy=True, reconciliation_id=status["reconciliation_id"])
+    await b.result("succeeded")
+    assert s.adapter.reconcile_live_policy.await_count == 1
+    assert s.adapter.move_session.await_count == 1
+
+
+async def test_selection_change_while_native_challenge_is_pending(setup, tabs, tmp_path):
+    s = setup
+    a, _ = tabs
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def control(*args, **kwargs):
+        entered.set()
+        await finish.wait()
+        return ProviderMoveResult("needs_trust", s.dst.directory, "/wider/root")
+
+    s.adapter.move_session.side_effect = control
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=False)
+    await asyncio.wait_for(entered.wait(), 2)
+    third = await sync_to_async(project)(tmp_path / "third")
+    await a.preview(third.pk)
+    await a.preview(s.dst.pk)
+    finish.set()
+    assert "challenge_id" not in await a.result("needs_trust")
+
+
+async def test_release_held_ticket_at_confirmed_project(setup, tabs):
+    s = setup
+    a, b = tabs
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    s.adapter.move_session.return_value = ProviderMoveResult("failed")
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=True)
+    await a.result("waiting")
+
+    async def message():
+        async with gate.send_admission(s.sid, request_id="msg", origin="browser"):
+            return await moves._row_project(s.sid)
+
+    delivery = asyncio.create_task(message())
+    assert (await a.result("waiting"))["queued_count"] == 1
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    held = (await a.result("failed"))["held_sends"]
+    assert len(held) == 1 and held[0]["request_id"] == "msg"
+    await b.send("targets", "lookup")
+    assert (await b.result())["held_sends"] == held
+    await b.send("release_send", "release", ticket_id=held[0]["ticket_id"], project_id=s.dst.pk)
+    assert (await b.result())["code"] == "move_changed"
+    assert not delivery.done()
+    await b.send("release_send", "release", ticket_id=held[0]["ticket_id"], project_id=s.src.pk)
+    assert (await b.result())["phase"] == "released"
+    assert await delivery == s.src.pk
+
+
+async def test_receipt_is_bound_after_reservation_before_provider_control(setup, tabs, monkeypatch):
+    import threading
+    from twicc.core.services import session_move_socket
+
+    s = setup
+    a, b = tabs
+    registering, finish = threading.Event(), threading.Event()
+    real = session_move_socket._receipt
+
+    def blocked(request, binding=None, **options):
+        if binding:
+            registering.set()
+            assert finish.wait(3)
+        return real(request, binding, **options)
+
+    monkeypatch.setattr(session_move_socket, "_receipt", blocked)
+    s.adapter.move_session.return_value = ProviderMoveResult("failed")
+    proof = secrets.token_hex(32)
+    token = await a.preview(s.dst.pk)
+    start = asyncio.create_task(a.send("start", "op", preview_id=token, after_turn=False, receipt=proof))
+    try:
+        assert await asyncio.to_thread(registering.wait, 2)
+        assert gate.is_move_destination(s.sid, s.dst.pk)
+        status = asyncio.create_task(b.send("status", "op", destination_id=s.dst.pk, receipt=proof))
+        await asyncio.sleep(0.03)
+        assert not status.done()
+        s.adapter.move_session.assert_not_awaited()
+    finally:
+        finish.set()
+        await start
+    await status
+    assert (await b.result())["phase"] in ("waiting", "moving", "failed")
+
+
+async def test_cached_result_expiry_never_reuses_operation_id(setup, tabs):
+    s = setup
+    a, _ = tabs
+    proof = secrets.token_hex(32)
+    s.adapter.move_session.return_value = ProviderMoveResult("failed")
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), receipt=proof, after_turn=False)
+    await a.result("failed")
+    moves._operations.clear()
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=False)
+    assert (await a.result())["code"] == "invalid_move"
+    await a.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+    assert (await a.result())["phase"] == "changed"
+    assert s.adapter.move_session.await_count == 1
+
+
+async def test_cancel_before_slow_receipt_write_finishes(setup, tabs, monkeypatch):
+    import threading
+    from twicc.core.services import session_move_socket
+
+    s = setup
+    a, _ = tabs
+    registering, finish = threading.Event(), threading.Event()
+    real = session_move_socket._receipt
+
+    def blocked(request, binding=None):
+        if binding:
+            registering.set()
+            assert finish.wait(3)
+        return real(request, binding)
+
+    monkeypatch.setattr(session_move_socket, "_receipt", blocked)
+    token = await a.preview(s.dst.pk)
+    start = asyncio.create_task(a.send("start", "op", preview_id=token, after_turn=False, receipt=secrets.token_hex(32)))
+    try:
+        assert await asyncio.to_thread(registering.wait, 2)
+        await asyncio.wait_for(asyncio.shield(start), 0.5)
+        await a.send("cancel", "op")
+    finally:
+        finish.set()
+        await start
+    await a.result("cancelled")
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_expired_preview_and_challenge_cannot_write(setup, tabs, monkeypatch):
+    from twicc.core.services import session_move_socket
+
+    s = setup
+    a, _ = tabs
+    monkeypatch.setattr(session_move_socket, "CREDENTIAL_SECONDS", 0.1)
+    token = await a.preview(s.dst.pk)
+    await asyncio.sleep(0.11)
+    await a.send("start", "expired", preview_id=token, after_turn=False, receipt=secrets.token_hex(32))
+    assert (await a.result())["code"] == "invalid_move"
+    s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, "/wider/root")
+    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), after_turn=False, receipt=secrets.token_hex(32))
+    challenge = (await a.result("needs_trust"))["challenge_id"]
+    await asyncio.sleep(0.11)
+    await a.send("start", "retry", preview_id=await a.preview(s.dst.pk), challenge_id=challenge,
+                 after_turn=False, receipt=secrets.token_hex(32))
+    assert (await a.result())["code"] == "invalid_challenge"
+    assert s.adapter.move_session.await_count == 1

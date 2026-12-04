@@ -114,7 +114,7 @@ def _apply_edit(preview, edit):
     _check_runtime(target.provider)
     rows = load_trust_rows()
     session = Session.objects.filter(pk=target.session_id, project_id=target.source_id, provider=target.provider,
-                                     stale=False, hybrid=False, type=SessionType.SESSION,
+                                     stale=False, hidden=False, hybrid=False, type=SessionType.SESSION,
                                      parent_session_id__isnull=True).only("file_path", "unavailable_reason",
                                                                          "parent_session_id").first()
     if not session or not session.file_path or session_unavailable_reason(session) is not None:
@@ -224,7 +224,7 @@ def cancel_move(owner, request_id):
     return bool(op and op.reservation and gate.cancel_wait(op.reservation))
 
 
-def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=False, on_change=None):
+def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=False, on_change=None, admit=None):
     """Reserve synchronously. The owner can detach the listener while the task continues."""
     key = owner, request_id
     if existing := _operations.get(key):
@@ -240,24 +240,24 @@ def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=Fa
                   if op.owner == owner and op.preview.target.session_id == target.session_id and op.challenge]
     if reapply and (edit is not None or not any(op.challenge == preview for op in challenges)):
         raise MoveError("invalid_challenge")
-    op = _track(owner, request_id, preview, edit, reapply, after_turn, on_change, reconciliation_only=False)
+    op = _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, reconciliation_only=False)
     for previous in challenges:
         previous.challenge = None
     return op
 
 
-def _track(owner, request_id, preview, edit, reapply, after_turn, on_change, *, reconciliation_only):
+def _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, *, reconciliation_only):
     target = preview.target
     reservation = gate.reserve(target.session_id, request_id, destination_project_id=target.destination_id)
     op = MoveOperation(owner, request_id, preview, reservation, on_change=on_change)
     _operations[owner, request_id] = op
     reservation.on_wait_change = op.waiting_changed
     gate.state_changed(target.session_id)
-    op.task = thread_lane_task("session-move", _run(op, edit, reapply, after_turn, reconciliation_only), fresh=True)
+    op.task = thread_lane_task("session-move", _run(op, edit, reapply, after_turn, reconciliation_only, admit), fresh=True)
     return op
 
 
-async def retry_reconciliation(owner, request_id, session_id, destination_id, *, after_turn=False, on_change=None):
+async def retry_reconciliation(owner, request_id, session_id, destination_id, *, after_turn=False, on_change=None, admit=None):
     """Explicit policy-only recovery after the row already reached the destination."""
     from twicc.providers.claude_code.agent.move_recovery import read_move_target
 
@@ -273,7 +273,7 @@ async def retry_reconciliation(owner, request_id, session_id, destination_id, *,
     preview = await sync_to_async(_snapshot)(original)
     if gate.unconfirmed_destination(session_id) != destination_id:
         raise MoveError("move_changed")
-    return _track(owner, request_id, preview, None, False, after_turn, on_change, reconciliation_only=True)
+    return _track(owner, request_id, preview, None, False, after_turn, on_change, admit, reconciliation_only=True)
 
 
 async def _row_project(session_id):
@@ -408,6 +408,8 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     agent = await gate.wait_until_movable(reservation, after_turn=after_turn)
     op.publish("moving")
     if reservation.reconciliation_required:
+        if not await Session.objects.filter(pk=target.session_id, hidden=False).aexists():
+            raise MoveError("session_not_found")
         from twicc.providers.claude_code.agent.move_recovery import read_move_target
         original = await read_move_target(target.session_id, target.destination_id)
         if not original:
@@ -488,14 +490,18 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
                 del _witnesses[target.session_id]
 
 
-async def _run(op, edit, reapply, after_turn, reconciliation_only):
+async def _run(op, edit, reapply, after_turn, reconciliation_only, admit):
     result = _Result("failed", False, "move_failed")
+    admitted = admit is None
     try:
+        if admit is not None:
+            await admit()
+            admitted = True
         result = await _execute(op, edit, reapply, after_turn, reconciliation_only)
     except (MoveError, MoveTargetError, gate.GateError) as exc:
         known = not op.control_started and not op.reservation.reconciliation_required
         phase = "cancelled" if exc.code == "move_cancelled" else "changed"
-        result = _Result(phase, known, exc.code)
+        result = _Result(phase if admitted else "failed", known, exc.code)
     except asyncio.CancelledError:
         if not op.control_started and not op.reservation.reconciliation_required:
             result = _Result("cancelled", True, "move_cancelled")
@@ -512,7 +518,7 @@ async def _run(op, edit, reapply, after_turn, reconciliation_only):
         op.reservation.on_wait_change = None
         outcome = {"succeeded": "success", "cancelled": "cancelled"}.get(result.phase, "failed")
         try:
-            await gate.finish(op.reservation, outcome, location_known=result.known)
+            await gate.finish(op.reservation, outcome if admitted else "cancelled", location_known=result.known)
         except Exception:
             logger.exception("Could not finish move for %s", op.preview.target.session_id)
             result = _Result("failed", False, "move_recovery_unavailable")

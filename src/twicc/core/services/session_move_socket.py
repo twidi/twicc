@@ -1,0 +1,425 @@
+"""Private move protocol for an accepted, ordinary UI connection."""
+
+import asyncio
+import hashlib
+import hmac
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from typing import NamedTuple
+from weakref import WeakSet
+
+from twicc.agent import session_move_gate as gate
+from twicc.agent.states import AgentState
+from twicc.core.enums import Provider
+from twicc.core.models import Session
+from twicc.core.services import session_move as moves
+from twicc.core.services.session_move_targets import MoveTarget, MoveTargetError, move_targets
+from twicc.core.ui_messages import ui_message
+from twicc.paths import get_db_dir
+
+# One selection and one challenge per connection. A long-lived tab cannot
+# accumulate credentials. Durable proofs outlive the 10-minute result cache.
+CREDENTIAL_SECONDS = 600
+RECEIPT_SECONDS = 30 * 24 * 3600
+MAX_RECEIPTS = 16384
+_admissions: dict[str, asyncio.Event] = {}
+FIELDS = {
+    "targets": set(), "preview": {"destination_id"},
+    "start": {"preview_id", "receipt", "edit", "after_turn", "challenge_id"},
+    "status": {"receipt", "destination_id"}, "cancel": set(),
+    "reconcile": {"receipt", "destination_id", "confirm_policy", "after_turn", "reconciliation_id"},
+    "release_send": {"ticket_id", "project_id"},
+}
+ERROR_KEYS = {
+    "invalid_move": "invalid", "invalid_edit": "edit", "invalid_challenge": "challenge",
+    "invalid_target": "target", "move_busy": "busy", "move_changed": "changed", "source_changed": "changed",
+    "session_not_found": "unavailable", "session_subagent": "unavailable", "session_stale": "unavailable",
+    "session_hybrid": "unavailable", "session_unavailable": "unavailable", "provider_unsupported": "unavailable",
+    "provider_disabled": "unavailable", "move_location_unconfirmed": "pending", "move_cancelled": "cancelled",
+    "move_send_retained": "held", "move_recovery_unavailable": "recovery",
+}
+
+
+def _error(code, phase="failed"):
+    key = ERROR_KEYS.get(code, "failed")
+    return {"phase": phase, "settled": True, "code": code, "ui_message": ui_message("backend.sessionMove." + key)}
+
+
+def _id(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 255 or not value.isprintable():
+        raise moves.MoveError("invalid_move")
+    return value
+
+
+def _digest(frame):
+    receipt = frame.get("receipt")
+    if not isinstance(receipt, str) or not re.fullmatch("[0-9a-f]{64}", receipt):
+        raise moves.MoveError("invalid_move")
+    return hashlib.sha256(bytes.fromhex(receipt)).digest()
+
+
+class Binding(NamedTuple):
+    session: str
+    source: str
+    destination: str
+    owner: str
+    digest: bytes
+
+
+def _receipt(request, binding=None):
+    """Atomically register a unique operation before any native side effect."""
+    path = get_db_dir() / "session-move-receipts.sqlite3"
+    if binding:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600, exist_ok=True)
+    elif not path.exists():
+        return None
+    cutoff = int(time.time()) - RECEIPT_SECONDS
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS receipts (
+            request TEXT PRIMARY KEY, session TEXT, source TEXT, destination TEXT, owner TEXT,
+            digest BLOB UNIQUE, created INTEGER NOT NULL)""")
+        if binding:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM receipts WHERE created < ?", (cutoff,))
+            if db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= MAX_RECEIPTS:
+                raise moves.MoveError("move_recovery_unavailable")
+            try:
+                db.execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?)", (request, *binding, int(time.time())))
+            except sqlite3.IntegrityError:
+                raise moves.MoveError("invalid_move") from None
+        row = db.execute("SELECT session, source, destination, owner, digest FROM receipts "
+                         "WHERE request=? AND created>=?", (request, cutoff)).fetchone()
+        return Binding(*row) if row else None
+
+
+def _busy(session):
+    agent = gate._live_agent(session)
+    return bool(agent and agent.state != AgentState.USER_TURN)
+
+
+def _visible(session):
+    return Session.objects.filter(pk=session, hidden=False, parent_session_id__isnull=True)
+
+
+def _edit(frame, preview):
+    edit = frame.get("edit")
+    if edit is None:
+        return None
+    if (not preview.allows_edit or not isinstance(edit, dict) or "trusted" not in edit
+            or set(edit) - {"trusted", "propagation"}
+            or any(v is not None and type(v) is not bool for v in edit.values())):
+        raise moves.MoveError("invalid_edit")
+    value = moves.TrustEdit(edit["trusted"], edit.get("propagation"))
+    if value.trusted is None and value.propagation is not None:
+        raise moves.MoveError("invalid_edit")
+    if preview.target.provider == Provider.CLAUDE_CODE:
+        effective = preview.inherited_trust.state if value.trusted is None else value.trusted
+        if effective is not True:
+            raise moves.MoveError("invalid_edit")
+    return value
+
+
+class Selection(NamedTuple):
+    token: str
+    lookup: str
+    preview: moves.MovePreview
+    expires: float
+
+
+class Challenge(NamedTuple):
+    token: str
+    op: moves.MoveOperation
+    expires: float
+
+
+class PolicyOffer(NamedTuple):
+    token: str
+    target: MoveTarget
+    expires: float
+
+
+class Feed:
+    """Snapshots progress before execution advances. Subscribers have no control rights."""
+
+    def __init__(self):
+        self.listeners = WeakSet()
+
+    def __call__(self, op):
+        for socket in list(self.listeners):
+            socket.changed(op)
+
+
+class MoveSocket:
+    def __init__(self, send):
+        self.send = send
+        self.owner = secrets.token_urlsafe(24)
+        self.selection = None
+        self.challenge = None
+        self.selected = None
+        self.epoch = 0
+        self.policy_offer = None
+        self.owned = {}
+        self.feeds = set()
+        self.pending = {}
+        self.writer = None
+        self.expiry_timer = None
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        if self.expiry_timer:
+            self.expiry_timer.cancel()
+        self.select(None)
+        for op in self.owned:
+            moves.cancel_move(self.owner, op.request_id)
+        self.owned.clear()
+        for feed in self.feeds:
+            feed.listeners.discard(self)
+        self.feeds.clear()
+        self.pending.clear()
+        if self.writer:
+            self.writer.cancel()
+
+    def expire_credentials(self):
+        if self.expiry_timer:
+            self.expiry_timer.cancel()
+            self.expiry_timer = None
+        now = time.monotonic()
+        remaining = []
+        for field in ("selection", "challenge", "policy_offer"):
+            credential = getattr(self, field)
+            if credential and credential.expires > now:
+                remaining.append(credential.expires - now)
+            else:
+                setattr(self, field, None)
+        if remaining:
+            self.expiry_timer = asyncio.get_running_loop().call_later(min(remaining), self.expire_credentials)
+
+    def select(self, destination):
+        if destination != self.selected or destination is None:
+            self.challenge = None
+            self.policy_offer = None
+            self.epoch += 1
+        self.selected = destination
+        self.selection = None
+
+    async def deliver(self, session, request, body):
+        if not await _visible(session).aexists():
+            body = _error("session_not_found")
+        if not self.closed:
+            await self.send({"type": "session_move_result", "request_id": request, "session_id": session, **body})
+
+    def snapshot(self, op):
+        target = op.preview.target
+        body = {"phase": op.phase, "settled": op.settled, "destination_id": target.destination_id,
+                "edit_saved": op.edit_saved, "held_sends": gate.held_sends(target.session_id)}
+        if op.phase == "waiting":
+            body.update(queued_count=op.queued_count, requires_response=op.requires_response)
+        if op.error:
+            body.update(_error(op.error, op.phase))
+        if op.phase == "needs_trust":
+            body.update(directory=op.directory, trust_root=op.trust_root)
+            if (self.challenge and self.challenge.op is op and self.challenge.expires > time.monotonic()):
+                body["challenge_id"] = self.challenge.token
+        return body
+
+    def changed(self, op):
+        session = op.preview.target.session_id
+        if op.settled:
+            if self.owned.get(op) == self.epoch and op.challenge:
+                self.challenge = Challenge(secrets.token_urlsafe(24), op, time.monotonic() + CREDENTIAL_SECONDS)
+                self.expire_credentials()
+            self.owned.pop(op, None)
+            self.feeds.discard(op.on_change)
+        # A slow client needs only the most recent count for each waiting phase.
+        key = session, op.request_id, op.phase
+        self.pending[key] = self.snapshot(op), op.owner == self.owner
+        if self.writer is None:
+            self.writer = asyncio.create_task(self.drain())
+
+    async def drain(self):
+        try:
+            while self.pending:
+                session, request, phase = key = next(iter(self.pending))
+                body, owner = self.pending.pop(key)
+                if (owner and phase == "changed" and body.get("code") in ("move_changed", "move_busy")
+                        and self.selected == (session, body["destination_id"]) and _busy(session)
+                        and await _visible(session).aexists()):
+                    try:
+                        body["preview"] = await self.preview(session, request, body["destination_id"])
+                    except (MoveTargetError, moves.MoveError):
+                        pass
+                await self.deliver(session, request, body)
+        finally:
+            self.writer = None
+
+    async def preview(self, session, request, destination):
+        self.select((session, destination))
+        epoch = self.epoch
+        preview = await moves.preview_move(session, destination)
+        if self.epoch != epoch:
+            raise moves.MoveError("move_changed")
+        if self.challenge and self.challenge.op.challenge != preview:
+            self.challenge = None
+        token = secrets.token_urlsafe(24)
+        self.selection = Selection(token, request, preview, time.monotonic() + CREDENTIAL_SECONDS)
+        self.expire_credentials()
+        return {"phase": "preview", "source_id": preview.target.source_id, "provider": preview.target.provider,
+                "destination_id": destination, "preview_id": token, "source_trust": preview.source_trust._asdict(),
+                "destination_trust": preview.destination_trust._asdict(), "inherited_trust": preview.inherited_trust._asdict(),
+                "trusted": preview.destination.trust, "propagation": preview.destination.trust_propagation,
+                "allows_edit": preview.allows_edit, "busy": _busy(session)}
+
+    async def handle(self, frame):
+        session = request = ""
+        try:
+            session = _id(frame.get("session_id"))
+            request = _id(frame.get("request_id"))
+            action = frame["type"].removeprefix("session_move_")
+            if action not in FIELDS or set(frame) - FIELDS[action] - {"type", "session_id", "request_id"}:
+                raise moves.MoveError("invalid_move")
+            if not await _visible(session).aexists():
+                raise moves.MoveError("session_not_found")
+            body = await self.dispatch(action, frame, session, request)
+        except (MoveTargetError, moves.MoveError, gate.GateError) as exc:
+            body = _error(exc.code)
+        except (OSError, sqlite3.Error):
+            body = _error("move_recovery_unavailable")
+        await self.deliver(session, request, body)
+
+    async def dispatch(self, action, frame, session, request):
+        if action == "targets":
+            self.select(None)
+            targets = await move_targets(session)
+            return {"phase": "targets", "source_id": targets.source_id, "provider": targets.provider,
+                    "target_ids": list(targets.target_ids), "held_sends": gate.held_sends(session)}
+        if action == "preview":
+            return await self.preview(session, request, _id(frame.get("destination_id")))
+        if action == "status":
+            return await self.status(frame, session, request)
+        if action == "release_send":
+            await gate.send_here(session, _id(frame.get("ticket_id")), _id(frame.get("project_id")))
+            return {"phase": "released", "held_sends": gate.held_sends(session)}
+        if action == "cancel":
+            op = moves.get_move(self.owner, request)
+            if op and op.preview.target.session_id == session:
+                self.select(None)
+                moves.cancel_move(self.owner, request)
+                return self.snapshot(op)
+            if self.selection and self.selection.lookup == request and self.selection.preview.target.session_id == session:
+                self.select(None)
+                return {"phase": "cancelled", "settled": True}
+            raise moves.MoveError("invalid_move")
+        return await self.start(action, frame, session, request)
+
+    def subscribe(self, op):
+        if op.on_change:
+            self.feeds.add(op.on_change)
+            op.on_change.listeners.add(self)
+
+    async def status(self, frame, session, request):
+        destination = _id(frame.get("destination_id"))
+        digest = _digest(frame)
+        if pending := _admissions.get(request):
+            await pending.wait()
+        binding = await asyncio.to_thread(_receipt, request)
+        if (not binding or not hmac.compare_digest(binding.digest, digest)
+                or (binding.session, binding.destination) != (session, destination)):
+            raise moves.MoveError("invalid_move")
+        op = moves.get_move(binding.owner, request)
+        if op and not (op.settled and op.phase == "awaiting_observation"):
+            self.subscribe(op)
+            return self.snapshot(op)
+        phase = await moves.reconcile_move(session, destination, source_id=binding.source)
+        result = {"phase": phase, "settled": True, "destination_id": destination,
+                  "edit_saved": op.edit_saved if op else None, "held_sends": gate.held_sends(session)}
+        if phase == "awaiting_observation":
+            result.update(_error("move_location_unconfirmed", phase))
+            from twicc.providers.claude_code.agent.move_recovery import read_move_target
+            row = _visible(session).filter(project_id=destination, provider=Provider.CODEX)
+            if gate.unconfirmed_destination(session) == destination and await row.aexists():
+                target = await read_move_target(session, destination)
+                if target and target.source_id == binding.source:
+                    token = secrets.token_urlsafe(24)
+                    self.policy_offer = PolicyOffer(token, target, time.monotonic() + CREDENTIAL_SECONDS)
+                    self.expire_credentials()
+                    result.update(can_reconcile=True, reconciliation_id=token, busy=_busy(session))
+        if phase == "changed":
+            result.update(_error("move_changed", phase))
+        return result
+
+    async def start(self, action, frame, session, request):
+        after = frame.get("after_turn")
+        if type(after) is not bool:
+            raise moves.MoveError("invalid_move")
+        digest = _digest(frame)
+        existing = moves.get_move(self.owner, request)
+        if existing:
+            if pending := _admissions.get(request):
+                await pending.wait()
+            binding = await asyncio.to_thread(_receipt, request)
+            if not binding or binding.session != session or not hmac.compare_digest(binding.digest, digest):
+                raise moves.MoveError("invalid_move")
+            return self.snapshot(existing)
+        feed = Feed()
+        if action == "reconcile":
+            from twicc.providers.claude_code.agent.move_recovery import read_move_target
+            destination = _id(frame.get("destination_id"))
+            offer = self.policy_offer
+            if (not offer or offer.expires <= time.monotonic() or frame.get("reconciliation_id") != offer.token
+                    or frame.get("confirm_policy") is not True or gate.unconfirmed_destination(session) != destination
+                    or not await _visible(session).filter(project_id=destination, provider=Provider.CODEX).aexists()):
+                raise moves.MoveError("invalid_move")
+            target = await read_move_target(session, destination)
+            if not target or target != offer.target:
+                raise moves.MoveError("move_changed")
+        else:
+            selection = self.selection
+            if (not selection or selection.token != frame.get("preview_id") or selection.lookup == request
+                    or selection.expires <= time.monotonic() or selection.preview.target.session_id != session):
+                raise moves.MoveError("invalid_move")
+            preview = selection.preview
+            target = preview.target
+            edit = _edit(frame, preview)
+            reapply = "challenge_id" in frame
+            if reapply:
+                challenge = self.challenge
+                if (not challenge or challenge.expires <= time.monotonic() or frame["challenge_id"] != challenge.token
+                        or challenge.op.challenge != preview or edit is not None):
+                    raise moves.MoveError("invalid_challenge")
+            if not after and _busy(session):
+                return {**_error("move_busy", "changed"), "destination_id": target.destination_id, "edit_saved": False,
+                        "preview": await self.preview(session, request, target.destination_id)}
+        binding = Binding(session, target.source_id, target.destination_id, self.owner, digest)
+        if await asyncio.to_thread(_receipt, request) or request in _admissions:
+            raise moves.MoveError("invalid_move")
+        registered = _admissions[request] = asyncio.Event()
+
+        async def register():
+            try:
+                await asyncio.to_thread(_receipt, request, binding)
+            except (OSError, sqlite3.Error):
+                raise moves.MoveError("move_recovery_unavailable") from None
+            finally:
+                _admissions.pop(request, None)
+                registered.set()
+
+        try:
+            if action == "reconcile":
+                op = await moves.retry_reconciliation(self.owner, request, session, target.destination_id,
+                                                      after_turn=after, on_change=feed, admit=register)
+            else:
+                op = moves.start_move(self.owner, request, preview, edit, reapply=reapply, after_turn=after,
+                                      on_change=feed, admit=register)
+        except BaseException:
+            _admissions.pop(request, None)
+            registered.set()
+            raise
+        self.selection = self.challenge = self.policy_offer = None
+        self.owned[op] = self.epoch
+        self.subscribe(op)
+        return self.snapshot(op)
