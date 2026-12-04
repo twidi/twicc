@@ -1,12 +1,10 @@
-# Add the session project change kind to TimelineEvent.kind choices (no SQL).
-
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0189_agent_interaction_wake_kind'),
+        ('core', '0190_session_sidebar_placement'),
     ]
 
     operations = [
@@ -64,5 +62,15 @@ class Migration(migrations.Migration):
                 ],
                 max_length=40,
             ),
+        ),
+        migrations.AddField(
+            model_name='statisticsqueueentry',
+            name='former_project_ids',
+            field=models.JSONField(null=True),
+        ),
+        migrations.AddField(
+            model_name="session",
+            name="stated_cwd",
+            field=models.CharField(blank=True, max_length=500, null=True),
         ),
     ]
