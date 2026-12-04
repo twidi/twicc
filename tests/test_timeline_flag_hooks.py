@@ -132,7 +132,7 @@ def hide_unhide(session, hide):
         return await fn(session)
 
     with patch.object(session_visibility, "_push_hidden_to_live_agent", lambda *a: None), \
-            patch.object(session_visibility, "_broadcast_session_removed", AsyncMock()), \
+            patch.object(session_visibility, "broadcast_session_removed", AsyncMock()), \
             patch.object(session_visibility, "_broadcast_session_updated", AsyncMock()), \
             patch.object(session_visibility, "_broadcast_project_updated", AsyncMock()):
         return run_with_direct_writes(go)

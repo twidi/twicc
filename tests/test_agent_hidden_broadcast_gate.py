@@ -260,7 +260,7 @@ def test_hide_session_mutes_the_live_agent_before_the_recompute():
         calls.append(("project_updated", project_id))
 
     with patch.object(session_visibility, "_push_hidden_to_live_agent", _push), \
-            patch.object(session_visibility, "_broadcast_session_removed", _removed), \
+            patch.object(session_visibility, "broadcast_session_removed", _removed), \
             patch.object(session_visibility, "_broadcast_project_updated", _project):
         async def hide_with_writer():
             from twicc.providers import db_writer

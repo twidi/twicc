@@ -3061,14 +3061,28 @@ async def _process_thread_message(msg, *, prepared=None) -> None:
         elif isinstance(msg, MarkSessionsStalePayload):
             await run_compute_sync(_apply_mark_sessions_stale_payload, msg)
         elif isinstance(msg, DeleteSessionsPayload):
-            deleted_ids = await run_compute_sync(_apply_delete_sessions_payload, msg)
-            if deleted_ids:
-                from twicc import search
+            from twicc.core.services.session_update import broadcast_session_row
+            from twicc.core.services.session_visibility import broadcast_session_removed
 
-                if search.is_initialized():
-                    for session_id in deleted_ids:
-                        await asyncio.to_thread(search.delete_session_documents, session_id)
-                    await asyncio.to_thread(search.commit)
+            sidebar_updates: list[str] = []
+            visible_deletions: list[str] = []
+            deleted_ids = await run_compute_sync(
+                _apply_delete_sessions_payload, msg, sidebar_updates=sidebar_updates, visible_deletions=visible_deletions,
+            )
+            try:
+                if deleted_ids:
+                    from twicc import search
+
+                    if search.is_initialized():
+                        for session_id in deleted_ids:
+                            await asyncio.to_thread(search.delete_session_documents, session_id)
+                        await asyncio.to_thread(search.commit)
+            finally:
+                # The DB change is committed even if search cleanup fails.
+                for session_id in visible_deletions:
+                    await broadcast_session_removed(session_id)
+                for session_id in sidebar_updates:
+                    await broadcast_session_row(session_id)
         elif isinstance(msg, UpdateProjectMetadataPayload):
             await run_compute_sync(_apply_update_project_metadata_payload, msg)
         elif isinstance(msg, ResolveProjectGitRootsPayload):
@@ -3268,12 +3282,16 @@ def _deletion_ids(payload):
     return ids
 
 
-def _apply_delete_sessions_payload(payload: DeleteSessionsPayload) -> list[str]:
-    """Delete sources and enqueue surviving native roots in one transaction."""
+def _apply_delete_sessions_payload(
+    payload: DeleteSessionsPayload, *, sidebar_updates: list[str] | None = None,
+    visible_deletions: list[str] | None = None,
+) -> list[str]:
+    """Delete sources and repair surviving rows, supplying publication IDs on commit."""
     from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
     from twicc.core.models import LogicalTurn, Session, TimelineEvent
     from twicc.core.content_storage.ingestion import initialize_ingestion_session
     from twicc.core.content_storage.references import remove_history_memberships
+    from twicc.core.services.sidebar_placement import recover_deleted_sidebar_parents
     from twicc.projects import update_project_metadata
 
     if not payload.session_ids:
@@ -3298,7 +3316,11 @@ def _apply_delete_sessions_payload(payload: DeleteSessionsPayload) -> list[str]:
         # Their auto-resume timers go with the rows.
         from twicc.agent.auto_resume import forget_on_commit
         forget_on_commit(ids | missing_ids)
+        sidebar_children = list(
+            Session.objects.filter(sidebar_parent_id__in=ids).exclude(id__in=ids).values_list('id', flat=True)
+        )
         Session.objects.filter(id__in=ids).delete()
+        repaired_sidebar_ids = recover_deleted_sidebar_parents(sidebar_children)
         TimelineEvent.objects.filter(session_id__in=ids | missing_ids).delete()
         LogicalTurn.objects.filter(session_id__in=ids | missing_ids).delete()
         from twicc.core.content_storage.cold_cache import schedule_cold_invalidation
@@ -3307,6 +3329,10 @@ def _apply_delete_sessions_payload(payload: DeleteSessionsPayload) -> list[str]:
         apply_contribution_changes(before_items, [], before_sessions=before_sessions, after_sessions=[])
         for project_id in {s.project_id for s in before_sessions}:
             update_project_metadata(project_id)
+        if sidebar_updates is not None:
+            transaction.on_commit(lambda: sidebar_updates.extend(repaired_sidebar_ids))
+        if visible_deletions is not None:
+            transaction.on_commit(lambda: visible_deletions.extend(sorted(s.session_id for s in before_sessions if not s.hidden)))
     return sorted(ids)
 
 

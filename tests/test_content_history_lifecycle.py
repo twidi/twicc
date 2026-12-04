@@ -129,7 +129,10 @@ def test_guardian_nested_cascade_preserves_shared_owner_and_invalidates_survivin
 def test_delete_rollback_restores_descendant_ownership(monkeypatch):
     root = session('rollback-root')
     child = session('rollback-child', type='subagent', parent_session=root)
+    survivor = session('rollback-survivor', sidebar_parent=root, tree_placement_revision=2)
     row = ingest(child, 'current', 'original')
+    payload = DeleteSessionsPayload('codex', [root.id])
+    sidebar_updates = []
     from twicc.providers import live_aggregates
 
     def fail(*args, **kwargs):
@@ -138,10 +141,18 @@ def test_delete_rollback_restores_descendant_ownership(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(live_aggregates, 'apply_contribution_changes', fail)
         with pytest.raises(RuntimeError):
-            _apply_delete_sessions_payload(DeleteSessionsPayload('codex', [root.id]))
+            _apply_delete_sessions_payload(payload, sidebar_updates=sidebar_updates)
     assert SessionItem.objects.filter(pk=row.pk).exists()
     assert SessionItemContent.objects.get(pk=row.original_content_id).session_ids == [child.id]
-    _apply_delete_sessions_payload(DeleteSessionsPayload('codex', [root.id]))
+    survivor.refresh_from_db()
+    assert (survivor.sidebar_parent_id, survivor.tree_placement_revision) == (root.id, 2)
+    assert sidebar_updates == []
+
+    with transaction.atomic():
+        assert _apply_delete_sessions_payload(payload, sidebar_updates=sidebar_updates) == [child.id, root.id]
+        assert sidebar_updates == []
+
+    assert sidebar_updates == [survivor.id]
     assert SessionItemContent.objects.get(pk=row.original_content_id).session_ids == []
 
 

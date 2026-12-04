@@ -1,5 +1,7 @@
 """Change sidebar placement without changing the session's spawn links."""
 
+from collections.abc import Iterable
+
 from asgiref.sync import sync_to_async
 from django.db import transaction
 
@@ -30,18 +32,46 @@ def configured_parent_id(session: Session) -> str | None:
     return session.spawned_by_id
 
 
-def _creates_cycle(session_id: str, parent_id: str | None) -> bool:
+def _creates_cycle(
+    session_id: str, parent_id: str | None, *, parent_overrides: dict[str, str | None] | None = None,
+) -> bool:
     seen = {session_id}
     ancestors = Session.objects.only("sidebar_parent", "sidebar_tree_root", "tree_detached", "spawned_by")
     while parent_id is not None:
         if parent_id in seen:
             return True
         seen.add(parent_id)
+        if parent_overrides is not None and parent_id in parent_overrides:
+            parent_id = parent_overrides[parent_id]
+            continue
         parent = ancestors.filter(pk=parent_id).first()
         if parent is None:
             break
         parent_id = configured_parent_id(parent)
     return False
+
+
+def recover_deleted_sidebar_parents(session_ids: Iterable[str]) -> list[str]:
+    """Repair the surviving children of deleted manual parents in the delete transaction."""
+    sessions = list(
+        Session.objects.filter(id__in=session_ids)
+        .only("sidebar_parent", "sidebar_tree_root", "tree_detached", "spawned_by", "tree_placement_revision")
+        .order_by("id")
+    )
+    # Start with every affected row at the root. Each accepted edge becomes
+    # part of the graph for the next row's cycle check.
+    parents: dict[str, str | None] = dict.fromkeys(session.id for session in sessions)
+    for session in sessions:
+        session.sidebar_tree_root = False
+        parent_id = configured_parent_id(session)
+        if _creates_cycle(session.id, parent_id, parent_overrides=parents):
+            session.sidebar_tree_root = True
+        else:
+            parents[session.id] = parent_id
+        session.tree_placement_revision += 1
+
+    Session.objects.bulk_update(sessions, ["sidebar_tree_root", "tree_placement_revision"])
+    return list(parents)
 
 
 @transaction.atomic

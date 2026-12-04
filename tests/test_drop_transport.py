@@ -153,7 +153,7 @@ def test_execute_tree_detached_roundtrip():
     layer = SimpleNamespace(group_send=AsyncMock())
     with patch("twicc.core.services.session_update.get_channel_layer", return_value=layer), \
             patch("twicc.core.services.session_update.ensure_provider_running"), \
-            patch("twicc.core.services.session_update.run_under_db_write_lock",
+            patch("twicc.core.services.sidebar_placement.run_under_db_write_lock",
                   side_effect=_passthrough_db_write):
         status = asyncio.run(execute_drop_payload(
             {"session_id": session.id, "tree_detached": True}, "session:update_tree_detached"))

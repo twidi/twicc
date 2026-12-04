@@ -57,7 +57,7 @@ async def hide_session(session) -> SessionVisibilityResult:
         return _fail(session, errors)
 
     await _apply_flip(session, new_hidden=True)
-    await _broadcast_session_removed(session.id)
+    await broadcast_session_removed(session.id)
     await _broadcast_project_updated(session.project_id)
     return _ok(session)
 
@@ -228,7 +228,7 @@ def _push_hidden_to_live_agent(session_id: str, hidden: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _broadcast_session_removed(session_id: str) -> None:
+async def broadcast_session_removed(session_id: str) -> None:
     """Emit a session_removed WS event so connected clients drop the row."""
     layer = get_channel_layer()
     if layer is None:

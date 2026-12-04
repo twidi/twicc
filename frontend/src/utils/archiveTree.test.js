@@ -114,6 +114,19 @@ test('a detached subtree is absent, hidden and archived sessions included', () =
     assert.deepEqual(ids(rows), ['kept'])
 })
 
+test('archive descendants follow spawn placement through sidebar moves and root fallback', () => {
+    for (const placement of [{ sidebar_parent_id: 'outside' }, { sidebar_tree_root: true }]) {
+        const rows = rowsOf(n('root', {}, [
+            n('outside'),
+            n('spawner', {}, [
+                n('attached', { tree_detached: false, ...placement }),
+                n('detached', { tree_detached: true, sidebar_parent_id: 'outside' }),
+            ]),
+        ]), 'spawner')
+        assert.deepEqual(ids(rows), ['attached'])
+    }
+})
+
 test('a detached session ends the walk below a traversed session', () => {
     const rows = rowsOf(n('root', {}, [
         n('hidden', { hidden: true }, [n('detached', { tree_detached: true }, [n('below')]), n('kept')]),

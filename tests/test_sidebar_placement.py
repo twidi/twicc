@@ -9,9 +9,15 @@ import pytest
 from django.test import AsyncClient
 
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from twicc import search
+from twicc.cli.topology import build_topology
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, TimelineEvent
-from twicc.core.services import session_update
+from twicc.core.services import session_update, session_visibility
+from twicc.core.services.sidebar_placement import configured_parent_id
+from twicc.providers.db_writer import (
+    DeleteSessionsPayload, _apply_delete_sessions_payload, _initial_sync_failures, _process_thread_message,
+)
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -118,8 +124,6 @@ def test_remove_manual_parent_preserves_detachment(make_session, spawned, detach
     assert cleared.status_code == 200
     assert _placement(cleared.json()) == (None, False, detached, 2)
 
-    from twicc.core.services.sidebar_placement import configured_parent_id
-
     source.refresh_from_db()
     assert configured_parent_id(source) == ("a" if spawned and not detached else None)
     assert _detach_kinds(source) == []
@@ -134,8 +138,6 @@ def test_clear_manual_parent_clears_visual_root_fallback(make_session):
 
     assert response.status_code == 200
     assert _placement(response.json()) == (None, False, False, 3)
-    from twicc.core.services.sidebar_placement import configured_parent_id
-
     source.refresh_from_db()
     assert configured_parent_id(source) == spawner.id
     assert _detach_kinds(source) == []
@@ -249,6 +251,100 @@ def test_reject_cycle_for_move_clear_and_legacy_attach(make_session, updates, mo
     assert _saved_placement(spawner) == (child.id, False, False, 1)
     assert updates() == before
     assert not TimelineEvent.objects.exists()
+
+
+def test_deleted_manual_parent_restores_normal_placement(make_session):
+    spawner = make_session("spawner")
+    source = make_session("source", spawned_by=spawner)
+    detached = make_session("detached", spawned_by=spawner, tree_detached=True)
+    parent = make_session("parent")
+    assert _move(source, parent).status_code == 200
+    assert _move(detached, parent).status_code == 200
+
+    assert _apply_delete_sessions_payload(DeleteSessionsPayload(Provider.CODEX, [parent.id])) == [parent.id]
+
+    assert _saved_placement(source) == (None, False, False, 2)
+    assert configured_parent_id(source) == spawner.id
+    assert _saved_placement(detached) == (None, False, True, 2)
+    assert configured_parent_id(detached) is None
+    assert not TimelineEvent.objects.filter(kind__startswith="tree_detached.").exists()
+
+
+def test_deleted_manual_parent_uses_visual_root_for_cycle(make_session):
+    a = make_session("a")
+    b = make_session("b", spawned_by=a, spawn_root=a)
+    parent = make_session("parent")
+    assert _move(b, parent).status_code == 200
+    assert _move(a, b).status_code == 200
+
+    assert _apply_delete_sessions_payload(DeleteSessionsPayload(Provider.CODEX, [parent.id])) == [parent.id]
+
+    assert _saved_placement(b) == (None, True, False, 2)
+    assert configured_parent_id(b) is None
+    assert _saved_placement(a) == (b.id, False, False, 1)
+    topology = build_topology(b, include_processes=False)
+    assert topology["tree"] == {"id": a.id, "children": [{"id": b.id, "children": []}]}
+
+
+def test_deleted_parent_batch_repairs_final_graph(make_session):
+    p = make_session("p")
+    q = make_session("q")
+    a = make_session("a")
+    b = make_session("b", spawned_by=a)
+    c = make_session("c", spawned_by=b)
+    d = make_session("d", spawned_by=p)
+    for source, parent in [(b, p), (c, q), (a, c), (d, q), (p, q)]:
+        assert _move(source, parent).status_code == 200
+
+    assert _apply_delete_sessions_payload(DeleteSessionsPayload(Provider.CODEX, [q.id, p.id])) == [p.id, q.id]
+
+    assert _saved_placement(a) == (c.id, False, False, 1)
+    assert _saved_placement(b) == (None, False, False, 2)
+    assert _saved_placement(c) == (None, True, False, 2)
+    assert _saved_placement(d) == (None, False, False, 2)
+    assert d.spawned_by_id is None
+    assert [configured_parent_id(session) for session in (a, b, c, d)] == [c.id, a.id, None, None]
+
+
+@pytest.mark.parametrize("index_failure", [None, "hidden-parent", "commit"], ids=["ok", "delete-error", "commit-error"])
+def test_delete_dispatch_publishes_surviving_placements(make_session, monkeypatch, index_failure):
+    parent = make_session("parent")
+    hidden_parent = make_session("hidden-parent", hidden=True)
+    source = make_session("source", sidebar_parent=parent, tree_placement_revision=7)
+    hidden_source = make_session("hidden-source", hidden=True, sidebar_parent=hidden_parent)
+    deleted_ids = [hidden_parent.id, parent.id]
+    frames = []
+
+    async def group_send(group, frame):
+        assert group == "updates"
+        assert not await Session.objects.filter(id__in=deleted_ids).aexists()
+        frames.append(frame["data"])
+
+    channel = SimpleNamespace(group_send=group_send)
+    monkeypatch.setattr(session_update, "get_channel_layer", lambda: channel)
+    monkeypatch.setattr(session_visibility, "get_channel_layer", lambda: channel)
+    index_actions = []
+
+    def run_index_action(action):
+        index_actions.append(action)
+        if action == index_failure:
+            raise RuntimeError("index unavailable")
+
+    monkeypatch.setattr(search, "is_initialized", lambda: True)
+    monkeypatch.setattr(search, "delete_session_documents", run_index_action)
+    monkeypatch.setattr(search, "commit", lambda: run_index_action("commit"))
+    monkeypatch.setitem(_initial_sync_failures, Provider.CODEX, 0)
+
+    run_with_direct_writes(lambda: _process_thread_message(DeleteSessionsPayload(Provider.CODEX, deleted_ids)))
+
+    assert index_actions == ([hidden_parent.id] if index_failure == hidden_parent.id else [*deleted_ids, "commit"])
+    assert _initial_sync_failures[Provider.CODEX] == int(index_failure is not None)
+    assert [frame["type"] for frame in frames] == ["session_removed", "session_updated"]
+    removed, updated = frames
+    assert removed == {"type": "session_removed", "session_id": parent.id}
+    assert updated["session"]["id"] == source.id
+    assert _placement(updated["session"]) == (None, False, False, 8)
+    assert _saved_placement(hidden_source) == (None, False, False, 1)
 
 
 def test_two_opposite_moves_commit_once(make_session):
