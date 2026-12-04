@@ -41,7 +41,7 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
 const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend',
-    'clearAllSendAnchors', 'endSendAnchor']
+    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
     source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
@@ -55,7 +55,7 @@ function getter(name) {
 
 let serial = 0
 function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false, anchorOn = false,
-    realAnchor = false } = {}) {
+    realAnchor = false, records = new Map() } = {}) {
     const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [], inflightAtFailure: [] }
     const helpers = { buildOptimisticUserMessageContent: text => ({ text }), extractUserMessageText: parsed => parsed?.text }
     const settings = anchorOn ? { isAnchorSentMessageEnabled: true } : {}
@@ -68,11 +68,12 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         useSettingsStore: () => settings, inflightSends,
         i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
-        saveInflightSend: async (...args) => { calls.saved.push(args) },
+        saveInflightSend: async (id, entry) => { calls.saved.push([id, entry]); records.set(id, entry) },
+        updateInflightSend: async (id, info) => { if (records.has(id)) Object.assign(records.get(id), info) },
         followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
         hasContent, debugAppendSafeSessions: new Set(), failedSendHealsWith, retainsAsyncQuestionSend,
         inflightSendMatchKey: entry => entry?.text ? 't:' + entry.text : null,
-        deleteInflightSend: async () => {},
+        deleteInflightSend: async id => { records.delete(id) },
     }
     const names = realAnchor ? [...ACTIONS, ...ANCHOR_ACTIONS] : ACTIONS
     const actions = new Function(...Object.keys(deps),
@@ -685,4 +686,34 @@ test('a chat line cannot settle either of two identical move-held requests', () 
     next.store._applySendFailure('two', persisted, { code: 'delivery_unconfirmed', messageKey: 'session.sendFailure.unconfirmed' })
     next.store.resolveInflightSends('s', [userLine(10, 'repeat')])
     assert.deepEqual(next.store.localState.failedSends.s.two.attachments, attachments)
+})
+
+test('the sending tab protects its own live snapshots after a move in another tab', () => {
+    const records = new Map()
+    const owner = fixture({ realAnchor: true, records })
+    const sender = fixture({ realAnchor: true, records })
+    for (const tab of [owner, sender]) {
+        Object.assign(tab.store, createSendFailureActions(tab.inflightSends, { deleteInflight: id => records.delete(id) }))
+        tab.store.isEphemeralDiscarded = () => false
+        tab.store.getFailedSend = (session, id) => tab.store.localState.failedSends[session]?.[id]
+    }
+    const tickets = ['one', 'two'].map(request_id => ({ origin: 'browser', request_id }))
+    for (const { request_id } of tickets) {
+        sender.store.registerOutgoingSend('s', 'p', request_id, {
+            text: 'repeat', attachments: [{ bucket: 'b', id: request_id }],
+        })
+        records.set(request_id, { ...sender.inflightSends.get(request_id) })
+    }
+    owner.store.retainMoveSends('s', tickets, 'failed')
+    assert.ok(records.get('two').moveSend)
+    assert.equal(sender.inflightSends.get('two').moveSend, undefined)
+    // Each private session_move_send_status reaches the original sender before
+    // its socket delivers either the released request's chat line or its ACK.
+    for (const ticket of tickets) sender.store.retainMoveSends('s', [ticket])
+    sender.store.resolveMidTurnMessages('s', [userLine(10, 'repeat')])
+    sender.store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    sender.store.confirmInflightSend('s', 'one')
+    assert.deepEqual([...records.keys()], ['two'])
+    assert.deepEqual(records.get('two').attachments, [{ bucket: 'b', id: 'two' }])
+    assert.equal(sender.store.getFailedSend('s', 'two').code, 'send_uncertain')
 })

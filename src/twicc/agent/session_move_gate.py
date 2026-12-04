@@ -8,7 +8,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from time import monotonic
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -61,6 +61,13 @@ class Ticket:
     delivery_result: asyncio.Future | None = None
     native: bool = False
     recovery: object = None
+    on_retained: Callable[[str, str], None] | None = None
+
+    def retain(self):
+        self.retained = True
+        if self.on_retained and self.request_id:
+            self.on_retained(self.session_id, self.request_id)
+            self.on_retained = None
 
 
 @dataclass
@@ -131,7 +138,7 @@ def reserve(session_id, request_id, *, destination_project_id=None):
                 ticket.release_checked.set_result(False)
             ticket.release_checked = None
             ticket.expected_project = None
-            ticket.retained = True
+            ticket.retain()
     slot.generation += 1
     slot.reservation = reservation
     _adopt_parked(session_id)
@@ -255,7 +262,10 @@ async def finish(reservation, outcome, *, location_known=True):
             slot.known = location_known
         for ticket in slot.tickets:
             if ticket is not slot.admitting:
-                ticket.retained = slot.failed
+                if slot.failed:
+                    ticket.retain()
+                else:
+                    ticket.retained = False
                 ticket.moved |= outcome == "success"
                 if outcome == "success":
                     ticket.permission_mode = reservation.permission_mode
@@ -470,7 +480,7 @@ def retain_native(session_id, request_id, origin, deliver, *, refs=(), recovery=
                     slot.failed = True
                     slot.destination = recovery.destination
                     for waiting in slot.tickets:
-                        waiting.retained = True
+                        waiting.retain()
                     ticket.retrying = True
                     ticket.expected_project = None
                     if ticket.delivery_result and not ticket.delivery_result.done():
@@ -493,15 +503,17 @@ def retain_native(session_id, request_id, origin, deliver, *, refs=(), recovery=
     task.add_done_callback(ended)
 
 
-def new_ticket(session_id, origin, request_id=None, *, native=False):
+def new_ticket(session_id, origin, request_id=None, *, native=False, on_retained=None):
     slot = _sessions.setdefault(session_id, _Session())
     if request_id and any(t.request_id == request_id and t.origin == origin and (not native or t is not slot.admitting)
                           for t in slot.tickets):
         raise GateError("move_send_retained")
     if not slot.known and not native:
         raise GateError("move_location_unconfirmed")
-    ticket = Ticket(session_id, request_id, origin, retained=slot.failed, native=native,
+    ticket = Ticket(session_id, request_id, origin, native=native, on_retained=on_retained,
                     intercepted=bool(slot.reservation or slot.failed))
+    if slot.failed:
+        ticket.retain()
     if native:
         # The provider had admitted this message before every unsent local ticket.
         index = next((i for i, t in enumerate(slot.tickets) if not t.native), len(slot.tickets))
@@ -523,9 +535,9 @@ def before_provider_admission(session_id):
         raise MoveWon
 
 
-def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None):
+def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None, on_retained=None):
     """Take FIFO order in the ingress frame, before the detached task starts."""
-    ticket = new_ticket(session_id, origin, request_id)
+    ticket = new_ticket(session_id, origin, request_id, on_retained=on_retained)
     ticket.retryable = True
     if not refs and isinstance(text, str) and text.lstrip().startswith("/"):
         from twicc.providers.codex.agent.hardcoded_commands import parse_hardcoded_command
@@ -571,7 +583,7 @@ async def send_admission(session_id, *, origin, request_id=None, refs=(), ticket
                     if ticket.release_checked is not grant or ticket.retained or slot.reservation:
                         continue
                     if project != ticket.expected_project:
-                        ticket.retained = True
+                        ticket.retain()
                         ticket.expected_project = None
                         ticket.release_checked.set_result(False)
                         slot.notify()

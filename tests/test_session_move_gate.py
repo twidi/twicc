@@ -642,3 +642,73 @@ async def test_goal_replacement_already_in_provider_admission_can_resume(live):
     move.paused_goal = ("replacement",)
     await gate.finish(move, "success")
     agent.resume_move_goal.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retained_browser_sends_notify_only_the_sender_before_chat(live, monkeypatch):
+    from unittest.mock import AsyncMock
+    from channels.generic.websocket import AsyncJsonWebsocketConsumer
+    from twicc.asgi import WSConsumer
+    from twicc.core.services import session_move_socket
+
+    session = "two-tabs"
+    owner, sender = WSConsumer(), WSConsumer()
+    owner._move_socket = session_move_socket.MoveSocket(owner.send_json)
+    monkeypatch.setattr(session_move_socket, "_visible", lambda _: SimpleNamespace(aexists=AsyncMock(return_value=True)))
+    frames = {owner: [], sender: []}
+    unblock_sender = asyncio.Event()
+
+    async def write(socket, frame, close=False):
+        if socket is sender and frame["type"] == "session_move_send_status":
+            await unblock_sender.wait()
+        frames[socket].append(frame)
+
+    monkeypatch.setattr(AsyncJsonWebsocketConsumer, "send_json", write)
+    monkeypatch.setattr(gate, "_project", AsyncMock(return_value="source"))
+    delivered = []
+
+    async def deliver_message(_, content):
+        delivered.append(content["request_id"])
+        await sender.send_json({"type": "send_ack", "request_id": content["request_id"]})
+
+    sender._send_message_in_lane = deliver_message
+
+    def submit(request):
+        body = {"session_id": session, "request_id": request, "text": "identical"}
+        return asyncio.create_task(sender._run_send_message(session, body))
+
+    await submit("ordinary")
+    assert frames[sender] == [{"type": "send_ack", "request_id": "ordinary"}]
+    frames[sender].clear()
+    move = gate.reserve(session, "move", destination_project_id="destination")
+    tasks = [submit("one"), submit("two")]
+    try:
+        await gate.finish(move, "failed")
+        # A third send arrives at the failed gate before the first release.
+        tasks.append(submit("three"))
+        held = gate.held_sends(session)
+        await owner.receive_json({"type": "session_move_release_send", "session_id": session, "request_id": "release",
+                                  "ticket_id": held[0]["ticket_id"], "project_id": "source"})
+        assert frames[owner][0]["phase"] == "released"
+        assert [t["request_id"] for t in frames[owner][0]["held_sends"]] == ["two", "three"]
+        chat = {"type": "session_items_added", "session_id": session, "text": "identical"}
+        await owner.send_json(chat)
+        tasks.append(asyncio.create_task(sender.send_json(chat)))
+        await asyncio.sleep(0)
+        assert frames[sender] == [], "a slow sender must receive the guards before its chat and ACK"
+        assert [f["type"] for f in frames[owner]] == ["session_move_result", "session_items_added"]
+        unblock_sender.set()
+        await asyncio.wait_for(asyncio.gather(tasks[0], tasks[-1]), 1)
+        assert frames[sender][:3] == [
+            {"type": "session_move_send_status", "session_id": session, "request_id": request,
+             "code": "move_send_retained"} for request in ("one", "two", "three")
+        ]
+        assert chat in frames[sender][3:]
+        assert delivered == ["ordinary", "one"]
+        assert [t["request_id"] for t in gate.held_sends(session)] == ["two", "three"]
+    finally:
+        owner._move_socket.close()
+        unblock_sender.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

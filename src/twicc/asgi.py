@@ -8,6 +8,7 @@ messages for sending messages to agent sessions (any provider).
 
 import asyncio
 import logging
+from collections import deque
 from time import perf_counter
 from datetime import datetime
 from urllib.parse import parse_qs
@@ -538,6 +539,8 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._move_socket = None
+        self._move_send_notices = deque()
+        self._move_send_writer = None
         self._provider_handlers: dict[Provider, object] = {
             key: cls(self) for key, cls in self.PROVIDER_HANDLERS.items()
         }
@@ -1119,7 +1122,29 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 provider, action,
             )
 
+    def _notify_move_send_retained(self, session_id, request_id):
+        self._move_send_notices.append({
+            "type": "session_move_send_status", "code": "move_send_retained",
+            "session_id": session_id, "request_id": request_id,
+        })
+        if self._move_send_writer is None:
+            self._move_send_writer = _spawn_detached(self._write_move_send_notices(), label="move-send-status")
+
+    async def _write_move_send_notices(self):
+        try:
+            while self._move_send_notices:
+                await self._write_json(self._move_send_notices.popleft())
+        finally:
+            self._move_send_writer = None
+
     async def send_json(self, content, close=False):
+        # A released message can produce the same chat line as a retained sibling.
+        # Protect this sender's snapshots before any later ACK or broadcast reaches it.
+        if self._move_send_writer is not None:
+            await asyncio.shield(self._move_send_writer)
+        await self._write_json(content, close=close)
+
+    async def _write_json(self, content, close=False):
         from uvicorn.protocols.utils import ClientDisconnected
 
         from twicc.websocket_transport import TransportClosedError
@@ -1191,6 +1216,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 session_id, lambda: self._send_message_in_lane(session_id, content),
                 origin="browser", request_id=request_id, text=content.get("text"),
                 refs=attachment_planner.validate_attachment_frame(content),
+                on_retained=self._notify_move_send_retained,
             )
         except session_move_gate.GateError as exc:
             if exc.code == "move_location_unconfirmed":
