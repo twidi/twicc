@@ -60,6 +60,11 @@ const props = defineProps({
         type: Set,
         default: null,
     },
+    /** Parent rows shown only to group worktrees. */
+    disabledProjectIds: {
+        type: Set,
+        default: null,
+    },
 })
 
 const store = useDataStore()
@@ -77,9 +82,11 @@ const projectsForDefaultSplit = computed(() =>
     hasPriority.value ? prioritySplit.value.others : props.projects
 )
 
-const namedProjects = computed(() =>
-    projectsForDefaultSplit.value.filter(p => p.name !== null)
-)
+// An unnamed grouping parent with no directory has no place in the path tree.
+// Render it with the same badge and fallback label as the other flat rows.
+const namedProjects = computed(() => projectsForDefaultSplit.value.filter(p =>
+    p.name !== null || (!p.directory && props.disabledProjectIds?.has(p.id))
+))
 
 const flatTree = computed(() => {
     const unnamed = projectsForDefaultSplit.value.filter(p => p.name === null)
@@ -99,6 +106,7 @@ const flatTree = computed(() => {
             <wa-option
                 :value="p.id"
                 :label="store.getProjectDisplayName(p.id)"
+                :disabled="disabledProjectIds?.has(p.id)"
             >
                 <span class="project-option">
                     <ProjectBadge :project-id="p.id" />
@@ -123,6 +131,7 @@ const flatTree = computed(() => {
         <wa-option
             :value="p.id"
             :label="store.getProjectDisplayName(p.id)"
+            :disabled="disabledProjectIds?.has(p.id)"
         >
             <span class="project-option">
                 <ProjectBadge :project-id="p.id" />
@@ -153,6 +162,7 @@ const flatTree = computed(() => {
             <wa-option
                 :value="item.project.id"
                 :label="store.getProjectDisplayName(item.project.id)"
+                :disabled="disabledProjectIds?.has(item.project.id)"
             >
                 <span class="project-option" :style="{ paddingLeft: `${item.depth * 12}px` }">
                     <ProjectBadge :project-id="item.project.id" />

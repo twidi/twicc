@@ -1,7 +1,6 @@
 <script setup>
 /**
- * ProjectTargetSelect — pick the project (or worktree) a new session goes to
- * (peer-message review dialog, Android share dialog).
+ * ProjectTargetSelect — pick the project (or worktree) a session goes to.
  *
  * The same selector as every new-session flow: ProjectSelectOptions with
  * badges, named/tree split, the active workspace's projects first, the
@@ -16,10 +15,14 @@ import ProjectSelectOptions from './ProjectSelectOptions.vue'
 const props = defineProps({
     /** The picked project id ('' for none). */
     modelValue: { type: String, default: '' },
-    /** The projects offered (`usePickerScope().selectableProjects`). */
+    /** The parent rows offered (usually `usePickerScope().selectableProjects`). */
     projects: { type: Array, required: true },
     /** The current sidebar frame's workspace: its projects come first. */
     activeWorkspace: { type: Object, default: null },
+    /** Parent rows shown only to group worktrees. */
+    disabledProjectIds: { type: Set, default: null },
+    /** Worktree IDs to offer. Null lists all selectable worktrees. */
+    onlyWorktreeIds: { type: Set, default: null },
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -48,6 +51,8 @@ const { iconUrl, dotColor } = useProjectMark(toRef(props, 'modelValue'))
         />
         <ProjectSelectOptions
             :projects="projects"
+            :disabled-project-ids="disabledProjectIds"
+            :only-worktree-ids="onlyWorktreeIds"
             :priority-project-ids="activeWorkspace?.projectIds || null"
             :priority-label="activeWorkspace ? $t('session.picker.workspaceProjects', { workspace: activeWorkspace.name }) : null"
             :priority-color="activeWorkspace?.color || null"

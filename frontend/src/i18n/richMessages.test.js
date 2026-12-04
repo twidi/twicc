@@ -69,11 +69,11 @@ test('inherited trust messages include the optional source and escape project na
     for (const locale of ['en', 'pt-BR']) {
         for (const state of [true, false]) {
             const data = { resolvedTrust: { state }, resolvedSourceName: '<project>&' }
-            const html = await renderMessage('project/ProjectEditDialog.vue', 'project.trust.inheritedFrom', locale, data)
+            const html = await renderMessage('project/ProjectTrustFields.vue', 'project.trust.inheritedFrom', locale, data)
             assert.match(html, /<strong>[^<]+<\/strong>/)
             assert.match(html, locale === 'en' ? /\(from &lt;project&gt;&amp;\)$/ : /\(de &lt;project&gt;&amp;\)$/)
             data.resolvedSourceName = null
-            const withoutSource = await renderMessage('project/ProjectEditDialog.vue', 'project.trust.inherited', locale, data)
+            const withoutSource = await renderMessage('project/ProjectTrustFields.vue', 'project.trust.inherited', locale, data)
             assert.doesNotMatch(withoutSource, /\(|null|undefined/)
             assert.match(withoutSource, /<strong>[^<]+<\/strong>$/)
         }

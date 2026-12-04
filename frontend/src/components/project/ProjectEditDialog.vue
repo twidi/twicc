@@ -25,6 +25,7 @@ import AppTooltip from '../ui/AppTooltip.vue'
 import ProjectBadge from './ProjectBadge.vue'
 import ProjectDirectoryPath from './ProjectDirectoryPath.vue'
 import ProjectMark from './ProjectMark.vue'
+import ProjectTrustFields from './ProjectTrustFields.vue'
 
 const { t } = useI18n()
 
@@ -145,12 +146,6 @@ function trustChoiceFromValue(trust) {
 const resolvedTrust = computed(() =>
     props.project ? resolveProjectTrust(props.project.id, store.projects) : null
 )
-const resolvedSourceName = computed(() => {
-    const id = resolvedTrust.value?.sourceId
-    if (!id || id === props.project?.id) return null
-    const p = store.getProject(id)
-    return p?.name || p?.directory || id
-})
 
 // -- Workspace membership -----------------------------------------------------
 const allWorkspaces = computed(() => workspacesStore.getAllWorkspaces)
@@ -1013,50 +1008,13 @@ defineExpose({
                             <wa-divider v-if="showWorktreeDirectory"></wa-divider>
 
                             <!-- Trust (edit mode only) -->
-                            <div v-if="!isCreateMode" class="form-group">
-                                <label class="form-label">{{ $t('project.trust.label') }}</label>
-                                <p class="trust-intro">
-                                    {{ $t('project.trust.description') }}
-                                </p>
-                                <wa-select
-                                    :value.prop="localTrustChoice"
-                                    @change="localTrustChoice = $event.target.value"
-                                    size="small"
-                                    class="trust-select"
-                                >
-                                    <wa-option value="inherit" :label="$t('common.options.inherit')">
-                                        {{ $t('common.options.inherit') }}
-                                        <small>{{ $t('project.trust.inheritHint') }}</small>
-                                    </wa-option>
-                                    <wa-option value="trusted">{{ $t('project.trust.options.trusted') }}</wa-option>
-                                    <wa-option value="untrusted">{{ $t('project.trust.options.untrusted') }}</wa-option>
-                                </wa-select>
-                                <div v-if="localTrustChoice === 'inherit'" class="form-hint">
-                                    <i18n-t
-                                        v-if="resolvedTrust?.state === true || resolvedTrust?.state === false"
-                                        :keypath="resolvedSourceName ? 'project.trust.inheritedFrom' : 'project.trust.inherited'"
-                                        scope="global"
-                                    >
-                                        <template #status><strong>{{ resolvedTrust.state ? $t('project.trust.resolved.trusted') : $t('project.trust.resolved.untrusted') }}</strong></template>
-                                        <template #source>{{ resolvedSourceName }}</template>
-                                    </i18n-t>
-                                    <template v-else>
-                                        {{ $t('project.trust.unresolvedHint') }}
-                                    </template>
-                                </div>
-                                <wa-switch
-                                    v-else
-                                    class="trust-propagate-switch"
-                                    :checked="localTrustPropagation"
-                                    @change="localTrustPropagation = $event.target.checked"
-                                    size="small"
-                                >
-                                    {{ $t('project.trust.applyToDescendants') }}
-                                    <span class="trust-propagate-hint">
-                                        {{ $t('project.trust.descendantsHint') }}
-                                    </span>
-                                </wa-switch>
-                            </div>
+                            <ProjectTrustFields
+                                v-if="!isCreateMode"
+                                v-model:choice="localTrustChoice"
+                                v-model:propagation="localTrustPropagation"
+                                :project="project"
+                                :resolved-trust="resolvedTrust"
+                            />
 
                             <wa-divider v-if="!isCreateMode"></wa-divider>
 
@@ -1460,31 +1418,6 @@ defineExpose({
     color: inherit;
     word-break: break-all;
     min-width: 0;
-}
-
-.trust-intro {
-    margin: 0;
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-quiet);
-}
-
-/* Per-option helptext inside the trust select dropdown (e.g. "Inherit"). The
-   explicit `label` on the option keeps the collapsed display clean; this only
-   styles the dropdown description line. */
-.trust-select small {
-    display: block;
-    margin-top: var(--wa-space-3xs);
-    font-size: var(--wa-font-size-xs);
-    opacity: 0.7;
-    white-space: normal;
-}
-
-.trust-propagate-switch {
-    font-size: var(--wa-font-size-s);
-}
-
-.trust-propagate-hint {
-    color: var(--wa-color-text-quiet);
 }
 
 .directory-input-row {
