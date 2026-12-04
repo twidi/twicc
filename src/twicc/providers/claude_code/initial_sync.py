@@ -20,8 +20,9 @@ import re
 import sys
 import threading
 import time
+from collections import defaultdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import orjson
 
@@ -30,9 +31,11 @@ from twicc.core.models import Project, Session, SessionType, Workflow
 from twicc.providers.db_writer import (
     CreateSessionPayload,
     MarkSessionsStalePayload,
+    RehomeSessionPayload,
     ResolveProjectGitRootsPayload,
     UpdateProjectMetadataPayload,
     UpdateSessionPayload,
+    UpdateSubagentPathPayload,
     UpsertWorkflowPayload,
 )
 from twicc.provider_homes import claude_projects_dir
@@ -93,6 +96,53 @@ def scan_sessions(project_id: str) -> dict[str, Path]:
     }
 
 
+class MovedSession(NamedTuple):
+    session_id: str
+    old_project_id: str
+    new_project_id: str
+    new_file_path: str
+
+
+class FolderMoves(NamedTuple):
+    moved: tuple[MovedSession, ...]
+    moved_in: dict[str, frozenset[str]]
+    moved_out: dict[str, frozenset[str]]
+    foreign: dict[str, frozenset[str]]
+
+
+def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
+    locations = defaultdict(list)
+    for folder, files in inventory.items():
+        for session_id in files:
+            locations[session_id].append(folder)
+
+    projects_dir = claude_projects_dir()
+    moved = []
+    moved_in = defaultdict(set)
+    moved_out = defaultdict(set)
+    foreign = defaultdict(set)
+    roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
+    for session_id, recorded_path, old_folder in roots.values_list("id", "file_path", "project_id").iterator():
+        folders = locations.get(session_id, ())
+        if len(folders) == 1 and folders[0] != old_folder and not (projects_dir / recorded_path).exists():
+            folder = folders[0]
+            relative_path = inventory[folder][session_id].relative_to(projects_dir)
+            moved.append(MovedSession(session_id, old_folder, folder, str(relative_path)))
+            moved_in[folder].add(session_id)
+            moved_out[old_folder].add(session_id)
+        else:
+            for folder in folders:
+                if folder != old_folder:
+                    foreign[folder].add(session_id)
+
+    return FolderMoves(
+        tuple(moved),
+        {folder: frozenset(ids) for folder, ids in moved_in.items()},
+        {folder: frozenset(ids) for folder, ids in moved_out.items()},
+        {folder: frozenset(ids) for folder, ids in foreign.items()},
+    )
+
+
 def scan_subagents(project_id: str, session_id: str) -> dict[str, Path]:
     """
     Scan a session's subagents folder and return subagent files.
@@ -149,6 +199,8 @@ def _sync_session_subagents(
     session: Session,
     stats: dict[str, int],
     sync_queue: BackpressureSyncQueue,
+    *,
+    parent_moved: bool = False,
 ) -> None:
     """Push initial-sync payloads for a session's subagents.
 
@@ -163,16 +215,22 @@ def _sync_session_subagents(
     db_subagents = {
         s.id: s
         for s in Session.objects.filter(
-            project=project,
             type=SessionType.SUBAGENT,
             parent_session=session,
         )
     }
 
+    projects_dir = claude_projects_dir()
     for agent_id, file_path in subagent_files.items():
         if agent_id in db_subagents:
             # Subagent already in DB — push an update payload if items changed.
             subagent = db_subagents[agent_id]
+            if not parent_moved:
+                relative_path = str(file_path.relative_to(projects_dir))
+                if subagent.file_path != relative_path:
+                    if (projects_dir / subagent.file_path).exists():
+                        continue
+                    sync_queue.put(UpdateSubagentPathPayload(Provider.CLAUDE_CODE, agent_id, relative_path))
             to_insert = read_session_items_from_file(subagent, file_path, on_error=lambda error: stats.__setitem__("inventory_complete", 0))
             if to_insert is None:
                 continue
@@ -283,6 +341,11 @@ def sync_project(
     sync_queue: BackpressureSyncQueue,
     on_session_progress: Callable[[str, int, int], None] | None = None,
     stop_event: threading.Event | None = None,
+    *,
+    session_files: dict[str, Path] | None = None,
+    moved_in: frozenset[str] = frozenset(),
+    moved_out: frozenset[str] = frozenset(),
+    foreign: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
     """
     Synchronize a single project by pushing payloads to the DB writer.
@@ -315,7 +378,8 @@ def sync_project(
     except Project.DoesNotExist:
         project = None
 
-    session_files = scan_sessions(project_id)
+    if session_files is None:
+        session_files = scan_sessions(project_id)
     disk_session_ids = set(session_files.keys())
 
     if project is not None:
@@ -329,11 +393,18 @@ def sync_project(
         }
     else:
         db_sessions = {}
+    if moved_in:
+        for session in Session.objects.filter(id__in=moved_in):
+            session.project_id = project_id
+            db_sessions[session.id] = session
     db_session_ids = set(db_sessions.keys())
 
-    sessions_to_sync = list(disk_session_ids)
+    sessions_to_sync = list(disk_session_ids - foreign)
     total_sessions = len(sessions_to_sync)
-    project_will_be_created = False
+    project_will_be_created = project is None and bool(moved_in)
+    if project_will_be_created:
+        stats["project_created"] = 1
+    folder_project = project if project is not None else Project(id=project_id)
 
     logger.info(f"  Syncing project {project_id} ({total_sessions} sessions)")
 
@@ -370,7 +441,7 @@ def sync_project(
                     clear_stale=session.stale,
                 ))
 
-            _sync_session_subagents(project, session, stats, sync_queue)
+            _sync_session_subagents(folder_project, session, stats, sync_queue, parent_moved=session_id in moved_in)
             _sync_session_workflows(session, sync_queue)
 
             if on_session_progress:
@@ -422,15 +493,7 @@ def sync_project(
             mtime=to_insert.mtime,
         ))
 
-        # Subagent sync also needs a project reference for its filter on
-        # ``parent project``. If the project row is being created on the fly
-        # by the above payload, use a transient Project instance carrying
-        # just the id — ``_sync_session_subagents`` only reads ``project.id``,
-        # never anything else from the object.
-        _sync_session_subagents(
-            project if project is not None else Project(id=project_id),
-            session, stats, sync_queue,
-        )
+        _sync_session_subagents(folder_project, session, stats, sync_queue)
         _sync_session_workflows(session, sync_queue)
 
         if on_session_progress:
@@ -445,7 +508,7 @@ def sync_project(
         return stats
 
     # Mark stale sessions (DB but not on disk).
-    stale_session_ids = list(db_session_ids - disk_session_ids)
+    stale_session_ids = list(db_session_ids - disk_session_ids - moved_out)
     if stale_session_ids:
         sync_queue.put(MarkSessionsStalePayload(
             provider=Provider.CLAUDE_CODE,
@@ -541,6 +604,17 @@ def sync_all(
     # folders (e.g. folders left behind after Claude sublimates old sessions).
 
     projects_to_sync = sorted(disk_project_ids)
+    inventory = {}
+    for folder in projects_to_sync:
+        if stop_event is not None and stop_event.is_set():
+            stats["inventory_complete"] = 0
+            return stats
+        inventory[folder] = scan_sessions(folder)
+    moves = find_moved_sessions(inventory)
+    for move in moves.moved:
+        sync_queue.put(RehomeSessionPayload(
+            Provider.CLAUDE_CODE, move.session_id, move.new_project_id, move.new_file_path,
+        ))
     total_projects = len(projects_to_sync)
 
     logger.info(f"Sync started — {total_projects} projects found")
@@ -558,6 +632,10 @@ def sync_all(
             sync_queue,
             on_session_progress=on_session_progress,
             stop_event=stop_event,
+            session_files=inventory[project_id],
+            moved_in=moves.moved_in.get(project_id, frozenset()),
+            moved_out=moves.moved_out.get(project_id, frozenset()),
+            foreign=moves.foreign.get(project_id, frozenset()),
         )
 
         stats["projects_created"] += project_stats.get("project_created", 0)

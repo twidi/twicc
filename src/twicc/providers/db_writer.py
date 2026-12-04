@@ -147,6 +147,19 @@ class UpdateSessionPayload(NamedTuple):
     clear_stale: bool
 
 
+class RehomeSessionPayload(NamedTuple):
+    provider: Provider
+    session_id: str
+    new_project_id: str
+    new_file_path: str
+
+
+class UpdateSubagentPathPayload(NamedTuple):
+    provider: Provider
+    session_id: str
+    file_path: str
+
+
 class MarkSessionsStalePayload(NamedTuple):
     """Producer wants to flag a set of sessions stale (no longer on disk).
 
@@ -3067,6 +3080,10 @@ async def _process_thread_message(msg, *, prepared=None) -> None:
                 _initial_sync_orphan_skips[msg.provider] += 1
         elif isinstance(msg, UpdateSessionPayload):
             await run_compute_sync(_apply_update_session_payload, msg, prepared=prepared)
+        elif isinstance(msg, RehomeSessionPayload):
+            await run_compute_sync(_apply_rehome_session_payload, msg)
+        elif isinstance(msg, UpdateSubagentPathPayload):
+            await run_compute_sync(_apply_update_subagent_path_payload, msg)
         elif isinstance(msg, MarkSessionsStalePayload):
             await run_compute_sync(_apply_mark_sessions_stale_payload, msg)
         elif isinstance(msg, DeleteSessionsPayload):
@@ -3251,6 +3268,18 @@ def _compute_project_mtime(project_id: str) -> float:
         user_message_count__gt=0,
         stale=False,
     ).aggregate(value=Max("mtime"))["value"] or 0
+
+
+def _apply_rehome_session_payload(msg: RehomeSessionPayload) -> None:
+    from twicc.core.services.session_rehome import rehome_session_sync
+
+    rehome_session_sync(msg.session_id, msg.new_project_id, new_file_path=msg.new_file_path)
+
+
+def _apply_update_subagent_path_payload(msg: UpdateSubagentPathPayload) -> None:
+    from twicc.core.services.session_rehome import update_subagent_path_sync
+
+    update_subagent_path_sync(msg.session_id, msg.file_path)
 
 
 def _apply_mark_sessions_stale_payload(payload: MarkSessionsStalePayload) -> None:
