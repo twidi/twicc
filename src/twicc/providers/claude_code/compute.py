@@ -51,6 +51,7 @@ from twicc.providers.compute_base import (
     BatchAgentSignals,
     BatchAgentState,
     ContentAnalysis,
+    CwdState,
     INSERT_SCREENSHOT_TAG_RE,
     LiveAgentSignals,
     ToolResultInfo,
@@ -2585,6 +2586,14 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         if command.args:
             formatted += f' {strip_markdown(command.args)}'
         return formatted
+
+    def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
+        value = parsed_json.get("relocatedCwd")
+        if parsed_json.get("type") == "relocated" and isinstance(value, str):
+            if value == state.stated:
+                return state
+            return CwdState(state.first or value, value, value)
+        return super().fold_cwd(state, parsed_json, runtime, session_id)
 
     def extract_runtime_fields(self, parsed_json: dict) -> dict:
         # Claude Code carries cwd / gitBranch at the JSONL root, model

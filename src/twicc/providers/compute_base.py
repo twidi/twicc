@@ -116,6 +116,12 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+class CwdState(NamedTuple):
+    first: str | None
+    last: str | None
+    stated: str | None
+
+
 class SpawnMetaInfo(NamedTuple):
     """Authoritative launcher and optional spawning tool from provider metadata."""
     launcher_session_id: str
@@ -1620,6 +1626,11 @@ class BaseSessionCompute:
         override this to extract ``"<name> <args>"`` form.
         """
         return None
+
+    def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
+        if cwd := runtime.get('cwd'):
+            return CwdState(state.first or cwd, cwd, state.stated)
+        return state
 
     def extract_runtime_fields(self, parsed_json: dict) -> dict:
         """
@@ -3550,8 +3561,7 @@ class BaseSessionCompute:
         first_timestamp: datetime | None = None
         last_started_at: datetime | None = None
         last_updated_at: datetime | None = None
-        first_cwd: str | None = None
-        last_cwd: str | None = None
+        cwd_state = CwdState(None, None, None)
         last_cwd_git_branch: str | None = None
         last_model: str | None = None
         last_slug: str | None = None
@@ -3723,10 +3733,7 @@ class BaseSessionCompute:
 
             # Extract runtime environment fields
             runtime = self.extract_runtime_fields(parsed)
-            if runtime.get('cwd'):
-                if first_cwd is None:
-                    first_cwd = runtime['cwd']
-                last_cwd = runtime['cwd']
+            cwd_state = self.fold_cwd(cwd_state, parsed, runtime, session.id)
             if runtime.get('cwd_git_branch'):
                 last_cwd_git_branch = runtime['cwd_git_branch']
             if runtime.get('model'):
@@ -3737,8 +3744,8 @@ class BaseSessionCompute:
                 last_context_max = runtime['context_max']
 
             # Detect plan-doc writes/deletes. After the runtime block so
-            # ``last_cwd`` already reflects a cwd carried by this very line.
-            for doc_event in self.extract_doc_edit_events(parsed, cwd=last_cwd):
+            # ``cwd_state.last`` already reflects a cwd carried by this very line.
+            for doc_event in self.extract_doc_edit_events(parsed, cwd=cwd_state.last):
                 plan_doc_events.append((doc_event, item.timestamp))
 
             # Compute cost and context usage with the running model state
@@ -3750,13 +3757,13 @@ class BaseSessionCompute:
 
             # Resolve git directory/branch from tool_use paths, anchored to the
             # session's cwd so unrelated repos merely touched by the session
-            # are ignored (cwd is extracted above, so last_cwd is already set
+            # are ignored (cwd is extracted above, so cwd_state.last is already set
             # when the session's JSONL carries one).
             if item.git_directory is not None:
                 last_resolved_git_directory = item.git_directory
                 last_resolved_git_branch = item.git_branch
             else:
-                git_resolution = self.resolve_git_for_item(parsed, anchor_dir=last_cwd)
+                git_resolution = self.resolve_git_for_item(parsed, anchor_dir=cwd_state.last)
                 if git_resolution is not None:
                     item.git_directory, item.git_branch = git_resolution
                     last_resolved_git_directory = item.git_directory
@@ -4052,10 +4059,10 @@ class BaseSessionCompute:
                         })
                     break
 
-        project_directory = first_cwd if first_cwd and session.type == SessionType.SESSION else None
+        project_directory = cwd_state.first if cwd_state.first and session.type == SessionType.SESSION else None
 
-        if not last_resolved_git_directory and last_cwd:
-            cwd_git = resolve_git_from_path(last_cwd)
+        if not last_resolved_git_directory and cwd_state.last:
+            cwd_git = resolve_git_from_path(cwd_state.last)
             if cwd_git:
                 last_resolved_git_directory, last_resolved_git_branch = cwd_git
 
@@ -4136,7 +4143,8 @@ class BaseSessionCompute:
                 'compute_version': self.compute_version,
                 'user_message_count': user_message_count,
                 'context_usage': last_context_usage,
-                'cwd': last_cwd,
+                'cwd': cwd_state.last,
+                **({'stated_cwd': cwd_state.stated} if cwd_state.stated != session.stated_cwd else {}),
                 'cwd_git_branch': last_cwd_git_branch,
                 'git_directory': last_resolved_git_directory,
                 'git_branch': last_resolved_git_branch,
@@ -4179,6 +4187,7 @@ class BaseSessionCompute:
             **({'title_observations': [(tuple(r.cursor), *r[1:]) for r in title_observations]}
                if self.provider == Provider.CLAUDE_CODE else {}),
             'project_directory': project_directory,
+            'stated_cwd': cwd_state.stated if session.type == SessionType.SESSION else None,
             'affected_days': sorted(affected_days) if affected_days else None,
             'agent_links_backfill': agent_links_backfill or None,
             'agent_stopped': agent_stopped_list or None,
@@ -4742,11 +4751,12 @@ class BaseSessionCompute:
         with timed_sync_phase('compute_final_project_directory'):
             # 9. Update project directory
             project_id = msg.get('project_id')
-            project_directory = msg.get('project_directory')
-            if project_id and project_directory and cwd_encodes_to_project(project_directory, project_id):
-                ensure_project_directory(project_id, project_directory)
-            else:
-                project_directory = None
+            project_directory = None
+            for directory in (msg.get('stated_cwd'), msg.get('project_directory')):
+                if project_id and directory and cwd_encodes_to_project(directory, project_id):
+                    project_directory = directory
+                    ensure_project_directory(project_id, directory)
+                    break
 
             # 10. Resolve project git_root if session has git info but project doesn't
             session_git_dir = session_fields.get('git_directory') if session_fields else None
@@ -4946,8 +4956,7 @@ class BaseSessionCompute:
         subagent_lifecycle_changed = False
 
         # Track last seen values for runtime environment fields
-        first_cwd: str | None = None
-        last_cwd: str | None = None
+        cwd_state = CwdState(None, None, session.stated_cwd)
         last_cwd_git_branch: str | None = None
         last_model: str | None = None
         last_slug: str | None = None
@@ -5125,10 +5134,7 @@ class BaseSessionCompute:
 
             # Extract runtime environment fields (keep last non-null value)
             runtime = self.extract_runtime_fields(parsed)
-            if runtime.get('cwd'):
-                if first_cwd is None:
-                    first_cwd = runtime['cwd']
-                last_cwd = runtime['cwd']
+            cwd_state = self.fold_cwd(cwd_state, parsed, runtime, session.id)
             if runtime.get('cwd_git_branch'):
                 last_cwd_git_branch = runtime['cwd_git_branch']
             if runtime.get('model'):
@@ -5139,10 +5145,10 @@ class BaseSessionCompute:
                 last_context_max = runtime['context_max']
 
             # Detect plan-doc writes/deletes. After the runtime block so a
-            # cwd carried by this very line is already in ``last_cwd``; the
+            # cwd carried by this very line is already in ``cwd_state.last``; the
             # live accumulator is batch-local (starts at None), so fall back
             # to the persisted cwd — analogous to the model fallback below.
-            for doc_event in self.extract_doc_edit_events(parsed, cwd=last_cwd or session.cwd):
+            for doc_event in self.extract_doc_edit_events(parsed, cwd=cwd_state.last or session.cwd):
                 plan_doc_events.append((doc_event, item.timestamp))
 
             # Compute cost and context usage with the running model state.
@@ -5274,7 +5280,7 @@ class BaseSessionCompute:
             # cwd (falling back to this batch's cwd on the first sync) so
             # unrelated repos merely touched by the session are ignored.
             git_resolution = self.resolve_git_for_item(
-                parsed, anchor_dir=session.cwd or last_cwd, use_cache=False
+                parsed, anchor_dir=session.cwd or cwd_state.last, use_cache=False
             )
             if git_resolution is not None:
                 item.git_directory, item.git_branch = git_resolution
@@ -5392,13 +5398,13 @@ class BaseSessionCompute:
                 break
 
         # Update runtime environment fields if changed
-        if last_cwd and last_cwd != session.cwd:
+        if cwd_state.last is not None and cwd_state.last != session.cwd:
             # Update project directory only on first sync (when session.cwd was None)
             # The first cwd of a session is the project directory (where the agent CLI was launched)
             # Only for real sessions, not subagents (which may be launched from a different directory)
-            if session.cwd is None and first_cwd and session.type == SessionType.SESSION:
-                ensure_project_directory(session.project_id, first_cwd)
-            session.cwd = last_cwd
+            if session.cwd is None and cwd_state.first and session.type == SessionType.SESSION:
+                ensure_project_directory(session.project_id, cwd_state.first)
+            session.cwd = cwd_state.last
         if last_cwd_git_branch and last_cwd_git_branch != session.cwd_git_branch:
             session.cwd_git_branch = last_cwd_git_branch
         if last_model and last_model != session.model:
@@ -5504,6 +5510,11 @@ class BaseSessionCompute:
             "git_directory", "git_branch", "model", "slug", "created_at",
             "last_started_at", "last_updated_at", "last_new_content_at", "compacted",
         ]
+        if cwd_state.stated != session.stated_cwd:
+            session.stated_cwd = cwd_state.stated
+            session_update_fields.append("stated_cwd")
+            if session.type == SessionType.SESSION:
+                ensure_project_directory(session.project_id, cwd_state.stated)
         if subagent_lifecycle_changed:
             session_update_fields.append("last_stopped_at")
         if context_max_changed:

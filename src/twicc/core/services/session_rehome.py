@@ -87,7 +87,7 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     children = list(Session.objects.filter(parent_session_id=session_id)) if root.provider == Provider.CLAUDE_CODE else []
     before = [session_contribution(row) for row in (root, *children)]
     old_roots = BaseSessionCompute._plan_doc_roots(root)
-    directory = directory or getattr(root, "stated_cwd", None)
+    directory = directory or root.stated_cwd
     if directory and not cwd_encodes_to_project(directory, new_project_id):
         directory = None
     destination, _, _ = register_project_db_only(new_project_id, directory=directory)

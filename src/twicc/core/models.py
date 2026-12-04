@@ -479,6 +479,7 @@ class Session(models.Model):
     )
 
     # Runtime environment fields (last known values from JSONL)
+    stated_cwd = models.CharField(max_length=500, null=True, blank=True)
     cwd = models.CharField(max_length=500, null=True, blank=True)  # Current working directory
     cwd_git_branch = models.CharField(max_length=255, null=True, blank=True)  # Git branch from cwd (unreliable for worktrees)
     model = models.CharField(max_length=100, null=True, blank=True)  # Last model identifier seen on the session (provider-specific format, e.g. "claude-opus-4-5-20251101" for Claude Code)

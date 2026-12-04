@@ -2833,6 +2833,10 @@ async def _complete_compute_result(msg, result, state, received_at, apply_starte
         state.pending_project_ids.add(project_id)
 
     project_directory = msg.get("project_directory")
+    if project_id and msg.get("stated_cwd") and (
+        not project_directory or not cwd_encodes_to_project(project_directory, project_id)
+    ):
+        project_directory = msg["stated_cwd"]
     if (
         project_id
         and project_directory
