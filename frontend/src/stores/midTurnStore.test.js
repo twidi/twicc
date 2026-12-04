@@ -864,3 +864,20 @@ test('a late held result in another tab cannot recreate a snapshot removed by it
     assert.equal(records.size, 0)
     assert.equal(store.getFailedSend('s', 'one'), undefined)
 })
+
+test('a failed send keeps its translated message across a reload', async () => {
+    const records = new Map()
+    const original = fixture({ realAnchor: true, records })
+    const descriptor = { key: 'backend.sessionMove.target', params: {} }
+    const error = { code: 'invalid_target', message: 'Select an available destination project.', ui_message: descriptor }
+    original.store._applySendFailure('request', { sessionId: 's', text: 'keep', sentAt: Date.now() }, error)
+    assert.deepEqual(records.get('request').failed.ui_message, descriptor)
+
+    const reload = fixture({ realAnchor: true, records })
+    reload.store.isEphemeralDiscarded = () => false
+    reload.store.auditAllLoadedInflightSends = () => {}
+    await reload.store.hydrateInflightSends()
+    const restored = reload.store.localState.failedSends.s.request
+    assert.deepEqual(restored.ui_message, descriptor)
+    assert.equal(restored.message, error.message)
+})
