@@ -8,7 +8,7 @@ export function registerAndroidMenuAnchor(element) {
     return () => { anchors.value = anchors.value.filter(anchor => anchor !== element) }
 }
 
-/** One global menu moves between the current rail and its fixed top-left position. */
+/** Track the anchor in the current visible rail. */
 export function watchAndroidMenuPlacement(window, onTarget) {
     let resizeObserver, styleObserver, stopped = false
     function visible(anchor) {

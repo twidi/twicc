@@ -25,7 +25,7 @@ function fixture(t) {
     }
     return { anchor, placement, window, listeners, observers, get target() { return target } }
 }
-test('no rail selects the fixed placement; mounting and removing a visible rail updates the target', async t => {
+test('mounting and removing a visible rail updates the target', async t => {
     const f = fixture(t)
     assert.equal(f.target, null)
     const a = f.anchor()
@@ -35,7 +35,7 @@ test('no rail selects the fixed placement; mounting and removing a visible rail 
     await nextTick()
     assert.equal(f.target, null)
 })
-test('hidden, collapsed, offscreen, and disconnected rails select the fixed placement', async t => {
+test('hidden, collapsed, offscreen, and disconnected rails have no target', async t => {
     const f = fixture(t), a = f.anchor()
     await nextTick()
     a.rail.visibility = 'hidden'

@@ -30,7 +30,7 @@ let navigationId = null
 let shareId = null, shareReading = false
 const owner = `rail-${Math.random().toString(36).slice(2)}`
 const actions = new Set(['manageInstances', 'reload', 'serverHome', 'openInBrowser', 'copyUrl', 'copyTerminalClipboardDiagnostics'])
-let client, heartbeat, observer, placement, stopSessionWatch, stopStateWatch, disposed = false, intersects = false
+let client, heartbeat, observer, placement, stopVisibilityWatch, stopStateWatch, disposed = false, intersects = false
 
 async function readState() {
     const value = await client.request('getState')
@@ -84,8 +84,11 @@ function reportVisibility() {
     placement?.refresh()
     const button = trigger.value
     const rect = button?.getBoundingClientRect()
-    const visible = !!(button?.isConnected && document.visibilityState === 'visible' && intersects &&
+    const triggerVisible = !!(button?.isConnected && intersects &&
         rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible')
+    // The bridge's visibility lease suppresses the native fallback. TwiCC owns
+    // menu placement while its interface is shown, even when it hides the trigger.
+    const visible = document.visibilityState === 'visible' && (!props.forceFixed || triggerVisible)
     client.request('menuVisibility', { owner, visible, sessionId: props.sessionReady ? props.sessionId : null, share: 1 })
         .then(value => { observeAndroidPush(value?.push); handleNavigation(value); handleShare(value) }).catch(() => {})
 }
@@ -103,7 +106,6 @@ onMounted(async () => {
     }
     await nextTick()
     if (disposed) return
-    stopSessionWatch = watch(() => [props.sessionId, props.sessionReady], reportVisibility, { flush: 'post' })
     placement = watchAndroidMenuPlacement(window, element => { target.value = element })
     if (typeof IntersectionObserver !== 'undefined') {
         observer = new IntersectionObserver(entries => {
@@ -112,6 +114,15 @@ onMounted(async () => {
         })
         if (trigger.value) observer.observe(trigger.value)
     } else intersects = true
+    stopVisibilityWatch = watch([trigger, () => props.forceFixed, () => props.sessionId, () => props.sessionReady],
+        ([button], [previousButton]) => {
+            if (observer && button !== previousButton) {
+                observer.disconnect()
+                intersects = false
+                if (button) observer.observe(button)
+            }
+            reportVisibility()
+        }, { flush: 'post' })
     document.addEventListener('visibilitychange', reportVisibility)
     window.addEventListener('resize', reportVisibility)
     heartbeat = setInterval(reportVisibility, 2000)
@@ -122,7 +133,7 @@ onBeforeUnmount(() => {
     disposed = true
     disposeAndroidPush()
     clearInterval(heartbeat)
-    stopSessionWatch?.()
+    stopVisibilityWatch?.()
     stopStateWatch?.()
     observer?.disconnect()
     placement?.stop()
@@ -167,8 +178,8 @@ async function confirmForceRefresh() {
 
 <template>
     <template v-if="state">
-        <Teleport :to="railTarget || 'body'" :disabled="!railTarget">
-            <div class="android-app-menu-host" :class="{ 'android-app-menu-host--fixed': !railTarget }">
+        <Teleport v-if="forceFixed || railTarget" :to="railTarget || 'body'" :disabled="forceFixed">
+            <div class="android-app-menu-host" :class="{ 'android-app-menu-host--fixed': forceFixed }">
                 <wa-dropdown ref="dropdown" class="android-app-menu" placement="right-start"
                     @wa-show.self="refreshState" @wa-select.self="selectAction">
                     <button ref="trigger" slot="trigger" type="button" class="rail-button" :aria-label="$t('navigation.android.menu')">
@@ -192,7 +203,7 @@ async function confirmForceRefresh() {
                     <wa-divider />
                     <wa-dropdown-item value="reload"><wa-icon slot="icon" name="rotate-right" />{{ $t('navigation.android.reload') }}</wa-dropdown-item>
                     <wa-dropdown-item value="forceRefresh"><wa-icon slot="icon" name="arrows-rotate" />{{ $t('navigation.android.forceRefresh') }}</wa-dropdown-item>
-                    <wa-dropdown-item v-if="!railTarget" value="serverHome"><wa-icon slot="icon" name="house" />{{ $t('navigation.android.serverHome') }}</wa-dropdown-item>
+                    <wa-dropdown-item v-if="forceFixed" value="serverHome"><wa-icon slot="icon" name="house" />{{ $t('navigation.android.serverHome') }}</wa-dropdown-item>
                     <wa-dropdown-item value="openInBrowser"><wa-icon slot="icon" name="arrow-up-right-from-square" />{{ $t('navigation.android.browser') }}</wa-dropdown-item>
                     <wa-dropdown-item v-if="state.capabilities?.copyUrl === 1" value="copyUrl"><wa-icon slot="icon" name="copy" />{{ $t('navigation.android.copyUrl') }}</wa-dropdown-item>
                     <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- User-requested English-only diagnostic action. -->

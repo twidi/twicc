@@ -31,7 +31,11 @@ async function load(nativeState = state, forceFixed = false, backendVersion = '1
         .replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const component = runInNewContext(`${script}; component`, {
         useI18n: () => createAppI18n().global, ...Vue, localUiError, localUiMessage, resolveUiMessage, markAndroidApp() {}, observeAndroidPush() {}, disposeAndroidPush() {}, BrandLogo: {}, getAndroidAppClient: () => client,
-        watchAndroidMenuPlacement: (_, onTarget) => { hooks.target = onTarget; return { refresh() {}, stop() {} } },
+        watchAndroidMenuPlacement: (_, onTarget) => {
+            hooks.target = onTarget
+            onTarget('#rail-anchor')
+            return { refresh() {}, stop() {} }
+        },
         onMounted: fn => { hooks.mount = fn }, onBeforeUnmount: fn => { hooks.unmount = fn },
         window: { addEventListener() {}, removeEventListener() {}, getComputedStyle: button => ({ visibility: button.visibility }) },
         document,
@@ -106,7 +110,7 @@ test('native menu renders saved instances, active marker, app details, and actio
     const { html, hooks } = await load()
     const output = await html()
     for (const text of ['Android app menu', 'TwiCC 1.96.2', 'Android 0.4.0', 'Phone', 'Computer',
-        'https://computer.example', 'Active', 'Manage instances', 'Reload page', 'Force refresh', 'Server home', 'Open in browser']) {
+        'https://computer.example', 'Active', 'Manage instances', 'Reload page', 'Force refresh', 'Open in browser']) {
         assert.ok(output.includes(text), text)
     }
     assert.match(output, /value="instance:a"[^>]*checked[^>]*disabled/)
@@ -135,7 +139,6 @@ test('the menu has no manual push setup action', async () => {
 
 test('Server home follows the menu placement while both versions stay visible', async () => {
     const { hooks, html, props } = await load()
-    hooks.target('#rail-anchor')
     let output = await html()
     assert.match(output, /TwiCC 1\.96\.2/)
     assert.match(output, /Android 0\.4\.0/)
@@ -145,7 +148,6 @@ test('Server home follows the menu placement while both versions stay visible', 
     assert.match(output, /TwiCC 1\.96\.2/)
     assert.match(output, /Android 0\.4\.0/)
     assert.match(output, /Server home/)
-    props.forceFixed = false
     hooks.target(null)
     assert.match(await html(), /Server home/)
     props.backendVersion = '1.97.0'
@@ -166,7 +168,7 @@ test('menu dispatches a saved UUID and confirms force refresh before sending the
 })
 
 test('lease reports only a visible trigger and releases its owner on unmount', async () => {
-    const { ctx, calls, hooks, document } = await load()
+    const { ctx, calls, hooks, document } = await load(state, true)
     ctx.trigger.value = { isConnected: true, visibility: 'visible', getBoundingClientRect: () => ({ width: 36, height: 36 }) }
     hooks.heartbeat()
     assert.equal(calls.at(-1)[1].visible, true)
@@ -186,19 +188,21 @@ test('lease reports only a visible trigger and releases its owner on unmount', a
     assert.equal(calls.at(-1)[1].owner, owner)
 })
 
-test('one menu uses fixed placement without a rail and connecting mode overrides a registered rail', async () => {
-    const { ctx, hooks, html, props } = await load()
-    assert.match(await html(), /android-app-menu-host--fixed/)
-    assert.equal(ctx.railTarget.value, null)
-    const anchor = { id: 'rail-anchor' }
-    hooks.target(anchor)
-    assert.equal(ctx.railTarget.value.id, 'rail-anchor')
-    props.forceFixed = true
-    assert.equal(ctx.railTarget.value, null)
-    props.forceFixed = false
-    assert.equal(ctx.railTarget.value.id, 'rail-anchor')
+test('hiding the rail removes the web trigger and keeps the native fallback hidden', async () => {
+    const { calls, hooks, html, props } = await load()
+    assert.match(await html(), /aria-label="Android app menu"/)
+    assert.doesNotMatch(await html(), /android-app-menu-host--fixed/)
+
     hooks.target(null)
-    assert.equal(ctx.railTarget.value, null)
+    assert.doesNotMatch(await html(), /aria-label="Android app menu"/)
+    hooks.heartbeat()
+    assert.equal(calls.at(-1)[1].visible, true)
+
+    hooks.target('#rail-anchor')
+    assert.match(await html(), /aria-label="Android app menu"/)
+
+    props.forceFixed = true
+    assert.match(await html(), /android-app-menu-host--fixed/)
     hooks.unmount()
 })
 

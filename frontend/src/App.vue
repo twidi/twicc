@@ -867,7 +867,7 @@ const toastTheme = computed(() => {
 </script>
 
 <template>
-    <AndroidAppMenu :force-fixed="isConnecting"
+    <AndroidAppMenu :force-fixed="isConnecting || !isAppReady"
         :session-id="typeof route.params.sessionId === 'string' ? route.params.sessionId : null"
         :session-ready="isAppReady && !isConnecting && !!dataStore.getSession(route.params.sessionId)"
         :backend-version="(isAppReady ? dataStore.currentVersion : null) || authStore.serverVersion || ''"
