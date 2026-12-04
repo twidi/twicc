@@ -511,10 +511,7 @@ def default_executor_jobs(tree: ast.AST):
 
 
 # Modules outside this rule, with the reason.
-EXEMPT_MODULES = {
-    # The opt-in diagnostics joins its own threads at backend stop only (2 s at most).
-    "runtime_diagnostics.py",
-}
+EXEMPT_MODULES: set[str] = set()
 
 
 def test_no_long_wait_is_handed_to_the_default_executor() -> None:
