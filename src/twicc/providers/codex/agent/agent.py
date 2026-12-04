@@ -1681,6 +1681,13 @@ class CodexAgent(BaseAgent):
         self._completion_holds_changed(self._completion_assistant_holds())
         self._completion_provider_ended()
 
+    def adopt_move_policy(self, project_id: str, cwd: str, *, trusted: bool, mode: str | None) -> None:
+        """Keep sends and approvals aligned with the policy applied to the loaded thread."""
+        self.set_project(project_id, cwd)
+        self._untrusted = not trusted
+        self._codex_policy_mode = mode
+        self.agent_settings = self.agent_settings._replace(permission_mode=mode)
+
     async def apply_agent_settings(self, settings: AgentSettings) -> None:
         """Refresh the bundle and persist a changed Fast tier for continuations.
 

@@ -327,6 +327,7 @@ class ClaudeCodeAgent(BaseAgent):
         self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
 
         self._client: ClaudeSDKClient | None = None
+        self._move_notice_directories: list[str] = []
         # Effective trust of the project, resolved once per process start (trust
         # design §13.4: clamp at build/resume, no live re-clamp on revocation).
         # While True, every permission-mode entry point clamps to the
@@ -2629,6 +2630,53 @@ class ClaudeCodeAgent(BaseAgent):
         self._first_turn_done_event.set()  # Unblock any waiters (cron restart)
         await self._transition_to_dead()
 
+    def expect_move_notice(self, directory: str) -> None:
+        self._move_notice_directories.append(directory)
+
+    def discard_move_notice(self, directory: str) -> None:
+        if directory in self._move_notice_directories:
+            self._move_notice_directories.remove(directory)
+
+    async def _conversation_messages(self):
+        """Keep a local set_cwd notice out of the turn and completion state machines.
+
+        The CLI sends a command start, init and a successful zero-turn result for its local notice.
+        An input can already be admitted by the time the reader sees either message.
+        Defer the start and init until the result distinguishes a notice from real work.
+        """
+        deferred_start = None
+        deferred_init = None
+        async for message in self._client.receive_messages():
+            is_init = isinstance(message, SystemMessage) and message.subtype == "init"
+            if (deferred_init is not None and isinstance(message, ResultMessage)
+                    and message.session_id == self.session_id and not message.is_error and message.num_turns == 0
+                    and not message.user_message_uuids and not message.user_message_uuid):
+                deferred_start = deferred_init = None
+                continue
+            if (deferred_init is None and is_init and message.data.get("session_id") == self.session_id
+                    and message.data.get("cwd") in self._move_notice_directories):
+                self.discard_move_notice(message.data["cwd"])
+                deferred_init = message
+                continue
+            if isinstance(message, (ResultMessage, CommandLifecycle)) or is_init or self._is_turn_activity(message):
+                if deferred_start is not None:
+                    yield deferred_start
+                    deferred_start = None
+                if deferred_init is not None:
+                    yield deferred_init
+                    deferred_init = None
+            if (self._move_notice_directories and isinstance(message, CommandLifecycle)
+                    and message.state == "started" and message.wakeup_source is None):
+                # TwiCC's raw SDK parser sees the notice's command_lifecycle before
+                # init. A standalone started event would tag the next real turn.
+                deferred_start = message
+                continue
+            yield message
+        if deferred_start is not None:
+            yield deferred_start
+        if deferred_init is not None:
+            yield deferred_init
+
     async def _run_message_loop(self) -> None:
         """Background task that consumes messages and tracks state.
 
@@ -2662,7 +2710,7 @@ class ClaudeCodeAgent(BaseAgent):
         last_root_error: object = None
 
         try:
-            async for msg in self._client.receive_messages():
+            async for msg in self._conversation_messages():
                 # Turn trigger announcement only (spec 2026-11-27-timeline-turn-triggers §6, class B): never
                 # activity, never state, before the activity stamp below.
                 if isinstance(msg, CommandLifecycle):

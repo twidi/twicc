@@ -10,6 +10,16 @@ import orjson
 import pytest
 
 
+from twicc.core.services.session_move_targets import MoveTarget
+from twicc.paths import project_id_for_move
+
+
+def target_for(root, provider, session_id="saved"):
+    src, dst = str(root / "source"), str(root / "destination")
+    return MoveTarget(session_id, provider, project_id_for_move(provider, src), src,
+                      project_id_for_move(provider, dst), dst)
+
+
 class ModelCall:
     def __init__(self, body):
         self.body = body

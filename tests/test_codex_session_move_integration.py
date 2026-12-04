@@ -75,6 +75,29 @@ async def move(client, thread, model, directory):
     assert len(model.calls) == before
 
 
+async def move_reserved_thread(client, thread, model, directory, use_adapter):
+    if not use_adapter:
+        return await move(client, thread, model, directory)
+    from twicc.core.enums import Provider
+    from twicc.providers.codex import session_move
+    from twicc.providers.codex.agent.agent import CodexAgent
+    from twicc.providers.helpers import AgentSettings
+
+    target = session_move_provider_helpers.target_for(directory.parent, Provider.CODEX, thread.id)
+    agent = CodexAgent(thread.id, target.source_id, target.source_directory, AgentSettings(permission_mode="auto"),
+                       client, thread, work_dirs=[])
+    before = len(model.calls)
+    try:
+        await wait_idle(client, thread)
+        assert (await session_move.move_session(target, agent, effective_trust=False)).kind == "applied"
+        async with asyncio.timeout(5):
+            while await session_move.locate_session(target, agent) != "destination":
+                await asyncio.sleep(0.025)
+    finally:
+        agent._request_lane_close()
+    assert len(model.calls) == before
+
+
 async def pwd(model, first, directory):
     first.reply(pwd=True)
     second = await model.next_call()
@@ -94,7 +117,8 @@ def rollout(tmp_path, thread):
 
 
 @pytest.mark.asyncio
-async def test_move_before_queued_turn(tmp_path, codex, model_endpoint):
+@pytest.mark.parametrize("use_adapter", [False, True])
+async def test_move_before_queued_turn(tmp_path, codex, model_endpoint, use_adapter):
     source, destination = tmp_path / "source", tmp_path / "destination"
     async with codex() as client:
         thread = await client.thread_start_with_policy(cwd=str(source))
@@ -107,7 +131,7 @@ async def test_move_before_queued_turn(tmp_path, codex, model_endpoint):
         source_output = await pwd(model_endpoint, steered, source)
         source_output.reply()
         assert (await turn.run()).status.value == "completed"
-        await move(client, thread, model_endpoint, destination)
+        await move_reserved_thread(client, thread, model_endpoint, destination, use_adapter)
         later = await thread.turn("NEXT_MARKER")
         assert later.id != turn.id
         output = await pwd(model_endpoint, await model_endpoint.next_call(), destination)
@@ -175,7 +199,8 @@ async def wait_idle(client, thread):
 
 
 @pytest.mark.asyncio
-async def test_move_before_native_goal_continuation(tmp_path, codex, model_endpoint):
+@pytest.mark.parametrize("use_adapter", [False, True])
+async def test_move_before_native_goal_continuation(tmp_path, codex, model_endpoint, use_adapter):
     source, destination = tmp_path / "source", tmp_path / "destination"
     async with codex() as client:
         thread = await client.thread_start_with_policy(cwd=str(source))
@@ -190,7 +215,7 @@ async def test_move_before_native_goal_continuation(tmp_path, codex, model_endpo
         current = await pwd(model_endpoint, first, source)
         current.reply()
         await wait_idle(client, thread)
-        await move(client, thread, model_endpoint, destination)
+        await move_reserved_thread(client, thread, model_endpoint, destination, use_adapter)
         resumed = await goal_status(client, thread, status="active", origin="automatic")
         assert resumed.status.value == "active"
         assert resumed.objective == original.objective and resumed.created_at == original.created_at
@@ -232,3 +257,78 @@ async def test_unpaused_goal_can_start_the_next_turn_in_the_source(tmp_path, cod
     contexts = [r["payload"] for r in rollout(tmp_path, thread) if r["type"] == "turn_context"]
     assert [ctx["cwd"] for ctx in contexts] == [str(source), str(source), str(destination)]
     assert len({ctx["turn_id"] for ctx in contexts}) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("hot", [True, False])
+async def test_move_adapter_keeps_thread_and_untrusted_policy(tmp_path, codex, model_endpoint, monkeypatch, hot):
+    from twicc import provider_homes
+    from twicc.core.enums import Provider
+    from twicc.core.models import Project, Session, TimelineEvent
+    from twicc.providers.codex import session_move
+    from twicc.providers.codex.agent.agent import CodexAgent
+    from twicc.providers.helpers import AgentSettings
+
+    # Adapter startup reads the configured provider homes, like ordinary resume.
+    home = tmp_path / "home"
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    monkeypatch.setenv("TWICC_NO_MCP", "1")
+    provider_homes.reset_cache()
+    client = codex()
+    agent = None
+    try:
+        thread = await client.thread_start_with_policy(cwd=str(tmp_path / "source"), model="gpt-5.4")
+        seed = await thread.turn("SEED")
+        (await model_endpoint.next_call()).reply()
+        assert (await seed.run()).status.value == "completed"
+        t = session_move_provider_helpers.target_for(tmp_path, Provider.CODEX, thread.id)
+        root = home / ".codex/sessions"
+        (path,) = root.rglob(f"*{t.session_id}.jsonl")
+        project = await Project.objects.acreate(id=t.source_id, directory=t.source_directory)
+        settings = AgentSettings(permission_mode="auto_review", fast_mode=True, selected_model="gpt-sol")
+        await Session.objects.acreate(pk=thread.id, project=project, file_path=str(path.relative_to(root)),
+                                      provider=Provider.CODEX, **settings._asdict())
+        if hot:
+            agent = CodexAgent(thread.id, t.source_id, t.source_directory, settings, client, thread,
+                               work_dirs=[str(tmp_path / "scratch")])
+        else:
+            await client.close()
+        before = len(model_endpoint.calls)
+        assert await session_move.locate_session(t, agent) == "source"
+        assert (await session_move.move_session(t, agent, effective_trust=False)).kind == "applied"
+        async with asyncio.timeout(5):
+            while await session_move.locate_session(t, agent) != "destination":
+                await asyncio.sleep(0.025)
+        assert await TimelineEvent.objects.acount() == 0
+        assert len(model_endpoint.calls) == before
+        rows = rollout(tmp_path, thread)
+        native = [row["payload"]["thread_settings"] for row in rows
+                  if row["payload"].get("type") == "thread_settings_applied"][-1]
+        assert native["cwd"] == t.destination_directory
+        assert native["model"] == "gpt-5.4"
+        assert native["approval_policy"] == "on-request" and native["approvals_reviewer"] == "auto_review"
+        profile = native["permission_profile"]
+        assert profile["network"] == "enabled"
+        writable = {entry["path"].get("path") for entry in profile["file_system"]["entries"]
+                    if entry["access"] == "write"}
+        if hot:
+            assert str(tmp_path / "scratch") in writable
+        else:
+            assert native["service_tier"] == "priority"
+            assert any(path and path.endswith("/scratch/" + t.session_id) for path in writable)
+            assert any(path and path.endswith("/artifacts/" + t.session_id) for path in writable)
+            client = codex()
+            thread = await client.thread_resume(t.session_id)
+        turn = await thread.turn("AFTER_MOVE")
+        output = await pwd(model_endpoint, await model_endpoint.next_call(), tmp_path / "destination")
+        output.reply()
+        assert (await turn.run()).status.value == "completed"
+        assert thread.id == t.session_id and len(model_endpoint.calls) == before + 2
+        config = tomllib.loads((home / ".codex/config.toml").read_text())
+        assert config["projects"][t.destination_directory]["trust_level"] == "untrusted"
+    finally:
+        if agent:
+            agent._request_lane_close()
+        await client.close()
+        provider_homes.reset_cache()

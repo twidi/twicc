@@ -325,6 +325,9 @@ class TwiccAsyncThread(AsyncThread):
     async def update_settings_with_policy(
         self,
         *,
+        cwd: str | None = None,
+        approval_policy: AskForApproval | None = None,
+        approvals_reviewer: ApprovalsReviewer | None = None,
         sandbox_policy: SandboxPolicy | None = None,
         collaboration_mode: CollaborationMode | None = None,
         service_tier: str | None = None,
@@ -333,7 +336,7 @@ class TwiccAsyncThread(AsyncThread):
 
         The app-server's ``thread/settings/update`` RPC changes the loaded
         thread in place, without starting a turn or adding transcript items.
-        Three next-turn settings go through it today; each is sent only when
+        A move sets cwd and its three policy fields together. Each setting is sent only when
         passed, so callers stay independent:
 
         - ``sandbox_policy`` — a new Codex thread gets its canonical id only
@@ -351,8 +354,6 @@ class TwiccAsyncThread(AsyncThread):
         - ``service_tier`` — switch Standard/Fast routing for subsequent turns
           and Codex-owned continuations without creating a transcript item.
         """
-        if sandbox_policy is None and collaboration_mode is None and service_tier is None:
-            raise ValueError("update_settings_with_policy: nothing to update")
         params: dict[str, Any] = {"threadId": self.id}
         if sandbox_policy is not None:
             params["sandboxPolicy"] = sandbox_policy.model_dump(
@@ -367,6 +368,14 @@ class TwiccAsyncThread(AsyncThread):
             )
         if service_tier is not None:
             params["serviceTier"] = service_tier
+        if cwd is not None:
+            params["cwd"] = cwd
+        if approval_policy is not None:
+            params["approvalPolicy"] = approval_policy.model_dump(by_alias=True, exclude_none=True, mode="json")
+        if approvals_reviewer is not None:
+            params["approvalsReviewer"] = approvals_reviewer.value
+        if len(params) == 1:
+            raise ValueError("update_settings_with_policy: nothing to update")
         await self._codex._ensure_initialized()
         await self._codex._client.request(
             "thread/settings/update",

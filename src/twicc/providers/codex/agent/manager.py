@@ -1201,58 +1201,9 @@ class CodexAgentManager(BaseAgentManager):
             sandbox, approval_policy, approvals_reviewer = resolve_codex_policy(
                 settings.permission_mode,
             )
-            # Per-thread config overrides. ``config`` on thread_start /
-            # thread_resume reaches the server as a fresh ``ConfigToml`` patch
-            # scoped to this thread, which is more reliable than ``-c`` CLI
-            # overrides (those bind at app-server boot and can be ignored by
-            # the per-thread request layer). We force ``detailed`` reasoning
-            # summaries so the JSONL captures the model's thinking text —
-            # needed for the TwiCC "thinking" stream support we're wiring
-            # next. Every model in the catalog already has
-            # ``supports_reasoning_summaries=true``; the only knob that
-            # actually moves the needle is the summary verbosity itself.
-            thread_config: dict[str, Any] = {
-                "model_reasoning_summary": "detailed",
-            }
-            # TwiCC's own MCP server (/mcp). All tools available in every mode,
-            # auto-approved (``default_tools_approval_mode="approve"`` short-
-            # circuits the approval_policy) — it is a control plane, orthogonal
-            # to the project's permission mode (MCP plan D9). The token is minted
-            # against ``session_id`` (the draft id for a brand-new session); the
-            # draft→canonical alias registered after thread_start makes it
-            # resolve correctly. Gated on the TWICC_NO_MCP kill switch.
-            from twicc.mcp import mcp_enabled
-
-            if ephemeral:
-                await codex._ensure_initialized()
-                inherited = await codex._client.request(
-                    "config/read", {"includeLayers": False, "cwd": cwd}, response_model=ConfigReadResponse,
-                )
-                # RPC override keys do not parse TOML quoting. A nested table
-                # preserves literal server names and merges their transport settings.
-                thread_config["mcp_servers"] = {
-                    name: {"enabled": False}
-                    for name in inherited.config.model_dump().get("mcp_servers", {})
-                }
-            elif mcp_enabled():
-                thread_config["mcp_servers"] = {"twicc": _twicc_mcp_server_config(session_id)}
-                _apply_codex_mcp_context_mode(thread_config)
-            # Offer request_user_input (the AskUserQuestion-equivalent) in every
-            # collaboration mode, not just Plan — unless the session opted out
-            # via ``question_widget=False``. Applied on both start and resume.
-            _apply_request_user_input(
-                thread_config, enabled=settings.question_widget is not False,
+            thread_config = await build_codex_thread_config(
+                codex, session_id, cwd, settings, approvals_reviewer, ephemeral=ephemeral,
             )
-            _apply_update_plan(thread_config)
-            _apply_multi_agent_thread_limit(thread_config)
-            if approvals_reviewer is ApprovalsReviewer.auto_review:
-                # Give the workspace sandbox direct network access. Do not turn
-                # on Codex's managed network proxy here: without an administrator
-                # requirements layer its allowlist misses are hard HTTP 403s, not
-                # Guardian decisions. Guardian still reviews real sandbox
-                # escalations, and TwiCC forwards its denials to the user.
-                # Per-turn policy independently reasserts network_access.
-                _apply_auto_review_network(thread_config)
             if resume:
                 # The canonical id is already known, so establish the extra
                 # workspace-write roots in the first resume request. This is
@@ -1447,6 +1398,66 @@ class CodexAgentManager(BaseAgentManager):
                     agent.session_id, exc_info=True,
                 )
         return self._state_based_timeout(agent, current_time)
+
+
+async def build_codex_thread_config(
+    codex: TwiccAsyncCodex, session_id: str, cwd: str, settings: AgentSettings,
+    approvals_reviewer: ApprovalsReviewer, *, ephemeral: bool = False,
+) -> dict:
+    """Build the same thread settings for agent startup and a control-only resume."""
+    # Per-thread config overrides. ``config`` on thread_start /
+    # thread_resume reaches the server as a fresh ``ConfigToml`` patch
+    # scoped to this thread, which is more reliable than ``-c`` CLI
+    # overrides (those bind at app-server boot and can be ignored by
+    # the per-thread request layer). We force ``detailed`` reasoning
+    # summaries so the JSONL captures the model's thinking text —
+    # needed for the TwiCC "thinking" stream support we're wiring
+    # next. Every model in the catalog already has
+    # ``supports_reasoning_summaries=true``; the only knob that
+    # actually moves the needle is the summary verbosity itself.
+    thread_config: dict[str, Any] = {
+        "model_reasoning_summary": "detailed",
+    }
+    # TwiCC's own MCP server (/mcp). All tools available in every mode,
+    # auto-approved (``default_tools_approval_mode="approve"`` short-
+    # circuits the approval_policy) — it is a control plane, orthogonal
+    # to the project's permission mode (MCP plan D9). The token is minted
+    # against ``session_id`` (the draft id for a brand-new session); the
+    # draft→canonical alias registered after thread_start makes it
+    # resolve correctly. Gated on the TWICC_NO_MCP kill switch.
+    from twicc.mcp import mcp_enabled
+
+    if ephemeral:
+        await codex._ensure_initialized()
+        inherited = await codex._client.request(
+            "config/read", {"includeLayers": False, "cwd": cwd}, response_model=ConfigReadResponse,
+        )
+        # RPC override keys do not parse TOML quoting. A nested table
+        # preserves literal server names and merges their transport settings.
+        thread_config["mcp_servers"] = {
+            name: {"enabled": False}
+            for name in inherited.config.model_dump().get("mcp_servers", {})
+        }
+    elif mcp_enabled():
+        thread_config["mcp_servers"] = {"twicc": _twicc_mcp_server_config(session_id)}
+        _apply_codex_mcp_context_mode(thread_config)
+    # Offer request_user_input (the AskUserQuestion-equivalent) in every
+    # collaboration mode, not just Plan — unless the session opted out
+    # via ``question_widget=False``. Applied on both start and resume.
+    _apply_request_user_input(
+        thread_config, enabled=settings.question_widget is not False,
+    )
+    _apply_update_plan(thread_config)
+    _apply_multi_agent_thread_limit(thread_config)
+    if approvals_reviewer is ApprovalsReviewer.auto_review:
+        # Give the workspace sandbox direct network access. Do not turn
+        # on Codex's managed network proxy here: without an administrator
+        # requirements layer its allowlist misses are hard HTTP 403s, not
+        # Guardian decisions. Guardian still reviews real sandbox
+        # escalations, and TwiCC forwards its denials to the user.
+        # Per-turn policy independently reasserts network_access.
+        _apply_auto_review_network(thread_config)
+    return thread_config
 
 
 def _twicc_mcp_server_config(session_id: str) -> dict:

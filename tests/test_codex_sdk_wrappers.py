@@ -536,3 +536,21 @@ def test_inject_user_message_keeps_user_role_on_own_thread() -> None:
     assert params["threadId"] == "main-thread"
     assert params["items"][0]["role"] == "user"
     assert params["items"][0]["content"] == [{"type": "input_text", "text": "/plan"}]
+
+
+@pytest.mark.asyncio
+async def test_settings_update_move_transmits_only_move_fields():
+    from twicc.providers.codex.permission_modes import resolve_codex_turn_overrides
+
+    codex = _mock_codex()
+    thread = TwiccAsyncThread(codex, "thread-id")
+    overrides = resolve_codex_turn_overrides("yolo")
+    await thread.update_settings_with_policy(cwd="/worktree", **overrides._asdict())
+    method, params = codex._client.request.await_args.args
+    assert method == "thread/settings/update"
+    assert params == {
+        "threadId": "thread-id", "cwd": "/worktree",
+        "sandboxPolicy": {"type": "dangerFullAccess"},
+        "approvalPolicy": overrides.approval_policy.model_dump(by_alias=True, exclude_none=True, mode="json"),
+        "approvalsReviewer": "user",
+    }

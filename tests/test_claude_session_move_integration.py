@@ -124,7 +124,8 @@ async def cancel(client, message_id):
 
 
 @pytest.mark.asyncio
-async def test_move_before_queued_turn(tmp_path, claude, model_endpoint):
+@pytest.mark.parametrize("use_adapter", [False, True])
+async def test_move_before_queued_turn(tmp_path, claude, model_endpoint, use_adapter):
     """Withdraw a queued UUID while the current model request is held."""
     source, destination = tmp_path / "source", tmp_path / "destination"
     current, queued = str(uuid4()), str(uuid4())
@@ -139,8 +140,31 @@ async def test_move_before_queued_turn(tmp_path, claude, model_endpoint):
         source_output = await pwd(model_endpoint, first, source)
         assert b"DESTINATION_MARKER" not in orjson.dumps(source_output.body["messages"])
         source_output.reply()
-        assert (await result(client)).user_message_uuids == [current]
-        assert (await move(client, model_endpoint, destination))["status"] == "ok"
+        finished = await result(client)
+        assert finished.user_message_uuids == [current]
+        if use_adapter:
+            from unittest.mock import AsyncMock
+
+            from twicc import provider_homes
+            from twicc.core.enums import Provider
+            from twicc.providers.claude_code import session_move
+            from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
+            from twicc.providers.helpers import AgentSettings
+
+            t = session_move_provider_helpers.target_for(tmp_path, Provider.CLAUDE_CODE, finished.session_id)
+            agent = ClaudeCodeAgent(t.session_id, t.source_id, t.source_directory, AgentSettings(),
+                                    AsyncMock(), AsyncMock(), AsyncMock())
+            agent._client = client
+            before = len(model_endpoint.calls)
+            provider_homes.reset_cache()
+            try:
+                assert (await session_move.move_session(t, agent, effective_trust=True)).kind == "applied"
+            finally:
+                agent._request_lane_close()
+                provider_homes.reset_cache()
+            assert len(model_endpoint.calls) == before
+        else:
+            assert (await move(client, model_endpoint, destination))["status"] == "ok"
         # A changed cwd enqueues a local notice that emits its own zero-model result.
         notice = await result(client)
         assert notice.user_message_uuids is None and notice.num_turns == 0
@@ -242,3 +266,102 @@ async def test_unclaimed_queued_input_can_start_before_host_relocates(tmp_path, 
         output = await pwd(model_endpoint, next_input, source)
         output.reply()
         assert (await result(client)).user_message_uuids == [queued]
+
+
+@pytest.mark.asyncio
+async def test_live_move_adapter_leaves_completion_idle(tmp_path, claude, model_endpoint, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from twicc import provider_homes
+    from twicc.agent.states import AgentState
+    from twicc.core.enums import Provider
+    from twicc.providers.claude_code import session_move
+    from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
+    from twicc.providers.claude_code.agent.sdk_logger import patch_client
+    from twicc.providers.helpers import AgentSettings
+
+    provider_homes.reset_cache()
+    try:
+        async with claude(tmp_path / "source") as client:
+            await client.query("SEED")
+            (await model_endpoint.next_call()).reply()
+            t = session_move_provider_helpers.target_for(tmp_path, Provider.CLAUDE_CODE, (await result(client)).session_id)
+            before = len(model_endpoint.calls)
+            agent = ClaudeCodeAgent(t.session_id, t.source_id, t.source_directory, AgentSettings(),
+                                    AsyncMock(), AsyncMock(), AsyncMock())
+            agent._client = client
+            agent._set_state(AgentState.USER_TURN)
+            agent._broadcast_stream_event = AsyncMock()
+            zero, completed = asyncio.Event(), asyncio.Event()
+            patch_client(client, t.session_id)
+            responses = client.receive_messages
+
+            async def observed_stream():
+                async for msg in responses():
+                    yield msg
+                    if isinstance(msg, ResultMessage):
+                        (completed if msg.num_turns else zero).set()
+
+            monkeypatch.setattr(client, "receive_messages", observed_stream)
+            reader = asyncio.create_task(agent._run_message_loop())
+            try:
+                assert await session_move.locate_session(t, agent) == "source"
+                moved = await session_move.move_session(t, agent, effective_trust=True)
+                assert moved.kind == "applied"
+                await asyncio.wait_for(zero.wait(), 5)
+                assert agent.state == AgentState.USER_TURN and not agent._main_turn_open
+                assert not agent.completion_controller.is_open
+                assert not agent._turn_triggers._pending
+                assert await session_move.locate_session(t, agent) == "destination"
+                assert len(model_endpoint.calls) == before
+
+                await send(client, "NEXT_REAL_TURN", str(uuid4()))
+                output = await pwd(model_endpoint, await model_endpoint.next_call(), tmp_path / "destination")
+                output.reply()
+                await asyncio.wait_for(completed.wait(), 5)
+                assert agent.completion_controller.candidate() is not None
+                assert len(model_endpoint.calls) == before + 2
+            finally:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+                agent._cancel_completion_timer()
+                agent._request_lane_close()
+    finally:
+        provider_homes.reset_cache()
+
+
+@pytest.mark.asyncio
+async def test_control_only_adapter_moves_removed_source_into_git_worktree(tmp_path, claude, model_endpoint):
+    from twicc import provider_homes
+    from twicc.core.enums import Provider
+    from twicc.providers.claude_code import session_move
+
+    source, repo, worktree = tmp_path / "source", tmp_path / "repo", tmp_path / "destination"
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q", str(repo)], check=True)
+    await asyncio.to_thread(subprocess.run, ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                    "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+    await asyncio.to_thread(subprocess.run, ["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+    provider_homes.reset_cache()
+    try:
+        async with claude(source) as client:
+            await client.query("SEED")
+            (await model_endpoint.next_call()).reply()
+            t = session_move_provider_helpers.target_for(tmp_path, Provider.CLAUDE_CODE, (await result(client)).session_id)
+        source.rmdir()
+        before = len(model_endpoint.calls)
+        # Trust the root separately in the isolated native home; the control sends no trust grant.
+        config = tmp_path / "home/config/.claude.json"
+        settings = orjson.loads(config.read_bytes())
+        settings["projects"].pop(str(worktree), None)
+        config.write_bytes(orjson.dumps(settings))
+        challenge = await session_move.move_session(t, None, effective_trust=True)
+        assert challenge == ("needs_trust", str(worktree), str(repo))
+        assert await session_move.locate_session(t, None) == "source"
+        settings = orjson.loads(config.read_bytes())
+        settings["projects"][str(repo)] = {"hasTrustDialogAccepted": True}
+        config.write_bytes(orjson.dumps(settings))
+        assert (await session_move.move_session(t, None, effective_trust=True)).kind == "applied"
+        assert await session_move.locate_session(t, None) == "destination"
+        assert len(model_endpoint.calls) == before
+    finally:
+        provider_homes.reset_cache()
