@@ -1,5 +1,6 @@
 import { i18n } from '../i18n/index.js'
 import { claimBrowserSender } from '../utils/browserSendIdentity.js'
+import { generateUUID } from '../utils/crypto.js'
 import { configureTelemetry, setTelemetryEpoch, reportClient } from '../utils/telemetryClient.js'
 import { localUiMessage } from '../i18n/uiMessages.js'
 import { remoteUiMessage } from '../i18n/remoteMessages.js'
@@ -281,6 +282,27 @@ export function sendWsMessage(data, { buffer = true } = {}) {
         console.warn('WebSocket send failed:', error)
         return false
     }
+}
+
+/** Check one shared request at a time, only when a local audit would change its snapshot. */
+let sharedSendLookup = Promise.resolve()
+export function readSharedSendState(sessionId, sendId) {
+    sharedSendLookup = sharedSendLookup.then(() => new Promise(resolve => {
+        const requestId = generateUUID()
+        const finish = result => {
+            clearTimeout(timer)
+            window.removeEventListener('twicc:session-move-result', receive)
+            resolve(result)
+        }
+        const receive = ({ detail }) => {
+            if (detail.request_id === requestId && detail.session_id === sessionId) finish(detail.send_state ?? null)
+        }
+        const timer = setTimeout(() => finish(null), 5000)
+        window.addEventListener('twicc:session-move-result', receive)
+        if (!sendWsMessage({ type: 'session_move_check_send', session_id: sessionId, request_id: requestId,
+            send_id: sendId }, { buffer: false })) finish(null)
+    }))
+    return sharedSendLookup
 }
 
 /**

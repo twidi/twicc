@@ -31,6 +31,7 @@ FIELDS = {
     "status": {"receipt", "destination_id"}, "cancel": set(),
     "reconcile": {"receipt", "destination_id", "confirm_policy", "after_turn", "reconciliation_id"},
     "release_send": {"ticket_id", "project_id"},
+    "check_send": {"send_id"},
 }
 ERROR_KEYS = {
     "invalid_move": "invalid", "invalid_edit": "edit", "invalid_challenge": "challenge",
@@ -307,6 +308,8 @@ class MoveSocket:
         await self.deliver(session, request, body)
 
     async def dispatch(self, action, frame, session, request):
+        if action == "check_send":
+            return {"phase": "send_status", "send_state": gate.browser_send_state(session, _wire_id(frame.get("send_id")))}
         if action == "targets":
             self.select(None)
             targets = await move_targets(session)

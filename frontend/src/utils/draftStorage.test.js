@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { nextTick } from 'vue'
 import { i18n, loadLocaleMessages } from '../i18n/index.js'
 import { installDraftStorageBlockedNotice, DRAFT_STORAGE_BLOCKED_MESSAGE } from './draftStorageBlockedNotice.js'
+import { reconcileStoredInflightSend } from './inflightStorage.js'
 
 // These rendering tests exercise both catalogs; production loads them on demand.
 await loadLocaleMessages('pt-BR')
@@ -22,6 +23,22 @@ function freshStorage() {
 async function flush() {
     for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve))
 }
+
+test('a shared snapshot can heal or expire only if the stored attempt still matches', async () => {
+    const records = createObjectStoreFake('inflightSends')
+    const db = createDatabaseFake('test', 1, new Map([['inflightSends', records]]))
+    for (const [id, record] of Object.entries({
+        legacy: { sentAt: 1 }, replaced: { sentAt: 2 }, abandoned: { sentAt: 1, text: 'not delivered' },
+        held: { sentAt: 1, moveSend: true, attachments: [{ bucket: 'b', id: 'kept' }] },
+    })) records.rows.set(id, record)
+    const check = (id, discard = true) => reconcileStoredInflightSend(id, 1, () => discard, async () => db)
+    assert.equal(await check('legacy'), undefined)
+    assert.equal(await check('already-accepted'), undefined)
+    assert.equal((await check('replaced')).sentAt, 2)
+    assert.equal((await check('abandoned', false)).text, 'not delivered')
+    assert.deepEqual((await check('held')).attachments, [{ bucket: 'b', id: 'kept' }])
+    assert.deepEqual([...records.rows.keys()], ['replaced', 'abandoned', 'held'])
+})
 
 // ── IndexedDB fake ───────────────────────────────────────────────────────────
 

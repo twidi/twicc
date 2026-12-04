@@ -980,6 +980,8 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             await self.send_json({"type": "pong"})
 
         elif msg_type == "resume_browser_sends":
+            if self._move_socket is None:
+                return
             # A fresh page chooses its own proof. Only that page keeps it across
             # reconnects. Never include it in a URL, a broadcast or a move result.
             sender = content.get("sender")

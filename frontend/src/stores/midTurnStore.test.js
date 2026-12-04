@@ -41,7 +41,8 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
 const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend',
-    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure', 'resumeBrowserSends', 'async hydrateInflightSends']
+    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure', 'resumeBrowserSends',
+    'async checkSharedSend', 'async hydrateInflightSends']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
     source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
@@ -71,6 +72,11 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         saveInflightSend: async (id, entry) => { calls.saved.push([id, entry]); records.set(id, entry) },
         updateInflightSend: async (id, info) => { if (records.has(id)) Object.assign(records.get(id), info) },
         getAllInflightSends: async () => Object.fromEntries(records), INFLIGHT_SEND_TTL_MS: 7 * 86400000,
+        reconcileStoredInflightSend: async (id, sentAt, canDiscard) => {
+            const record = records.get(id)
+            if (record && canDiscard() && record.sentAt === sentAt && !record.moveSend) records.delete(id)
+            return records.get(id)
+        },
         followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
         hasContent, debugAppendSafeSessions: new Set(), failedSendHealsWith, retainsAsyncQuestionSend,
         inflightSendMatchKey: entry => entry?.text ? 't:' + entry.text : null,
@@ -773,4 +779,88 @@ test('a reload before move failure protects hydrated sends before the first sock
     store.confirmInflightSend('s', 'one')
     assert.deepEqual([...records.keys()], ['two'])
     assert.deepEqual(store.getFailedSend('s', 'two').attachments, [{ bucket: 'b', id: 'two' }])
+})
+
+test('a duplicate tab checks a hydrated request before deleting its shared snapshot', async () => {
+    const records = new Map()
+    const sender = fixture({ realAnchor: true, records })
+    const duplicate = fixture({ realAnchor: true, records })
+    for (const tab of [sender, duplicate]) {
+        Object.assign(tab.store, createSendFailureActions(tab.inflightSends, { deleteInflight: id => records.delete(id) }))
+        tab.store.isEphemeralDiscarded = () => false
+        tab.store.getFailedSend = (session, id) => tab.store.localState.failedSends[session]?.[id]
+        tab.store.auditAllLoadedInflightSends = () => {}
+        tab.store.auditInflightSends = () => {}
+        tab.store.acknowledgeInflightSend = async (...args) => tab.store.confirmInflightSend(...args)
+    }
+    for (const id of ['one', 'two']) {
+        sender.store.registerOutgoingSend('s', 'p', id, { text: 'repeat', attachments: [{ bucket: 'b', id }] })
+        const entry = sender.inflightSends.get(id)
+        entry.sentAt = Date.now()
+        records.set(id, { ...entry })
+    }
+    duplicate.store.localState.awaitingSendResume = true
+    await duplicate.store.hydrateInflightSends()
+    duplicate.store.resumeBrowserSends([])
+    for (const id of ['one', 'two']) sender.store.retainMoveSends('s', [{ origin: 'browser', request_id: id }])
+    const queries = []
+    const accepted = Promise.withResolvers()
+    duplicate.store.acknowledgeInflightSend = async (...args) => {
+        duplicate.store.confirmInflightSend(...args)
+        accepted.resolve()
+    }
+    duplicate.store.readSharedSendState = async (session, id) => {
+        queries.push([session, id])
+        if (queries.length === 1) return 'delivering'
+        return id === 'one' ? 'accepted' : 'held'
+    }
+    duplicate.store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    await accepted.promise
+    assert.deepEqual(queries, [['s', 'one'], ['s', 'two'], ['s', 'one']])
+    assert.deepEqual([...records.keys()], ['two'])
+    assert.deepEqual(records.get('two').attachments, [{ bucket: 'b', id: 'two' }])
+    assert.equal(duplicate.store.getFailedSend('s', 'two').code, 'send_uncertain')
+})
+
+test('abandoned shared sends keep recovery while ordinary matches and expired records clear', async () => {
+    const records = new Map(['abandoned', 'delivered', 'expired', 'lost-gate'].map(id => [id, {
+        sessionId: 's', text: id, sentAt: id === 'expired' ? 1 : Date.now(), attachments: [{ bucket: 'b', id }],
+    }]))
+    const { store, inflightSends } = fixture({ realAnchor: true, records })
+    Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
+    store.isEphemeralDiscarded = () => false
+    store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
+    store.auditAllLoadedInflightSends = () => {}
+    store.auditInflightSends = () => {}
+    store.readSharedSendState = async () => 'untracked'
+    store.localState.awaitingSendResume = true
+    await store.hydrateInflightSends()
+    // The other page learns that the gate owns this record after hydration.
+    records.set('lost-gate', { ...records.get('lost-gate'), moveSend: true })
+    store.resumeBrowserSends([])
+    store.resolveInflightSends('s', [userLine(10, 'delivered'), userLine(11, 'lost-gate')])
+    await store.checkSharedSend('s', 'abandoned', false)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual([...records.keys()], ['abandoned', 'lost-gate'])
+    for (const id of ['abandoned', 'lost-gate']) {
+        assert.equal(store.getFailedSend('s', id).code, 'delivery_unconfirmed')
+        assert.deepEqual(store.getFailedSend('s', id).attachments, [{ bucket: 'b', id }])
+    }
+})
+
+test('a late held result in another tab cannot recreate a snapshot removed by its sender', async () => {
+    const records = new Map([['one', { sessionId: 's', text: 'repeat', sentAt: Date.now() }]])
+    const { store, inflightSends } = fixture({ realAnchor: true, records })
+    Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
+    store.isEphemeralDiscarded = () => false
+    store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
+    store.auditAllLoadedInflightSends = () => {}
+    store.auditInflightSends = () => {}
+    store.localState.awaitingSendResume = true
+    await store.hydrateInflightSends()
+    store.resumeBrowserSends([])
+    store.readSharedSendState = async () => { records.delete('one'); return 'held' }
+    await store.checkSharedSend('s', 'one', true)
+    assert.equal(records.size, 0)
+    assert.equal(store.getFailedSend('s', 'one'), undefined)
 })

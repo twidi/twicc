@@ -552,3 +552,26 @@ test('reload keeps an old move-held snapshot and its refs until request-specific
     assert.deepEqual(restored, [['original', entry.attachments]])
     assert.deepEqual(deleted, [])
 })
+
+test('shared snapshot lookups serialize exact request IDs and ignore unrelated replies', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('./useWebSocket.js', import.meta.url), 'utf8')
+    const begin = source.indexOf('let sharedSendLookup ='), end = source.indexOf('\n/**', begin)
+    const frames = [], events = new EventTarget()
+    const lookup = new Function('window', 'generateUUID', 'sendWsMessage',
+        source.slice(begin, end).replace('export ', '') + ';return readSharedSendState')(events,
+        () => 'lookup-' + frames.length, (frame, options) => { frames.push([frame, options]); return true })
+    const one = lookup('s', 'one'), two = lookup('s', 'two')
+    await Promise.resolve()
+    assert.deepEqual(frames, [[{ type: 'session_move_check_send', session_id: 's', request_id: 'lookup-0', send_id: 'one' },
+        { buffer: false }]])
+    const reply = (id, state) => events.dispatchEvent(new CustomEvent('twicc:session-move-result',
+        { detail: { request_id: id, session_id: 's', send_state: state } }))
+    reply('unrelated', 'accepted')
+    reply('lookup-0', 'held')
+    assert.equal(await one, 'held')
+    await Promise.resolve()
+    assert.equal(frames[1][0].send_id, 'two')
+    reply('lookup-1', 'accepted')
+    assert.equal(await two, 'accepted')
+})

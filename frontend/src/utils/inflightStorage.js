@@ -73,6 +73,28 @@ export async function deleteInflightSend(requestId) {
     })
 }
 
+/** After an untracked gate result, expire or heal only the same unprotected snapshot in one transaction. */
+export async function reconcileStoredInflightSend(requestId, sentAt, canDiscard, openDb = getDb) {
+    const db = await openDb()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(INFLIGHT_SENDS_STORE, 'readwrite')
+        const store = tx.objectStore(INFLIGHT_SENDS_STORE)
+        let record
+        tx.oncomplete = () => resolve(record)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
+        const request = store.get(requestId)
+        request.onsuccess = () => {
+            record = request.result
+            if (record && canDiscard() && record.sentAt === sentAt && !record.moveSend
+                && record.failed?.messageKey !== 'session.move.heldSnapshot') {
+                store.delete(requestId)
+                record = undefined
+            }
+        }
+    })
+}
+
 /**
  * Get all persisted in-flight send snapshots (app-startup hydration).
  * @returns {Promise<Object>} Object mapping requestId to snapshot

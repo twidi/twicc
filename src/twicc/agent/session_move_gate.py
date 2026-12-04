@@ -441,6 +441,19 @@ def browser_acknowledged(session_id, request_id):
     return isinstance(request_id, str) and (session_id, request_id) in _browser_acks
 
 
+def browser_send_state(session_id, request_id):
+    """Check one known snapshot without changing its ticket or reply connection."""
+    if browser_acknowledged(session_id, request_id):
+        return "accepted"
+    if slot := _sessions.get(session_id):
+        for ticket in slot.tickets:
+            if ticket.origin == "browser" and ticket.request_id == request_id:
+                if ticket.retained:
+                    return "held"
+                return "delivering" if slot.admitting is ticket else "pending"
+    return "untracked"
+
+
 def resume_browser_sends(sender, on_retained, reply):
     """Reconnect this page to the existing tickets. Changing sockets never starts delivery."""
     sends = []

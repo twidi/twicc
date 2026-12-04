@@ -248,10 +248,17 @@ async def test_rejected_competing_request_has_no_recovery_claim(setup, tabs):
 
 
 async def test_subscribed_and_rejected_sockets_have_no_move_protocol(setup, settings):
+    sender = secrets.token_hex(16)
+    full = Browser()
+    await full.ws.connect()
+    await full.ws.receive_json({"type": "resume_browser_sends", "sender": sender})
+    assert (await full.frames.get())["type"] == "browser_sends_resumed"
+    await full.ws.disconnect(1000)
     tab = Browser()
     tab.ws.scope["query_string"] = b"subscribe=session_move_result"
     await tab.ws.connect()
     await tab.send("targets", "op")
+    await tab.ws.receive_json({"type": "resume_browser_sends", "sender": sender})
     assert tab.frames.empty()
     await tab.ws.disconnect(1000)
     tab = Browser()
@@ -260,7 +267,35 @@ async def test_subscribed_and_rejected_sockets_have_no_move_protocol(setup, sett
     await tab.ws.connect()
     assert (await tab.frames.get())["type"] == "auth_failure"
     await tab.send("targets", "op")
+    await tab.ws.receive_json({"type": "resume_browser_sends", "sender": sender})
     assert tab.frames.empty()
+
+
+async def test_shared_send_status_is_read_only_and_requires_a_visible_session(setup, tabs):
+    a, b = tabs
+    sid = setup.sid
+    move = gate.reserve(sid, "move", destination_project_id=setup.dst.pk)
+    ticket = gate.new_ticket(sid, "browser", "original-input")
+    ticket.browser_sender = secrets.token_hex(16)
+    reconnect = ticket.reconnected_reply = AsyncMock()
+    async def lookup(request):
+        await b.send("check_send", request, send_id="original-input")
+        return await b.result()
+    try:
+        assert (await lookup("pending"))["send_state"] == "pending"
+        await gate.finish(move, "failed")
+        assert (await lookup("held"))["send_state"] == "held"
+        assert ticket.reconnected_reply is reconnect and ticket.retained
+        await b.send("check_send", "invalid-edit", send_id=ticket.request_id, edit={"trusted": True})
+        assert (await b.result())["code"] == "invalid_move"
+        gate.remember_recovered_ack(sid, ticket.request_id, "browser", sender=ticket.browser_sender)
+        assert (await lookup("ack"))["send_state"] == "accepted"
+        await Session.objects.filter(pk=sid).aupdate(hidden=True)
+        assert "send_state" not in await lookup("hidden")
+        assert a.frames.empty()
+    finally:
+        gate._sessions.pop(sid, None)
+        gate._browser_acks.pop((sid, ticket.request_id), None)
 
 
 async def test_policy_recovery_needs_new_explicit_confirmation(setup, tabs):

@@ -87,7 +87,7 @@ import {
     applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason, noteUnavailableReasonUpdate,
 } from '../utils/sessionAvailability.js'
 import { carriesAsyncQuestionAnswers, retainsAsyncQuestionSend } from '../utils/asyncQuestions'
-import { saveInflightSend, updateInflightSend, deleteInflightSend, getAllInflightSends } from '../utils/inflightStorage'
+import { saveInflightSend, updateInflightSend, deleteInflightSend, getAllInflightSends, reconcileStoredInflightSend } from '../utils/inflightStorage'
 import { liveDraftKey, sweepPendingRequestDrafts } from '../utils/pendingRequestDraftStorage'
 import { withAutoDenyDeadlines } from '../utils/autoDeny'
 import { mediasToSdkFormat } from '../utils/fileUtils'
@@ -4864,9 +4864,15 @@ export const useDataStore = defineStore('data', {
          * @param {Object} snapshot - { sessionId, text, attachments, medias, optimisticShown, startingSet, noLineExpected }
          */
         registerInflightSend(requestId, snapshot, { prePersisted = false } = {}) {
+            delete this.localState.sharedSendChecks?.[requestId]
             const now = Date.now()
             for (const [id, entry] of inflightSends) {
-                if (!entry.moveSend && now - entry.sentAt > INFLIGHT_SEND_TTL_MS) this._dropInflightSend(id)
+                if (entry.moveSend || now - entry.sentAt <= INFLIGHT_SEND_TTL_MS) continue
+                const shared = this.localState.sharedSendChecks?.[id]
+                if (shared) {
+                    shared.expired = true
+                    this.checkSharedSend(entry.sessionId, id, false)
+                } else this._dropInflightSend(id)
             }
             const entry = { ...snapshot, sentAt: snapshot.sentAt || now }
             inflightSends.set(requestId, entry)
@@ -4993,9 +4999,11 @@ export const useDataStore = defineStore('data', {
             // A mid-turn send resolves only with a line after its send point
             // (failedSendHealsWith): an older identical line is not the sent message.
             for (const [id, entry] of inflightSends) {
-                if (entry.sessionId !== sessionId || entry.moveSend) continue
+                if (entry.sessionId !== sessionId) continue
                 const key = inflightSendMatchKey(entry)
-                if (key && keys.get(key)?.some(item => failedSendHealsWith(entry, item))) this._dropInflightSend(id)
+                if (!key || !keys.get(key)?.some(item => failedSendHealsWith(entry, item))) continue
+                if (this.localState.sharedSendChecks?.[id]) this.checkSharedSend(sessionId, id, true)
+                else if (!entry.moveSend) this._dropInflightSend(id)
             }
             // A failed bubble whose message finally arrived was delivered after
             // all (audited failures are best-effort guesses) — self-heal by
@@ -5005,10 +5013,14 @@ export const useDataStore = defineStore('data', {
             if (hasFailed) {
                 for (const entry of Object.values(failed)) {
                     // Identical text or attachment counts cannot settle a specific move ticket.
-                    if (entry.moveSend) continue
                     const key = inflightSendMatchKey(entry)
                     const healing = key && keys.get(key)?.find(item => failedSendHealsWith(entry, item))
                     if (healing && !retainsAsyncQuestionSend(entry)) {
+                        if (this.localState.sharedSendChecks?.[entry.requestId]) {
+                            this.checkSharedSend(sessionId, entry.requestId, true)
+                            continue
+                        }
+                        if (entry.moveSend) continue
                         // The send anchor follows its message to the real line without applying it again (spec §B3).
                         this._followSendAnchor(sessionId, entry.item?.line_num, healing.line_num, { preservePosition: false })
                         this.removeFailedSend(sessionId, entry.requestId)
@@ -5097,17 +5109,24 @@ export const useDataStore = defineStore('data', {
             // The idle bubble goes without its own recompute (clearOptimisticMessage
             // recomputes): the final recompute below drops its row.
             if (entry.optimisticShown) delete this.localState.optimisticMessages[sessionId]
-            saveInflightSend(requestId, { ...entry, ...(moveSend ? { moveSend: true } : {}),
-                failed: { code, message, messageKey, messageParams, ui_message: failedSend.ui_message, failedAt } }).catch(err =>
-                console.warn('Failed to persist send failure:', err)
-            )
+            const failed = { code, message, messageKey, messageParams, ui_message: failedSend.ui_message, failedAt }
+            if (this.localState.sharedSendChecks?.[requestId]) {
+                // A stale copy must never recreate a record the sender just acknowledged.
+                if (moveSend) updateInflightSend(requestId, { moveSend: true }).catch(err => console.warn('Failed to persist move send:', err))
+            } else {
+                saveInflightSend(requestId, { ...entry, ...(moveSend ? { moveSend: true } : {}), failed })
+                    .catch(err => console.warn('Failed to persist send failure:', err))
+            }
             this.recomputeVisualItems(sessionId)
         },
 
         /** Install this page's request receipts before any missed chat line can heal a sibling. */
         resumeBrowserSends(sends) {
             for (const entry of inflightSends.values()) delete entry.movePending
+            const checks = this.localState.sharedSendChecks
+            for (const [id, check] of Object.entries(checks || {})) checks[id] = { ...check, reading: false, matched: false }
             for (const { session_id: session, request_id: id, state } of sends) {
+                delete this.localState.sharedSendChecks?.[id]
                 if (state === 'accepted') {
                     this.acknowledgeInflightSend(session, id).catch(error => console.warn('Failed to persist send acceptance:', error))
                 } else if (state === 'held') {
@@ -5125,6 +5144,9 @@ export const useDataStore = defineStore('data', {
             }
             if (!this.localState.awaitingSendResume) return
             this.localState.awaitingSendResume = false
+            for (const [id, check] of Object.entries(checks || {})) {
+                if (check.expired) this.checkSharedSend(check.session, id, false)
+            }
             const sessions = new Set([...Object.keys(this.localState.midTurnMessages), ...Object.keys(this.localState.failedSends)])
             for (const entry of inflightSends.values()) sessions.add(entry.sessionId)
             for (const session of sessions) {
@@ -5136,6 +5158,59 @@ export const useDataStore = defineStore('data', {
                     this._scheduleMidTurnOrphanCheck(session)
                 }
                 this.recomputeVisualItems(session)
+            }
+        },
+
+        /** The full UI socket checks only this known request in a visible session. */
+        async readSharedSendState(sessionId, id) {
+            const { readSharedSendState } = await import('../composables/useWebSocket')
+            return readSharedSendState(sessionId, id)
+        },
+
+        /** Another tab owns the live receipts. Check its exact request before a heuristic can change shared storage. */
+        async checkSharedSend(session, id, matched) {
+            const checks = this.localState.sharedSendChecks
+            const check = checks[id]
+            check.matched ||= matched
+            if (check.reading) return
+            check.reading = true
+            try {
+                let state = await this.readSharedSendState(session, id)
+                // A provider can publish the line while admission still holds its ACK.
+                // Only an actual delivery needs another read. A waiting move can stay parked.
+                let delay = 250
+                while (state === 'delivering' && checks[id] === check && !this.localState.awaitingSendResume) {
+                    await new Promise(resolve => setTimeout(resolve, delay))
+                    if (checks[id] !== check || this.localState.awaitingSendResume) return
+                    state = await this.readSharedSendState(session, id)
+                    delay = Math.min(delay * 2, 30000)
+                }
+                if (!state || checks[id] !== check || this.localState.awaitingSendResume) return
+                if (state === 'accepted') {
+                    delete checks[id]
+                    await this.acknowledgeInflightSend(session, id)
+                } else if (state === 'untracked' || state === 'held' || (state === 'pending' && this.getFailedSend(session, id))) {
+                    const record = await reconcileStoredInflightSend(id, check.sentAt, () =>
+                        state === 'untracked' && checks[id] === check && !this.localState.awaitingSendResume
+                        && (check.matched || check.expired))
+                    if (checks[id] !== check || this.localState.awaitingSendResume) return
+                    if (!record || record.sentAt !== check.sentAt) {
+                        delete checks[id]
+                        inflightSends.delete(id)
+                        this.removeFailedSend(session, id, { preserveSnapshot: true })
+                    } else if (state !== 'untracked') {
+                        this.retainMoveSends(session, [{ origin: 'browser', request_id: id }])
+                    } else if (record.moveSend || record.failed?.messageKey === 'session.move.heldSnapshot') {
+                        this.setMoveSendFailure(session, id, { code: 'delivery_unconfirmed', messageKey: 'session.sendFailure.unconfirmed' })
+                    } else {
+                        this.failInflightSend(id, { code: 'delivery_unconfirmed', messageKey: 'session.sendFailure.unconfirmed' })
+                    }
+                }
+            } catch (error) {
+                console.warn('Failed to check a shared send snapshot:', error)
+            } finally {
+                check.reading = false
+                check.matched = false
             }
         },
 
@@ -5169,11 +5244,14 @@ export const useDataStore = defineStore('data', {
             if (failed) {
                 if (failed.messageKey === reason.messageKey && failed.code === reason.code) return
                 Object.assign(failed, reason)
-                const content = getParsedContent(failed.item)
-                setParsedContent(failed.item, { ...content, failedSend: { ...content.failedSend, ...reason } })
+                if (failed.item) {
+                    const content = getParsedContent(failed.item)
+                    setParsedContent(failed.item, { ...content, failedSend: { ...content?.failedSend, ...reason } })
+                }
                 this.recomputeVisualItems(sessionId)
             }
-            updateInflightSend(requestId, { moveSend: true, failed: reason }).catch(err => console.warn('Failed to persist move send status:', err))
+            const patch = this.localState.sharedSendChecks?.[requestId] ? { moveSend: true } : { moveSend: true, failed: reason }
+            updateInflightSend(requestId, patch).catch(err => console.warn('Failed to persist move send status:', err))
         },
 
         /**
@@ -5254,6 +5332,7 @@ export const useDataStore = defineStore('data', {
         removeFailedSend(sessionId, requestId, { preserveSnapshot = false } = {}) {
             const failed = this.localState.failedSends[sessionId]
             if (!failed?.[requestId]) return
+            if (!preserveSnapshot) delete this.localState.sharedSendChecks?.[requestId]
             // No line replaces the failed bubble here: its send anchor ends.
             // (A heal carries the anchor to the real line first: resolveInflightSends.)
             this._followSendAnchor(sessionId, failed[requestId].item?.line_num, null)
@@ -5308,10 +5387,16 @@ export const useDataStore = defineStore('data', {
                 const retainsQuestions = retainsAsyncQuestionSend(entry)
                 const retainsMove = entry?.moveSend || entry?.failed?.messageKey === 'session.move.heldSnapshot'
                 const empty = !entry?.text && !entry?.medias?.length && !entry?.attachments?.length
-                if (!entry?.sessionId || (!retainsQuestions && empty)
-                    || (!retainsQuestions && !retainsMove && now - (entry.sentAt || 0) > INFLIGHT_SEND_TTL_MS)) {
+                const shared = this.localState.awaitingSendResume && !retainsQuestions && !entry?.ephemeral
+                    && !this.sessions?.[entry?.sessionId]?.draft
+                const expired = !retainsQuestions && !retainsMove && now - (entry?.sentAt || 0) > INFLIGHT_SEND_TTL_MS
+                if (!entry?.sessionId || (!retainsQuestions && empty) || (expired && !shared)) {
                     deleteInflightSend(requestId).catch(() => {})
                     continue
+                }
+                if (shared) {
+                    this.localState.sharedSendChecks ??= Object.create(null)
+                    this.localState.sharedSendChecks[requestId] = { session: entry.sessionId, sentAt: entry.sentAt, expired }
                 }
                 if (retainsAsyncQuestionSend(entry)) this.lockAsyncQuestionSend?.(entry.sessionId, requestId, entry.asyncQuestions || entry.async_questions)
                 if (entry.failed && (['staged', 'dispatched'].includes(entry.status) || !(retainsAsyncQuestionSend(entry) && entry.failed.code === 'send_uncertain'))) {
@@ -5404,6 +5489,10 @@ export const useDataStore = defineStore('data', {
             for (const id of candidates) {
                 const entry = inflightSends.get(id)
                 if (this.localState.awaitingSendResume || !entry || !this.shouldAuditInflightSend(id)) continue
+                if (this.localState.sharedSendChecks?.[id]) {
+                    this.checkSharedSend(sessionId, id, false)
+                    continue
+                }
                 inflightSends.delete(id)
                 this._applySendFailure(id, entry, { code: 'delivery_unconfirmed', message, messageKey })
             }

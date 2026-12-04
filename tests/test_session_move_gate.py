@@ -669,6 +669,7 @@ async def test_retained_browser_sends_notify_only_the_sender_before_chat(live, m
 
     async def deliver_message(_, content):
         delivered.append(content["request_id"])
+        assert gate.browser_send_state(session, content["request_id"]) == "delivering"
         await sender.send_json({"type": "send_ack", "request_id": content["request_id"]})
 
     sender._send_message_in_lane = deliver_message
@@ -721,8 +722,11 @@ async def test_sender_resumes_held_requests_and_exact_ack(live, monkeypatch, rec
     from uuid import uuid4
     from channels.generic.websocket import AsyncJsonWebsocketConsumer
     from twicc.asgi import WSConsumer
+    from twicc.core.services.session_move_socket import MoveSocket
 
     original, replacement, other = WSConsumer(), WSConsumer(), WSConsumer()
+    for ws in (original, replacement, other):
+        ws._move_socket = MoveSocket(ws.send_json)
     session, sender = str(uuid4()), uuid4().hex
     frames = {ws: [] for ws in (original, replacement, other)}
     closed = set()

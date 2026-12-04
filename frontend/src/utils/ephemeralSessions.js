@@ -69,6 +69,7 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
         _dropInflightSend(requestId, { acceptancePersisted = false } = {}) {
             const entry = inflightSends.get(requestId)
             if (retainsAsyncQuestionSend(entry) && !acceptancePersisted) return false
+            delete this.localState?.sharedSendChecks?.[requestId]
             inflightSends.delete(requestId)
             if (entry) this.releaseAsyncQuestionSendLock?.(entry.sessionId, requestId)
             Promise.resolve(deleteInflight(requestId)).catch(error => console.warn('Failed to delete in-flight send snapshot:', error))
@@ -89,6 +90,10 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
             let any = false
             for (const [id, entry] of inflightSends) {
                 if (entry.sessionId !== sessionId || entry.movePending || entry.status === 'accepted' || retainsAsyncQuestionSend(entry)) continue
+                if (this.localState.sharedSendChecks?.[id]) {
+                    this.checkSharedSend(sessionId, id, false)
+                    continue
+                }
                 inflightSends.delete(id)
                 this._applySendFailure(id, entry, info)
                 any = true
