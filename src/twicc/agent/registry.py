@@ -173,12 +173,10 @@ class AgentManagerRegistry:
         return mgr.update_rehomed_agent(session_id, project_id, cwd)
 
     async def stop_rehomed_agent(
-        self, session_id: str, project_id: str, cwd: str | None,
+        self, session_id: str, project_id: str, cwd: str | None, provider: Provider,
     ) -> Literal["stopped", "updated"] | None:
-        mgr = self.find_manager_for_session(session_id)
-        if mgr is None:
-            return None
-        return await mgr.stop_rehomed_agent(session_id, project_id, cwd)
+        # The process can exit during the broadcasts. Its manager still owns the send gate.
+        return await self.get(provider).stop_rehomed_agent(session_id, project_id, cwd)
 
     def set_project_directory(self, project_id: str, directory: str) -> None:
         for mgr in self._managers.values():

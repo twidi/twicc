@@ -132,6 +132,7 @@ class BaseAgentManager:
         self._final_title_checks: dict[str, TitleCheckRun] = {}
         self._ephemeral_cleanup_tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
+        self._idle_rehome_stops: dict[str, asyncio.Event] = {}
         self._broadcast_callback: BroadcastCallback | None = None
         self._timeout_monitor_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
@@ -271,6 +272,7 @@ class BaseAgentManager:
         if agent is None:
             return None
         if agent.state == AgentState.USER_TURN and not getattr(agent, "is_hybrid", False):
+            self._idle_rehome_stops.setdefault(session_id, asyncio.Event())
             return "idle"
         agent.set_project(project_id, cwd)
         return "updated"
@@ -278,8 +280,13 @@ class BaseAgentManager:
     async def stop_rehomed_agent(
         self, session_id: str, project_id: str, cwd: str | None,
     ) -> Literal["stopped", "updated"] | None:
-        with system_marker():
-            stopped = await self.kill_agent(session_id, reason="manual", only_if_state=AgentState.USER_TURN)
+        try:
+            with system_marker():
+                stopped = await self.kill_agent(session_id, reason="manual", only_if_state=AgentState.USER_TURN)
+        finally:
+            pending = self._idle_rehome_stops.pop(session_id, None)
+            if pending is not None:
+                pending.set()
         if stopped:
             return "stopped"
         agent = self.get_live_agent(session_id)
@@ -287,6 +294,22 @@ class BaseAgentManager:
             return None
         agent.set_project(project_id, cwd)
         return "updated"
+
+    async def _wait_for_rehome_stop(self, session_id: str) -> None:
+        if pending := self._idle_rehome_stops.get(session_id):
+            await pending.wait()
+
+    @contextlib.asynccontextmanager
+    async def _send_lock(self, session_id: str, lock: asyncio.Lock):
+        # Stop callbacks can drain the watcher. Wait outside every provider gate
+        # and recheck on admission if a move arrived while this sender was queued.
+        while True:
+            async with lock:
+                pending = self._idle_rehome_stops.get(session_id)
+                if pending is None:
+                    yield
+                    return
+            await pending.wait()
 
     def set_project_directory(self, project_id: str, directory: str) -> None:
         for agent in self._agents.values():

@@ -207,3 +207,40 @@ async def test_idle_agent_stop_can_drain_another_path(watcher, monkeypatch):
     await asyncio.wait_for(session_rehome.wait_rehome_effects(), 5)
     await assert_root('b', 2)
     stop_mock.assert_awaited_once()
+
+
+@pytest.mark.parametrize('original_present', [True, False])
+async def test_unproven_sidecar_does_not_append(watcher, original_present):
+    original = watcher.projects_dir / 'a' / SIDE
+    copy = watcher.projects_dir / 'b' / SIDE
+    append(original)
+    await event(watcher, f'a/{SIDE}')
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(original, copy)
+    append(copy)
+    if original_present:
+        move(watcher)
+    else:
+        original.unlink()
+    await event(watcher, f'b/{SIDE}')
+    sub = await Session.objects.aget(pk='abc')
+    assert (sub.file_path, sub.last_line) == (f'a/{SIDE}', 1)
+
+
+@pytest.mark.parametrize("root_state", ["copy", "truncated"])
+async def test_unproven_root_cannot_prove_a_child_move(watcher, root_state):
+    original = watcher.projects_dir / 'a' / SIDE
+    copy = watcher.projects_dir / 'b' / SIDE
+    append(original)
+    await event(watcher, f'a/{SIDE}')
+    if root_state == "copy":
+        shutil.copyfile(watcher.projects_dir / 'a/s.jsonl', watcher.projects_dir / 'b/s.jsonl')
+    else:
+        move(watcher)
+        (watcher.projects_dir / 'b/s.jsonl').write_text('{}\n')
+    copy.parent.mkdir(parents=True)
+    original.rename(copy)
+    append(copy)
+    await event(watcher, f'b/{SIDE}')
+    sub = await Session.objects.aget(pk='abc')
+    assert (sub.file_path, sub.last_line) == (f'a/{SIDE}', 1)

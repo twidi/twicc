@@ -28,6 +28,7 @@ import orjson
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, Workflow
+from twicc.core.services.session_rehome import recorded_sidecar_exists
 from twicc.providers.db_writer import (
     CreateSessionPayload,
     MarkSessionsStalePayload,
@@ -124,21 +125,29 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
     stale_without_folder = []
     foreign = defaultdict(set)
     roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
-    for session_id, recorded_path, old_folder in roots.values_list("id", "file_path", "project_id").iterator():
+    for session_id, recorded_path, old_folder, offset, stale in roots.values_list(
+        "id", "file_path", "project_id", "last_offset", "stale",
+    ).iterator():
         folders = locations.get(session_id, ())
         if len(folders) == 1 and folders[0] != old_folder and not (projects_dir / recorded_path).exists():
             folder = folders[0]
-            relative_path = inventory[folder][session_id].relative_to(projects_dir)
-            moved.append(MovedSession(session_id, old_folder, folder, str(relative_path)))
-            moved_in[folder].add(session_id)
-            moved_out[old_folder].add(session_id)
-        else:
-            # A missing source folder has no per-project stale pass.
-            if len(folders) > 1 and old_folder not in inventory and not (projects_dir / recorded_path).exists():
-                stale_without_folder.append(session_id)
-            for folder in folders:
-                if folder != old_folder:
-                    foreign[folder].add(session_id)
+            candidate = inventory[folder][session_id]
+            try:
+                size = candidate.stat().st_size
+            except FileNotFoundError:
+                size = -1
+            if size >= offset:
+                relative_path = candidate.relative_to(projects_dir)
+                moved.append(MovedSession(session_id, old_folder, folder, str(relative_path)))
+                moved_in[folder].add(session_id)
+                moved_out[old_folder].add(session_id)
+                continue
+        # A missing source folder has no per-project stale pass.
+        if not stale and old_folder not in inventory and not (projects_dir / recorded_path).exists():
+            stale_without_folder.append(session_id)
+        for folder in folders:
+            if folder != old_folder:
+                foreign[folder].add(session_id)
 
     return FolderMoves(
         tuple(moved),
@@ -227,15 +236,16 @@ def _sync_session_subagents(
     }
 
     projects_dir = claude_projects_dir()
+    original_sidecars = {}
     for agent_id, file_path in subagent_files.items():
         if agent_id in db_subagents:
             # Subagent already in DB — push an update payload if items changed.
             subagent = db_subagents[agent_id]
-            if not parent_moved:
-                relative_path = str(file_path.relative_to(projects_dir))
-                if subagent.file_path != relative_path:
-                    if (projects_dir / subagent.file_path).exists():
-                        continue
+            relative_path = str(file_path.relative_to(projects_dir))
+            if subagent.file_path != relative_path:
+                if recorded_sidecar_exists(projects_dir, subagent.file_path, session.id, original_sidecars):
+                    continue
+                if not parent_moved:
                     sync_queue.put(UpdateSubagentPathPayload(Provider.CLAUDE_CODE, agent_id, relative_path))
             to_insert = read_session_items_from_file(subagent, file_path, on_error=lambda error: stats.__setitem__("inventory_complete", 0))
             if to_insert is None:

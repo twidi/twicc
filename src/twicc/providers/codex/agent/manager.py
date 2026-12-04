@@ -327,6 +327,7 @@ class CodexAgentManager(BaseAgentManager):
 
         completion_kwargs = {}
         input_admission = {"entered": False}
+        await self._wait_for_rehome_stop(session_id)
         staged_agent = self._agents.get(session_id)
         has_input = (parse_hardcoded_command(text) is None and (
             bool(text) or bool(images) or bool(isinstance(async_questions, dict) and async_questions.get("answers"))
@@ -349,7 +350,7 @@ class CodexAgentManager(BaseAgentManager):
             if attachment_plan is not None and attachment_plan.entries:
                 self._refuse_attachments_with_command(text)
                 content = await self._commit_attachment_plan(attachment_plan, session_id=session_id, text=text)
-            async with gate_for(session_id):
+            async with self._send_lock(session_id, gate_for(session_id)):
                 delivered = await self._send_to_session_under_gate(
                     session_id,
                     project_id,

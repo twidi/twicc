@@ -612,7 +612,7 @@ def test_a_content_send_cancels_and_a_settings_only_send_does_not(monkeypatch):
 
     calls = []
     monkeypatch.setattr(auto_resume, "cancel_for_send", lambda session_id: calls.append(session_id))
-    manager = CodexAgentManager.__new__(CodexAgentManager)
+    manager = CodexAgentManager()
 
     class Stop(Exception):
         pass
@@ -620,7 +620,6 @@ def test_a_content_send_cancels_and_a_settings_only_send_does_not(monkeypatch):
     def stop(*args, **kwargs):
         raise Stop
 
-    manager._agents = {}
     manager._check_ephemeral_readonly = stop
 
     for text, keep in (("hello", False), ("", False), ("hello", True)):

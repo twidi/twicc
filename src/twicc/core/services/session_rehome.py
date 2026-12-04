@@ -54,23 +54,44 @@ def update_subagent_path_sync(session_id: str, file_path: str) -> bool:
     return bool(rows.update(file_path=file_path, stale=False))
 
 
-def _update_sidecar_paths(children, new_file_path, session_id):
-    projects_dir = claude_projects_dir()
-    folder = Path(new_file_path).parent
-    sidecar = projects_dir / folder / session_id
-    files = {
+def _sidecar_files(sidecar):
+    return {
         (Path(parent) / filename).relative_to(sidecar)
         for parent, _, names in os.walk(sidecar)
         for filename in names
     }
+
+
+def recorded_sidecar_exists(projects_dir, recorded_path, session_id, listings):
+    """Check each source sidecar once, even when hundreds of children move together."""
+    parts = Path(recorded_path).parts
+    if len(parts) < 3 or parts[1] != session_id:
+        return (projects_dir / recorded_path).exists()
+    source = projects_dir / parts[0] / session_id
+    if source not in listings:
+        listings[source] = _sidecar_files(source)
+    return Path(*parts[2:]) in listings[source]
+
+
+def _update_sidecar_paths(children, new_file_path, session_id):
+    projects_dir = claude_projects_dir()
+    folder = Path(new_file_path).parent
+    destination_files = _sidecar_files(projects_dir / folder / session_id)
+    originals = {}
     changed = []
     for child in children:
         # A missing sidecar can leave a child's path several moves behind its project.
         parts = Path(child.file_path).parts
-        if len(parts) >= 3 and parts[1] == session_id and Path(*parts[2:]) in files:
-            child.file_path = str(folder.joinpath(*parts[1:]))
-            child.stale = False
-            changed.append(child)
+        if len(parts) < 3 or parts[1] != session_id:
+            continue
+        relative = Path(*parts[2:])
+        if relative not in destination_files:
+            continue
+        if folder != Path(parts[0]) and recorded_sidecar_exists(projects_dir, child.file_path, session_id, originals):
+            continue
+        child.file_path = str(folder.joinpath(*parts[1:]))
+        child.stale = False
+        changed.append(child)
     Session.objects.bulk_update(changed, ["file_path", "stale"])
 
 
@@ -200,15 +221,15 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
     if result == "updated":
         with _effect(sid, "broadcast process state"):
             await _broadcast_live_process_state(sid)
+    if result == "idle":
+        with _effect(sid, "stop idle agent"):
+            result = await registry.stop_rehomed_agent(sid, new_id, directory, outcome.provider)
+        if result == "updated":
+            with _effect(sid, "broadcast process state"):
+                await _broadcast_live_process_state(sid)
     if directory:
         for operation in (auto_add_project_to_workspaces, ensure_worktree_link, ensure_project_color):
             with _effect(sid, "update destination project"):
                 await operation(new_id, directory)
-    if result == "idle":
-        with _effect(sid, "stop idle agent"):
-            result = await registry.stop_rehomed_agent(sid, new_id, directory)
-        if result == "updated":
-            with _effect(sid, "broadcast process state"):
-                await _broadcast_live_process_state(sid)
     with _effect(sid, "reindex session"):
         await areindex_session(sid)

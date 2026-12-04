@@ -80,3 +80,63 @@ def test_directory_arrives_later(live):
     manager.set_project_directory("b", "/srv/b")
     assert agent.cwd == "/srv/b"
     assert other.cwd == "/tmp"
+
+@pytest.mark.parametrize("provider", [Provider.CLAUDE_CODE, Provider.CODEX])
+def test_send_after_idle_move_waits_for_stop(provider, monkeypatch):
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+    from twicc.providers.helpers import AgentSettings
+
+    manager = (ClaudeCodeAgentManager if provider == Provider.CLAUDE_CODE else CodexAgentManager)()
+    agent = _make_agent("s")
+    agent.state = AgentState.USER_TURN
+    agent.is_hybrid = False
+    manager._agents["s"] = agent
+
+    async def scenario():
+        started = asyncio.Event()
+        async def restart(*args, **kwargs):
+            started.set()
+            return "s"
+
+        async def kill(*args, **kwargs):
+            manager._agents.pop("s")
+            return True
+
+        monkeypatch.setattr(manager, "_start_agent", restart)
+        monkeypatch.setattr(manager, "kill_agent", kill)
+        monkeypatch.setattr(manager, "_check_session_writable", AsyncMock())
+        monkeypatch.setattr(manager, "_completion_admission_cursor", AsyncMock(return_value=0))
+        agent.send = AsyncMock(side_effect=AssertionError("sent to the old process"))
+        assert manager.update_rehomed_agent("s", "b", "/srv/b") == "idle"
+        sending = asyncio.create_task(manager.send_to_session("s", "b", "/srv/b", "hello", AgentSettings()))
+        await asyncio.sleep(0)
+        assert not sending.done()
+        await manager.stop_rehomed_agent("s", "b", "/srv/b")
+        assert await asyncio.wait_for(sending, 2)
+        assert started.is_set()
+        agent.send.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_idle_process_exit_before_stop_releases_senders():
+    from twicc.agent.registry import AgentManagerRegistry
+
+    registry = AgentManagerRegistry()
+    manager = registry.get(Provider.CLAUDE_CODE)
+    agent = _make_agent("s")
+    agent.state = AgentState.USER_TURN
+    agent.is_hybrid = False
+    manager._agents["s"] = agent
+
+    async def scenario():
+        assert registry.update_rehomed_agent("s", "b", "/srv/b") == "idle"
+        waiting = asyncio.create_task(manager._wait_for_rehome_stop("s"))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        del manager._agents["s"]
+        await registry.stop_rehomed_agent("s", "b", "/srv/b", Provider.CLAUDE_CODE)
+        await asyncio.wait_for(waiting, 1)
+
+    asyncio.run(scenario())

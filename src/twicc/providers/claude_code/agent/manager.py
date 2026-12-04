@@ -547,6 +547,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             from twicc.agent import auto_resume
             auto_resume.cancel_for_send(session_id)
 
+        await self._wait_for_rehome_stop(session_id)
         staged_agent = self._agents.get(session_id)
         is_command = text.lstrip().startswith("/") or (
             getattr(staged_agent, "is_hybrid", False) and text.lstrip().startswith("!"))
@@ -591,7 +592,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         # ``_lock`` is released (the release itself never takes ``_lock``).
         release_after_lock: Callable[[], None] | None = None
         try:
-            async with self._lock:
+            async with self._send_lock(session_id, self._lock):
                 self._check_ephemeral_readonly(session_id)
                 if is_command and completion_admission is not None:
                     completion_admission["cursor"] = await self._completion_admission_cursor(session_id)
@@ -2037,7 +2038,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 location = await sync_to_async(_session_launch_location)(agent.session_id)
                 if location is not None:
                     project_id, directory = location
-                    cwd = directory or cwd
+                    # An unconfigured destination follows the normal missing-directory refusal.
+                    cwd = directory or ""
             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
             await agent.note_interrupt_requested(stop=True)
             await agent.interrupt_or_kill(reason="apply-settings")

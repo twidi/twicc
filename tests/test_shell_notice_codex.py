@@ -280,9 +280,8 @@ def test_ws_send_ack_follows_the_codex_delivery_result():
         agent._schedule_turn = lambda text, images, **kwargs: None
         agent.agent_settings = AgentSettings()
         agent.apply_agent_settings = AsyncMock()
-        manager = CodexAgentManager.__new__(CodexAgentManager)
-        manager._agents = {agent.session_id: agent}
-        manager._lock = asyncio.Lock()
+        manager = CodexAgentManager()
+        manager._agents[agent.session_id] = agent
         # A live process: the settings-only branch below reaches the manager.
         manager.get_agent_info = lambda session_id: object()
         helpers = SimpleNamespace(resolve_agent_settings=lambda s: s, enforce_agent_settings_consistency=lambda s: s)

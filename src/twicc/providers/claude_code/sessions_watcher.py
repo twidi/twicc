@@ -360,6 +360,23 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             return True
         return False
 
+    def _subagent_source_moved(self, session: Session, parsed: ParsedSessionFile) -> bool:
+        if session.parent_session_id != parsed.parent_session_id or (self.projects_dir / session.file_path).exists():
+            return False
+        root = self.projects_dir / parsed.project_id / f"{parsed.parent_session_id}.jsonl"
+        parent = Session.objects.filter(pk=session.parent_session_id).values_list("file_path", "last_offset").first()
+        if parent is None or not root.is_file():
+            return False
+        recorded = self.projects_dir / parent[0]
+        if recorded == root:
+            return True
+        # A child event can arrive before D1. A copied or truncated root
+        # cannot establish the move on its behalf.
+        try:
+            return not recorded.exists() and root.stat().st_size >= parent[1]
+        except FileNotFoundError:
+            return False
+
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         session = await super()._existing_session(path, parsed)
         self._relocations.pop(path, None)
@@ -367,13 +384,13 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             return None
 
         if parsed.type == SessionType.SUBAGENT:
-            if session.file_path.partition("/")[0] == parsed.project_id:
+            if session.file_path == parsed.file_path:
                 return session
-            recorded = self.projects_dir / session.file_path
-            root = self.projects_dir / parsed.project_id / f"{parsed.parent_session_id}.jsonl"
-            if await asyncio.to_thread(lambda: not recorded.exists() and root.is_file()):
+            if await sync_to_async(self._subagent_source_moved)(session, parsed):
                 self._relocations[path] = "path_update"
                 self._replaced_paths.discard(path)
+            else:
+                self._relocations[path] = "copy"
         elif getattr(session, "project_id", parsed.project_id) != parsed.project_id:
             if await asyncio.to_thread((self.projects_dir / session.file_path).exists):
                 self._relocations[path] = "copy"

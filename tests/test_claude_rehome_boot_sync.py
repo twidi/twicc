@@ -135,3 +135,33 @@ def test_ambiguous_destinations_after_source_folder_disappears(tree):
     assert (session.project_id, session.file_path, session.last_line) == ("a", "a/s.jsonl", 1)
     assert (stats["items_added"], stats["sessions_stale"]) == (0, 1)
     assert not any(isinstance(p, (db_writer.RehomeSessionPayload, db_writer.CreateSessionPayload)) for p in payloads)
+
+
+def test_missing_project_and_transcript_mark_root_stale(tree):
+    (tree / "a/s.jsonl").unlink()
+    (tree / "a").rmdir()
+    stats, _ = sync()
+    assert Session.objects.get(pk="s").stale
+    assert stats["sessions_stale"] == 1
+
+
+def test_truncated_destination_keeps_history_and_source(tree):
+    (tree / "a/s.jsonl").unlink()
+    (tree / "b/s.jsonl").write_text("{}\n")
+    stats, _ = sync()
+    row = Session.objects.get(pk="s")
+    assert (row.file_path, row.last_line, row.last_offset, row.stale) == ("a/s.jsonl", 1, len(LINE), True)
+    assert stats["items_added"] == 0
+
+
+def test_root_move_with_copied_sidecar_keeps_original_child(tree):
+    for folder in ("a", "b"):
+        sidecar = tree / folder / "s/subagents"
+        sidecar.mkdir(parents=True)
+        (sidecar / "agent-ab.jsonl").write_text(LINE * (1 if folder == "a" else 2))
+    sync()
+    (tree / "a/s.jsonl").rename(tree / "b/s.jsonl")
+    stats, _ = sync()
+    row = Session.objects.get(pk="ab")
+    assert (row.project_id, row.file_path, row.last_line) == ("b", "a/s/subagents/agent-ab.jsonl", 1)
+    assert stats["items_added"] == 0

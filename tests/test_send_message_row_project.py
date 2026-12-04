@@ -92,8 +92,9 @@ def test_a_new_session_keeps_the_project_of_the_client(consumer, created):
     assert created.await_args.args[0]["project_id"] == "a"
 
 
-def test_the_pending_settings_restart_uses_the_row(monkeypatch):
-    project = Project.objects.create(id="b", directory="/srv/b")
+@pytest.mark.parametrize("directory", ["/srv/b", None])
+def test_the_pending_settings_restart_uses_the_row(monkeypatch, directory):
+    project = Project.objects.create(id="b", directory=directory)
     Session.objects.create(
         id="s", project=project, provider=Provider.CLAUDE_CODE, file_path="s.jsonl", effort="max",
     )
@@ -110,12 +111,17 @@ def test_the_pending_settings_restart_uses_the_row(monkeypatch):
     monkeypatch.setattr(helpers, "enforce_agent_settings_consistency", lambda settings: settings)
     monkeypatch.setattr(manager, "_session_has_crons", AsyncMock(return_value=False))
     broadcast = AsyncMock()
-    restart = AsyncMock()
+    restart = AsyncMock(wraps=manager._restart_after_kill) if directory is None else AsyncMock()
     monkeypatch.setattr(manager, "_broadcast_agent_state", broadcast)
     monkeypatch.setattr(manager, "_restart_after_kill", restart)
 
     asyncio.run(manager._apply_pending_settings(agent))
 
     restart.assert_awaited_once()
-    assert restart.await_args.args[:3] == ("s", "b", "/srv/b")
-    broadcast.assert_awaited_once_with("s", "b", AgentState.STARTING)
+    assert restart.await_args.args[:3] == ("s", "b", directory or "")
+    if directory:
+        broadcast.assert_awaited_once_with("s", "b", AgentState.STARTING)
+    else:
+        assert broadcast.await_args.args == ("s", "b", AgentState.DEAD)
+        assert broadcast.await_args.kwargs["error_ui_message"]
+        assert "s" not in manager._pending_after_restart

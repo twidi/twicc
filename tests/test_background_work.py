@@ -830,11 +830,8 @@ class TestDeferredSettings:
         agent.interrupt_or_kill = AsyncMock()
         for index in range(shells):
             agent._live_shell_tasks[f"b{index}"] = _shell()
-        manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
-        manager._pending_after_restart = {}
-        manager._deferred_settings_tasks = {}
-        manager._agents = {agent.session_id: agent}
-        manager._lock = asyncio.Lock()
+        manager = ClaudeCodeAgentManager()
+        manager._agents[agent.session_id] = agent
         manager.DEFERRED_SETTINGS_GRACE_SECONDS = 0
         return manager, agent
 
