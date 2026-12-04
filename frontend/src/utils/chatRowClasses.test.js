@@ -51,7 +51,7 @@ test('the stubs render the root element of the real row components', () => {
     assert.match(root('../components/session/detail/items/DaySeparator.vue'), /^<div class="day-separator"/)
     assert.match(root('../components/session/detail/SessionEventNotice.vue'), /^<div class="session-event-notice" :class="\{ 'session-event-notice--first': first, 'session-event-notice--last': last \}"/)
     assert.match(root('../components/session/detail/GroupToggle.vue'), /^<button type="button" class="group-toggle" :aria-expanded="expanded"/)
-    assert.match(root('../components/session/detail/SessionItem.vue'), /^<div class="session-item" [^>]*:data-kind="kind"/)
+    assert.match(root('../components/session/detail/SessionItem.vue'), /^<div\b[^>]*\bclass="session-item" [^>]*:data-kind="kind"/)
     for (const path of ['../components/session/detail/items/DaySeparator.vue', '../components/session/detail/SessionEventNotice.vue',
         '../components/session/detail/GroupToggle.vue', '../components/session/detail/SessionItem.vue']) {
         assert.doesNotMatch(root(path), /\bv-(if|else|show|for)\b/, `${path}: single unconditional root`)

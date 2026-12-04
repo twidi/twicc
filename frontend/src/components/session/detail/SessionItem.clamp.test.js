@@ -54,23 +54,25 @@ test('the clamp height never hides the first line of text', () => {
     // included), or one line of the wrapper when the message has no text.
     const style = script.match(/const clampStyle = computed\(\(\) => \(\{([\s\S]*?)\}\)\)/)
     assert.ok(style, 'the clampStyle computed')
-    assert.ok(style[1].includes('`max(${props.clampMaxHeight}px, ${textFloorPx.value}px)`'), style[1])
-    assert.ok(style[1].includes('`max(${props.clampMaxHeight}px, 1lh)`'), style[1])
-    assert.match(style[1], /textFloorPx\.value === null/)
+    assert.ok(style[1].includes("'--anchored-clamp-budget': `${props.clampMaxHeight}px`"), style[1])
     // The measure: the first rendered text node of the message text, its line height.
-    const measure = script.match(/function measureTextFloor\(el\) \{([\s\S]*?)\n\}/)
-    assert.ok(measure, 'measureTextFloor')
+    const measure = script.match(/function measureClampLines\(el, overflowing\) \{([\s\S]*?)\n\}/)
+    assert.ok(measure, 'measureClampLines')
     // Every text block in order, until one yields a rendered line.
     assert.match(measure[1], /for \(const text of el\.querySelectorAll\('\.text-content'\)\)/)
     assert.match(measure[1], /createTreeWalker\(/)
     assert.match(measure[1], /getClientRects\(\)/)
     assert.match(measure[1], /lineHeight/)
-    assert.match(measure[1], /getBoundingClientRect\(\)\.top/)
+    assert.match(measure[1], /center = rect\.top \+ rect\.height \/ 2 - bounds\.top/)
     // Re-measured by the existing observers (images load, the text renders), reset without clamp.
-    assert.match(script, /textFloorPx\.value = measureTextFloor\(el\)/)
+    assert.match(script, /textFloorPx\.value = firstLineBottom/)
     assert.match(script, /textFloorPx\.value = null/)
     // The fade never starts above the floor.
     assert.ok(style[1].includes("'--anchored-clamp-floor': textFloorPx.value === null ? null : `${textFloorPx.value}px`"), style[1])
+})
+
+test('the bubble budget includes padding, borders and the Show more footer', () => {
+    assert.match(norm(style), /max-height: max\( calc\(var\(--anchored-clamp-budget\) - 2 \* var\(--user-card-border-width\) - 1\.5 \* var\(--card-spacing\) - 1lh - var\(--anchored-clamp-gap\)\), var\(--anchored-clamp-floor, 1lh\) \);/)
 })
 
 test('the floor is measured in a frame, never inside the resize observer, and the frame is cancelled', () => {
@@ -78,7 +80,7 @@ test('the floor is measured in a frame, never inside the resize observer, and th
     assert.ok(observer, 'the resize observer callback')
     // The callback only schedules one frame at a time; the frame measures.
     assert.match(observer[1], /^\s*if \(clampMeasureFrame !== null\) return\s*clampMeasureFrame = requestAnimationFrame\(\(\) => \{/)
-    assert.match(observer[1], /clampMeasureFrame = null\s*textFloorPx\.value = measureTextFloor\(el\)/)
+    assert.match(observer[1], /requestAnimationFrame\(\(\) => \{[\s\S]*measureClampLines\(el, overflowing\)/)
     const stop = script.match(/function stopClampObserver\(\) \{([\s\S]*?)\n\}/)
     assert.match(stop[1], /cancelAnimationFrame\(clampMeasureFrame\)/)
 })
@@ -92,6 +94,7 @@ test('Show more emits expand-clamp and uses the i18n key', () => {
     const button = template.match(/<button type="button" class="anchored-clamp-more" @click="expandClamp">([\s\S]*?)<\/button>/)
     assert.ok(button, 'the show-more button')
     assert.ok(button[1].includes('session.anchoredMessage.showMore'))
+    assert.match(button[1], /<wa-icon name="chevron-down" aria-hidden="true">/)
 })
 
 test('after Show more, the focus moves to the message, not to the page', () => {
@@ -119,7 +122,7 @@ test('Show more and the time share one footer line, after the failed-send banner
     assert.ok(template.indexOf('<FailedSendBanner') < at)
 })
 
-test('Show more reads like the time: quiet, extra small, normal weight, no padding, same baseline', () => {
+test('Show more uses the message text style and its icon stays out of the line layout', () => {
     const n = norm(style)
     const line = n.match(/\.session-items \.session-item \.anchored-clamp-footer \{([^}]*)\}/)
     assert.ok(line, 'the footer rule')
@@ -132,13 +135,9 @@ test('Show more reads like the time: quiet, extra small, normal weight, no paddi
     assert.match(more[1], /padding-block: 0\.375rem; margin-block: -0\.375rem;/)
     assert.match(more[1], /border: 0;/)
     assert.match(more[1], /background: none;/)
-    assert.match(more[1], /font-size: var\(--wa-font-size-xs\);/)
-    assert.match(more[1], /font-weight: normal;/)
-    assert.match(more[1], /color: var\(--wa-color-text-quiet\);/)
-    assert.doesNotMatch(n, /anchored-clamp-more::part/)
-    // On the light filled bubble, the same colour as the time.
-    // Its focus ring reads in white there.
-    assert.match(n, /html:not\(\.wa-dark\) \.session-items \.session-item\[data-kind="user_message"\] \.anchored-clamp-more \{ color: oklch\(1 0 0 \/ 0\.78\); outline-color: #fff; \}/)
+    assert.match(more[1], /font: inherit;/)
+    assert.match(more[1], /color: var\(--markdown-text-color, inherit\);/)
+    assert.match(n, /\.anchored-clamp-more wa-icon \{ position: absolute;/)
 })
 
 test('the row after a clamped message footer keeps the gap it has after a timestamp', () => {
@@ -180,7 +179,6 @@ test('the clamp clips and fades only when it cuts the message', () => {
     // A short anchored message keeps its markdown toolbar (outside the bubble): no clipping,
     // no mask on the plain wrapper.
     const n = norm(style)
-    assert.doesNotMatch(n, /\.anchored-clamp(:not\(\.is-overflowing\))? \{/)
     for (const rule of n.match(/[^{}]*\.anchored-clamp(?!-more)[^{}]*\{[^}]*\}/g)) {
         if (!rule.includes('.is-overflowing')) assert.doesNotMatch(rule, /overflow|mask/, rule)
     }
@@ -189,7 +187,9 @@ test('the clamp clips and fades only when it cuts the message', () => {
     // clip, not hidden: not a scroll container, so focus / find-in-page cannot scroll it.
     assert.match(fade[1], /overflow: clip;/)
     // The fade never starts above the guaranteed first line of text.
-    assert.match(fade[1], /mask-image: linear-gradient\(to bottom, #000 max\(calc\(100% - min\(2rem, 50%\)\), var\(--anchored-clamp-floor, 0px\)\), transparent\);/)
+    assert.match(fade[1], /#000 max\(var\(--anchored-clamp-fade-start, calc\(100% - 1lh\)\), var\(--anchored-clamp-floor, 0px\)\)/)
+    assert.match(fade[1], /transparent var\(--anchored-clamp-cut\)/)
+    assert.match(n, /margin-bottom: calc\(var\(--anchored-clamp-gap\) - var\(--anchored-clamp-trailing-space, 0px\)\)/)
 })
 
 test('children added to the clamp wrapper later are observed too', () => {

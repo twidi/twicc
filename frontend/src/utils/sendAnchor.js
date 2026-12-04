@@ -11,8 +11,8 @@
  * @property {number} rowLineNum - Line number of the row the anchor follows
  * @property {string} requestId - The send's request id: a failure follows only its own send
  * @property {boolean} clamp - Whether the anchored message is clamped ("Show more", §B4)
- * @property {number|null} clampPx - The clamp height, set when the anchor applies, then grown
- *   with the visible height (never shrunk)
+ * @property {number|null} clampPx - The bubble height budget, set when the anchor applies and
+ *   updated as the message list resizes
  * @property {boolean} expanded - Whether the user clicked "Show more"
  */
 

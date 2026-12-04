@@ -133,26 +133,37 @@ const clampEl = ref(null)
 const isOverflowing = ref(false)
 // Bottom of the first line of text, from the wrapper's top (null: no text).
 const textFloorPx = ref(null)
+const lastVisibleLine = ref(null)
 const showClampMore = computed(() => props.clampMaxHeight !== null && isOverflowing.value)
-// The clamp never hides the first line of text, nor what comes before it
-// (attachments). A message without text keeps a one-line floor. The bottom
-// fade never starts above the floor (--anchored-clamp-floor, CSS below).
 const clampStyle = computed(() => ({
-    maxHeight: textFloorPx.value === null
-        ? `max(${props.clampMaxHeight}px, 1lh)`
-        : `max(${props.clampMaxHeight}px, ${textFloorPx.value}px)`,
+    '--anchored-clamp-budget': `${props.clampMaxHeight}px`,
     '--anchored-clamp-floor': textFloorPx.value === null ? null : `${textFloorPx.value}px`,
+    '--anchored-clamp-fade-start': lastVisibleLine.value ? `${lastVisibleLine.value.top}px` : null,
+    '--anchored-clamp-fade-end': lastVisibleLine.value ? `${lastVisibleLine.value.bottom}px` : null,
+    '--anchored-clamp-trailing-space': lastVisibleLine.value ? `${lastVisibleLine.value.trailingSpace}px` : null,
 }))
 let clampResizeObserver = null
 let clampChildObserver = null
 let clampMeasureFrame = null
 
-// The first rendered text node of the message text (every .text-content in
-// order; toolbar and table of contents excluded), and the bottom of its first
-// line box.
-function measureTextFloor(el) {
+// Measure the first line even if attachments push it past the budget. When
+// clipped, also find the last full line so the fade lands on text, not on
+// paragraph spacing or the top of a partially visible line.
+function measureClampLines(el, overflowing) {
+    const bounds = el.getBoundingClientRect()
+    let firstLineBottom = null
+    let lastLine = null
+    let line = null
+    function recordLine() {
+        firstLineBottom ??= line.bottom
+        if (line.bottom <= bounds.height && (!lastLine || line.bottom > lastLine.bottom)) {
+            lastLine = { ...line, trailingSpace: bounds.height - line.bottom }
+        }
+    }
+
     const range = document.createRange()
     for (const text of el.querySelectorAll('.text-content')) {
+        if (line && text.getBoundingClientRect().top >= bounds.bottom) break
         const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, {
             acceptNode: node => (node.data.trim() && !node.parentElement?.closest('.markdown-toolbar, .markdown-toc')
                 ? NodeFilter.FILTER_ACCEPT
@@ -160,16 +171,31 @@ function measureTextFloor(el) {
         })
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
             range.selectNodeContents(node)
-            const line = range.getClientRects()[0]
-            if (!line) continue
+            const rects = range.getClientRects()
+            if (!rects.length) continue
             const computedStyle = getComputedStyle(node.parentElement)
             const lineHeight = parseFloat(computedStyle.lineHeight) || parseFloat(computedStyle.fontSize) * 1.2
-            // The glyph box sits in the middle of its line box.
-            const bottom = line.top + line.height / 2 + lineHeight / 2
-            return Math.ceil(bottom - el.getBoundingClientRect().top)
+            for (const rect of rects) {
+                if (!rect.width || !rect.height) continue
+                const center = rect.top + rect.height / 2 - bounds.top
+                const top = Math.floor(center - lineHeight / 2)
+                const bottom = Math.ceil(center + lineHeight / 2)
+                // Inline formatting can give several fragments different bounds on one line.
+                if (line && center > line.top && center < line.bottom) {
+                    line.top = Math.min(line.top, top)
+                    line.bottom = Math.max(line.bottom, bottom)
+                    continue
+                }
+                if (line) {
+                    recordLine()
+                    if (!overflowing) return { firstLineBottom, lastLine: null }
+                }
+                line = { top, bottom }
+            }
         }
     }
-    return null
+    if (line) recordLine()
+    return { firstLineBottom, lastLine }
 }
 
 function stopClampObserver() {
@@ -185,6 +211,7 @@ watch(clampEl, (el) => {
     stopClampObserver()
     isOverflowing.value = false
     textFloorPx.value = null
+    lastVisibleLine.value = null
     if (!el) return
     // Never resize the wrapper inside the observer ("ResizeObserver loop"): measure
     // in the next frame, once per frame. A new floor changes the wrapper height:
@@ -193,8 +220,11 @@ watch(clampEl, (el) => {
         if (clampMeasureFrame !== null) return
         clampMeasureFrame = requestAnimationFrame(() => {
             clampMeasureFrame = null
-            textFloorPx.value = measureTextFloor(el)
-            isOverflowing.value = el.scrollHeight > el.clientHeight + 1
+            const overflowing = el.scrollHeight > el.clientHeight + 1
+            const { firstLineBottom, lastLine } = measureClampLines(el, overflowing)
+            textFloorPx.value = firstLineBottom
+            lastVisibleLine.value = lastLine
+            isOverflowing.value = overflowing
         })
     })
     resizeObserver.observe(el)
@@ -549,7 +579,10 @@ function toggleJsonView() {
             <!-- The clamped anchored message (never a failed bubble), when the clamp cuts it:
                  "Show more" and the time on one footer line, very last -->
             <div v-if="showClampMore" class="anchored-clamp-footer">
-                <button type="button" class="anchored-clamp-more" @click="expandClamp">{{ $t('session.anchoredMessage.showMore') }}</button>
+                <button type="button" class="anchored-clamp-more" @click="expandClamp">
+                    {{ $t('session.anchoredMessage.showMore') }}
+                    <wa-icon name="chevron-down" aria-hidden="true"></wa-icon>
+                </button>
                 <MessageTimestamp v-if="showTimestamp" :timestamp="content.timestamp" />
             </div>
             <!-- Per-block timestamp: very last, after the rendered markdown -->
@@ -689,11 +722,13 @@ function toggleJsonView() {
 
 /* Style user message as a whole */
 .session-items .session-item[data-kind="user_message"] {
+    --user-card-border-width: 1.5px;
+    --anchored-clamp-gap: var(--wa-space-2xs);
     /* style from wa-card except color that we redefine later */
     border-style: var(--wa-panel-border-style);
     padding-inline: var(--card-spacing);
     border-radius: var(--wa-panel-border-radius);
-    border-width: var(--wa-panel-border-width);
+    border-width: var(--user-card-border-width);
     padding: var(--card-spacing);
 
     width: max-content;
@@ -711,7 +746,6 @@ function toggleJsonView() {
     --user-card-solid: var(--surface-solid, var(--wa-color-surface-default));
     /* Rounded, but for one squared corner (bottom right), in both schemes. */
     border-radius: 18px 18px 4px 18px;
-    border-width: 1.5px;
     border-color: color-mix(in oklab, var(--wa-color-brand-60) 72%, transparent);
     background-color: var(--user-card-solid);
     background-image: radial-gradient(120% 140% at 50% 45%, color-mix(in oklab, var(--wa-color-brand-60) 4%, var(--user-card-solid)) 40%, color-mix(in oklab, var(--wa-color-brand-60) 15%, var(--user-card-solid)));
@@ -747,7 +781,6 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .messa
     color: oklch(1 0 0 / 0.78);
 }
 html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .anchored-clamp-more {
-    color: oklch(1 0 0 / 0.78);
     outline-color: #fff;
 }
 /* The attachment strip (AttachmentStrip.vue) sits in the message but outside its markdown: the
@@ -1009,19 +1042,35 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     margin-bottom: calc(var(--wa-space-s) / 2);
 }
 
-/* Anchored user message clamped to its max height (anchor mode). The message renderer
-   is a fragment, so inside the wrapper its parts lose the spacing above: give it back. */
+/* Reserve space for both borders, card padding (the footer sinks into half the
+   bottom padding), and the footer line with its gap. The text floor wins. */
+.session-items .session-item .anchored-clamp {
+    max-height: max(
+        calc(var(--anchored-clamp-budget) - 2 * var(--user-card-border-width) - 1.5 * var(--card-spacing) - 1lh - var(--anchored-clamp-gap)),
+        var(--anchored-clamp-floor, 1lh)
+    );
+}
+/* The message renderer is a fragment. Restore spacing between its parts. */
 .session-items .session-item .anchored-clamp > *:not(:last-child) {
     margin-bottom: var(--wa-space-s);
 }
 /* Clip and fade only when the clamp cuts the message: a short message keeps its markdown
    toolbar, which sits outside the bubble. `clip`, not `hidden`: the box is not a scroll
    container, so focus or find-in-page cannot scroll it to a middle slice. Its scrollHeight
-   still reports the overflow, which drives isOverflowing. The fade never starts above the
-   guaranteed first line of text (--anchored-clamp-floor, set by clampStyle). */
+   still reports the overflow, which drives isOverflowing. Remove any sliver below the
+   last full line from the visible area and close the gap above the footer. */
 .session-items .session-item .anchored-clamp.is-overflowing {
     overflow: clip;
-    mask-image: linear-gradient(to bottom, #000 max(calc(100% - min(2rem, 50%)), var(--anchored-clamp-floor, 0px)), transparent);
+    --anchored-clamp-cut: var(--anchored-clamp-fade-end, 100%);
+    clip-path: inset(0 0 calc(100% - var(--anchored-clamp-cut)) 0);
+    mask-image: linear-gradient(
+        to bottom,
+        #000 max(var(--anchored-clamp-fade-start, calc(100% - 1lh)), var(--anchored-clamp-floor, 0px)),
+        transparent var(--anchored-clamp-cut)
+    );
+}
+.session-items .session-item > .anchored-clamp.is-overflowing {
+    margin-bottom: calc(var(--anchored-clamp-gap) - var(--anchored-clamp-trailing-space, 0px));
 }
 /* The clamped message's footer line: "Show more" on the left edge of the text, the time on the
    right (MessageTimestamp), on one baseline. The line takes over the time's sink into the card's
@@ -1035,8 +1084,8 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 .session-items .session-item .anchored-clamp-footer .message-timestamp {
     margin-bottom: 0;
 }
-/* "Show more" reads like the time: a real button, without any button look. */
 .session-items .session-item .anchored-clamp-more {
+    position: relative;
     appearance: none;
     padding: 0;
     /* A taller tap target, without moving the line. */
@@ -1045,10 +1094,16 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     border: 0;
     background: none;
     font: inherit;
-    font-size: var(--wa-font-size-xs);
-    font-weight: normal;
-    color: var(--wa-color-text-quiet);
+    color: var(--markdown-text-color, inherit);
+    margin-inline-end: 1.25em;
     cursor: pointer;
+}
+.session-items .session-item .anchored-clamp-more wa-icon {
+    position: absolute;
+    inset-inline-start: calc(100% + 0.35em);
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+    font-size: 0.8em;
 }
 .session-items .session-item .anchored-clamp-more:hover {
     text-decoration: underline;

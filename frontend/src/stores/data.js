@@ -4771,27 +4771,13 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * Set the clamp height of the session's send anchor, when the anchor
-         * applies (spec §B4). Only the first call sets it; later, only
-         * growSendAnchorClamp changes it.
+         * Set the clamp height of the session's send anchor from the current list height.
          * @param {string} sessionId
          * @param {number} clampPx
          */
-        freezeSendAnchorClamp(sessionId, clampPx) {
+        setSendAnchorClamp(sessionId, clampPx) {
             const anchor = this.localState.sendAnchors?.[sessionId]
-            if (!anchor || anchor.clampPx !== null) return
-            this.localState.sendAnchors[sessionId] = { ...anchor, clampPx }
-        },
-
-        /**
-         * Grow the clamp height of the session's send anchor when the visible
-         * height grows (spec §B4: the mobile keyboard closes). Never shrinks it.
-         * @param {string} sessionId
-         * @param {number} clampPx
-         */
-        growSendAnchorClamp(sessionId, clampPx) {
-            const anchor = this.localState.sendAnchors?.[sessionId]
-            if (!anchor || (anchor.clampPx !== null && clampPx <= anchor.clampPx)) return
+            if (!anchor || anchor.clampPx === clampPx) return
             this.localState.sendAnchors[sessionId] = { ...anchor, clampPx }
         },
 

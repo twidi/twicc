@@ -230,6 +230,7 @@ let hasMounted = false
  */
 let lastKnownViewportHeight = 0
 const measuredViewportHeight = ref(0)
+const observedClientHeight = ref(0)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shared ResizeObserver for Items (Provide/Inject Pattern)
@@ -532,6 +533,7 @@ onMounted(() => {
         // Initial sync of scroll position and viewport height
         syncScrollPosition()
         measuredViewportHeight.value = containerRef.value.clientHeight
+        observedClientHeight.value = containerRef.value.clientHeight
 
         // Setup ResizeObserver for viewport height changes
         // We observe a single element, so we use entries[0] directly
@@ -562,6 +564,7 @@ onMounted(() => {
                 if (wasHidden && isNowVisible) reobserveSentinel()
                 lastKnownViewportHeight = height
                 measuredViewportHeight.value = height
+                observedClientHeight.value = containerRef.value?.clientHeight ?? 0
 
                 updateViewportHeight(height)
 
@@ -847,6 +850,8 @@ defineExpose({
     // Scroll bounds: the content, the viewport, and the content plus the tail.
     totalHeight,
     viewportHeight,
+    // The DOM scrollport height, sampled on resize only.
+    observedClientHeight,
     scrollableHeight,
     // Bumped by each height compensation of the scroller (tells it from a browser clamp).
     anchorCorrectionSeq,

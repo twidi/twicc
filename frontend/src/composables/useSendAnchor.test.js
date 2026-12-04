@@ -31,6 +31,7 @@ function makeScroller(init, log) {
     const scroller = {
         get totalHeight() { return s.total },
         get viewportHeight() { return s.viewportHeight },
+        get observedClientHeight() { return s.clientHeight },
         get positions() { return s.positions },
         get anchorCorrectionSeq() { return s.correctionSeq },
         get suspended() { return s.suspended },
@@ -74,16 +75,10 @@ function setup({ enabled = true, anchor = null, scroller: init = {}, attach = tr
     const log = []
     const store = reactive({
         localState: { sendAnchors: anchor ? { [SID]: anchor } : {} },
-        freezeSendAnchorClamp(sessionId, clampPx) {
-            log.push(['freeze', sessionId, clampPx])
+        setSendAnchorClamp(sessionId, clampPx) {
+            log.push(['clamp', sessionId, clampPx])
             const current = this.localState.sendAnchors?.[sessionId]
-            if (!current || current.clampPx !== null) return
-            this.localState.sendAnchors[sessionId] = { ...current, clampPx }
-        },
-        growSendAnchorClamp(sessionId, clampPx) {
-            log.push(['grow', sessionId, clampPx])
-            const current = this.localState.sendAnchors?.[sessionId]
-            if (!current || (current.clampPx !== null && clampPx <= current.clampPx)) return
+            if (!current || current.clampPx === clampPx) return
             this.localState.sendAnchors[sessionId] = { ...current, clampPx }
         },
         expandSendAnchorClamp(sessionId) {
@@ -118,7 +113,7 @@ async function appliedEnv(extra = {}) {
     return env
 }
 
-test('clampFor returns the frozen height only for the anchored row', () => {
+test('clampFor returns the list height budget only for the anchored row', () => {
     const { sa } = setup({ anchor: anchorAt(-2001, { clampPx: 300 }) })
     assert.equal(sa.clampFor(-2001), 300)
     assert.equal(sa.clampFor(5), null)
@@ -135,9 +130,9 @@ test('clampFor is null once expanded, for a failed-bubble anchor, or when disabl
     assert.equal(disabled.sa.anchor.value, null)
 })
 
-test('apply freezes the clamp before scrolling, then writes the exact top', async () => {
+test('apply sets the clamp before scrolling, then writes the exact top', async () => {
     const env = await appliedEnv()
-    assert.deepEqual(env.log, [['freeze', SID, 300], ['scrollToKey', -2001, { align: 'start' }], ['setScrollTop', 1000]])
+    assert.deepEqual(env.log, [['clamp', SID, 300], ['scrollToKey', -2001, { align: 'start' }], ['setScrollTop', 1000]])
     assert.equal(env.s.scrollTop, 1000)
     assert.equal(env.store.localState.sendAnchors[SID].clampPx, 300)
     assert.equal(env.sa.tailHeight.value, 500) // 1000 + 600 - 1100
@@ -145,49 +140,51 @@ test('apply freezes the clamp before scrolling, then writes the exact top', asyn
     assert.equal(env.sa.scrolledSinceApply(), false)
 })
 
-// The visible height changes (mobile keyboard): both the reactive and the DOM values move.
+// The visible height changes (mobile keyboard): the DOM client height changes.
 async function resizeViewport(env, height) {
-    env.s.viewportHeight = height
     env.s.clientHeight = height
     await nextTick()
 }
-const grows = env => env.log.filter(entry => entry[0] === 'grow')
+const clampWrites = env => env.log.filter(entry => entry[0] === 'clamp')
 
-test('the clamp grows with the visible height after apply, and never shrinks', async () => {
+test('the clamp follows the list as the keyboard or composer changes its height', async () => {
     const env = await appliedEnv()
     assert.equal(env.store.localState.sendAnchors[SID].clampPx, 300)
+    env.s.viewportHeight = 570
+    await nextTick()
+    assert.deepEqual(clampWrites(env), [['clamp', SID, 300]], 'ignore the virtual scroll viewport estimate')
     await resizeViewport(env, 900)
-    assert.deepEqual(grows(env), [['grow', SID, 450]])
+    assert.deepEqual(clampWrites(env).at(-1), ['clamp', SID, 450])
     assert.equal(env.sa.clampFor(-2001), 450)
     await resizeViewport(env, 400)
-    assert.equal(env.sa.clampFor(-2001), 450, 'the keyboard re-opening does not shrink it')
+    assert.equal(env.sa.clampFor(-2001), 200)
 })
 
-test('the clamp does not grow before apply, once expanded, without a clamp, when hidden or disabled', async () => {
+test('the clamp does not update before apply, once expanded, without a clamp, when hidden or disabled', async () => {
     const before = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
     await resizeViewport(before, 900)
-    assert.deepEqual(grows(before), [])
+    assert.deepEqual(clampWrites(before), [])
 
     const expanded = await appliedEnv()
     expanded.store.expandSendAnchorClamp(SID)
     await resizeViewport(expanded, 900)
-    assert.deepEqual(grows(expanded), [])
+    assert.deepEqual(clampWrites(expanded), [['clamp', SID, 300]])
 
     const failed = await appliedEnv()
     failed.store.localState.sendAnchors[SID] = { ...failed.store.localState.sendAnchors[SID], clamp: false }
     await resizeViewport(failed, 900)
-    assert.deepEqual(grows(failed), [])
+    assert.deepEqual(clampWrites(failed), [['clamp', SID, 300]])
 
     const hidden = await appliedEnv()
     hidden.s.suspended = true
     await resizeViewport(hidden, 900)
-    assert.deepEqual(grows(hidden), [])
+    assert.deepEqual(clampWrites(hidden), [['clamp', SID, 300]])
 
     const disabled = await appliedEnv()
     disabled.enabledRef.value = false
     await nextTick()
     await resizeViewport(disabled, 900)
-    assert.deepEqual(grows(disabled), [])
+    assert.deepEqual(clampWrites(disabled), [['clamp', SID, 300]])
 })
 
 test('apply returns missing when the row is missing, hidden when the scroller is hidden, and always clears isApplying', async () => {

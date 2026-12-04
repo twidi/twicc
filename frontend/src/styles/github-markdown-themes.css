@@ -65,10 +65,14 @@
 }
 
 /* Dark theme - applied when data-color-scheme="dark" on html element */
+[data-color-scheme="dark"] {
+    --markdown-text-color: #f0f6fc;
+}
+
 [data-color-scheme="dark"] .markdown-body {
     color-scheme: dark;
     --focus-outlineColor: #1f6feb;
-    --fgColor-default: #f0f6fc;
+    --fgColor-default: var(--markdown-text-color);
     --fgColor-muted: #9198a1;
     --fgColor-accent: #4493f8;
     --fgColor-success: #3fb950;
