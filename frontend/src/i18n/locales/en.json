@@ -3210,6 +3210,8 @@
     "settings.sections.titleSuggestion": "Title suggestion",
     "settings.sections.usage": "Usage",
     "settings.sessions.autoUnpinOnArchive.label": "Auto-unpin on archive",
+    "settings.sessions.anchorSentMessage.label": "Anchor my message at the top (experimental)",
+    "settings.sessions.anchorSentMessage.hint": "When you send a message, it moves to the top of the view. The answer appears below it, without automatic scrolling.",
     "settings.sessions.cache.hint": "Number of sessions kept in memory for instant switching.",
     "settings.sessions.cache.label": "Session cache ({count})",
     "settings.sessions.compactList.label": "Compact session list",

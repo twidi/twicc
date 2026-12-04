@@ -67,6 +67,8 @@ export const SETTINGS_SCHEMA = {
     reduceEffects: false,
     showAllArtifacts: false,
     showMessageTimestamps: true,
+    // Local: experimental "anchor my sent message at the top" scroll mode.
+    anchorSentMessage: false,
     showArchivedSessions: false,
     showArchivedProjects: false,
     showArchivedWorkspaces: false,
@@ -211,6 +213,7 @@ const SETTINGS_VALIDATORS = {
     reduceEffects: (v) => typeof v === 'boolean',
     showAllArtifacts: (v) => typeof v === 'boolean',
     showMessageTimestamps: (v) => typeof v === 'boolean',
+    anchorSentMessage: (v) => typeof v === 'boolean',
     showArchivedSessions: (v) => typeof v === 'boolean',
     showArchivedProjects: (v) => typeof v === 'boolean',
     sortProjectsAlphabetically: (v) => typeof v === 'boolean',
@@ -437,6 +440,7 @@ export const useSettingsStore = defineStore('settings', {
         isReduceEffects: (state) => state.reduceEffects,
         isShowAllArtifacts: (state) => state.showAllArtifacts,
         areMessageTimestampsShown: (state) => state.showMessageTimestamps,
+        isAnchorSentMessageEnabled: (state) => state.anchorSentMessage,
         isShowArchivedSessions: (state) => state.showArchivedSessions,
         isShowArchivedProjects: (state) => state.showArchivedProjects,
         // Null (backend defaults not received yet) resolves as false.
@@ -947,12 +951,23 @@ export const useSettingsStore = defineStore('settings', {
 
         /**
          * Set whether per-block message timestamps are shown in the session view.
-         * Local-only (non-synced) setting; off by default.
+         * Local-only (non-synced) setting; on by default.
          * @param {boolean} enabled
          */
         setShowMessageTimestamps(enabled) {
             if (SETTINGS_VALIDATORS.showMessageTimestamps(enabled)) {
                 this.showMessageTimestamps = enabled
+            }
+        },
+
+        /**
+         * Set whether a sent message is anchored at the top of the session view
+         * (experimental scroll mode). Local-only (non-synced) setting; off by default.
+         * @param {boolean} enabled
+         */
+        setAnchorSentMessage(enabled) {
+            if (SETTINGS_VALIDATORS.anchorSentMessage(enabled)) {
+                this.anchorSentMessage = enabled
             }
         },
 
@@ -1429,6 +1444,7 @@ export function initSettings() {
             reduceEffects: store.reduceEffects,
             showAllArtifacts: store.showAllArtifacts,
             showMessageTimestamps: store.showMessageTimestamps,
+            anchorSentMessage: store.anchorSentMessage,
             showArchivedSessions: store.showArchivedSessions,
             showArchivedProjects: store.showArchivedProjects,
             sortProjectsAlphabetically: store.sortProjectsAlphabetically,

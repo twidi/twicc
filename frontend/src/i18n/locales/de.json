@@ -3210,6 +3210,8 @@
     "settings.sections.titleSuggestion": "Titelvorschlag",
     "settings.sections.usage": "Nutzung",
     "settings.sessions.autoUnpinOnArchive.label": "Beim Archivieren automatisch Anheftung aufheben",
+    "settings.sessions.anchorSentMessage.label": "Meine Nachricht oben verankern (experimentell)",
+    "settings.sessions.anchorSentMessage.hint": "Beim Senden rückt Ihre Nachricht an den oberen Rand der Ansicht. Die Antwort erscheint darunter, ohne automatisches Scrollen.",
     "settings.sessions.cache.hint": "Anzahl der im Speicher gehaltenen Sitzungen für sofortiges Wechseln.",
     "settings.sessions.cache.label": "Sitzungs-Cache ({count})",
     "settings.sessions.compactList.label": "Kompakte Sitzungsliste",

@@ -3210,6 +3210,8 @@
     "settings.sections.titleSuggestion": "Suggestion de titre",
     "settings.sections.usage": "Utilisation",
     "settings.sessions.autoUnpinOnArchive.label": "Désépingler automatiquement à l'archivage",
+    "settings.sessions.anchorSentMessage.label": "Ancrer mon message en haut (expérimental)",
+    "settings.sessions.anchorSentMessage.hint": "À l'envoi, votre message se place en haut de la vue. La réponse s'affiche dessous, sans défilement automatique.",
     "settings.sessions.cache.hint": "Nombre de sessions gardées en mémoire pour une bascule instantanée.",
     "settings.sessions.cache.label": "Cache de sessions ({count})",
     "settings.sessions.compactList.label": "Liste de sessions compacte",
