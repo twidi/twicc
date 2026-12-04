@@ -107,7 +107,11 @@ async function retry() {
     if (!entry || !retryState.value.canRetry) return
     try {
         const session = store.getSession(props.sessionId)
-        const requestId = generateUUID()
+        // A move may still own this ordinary send after a lost ACK. Reuse its
+        // identity so the gate can return its ticket status or its saved ACK.
+        const replay = !retryState.value.asyncQuestions
+            && ['delivery_unconfirmed', 'mid_turn_not_taken', 'agent_died'].includes(entry.code)
+        const requestId = replay ? entry.requestId : generateUUID()
         const refs = snapshotAttachmentRefs(entry)
         // Same send-time resize as the composer for legacy medias. The model is
         // the one the payload below re-sends: the session's stored model, else
@@ -162,7 +166,7 @@ async function retry() {
             images,
             documents,
         })
-        store.removeFailedSend(props.sessionId, entry.requestId)
+        store.removeFailedSend(props.sessionId, entry.requestId, { preserveSnapshot: replay })
     } catch {
         toast.error(t('session.failedSend.retrySaveFailed'))
     }

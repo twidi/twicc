@@ -2048,6 +2048,16 @@ export function useWebSocket() {
             case 'update_available':
                 store.setLatestVersion(msg.latest_version, msg.release_url)
                 break
+            case 'session_move_result':
+                window.dispatchEvent(new CustomEvent('twicc:session-move-result', { detail: msg }))
+                break
+            case 'session_move_send_status':
+                if (['move_send_retained', 'move_send_uncertain'].includes(msg.code)) {
+                    store.retainMoveSends(msg.session_id, [{ origin: 'browser', request_id: msg.request_id }])
+                } else {
+                    store.setMoveSendFailure(msg.session_id, msg.request_id, { code: msg.code, messageKey: 'session.sendFailure.notDelivered' })
+                }
+                break
             case 'send_ack': {
                 // Positive delivery acknowledgement for a send: the message
                 // reached the agent. Drop its in-flight snapshot (and heal any
@@ -2063,6 +2073,11 @@ export function useWebSocket() {
             }
             case 'error': {
                 if (msg.request_id) store.failAsyncQuestionDismissal(msg.request_id).catch(error => console.warn('Failed to reconcile async question dismissal:', error))
+                if (msg.request_id && store.getFailedSend(msg.session_id, msg.request_id)?.messageKey === 'session.move.heldSnapshot') {
+                    store.setMoveSendFailure(msg.session_id, msg.request_id, msg)
+                    store.reconcileAsyncQuestionDraft(msg.session_id).catch(error => console.warn('Failed to reconcile async question send:', error))
+                    break
+                }
                 // A send_message failure matching an in-flight send: the store
                 // drops the optimistic ghosts and surfaces the composer callout
                 // (with draft restoration) — no toast needed on top.

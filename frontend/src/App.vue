@@ -1,13 +1,14 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
-import { resolveUiMessage } from './i18n/uiMessages.js'
+import { localUiMessage, resolveUiMessage } from './i18n/uiMessages.js'
 
 const { t } = useI18n()
 
-import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch, computed, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Notivue, Notification, lightTheme, slateTheme } from 'notivue'
-import { useWebSocket, versionMismatchDetected } from './composables/useWebSocket'
+import { useWebSocket, sendWsMessage, versionMismatchDetected } from './composables/useWebSocket'
+import { useSessionMove } from './composables/useSessionMove.js'
 import { useDataStore } from './stores/data'
 import { useWorkspacesStore } from './stores/workspaces'
 import { useTimelineSpeechStore } from './stores/timelineSpeech'
@@ -657,6 +658,36 @@ const androidShare = ref(null)
 // them from anywhere — home, a project, or a session. Driven by window events,
 // matching the existing dialog-event pattern.
 const globalProjectEditRef = ref(null)
+const SessionMoveDialog = defineAsyncComponent(() => import('./components/session/SessionMoveDialog.vue'))
+const sessionMove = useSessionMove({
+    send: frame => sendWsMessage(frame, { buffer: false }),
+    storage: {
+        getItem: key => sessionStorage.getItem(key),
+        setItem: (key, value) => sessionStorage.setItem(key, value),
+    },
+    isEligible: id => {
+        const project = dataStore.getProject(id)
+        if (!project || project.archived || project.stale) return false
+        if (!project.worktree_of) return true
+        const parent = dataStore.getProject(project.worktree_of)
+        return !!parent && !parent.archived && !parent.worktree_of
+    },
+    onSuccess: (destinationId, sessionId) => {
+        const row = dataStore.getSession(sessionId)
+        if (row && row.project_id !== destinationId) dataStore.refreshSessionRecord(sessionId)
+        toast.success(localUiMessage('session.move.success', { project: dataStore.getProjectDisplayName(destinationId) }))
+    },
+    onHeld: (sessionId, entries, phase) => dataStore.retainMoveSends(sessionId, entries, phase),
+})
+function openSessionMove(e) {
+    const session = dataStore.getSession(e.detail?.sessionId)
+    if (session) sessionMove.open(session)
+}
+function receiveSessionMove(e) {
+    sessionMove.receiveMoveResult(e.detail)
+}
+watch(() => dataStore.getSession(sessionMove.state.session?.id)?.project_id, id => sessionMove.rowChanged(id))
+watch(wsStatus, status => { if (status === 'CLOSED') sessionMove.disconnect() })
 const globalEditingProject = ref(null)
 const worktreeDialogRef = ref(null)
 
@@ -799,6 +830,10 @@ onMounted(() => {
     window.addEventListener('blur', handleWindowBlur)
     registerTrustDialog(trustDialogRef.value)
     window.addEventListener('twicc:open-edit-project-dialog', openEditProjectDialog)
+    window.addEventListener('twicc:open-session-move-dialog', openSessionMove)
+    window.addEventListener('twicc:session-move-result', receiveSessionMove)
+    window.addEventListener('twicc:ws-first-open', sessionMove.reconnect)
+    window.addEventListener('twicc:ws-reconnected', sessionMove.reconnect)
     window.addEventListener('twicc:open-worktree-dialog', openWorktreeDialog)
     window.addEventListener('twicc:open-share-manager', openShareManager)
     window.addEventListener('twicc:open-peers-manager', openPeersManager)
@@ -815,6 +850,10 @@ onBeforeUnmount(() => {
     document.removeEventListener('keyup', handleGlobalKeyup, { capture: true })
     window.removeEventListener('blur', handleWindowBlur)
     window.removeEventListener('twicc:open-edit-project-dialog', openEditProjectDialog)
+    window.removeEventListener('twicc:open-session-move-dialog', openSessionMove)
+    window.removeEventListener('twicc:session-move-result', receiveSessionMove)
+    window.removeEventListener('twicc:ws-first-open', sessionMove.reconnect)
+    window.removeEventListener('twicc:ws-reconnected', sessionMove.reconnect)
     window.removeEventListener('twicc:open-worktree-dialog', openWorktreeDialog)
     window.removeEventListener('twicc:open-share-manager', openShareManager)
     window.removeEventListener('twicc:open-peers-manager', openPeersManager)
@@ -934,6 +973,7 @@ const toastTheme = computed(() => {
          — new or existing — (+ a draft session in it). Reachable from home, a
          project, or a session. -->
     <ProjectEditDialog ref="globalProjectEditRef" :project="globalEditingProject" />
+    <SessionMoveDialog v-if="sessionMove.state.session" :move="sessionMove" />
     <WorktreeDialog ref="worktreeDialogRef" @resolved="handleWorktreeResolved" />
     <!-- Shared-links manager (command palette: "Manage shared links"). -->
     <ShareManagerDialog :open="showShareManager" @close="showShareManager = false" />

@@ -5094,6 +5094,43 @@ export const useDataStore = defineStore('data', {
             this.recomputeVisualItems(sessionId)
         },
 
+        /** The gate still owns these payloads and refs. Only its original ticket can release them. */
+        retainMoveSends(sessionId, entries, phase) {
+            for (const entry of entries) {
+                if (entry.origin !== 'browser' || !entry.request_id) continue
+                this.setMoveSendFailure(sessionId, entry.request_id, {
+                    code: 'send_uncertain', messageKey: 'session.move.heldSnapshot',
+                })
+            }
+            // After a restart a volatile ticket can be gone. An explicit retry
+            // probes the original ID, including when its ACK was lost.
+            if (phase === 'targets') {
+                for (const failed of Object.values(this.localState.failedSends[sessionId] || {})) {
+                    if (failed.messageKey !== 'session.move.heldSnapshot' || retainsAsyncQuestionSend(failed)) continue
+                    if (!entries.some(entry => entry.request_id === failed.requestId && entry.origin === 'browser')) {
+                        this.setMoveSendFailure(sessionId, failed.requestId, {
+                            code: 'delivery_unconfirmed', messageKey: 'session.sendFailure.unconfirmed',
+                        })
+                    }
+                }
+            }
+        },
+
+        /** An audit may already have turned this same snapshot into a failed bubble. */
+        setMoveSendFailure(sessionId, requestId, info) {
+            if (this.failInflightSend(requestId, info)) return
+            const failed = this.getFailedSend(sessionId, requestId)
+            const reason = { messageKey: null, message: '', ui_message: null, ...info }
+            if (failed) {
+                if (failed.messageKey === reason.messageKey && failed.code === reason.code) return
+                Object.assign(failed, reason)
+                const content = getParsedContent(failed.item)
+                setParsedContent(failed.item, { ...content, failedSend: { ...content.failedSend, ...reason } })
+                this.recomputeVisualItems(sessionId)
+            }
+            updateInflightSend(requestId, { failed: reason }).catch(err => console.warn('Failed to persist move send status:', err))
+        },
+
         /**
          * Mark a question send that a reconcile answered `uncertain`: it is never
          * reconciled again, in this page or a later one. The backend reconciles

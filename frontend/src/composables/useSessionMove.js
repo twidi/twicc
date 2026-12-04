@@ -1,0 +1,301 @@
+import { computed, reactive } from 'vue'
+import { generateUUID } from '../utils/crypto.js'
+
+const storageKey = 'twicc.sessionMoves'
+const recoveryError = { ui_message: { key: 'backend.sessionMove.recovery' } }
+const changedError = { ui_message: { key: 'backend.sessionMove.changed' } }
+const offlineError = { ui_message: { key: 'session.move.offline' } }
+
+function initialState() {
+    return {
+        session: null, visible: false, phase: '', source: '', destination: '', targets: [],
+        preview: null, progress: null, challenge: null, error: null, choice: 'inherit',
+        propagation: false, held: [], releasing: '', owner: false, cancelling: false,
+    }
+}
+
+/** One controller per tab. Lookups are connection-bound. Operation receipts survive a reload. */
+export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = () => true }) {
+    const state = reactive(initialState())
+    let receipts = []
+    try {
+        const saved = JSON.parse(storage.getItem(storageKey))
+        if (Array.isArray(saved)) receipts = saved
+    } catch { /* An unavailable store also prevents submission below. */ }
+    const owned = new Set()
+    let lookup = '', releaseRequest = ''
+    const current = (sessionId = state.session?.id) => receipts.findLast(record => record.session_id === sessionId)
+
+    function persist(records) {
+        try {
+            storage.setItem(storageKey, JSON.stringify(records))
+            receipts = records
+            return true
+        } catch {
+            state.error = recoveryError
+            return false
+        }
+    }
+    function transmit(action, fields, requestId = generateUUID(), sessionId = state.session.id) {
+        const sent = send({ type: 'session_move_' + action, session_id: sessionId, request_id: requestId, ...fields })
+        if (!sent && state.visible && state.session.id === sessionId) state.error = offlineError
+        return sent
+    }
+    function fetchTargets() {
+        state.phase = 'loading'
+        state.preview = null
+        state.progress = null
+        lookup = generateUUID()
+        if (!transmit('targets', {}, lookup)) state.phase = 'unavailable'
+    }
+    function fetchPreview() {
+        state.phase = 'previewing'
+        state.preview = null
+        lookup = generateUUID()
+        if (!transmit('preview', { destination_id: state.destination }, lookup)) state.phase = 'unavailable'
+    }
+    function selectDestination(id) {
+        if (current() || state.releasing || !state.targets.includes(id) || !isEligible(id)) return
+        state.destination = id
+        state.challenge = null
+        state.error = null
+        fetchPreview()
+    }
+    function checkStatus(record = current()) {
+        if (!record) return
+        if (state.visible && state.session.id === record.session_id) {
+            state.phase = 'checking'
+            state.preview = state.progress = null
+            state.destination = record.destination_id
+            state.owner = owned.has(record.request_id)
+        }
+        transmit('status', { destination_id: record.destination_id, receipt: record.receipt }, record.request_id, record.session_id)
+    }
+    function open(session) {
+        if (state.visible) return
+        Object.assign(state, initialState(), { visible: true, session, source: session.project_id })
+        lookup = releaseRequest = ''
+        if (current()) checkStatus()
+        else fetchTargets()
+    }
+    function disconnect() {
+        // A new connection can subscribe to progress, but cannot cancel another connection's wait.
+        owned.clear()
+        state.owner = state.cancelling = false
+        state.challenge = state.preview = state.progress = null
+        state.releasing = releaseRequest = lookup = ''
+        if (state.visible) {
+            state.phase = current() ? 'checking' : 'unavailable'
+            state.error = offlineError
+        }
+    }
+    function reconnect() {
+        disconnect()
+        for (const id of new Set(receipts.map(record => record.session_id))) {
+            if (!state.visible || id !== state.session.id) checkStatus(current(id))
+        }
+        if (state.visible) {
+            state.error = null
+            // The socket stores one policy offer. Request the visible session last.
+            if (current()) checkStatus()
+            else fetchTargets()
+        }
+    }
+    function rowChanged(projectId) {
+        if (!projectId || !state.visible || projectId === state.source) return
+        if (current()) {
+            if (state.phase === 'awaiting_observation' && state.progress?.settled) checkStatus()
+            return
+        }
+        state.source = projectId
+        state.destination = ''
+        state.challenge = null
+        state.error = changedError
+        fetchTargets()
+    }
+    function destinationChanged() {
+        if (!state.visible || !['ready', 'previewing'].includes(state.phase)) return
+        state.challenge = null
+        state.error = changedError
+        fetchTargets()
+    }
+    function setPreview(preview) {
+        if (preview.destination_id !== state.destination) return
+        if (preview.source_id !== state.source) {
+            rowChanged(preview.source_id)
+            return
+        }
+        if (state.challenge && preview.destination_trust.state !== true) {
+            state.challenge = null
+            state.error = changedError
+        }
+        state.phase = 'ready'
+        state.preview = preview
+        state.choice = preview.trusted == null ? 'inherit' : preview.trusted ? 'trusted' : 'untrusted'
+        state.propagation = preview.propagation ?? false
+    }
+    const showTrustFields = computed(() => !!state.preview?.allows_edit && !state.challenge?.challenge_id)
+    const trustNotice = computed(() => {
+        const preview = state.preview
+        if (!preview) return null
+        if (preview.destination_trust.state === true) return preview.source_trust.state === true ? null : 'enterTrusted'
+        if (!showTrustFields.value) return null
+        return preview.provider === 'claude_code' ? 'requiresTrust' : 'leaveTrusted'
+    })
+    const canSubmit = computed(() => {
+        if (!state.visible || state.releasing || state.cancelling) return false
+        if (state.phase === 'awaiting_observation') return !!state.progress?.can_reconcile
+        const preview = state.preview
+        if (state.phase !== 'ready' || !preview || !isEligible(state.destination)) return false
+        if (preview.provider !== 'claude_code') return true
+        if (!showTrustFields.value) return preview.destination_trust.state === true
+        return state.choice === 'inherit' ? preview.inherited_trust.state === true : state.choice === 'trusted'
+    })
+    function submit() {
+        if (!canSubmit.value) return
+        const repair = state.phase === 'awaiting_observation'
+        const preview = state.preview
+        const fields = repair
+            ? { destination_id: state.destination, reconciliation_id: state.progress.reconciliation_id,
+                confirm_policy: true, after_turn: state.progress.busy }
+            : { preview_id: preview.preview_id, after_turn: preview.busy }
+        if (state.challenge?.challenge_id && !repair) fields.challenge_id = state.challenge.challenge_id
+        else if (showTrustFields.value && !repair) {
+            const trusted = state.choice === 'inherit' ? null : state.choice === 'trusted'
+            if (trusted !== preview.trusted || (trusted !== null && state.propagation !== !!preview.propagation)) {
+                fields.edit = trusted === null ? { trusted } : { trusted, propagation: state.propagation }
+            }
+        }
+        const bytes = crypto.getRandomValues(new Uint8Array(32))
+        const receipt = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+        const record = { session_id: state.session.id, destination_id: state.destination, request_id: generateUUID(), receipt }
+        // Keep the original confirmation proof until a policy-only repair succeeds.
+        const previous = receipts
+        if (!persist([...receipts, record])) return
+        if (!transmit(repair ? 'reconcile' : 'start', { ...fields, receipt }, record.request_id)) {
+            persist(previous)
+            return
+        }
+        owned.add(record.request_id)
+        state.owner = true
+        state.phase = 'starting'
+        state.error = state.challenge = state.progress = null
+        state.preview = null
+        lookup = ''
+    }
+    function dismiss() {
+        state.visible = false
+        state.challenge = null
+        state.preview = null
+        lookup = releaseRequest = ''
+    }
+    function cancel() {
+        if (!state.visible || state.cancelling) return
+        const record = current()
+        if (record && state.owner && ['starting', 'waiting', 'checking'].includes(state.phase)) {
+            state.cancelling = transmit('cancel', {}, record.request_id)
+            return
+        }
+        if (!record && lookup && ['ready', 'previewing'].includes(state.phase)) transmit('cancel', {}, lookup)
+        dismiss()
+    }
+    function releaseSend(ticketId, projectId) {
+        if (current() || state.releasing || !projectId || !state.held.some(entry => entry.ticket_id === ticketId)) return
+        releaseRequest = generateUUID()
+        if (transmit('release_send', { ticket_id: ticketId, project_id: projectId }, releaseRequest)) state.releasing = ticketId
+    }
+    function applyHeld(frame) {
+        if (!Array.isArray(frame.held_sends)) return
+        onHeld(frame.session_id, frame.held_sends, frame.phase)
+        if (state.visible && frame.session_id === state.session.id) state.held = frame.held_sends
+    }
+    function receiveMoveResult(frame) {
+        if (frame.type !== 'session_move_result') return
+        const active = state.visible && state.session?.id === frame.session_id
+        if (active && frame.request_id === releaseRequest) {
+            releaseRequest = state.releasing = ''
+            if (frame.phase === 'released') applyHeld(frame)
+            else {
+                state.error = frame
+                fetchTargets()
+            }
+            return
+        }
+        if (active && frame.request_id === lookup) {
+            if (frame.phase === 'targets') {
+                applyHeld(frame)
+                if (state.source !== frame.source_id) {
+                    state.destination = ''
+                    state.error = changedError
+                }
+                state.source = frame.source_id
+                state.targets = frame.target_ids
+                state.phase = 'choosing'
+                if (state.targets.includes(state.destination) && isEligible(state.destination)) fetchPreview()
+                else state.destination = ''
+            } else if (frame.phase === 'preview') setPreview(frame)
+            else if (frame.phase === 'failed') {
+                state.error = frame
+                if (frame.code === 'invalid_target') {
+                    state.destination = ''
+                    fetchTargets()
+                } else state.phase = 'unavailable'
+            }
+            return
+        }
+        const record = current(frame.session_id)
+        if (!record || frame.request_id !== record.request_id || (frame.destination_id && frame.destination_id !== record.destination_id)) return
+        applyHeld(frame)
+        if (frame.phase === 'succeeded') {
+            persist(receipts.filter(item => item.session_id !== frame.session_id))
+            owned.delete(record.request_id)
+            if (active) dismiss()
+            onSuccess(record.destination_id, record.session_id)
+            return
+        }
+        if (['waiting', 'moving', 'awaiting_observation'].includes(frame.phase)) {
+            if (frame.phase !== 'waiting') owned.delete(record.request_id)
+            if (active) {
+                state.phase = frame.phase
+                state.progress = frame
+                state.owner = owned.has(record.request_id)
+                if (frame.phase !== 'waiting') state.cancelling = false
+            }
+            return
+        }
+        if (!['changed', 'failed', 'needs_trust', 'cancelled'].includes(frame.phase)) return
+        // A status lookup can fail without learning the outcome.
+        if (frame.code === 'move_recovery_unavailable' && !frame.destination_id) {
+            if (active) {
+                state.phase = 'checking'
+                state.error = frame
+            }
+            return
+        }
+        // A tab can reconnect before the sidebar is opened. Let the user
+        // recover a terminal failure and its selected destination on opening.
+        if (!active) return
+        persist(receipts.filter(item => item.request_id !== record.request_id))
+        owned.delete(record.request_id)
+        const cancelledHere = state.cancelling && frame.phase === 'cancelled'
+        state.owner = state.cancelling = false
+        state.progress = null
+        if (cancelledHere && !current()) {
+            dismiss()
+            return
+        }
+        state.error = frame
+        if (current()) checkStatus()
+        else if (frame.phase === 'needs_trust') {
+            state.challenge = frame
+            if (frame.challenge_id) fetchPreview()
+            else fetchTargets()
+        } else if (frame.preview) {
+            lookup = frame.request_id
+            setPreview(frame.preview)
+        } else fetchTargets()
+    }
+
+    return reactive({ state, showTrustFields, trustNotice, canSubmit, open, selectDestination, submit, cancel, receiveMoveResult,
+        dismiss, checkStatus, disconnect, reconnect, rowChanged, destinationChanged, releaseSend, refresh: fetchTargets })
+}

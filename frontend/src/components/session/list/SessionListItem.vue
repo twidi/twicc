@@ -719,6 +719,12 @@ const showTreeDetachEntry = computed(() =>
 const showRemoveSidebarParentEntry = computed(() =>
     props.linkSource && isGroupingSession.value
     && (props.session.sidebar_parent_id != null || !!props.session.sidebar_tree_root))
+const showMoveEntry = computed(() => {
+    const s = props.session
+    return s.type === 'session' && !s.parent_session_id && !s.draft && !s.ephemeral
+        && !s.stale && !s.unavailable_reason && ['claude_code', 'codex'].includes(s.provider)
+        && store.isProviderAvailable(s.provider)
+})
 
 /**
  * Handle dropdown menu selection for a session.
@@ -739,6 +745,12 @@ function handleMenuSelect(event) {
         window.dispatchEvent(new CustomEvent('twicc:open-edit-project-dialog', {
             detail: { projectId: session.project_id },
         }))
+        return
+    }
+    if (action === 'move-session') {
+        if (showMoveEntry.value && !session.hybrid) {
+            window.dispatchEvent(new CustomEvent('twicc:open-session-move-dialog', { detail: { sessionId: session.id } }))
+        }
         return
     }
     if (session.ephemeral && !session.draft) {
@@ -1119,12 +1131,9 @@ function handleMenuSelect(event) {
                     {{ $t('session.actions.discard') }}
                 </wa-dropdown-item>
             </template>
-            <!-- Project actions, last: they leave the session untouched. Offered
-                 on every session, whatever its state — and something always
-                 precedes them (Rename, or the danger block for an ephemeral
-                 session), so the divider is unconditional. -->
+            <!-- Edit project is available even for a draft or an ephemeral session. -->
             <wa-divider></wa-divider>
-            <wa-dropdown-item value="edit-project">
+            <wa-dropdown-item value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 <!-- The project is named with the same badge as everywhere else
                      (color dot / icon, and the main repo ▸ folder pair when the
@@ -1138,11 +1147,17 @@ function handleMenuSelect(event) {
                     </span>
                 </span>
             </wa-dropdown-item>
+            <wa-dropdown-item v-if="showMoveEntry" value="move-session" :disabled="session.hybrid">
+                <wa-icon slot="icon" name="folder-tree"></wa-icon>
+                {{ $t('session.move.action') }}
+                <small v-if="session.hybrid" :id="rowId('move-disabled')" class="move-disabled">{{ $t('session.move.hybrid') }}</small>
+            </wa-dropdown-item>
         </LazyRowMenu>
     </div>
 </template>
 
 <style scoped>
+.move-disabled { display: block; white-space: normal; }
 .session-item--touch-selectable {
     -webkit-touch-callout: none;
     user-select: none;
