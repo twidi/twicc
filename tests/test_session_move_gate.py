@@ -99,7 +99,9 @@ async def test_settings_recheck_waits_for_confirmed_location_without_a_send(live
     assert await gate.confirm_location(retry, "destination", policy_confirmed=True)
     latest.assert_not_called()
     await gate.finish(retry, "success")
-    latest.assert_called_once_with()
+    latest.assert_called_once()
+    shutdown, = latest.call_args.args
+    assert not shutdown.is_set()
     recheck.assert_not_called()
 
 

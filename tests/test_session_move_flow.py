@@ -15,6 +15,7 @@ from tests.test_session_move_socket import Browser
 from tests.test_session_move_targets import project
 from twicc import paths, search
 from twicc.agent import registry, session_move_gate as gate
+from twicc.agent.send_lanes import send_lane
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionItem, TimelineEvent, TimelineKind
@@ -220,6 +221,29 @@ async def test_missing_worktree_retains_input_until_explicit_source_release(flow
     await ack(f)
     assert f.turns == [(f.sid, f.src.directory, "next turn")]
     assert await events(f) == 0
+
+
+async def test_shutdown_skips_scheduled_idle_settings_recheck(flow):
+    f = flow
+    f.agent._set_state(AgentState.ASSISTANT_TURN)
+    await f.agent._notify_state_change()
+    await start(f, after_turn=True)
+    await f.owner.result("waiting")
+    await Session.objects.filter(pk=f.sid).aupdate(selected_model="haiku")
+    f.client.set_model = AsyncMock()
+
+    async with send_lane(f.sid):
+        f.agent._set_state(AgentState.USER_TURN)
+        await f.agent._notify_state_change()
+        await f.owner.result("awaiting_observation")
+        await observe(f)
+        await f.owner.result("succeeded")
+        # No user input owns the gate. The completed move already scheduled its idle check.
+        recheck, = (task for task in f.agent._lane_tasks if task.get_name() == f"move-pending-settings-{f.sid}")
+        assert not recheck.done()
+        gate.shutdown()
+    await asyncio.wait_for(recheck, 2)
+    f.client.set_model.assert_not_awaited()
 
 
 async def test_cancel_wait_sends_in_source(flow):

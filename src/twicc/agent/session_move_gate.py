@@ -79,7 +79,7 @@ class _Session:
     tickets: list[Ticket] = field(default_factory=list)
     admitting: Ticket | None = None
     maintenance: int = 0
-    deferred_maintenance: Callable[[], None] | None = None
+    deferred_maintenance: Callable[[asyncio.Event], None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     failed: bool = False
     shutting_down: bool = False
@@ -100,9 +100,11 @@ class _Session:
                 and all(ticket.retained for ticket in self.tickets)):
             schedule = self.deferred_maintenance
             self.deferred_maintenance = None
-            schedule()
+            schedule(_maintenance_shutdown)
 
 
+# A scheduled settings check can outlive its idle session slot while it waits for the send lane.
+_maintenance_shutdown = asyncio.Event()
 _sessions: dict[str, _Session] = {}
 _active: ContextVar = ContextVar("move_send_admission", default=None)
 
@@ -418,6 +420,9 @@ async def release_provider_admission(session_id):
 
 def shutdown():
     """Wake parked callers before drop watchers and transports shut down."""
+    global _maintenance_shutdown
+    _maintenance_shutdown.set()
+    _maintenance_shutdown = asyncio.Event()
     for slot in tuple(_sessions.values()):
         slot.shutting_down = True
         slot.deferred_maintenance = None

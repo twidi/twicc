@@ -1979,15 +1979,16 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         return f"deferred-settings-{agent.session_id}-{id(agent)}"
 
     async def _apply_pending_settings(self, agent: ClaudeCodeAgent) -> None:
-        async def recheck():
+        async def recheck(shutdown):
             async with send_lane(agent.session_id), self._lock:
-                if self.get_live_agent(agent.session_id) is agent and agent.state == AgentState.USER_TURN:
+                if (not shutdown.is_set() and self.get_live_agent(agent.session_id) is agent
+                        and agent.state == AgentState.USER_TURN):
                     # Re-enter admission in case a new move won the lane.
                     await self._apply_pending_settings(agent)
 
-        def schedule_recheck():
+        def schedule_recheck(shutdown):
             if self.get_live_agent(agent.session_id) is agent:
-                agent._spawn(recheck(), name=f"move-pending-settings-{agent.session_id}")
+                agent._spawn(recheck(shutdown), name=f"move-pending-settings-{agent.session_id}")
 
         with session_move_gate.maintenance_admission(agent.session_id, when_ready=schedule_recheck) as admitted:
             if admitted:
