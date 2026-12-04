@@ -168,12 +168,37 @@ test('missing parent directory still groups a valid child', context => {
     assert.deepEqual(selectableIds(view.root), ['priority', 'child'])
 })
 
+for (const parentIds of [['destination', 'source'], ['source', 'destination']]) {
+    test(`move rows retain both project IDs for one path with ${parentIds[0]} first`, context => {
+        const projects = index([
+            ...parentIds.map(id => project(id, { name: null, directory: '/dev/répertoire' })),
+            worktree('child', 'source'),
+        ])
+        const options = moveProjectOptions(projects, ['destination', 'child'])
+        const view = picker(projects, options)
+        context.after(view.unmount)
+
+        assert.deepEqual(selectableIds(view.root).sort(), ['child', 'destination'])
+        const optionRows = rows(view.root, 'wa-option')
+        const source = optionRows.findIndex(row => row.props.value === 'source')
+        assert.equal(optionRows[source].props.disabled, true)
+        assert.equal(optionRows[source + 1].props.class, 'worktrees-header-option')
+        assert.equal(optionRows[source + 2].props.value, 'child')
+        assert.equal(optionRows[source + 2].props.label, 'répertoire / child')
+
+        const folder = optionRows.findIndex(row => row.props.class === 'tree-folder-option')
+        assert.equal(optionRows[folder + 1].props.value, parentIds[1])
+        assert.equal(optionRows.filter(row => row.props.value === parentIds[1]).length, 1)
+    })
+}
+
 test('ordinary target selector callers keep selectable parents and worktrees', context => {
     const projects = index([
-        project('second'), project('first'), project('tree', { name: null }),
+        project('second'), project('first'),
+        project('duplicate', { name: null, directory: '/dev/tree' }), project('tree', { name: null }),
         worktree('child', 'tree'), project('old', { worktree_of: 'tree', archived: true }),
     ])
-    const view = picker(projects, { projects: [projects.second, projects.first, projects.tree] })
+    const view = picker(projects, { projects: [projects.second, projects.first, projects.duplicate, projects.tree] })
     context.after(view.unmount)
     assert.deepEqual(selectableIds(view.root), ['second', 'first', 'tree', 'child'])
     assert.equal(rows(view.root, 'wa-option').some(row => row.props.class === 'section-header-option'), false)

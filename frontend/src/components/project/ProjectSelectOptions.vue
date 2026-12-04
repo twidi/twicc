@@ -82,16 +82,20 @@ const projectsForDefaultSplit = computed(() =>
     hasPriority.value ? prioritySplit.value.others : props.projects
 )
 
-// An unnamed grouping parent with no directory has no place in the path tree.
-// Render it with the same badge and fallback label as the other flat rows.
-const namedProjects = computed(() => projectsForDefaultSplit.value.filter(p =>
-    p.name !== null || (!p.directory && props.disabledProjectIds?.has(p.id))
-))
-
 const flatTree = computed(() => {
     const unnamed = projectsForDefaultSplit.value.filter(p => p.name === null)
     const roots = buildProjectTree(unnamed)
     return flattenProjectTree(roots)
+})
+
+const namedProjects = computed(() => {
+    const projects = projectsForDefaultSplit.value
+    if (!props.disabledProjectIds) return projects.filter(p => p.name !== null)
+
+    // Move rows can share a path or have no directory. Keep rows omitted by
+    // the path tree in the flat section so their targets remain available.
+    const treeProjectIds = new Set(flatTree.value.filter(item => !item.isFolder).map(item => item.project.id))
+    return projects.filter(p => !treeProjectIds.has(p.id))
 })
 </script>
 
@@ -126,7 +130,7 @@ const flatTree = computed(() => {
         </template>
     </template>
 
-    <!-- Named projects -->
+    <!-- Named projects and move rows omitted by the path tree -->
     <template v-for="p in namedProjects" :key="p.id">
         <wa-option
             :value="p.id"
