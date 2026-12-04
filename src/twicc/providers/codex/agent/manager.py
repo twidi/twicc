@@ -318,6 +318,14 @@ class CodexAgentManager(BaseAgentManager):
         ``SendDeliveryError`` and nothing is sent.
         """
 
+        from twicc.agent.session_move_gate import before_provider_admission, current_ticket
+
+        ticket = current_ticket(session_id)
+        if ticket and ticket.moved and ticket.permission_mode is not None:
+            # The incoming settings snapshot predates the move. Keep the
+            # effective source/destination floor negotiated on this thread.
+            settings = settings._replace(permission_mode=ticket.permission_mode)
+
         # A send with content means someone took over: drop any auto-resume
         # series (design 2026-12-02 §4.6). A settings-only send (empty text)
         # keeps it; the fire passes ``keep_auto_resume``.
@@ -328,6 +336,7 @@ class CodexAgentManager(BaseAgentManager):
         completion_kwargs = {}
         input_admission = {"entered": False}
         await self._wait_for_rehome_stop(session_id)
+        before_provider_admission(session_id)
         staged_agent = self._agents.get(session_id)
         has_input = (parse_hardcoded_command(text) is None and (
             bool(text) or bool(images) or bool(isinstance(async_questions, dict) and async_questions.get("answers"))
@@ -351,6 +360,8 @@ class CodexAgentManager(BaseAgentManager):
                 self._refuse_attachments_with_command(text)
                 content = await self._commit_attachment_plan(attachment_plan, session_id=session_id, text=text)
             async with self._send_lock(session_id, gate_for(session_id)):
+                if content is None:
+                    before_provider_admission(session_id)
                 delivered = await self._send_to_session_under_gate(
                     session_id,
                     project_id,

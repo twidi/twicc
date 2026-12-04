@@ -8,6 +8,7 @@ import orjson
 from asgiref.sync import sync_to_async
 
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
+from twicc.agent.session_move_gate import note_move_permission
 from twicc.core.enums import Provider
 from twicc.core.models import Session
 from twicc.core.services.session_move_targets import MoveTarget
@@ -92,6 +93,7 @@ async def _update_loaded_policy(
         if location != ("source" if change_cwd else "destination"):
             return ProviderMoveResult("uncertain")
         mode = await _destination_mode(await agent._effective_permission_mode(), trusted)
+        note_move_permission(target.session_id, mode)
         overrides = resolve_codex_turn_overrides(mode, agent._work_dirs)
         params = overrides._asdict()
         if change_cwd:
@@ -136,6 +138,7 @@ async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effectiv
             return ProviderMoveResult("uncertain")
         settings = await sync_to_async(_saved_settings)(target)
         mode = await _destination_mode(settings.permission_mode, effective_trust)
+        note_move_permission(target.session_id, mode)
         policy = resolve_codex_policy(mode)
         config = await make_codex_config(cwd=cwd, disable_async_questions=True, use_agent_launcher=True)
         codex = TwiccAsyncCodex(config=config)

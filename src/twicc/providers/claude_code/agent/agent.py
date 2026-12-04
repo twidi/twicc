@@ -68,6 +68,7 @@ from twicc.providers.stop_errors import claude_resume_blocked, claude_stop_error
 from twicc.server_env import strip_django_settings_env
 
 from .elicitation import attach_elicitation_handler, make_elicitation_pending_request
+from .move_boundary import MoveBoundary
 from .permissions import (
     extract_claude_tool_paths,
     maybe_update_plan_file,
@@ -323,6 +324,7 @@ class ClaudeCodeAgent(BaseAgent):
                 Receives (session_id, cron_id).
         """
         super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        self._move_boundary = MoveBoundary()
         # The only provider with ``command_lifecycle``: keep in-flight delivery uuids (turn triggers spec §6).
         self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
 
@@ -1196,18 +1198,24 @@ class ClaudeCodeAgent(BaseAgent):
 
         self._state_change_callback = on_state_change
         completion_token = completion_token or str(uuid.uuid4())
+        from twicc.agent.session_move_gate import current_ticket
+
+        ticket = current_ticket(self.session_id)
+        native_uuid = str(uuid.uuid4()) if ticket and ticket.native else completion_token
+        if native_uuid != completion_token:
+            self._withdrawn_receipts.add(completion_token)
         # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
         delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(prompt, content, images, documents)
         self._turn_trigger_note_delivery(
-            completion_token, delivered_text, attachment_count=attachment_count,
-            source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
+            native_uuid, delivered_text, attachment_count=attachment_count,
+            source_ref=NativeMessageRef("claude_uuid", native_uuid)._asdict(),
         )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
         if not prompt.lstrip().startswith("/"):
             self._timeline_capture_input(completion_token, content.user_text if content is not None else prompt)
             self._completion_input_pending(completion_token)
-            self._timeline_reserve_input(completion_token, NativeMessageRef("claude_uuid", completion_token))
+            self._timeline_reserve_input(completion_token, NativeMessageRef("claude_uuid", native_uuid))
         self._note_external_send()
         self._open_main_turn()
 
@@ -1503,7 +1511,7 @@ class ClaudeCodeAgent(BaseAgent):
 
             # Build query prompt as async generator (streaming mode)
             query_prompt = await self._build_query_prompt(
-                prompt, images, documents, content=content, message_uuid=completion_token,
+                prompt, images, documents, content=content, message_uuid=native_uuid,
             )
             self.handoff_attempted = True
             await self._client.query(query_prompt)
@@ -2492,6 +2500,40 @@ class ClaudeCodeAgent(BaseAgent):
                     context_max=settings.context_max,
                 )
 
+    async def withdraw_move_receipt(self, delivery):
+        """Keep an issued wait token pending until its redelivery is durably bound."""
+        from twicc.core.models import LogicalTurnInput
+        from twicc.providers.db_writer import run_under_db_write_lock
+
+        token = delivery.logical_id
+        item = self._completion_inputs.pop(token, None)
+        if item is None:
+            return
+        delivery.kwargs["completion_cursor"] = item.admission_cursor
+        self._completion_durable_inputs.pop(token, None)
+        ref = self._timeline_input_refs.pop(token, None)
+        refs = self._timeline_message_refs.get(item.turn_id, [])
+        if ref in refs:
+            refs.remove(ref)
+        if self._timeline_start_refs.get(item.turn_id) == ref:
+            self._timeline_start_refs.pop(item.turn_id, None)
+        if item.turn_id and self._completion_persist_callback is not None:
+            await run_under_db_write_lock(lambda: LogicalTurnInput.objects.filter(
+                pk=token, turn_id=item.turn_id, turn__session_id=self.session_id,
+            ).aupdate(status="pending"))
+
+    def capture_move_boundary(self):
+        return dict(self._move_boundary.pending)
+
+    async def prepare_move_boundary(self, reservation):
+        await self._move_boundary.withdraw(self, reservation)
+
+    def verify_move_boundary(self, reservation):
+        from twicc.agent.session_move_gate import GateError
+
+        if any(delivery.absorbed is False for delivery in reservation.boundary.values()):
+            raise GateError("move_changed")
+
     async def send(
         self,
         text: str,
@@ -2536,11 +2578,17 @@ class ClaudeCodeAgent(BaseAgent):
             ))
 
         completion_token = completion_token or str(uuid.uuid4())
+        from twicc.agent.session_move_gate import current_ticket
+
+        ticket = current_ticket(self.session_id)
+        native_uuid = str(uuid.uuid4()) if ticket and ticket.native else completion_token
+        if native_uuid != completion_token:
+            self._withdrawn_receipts.add(completion_token)
         # Before any await: its ``command_lifecycle`` started must find it noted (turn triggers spec §6).
         delivered_text, attachment_count = self._turn_trigger_delivery_text_and_count(text, content, images, documents)
         self._turn_trigger_note_delivery(
-            completion_token, delivered_text, shell_notice=shell_notice, attachment_count=attachment_count,
-            source_ref=NativeMessageRef("claude_uuid", completion_token)._asdict(),
+            native_uuid, delivered_text, shell_notice=shell_notice, attachment_count=attachment_count,
+            source_ref=NativeMessageRef("claude_uuid", native_uuid)._asdict(),
         )
         if completion_cursor is not None:
             self._completion_source_floor = completion_cursor
@@ -2549,7 +2597,11 @@ class ClaudeCodeAgent(BaseAgent):
         if not shell_notice and not text.lstrip().startswith("/"):
             self._timeline_capture_input(completion_token, content.user_text if content is not None else text)
             self._completion_input_pending(completion_token)
-            self._timeline_reserve_input(completion_token, NativeMessageRef("claude_uuid", completion_token))
+            self._timeline_reserve_input(completion_token, NativeMessageRef("claude_uuid", native_uuid))
+        if self.state == AgentState.ASSISTANT_TURN:
+            self._move_boundary.note(self.session_id, native_uuid, completion_token, {
+                "text": text, "images": images, "documents": documents, "content": content,
+            })
         if not shell_notice:
             self._note_external_send(lift_approve_block=not keep_approve_block)
         self._open_main_turn()
@@ -2570,7 +2622,7 @@ class ClaudeCodeAgent(BaseAgent):
 
             # Build query prompt as async generator (streaming mode)
             query_prompt = await self._build_query_prompt(
-                text, images, documents, content=content, message_uuid=completion_token,
+                text, images, documents, content=content, message_uuid=native_uuid,
             )
             await self._client.query(query_prompt)
             self._completion_input_settled(completion_token, "accepted")
@@ -2977,6 +3029,9 @@ class ClaudeCodeAgent(BaseAgent):
                     return
 
                 if isinstance(msg, ResultMessage):
+                    self._move_boundary.result(msg)
+                    from twicc.agent.session_move_gate import state_changed
+                    state_changed(self.session_id)
                     # The error of the turn this result closes; the next turn starts without one.
                     root_error, last_root_error = last_root_error, None
                     if getattr(self, "ephemeral", False):

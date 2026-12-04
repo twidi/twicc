@@ -365,3 +365,93 @@ async def test_control_only_adapter_moves_removed_source_into_git_worktree(tmp_p
         assert len(model_endpoint.calls) == before
     finally:
         provider_homes.reset_cache()
+
+
+@pytest.mark.asyncio
+async def test_gate_withdraws_and_redelivers_the_same_logical_send(tmp_path, claude, model_endpoint, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from twicc import provider_homes
+    from twicc.agent import session_move_gate as gate
+    from twicc.agent.states import AgentState
+    from twicc.core.enums import Provider
+    from twicc.providers.claude_code import session_move
+    from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
+    from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
+    from twicc.providers.claude_code.agent.sdk_logger import patch_client
+    from twicc.providers.helpers import AgentSettings
+
+    provider_homes.reset_cache()
+    try:
+        async with claude(tmp_path / "source") as client:
+            await client.query("SEED")
+            (await model_endpoint.next_call()).reply()
+            target = session_move_provider_helpers.target_for(tmp_path, Provider.CLAUDE_CODE, (await result(client)).session_id)
+            sid = target.session_id
+            agent = ClaudeCodeAgent(sid, target.source_id, target.source_directory, AgentSettings(),
+                                    AsyncMock(), AsyncMock(), AsyncMock())
+            agent._client = client
+            agent._set_state(AgentState.USER_TURN)
+            agent._broadcast_stream_event = AsyncMock()
+            agent._reconcile_context = AsyncMock()
+            monkeypatch.setattr(gate, "_live_agent", lambda _: agent)
+            patch_client(client, sid)
+            results = asyncio.Queue()
+            messages = client.receive_messages
+
+            async def stream():
+                async for msg in messages():
+                    yield msg
+                    if isinstance(msg, ResultMessage):
+                        results.put_nowait(msg)
+
+            monkeypatch.setattr(client, "receive_messages", stream)
+
+            # Use the normal agent reader with a deterministic persistence boundary.
+            async def confirm(agent, candidate):
+                if agent.completion_controller.claim_due(candidate, asyncio.get_running_loop().time()):
+                    agent._set_state(AgentState.USER_TURN)
+                    gate.state_changed(sid)
+            agent._completion_confirm_callback = confirm
+            replayed = []
+            async def redeliver(session_id, kwargs, token):
+                replayed.append((session_id, token))
+                return await agent.send(kwargs["text"], completion_token=token)
+            monkeypatch.setattr(get_claude_code_agent_manager(), "_send_saved_content", redeliver)
+            reader = asyncio.create_task(agent._run_message_loop())
+            try:
+                current, queued = str(uuid4()), str(uuid4())
+                assert await agent.send("CURRENT_GATE_MARKER", completion_token=current)
+                first = await model_endpoint.next_call()
+                async with gate.send_admission(sid, origin="browser", request_id="browser-request"):
+                    assert await agent.send("QUEUED_GATE_MARKER", completion_token=queued)
+                move_request = gate.reserve(sid, "move")
+                ready = asyncio.create_task(gate.wait_until_movable(move_request))
+                async with asyncio.timeout(5):
+                    while queued in agent._move_boundary.pending:
+                        await asyncio.sleep(.01)
+                source = await pwd(model_endpoint, first, tmp_path / "source")
+                assert b"QUEUED_GATE_MARKER" not in orjson.dumps(source.body)
+                source.reply()
+                assert (await asyncio.wait_for(results.get(), 5)).user_message_uuids == [current]
+                assert await asyncio.wait_for(ready, 10) is agent
+                assert (await session_move.move_session(target, agent, effective_trust=True)).kind == "applied"
+                await gate.finish(move_request, "success")
+                next_input = await model_endpoint.next_call()
+                assert orjson.dumps(next_input.body["messages"]).count(b"QUEUED_GATE_MARKER") == 1
+                output = await pwd(model_endpoint, next_input, tmp_path / "destination")
+                output.reply()
+                final = await asyncio.wait_for(results.get(), 5)
+                if final.num_turns == 0:
+                    final = await asyncio.wait_for(results.get(), 5)
+                delivered_uuid, = final.user_message_uuids
+                assert delivered_uuid not in {current, queued}
+                assert replayed == [(sid, queued)]
+                assert agent._timeline_input_refs[queued].native_id == delivered_uuid
+            finally:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+                agent._cancel_completion_timer()
+                agent._request_lane_close()
+    finally:
+        provider_homes.reset_cache()

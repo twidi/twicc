@@ -1030,3 +1030,38 @@ def test_legacy_parked_send_has_no_release(parked, monkeypatch):
     assert "on_delivered" not in manager._start_kwargs
     assert "content" not in manager._start_kwargs
     assert parked.released == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_move_failure_reconnect_and_retry_delivers_original_refs_once(ws, monkeypatch):
+    from twicc.agent import session_move_gate as gate
+
+    monkeypatch.setattr(gate, "_live_agent", lambda _: None)
+    lookup = AsyncMock(side_effect=lambda project: f"/{project}")
+    monkeypatch.setattr(asgi, "get_project_directory", lookup)
+    monkeypatch.setattr(asgi, "get_session_project_id", lambda _: "destination")
+
+    async def scenario():
+        move = gate.reserve(SESSION_ID, "move", destination_project_id="destination")
+        frame = ws.frame(request_id="reconnecting-request")
+        await ws.consumer._handle_send_message(frame)
+        await gate.finish(move, "failed")
+        held, = gate.held_sends(SESSION_ID)
+        assert held["request_id"] == frame["request_id"]
+        reconnect = WSConsumer()
+        reconnect.send_json = AsyncMock()
+        await reconnect._run_send_message(SESSION_ID, frame)
+        assert reconnect.send_json.await_args.args[0]["code"] == "move_send_retained"
+        assert not ws.frames and not ws.plan_calls and not ws.released
+        retry = gate.reserve(SESSION_ID, "retry", destination_project_id="destination")
+        assert await gate.wait_until_movable(retry) is None
+        await gate.finish(retry, "success")
+        await _drain()
+        await reconnect._run_send_message(SESSION_ID, frame)
+        assert reconnect.send_json.await_args.args[0]["type"] == "send_ack"
+        assert len(ws.manager.calls) == 1
+        assert ws.manager.calls[0].kwargs["attachment_plan"] == _plan()
+        assert ws.released == [REFS]
+        lookup.assert_awaited_once_with("destination")
+
+    asyncio.run(scenario())

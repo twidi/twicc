@@ -381,3 +381,70 @@ async def test_cold_trusted_destination_preserves_inherited_source_floor(tmp_pat
         assert len(model_endpoint.calls) == before
     finally:
         provider_homes.reset_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("outcome", ["success", "failed", "cancelled", "cleared"])
+async def test_gate_pauses_and_restores_exact_native_goal(tmp_path, codex, model_endpoint, monkeypatch, outcome):
+    from twicc.agent import session_move_gate as gate
+    from twicc.agent.states import AgentState
+    from twicc.core.enums import Provider
+    from twicc.providers.codex import session_move
+    from twicc.providers.codex.agent.agent import CodexAgent
+    from twicc.providers.helpers import AgentSettings
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    async with codex() as client:
+        thread = await client.thread_start_with_policy(cwd=str(source))
+        target = session_move_provider_helpers.target_for(tmp_path, Provider.CODEX, thread.id)
+        agent = CodexAgent(thread.id, target.source_id, str(source), AgentSettings(permission_mode="auto"),
+                           client, thread, work_dirs=[])
+        agent._set_state(AgentState.ASSISTANT_TURN)
+        monkeypatch.setattr(gate, "_live_agent", lambda _: agent)
+        try:
+            original = await goal_status(client, thread, objective="Check the current directory.", origin="user",
+                                         tokenBudget=50000)
+            held_turn = await model_endpoint.next_call()
+            request = gate.reserve(thread.id, "move", destination_project_id=target.destination_id)
+            waiting = asyncio.create_task(gate.wait_until_movable(request))
+            async with asyncio.timeout(5):
+                while request.paused_goal is None:
+                    await asyncio.sleep(.01)
+            assert (await thread.goal_get()).status.value == "paused"
+            current = await pwd(model_endpoint, held_turn, source)
+            current.reply()
+            await wait_idle(client, thread)
+            if outcome == "cancelled":
+                assert gate.cancel_wait(request)
+                with pytest.raises(gate.GateError, match="move_cancelled"):
+                    await waiting
+            else:
+                agent._set_state(AgentState.USER_TURN)
+                gate.state_changed(thread.id)
+                assert await waiting is agent
+            if outcome == "success":
+                moved = await session_move.move_session(target, agent, effective_trust=False)
+                assert moved.kind == "applied"
+            if outcome == "cleared":
+                assert await thread.goal_clear()
+                await gate.finish(request, "failed")
+                assert await thread.goal_get() is None
+                return
+            await gate.finish(request, outcome)
+            goal = await thread.goal_get()
+            assert goal.status.value == "active"
+            assert (goal.objective, goal.created_at, goal.token_budget) == (
+                original.objective, original.created_at, original.token_budget,
+            )
+            later = await model_endpoint.next_call()
+            assert await thread.goal_clear()
+            result = await pwd(model_endpoint, later, destination if outcome == "success" else source)
+            result.reply()
+            await wait_idle(client, thread)
+        finally:
+            if agent._turn_task:
+                agent._turn_task.cancel()
+                await asyncio.gather(agent._turn_task, return_exceptions=True)
+            agent._cancel_completion_timer()
+            agent._request_lane_close()

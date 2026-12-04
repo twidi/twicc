@@ -54,7 +54,8 @@ from twicc.core.session_availability import (
     session_unavailable_reason,
     unavailable_message,
 )
-from twicc.agent.send_lanes import send_lane, wait_for_send_barrier
+from twicc.agent import session_move_gate
+from twicc.agent.send_lanes import wait_for_send_barrier
 from twicc.share.consumer import ShareConsumer
 from twicc.paths import is_first_run
 from twicc.request_origin import UI_ORIGIN, origin_scope
@@ -1169,10 +1170,22 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             label=f"send_message({session_id})",
         )
 
-    async def _run_send_message(self, session_id: str, content: dict) -> None:
+    def _run_send_message(self, session_id: str, content: dict):
         """Run one admitted send while holding the session's lane."""
-        async with send_lane(session_id):
-            await self._send_message_in_lane(session_id, content)
+        request_id = content.get("request_id")
+        if session_move_gate.browser_acknowledged(session_id, request_id):
+            return self.send_json({"type": "send_ack", "session_id": session_id, "request_id": request_id})
+        try:
+            return session_move_gate.dispatch(
+                session_id, lambda: self._send_message_in_lane(session_id, content),
+                origin="browser", request_id=request_id,
+                refs=attachment_planner.validate_attachment_frame(content),
+            )
+        except session_move_gate.GateError as exc:
+            return self.send_json({
+                "type": "session_move_send_status", "code": exc.code,
+                "session_id": session_id, "request_id": request_id,
+            })
 
     async def _send_message_in_lane(self, session_id: str, content: dict) -> None:
         """Reserve ephemeral admission before the first asynchronous lookup."""
@@ -1385,6 +1398,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         delivered = False
         try:
             if exists:
+                session_move_gate.before_provider_admission(session_id)
                 # Save all session settings to DB in one query.
                 # Values are null (use global default) or explicit (forced).
                 from twicc.core.models import Session
@@ -1452,6 +1466,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     )
 
                 # Session exists: send message to it
+                session_move_gate.before_provider_admission(session_id)
                 delivered = await manager.send_to_session(
                     session_id, project_id, cwd, text,
                     settings=effective_agent_settings,
@@ -1551,6 +1566,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         # since a delivered send is never retried.
         try:
             if delivered and request_id:
+                session_move_gate.remember_browser_ack(session_id, request_id)
                 await self.send_json({
                     "type": "send_ack",
                     "request_id": request_id,
@@ -1651,11 +1667,11 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         # any ``send_message`` frame that follows: it joins the session's send
         # lane first (see ``_run_switch_hybrid``).
         _spawn_detached(
-            self._run_switch_hybrid(session_id),
+            self._run_switch_hybrid(session_id, session_move_gate.new_ticket(session_id, "hybrid_switch")),
             label=f"switch_hybrid({session_id})",
         )
 
-    async def _run_switch_hybrid(self, session_id: str) -> None:
+    async def _run_switch_hybrid(self, session_id: str, ticket=None) -> None:
         """Kill the SDK agent, mark the session hybrid, broadcast. Off the receive loop.
 
         The kill and the flag write hold the session's send lane, taken before
@@ -1670,7 +1686,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         from twicc.core.models import Session
         from twicc.core.services.session_update import broadcast_session_row
 
-        async with send_lane(session_id):
+        async with session_move_gate.send_admission(session_id, origin="hybrid_switch", ticket=ticket):
             manager = get_agent_manager_registry().get(Provider.CLAUDE_CODE)
             await manager.kill_agent(session_id, reason="switch-hybrid")
 

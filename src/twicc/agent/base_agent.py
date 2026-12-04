@@ -313,6 +313,7 @@ class BaseAgent(StopOriginMixin):
         self._completion_input_times: dict[str, datetime] = {}
         self._completion_input_callback: Callable | None = None
         self._completion_input_receipts: dict[str, asyncio.Future] = {}
+        self._withdrawn_receipts: set[str] = set()
         self._completion_durable_inputs: dict[str, CompletionInput] = {}
         self._completion_source_floor = 0
         self._completion_storage_incarnation: str | None = None
@@ -703,6 +704,8 @@ class BaseAgent(StopOriginMixin):
 
     def _completion_inputs_committed(self) -> None:
         for token, item in self._completion_durable_inputs.items():
+            if item.status == "accepted":
+                self._withdrawn_receipts.discard(token)
             receipt = self._completion_input_receipts.get(token)
             if receipt is not None and not receipt.done() and item.status == "accepted":
                 receipt.set_result(item)

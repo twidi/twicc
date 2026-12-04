@@ -401,6 +401,14 @@ class TwiccAsyncThread(AsyncThread):
         )
         return response.goal
 
+    async def set_automatic_goal_status(self, status: str) -> ThreadGoal | None:
+        await self._codex._ensure_initialized()
+        response = await self._codex._client.request(
+            "thread/goal/set", {"threadId": self.id, "status": status, "origin": "automatic"},
+            response_model=_ThreadGoalEnvelope,
+        )
+        return response.goal
+
     async def goal_clear(self) -> bool:
         """Delete this thread's goal via ``thread/goal/clear``.
 

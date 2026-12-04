@@ -424,23 +424,25 @@ async def _restart_session_crons(
             except TimeoutError:
                 pass  # Normal: delay elapsed, time to retry
 
-        # Collect fresh data on each attempt (crons may expire, settings may change)
-        restart_data = await asyncio.to_thread(_collect_restart_data, session_id)
-        if restart_data is None:
-            logger.info(
-                "Cron restart for session %s: no restart data available, stopping (attempt %d)",
-                session_id, attempt,
-            )
-            return
-
-        message = _build_restart_message(
-            restart_data.pop("restored_crons"),
-            restart_data.pop("crons_to_recreate"),
-        )
+        from twicc.agent.session_move_gate import send_admission
 
         try:
-            await manager.send_to_session(**restart_data, text=message, cancel_cron_restart=False,
-                                          keep_auto_resume=True)
+            async with send_admission(session_id, origin="cron_restart"):
+                # Collect fresh data on each attempt (crons may expire, settings may change)
+                restart_data = await asyncio.to_thread(_collect_restart_data, session_id)
+                if restart_data is None:
+                    logger.info(
+                        "Cron restart for session %s: no restart data available, stopping (attempt %d)",
+                        session_id, attempt,
+                    )
+                    return
+
+                message = _build_restart_message(
+                    restart_data.pop("restored_crons"),
+                    restart_data.pop("crons_to_recreate"),
+                )
+                await manager.send_to_session(**restart_data, text=message, cancel_cron_restart=False,
+                                              keep_auto_resume=True)
 
             process = manager._agents.get(session_id)
             if process is None:

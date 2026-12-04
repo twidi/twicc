@@ -38,6 +38,8 @@ At the destination, the next turn follows its effective permission rules, includ
 | Connected and waiting for the next user message | Move immediately. Keep the agent connected. |
 | A turn is in progress | Offer **Move after this turn**. Let the turn finish in the source. Apply the move before the next turn starts, including an already queued turn. |
 
+TwiCC automatically pauses an active Codex goal while the current turn finishes in the source. It resumes the same unchanged goal at the confirmed location after success, cancellation or failure, with token accounting suspended during the pause.
+
 The move sends no chat message and requires no model turn. The dialog shows progress. Until the move starts, closing the dialog or choosing **Cancel** cancels the request and discards unsaved trust edits. If the turn asks the user a question or requests tool approval, show that it needs a response. The user can cancel the wait, respond in the session, then reopen the move dialog.
 
 Recheck the session, destination and trust before acting. A change that requires a different human decision returns the user to the dialog. Apply any confirmed trust edit when the move starts. Once it starts, prevent duplicate submissions. Closing the interface after the provider move starts cannot undo that move.

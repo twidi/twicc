@@ -62,7 +62,8 @@ def store_turn_snapshot(snapshot: CompletionSnapshot, *, closed_at: datetime | N
     return stored
 
 
-def bind_turn_input(*, token: str, turn_id: str, admission_cursor: int, status: str) -> None:
+def bind_turn_input(*, token: str, turn_id: str, admission_cursor: int, status: str,
+                    withdrawn: bool = False) -> None:
     """Bind a token once; later delivery updates preserve its interval and cursor."""
     if status not in ("pending", "accepted", "rejected", "uncertain") or admission_cursor < 0:
         raise ValueError("Invalid input admission")
@@ -71,6 +72,13 @@ def bind_turn_input(*, token: str, turn_id: str, admission_cursor: int, status: 
             id=token, defaults={"turn_id": turn_id, "admission_cursor": admission_cursor, "status": status},
         )
         if created:
+            return
+        if withdrawn and item.status == "pending" and item.admission_cursor == admission_cursor:
+            # Only a UUID-confirmed withdrawal authorizes this logical input to
+            # follow its new native delivery. The original CLI cursor survives.
+            if not LogicalTurn.objects.filter(pk=turn_id, session_id=item.turn.session_id).exists():
+                raise ValueError("A withdrawn input must stay in its session")
+            LogicalTurnInput.objects.filter(pk=token).update(turn_id=turn_id, status=status)
             return
         if item.turn_id != UUID(turn_id) or item.admission_cursor != admission_cursor:
             raise ValueError("Input interval and admission cursor are immutable")

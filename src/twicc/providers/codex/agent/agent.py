@@ -649,6 +649,8 @@ class CodexAgent(BaseAgent):
             # a fallback for agents without an attached route.
             self._goal_continuation_active: bool = False
             self._goal_monitor: GoalContinuation | None = None
+            self._goal_change_lock = asyncio.Lock()
+            self._goal_revision = 0
             # Plan-item tracking. Codex delivers a Plan collaboration-mode final
             # answer as a ``plan`` turn item; seeing its ``item/completed`` on the
             # stream sets this flag, and ``_run_turn`` consumes it at turn end to
@@ -2696,7 +2698,62 @@ class CodexAgent(BaseAgent):
     # ``/goal`` — set / clear the thread's Codex goal
     # ------------------------------------------------------------------
 
+    def capture_move_boundary(self):
+        return self._goal_monitor.state.current_turn() if self._goal_monitor else None
+
+    async def prepare_move_boundary(self, reservation):
+        """Pause native continuation before waiting for the current physical turn."""
+        from twicc.agent.session_move_gate import GateError
+
+        async with self._goal_change_lock:
+            goal = await self._thread.goal_get()
+            if goal is None or goal.status != ThreadGoalStatus.active:
+                return
+            paused = await self._thread.set_automatic_goal_status("paused")
+            if (paused is None or paused.status != ThreadGoalStatus.paused
+                    or (paused.created_at, paused.objective) != (goal.created_at, goal.objective)):
+                raise GateError("move_changed")
+            reservation.paused_goal = (self._goal_revision, paused)
+            physical_turn = self.capture_move_boundary()
+            if physical_turn and physical_turn != reservation.boundary:
+                raise GateError("move_changed")
+
+    async def resume_move_goal(self, paused):
+        """Restore the exact paused goal only while its native identity still matches."""
+        revision, paused_goal = paused
+        async with self._goal_change_lock:
+            goal = await self._thread.goal_get()
+            if (self._goal_revision != revision or goal is None or goal.status != ThreadGoalStatus.paused
+                    or (goal.created_at, goal.objective, goal.token_budget)
+                    != (paused_goal.created_at, paused_goal.objective, paused_goal.token_budget)):
+                return
+            # Subscribe before the RPC. The SDK can emit turn/started before its ACK.
+            new_monitor = self._goal_monitor is None
+            if new_monitor:
+                self._goal_monitor = GoalContinuation(self._codex, self._thread.id)
+            monitor = self._goal_monitor
+            monitor.command_done.clear()
+            try:
+                await self._thread.set_automatic_goal_status("active")
+                self._goal_continuation_active = True
+                self._set_state(AgentState.ASSISTANT_TURN)
+                if self._turn_task is None or self._turn_task.done():
+                    self._turn_task = self._spawn(self._run_goal_continuation(monitor))
+                await self._notify_state_change()
+            except BaseException:
+                if new_monitor:
+                    monitor.close()
+                    self._goal_monitor = None
+                raise
+            finally:
+                monitor.command_done.set()
+
     async def run_goal_command(self, args: str) -> None:
+        async with self._goal_change_lock:
+            self._goal_revision += 1
+            await self._run_goal_command_locked(args)
+
+    async def _run_goal_command_locked(self, args: str) -> None:
         """Keep goal completion from settling in the middle of a goal command."""
         monitor = self._goal_monitor
         if monitor is not None:

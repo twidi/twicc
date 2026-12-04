@@ -178,6 +178,8 @@ def select_logical_turn(*, session_id: str, cursor: int, wait_token: str | None,
         from twicc.core.services.logical_turns import input_for_token
 
         association = input_for_token(session_id=session_id, token=wait_token)
+        if association is not None and association.status == 'pending':
+            return None
         if association is None or association.status != 'accepted':
             raise ValueError('Invalid or unaccepted wait token for this session')
         return association.turn

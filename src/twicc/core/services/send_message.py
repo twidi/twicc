@@ -21,7 +21,7 @@ from uuid import uuid4
 from asgiref.sync import sync_to_async
 
 from twicc.agent.exceptions import AgentStartError
-from twicc.agent.send_lanes import send_lane
+from twicc.agent import session_move_gate
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.services.attachments import drop as attachment_drop
@@ -81,8 +81,17 @@ async def send_message_from_drop_payload(payload: dict) -> SendMessageResult:
         # Refused here: the lane is keyed by a string, and a send must never skip it.
         attachment_lifecycle.delivery_release(attachment_drop.refs_to_release(payload))()
         return _rejected("session_id", "invalid", "session_id must be a string")
-    async with send_lane(session_id):
-        return await send_message_to_session_from_payload(payload, release_refs_on_outcome=True)
+    try:
+        return await session_move_gate.dispatch(
+            session_id, lambda: send_message_to_session_from_payload(payload, release_refs_on_outcome=True),
+            origin=payload.get("_send_origin", "drop"),
+            request_id=payload.get("_send_request_id"), refs=attachment_drop.refs_to_release(payload),
+        )
+    except session_move_gate.GateError as exc:
+        if exc.code == "move_send_shutdown":
+            return _rejected("session", exc.code, "The backend stopped before delivery. Retry this message.")
+        # The original send task still owns its attachment refs and receipt.
+        return _rejected("session", exc.code, "The original message is still retained for delivery")
 
 
 async def send_message_to_session_from_payload(
@@ -132,6 +141,9 @@ async def send_message_to_session_from_payload(
     try:
         result, keep_refs = await _send(payload, retain_refs=retain_refs, keep_auto_resume=keep_auto_resume)
         return result
+    except session_move_gate.MoveWon:
+        retain_refs()
+        raise
     finally:
         if not keep_refs:
             attachment_lifecycle.delivery_release(refs)()
@@ -283,6 +295,7 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
     completion_admission = {}
     completion_token = str(uuid4())
     try:
+        session_move_gate.before_provider_admission(session_id)
         delivered = await manager.send_to_session(
             session_id, session.project_id, project.directory, text,
             settings=effective,
@@ -319,6 +332,7 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
 
     if isinstance(manager, BaseAgentManager):
         try:
+            await session_move_gate.release_provider_admission(session_id)
             receipt = await manager.wait_for_completion_input(completion_token)
         except RuntimeError as exc:
             reason = exc.reason if isinstance(exc, AgentStartError) else None

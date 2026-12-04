@@ -358,3 +358,18 @@ def test_unbound_source_cannot_prove_later_opening(answer_fixture):
     Session.objects.filter(pk=f.session.id).update(storage_incarnation=None)
     LogicalTurn.objects.filter(pk=newer.pk).update(storage_incarnation=None)
     assert select_logical_turn(session_id=f.session.id, cursor=8, wait_token=None).pk == older.pk
+
+
+def test_confirmed_withdrawal_keeps_token_and_cursor_on_redelivery(answer_fixture):
+    from twicc.core.services.logical_turn_answers import select_logical_turn
+    from twicc.core.services.logical_turns import bind_turn_input
+
+    f = answer_fixture
+    first = f.turn(refs=(), first=None)
+    second = f.turn(refs=('B1',), position=2)
+    token = LogicalTurnInput.objects.create(id=uuid4(), turn=first, admission_cursor=17, status='pending')
+    assert select_logical_turn(session_id=f.session.id, cursor=17, wait_token=str(token.pk)) is None
+    bind_turn_input(token=str(token.pk), turn_id=str(second.pk), admission_cursor=17, status='accepted', withdrawn=True)
+    assert select_logical_turn(session_id=f.session.id, cursor=17, wait_token=str(token.pk)) == second
+    token.refresh_from_db()
+    assert token.admission_cursor == 17

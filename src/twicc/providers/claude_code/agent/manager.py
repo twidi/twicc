@@ -21,6 +21,7 @@ from twicc.agent import (
     BaseAgentManager,
     SendDeliveryError,
 )
+from twicc.agent import session_move_gate
 from twicc.agent.exceptions import AgentStartError, SessionUnavailableError
 from twicc.agent.completion_types import CompletionInput, CompletionSnapshot
 from twicc.core.enums import Provider
@@ -472,6 +473,46 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     # Public API (Claude Code–specific signatures)
     # ------------------------------------------------------------------
 
+    def adopt_parked_for_move(self, session_id):
+        """Transfer a deferred settings send before its cron task can deliver it."""
+        pending = self._pending_after_restart.get(session_id)
+        if not pending or pending.get("inline_restart"):
+            return
+        self._pending_after_restart.pop(session_id)
+        pending["move_owns_handoff"] = True
+        token = pending.get("completion_token")
+        async def deliver():
+            from twicc.request_origin import origin_scope
+
+            try:
+                with origin_scope(pending.get("completion_origin")):
+                    accepted = await self._send_saved_content(session_id, pending, token)
+                if accepted and (release := pending.get("on_delivered")):
+                    release()
+            finally:
+                self._finish_deferred_completion_handoff(token)
+
+        session_move_gate.retain_native(
+            session_id, pending.get("move_request_id") or token, pending.get("move_origin", "settings_restart"),
+            deliver, refs=pending.get("refs", ()),
+        )
+
+    async def _send_saved_content(self, session_id, kwargs, token):
+        """Resolve the current project and settings for already committed content."""
+        from twicc.core.models import Session
+        from twicc.providers.helpers import AgentSettings, get_provider_helpers
+
+        session = await Session.objects.select_related("project").aget(pk=session_id)
+        helpers = get_provider_helpers(Provider.CLAUDE_CODE)
+        settings = helpers.enforce_agent_settings_consistency(
+            helpers.resolve_agent_settings(AgentSettings.from_session(session)),
+        )
+        return await self.send_to_session(
+            session_id, session.project_id, session.project.directory, kwargs["text"], settings=settings,
+            images=kwargs.get("images"), documents=kwargs.get("documents"), saved_content=kwargs.get("content"),
+            completion_token=token, completion_cursor=kwargs.get("completion_cursor"), cancel_cron_restart=False,
+        )
+
     async def send_to_session(
         self,
         session_id: str,
@@ -483,6 +524,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
         cancel_cron_restart: bool = True,
+        saved_content=None,
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
@@ -541,11 +583,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             auto_resume.cancel_for_send(session_id)
 
         await self._wait_for_rehome_stop(session_id)
+        session_move_gate.before_provider_admission(session_id)
         staged_agent = self._agents.get(session_id)
         is_command = text.lstrip().startswith("/") or (
             getattr(staged_agent, "is_hybrid", False) and text.lstrip().startswith("!"))
         has_input = (not is_command and (
-            bool(text) or bool(images) or bool(documents) or bool(attachment_plan and attachment_plan.entries)))
+            bool(text) or bool(images) or bool(documents) or saved_content is not None
+            or bool(attachment_plan and attachment_plan.entries)))
         completion_kwargs = {}
         provider_admission = False
         if has_input and (
@@ -562,7 +606,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     staged_agent._completion_source_floor = completion_cursor
                 staged_agent._completion_input_pending(completion_token, staged=True)
 
-        content = None
+        content = saved_content
         parked_attachments: dict = {}
         if attachment_plan is not None and attachment_plan.entries:
             # Refuse a read-only ephemeral target before promoting anything.
@@ -586,6 +630,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         release_after_lock: Callable[[], None] | None = None
         try:
             async with self._send_lock(session_id, self._lock):
+                if content is None:
+                    session_move_gate.before_provider_admission(session_id)
                 self._check_ephemeral_readonly(session_id)
                 if is_command and completion_admission is not None:
                     completion_admission["cursor"] = await self._completion_admission_cursor(session_id)
@@ -659,8 +705,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                 self._pending_after_restart[session_id] = {
                                     "text": text, "images": images, "documents": documents,
                                     "completion_origin": capture_origin(),
+                                    **({"inline_restart": True} if not has_crons else {}),
                                     **content_kwargs, **parked_attachments,
                                 }
+                                if ticket := session_move_gate.current_ticket(session_id):
+                                    self._pending_after_restart[session_id].update(
+                                        move_request_id=ticket.request_id, move_origin=ticket.origin,
+                                    )
                                 token = content_kwargs.get("completion_token")
                                 if token is not None:
                                     self._deferred_completion_receipts[token] = asyncio.get_running_loop().create_future()
@@ -1650,7 +1701,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 # A TwiCC-internal prompt: it never lifts the approve block of
                 # the approval timeout (spec 2026-11-23, rule 1b).
                 try:
-                    await agent.send(message, keep_approve_block=True)
+                    async with session_move_gate.send_admission(agent.session_id, origin="cron_renewal"):
+                        if self.get_live_agent(agent.session_id) is not agent:
+                            continue
+                        await agent.send(message, keep_approve_block=True)
                     logger.info(
                         "Sent cron renewal message to session %s for %d cron(s)",
                         agent.session_id, len(crons_data),
@@ -1698,7 +1752,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         from twicc.providers.claude_code.cron_restart import restart_session_crons
 
         RUNTIME_INITIAL_DELAY = 10  # seconds before first attempt (let API recover)
-        completion_token = self._pending_after_restart.get(session_id, {}).get("completion_token")
+        original = self._pending_after_restart.get(session_id, {})
+        completion_token = original.get("completion_token")
 
         try:
             await restart_session_crons(
@@ -1706,36 +1761,38 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 stop_event=self._stop_event,
                 initial_delay=RUNTIME_INITIAL_DELAY,
             )
-            # After successful cron restart, send pending content if any
-            pending = self._pending_after_restart.pop(session_id, None)
-            # Attachments alone are a message too — never gate on text only.
-            if pending and (
-                pending.get("text") or pending.get("images") or pending.get("documents")
-                or pending.get("content") is not None
-            ):
-                agent = self._agents.get(session_id)
-                if agent and agent.state == AgentState.USER_TURN:
-                    if pending.get("completion_origin") is not None and pending.get("completion_token") is not None:
-                        agent._timeline_input_origins.setdefault(pending["completion_token"], pending["completion_origin"])
-                    logger.info("Sending pending message after cron restart for session %s", session_id)
-                    delivered = await agent.send(
-                        pending["text"],
-                        images=pending.get("images"),
-                        documents=pending.get("documents"),
-                        **_parked_content_kwargs(pending),
-                    )
-                    # Delivered now (this task never holds ``_lock``): release
-                    # the parked composer refs (spec §6.1.4).
-                    on_delivered = pending.get("on_delivered")
-                    if delivered and on_delivered is not None:
-                        on_delivered()
+            async with session_move_gate.send_admission(session_id, origin="settings_restart"):
+                # After successful cron restart, send pending content if any
+                pending = self._pending_after_restart.pop(session_id, None)
+                # Attachments alone are a message too — never gate on text only.
+                if pending and (
+                    pending.get("text") or pending.get("images") or pending.get("documents")
+                    or pending.get("content") is not None
+                ):
+                    agent = self._agents.get(session_id)
+                    if agent and agent.state == AgentState.USER_TURN:
+                        if pending.get("completion_origin") is not None and pending.get("completion_token") is not None:
+                            agent._timeline_input_origins.setdefault(pending["completion_token"], pending["completion_origin"])
+                        logger.info("Sending pending message after cron restart for session %s", session_id)
+                        delivered = await agent.send(
+                            pending["text"],
+                            images=pending.get("images"),
+                            documents=pending.get("documents"),
+                            **_parked_content_kwargs(pending),
+                        )
+                        # Delivered now (this task never holds ``_lock``): release
+                        # the parked composer refs (spec §6.1.4).
+                        on_delivered = pending.get("on_delivered")
+                        if delivered and on_delivered is not None:
+                            on_delivered()
         except asyncio.CancelledError:
             logger.info("Cron restart task cancelled for session %s", session_id)
             raise
         except Exception as e:
             logger.error("Cron restart task failed for session %s: %s", session_id, e, exc_info=True)
         finally:
-            self._finish_deferred_completion_handoff(completion_token)
+            if not original.get("move_owns_handoff"):
+                self._finish_deferred_completion_handoff(completion_token)
             self._cron_restart_tasks.pop(session_id, None)
             # Drop any queued pending content too: if we got here without
             # successfully sending it (cancel/error/no-USER_TURN), we cannot
@@ -1954,6 +2011,18 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         return f"deferred-settings-{agent.session_id}-{id(agent)}"
 
     async def _apply_pending_settings(self, agent: ClaudeCodeAgent) -> None:
+        with session_move_gate.maintenance_admission(agent.session_id) as admitted:
+            if admitted:
+                return await self._apply_pending_settings_now(agent)
+
+        async def after_move():
+            async with session_move_gate.send_admission(agent.session_id, origin="settings_update"), self._lock:
+                if self.get_live_agent(agent.session_id) is agent and agent.state == AgentState.USER_TURN:
+                    await self._apply_pending_settings_now(agent)
+
+        agent._spawn(after_move(), name=f"move-pending-settings-{agent.session_id}")
+
+    async def _apply_pending_settings_now(self, agent: ClaudeCodeAgent) -> None:
         """Check DB settings vs agent settings and apply/restart on USER_TURN.
 
         Called from _on_state_change when an agent transitions to USER_TURN.

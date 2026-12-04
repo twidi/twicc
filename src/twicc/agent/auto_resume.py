@@ -373,9 +373,9 @@ class _Service:
         if value.get("category") == LIMIT and provider:
             await _fresh_usage(provider)
 
-        from twicc.agent.send_lanes import send_lane
+        from twicc.agent.session_move_gate import send_admission
 
-        async with send_lane(session_id):
+        async with send_admission(session_id, origin="auto_resume"):
             if self.series.get(session_id) is not value:
                 return
             if await self._checks(session_id, value) != "ok":

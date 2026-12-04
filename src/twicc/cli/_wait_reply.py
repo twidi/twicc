@@ -479,13 +479,17 @@ class _SessionWait:
         if self.native_cache.all_messages:
             self.scanned_up_to = max(self.scanned_up_to, max(self.native_cache.all_messages))
         try:
-            if self.logical_turn_id is None:
+            if self.logical_turn_id is None or self.wait_token is not None:
                 turn = select_logical_turn(session_id=self.session_id, cursor=self.since_line_num,
                     wait_token=self.wait_token, after_turn_id=self.after_turn_id, cache=self.native_cache,
                     turns=turns, validate_resume=(
                         self.resume_after_turn_id is not None and self.after_turn_id == self.resume_after_turn_id
                     ))
-                if turn is not None:
+                if turn is None and self.wait_token is not None:
+                    # An exact native withdrawal suspended this receipt. Its
+                    # original turn can finish before the message is redelivered.
+                    return True, None
+                if turn is not None and self.logical_turn_id != str(turn.pk):
                     self.logical_turn_id = str(turn.pk)
                     self.empty_since = None
                     self.empty_confirming = False

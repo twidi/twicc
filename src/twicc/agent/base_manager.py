@@ -1241,7 +1241,8 @@ class BaseAgentManager:
             journal_exists = needs_open or LogicalTurn.objects.filter(pk=snapshot.turn_id).exists()
             if journal_exists:
                 for token, cursor, status in inputs:
-                    bind_turn_input(token=token, turn_id=snapshot.turn_id, admission_cursor=cursor, status=status)
+                    bind_turn_input(token=token, turn_id=snapshot.turn_id, admission_cursor=cursor, status=status,
+                                    withdrawn=token in agent._withdrawn_receipts)
             closed_at = None
             if snapshot.outcome is not None:
                 closed_at = (ending.occurred_at if ending else
@@ -1785,6 +1786,9 @@ class BaseAgentManager:
         provider's own store. Provider-agnostic — both Claude Code and Codex
         share the same draft-title bridge (:mod:`twicc.pending_titles`).
         """
+        from .session_move_gate import state_changed
+
+        state_changed(agent.session_id)
         info = agent.get_info()
         final_title_run = None
         if (info.state == AgentState.DEAD and not getattr(agent, "ephemeral", False)
@@ -2575,7 +2579,12 @@ class BaseAgentManager:
 
         Never ``send_to_session``: no agent start, no settings, no steer.
         """
-        async with self._send_gate(agent.session_id), self._lock:
+        from .session_move_gate import send_admission
+
+        async with (
+            send_admission(agent.session_id, origin="shell_notice"),
+            self._send_gate(agent.session_id), self._lock,
+        ):
             try:
                 await self._send_shell_notice_locked(agent, now, reminder=reminder)
             except Exception:

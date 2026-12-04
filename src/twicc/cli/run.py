@@ -606,6 +606,8 @@ async def run_server(port: int):
             await server.serve()
         finally:
             logger.info("Server shutdown initiated...")
+            from twicc.agent.session_move_gate import shutdown as shutdown_move_gate
+            shutdown_move_gate()
 
             from twicc.tts.native_sessions import registry as native_tts_registry
             await native_tts_registry.shutdown()
