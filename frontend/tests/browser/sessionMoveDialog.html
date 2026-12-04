@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <script>
+    // All fixture tabs share synthetic send records in a separate IndexedDB database.
+    const openDatabase = indexedDB.open.bind(indexedDB)
+    indexedDB.open = (name, ...args) => openDatabase('session-move-fixture-' + name, ...args)
+  </script>
+  <title>Sidebar session move acceptance fixture</title>
+  <style>body{margin:2rem;font:16px sans-serif}.app-container{max-width:28rem}</style>
+</head>
+<body><main id="app"></main><div id="twicc-toasts"></div><script type="module" src="./sessionMoveDialog.js"></script></body>
+</html>

@@ -1,0 +1,277 @@
+"""Private sidebar protocol through the provider manager and the real Claude JSONL watcher."""
+import asyncio
+import secrets
+import shutil
+import subprocess
+from collections import OrderedDict
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import orjson
+import pytest
+import pytest_asyncio
+
+from tests.test_session_move_socket import Browser
+from tests.test_session_move_targets import project
+from twicc import paths, search
+from twicc.agent import registry, session_move_gate as gate
+from twicc.agent.states import AgentState
+from twicc.core.enums import Provider
+from twicc.core.models import Session, SessionItem, TimelineEvent, TimelineKind
+from twicc.core.services import session_move, session_move_socket, session_rehome
+from twicc.providers import db_writer, state
+from twicc.providers.claude_code import session_move as adapter, sessions_watcher, trust
+from twicc.providers.claude_code.agent import move_recovery
+from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
+from twicc.providers.helpers import AgentSettings, get_provider_helpers
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
+
+
+@pytest.fixture
+def projects(tmp_path):
+    src = project(tmp_path / "source", trust=True, trust_propagation=True, trust_imported=True)
+    dst = project(tmp_path / "worktree", worktree_of=src, trust_imported=True)
+    git = ["git", "-C", src.directory]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                    "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", dst.directory], check=True)
+    return src, dst
+
+
+@pytest.fixture
+def search_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search")
+    search.init_search_index()
+    try:
+        yield
+    finally:
+        search.shutdown_search_index()
+
+
+@pytest_asyncio.fixture
+async def flow(tmp_path, provider_home, monkeypatch, search_index, projects):
+    src, dst = projects
+    sid = "saved"
+    watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
+    monkeypatch.setattr(sessions_watcher, "_watcher", watcher)
+    monkeypatch.setattr(state, "_states", {Provider.CLAUDE_CODE: state.ProviderState.RUNNING})
+    monkeypatch.setattr(state, "read_synced_settings", lambda: {"disabledProviders": []})
+    monkeypatch.setattr(registry, "_registry", registry.AgentManagerRegistry())
+    manager = registry.get_agent_manager_registry().get(Provider.CLAUDE_CODE)
+    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(session_move, "_operations", {})
+    monkeypatch.setattr(gate, "_sessions", {})
+    monkeypatch.setattr(gate, "_browser_acks", OrderedDict())
+    monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", 6)
+    monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
+    monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
+    source = watcher.projects_dir / src.pk / (sid + ".jsonl")
+    destination = watcher.projects_dir / dst.pk / source.name
+    source.parent.mkdir(parents=True)
+    destination.parent.mkdir()
+    source.write_bytes(orjson.dumps({"type": "user", "uuid": "first", "cwd": src.directory, "sessionId": sid,
+                                    "message": {"role": "user", "content": "preserve this history"}}) + b"\n")
+    db_writer.start_db_writer()
+    await watcher.process_path(source)
+    owner, sender = Browser(), Browser()
+    await owner.ws.connect()
+    await sender.ws.connect()
+    settings = get_provider_helpers(Provider.CLAUDE_CODE).resolve_agent_settings(AgentSettings())
+    agent = ClaudeCodeAgent(sid, src.pk, src.directory, settings, AsyncMock(), AsyncMock(), AsyncMock())
+    agent.state = AgentState.USER_TURN
+    manager._agents[sid] = agent
+    ctx = SimpleNamespace(src=src, dst=dst, sid=sid, owner=owner, sender=sender, manager=manager, agent=agent,
+                          source=source, destination=destination, watcher=watcher, turns=[], challenge=False)
+
+    async def control(request, **kwargs):
+        if request["subtype"] == "list_permission_rules":
+            cwd = dst.directory if destination.exists() else src.directory
+            return {"state": {"originalCwd": cwd}}
+        assert request == {"subtype": "set_cwd", "path": dst.directory}
+        if ctx.challenge and trust.read_trust(dst.directory) is not True:
+            return {"status": "needs_trust", "directory": dst.directory, "trust_root": src.directory}
+        source.rename(destination)
+        return {"status": "ok", "cwd": dst.directory, "transcript_relocated": True}
+
+    async def deliver(text, **kwargs):
+        ctx.turns.append((agent.session_id, agent.cwd, text))
+        return True
+
+    ctx.control = AsyncMock(side_effect=control)
+    ctx.client = SimpleNamespace(_query=SimpleNamespace(_send_control_request=ctx.control),
+                                 connect=AsyncMock(), disconnect=AsyncMock())
+    ctx.cold = Mock(return_value=ctx.client)
+    monkeypatch.setattr(adapter, "ClaudeSDKClient", ctx.cold)
+    agent._client = ctx.client
+    agent.send = deliver
+    try:
+        yield ctx
+    finally:
+        await owner.ws.disconnect(1000)
+        await sender.ws.disconnect(1000)
+        await asyncio.gather(*(op.task for op in list(session_move._operations.values())))
+        await session_rehome.wait_rehome_effects()
+        watcher.stop_watcher()
+        await watcher._drain_changes()
+        await db_writer.stop_db_writer()
+
+
+async def start(f, *, after_turn=False, operation="move", **extra):
+    await f.owner.send("preview", "lookup", destination_id=f.dst.pk)
+    preview = await f.owner.result("preview")
+    assert preview["source_id"] == f.src.pk
+    assert preview["destination_trust"] == {"source_id": f.src.pk, "state": True, "via": "worktree"}
+    receipt = secrets.token_hex(32)
+    await f.owner.send("start", operation, preview_id=preview["preview_id"], receipt=receipt, after_turn=after_turn, **extra)
+    return receipt
+
+
+async def wait_with_send(f):
+    f.agent._set_state(AgentState.ASSISTANT_TURN)
+    await f.owner.send("targets", "targets")
+    targets = await f.owner.result("targets")
+    assert (targets["source_id"], targets["target_ids"]) == (f.src.pk, [f.dst.pk])
+    await start(f, after_turn=True)
+    await f.owner.result("waiting")
+    await f.sender.ws.receive_json({"type": "send_message", "request_id": "next", "session_id": f.sid,
+                                    "project_id": f.src.pk, "text": "next turn"})
+    assert (await f.owner.result("waiting"))["queued_count"] == 1
+    assert not f.turns
+    f.control.assert_not_awaited()
+
+
+async def ack(f):
+    async with asyncio.timeout(3):
+        while True:
+            frame = await f.sender.frames.get()
+            assert frame["type"] != "error", frame
+            if frame["type"] == "send_ack":
+                assert (frame["session_id"], frame["request_id"]) == (f.sid, "next")
+                return
+
+
+async def events(f):
+    return await TimelineEvent.objects.filter(session_id=f.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED).acount()
+
+
+async def observe(f):
+    await f.watcher.process_path(f.destination)
+    await session_rehome.wait_rehome_effects()
+
+
+async def test_busy_move_releases_same_agent_after_watcher_confirmation(flow):
+    f = flow
+    history = [item.pk async for item in SessionItem.objects.filter(session_id=f.sid)]
+    assert history
+    await wait_with_send(f)
+    f.agent._set_state(AgentState.USER_TURN)
+    gate.state_changed(f.sid)
+    await f.owner.result("awaiting_observation")
+    assert (await Session.objects.aget(pk=f.sid)).project_id == f.src.pk
+    assert f.destination.is_file() and not f.turns and await events(f) == 0
+    await observe(f)
+    await f.owner.result("succeeded")
+    await ack(f)
+    assert f.turns == [(f.sid, f.dst.directory, "next turn")]
+    assert f.manager.get_live_agent(f.sid) is f.agent
+    assert [item.pk async for item in SessionItem.objects.filter(session_id=f.sid)] == history
+    assert await events(f) == 1
+
+
+async def test_missing_worktree_retains_input_until_explicit_source_release(flow):
+    f = flow
+    await wait_with_send(f)
+    shutil.rmtree(f.dst.directory)
+    f.agent._set_state(AgentState.USER_TURN)
+    gate.state_changed(f.sid)
+    failure = await f.owner.result("changed")
+    assert failure["code"] == "invalid_target"
+    assert failure["ui_message"]["key"] and not f.turns
+    f.control.assert_not_awaited()
+    await f.owner.send("targets", "refresh")
+    targets = await f.owner.result("targets")
+    assert targets["target_ids"] == []
+    held, = targets["held_sends"]
+    assert held["request_id"] == "next"
+    await f.owner.send("release_send", "send-here", ticket_id=held["ticket_id"], project_id=f.src.pk)
+    assert (await f.owner.result("released"))["held_sends"] == []
+    await ack(f)
+    assert f.turns == [(f.sid, f.src.directory, "next turn")]
+    assert await events(f) == 0
+
+
+async def test_cancel_wait_sends_in_source(flow):
+    f = flow
+    await wait_with_send(f)
+    await f.owner.send("cancel", "move")
+    await f.owner.result("cancelled")
+    await ack(f)
+    assert f.turns == [(f.sid, f.src.directory, "next turn")]
+    f.control.assert_not_awaited()
+
+
+async def test_explicit_native_trust_retry_preserves_worktree_inheritance(flow):
+    f = flow
+    f.challenge = True
+    await start(f)
+    challenge = await f.owner.result("needs_trust")
+    assert (challenge["directory"], challenge["trust_root"]) == (f.dst.directory, f.src.directory)
+    assert trust.read_trust(f.dst.directory) is None
+    await start(f, operation="retry", challenge_id=challenge["challenge_id"])
+    await f.owner.result("awaiting_observation")
+    await observe(f)
+    await f.owner.result("succeeded")
+    await f.dst.arefresh_from_db()
+    assert f.dst.trust is None and trust.read_trust(f.dst.directory) is True
+    assert trust.read_trust(f.src.directory) is None
+    assert not f.turns and await events(f) == 1
+
+
+async def test_stopped_session_releases_control_only_client(flow):
+    f = flow
+    del f.manager._agents[f.sid]
+    await start(f)
+    await f.owner.result("awaiting_observation")
+    await observe(f)
+    await f.owner.result("succeeded")
+    assert f.cold.call_args.kwargs["options"].resume == f.sid
+    f.client.connect.assert_awaited_once()
+    f.client.disconnect.assert_awaited_once()
+    assert f.manager.get_live_agent(f.sid) is None
+    assert not f.turns and await events(f) == 1
+
+
+async def test_lost_start_reply_recovers_pending_confirmation_on_new_socket(flow):
+    f = flow
+    # Keep the lookup, drop all operation replies, then disconnect after native I/O.
+    preview = await f.owner.preview(f.dst.pk)
+    receipt = secrets.token_hex(32)
+    f.owner.drop = True
+    await f.owner.send("start", "move", preview_id=preview, receipt=receipt, after_turn=False)
+    async with asyncio.timeout(2):
+        while not f.destination.exists():
+            await asyncio.sleep(.005)
+    await f.owner.ws.disconnect(1000)
+    await f.sender.send("status", "move", destination_id=f.dst.pk, receipt=receipt)
+    await f.sender.result("awaiting_observation")
+    await observe(f)
+    await f.sender.result("succeeded")
+    assert f.control.await_count == 1 and await events(f) == 1
+
+
+async def test_external_move_has_no_mover_exemption(flow):
+    f = flow
+    async def stop(**kwargs):
+        f.manager._agents.pop(f.sid)
+        f.agent.state = AgentState.DEAD
+    f.agent.interrupt_or_kill = AsyncMock(side_effect=stop)
+    f.source.rename(f.destination)
+    await observe(f)
+    f.agent.interrupt_or_kill.assert_awaited_once()
+    assert f.manager.get_live_agent(f.sid) is None
+    assert (await Session.objects.aget(pk=f.sid)).project_id == f.dst.pk
+    assert await events(f) == 1
+    f.control.assert_not_awaited()
