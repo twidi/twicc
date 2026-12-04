@@ -1564,6 +1564,10 @@ class BaseSessionsWatcher:
     def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
         return parsed.project_id
 
+    def _ignores_source(self, path: Path) -> bool:
+        """Whether the provider identified this path as unrelated to the stored transcript."""
+        return False
+
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         """The stored session of a change, read before the DB write lock (``None`` when absent).
 
@@ -1613,6 +1617,12 @@ class BaseSessionsWatcher:
         size = None
         if change_type != Change.deleted:
             session = await self._existing_session(path, parsed)
+            if self._ignores_source(path):
+                self._replaced_paths.discard(path)
+                snapshot = self._sources.get(path)
+                if snapshot is None:
+                    return SessionChangeResult('drained')
+                return SessionChangeResult('drained', self._queue.source_generation(path), snapshot.end_offset)
             if session is not None and session.last_offset:
                 stat_path = read_path if read_path is not None else path
                 size = self._source_size_read_with(path, session, stat_path)

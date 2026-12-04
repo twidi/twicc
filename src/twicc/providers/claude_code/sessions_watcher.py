@@ -354,6 +354,12 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
     def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
         return parent_session.project_id if parent_session is not None else parsed.project_id
 
+    def _ignores_source(self, path: Path) -> bool:
+        if self._relocations.get(path) == "copy":
+            del self._relocations[path]
+            return True
+        return False
+
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         session = await super()._existing_session(path, parsed)
         self._relocations.pop(path, None)
@@ -392,8 +398,6 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         """
         relocation = self._relocations.pop(path, None)
         if change_type != Change.deleted:
-            if relocation == "copy":
-                return SessionChangeResult("drained")
             if relocation == "move":
                 await run_compute_sync(rehome_session_sync, parsed.session_id, parsed.project_id,
                                        new_file_path=parsed.file_path)

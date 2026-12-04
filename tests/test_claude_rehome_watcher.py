@@ -97,20 +97,39 @@ async def test_copy(watcher):
     await assert_root('a')
 
 
+async def test_partial_then_grown_copy_drains_without_prefetch(watcher, monkeypatch):
+    destination = watcher.projects_dir / 'b/s.jsonl'
+    source = (watcher.projects_dir / 'a/s.jsonl').read_bytes()
+    destination.write_bytes(source[:10])
+    prefetch = AsyncMock()
+    monkeypatch.setattr(watcher, '_prefetch_slice_contents', prefetch)
+
+    for size in ('partial', 'grown'):
+        if size == 'grown':
+            destination.write_bytes(source)
+            append(destination)
+        result = await watcher._process_change(Change.modified, str(destination), None)
+        assert result.disposition == 'drained'
+        assert destination not in watcher._replaced_paths
+        await assert_root('a')
+    await asyncio.wait_for(watcher.process_path(destination), 5)
+    prefetch.assert_not_awaited()
+
+
 async def test_different_line_cwd(watcher):
     append(watcher.projects_dir / 'a/s.jsonl', '/srv/b')
     await event(watcher, 'a/s.jsonl')
     await assert_root('a', 2)
 
 
-@pytest.mark.parametrize('when', ['together', 'late', 'alone', 'new'])
+@pytest.mark.parametrize('when', ['together', 'sidecar-first', 'late', 'alone', 'new'])
 async def test_sidecar(watcher, when):
     src = watcher.projects_dir / 'a' / SIDE
     dst = watcher.projects_dir / 'b' / SIDE
     append(src)
     if when != 'new':
         await event(watcher, f'a/{SIDE}')
-    if when in ('late', 'together'):
+    if when in ('late', 'together', 'sidecar-first'):
         move(watcher)
         if when == 'late':
             await event(watcher, 'b/s.jsonl')
@@ -119,7 +138,12 @@ async def test_sidecar(watcher, when):
     if when == 'together':
         await event(watcher, 'b/s.jsonl')
     await event(watcher, f'b/{SIDE}')
-    project = 'b' if when in ('late', 'together') else 'a'
+    if when == 'sidecar-first':
+        await assert_root('a')
+        sub = await Session.objects.aget(pk='abc')
+        assert (sub.project_id, sub.file_path) == ('a', f'b/{SIDE}')
+        await event(watcher, 'b/s.jsonl')
+    project = 'b' if when in ('late', 'together', 'sidecar-first') else 'a'
     await assert_root(project)
     sub = await Session.objects.aget(pk='abc')
     assert sub.project_id == project
