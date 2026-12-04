@@ -124,25 +124,39 @@ const emit = defineEmits(['toggle-suffix', 'expand-clamp'])
 
 // Anchored-message clamp: "Show more" shows only when the clamp actually cuts
 // the message. The wrapper keeps its max height when its content grows, so
-// the observer also watches the wrapper's children.
+// the resize observer also watches the wrapper's element children. The
+// message renderer is a fragment whose parts can appear later (attachment
+// strip), so a mutation observer registers each child added to the wrapper.
 const clampEl = ref(null)
 const isOverflowing = ref(false)
-let clampObserver = null
+let clampResizeObserver = null
+let clampChildObserver = null
 
 function stopClampObserver() {
-    clampObserver?.disconnect()
-    clampObserver = null
+    clampResizeObserver?.disconnect()
+    clampResizeObserver = null
+    clampChildObserver?.disconnect()
+    clampChildObserver = null
 }
 
 watch(clampEl, (el) => {
     stopClampObserver()
     isOverflowing.value = false
     if (!el) return
-    clampObserver = new ResizeObserver(() => {
+    const resizeObserver = new ResizeObserver(() => {
         isOverflowing.value = el.scrollHeight > el.clientHeight + 1
     })
-    clampObserver.observe(el)
-    for (const child of el.children) clampObserver.observe(child)
+    resizeObserver.observe(el)
+    for (const child of el.children) resizeObserver.observe(child)
+    clampChildObserver = new MutationObserver((records) => {
+        for (const record of records) {
+            for (const node of record.addedNodes) {
+                if (node.nodeType === Node.ELEMENT_NODE) resizeObserver.observe(node)
+            }
+        }
+    })
+    clampChildObserver.observe(el, { childList: true })
+    clampResizeObserver = resizeObserver
 }, { flush: 'post' })
 
 onBeforeUnmount(stopClampObserver)
@@ -938,14 +952,15 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
 
 /* Anchored user message clamped to its frozen max height (anchor mode). The message renderer
    is a fragment, so inside the wrapper its parts lose the spacing above: give it back. */
-.session-items .session-item .anchored-clamp {
-    overflow: hidden;
-}
 .session-items .session-item .anchored-clamp > *:not(:last-child) {
     margin-bottom: var(--wa-space-s);
 }
-/* A short fade at the bottom, only when the clamp cuts the message. */
+/* Clip and fade only when the clamp cuts the message: a short message keeps its markdown
+   toolbar, which sits outside the bubble. `clip`, not `hidden`: the box is not a scroll
+   container, so focus or find-in-page cannot scroll it to a middle slice. Its scrollHeight
+   still reports the overflow, which drives isOverflowing. */
 .session-items .session-item .anchored-clamp.is-overflowing {
+    overflow: clip;
     mask-image: linear-gradient(to bottom, #000 calc(100% - min(2rem, 50%)), transparent);
 }
 /* "Show more" reads in the bubble's own text colour (white on the light filled bubble). */

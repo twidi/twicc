@@ -97,13 +97,27 @@ test('the clamp wrapper is rendered only for user messages, in both provider bra
 
 test('children inside the clamp wrapper keep the bubble spacing', () => {
     assert.match(norm(style), /\.anchored-clamp > \*:not\(:last-child\) \{ margin-bottom: var\(--wa-space-s\); \}/)
-    const rule = norm(style).match(/\.session-items \.session-item \.anchored-clamp \{([^}]*)\}/)
-    assert.ok(rule, 'the clamp rule')
-    assert.match(rule[1], /overflow: hidden;/)
-    // The fade shows only when the content is actually cut.
-    assert.doesNotMatch(rule[1], /mask/)
-    const fade = norm(style).match(/\.session-items \.session-item \.anchored-clamp\.is-overflowing \{([^}]*)\}/)
-    assert.ok(fade, 'the fade rule')
-    assert.match(fade[1], /mask-image: linear-gradient\(/)
     for (const { tag } of clampWrappers()) assert.ok(tag.includes(":class=\"{ 'is-overflowing': isOverflowing }\""), tag)
+})
+
+test('the clamp clips and fades only when it cuts the message', () => {
+    // A short anchored message keeps its markdown toolbar (outside the bubble): no clipping,
+    // no mask on the plain wrapper.
+    const n = norm(style)
+    assert.doesNotMatch(n, /\.anchored-clamp(:not\(\.is-overflowing\))? \{/)
+    for (const rule of n.match(/[^{}]*\.anchored-clamp(?!-more)[^{}]*\{[^}]*\}/g)) {
+        if (!rule.includes('.is-overflowing')) assert.doesNotMatch(rule, /overflow|mask/, rule)
+    }
+    const fade = n.match(/\.session-items \.session-item \.anchored-clamp\.is-overflowing \{([^}]*)\}/)
+    assert.ok(fade, 'the overflowing rule')
+    // clip, not hidden: not a scroll container, so focus / find-in-page cannot scroll it.
+    assert.match(fade[1], /overflow: clip;/)
+    assert.match(fade[1], /mask-image: linear-gradient\(/)
+})
+
+test('children added to the clamp wrapper later are observed too', () => {
+    assert.match(script, /new MutationObserver\(/)
+    assert.match(script, /\.observe\(el, \{ childList: true \}\)/)
+    assert.match(script, /addedNodes/)
+    assert.match(script, /clampChildObserver\?\.disconnect\(\)/)
 })
