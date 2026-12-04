@@ -37,6 +37,10 @@ const followSource = slice(listSource, 'watch(\n    () => visualItems.value?.len
 const listSetup = new Function('watch', 'nextTick', 'unref', 'ref', 'onActivated', 'onDeactivated', 'onBeforeUnmount', 'useRoute',
     'store', 'props', 'sessionActive', 'scrollerRef', 'visualItems', 'displayItems', 'entrance', 'scrollToBottomUntilStable',
     'isAutoScrollingToBottom', 'isSessionEvent', 'resolveStability', 'isInitialScrolling', `
+    // Anchor mode off: the list follows the bottom as before.
+    const anchorMode = { value: false }, followsBottom = () => true
+    const sendAnchor = { anchor: { value: null }, onResume() {}, isApplied: () => false, isApplying: () => false }
+    const placeAtBottomOrAnchor = scrollToBottomUntilStable
     let itemCountAtDeactivation = null
     let wasNearBottomAtDeactivation = false
     let savedScrollAnchor = null

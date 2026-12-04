@@ -14,6 +14,10 @@ const parentResume = new Function('watch', 'nextTick', 'unref', 'scrollerRef', '
     let wasNearBottomAtDeactivation = false
     let savedScrollAnchor = null
     let scrollIntent = 0, scrollIntentAtDeactivation = null
+    // Anchor mode off: the resume follows the bottom as before.
+    const anchorMode = { value: false }
+    const sendAnchor = { anchor: { value: null }, onResume() {}, isApplied: () => false, isApplying: () => false }
+    const placeAtBottomOrAnchor = scrollToBottomUntilStable
     ${source.slice(start, end)}
     return {
         handlePostResume,

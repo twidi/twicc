@@ -87,7 +87,8 @@ test('external event-segment comment scope excludes the synthetic streaming tail
     const countSource = listSource.slice(listSource.indexOf('function groupCommentsCount('), listSource.indexOf('\n}', listSource.indexOf('function groupCommentsCount(')) + 2)
     const memoSource = listSource.slice(listSource.indexOf('function rowMemo('), listSource.indexOf('\n}', listSource.indexOf('function rowMemo(')) + 2)
     const deps = { eventRunEdges: Vue.ref(new Map()), commentedToolLineNums: Vue.ref(new Set([3, 8])), props: {}, blockCommentsCount: () => 0,
-        groupReveal: { isHeadLeaving: () => false, headLeaveClass: () => null, headLeaveStyle: () => null } }
+        groupReveal: { isHeadLeaving: () => false, headLeaveClass: () => null, headLeaveStyle: () => null },
+        sendAnchor: { clampFor: () => null } }
     const memo = new Function(...Object.keys(deps), `${countSource}; ${memoSource}; return rowMemo`)(...Object.values(deps))
     assert.deepEqual(row.segmentRange, { head: 2, tail: 3 })
     assert.equal(memo(row)[4], 1)

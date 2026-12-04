@@ -262,7 +262,7 @@ test('6. SessionItemsList: the switch gate, the controller, the mount-source cap
     assert.ok(script.includes(
         'const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({ '
         + 'enabled: computed(() => sessionActive.value && gate.open.value), '
-        + 'pinEnabled: computed(() => !props.parentSessionId), '
+        + 'pinEnabled: computed(() => !props.parentSessionId && !anchorMode.value), '
         + 'getScrollEl: getScrollerElement, '
         + 'isAtBottom: () => !!scrollerRef.value?.isAtBottom(), })',
     ), 'the controller options')

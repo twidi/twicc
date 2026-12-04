@@ -6,7 +6,7 @@ const { t, n } = useI18n()
 import { INLINE_ARTIFACT_CONTEXT, INLINE_ARTIFACT_NAVIGATION, revealInlinePublication } from '../../../inline-artifacts/context.js'
 import { MARKDOWN_RENDER_VIEW_CONTEXT, STREAMING_VIEW_CONTEXT } from '../../../composables/streamPublicationKeys.js'
 import { createMessageSummaryVisit, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
-import { computed, watch, ref, reactive, shallowReactive, provide, nextTick, inject, onMounted, onBeforeUnmount, onActivated, onDeactivated, unref } from 'vue'
+import { computed, watch, ref, reactive, shallowReactive, provide, nextTick, inject, onMounted, onBeforeUnmount, onActivated, onDeactivated, toRef, unref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../../../utils/scrollerLoadWindow.js'
 import { useDataStore } from '../../../stores/data'
@@ -51,6 +51,7 @@ import { useChatEntrance } from '../../../composables/useChatEntrance.js'
 import { useGroupReveal } from '../../../composables/useGroupReveal.js'
 import { useListExit } from '../../../composables/useListExit.js'
 import { useChatReveal } from '../../../composables/useChatReveal.js'
+import { useSendAnchor } from '../../../composables/useSendAnchor.js'
 import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'
 import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance.js'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
@@ -236,6 +237,16 @@ const ephemeralNotice = computed(() => {
 const project = computed(() => store.getProject(props.projectId))
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const settingsStore = useSettingsStore()
+
+// Anchor mode (docs/plans/2026-12-04-anchor-sent-message-design.md §B): the setting replaces
+// follow-the-bottom on a main session. A sent message moves to the top of the view, and nothing
+// follows the bottom any more. A subagent's list is never affected.
+const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)
+const followsBottom = () => !anchorMode.value
+const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
+// The list's remount ends the anchor (spec §B3 lifetime). A KeepAlive return keeps it; the
+// Codex draft instance stays cached, so an anchor moved to the real id survives.
+onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })
 
 // Hybrid CLI mode: the embedded terminal block replaces the pending-request
 // widget and the composer is never sending-locked (steering is allowed).
@@ -451,12 +462,13 @@ watch(() => props.sessionId, () => {
 // session's blocks have mounted and reshaped (this component is reused across sessions).
 // ``immediate`` arms the first mount too: the accordion init above reshapes the composer.
 // The chat stays pinned at its distance from the bottom on a main session; a subagent's
-// list never auto-scrolls.
+// list never auto-scrolls, and anchor mode never follows the bottom (spec §B3: a viewport
+// change never moves the view).
 const gate = createSwitchGate()
 watch(() => props.sessionId, () => gate.arm(), { immediate: true })
 const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({
     enabled: computed(() => sessionActive.value && gate.open.value),
-    pinEnabled: computed(() => !props.parentSessionId),
+    pinEnabled: computed(() => !props.parentSessionId && !anchorMode.value),
     getScrollEl: getScrollerElement,
     isAtBottom: () => !!scrollerRef.value?.isAtBottom(),
 })
@@ -595,6 +607,7 @@ const { displayItems } = exits
 // Event structural scroll transaction.
 let pendingEventScroll = null
 watch(displayItems, (next, previous) => {
+    if (anchorMode.value) return
     if (!eventStructureChanged(previous, next) || pendingEventScroll) return
     const scroller = scrollerRef.value
     if (!scroller || !sessionActive.value || !props.viewActive || unref(scroller.suspended)
@@ -615,6 +628,32 @@ watch(displayItems, (next, previous) => {
     })
 }, { flush: 'pre' })
 // End event structural scroll transaction.
+
+// Anchor mode: any rows change (events included, the transaction above stands aside) keeps
+// the view still: the anchored row at the top while the user has not scrolled, else the
+// rows on screen (useSendAnchor captureRows / restoreRows, spec §B3).
+watch(displayItems, (next, previous) => {
+    if (!anchorMode.value) return
+    const scroller = scrollerRef.value
+    if (!scroller || !sessionActive.value || !props.viewActive || unref(scroller.suspended)
+        || scroller.getScrollState()?.clientHeight === 0) return
+    const snapshot = sendAnchor.captureRows(previous)
+    if (!snapshot) return
+    const sessionId = props.sessionId
+    nextTick(() => {
+        if (scrollerRef.value !== scroller || props.sessionId !== sessionId) return
+        sendAnchor.restoreRows(snapshot, displayItems.value)
+    })
+}, { flush: 'pre' })
+
+// Anchor mode: a send anchors (spec §B2), even when the user scrolled up in the history.
+// Nothing follows the bottom any more; placeAtBottomOrAnchor handles a hidden panel and a
+// missing row.
+watch(() => sendAnchor.anchor.value?.seq, async (seq, previousSeq) => {
+    if (seq === undefined || seq === previousSeq) return
+    stopBottomFollowOperations()
+    await placeAtBottomOrAnchor()
+})
 
 // Row wrapper classes: the motion classes, plus what the row and the next rendered row
 // render (chatRowClasses.js; the options mirror the slot template below).
@@ -745,7 +784,7 @@ onDeactivated(() => {
     // Capture state for reactivation: track item count and scroll position
     itemCountAtDeactivation = visualItems.value?.length ?? null
     const scroller = scrollerRef.value
-    wasNearBottomAtDeactivation = scroller ? scroller.isAtBottom() : false
+    wasNearBottomAtDeactivation = scroller ? followsBottom() && scroller.isAtBottom() : false
 
     // Save scroll anchor as safety net for restoration after reactivation
     savedScrollAnchor = scroller ? scroller.getScrollAnchor() : null
@@ -804,6 +843,8 @@ function handlePostResume() {
     const scroller = scrollerRef.value
     if (!scroller || unref(scroller.suspended)) return
 
+    sendAnchor.onResume()
+
     if (
         itemCountAtDeactivation !== null
         && visualItems.value?.length > itemCountAtDeactivation
@@ -811,6 +852,13 @@ function handlePostResume() {
         && scrollIntentAtDeactivation === scrollIntent
     ) {
         scrollToBottomUntilStable()
+    }
+
+    // A send made while this list was KeepAlive-inactive (onDeactivated cleared
+    // pendingScrollToBottom): apply its anchor now. Not while an apply runs: the
+    // became-visible path may own it already.
+    if (anchorMode.value && !sendAnchor.isApplying() && sendAnchor.anchor.value && !sendAnchor.isApplied()) {
+        placeAtBottomOrAnchor()
     }
 
     // Clear saved state now that we've handled reactivation
@@ -824,8 +872,8 @@ function handlePostResume() {
  * Handle VirtualScroller becoming visible after being hidden (e.g., switching
  * from Files/Git tab to Chat tab when the session was loaded while Chat was hidden).
  *
- * Executes any deferred scrollToBottomUntilStable that couldn't run while the
- * scroller container had 0 height.
+ * Executes any deferred placement (at the bottom, or on the send anchor) that couldn't
+ * run while the scroller container had 0 height.
  */
 function onScrollerBecameVisible() {
     if (pendingScrollToBottom) {
@@ -835,7 +883,7 @@ function onScrollerBecameVisible() {
         // this event also fires on a normal first load while the flow still runs. Not
         // `options.isInitial`: a later watcher run can overwrite it while still hidden.)
         if (isInitialScrolling.value) reveal.restartClock()
-        scrollToBottomUntilStable(options)
+        placeAtBottomOrAnchor(options)
     }
 }
 
@@ -1026,10 +1074,11 @@ watch([() => props.sessionId, session, () => session.value?.draft, () => session
         // reconciliation's loadSessions after a WebSocket reconnect) is not an
         // opening: follow the bottom only when the user was already there, exactly
         // like live-arriving items. Only a real opening scrolls unconditionally.
+        // Anchor mode never follows the bottom.
         if (!isFirstLoad && !sessionChanged) {
             const scroller = scrollerRef.value
             if (!scroller) return
-            if (!isAutoScrollingToBottom.value && !scroller.isAtBottom()) return
+            if (!followsBottom() || (!isAutoScrollingToBottom.value && !scroller.isAtBottom())) return
         }
 
         // Scroll to end of session (with retry until stable)
@@ -1051,8 +1100,9 @@ watch([() => props.sessionId, session, () => session.value?.draft, () => session
             }
         } else {
             pendingScrollToBottom = null
-            // Awaited: the reveal flow covers the whole scroll.
-            await scrollToBottomUntilStable({ isInitial: isFirstLoad })
+            // Awaited: the reveal flow covers the whole scroll. A live send anchor beats the
+            // bottom (spec §B2: the Claude draft promotion takes this path).
+            await placeAtBottomOrAnchor({ isInitial: isFirstLoad })
         }
     } finally {
         release?.()
@@ -1097,10 +1147,10 @@ async function handleRetry() {
         // Subagent tabs open at the top — skip scroll-to-bottom
         if (props.parentSessionId) return
 
-        // Scroll to bottom after successful load
+        // Scroll to bottom (or to a live send anchor) after successful load
         // Mark as initial scroll to hide scroller until positioned
         await nextTick()
-        await scrollToBottomUntilStable({ isInitial: true })
+        await placeAtBottomOrAnchor({ isInitial: true })
     } finally {
         isRetrying.value = false
         release()
@@ -1127,9 +1177,10 @@ async function onComputeCompleted() {
         // Subagent tabs open at the top — skip scroll-to-bottom
         if (props.parentSessionId) return
 
-        // Mark as initial scroll to hide scroller until positioned
+        // Mark as initial scroll to hide scroller until positioned. A live send anchor
+        // beats the bottom (spec §B2).
         await nextTick()
-        await scrollToBottomUntilStable({ isInitial: true })
+        await placeAtBottomOrAnchor({ isInitial: true })
     } finally {
         release()
     }
@@ -1167,10 +1218,10 @@ watch(
         const scroller = scrollerRef.value
         if (!scroller) return
 
-        // Check if we should auto-scroll:
+        // Check if we should auto-scroll (never in anchor mode):
         // 1. We're currently in the middle of an auto-scroll operation, OR
         // 2. User was near the bottom before the new items arrived
-        const shouldAutoScroll = isAutoScrollingToBottom.value || scroller.isAtBottom()
+        const shouldAutoScroll = followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())
 
         if (shouldAutoScroll) {
             // Wait for Vue to render the new items
@@ -1247,8 +1298,9 @@ store.$onAction(({ name, args, after }) => {
     if (!scroller) return
     const state = scroller.getScrollState()
     if (!state || state.clientHeight === 0) return
-    // Near the bottom, the follow-the-conversation logic owns the scroll.
-    if (scroller.isAtBottom()) return
+    // Near the bottom, the follow-the-conversation logic owns the scroll. Anchor mode
+    // follows nothing: the restore applies at the bottom too (spec §B5).
+    if (followsBottom() && scroller.isAtBottom()) return
 
     const seq = ++streamSwapSeq
     // A restore already in flight keeps its saved value: the current scrollTop
@@ -1365,6 +1417,11 @@ function onItemResized() {
 /** A gesture owns the scroll immediately, including during the stability wait. */
 function onUserScroll() {
     noteScrollIntent()
+    stopBottomFollowOperations()
+}
+
+/** Cancel every edge scroll in flight, the bottom follow and a deferred placement. */
+function stopBottomFollowOperations() {
     if (edgeScrollOperation) edgeScrollOperation.cancelled = true
     isAutoScrollingToBottom.value = false
     pendingScrollToBottom = null
@@ -1382,6 +1439,45 @@ function onUserScroll() {
  */
 function scrollToBottomUntilStable(options = {}) {
     return scrollToEdgeUntilStable('bottom', options)
+}
+
+/**
+ * Place the view at the bottom, unless a live send anchor takes the placement (spec §B2:
+ * a live anchor beats every placement at the bottom).
+ *
+ * - Applied, then scrolled away by the user: the view stays where the user left it.
+ * - Live: apply it. Hidden panel: defer it to onScrollerBecameVisible, keeping the anchor.
+ *   Anchored row missing: end the anchor, then place at the bottom.
+ * - No anchor: place at the bottom.
+ *
+ * @param {Object} [options] - Options for scrollToBottomUntilStable
+ * @param {boolean} [options.isInitial=false] - A reveal flow: the chat stays hidden until placed.
+ */
+async function placeAtBottomOrAnchor(options = {}) {
+    const anchor = sendAnchor.anchor.value
+    if (anchor) {
+        if (sendAnchor.isApplied() && sendAnchor.scrolledSinceApply()) {
+            // End the reveal like scrollToEdgeUntilStable: unconditionally (see there).
+            isInitialScrolling.value = false
+            return
+        }
+        const result = await sendAnchor.apply()
+        if (result === true) {
+            isInitialScrolling.value = false
+            return
+        }
+        if (result === 'hidden') {
+            pendingScrollToBottom = { isInitial: !!options.isInitial }
+            // Like the hidden first-load path: the list stays hidden until the anchor applies.
+            if (options.isInitial) isInitialScrolling.value = true
+            return
+        }
+        // 'missing'. A newer send replaced the anchor meanwhile: its own placement runs.
+        const current = sendAnchor.anchor.value
+        if (current && current.seq !== anchor.seq) return
+        if (current) store.endSendAnchor(props.sessionId)
+    }
+    await scrollToBottomUntilStable(options)
 }
 
 /**
@@ -1598,7 +1694,7 @@ async function executePendingLoad() {
     const initialState = owner.scroller.getScrollState()
     // History loading preserves an actual bottom position. The observer's 150px
     // "near bottom" zone also contains readers who have started scrolling up.
-    const wasAtBottom = owner.scroller.isAtBottom() &&
+    const wasAtBottom = followsBottom() && owner.scroller.isAtBottom() &&
         initialState.scrollHeight - initialState.scrollTop - initialState.clientHeight <= 5
     const ownsScroll = () => current() && owner.scroller.getScrollRevision() === scrollRevision
     let succeeded = false
@@ -1648,6 +1744,7 @@ function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
 
 // A real scroll can retry an unchanged gap after failure without geometry churn.
 function onGapScroll() {
+    sendAnchor.onScroll()
     inlineContext.value?.runtime.geometry.schedule()
     gapMeasurementRevision.value++
     scheduleGapLoad(true)
@@ -1786,7 +1883,8 @@ function rowMemo(item) {
         item.detailToggleFor != null ? blockCommentsCount(item.detailToggleFor) : 0,
         item.isGroupHead ? groupReveal.isHeadLeaving(item.lineNum) : false,
         item.isGroupHead ? groupReveal.headLeaveClass(item.lineNum) : null,
-        item.isGroupHead ? JSON.stringify(groupReveal.headLeaveStyle(item.lineNum)) : null]
+        item.isGroupHead ? JSON.stringify(groupReveal.headLeaveStyle(item.lineNum)) : null,
+        sendAnchor.clampFor(item.lineNum)]
 }
 
 /**
@@ -1992,7 +2090,7 @@ provide('requestScrollToBottomIfNeeded', () => {
     if (props.parentSessionId) return // Subagent sessions don't auto-scroll
     const scroller = scrollerRef.value
     if (!scroller) return
-    if (isAutoScrollingToBottom.value || scroller.isAtBottom()) {
+    if (followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())) {
         scrollToBottomUntilStable()
     }
 })
@@ -2279,6 +2377,9 @@ provide(INLINE_ARTIFACT_NAVIGATION, async (lineNum, publicationKey) => {
  * Handle navigate event from the search bar.
  */
 function handleSearchNavigate(lineNum) {
+    // A match inside the clamped anchored message shows it whole (spec §B4). Only here:
+    // scrollToLineNum also serves block navigation and other visits.
+    if (lineNum === sendAnchor.anchor.value?.rowLineNum) store.expandSendAnchorClamp(props.sessionId)
     scrollToLineNum(lineNum)
 }
 
@@ -2579,6 +2680,8 @@ defineExpose({
                     :buffer="5000"
                     :unload-buffer="10000"
                     :prevent-auto-scroll-to-bottom="!!parentSessionId"
+                    :tail-height="sendAnchor.tailHeight.value"
+                    :follow-bottom="!anchorMode"
                     :item-class="rowClass"
                     :item-style="rowStyle"
                     :item-memo="rowMemo"
@@ -2667,6 +2770,8 @@ defineExpose({
                             :is-block-end="item.isBlockEnd || false"
                             @toggle-suffix="toggleGroup(item.suffixGroupHead)"
                             :is-live-timestamp-anchor="item.isLiveTimestampAnchor || false"
+                            :clamp-max-height="sendAnchor.clampFor(item.lineNum)"
+                            @expand-clamp="store.expandSendAnchorClamp(sessionId)"
                         />
                     </template>
                 </VirtualScroller>

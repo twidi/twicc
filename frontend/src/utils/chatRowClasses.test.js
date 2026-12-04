@@ -165,16 +165,19 @@ function mountList(t, slot, { events, buffer = 100000, memo = events }) {
         ? { events: true, headShown: item => item.isExpanded || groupReveal.isHeadLeaving(item.lineNum) }
         : { events: false, headShown: item => item.isExpanded }
     const counts = { itemClass: 0, itemMemo: 0 }
+    // Anchor mode off: no row is clamped.
+    const sendAnchor = { clampFor: () => null }
     const rowClass = (item, neighbors) => { counts.itemClass++; return chatRowClasses(item, neighbors, options) }
     const bindings = { eventRunEdges: Vue.computed(() => new Map()), props: { projectId: 'p', sessionId: 's', parentSessionId: null },
-        groupCommentsCount: () => 0, blockCommentsCount: () => 0, groupReveal }
+        groupCommentsCount: () => 0, blockCommentsCount: () => 0, groupReveal, sendAnchor }
     const liveMemo = realRowMemo(bindings)
     const rowMemo = memo ? item => { counts.itemMemo++; return liveMemo(item) } : null
     const List = {
         components: { VirtualScroller, ...stubs },
         setup: () => ({ items, rowClass, rowMemo, hasContent, getParsedContent, groupReveal,
             eventRunEdges: new Map(), eventContext: {}, MIN_ITEM_SIZE: 20, MIN_ITEM: 20, projectId: 'p', sessionId: 's', parentSessionId: null,
-            groupCommentsCount: () => 0, blockCommentsCount: () => 0, toggleGroup: () => {}, buffer }),
+            groupCommentsCount: () => 0, blockCommentsCount: () => 0, toggleGroup: () => {}, buffer,
+            sendAnchor, store: { expandSendAnchorClamp() {} } }),
         template: `<VirtualScroller class="session-items" :items="items" :item-key="item => item.lineNum" :item-class="rowClass" :item-memo="rowMemo" :buffer="buffer" :unload-buffer="buffer * 2">
             <template #default="{ item, index }">${slot}</template></VirtualScroller>`,
     }

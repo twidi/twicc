@@ -1,0 +1,138 @@
+// Anchor mode wiring (docs/plans/2026-12-04-anchor-sent-message-design.md §B2-§B5): a source
+// drift test. Each follow-the-bottom path has an exact gated form; every placement at the
+// bottom goes through the send anchor; the scroller receives the tail and the follow switch.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const source = readFileSync(new URL('./SessionItemsList.vue', import.meta.url), 'utf8')
+
+/** The body of the function `name` (from its declaration to the first line `}` at column 0). */
+function functionSource(name) {
+    const start = source.search(new RegExp(`\\n(async )?function ${name}\\(`))
+    assert.ok(start >= 0, `function ${name} exists`)
+    const end = source.indexOf('\n}', start + 1)
+    return source.slice(start, end + 2)
+}
+
+/** The source from `marker` to the first `endMarker` after it (included). */
+function blockFrom(marker, endMarker) {
+    const start = source.indexOf(marker)
+    assert.ok(start >= 0, marker)
+    const end = source.indexOf(endMarker, start)
+    assert.ok(end > start, endMarker)
+    return source.slice(start, end + endMarker.length)
+}
+
+const FOLLOW_GATES = [
+    // Session watcher, same session (a session-object replacement)
+    'if (!followsBottom() || (!isAutoScrollingToBottom.value && !scroller.isAtBottom())) return',
+    // Length watcher
+    'const shouldAutoScroll = followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())',
+    // requestScrollToBottomIfNeeded
+    'if (followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom()))',
+    // executePendingLoad
+    'const wasAtBottom = followsBottom() && owner.scroller.isAtBottom()',
+    // onDeactivated
+    'wasNearBottomAtDeactivation = scroller ? followsBottom() && scroller.isAtBottom() : false',
+    // Streaming swap hook
+    'if (followsBottom() && scroller.isAtBottom()) return',
+]
+
+test('each follow gate has its exact anchor-mode form', () => {
+    for (const gate of FOLLOW_GATES) {
+        assert.equal(source.split(gate).length - 1, 1, `exactly one: ${gate}`)
+    }
+    const others = source.split('\n').filter(line => line.includes('isAtBottom()')
+        && !FOLLOW_GATES.some(gate => line.includes(gate)) && !line.includes('isAtBottom: () =>'))
+    assert.deepEqual(others, [], 'no other follow path reads isAtBottom()')
+    const footer = blockFrom('provideFooterMotion({', '\n})')
+    assert.match(footer, /isAtBottom: \(\) =>/)
+    assert.match(footer, /pinEnabled:/, 'the footer pin reads isAtBottom only when pinEnabled')
+})
+
+test('anchor mode and its helpers have their exact forms', () => {
+    assert.ok(source.includes('const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)'))
+    assert.ok(source.includes('const followsBottom = () => !anchorMode.value'))
+    assert.ok(source.includes("useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })"))
+})
+
+test('the footer pin is off in anchor mode', () => {
+    const footer = blockFrom('provideFooterMotion({', '\n})')
+    const pin = footer.split('\n').find(line => line.includes('pinEnabled:'))
+    assert.ok(pin.includes('!anchorMode.value'), pin)
+})
+
+test('placements go through placeAtBottomOrAnchor', () => {
+    for (const name of ['onScrollerBecameVisible', 'handleRetry', 'onComputeCompleted']) {
+        const body = functionSource(name)
+        assert.match(body, /placeAtBottomOrAnchor\(/, name)
+        assert.doesNotMatch(body, /scrollToBottomUntilStable\(/, name)
+    }
+    const sessionWatcher = blockFrom('watch([() => props.sessionId, session', '}, { immediate: true })')
+    assert.match(sessionWatcher, /await placeAtBottomOrAnchor\(\{ isInitial: isFirstLoad \}\)/)
+    assert.doesNotMatch(sessionWatcher, /scrollToBottomUntilStable\(/)
+})
+
+test('placeAtBottomOrAnchor keeps a scrolled anchor, applies a live one, and falls back to the bottom', () => {
+    const body = functionSource('placeAtBottomOrAnchor')
+    assert.match(body, /sendAnchor\.isApplied\(\) && sendAnchor\.scrolledSinceApply\(\)/)
+    assert.match(body, /await sendAnchor\.apply\(\)/)
+    assert.match(body, /store\.endSendAnchor\(props\.sessionId\)/)
+    assert.match(body, /pendingScrollToBottom = \{ isInitial: !!options\.isInitial \}/)
+    assert.match(body, /await scrollToBottomUntilStable\(options\)/)
+})
+
+test('a send applies the anchor after stopping every bottom-follow operation', () => {
+    const watcher = blockFrom('watch(() => sendAnchor.anchor.value?.seq,', '\n})')
+    assert.match(watcher, /stopBottomFollowOperations\(\)[\s\S]*await placeAtBottomOrAnchor\(\)/)
+    assert.match(functionSource('onUserScroll'), /stopBottomFollowOperations\(\)/)
+    const stop = functionSource('stopBottomFollowOperations')
+    for (const part of ['edgeScrollOperation.cancelled = true', 'isAutoScrollingToBottom.value = false',
+        'pendingScrollToBottom = null', 'resolveStability()']) {
+        assert.ok(stop.includes(part), part)
+    }
+})
+
+test('a send made while the list is inactive is applied on return', () => {
+    const body = functionSource('handlePostResume')
+    assert.match(body, /sendAnchor\.onResume\(\)/)
+    assert.match(body, /anchorMode\.value && !sendAnchor\.isApplying\(\) && sendAnchor\.anchor\.value && !sendAnchor\.isApplied\(\)/)
+    assert.match(body, /placeAtBottomOrAnchor\(\)/)
+})
+
+test('scroll events and rows changes reach the send anchor', () => {
+    assert.match(functionSource('onGapScroll'), /sendAnchor\.onScroll\(\)/)
+    assert.match(source, /const snapshot = sendAnchor\.captureRows\(previous\)/)
+    assert.match(source, /sendAnchor\.restoreRows\(snapshot, displayItems\.value\)/)
+})
+
+test('only search navigation expands the clamp', () => {
+    assert.match(functionSource('handleSearchNavigate'), /store\.expandSendAnchorClamp\(props\.sessionId\)/)
+    assert.doesNotMatch(functionSource('scrollToLineNum'), /expandSendAnchorClamp/)
+    assert.ok(source.includes('@expand-clamp="store.expandSendAnchorClamp(sessionId)"'))
+    const script = source.slice(0, source.indexOf('</script>'))
+    assert.equal(script.split('expandSendAnchorClamp').length - 1, 1, 'the script expands the clamp only in handleSearchNavigate')
+})
+
+test('the anchored row gets its clamp, and the row memo follows it', () => {
+    assert.ok(source.includes(':clamp-max-height="sendAnchor.clampFor(item.lineNum)"'))
+    assert.match(functionSource('rowMemo'), /sendAnchor\.clampFor\(item\.lineNum\)/)
+})
+
+test('the VirtualScroller receives the tail and the follow switch', () => {
+    assert.ok(source.includes(':tail-height="sendAnchor.tailHeight.value"'))
+    assert.ok(source.includes(':follow-bottom="!anchorMode"'))
+})
+
+test('the event transaction is skipped in anchor mode', () => {
+    const transaction = blockFrom('// Event structural scroll transaction.', '// End event structural scroll transaction.')
+    const watcherStart = transaction.indexOf('watch(displayItems, (next, previous) => {')
+    assert.ok(watcherStart >= 0)
+    const firstLine = transaction.slice(watcherStart).split('\n')[1].trim()
+    assert.equal(firstLine, 'if (anchorMode.value) return')
+})
+
+test('an unmounted main list ends its anchor', () => {
+    assert.ok(source.includes('onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })'))
+})

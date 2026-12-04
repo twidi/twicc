@@ -28,7 +28,9 @@ function mount(t, { height = 140 } = {}) {
     const dependencies = { ...Vue, ...helpers, hasContent, props, visualItems, sessionActive,
         scrollerRef, inlineContext, store, LOAD_BUFFER: 50, LOAD_DEBOUNCE_MS,
         setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
-        scrollToBottomUntilStable: () => corrections.push(true) }
+        scrollToBottomUntilStable: () => corrections.push(true),
+        // Anchor mode off: the gap load follows the bottom as before.
+        followsBottom: () => true, sendAnchor: { onScroll() {} } }
     const app = renderer.createApp({ setup() {
         api = new Function(...Object.keys(dependencies), `${block}; return { onScrollerUpdate, executePendingLoad, onGapScroll }`)(...Object.values(dependencies))
         return () => null
