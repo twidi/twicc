@@ -14,6 +14,7 @@ from tests.db_write_helpers import use_database_file
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem
 from twicc.core.content_storage import extraction
+from twicc.paths import path_to_project_id
 from twicc.providers import db_writer, compute_executor
 from twicc.providers.compute_work import ComputeWorkState
 
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 @pytest.fixture
 def wal_runtime(tmp_path, monkeypatch, small_compute_pages):
-    project = Project.objects.create(id='continuation-project')
+    project = Project.objects.create(id=path_to_project_id('/isolated-test-directory'))
     session = Session.objects.create(id='continuation', project=project, provider='codex', last_line=small_compute_pages.items,
                                      storage_incarnation=str(uuid4()))
     SessionItem.objects.bulk_create([SessionItem(session=session, line_num=n, content=f'legacy {n}')

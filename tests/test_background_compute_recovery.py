@@ -54,8 +54,13 @@ class RecoveryCompute:
 
 
 @pytest.fixture
-def recovery_runtime(tmp_path, monkeypatch):
-    project = Project.objects.create(id='recovery')
+def recovery_project_id():
+    return 'recovery'
+
+
+@pytest.fixture
+def recovery_runtime(tmp_path, monkeypatch, recovery_project_id):
+    project = Project.objects.create(id=recovery_project_id)
     Session.objects.create(id='faulty', project=project, provider=Provider.CLAUDE_CODE, mtime=20, file_path='/test/faulty')
     Session.objects.create(id='healthy', project=project, provider=Provider.CLAUDE_CODE, mtime=10, file_path='/test/healthy')
     path = tmp_path / 'recovery.sqlite3'

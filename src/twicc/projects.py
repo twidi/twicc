@@ -29,7 +29,7 @@ from twicc.core.prepared_models import prepared_get, prepared_save
 from twicc.core.prepared_queries import PreparedValues
 from twicc.core.serializers import serialize_project
 from twicc.git import resolve_git_from_path, resolve_worktree_main_repo
-from twicc.paths import path_to_project_id
+from twicc.paths import cwd_encodes_to_project, path_to_project_id
 from twicc.project_color import color_for_project
 from twicc.workspaces import (
     add_browser_url_entry,
@@ -203,6 +203,7 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
     """
     Ensure the project's directory is set and up-to-date.
 
+    - If cwd does not encode to the project ID: do nothing
     - If project not in cache: load from DB and cache
     - If directory differs from cwd: update DB and cache
     - If directory matches cwd: do nothing
@@ -211,6 +212,9 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
         project_id: The project ID
         cwd: The current working directory from a session line
     """
+    if not cwd_encodes_to_project(cwd, project_id):
+        return
+
     # Load project into cache if not present. Compare with the value read or
     # filled here, never with a second lookup in the global: a reload can
     # rebind it in between, and the new map may lack the key.

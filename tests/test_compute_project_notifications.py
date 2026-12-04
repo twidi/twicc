@@ -10,6 +10,7 @@ import orjson
 import pytest
 
 from twicc.core.enums import Provider
+from twicc.paths import path_to_project_id
 from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.codex import background_compute as codex
 from tests.test_background_compute_recovery import RecoveryCompute, versions
@@ -17,12 +18,23 @@ from tests.test_compute_age_selection import clone_session, update_sources
 
 pytest_plugins = ['tests.test_background_compute_recovery']
 
+PROJECT_DIRECTORY = '/isolated-test-directory'
+
+
+@pytest.fixture
+def recovery_project_id():
+    return path_to_project_id(PROJECT_DIRECTORY)
+
 
 class ProjectRecoveryCompute(RecoveryCompute):
     def compute_session_metadata(self, session_id, result_queue, run_id):
         def put(raw):
             message = orjson.loads(raw)
-            message.update(provider=self.provider.value, project_id='recovery', project_directory='/isolated-test-directory')
+            message.update(
+                provider=self.provider.value,
+                project_id=path_to_project_id(PROJECT_DIRECTORY),
+                project_directory=PROJECT_DIRECTORY,
+            )
             result_queue.put(orjson.dumps(message))
         super().compute_session_metadata(session_id, SimpleNamespace(put=put), run_id)
 

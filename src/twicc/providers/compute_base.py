@@ -75,6 +75,7 @@ from twicc.core.models import (
 from twicc.core.session_queries import aggregate_tool_state, message_items, tool_state_of_rows
 from twicc.git import is_git_root_related, read_head_branch, resolve_git_from_path
 from twicc.inline_artifacts.publications import merge_publications
+from twicc.paths import cwd_encodes_to_project
 from twicc.providers.enrichment_cache import BorrowedEnrichment, EnrichmentCache
 from twicc.providers.live_sync import (
     LiveSyncLimits, LiveSyncResult, LiveSyncUpdates, RawLiveSlice, SearchMessage, WorkflowTimelineSignal,
@@ -4742,8 +4743,10 @@ class BaseSessionCompute:
             # 9. Update project directory
             project_id = msg.get('project_id')
             project_directory = msg.get('project_directory')
-            if project_id and project_directory:
+            if project_id and project_directory and cwd_encodes_to_project(project_directory, project_id):
                 ensure_project_directory(project_id, project_directory)
+            else:
+                project_directory = None
 
             # 10. Resolve project git_root if session has git info but project doesn't
             session_git_dir = session_fields.get('git_directory') if session_fields else None
