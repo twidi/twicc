@@ -780,3 +780,47 @@ async def test_sender_resumes_held_requests_and_exact_ack(live, monkeypatch, rec
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_joins_location_write_before_cleanup(live, monkeypatch):
+    from threading import Event
+    from twicc.providers.claude_code.agent import move_recovery
+
+    reservation = gate.reserve("s", "move", destination_project_id="destination")
+    loop = asyncio.get_running_loop()
+    started, committed = asyncio.Event(), asyncio.Event()
+    release = Event()
+    order = []
+
+    def worker():
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(timeout=3)
+        order.append("commit")
+        loop.call_soon_threadsafe(committed.set)
+
+    async def write(target):
+        await asyncio.to_thread(worker)
+
+    async def move():
+        try:
+            await gate.arm_location_change(reservation, None)
+        finally:
+            order.append("cleanup")
+            await gate.finish(reservation, "cancelled")
+
+    monkeypatch.setattr(move_recovery, "begin_location_change", write)
+    task = asyncio.create_task(move())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(committed.wait(), 2)
+    assert order == ["commit", "cleanup"]

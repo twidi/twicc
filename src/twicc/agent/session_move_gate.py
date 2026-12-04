@@ -219,11 +219,15 @@ async def arm_location_change(reservation, target):
     # SQLite runs on a worker thread. Let this commit settle before finish
     # clears the fence, including during task cancellation at shutdown.
     write = asyncio.create_task(begin_location_change(target))
-    try:
-        await asyncio.shield(write)
-    except asyncio.CancelledError:
-        await write
-        raise
+    cancellation = None
+    while not write.done():
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    write.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 async def finish(reservation, outcome, *, location_known=True):

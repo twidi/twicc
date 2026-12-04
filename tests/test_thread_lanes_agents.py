@@ -788,6 +788,8 @@ _LANE_CALLS = frozenset({"thread_lane_task", "run_in_thread_lane"})
 # The (b) sites of wiring A: a race or helper task awaited inside one call. It
 # stays on the caller's lane. (Enclosing function, call) -> (expected count, reason).
 _RACE_ALLOWLIST = {
+    ("arm_location_change", "create_task"): (
+        1, "the SQLite fence commit, shielded and joined before the move reservation can clear it"),
     ("BaseAgent._transition_to_dead", "create_task"): (
         1, "the DEAD notify task, shield-looped until done before the lane close is requested"),
     ("BaseAgent._race_force", "ensure_future"): (
