@@ -110,6 +110,9 @@ export const SYNTHETIC_ITEM = {
     // Failed sends use baseLineNum - seq as their lineNum (e.g., -3000, -3001, ...)
     FAILED_USER_MESSAGE: { baseLineNum: -3000, kind: 'failed-user-message' },
     OPTIMISTIC_USER_MESSAGE: { lineNum: -2000, kind: 'optimistic-user-message' },
+    // Mid-turn bubbles use baseLineNum - (seq % span) as their lineNum (-2001 ... -2998).
+    // Same kind as the idle bubble, so they render the same.
+    MID_TURN_USER_MESSAGE: { baseLineNum: -2001, span: 998, kind: 'optimistic-user-message' },
     STARTING_ASSISTANT_MESSAGE: { lineNum: -1500, kind: 'starting-assistant-message' },
     // Streaming blocks use baseLineNum - blockIndex as their lineNum (e.g., -1000, -1001, ...)
     STREAMING_BLOCK: { baseLineNum: -1000, kind: 'streaming-block' },
