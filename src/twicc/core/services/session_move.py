@@ -289,9 +289,13 @@ async def _process_verified_file(target):
             return
         path = claude_projects_dir() / target.destination_id / (target.session_id + ".jsonl")
         watcher = get_watcher()
-        if await Session.objects.filter(pk=target.session_id, stale=True, project_id=target.destination_id).aexists():
-            if not await watcher.verify_restored_move_source(path, target.session_id):
-                return
+        row = await Session.objects.filter(pk=target.session_id).values_list("project_id", "stale").afirst()
+        if row is None:
+            return
+        project_id, stale = row
+        held_at_source = project_id == target.source_id and gate.unconfirmed_destination(target.session_id) == target.destination_id
+        if (stale or held_at_source) and not await watcher.verify_restored_move_source(path, target.session_id):
+            return
     else:
         from twicc.providers.codex.sessions_watcher import get_watcher
         filename = await Session.objects.values_list("file_path", flat=True).aget(pk=target.session_id)

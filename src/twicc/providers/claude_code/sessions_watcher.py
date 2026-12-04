@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import os
 import re
 import threading
 from pathlib import Path
@@ -24,7 +23,7 @@ from watchfiles import Change
 
 from twicc.core.services.session_rehome import rehome_session_sync, update_subagent_path_sync
 from twicc.providers.compute_executor import run_compute_sync
-from twicc.core.models import Session, SessionItem, SessionType, Workflow
+from twicc.core.models import Session, SessionType, Workflow
 from twicc.core.serializers import serialize_project, serialize_session
 from twicc.projects import compute_project_stale
 
@@ -34,6 +33,7 @@ from .compute import (
     get_compute as _get_compute,
 )
 from twicc.provider_homes import claude_projects_dir
+from .move_checkpoint import restored_prefix_matches
 from .workflow_synthesis import (
     agent_first_message,
     enrich_previews,
@@ -71,40 +71,6 @@ def _state0_raw_json(run_id: str, script_text: str) -> str:
         "status": "pending",
         "synthetic": True,
     }).decode()
-
-
-def _restored_prefix_matches(path, session, cancelled):
-    """Prove the saved Claude history before a move recovery resumes its append checkpoint."""
-    rows = SessionItem.objects.filter(session_id=session.pk).order_by("line_num").values_list(
-        "line_num", "original_content__sha256", "current_content__sha256", "content",
-    ).iterator()
-    with path.open("rb") as stream:
-        before = os.fstat(stream.fileno())
-        last_line = 0
-        while stream.tell() < session.last_offset:
-            if cancelled.is_set():
-                return False
-            raw = stream.readline(session.last_offset - stream.tell())
-            if not raw.endswith(b"\n"):
-                return False
-            text = raw.decode("utf-8", errors="replace").strip()
-            if not text:
-                continue
-            last_line += 1
-            item = next(rows, None)
-            if item is None or item[0] != last_line:
-                return False
-            _, original, current, legacy = item
-            expected = original or current
-            if expected is not None:
-                if hashlib.sha256(text.encode()).digest() != expected:
-                    return False
-            elif legacy != text:
-                return False
-        after = path.stat()
-        return (last_line == session.last_line and next(rows, None) is None
-                and (before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
-                == (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns))
 
 
 class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
@@ -425,16 +391,27 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
 
     async def verify_restored_move_source(self, path: Path, session_id: str, *, session=None) -> bool:
         """A stale DB checkpoint requires proof even after a fresh watcher loses its delete marker."""
+        from twicc.agent.session_move_gate import is_move_destination
+
         await self._observe_source(path)
         generation = self._queue.source_generation(path)
         if session is None:
             session = await get_session_by_id(session_id)
-        if not (session and session.stale and session.type == SessionType.SESSION
-                and self.projects_dir / session.file_path == path):
+        if session is None or session.type != SessionType.SESSION:
+            return False
+        persisted_path = self.projects_dir / session.file_path
+        if path != persisted_path:
+            # Publication may still be at the original source after restart.
+            if (path != self.projects_dir / path.parent.name / (session_id + ".jsonl")
+                    or not is_move_destination(session_id, path.parent.name)):
+                return False
+        elif not session.stale:
             return False
         cancelled = threading.Event()
         try:
-            matched = await sync_to_async(_restored_prefix_matches)(path, session, cancelled)
+            matched = await sync_to_async(restored_prefix_matches)(
+                path, session.pk, session.last_offset, session.last_line, cancelled,
+            )
         finally:
             cancelled.set()
         if not matched or self._queue.source_generation(path) != generation:
@@ -456,21 +433,24 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
                 self._replaced_paths.discard(path)
             else:
                 self._relocations[path] = "copy"
-        elif getattr(session, "project_id", parsed.project_id) != parsed.project_id:
-            if await asyncio.to_thread((self.projects_dir / session.file_path).exists):
-                self._relocations[path] = "copy"
-            else:
-                self._relocations[path] = "move"
-                self._replaced_paths.discard(path)
-        elif getattr(session, "stale", False):
-            from twicc.agent.session_move_gate import is_move_destination
+        else:
+            from twicc.agent.session_move_gate import is_move_destination, unconfirmed_destination
 
-            # An ordinary change notification can precede status reconciliation.
-            # Keep the DB row stale if the native ID now refers to different history.
-            if is_move_destination(parsed.session_id, parsed.project_id) and not await self.verify_restored_move_source(
+            relocated = getattr(session, "project_id", parsed.project_id) != parsed.project_id
+            if relocated and await asyncio.to_thread((self.projects_dir / session.file_path).exists):
+                self._relocations[path] = "copy"
+                return session
+            # A restored move can precede both watcher start and the first DB re-home.
+            # The authoritative prefix belongs to the session across its two paths.
+            fenced = unconfirmed_destination(parsed.session_id) == parsed.project_id
+            stale_target = getattr(session, "stale", False) and is_move_destination(parsed.session_id, parsed.project_id)
+            if (stale_target or (relocated and fenced)) and not await self.verify_restored_move_source(
                 path, parsed.session_id, session=session,
             ):
                 self._relocations[path] = "copy"
+            elif relocated:
+                self._relocations[path] = "move"
+                self._replaced_paths.discard(path)
         return session
 
     async def sync_and_broadcast(

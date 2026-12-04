@@ -165,3 +165,38 @@ def test_root_move_with_copied_sidecar_keeps_original_child(tree):
     row = Session.objects.get(pk="ab")
     assert (row.project_id, row.file_path, row.last_line) == ("b", "a/s/subagents/agent-ab.jsonl", 1)
     assert stats["items_added"] == 0
+
+
+@pytest.mark.parametrize("recorded_folder", ["a", "b"])
+@pytest.mark.parametrize("intact", [True, False])
+def test_restored_move_only_publishes_the_proven_native_prefix(tree, monkeypatch, recorded_folder, intact):
+    from twicc.agent import session_move_gate as gate
+
+    monkeypatch.setattr(gate, "_sessions", {})
+    original = tree / "a/s.jsonl"
+    restored = tree / "b/s.jsonl"
+    if recorded_folder == "b":
+        original.rename(restored)
+        sync()
+    else:
+        original.unlink()
+    Session.objects.filter(pk="s").update(stale=True)
+    gate.restore_location_fence("s", "b")
+    restored.write_text((LINE if intact else LINE.replace("hello", "other")) + LINE)
+    stats, payloads = sync()
+    row = Session.objects.get(pk="s")
+    assert (row.project_id, row.stale, row.last_line) == (("b", False, 2) if intact else (recorded_folder, True, 1))
+    assert stats["items_added"] == int(intact)
+    updated = [p for p in payloads if isinstance(p, db_writer.UpdateSessionPayload)]
+    assert bool(updated) is intact
+
+
+def test_unrelated_stale_root_keeps_ordinary_boot_sync(tree, monkeypatch):
+    from twicc.agent import session_move_gate as gate
+
+    monkeypatch.setattr(gate, "_sessions", {})
+    gate.restore_location_fence("another-session", "a")
+    Session.objects.filter(pk="s").update(stale=True)
+    (tree / "a/s.jsonl").write_text(LINE.replace("hello", "other"))
+    sync()
+    assert not Session.objects.get(pk="s").stale

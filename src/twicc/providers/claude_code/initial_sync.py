@@ -29,6 +29,7 @@ import orjson
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, Workflow
 from twicc.core.services.session_rehome import recorded_sidecar_exists
+from twicc.providers.claude_code.move_checkpoint import restored_prefix_matches
 from twicc.providers.db_writer import (
     CreateSessionPayload,
     MarkSessionsStalePayload,
@@ -112,7 +113,9 @@ class FolderMoves(NamedTuple):
     stale_without_folder: tuple[str, ...]
 
 
-def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
+def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threading.Event | None = None) -> FolderMoves:
+    from twicc.agent.session_move_gate import is_move_destination
+
     locations = defaultdict(list)
     for folder, files in inventory.items():
         for session_id in files:
@@ -125,18 +128,23 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]]) -> FolderMoves:
     stale_without_folder = []
     foreign = defaultdict(set)
     roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
-    for session_id, recorded_path, old_folder, offset, stale in roots.values_list(
-        "id", "file_path", "project_id", "last_offset", "stale",
+    for session_id, recorded_path, old_folder, offset, last_line, stale in roots.values_list(
+        "id", "file_path", "project_id", "last_offset", "last_line", "stale",
     ).iterator():
         folders = locations.get(session_id, ())
         if len(folders) == 1 and folders[0] != old_folder and not (projects_dir / recorded_path).exists():
             folder = folders[0]
             candidate = inventory[folder][session_id]
             try:
-                size = candidate.stat().st_size
+                eligible = candidate.stat().st_size >= offset
             except FileNotFoundError:
-                size = -1
-            if size >= offset:
+                eligible = False
+            if eligible and is_move_destination(session_id, folder):
+                try:
+                    eligible = restored_prefix_matches(candidate, session_id, offset, last_line, stop_event)
+                except OSError:
+                    eligible = False
+            if eligible:
                 relative_path = candidate.relative_to(projects_dir)
                 moved.append(MovedSession(session_id, old_folder, folder, str(relative_path)))
                 moved_in[folder].add(session_id)
@@ -379,6 +387,8 @@ def sync_project(
         - items_added: total number of new session items (including subagent items)
         - project_created (optional): 1 if the project row will be created by the DB writer
     """
+    from twicc.agent.session_move_gate import is_move_destination
+
     project_start = time.monotonic()
 
     stats = {
@@ -438,6 +448,20 @@ def sync_project(
         if session_id in db_session_ids:
             # Existing session — push an update payload if items changed.
             session = db_sessions[session_id]
+            if session.stale and is_move_destination(session.id, project_id):
+                # The native ID and size can match a different history. Keep
+                # the checkpoint until the restored prefix proves continuity.
+                try:
+                    proven = restored_prefix_matches(
+                        file_path, session.id, session.last_offset, session.last_line, stop_event,
+                    )
+                except OSError:
+                    proven = False
+                    stats["inventory_complete"] = 0
+                if not proven:
+                    if on_session_progress:
+                        on_session_progress(session_id, idx, total_sessions)
+                    continue
             to_insert = read_session_items_from_file(session, file_path, on_error=lambda error: stats.__setitem__("inventory_complete", 0))
 
             if to_insert is not None:
@@ -626,7 +650,7 @@ def sync_all(
             stats["inventory_complete"] = 0
             return stats
         inventory[folder] = scan_sessions(folder)
-    moves = find_moved_sessions(inventory)
+    moves = find_moved_sessions(inventory, stop_event)
     for move in moves.moved:
         sync_queue.put(RehomeSessionPayload(
             Provider.CLAUDE_CODE, move.session_id, move.new_project_id, move.new_file_path,

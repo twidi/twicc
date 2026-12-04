@@ -380,59 +380,83 @@ async def test_status_reconciles_destination_archived_after_apply(setup):
 
 
 @pytest.mark.parametrize("intact", [True, False])
-@pytest.mark.parametrize("restart,passive", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("arrival,at_source", [
+    ("status", False), ("restart_status", False), ("restart_event", False),
+    ("before_initial_sync", False), ("after_initial_sync", False),
+    ("before_initial_sync", True), ("after_initial_sync", True), ("restart_event", True),
+])
 async def test_status_catches_up_a_stale_destination_before_releasing_sends(
-    setup, provider_home, monkeypatch, intact, restart, passive,
+    setup, provider_home, monkeypatch, intact, arrival, at_source,
 ):
     import orjson
     from watchfiles import Change
     from twicc.providers import db_writer
-    from twicc.providers.claude_code import session_move as adapter, sessions_watcher
+    from twicc.providers.claude_code import initial_sync, session_move as adapter, sessions_watcher
+
+    async def boot_sync():
+        await asyncio.to_thread(initial_sync.sync_all, db_writer.get_thread_queue())
+        drained = asyncio.get_running_loop().create_future()
+        assert await db_writer.put_thread_message(db_writer.InitialSyncDoneMarker(Provider.CLAUDE_CODE, drained))
+        assert await asyncio.wait_for(drained, 5) == 0
 
     s = setup
     s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
     op = moves.start_move("owner", "move", await moves.preview_move(s.sid, s.dst.pk), None)
     await op.task
-    filename = f"{s.dst.pk}/{s.sid}.jsonl"
-    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk, new_file_path=filename)
-    path = provider_home.claude / "projects" / filename
+    recorded = s.src if at_source else s.dst
+    filename = f"{recorded.pk}/{s.sid}.jsonl"
+    if at_source:
+        await Session.objects.filter(pk=s.sid).aupdate(file_path=filename)
+    else:
+        await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk, new_file_path=filename)
+    original = provider_home.claude / "projects" / filename
+    path = provider_home.claude / "projects" / s.dst.pk / (s.sid + ".jsonl")
+    original.parent.mkdir(parents=True, exist_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = orjson.dumps({"type": "user", "sessionId": s.sid, "uuid": "u1", "cwd": s.dst.directory,
                            "message": {"role": "user", "content": "hello"}}) + b"\n"
-    path.write_bytes(record)
+    original.write_bytes(record)
     watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: watcher)
     monkeypatch.setattr(moves, "OBSERVATION_SECONDS", 2)
     s.adapter.locate_session.side_effect = adapter.locate_session
     db_writer.start_db_writer()
     try:
-        await watcher.process_path(path)
-        path.unlink()
-        watcher._enqueue(path, Change.deleted)
+        await watcher.process_path(original)
+        original.unlink()
+        watcher._enqueue(original, Change.deleted)
         await watcher._consumer_task
-        assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=True).aexists()
+        assert await Session.objects.filter(pk=s.sid, project_id=recorded.pk, stale=True).aexists()
         assert gate.unconfirmed_destination(s.sid) == s.dst.pk
-        if restart:
+        if arrival != "status":
             watcher.stop_watcher()
             await watcher._drain_changes()
             watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
             assert path not in watcher._replaced_paths
+            gate._sessions.clear()
+            await move_recovery.restore()
+            assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+        if arrival == "after_initial_sync":
+            await boot_sync()
         # Both files identify the session. Only the intact history can resume its offset.
         path.write_bytes(record if intact else record.replace(b"hello", b"other"))
-        if passive:
+        if arrival == "before_initial_sync":
+            await boot_sync()
+            assert await Session.objects.filter(pk=s.sid, stale=not intact).aexists()
+        if arrival == "restart_event":
             watcher._enqueue(path, Change.added)
             await watcher._consumer_task
             assert await Session.objects.filter(pk=s.sid, stale=not intact).aexists()
         process = AsyncMock(wraps=watcher.process_path)
         monkeypatch.setattr(watcher, "process_path", process)
         assert await moves.reconcile_move(s.sid, s.dst.pk) == ("succeeded" if intact else "awaiting_observation")
-        if intact and not passive:
+        if intact and arrival not in ("before_initial_sync", "restart_event"):
             process.assert_awaited_once_with(path)
         else:
             process.assert_not_awaited()
         s.adapter.move_session.assert_awaited_once()
         assert gate.unconfirmed_destination(s.sid) == (None if intact else s.dst.pk)
-        assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=not intact).aexists()
+        assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk if intact else recorded.pk, stale=not intact).aexists()
     finally:
         watcher.stop_watcher()
         await watcher._drain_changes()
