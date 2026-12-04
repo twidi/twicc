@@ -183,3 +183,27 @@ def test_bookmarks_and_destination_project_effects(effects):
     assert effects.sent[-1]["type"] == "session_rehomed"
     for operation in (workspaces.auto_add_project_to_workspaces, projects.ensure_worktree_link, projects.ensure_project_color):
         operation.assert_awaited_once_with("b", "/srv/b")
+
+
+def test_session_hidden_after_move_commit_suppresses_identifying_frames(effects):
+    ArtifactBookmark.objects.create(session_id="s", project_id="b", relative_path="index.html")
+    queue()
+    Session.objects.filter(pk="s").update(hidden=True)
+    asyncio.run(session_rehome.run_pending_rehome_effects())
+    assert [frame["type"] for frame in effects.sent] == ["project_updated", "project_updated"]
+    effects.noted.assert_not_called()
+    effects.reindex.assert_awaited_once_with("s")
+
+
+def test_visibility_changes_between_project_and_move_frames(effects, monkeypatch):
+    broadcast = session_visibility._broadcast_project_updated
+
+    async def hide_after_project_frame(project_id):
+        await broadcast(project_id)
+        if project_id == "b":
+            await Session.objects.filter(pk="s").aupdate(hidden=True)
+
+    monkeypatch.setattr(session_visibility, "_broadcast_project_updated", hide_after_project_frame)
+    queue()
+    asyncio.run(session_rehome.run_pending_rehome_effects())
+    assert [frame["type"] for frame in effects.sent] == ["session_updated", "project_updated", "project_updated"]
