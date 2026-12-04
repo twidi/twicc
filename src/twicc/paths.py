@@ -40,6 +40,8 @@ import os
 import re
 from pathlib import Path
 
+from twicc.core.enums import Provider
+
 # Environment variable name to override the data directory
 TWICC_DATA_DIR_ENV = "TWICC_DATA_DIR"
 
@@ -560,6 +562,34 @@ def _claude_folder_stem(cwd: str) -> str:
         ch if ch.isascii() and ch.isalnum() else "-" * (2 if ord(ch) > 0xFFFF else 1)
         for ch in cwd
     )
+
+
+def project_id_for_move(provider: Provider, directory: str) -> str:
+    """Return the provider's exact project ID for a canonical directory."""
+    if provider == Provider.CODEX:
+        return path_to_project_id(directory)
+    if provider != Provider.CLAUDE_CODE:
+        raise ValueError(f"Unknown provider: {provider}")
+
+    stem = _claude_folder_stem(directory)
+    if len(stem) <= CLAUDE_FOLDER_NAME_MAX:
+        return stem
+
+    # Claude hashes the original JavaScript string with signed 32-bit arithmetic.
+    units = directory.encode("utf-16-le", errors="surrogatepass")
+    hash_value = 0
+    for low, high in zip(units[::2], units[1::2], strict=True):
+        hash_value = (31 * hash_value + (low | high << 8)) & 0xFFFFFFFF
+    if hash_value >= 0x80000000:
+        hash_value -= 0x100000000
+
+    value = abs(hash_value)
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    suffix = [digits[value % 36]]
+    while value >= 36:
+        value //= 36
+        suffix.append(digits[value % 36])
+    return stem[:CLAUDE_FOLDER_NAME_MAX] + "-" + "".join(reversed(suffix))
 
 
 def cwd_encodes_to_project(cwd: str, project_id: str) -> bool:
