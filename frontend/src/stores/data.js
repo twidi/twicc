@@ -191,6 +191,9 @@ const debouncedSaves = new Map()
 // reconciliation relies on the returned ids to know which sessions to reload.
 const sessionsLoadInFlight = new Map() // projectId -> Promise<Set<sessionId>>
 
+// An ignored WebSocket row can reveal newer placement during an explicit detail read.
+const sessionDetailReadsInFlight = new Map() // sessionId -> { count, ignoredPlacementRevision }
+
 // Size of the first page of a scope never fetched yet: enough to fill the sidebar.
 // The rest of a normal page (the server's default size) follows in a second request.
 const FIRST_SESSIONS_PAGE_SIZE = 30
@@ -3161,6 +3164,14 @@ export const useDataStore = defineStore('data', {
                 console.error('Failed to load sticky sessions:', error)
             }
         },
+        /** Keep the newest placement hint for an ignored row while its detail is loading. */
+        noteIgnoredSessionDetailPlacement(session) {
+            const pending = sessionDetailReadsInFlight.get(session.id)
+            if (!pending || session.hidden || session.parent_session_id) return
+            if (session.tree_placement_revision > pending.ignoredPlacementRevision) {
+                pending.ignoredPlacementRevision = session.tree_placement_revision
+            }
+        },
         /**
          * Fetch a single session by ID when its project is not known ahead of time.
          * Populates `this.sessions[sessionId]` on success so reactive consumers
@@ -3175,6 +3186,12 @@ export const useDataStore = defineStore('data', {
             if (this.sessions[sessionId]) {
                 return this.sessions[sessionId]
             }
+            let pending = sessionDetailReadsInFlight.get(sessionId)
+            if (!pending) {
+                pending = { count: 0, ignoredPlacementRevision: 0 }
+                sessionDetailReadsInFlight.set(sessionId, pending)
+            }
+            pending.count++
             try {
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const requestStartedAt = performance.now()
@@ -3192,13 +3209,17 @@ export const useDataStore = defineStore('data', {
                         continue
                     }
                     if (notFound) return null
+                    if ((session.tree_placement_revision ?? 0) < pending.ignoredPlacementRevision) continue
                     this.updateSessionFromServer(session, { requestStartedAt })
                     return this.sessions[session.id]
                 }
-                throw new Error('Session visibility changed during both reads')
+                throw new Error('Session visibility or placement changed during both reads')
             } catch (error) {
                 console.error(`Failed to load session ${sessionId}:`, error)
                 throw error
+            } finally {
+                pending.count--
+                if (pending.count === 0) sessionDetailReadsInFlight.delete(sessionId)
             }
         },
         // --- Artifact bookmarks ---

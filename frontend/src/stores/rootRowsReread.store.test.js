@@ -11,12 +11,15 @@ import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
 import { recordedCostsFor, resetStatisticsCosts, rowCosts } from '../utils/statisticsCosts.js'
-import { noteRowRead, noteRowRemoval, rereadRootRows, resetRowReads, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
+import { noteRowFrame, noteRowRead, noteRowRemoval, rereadRootRows, resetRowReads, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
 import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
+import { buildSessionTree } from '../utils/sessionTree.js'
+import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
 import { localUiError } from '../i18n/uiMessages.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
+const ws = readFileSync(new URL('../composables/useWebSocket.js', import.meta.url), 'utf8')
 const action = name => {
     const start = source.indexOf(`        ${name}(`)
     assert.notEqual(start, -1, `action ${name} not found`)
@@ -24,6 +27,14 @@ const action = name => {
 }
 const row = (id, extra = {}) => ({ id, project_id: 'p', parent_session_id: null, title: id, last_started_at: null,
     last_stopped_at: null, compute_version_up_to_date: true, layout: {}, ...extra })
+
+// Run the real frame case without loading the browser-only WebSocket wiring.
+const updateStart = ws.indexOf("case 'session_updated':")
+const updateCase = ws.slice(updateStart, ws.indexOf("            case '", updateStart + 1))
+const dispatchUpdate = new Function('store', 'msg', 'noteRowFrame', 'isLaunchedEphemeral', 'isProjectInFetchedWorkspace',
+    `switch (msg.type) { ${updateCase} }`)
+const receiveUpdate = (store, session) =>
+    dispatchUpdate(store, { type: 'session_updated', session }, noteRowFrame, isLaunchedEphemeral, () => false)
 
 let storeCount = 0
 function fixture(sessions, request = null) {
@@ -38,15 +49,20 @@ function fixture(sessions, request = null) {
     })
     const deps = { getSessionCutoffMs, markAgentIdle: () => {}, jsonValuesEqual, noteUnavailableReasonUpdate,
         recordedCostsFor, rowCosts, noteRowRead, noteRowRemoval, rereadRootRows, rowReadPredatesRemoval, mergeSidebarPlacement,
-        apiFetch, fetch: apiFetch, localUiError, remoteUiError,
+        apiFetch, fetch: apiFetch, localUiError, remoteUiError, sessionDetailReadsInFlight: new Map(),
         dropsProcessStateOnRemoval: () => false }
     // The `addSession` slice runs to the next JSDoc: it holds `updateSession` and `updateSessionFromServer`.
-    const names = ['addSession', 'rereadRootRowsReadBefore', 'removeSession', 'unloadProject', 'async loadStickySessions', 'async loadSessionById',
+    const names = ['addSession', 'rereadRootRowsReadBefore', 'removeSession', 'unloadProject', 'async loadStickySessions',
+        'async loadSessionById', 'noteIgnoredSessionDetailPlacement',
         'async refreshSessionRecord', 'setSessionTreeDetached', 'setSessionSidebarParent', 'async _patchSessionPlacement']
     const actions = new Function(...Object.keys(deps), `return { ${names.map(action).join('')} }`)(...Object.values(deps))
     const useFixture = defineStore(`root-rows-reread-${storeCount++}`, {
         state: () => ({ sessions: JSON.parse(JSON.stringify(sessions)),
             localState: { sessions: {}, agentRunStates: {}, projects: {} } }),
+        getters: {
+            areProjectSessionsFetched: state => id => !!state.localState.projects[id]?.sessionsFetched,
+            areAllProjectsSessionsFetched: () => false,
+        },
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
             tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
             getSession(id) { return this.sessions[id] },
@@ -165,7 +181,6 @@ test('a second obsolete ancestor response stays retryable while a current 404 re
 
 test('hidden_sessions blocks pending reads of unloaded IDs and unloads only loaded rows', async () => {
     // Run the real frame handler. The WebSocket module has browser-only wiring.
-    const ws = readFileSync(new URL('../composables/useWebSocket.js', import.meta.url), 'utf8')
     const start = ws.indexOf("case 'hidden_sessions':")
     const code = ws.slice(start, ws.indexOf("            case '", start + 1))
     const dispatch = new Function('store', 'msg', 'noteRowRemoval', `switch (msg.type) { ${code} }`)
@@ -185,6 +200,99 @@ test('hidden_sessions blocks pending reads of unloaded IDs and unloads only load
     assert.deepEqual(requests.map(request => request.url), ['/api/sessions/b/', '/api/sessions/b/'])
     requests[1].resolve({ status: 404, ok: false })
     assert.equal(await pending, null)
+})
+
+test('a pending cross-project ancestor read preserves the newer WebSocket placement', async () => {
+    const requests = []
+    const { store } = fixture({
+        child: row('child', { project_id: 'x', sidebar_parent_id: 'parent', mtime: 10 }),
+        root: row('root', { project_id: 'x', mtime: 20 }),
+    }, url => new Promise(resolve => requests.push({ url, resolve })))
+    store.localState.projects.x = { sessionsFetched: true }
+    const old = row('parent', { project_id: 'y', sidebar_parent_id: null, tree_placement_revision: 0 })
+    const moved = { ...old, sidebar_parent_id: 'root', tree_placement_revision: 1 }
+
+    const pending = store.loadSessionById('parent')
+    receiveUpdate(store, row('unrelated', { project_id: 'y', tree_placement_revision: 2 }))
+    assert.equal(store.sessions.unrelated, undefined)
+    receiveUpdate(store, moved)
+    receiveUpdate(store, old)
+    assert.equal(store.sessions.parent, undefined)
+    requests[0].resolve({ status: 200, ok: true, json: async () => old })
+    await nextTurn()
+    assert.equal(store.sessions.parent, undefined)
+    assert.deepEqual(requests.map(request => request.url), ['/api/sessions/parent/', '/api/sessions/parent/'])
+    requests[1].resolve({ status: 200, ok: true, json: async () => moved })
+
+    const loaded = await pending
+    assert.strictEqual(loaded, store.sessions.parent)
+    assert.equal(loaded.tree_placement_revision, 1)
+    const tree = buildSessionTree([store.sessions.child, store.sessions.root], { lookup: id => store.sessions[id] })
+    assert.equal(tree.nodes.get('child').parentId, 'root')
+    assert.deepEqual(tree.rootIds, ['root'])
+
+    store.removeSession('parent')
+    receiveUpdate(store, { ...moved, tree_placement_revision: 2 })
+    assert.equal(store.sessions.parent, undefined)
+
+    const later = store.loadSessionById('parent')
+    requests[2].resolve({ status: 200, ok: true, json: async () => moved })
+    assert.equal((await later).tree_placement_revision, 1)
+    assert.equal(requests.length, 3)
+})
+
+test('an ignored placement revision still prompts a retry when another detail read settles first', async () => {
+    const requests = []
+    const { store } = fixture({}, () => new Promise(resolve => requests.push(resolve)))
+    const first = store.loadSessionById('parent')
+    const second = store.loadSessionById('parent')
+    requests[0]({ status: 404, ok: false })
+    assert.equal(await first, null)
+
+    receiveUpdate(store, row('parent', { tree_placement_revision: 1 }))
+    requests[1]({ status: 200, ok: true, json: async () => row('parent', { tree_placement_revision: 0 }) })
+    await nextTurn()
+    assert.equal(requests.length, 3)
+    requests[2]({ status: 200, ok: true, json: async () => row('parent', { tree_placement_revision: 1 }) })
+    assert.equal((await second).tree_placement_revision, 1)
+})
+
+test('a late visible update cannot restore a removed off-scope row during a pending detail read', async () => {
+    const requests = []
+    const { store } = fixture({}, () => new Promise(resolve => requests.push(resolve)))
+    const old = row('parent', { tree_placement_revision: 1 })
+    const pending = store.loadSessionById('parent')
+    const start = ws.indexOf("case 'session_removed':")
+    const code = ws.slice(start, ws.indexOf("            case '", start + 1))
+    const dispatch = new Function('store', 'msg', `switch (msg.type) { ${code} }`)
+
+    dispatch(store, { type: 'session_removed', session_id: 'parent' })
+    receiveUpdate(store, old)
+    assert.equal(store.sessions.parent, undefined)
+    requests[0]({ status: 200, ok: true, json: async () => old })
+    await nextTurn()
+    assert.equal(store.sessions.parent, undefined)
+    assert.equal(requests.length, 2)
+
+    requests[1]({ status: 404, ok: false })
+    assert.equal(await pending, null)
+    assert.equal(store.sessions.parent, undefined)
+})
+
+test('a current 404 wins over an ignored visible row, hidden row, or subagent update', async () => {
+    const requests = []
+    const { store } = fixture({}, () => new Promise(resolve => requests.push(resolve)))
+    const visible = store.loadSessionById('parent')
+    const hidden = store.loadSessionById('hidden')
+    const subagent = store.loadSessionById('subagent')
+    receiveUpdate(store, row('parent', { tree_placement_revision: 1 }))
+    receiveUpdate(store, row('hidden', { hidden: true, tree_placement_revision: 1 }))
+    receiveUpdate(store, row('subagent', { parent_session_id: 'parent', tree_placement_revision: 1 }))
+    assert.deepEqual(Object.keys(store.sessions), [])
+    for (const resolve of requests) resolve({ status: 404, ok: false })
+    assert.deepEqual(await Promise.all([visible, hidden, subagent]), [null, null, null])
+    assert.equal(requests.length, 3)
+    assert.deepEqual(Object.keys(store.sessions), [])
 })
 
 test('placement patches wait for confirmation and send one placement field', async () => {

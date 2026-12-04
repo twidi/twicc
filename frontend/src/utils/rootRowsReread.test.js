@@ -161,7 +161,8 @@ test('the session_updated handler notes the frame of its row', () => {
     const start = source.indexOf("case 'session_updated':")
     const code = source.slice(start, source.indexOf("            case '", start + 1))
     const noted = []
-    const store = { getSession: () => null, areProjectSessionsFetched: () => false, areAllProjectsSessionsFetched: false }
+    const store = { getSession: () => null, areProjectSessionsFetched: () => false, areAllProjectsSessionsFetched: false,
+        noteIgnoredSessionDetailPlacement() {} }
     new Function('store', 'console', 'msg', 'noteRowFrame', 'isLaunchedEphemeral', 'isProjectInFetchedWorkspace',
         `switch (msg.type) { ${code} }`)(store, console, { type: 'session_updated', session: { id: 's', project_id: 'p' } },
         id => noted.push(id), () => false, () => false)

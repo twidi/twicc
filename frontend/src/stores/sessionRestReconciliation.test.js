@@ -26,7 +26,7 @@ function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true
     const response = async () => ({ ok, status: ok ? 200 : 500, json: async () => copy(result) })
     const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement,
         jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
-        apiFetch: response, fetch: response, sessionsLoadInFlight: new Map(),
+        apiFetch: response, fetch: response, sessionsLoadInFlight: new Map(), sessionDetailReadsInFlight: new Map(),
         syncBaseline: { sessionMtime: (_, local) => local }, isWorkspaceProjectId: () => false,
         FIRST_SESSIONS_PAGE_SIZE: 30, recordedCostsFor, rowCosts }
     const names = ['updateSession', 'async loadSessions', 'async loadStickySessions', 'async loadSessionById',

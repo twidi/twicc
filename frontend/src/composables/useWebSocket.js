@@ -1289,6 +1289,8 @@ export function useWebSocket() {
                     // workspace and the cascade in loadSessions hasn't yet marked the
                     // session's project (e.g. project auto-added after the load).
                     store.addSession(msg.session)
+                } else {
+                    store.noteIgnoredSessionDetailPlacement(msg.session)
                 }
                 break
             }
