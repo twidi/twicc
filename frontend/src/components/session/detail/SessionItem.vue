@@ -115,8 +115,8 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
-    // Anchor mode: the frozen max height (px) of the anchored user message, or
-    // null when it is not clamped (not anchored, failed bubble, or expanded).
+    // Anchor mode: the max height (px) of the anchored user message, or null
+    // when it is not clamped (not anchored, failed bubble, or expanded).
     clampMaxHeight: { type: Number, default: null }
 })
 
@@ -127,10 +127,46 @@ const emit = defineEmits(['toggle-suffix', 'expand-clamp'])
 // the resize observer also watches the wrapper's element children. The
 // message renderer is a fragment whose parts can appear later (attachment
 // strip), so a mutation observer registers each child added to the wrapper.
+// The same observers re-measure the first line of text (the attachment
+// strip above it changes height as its images load).
 const clampEl = ref(null)
 const isOverflowing = ref(false)
+// Bottom of the first line of text, from the wrapper's top (null: no text).
+const textFloorPx = ref(null)
+const showClampMore = computed(() => props.clampMaxHeight !== null && isOverflowing.value)
+// The clamp never hides the first line of text, nor what comes before it
+// (attachments). A message without text keeps a one-line floor.
+const clampStyle = computed(() => ({
+    maxHeight: textFloorPx.value === null
+        ? `max(${props.clampMaxHeight}px, 1lh)`
+        : `max(${props.clampMaxHeight}px, ${textFloorPx.value}px)`,
+}))
 let clampResizeObserver = null
 let clampChildObserver = null
+
+// The first rendered text node of the message text (toolbar and table of
+// contents excluded), and the bottom of its first line box.
+function measureTextFloor(el) {
+    const text = el.querySelector('.text-content')
+    if (!text) return null
+    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => (node.data.trim() && !node.parentElement?.closest('.markdown-toolbar, .markdown-toc')
+            ? NodeFilter.FILTER_ACCEPT
+            : NodeFilter.FILTER_SKIP),
+    })
+    const range = document.createRange()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        range.selectNodeContents(node)
+        const line = range.getClientRects()[0]
+        if (!line) continue
+        const computedStyle = getComputedStyle(node.parentElement)
+        const lineHeight = parseFloat(computedStyle.lineHeight) || parseFloat(computedStyle.fontSize) * 1.2
+        // The glyph box sits in the middle of its line box.
+        const bottom = line.top + line.height / 2 + lineHeight / 2
+        return Math.ceil(bottom - el.getBoundingClientRect().top)
+    }
+    return null
+}
 
 function stopClampObserver() {
     clampResizeObserver?.disconnect()
@@ -142,8 +178,12 @@ function stopClampObserver() {
 watch(clampEl, (el) => {
     stopClampObserver()
     isOverflowing.value = false
+    textFloorPx.value = null
     if (!el) return
     const resizeObserver = new ResizeObserver(() => {
+        // A new floor changes the wrapper height: the observer runs again and
+        // updates the overflow state.
+        textFloorPx.value = measureTextFloor(el)
         isOverflowing.value = el.scrollHeight > el.clientHeight + 1
     })
     resizeObserver.observe(el)
@@ -325,9 +365,9 @@ function toggleJsonView() {
             <MessageSummaryView v-if="summary.isHost && summary.hasSummary" :summary="summary" />
             <BackgroundWorkStatus v-if="isBackgroundWorkStatus" :lines="content?.lines || []" />
             <template v-else-if="sessionProvider === PROVIDER.CLAUDE_CODE">
-                <!-- Anchored user message (anchor mode): clamped to its frozen max height
+                <!-- Anchored user message (anchor mode): clamped to its max height
                      until "Show more" (below) or the end of the anchor. -->
-                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="{ maxHeight: `max(${clampMaxHeight}px, 1lh)` }">
+                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="clampStyle">
                     <ClaudeCodeMessage
                         :data="content"
                         role="user"
@@ -403,7 +443,7 @@ function toggleJsonView() {
             </template>
             <template v-else-if="sessionProvider === PROVIDER.CODEX">
                 <!-- Same anchored-message clamp as the Claude branch above -->
-                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="{ maxHeight: `max(${clampMaxHeight}px, 1lh)` }">
+                <div v-if="kind === 'user_message' && clampMaxHeight !== null" ref="clampEl" class="anchored-clamp" :class="{ 'is-overflowing': isOverflowing }" :style="clampStyle">
                     <CodexMessage
                         :data="content"
                         kind="user_message"
@@ -475,16 +515,6 @@ function toggleJsonView() {
                 :detail-key="`line:${lineNum}`"
             />
 
-            <!-- "Show more" of the clamped anchored message: shown only when the clamp cuts it -->
-            <wa-button
-                v-if="clampMaxHeight !== null && isOverflowing"
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                class="anchored-clamp-more"
-                @click="emit('expand-clamp')"
-            >{{ $t('session.anchoredMessage.showMore') }}</wa-button>
-
             <!-- Failed-send banner (messaging pattern): reason + Retry /
                  Edit / Delete under the bubble, provider-agnostic -->
             <FailedSendBanner
@@ -494,11 +524,14 @@ function toggleJsonView() {
                 :session-id="sessionId"
             />
 
+            <!-- The clamped anchored message (never a failed bubble), when the clamp cuts it:
+                 "Show more" and the time on one footer line, very last -->
+            <div v-if="showClampMore" class="anchored-clamp-footer">
+                <button type="button" class="anchored-clamp-more" @click="emit('expand-clamp')">{{ $t('session.anchoredMessage.showMore') }}</button>
+                <MessageTimestamp v-if="showTimestamp" :timestamp="content.timestamp" />
+            </div>
             <!-- Per-block timestamp: very last, after the rendered markdown -->
-            <MessageTimestamp
-                v-if="showTimestamp"
-                :timestamp="content.timestamp"
-            />
+            <MessageTimestamp v-else-if="showTimestamp" :timestamp="content.timestamp" />
         </template>
     </div>
 </template>
@@ -689,6 +722,9 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     color: #fff;
 }
 html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .message-timestamp {
+    color: oklch(1 0 0 / 0.78);
+}
+html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .anchored-clamp-more {
     color: oklch(1 0 0 / 0.78);
 }
 /* The attachment strip (AttachmentStrip.vue) sits in the message but outside its markdown: the
@@ -950,7 +986,7 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     margin-bottom: calc(var(--wa-space-s) / 2);
 }
 
-/* Anchored user message clamped to its frozen max height (anchor mode). The message renderer
+/* Anchored user message clamped to its max height (anchor mode). The message renderer
    is a fragment, so inside the wrapper its parts lose the spacing above: give it back. */
 .session-items .session-item .anchored-clamp > *:not(:last-child) {
     margin-bottom: var(--wa-space-s);
@@ -963,9 +999,36 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     overflow: clip;
     mask-image: linear-gradient(to bottom, #000 calc(100% - min(2rem, 50%)), transparent);
 }
-/* "Show more" reads in the bubble's own text colour (white on the light filled bubble). */
-.session-items .session-item .anchored-clamp-more::part(base) {
-    color: inherit;
+/* The clamped message's footer line: "Show more" on the left edge of the text, the time on the
+   right (MessageTimestamp), on one baseline. The line takes over the time's sink into the card's
+   bottom padding (see MessageTimestamp), so both sit where the time alone sits. */
+.session-items .session-item .anchored-clamp-footer {
+    display: flex;
+    align-items: baseline;
+    gap: var(--wa-space-s);
+    margin-bottom: calc(-1 * var(--card-spacing) / 2 * var(--content-card-end-item, 1));
+}
+.session-items .session-item .anchored-clamp-footer .message-timestamp {
+    margin-bottom: 0;
+}
+/* "Show more" reads like the time: a real button, without any button look. */
+.session-items .session-item .anchored-clamp-more {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: var(--wa-font-size-xs);
+    font-weight: normal;
+    color: var(--wa-color-text-quiet);
+    cursor: pointer;
+}
+.session-items .session-item .anchored-clamp-more:hover {
+    text-decoration: underline;
+}
+.session-items .session-item .anchored-clamp-more:focus-visible {
+    outline: var(--wa-focus-ring);
+    outline-offset: var(--wa-focus-ring-offset);
 }
 
 /* Handle many wa-details one after the other */

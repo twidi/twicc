@@ -40,7 +40,7 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
 const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend', 'freezeSendAnchorClamp',
-    'expandSendAnchorClamp', 'clearAllSendAnchors', 'endSendAnchor']
+    'growSendAnchorClamp', 'expandSendAnchorClamp', 'clearAllSendAnchors', 'endSendAnchor']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
     source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
@@ -641,6 +641,21 @@ test('freezeSendAnchorClamp sets the clamp height once', () => {
     f.store.freezeSendAnchorClamp('s', 120)
     assert.equal(f.store.localState.sendAnchors.s.clampPx, 240, 'a frozen height never changes')
     f.store.freezeSendAnchorClamp('other', 120)
+    assert.equal(f.store.localState.sendAnchors.other, undefined)
+})
+
+test('growSendAnchorClamp grows the clamp height, never shrinks it, and needs an anchor', () => {
+    const f = fixture({ realAnchor: true })
+    f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
+    f.store.freezeSendAnchorClamp('s', 120)
+    f.store.growSendAnchorClamp('s', 240)
+    assert.equal(f.store.localState.sendAnchors.s.clampPx, 240, 'the visible height grew')
+    const grown = f.store.localState.sendAnchors.s
+    f.store.growSendAnchorClamp('s', 100)
+    assert.equal(f.store.localState.sendAnchors.s.clampPx, 240, 'a smaller height never shrinks it')
+    f.store.growSendAnchorClamp('s', 240)
+    assert.equal(f.store.localState.sendAnchors.s, grown, 'an equal height writes nothing')
+    f.store.growSendAnchorClamp('other', 300)
     assert.equal(f.store.localState.sendAnchors.other, undefined)
 })
 

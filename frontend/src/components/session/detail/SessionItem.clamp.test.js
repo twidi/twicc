@@ -1,6 +1,6 @@
 // Source tests for the anchored-message clamp in SessionItem.vue (spec §B4 of
 // docs/plans/2026-12-04-anchor-sent-message-design.md): the anchored user message is
-// clamped to a frozen max height, with a "Show more" control that emits expand-clamp.
+// clamped to a max height, with a "Show more" control that emits expand-clamp.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -47,26 +47,71 @@ test('the clamp wraps the message content, not the failed-send banner', () => {
     }
 })
 
-test('the clamp height has a one-line floor', () => {
+test('the clamp height never hides the first line of text', () => {
     assert.equal(clampWrappers().length, 2)
-    for (const { tag } of clampWrappers()) {
-        assert.ok(tag.includes(':style="{ maxHeight: `max(${clampMaxHeight}px, 1lh)` }"'), tag)
-    }
+    for (const { tag } of clampWrappers()) assert.ok(tag.includes(':style="clampStyle"'), tag)
+    // max(clamp, floor): the floor is the bottom of the first text line (attachments above it
+    // included), or one line of the wrapper when the message has no text.
+    const style = script.match(/const clampStyle = computed\(\(\) => \(\{([\s\S]*?)\}\)\)/)
+    assert.ok(style, 'the clampStyle computed')
+    assert.ok(style[1].includes('`max(${props.clampMaxHeight}px, ${textFloorPx.value}px)`'), style[1])
+    assert.ok(style[1].includes('`max(${props.clampMaxHeight}px, 1lh)`'), style[1])
+    assert.match(style[1], /textFloorPx\.value === null/)
+    // The measure: the first rendered text node of the message text, its line height.
+    const measure = script.match(/function measureTextFloor\(el\) \{([\s\S]*?)\n\}/)
+    assert.ok(measure, 'measureTextFloor')
+    assert.match(measure[1], /querySelector\('\.text-content'\)/)
+    assert.match(measure[1], /createTreeWalker\(/)
+    assert.match(measure[1], /getClientRects\(\)/)
+    assert.match(measure[1], /lineHeight/)
+    assert.match(measure[1], /getBoundingClientRect\(\)\.top/)
+    // Re-measured by the existing observers (images load, the text renders), reset without clamp.
+    assert.match(script, /textFloorPx\.value = measureTextFloor\(el\)/)
+    assert.match(script, /textFloorPx\.value = null/)
 })
 
 test('Show more emits expand-clamp and uses the i18n key', () => {
     assert.match(script, /clampMaxHeight: \{ type: Number, default: null \}/)
     assert.match(script, /defineEmits\(\[[^\]]*'expand-clamp'[^\]]*\]\)/)
-    const button = template.match(/<wa-button\b[^>]*class="anchored-clamp-more"[^>]*>[\s\S]*?<\/wa-button>/)
+    assert.match(script, /const showClampMore = computed\(\(\) => props\.clampMaxHeight !== null && isOverflowing\.value\)/)
+    // A real button styled as text: no wa-button chrome.
+    assert.doesNotMatch(template, /<wa-button\b[^>]*anchored-clamp-more/)
+    const button = template.match(/<button type="button" class="anchored-clamp-more" @click="emit\('expand-clamp'\)">([\s\S]*?)<\/button>/)
     assert.ok(button, 'the show-more button')
-    assert.ok(button[0].includes("emit('expand-clamp')"))
-    assert.ok(button[0].includes('session.anchoredMessage.showMore'))
-    assert.ok(button[0].includes('clampMaxHeight !== null && isOverflowing'))
-    // Right after the wrappers, before the failed-send banner and the timestamp.
-    const at = template.indexOf(button[0])
+    assert.ok(button[1].includes('session.anchoredMessage.showMore'))
+})
+
+test('Show more and the time share one footer line, after the failed-send banner', () => {
+    const footer = template.match(/<div v-if="showClampMore" class="anchored-clamp-footer">([\s\S]*?)<\/div>/)
+    assert.ok(footer, 'the footer line')
+    const inner = norm(footer[1])
+    assert.match(inner, /^<button type="button" class="anchored-clamp-more"/)
+    assert.match(inner, /<MessageTimestamp v-if="showTimestamp" :timestamp="content\.timestamp" \/>$/)
+    // Without "Show more", the timestamp renders as before: the item's last child.
+    const at = template.indexOf(footer[0])
+    const rest = norm(template.slice(at + footer[0].length))
+    assert.match(rest, /^(<!--[^>]*-->\s*)?<MessageTimestamp v-else-if="showTimestamp" :timestamp="content\.timestamp" \/> <\/template>/)
     for (const { index } of clampWrappers()) assert.ok(index < at)
-    assert.ok(at < template.indexOf('<FailedSendBanner'))
-    assert.ok(at < template.indexOf('<MessageTimestamp'))
+    assert.ok(template.indexOf('<FailedSendBanner') < at)
+})
+
+test('Show more reads like the time: quiet, extra small, normal weight, no padding, same baseline', () => {
+    const n = norm(style)
+    const line = n.match(/\.session-items \.session-item \.anchored-clamp-footer \{([^}]*)\}/)
+    assert.ok(line, 'the footer rule')
+    assert.match(line[1], /display: flex;/)
+    assert.match(line[1], /align-items: baseline;/)
+    const more = n.match(/\.session-items \.session-item \.anchored-clamp-more \{([^}]*)\}/)
+    assert.ok(more, 'the show-more rule')
+    assert.match(more[1], /padding: 0;/)
+    assert.match(more[1], /border: 0;/)
+    assert.match(more[1], /background: none;/)
+    assert.match(more[1], /font-size: var\(--wa-font-size-xs\);/)
+    assert.match(more[1], /font-weight: normal;/)
+    assert.match(more[1], /color: var\(--wa-color-text-quiet\);/)
+    assert.doesNotMatch(n, /anchored-clamp-more::part/)
+    // On the light filled bubble, the same colour as the time.
+    assert.match(n, /html:not\(\.wa-dark\) \.session-items \.session-item\[data-kind="user_message"\] \.anchored-clamp-more \{ color: oklch\(1 0 0 \/ 0\.78\); \}/)
 })
 
 test('the clamp exists only when clampMaxHeight is set', () => {

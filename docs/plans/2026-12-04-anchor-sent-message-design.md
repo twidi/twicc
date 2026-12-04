@@ -213,8 +213,9 @@ Part A adds **mid-turn bubbles** next to the existing idle bubble. The idle bubb
 ### B4. Long anchored message: "Show more"
 
 - Only the **anchored** message is clamped (owner's choice among three options).
-- Maximum height: half of the visible height **when the anchor applies**, and never less than one line of text. The value is frozen: later viewport changes do not resize the clamp.
-- When the message exceeds it, a **"Show more"** control at the bottom of the message reveals the full message. The answer below moves down accordingly (user action).
+- Maximum height: half of the visible height **when the anchor applies**. It never hides the first line of text, nor what comes before it (attachments). A message without text keeps a one-line minimum.
+- The value grows with the visible height (for example, the mobile keyboard closes). It never shrinks (the keyboard opens again). Owner's decision.
+- When the message exceeds it, a **"Show more"** control at the bottom of the message reveals the full message. It shares the footer line of the message with the time: "Show more" on the left, the time on the right. It reads like the time. The answer below moves down accordingly (user action).
 - The clamp stays until the user clicks "Show more" or the anchor ends (§B3 lifetime).
 - The clamp applies to the whole message bubble (text, attachments strip, images).
 - A failed bubble is never clamped: its Retry / Edit / Delete actions stay visible.
@@ -255,7 +256,7 @@ Part A adds **mid-turn bubbles** next to the existing idle bubble. The idle bubb
 - The tail space keeps the current position reachable at all times, not only the anchored one (§B3).
 - A failed bubble is never clamped (§B4).
 - Viewport changes, the bubble → real line swap and a vanished anchor never move the view (§B3).
-- Tail-space lifetime (§B3), "Show more" height frozen when the anchor applies (§B4), and the "bottom" target (§B5).
+- Tail-space lifetime (§B3), "Show more" height set when the anchor applies, then grown with the visible height (§B4), and the "bottom" target (§B5).
 - No "Show less" (§2).
 
 ## 8. Left to the builder
