@@ -1,7 +1,7 @@
 // frontend/src/composables/useChatNavigation.js
 
 import { computed } from 'vue'
-import { blockTargets, nextBlockTarget, prevBlockTarget } from '../utils/chatBlocks'
+import { blockTargets, nextBlockTarget, prevBlockTarget, textBlockTargets, TEXT_BLOCK_REACHED_TOLERANCE_PX } from '../utils/chatBlocks'
 
 /**
  * Transcript navigation: jump to the extremes, or block by block.
@@ -16,13 +16,14 @@ import { blockTargets, nextBlockTarget, prevBlockTarget } from '../utils/chatBlo
  * @param {import('vue').Ref} options.scrollerRef - Ref on the VirtualScroller component.
  * @param {import('vue').Ref<Array>} options.visualItems - The rendered items.
  * @param {import('vue').Ref<Array>} [options.displayItems] - Rows including retained exits.
+ * @param {import('vue').Ref<boolean>} [options.textNavigation] - Enable text-block jumps.
  * @param {() => void} [options.onNavigate] - Record user intent before a request queues.
  * @param {(lineNum: any, offset: number) => Promise<any>} options.scrollToItem - Bring one
  *   item to the top of the viewport, stopping `offset` pixels short of it, and
  *   loading whatever it needs first.
  * @param {(edge: 'top' | 'bottom') => Promise<any>} options.scrollToEdge - Reach an extreme.
  */
-export function useChatNavigation({ scrollerRef, visualItems, displayItems = visualItems, onNavigate = () => {}, scrollToItem, scrollToEdge }) {
+export function useChatNavigation({ scrollerRef, visualItems, displayItems = visualItems, textNavigation, onNavigate = () => {}, scrollToItem, scrollToEdge }) {
     const targets = computed(() => blockTargets(visualItems.value))
 
     // ── Leading gap ──────────────────────────────────────────────────────────
@@ -92,6 +93,35 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
         const positions = positionByKey.value
         return targets.value.filter(target => positions.get(visualItems.value[target].lineNum) !== undefined)
     })
+    const placedTextTargets = computed(() => {
+        if (!textNavigation?.value) return []
+        const items = visualItems.value
+        const positions = positionByKey.value
+        return textBlockTargets(items).filter(index => positions.get(items[index].lineNum) !== undefined)
+    })
+
+    // The double chevrons land at the last text start inside each assistant
+    // block. Conversation mode has no text targets, so its landings stay put.
+    const toolbarLandings = computed(() => {
+        const landings = new Map()
+        const text = placedTextTargets.value
+        if (!text.length) return landings
+        const blocks = targets.value
+        const items = visualItems.value
+        let textIndex = 0
+        for (let index = 0; index < blocks.length; index++) {
+            const start = blocks[index]
+            const end = blocks[index + 1] ?? items.length
+            const first = items[items[start].isDaySeparator ? start + 1 : start]
+            while (textIndex < text.length && text[textIndex] < end) {
+                const target = text[textIndex++]
+                if (target >= start && first.kind !== 'user_message' && items[target].kind === 'assistant_message') {
+                    landings.set(start, target)
+                }
+            }
+        }
+        return landings
+    })
 
     // Reactive, updated on every scroll frame. Good enough to drive the buttons'
     // enabled state. Actions read the DOM instead — see currentScrollTop.
@@ -118,20 +148,30 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
 
     const canGoTop = computed(() => !atTop.value)
     const canGoBottom = computed(() => !atBottom.value)
-    const canGoPrev = computed(
-        () => prevBlockTarget(placedTargets.value, makeTopOf(gapPx()), scrollTop.value) !== null,
-    )
+    const canGoPrev = computed(() => {
+        const topOf = makeTopOf(gapPx())
+        const landings = toolbarLandings.value
+        return prevBlockTarget(placedTargets.value, index => topOf(landings.get(index) ?? index), scrollTop.value) !== null
+    })
     // Also off at the bottom: the remaining blocks all start below a scroll
     // position the container can no longer reach, so the button would be dead.
     const canGoNext = computed(
         () => !atBottom.value
             && nextBlockTarget(placedTargets.value, makeTopOf(gapPx()), scrollTop.value) !== null,
     )
+    const canGoPrevText = computed(
+        () => prevBlockTarget(placedTextTargets.value, makeTopOf(gapPx()), scrollTop.value,
+            TEXT_BLOCK_REACHED_TOLERANCE_PX) !== null,
+    )
+    const canGoNextText = computed(
+        () => !atBottom.value && nextBlockTarget(placedTextTargets.value, makeTopOf(gapPx()), scrollTop.value,
+            TEXT_BLOCK_REACHED_TOLERANCE_PX) !== null,
+    )
 
     // Nothing to navigate — a transcript shorter than the viewport. Hosts use
-    // this to drop the toolbar entirely rather than show four dead buttons.
+    // this to drop the toolbar entirely.
     const hasNavigation = computed(
-        () => canGoTop.value || canGoPrev.value || canGoNext.value || canGoBottom.value,
+        () => canGoTop.value || canGoPrev.value || canGoNext.value || canGoBottom.value || canGoPrevText.value || canGoNextText.value,
     )
 
     // ── Serialization ────────────────────────────────────────────────────────
@@ -142,7 +182,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
     // into it: hitting "next block" five times moves five blocks, in one scroll.
 
     let running = false
-    /** @type {{ kind: 'block', dir: 1 | -1, count: number } | { kind: 'edge', edge: string } | null} */
+    /** @type {{ kind: 'block' | 'toolbar-block' | 'text', dir: 1 | -1, count: number } | { kind: 'edge', edge: string } | null} */
     let queued = null
 
     async function run(request) {
@@ -168,7 +208,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
     /** Fold a new request into the queued one: same-direction block steps add up. */
     function mergeRequest(pending, request) {
         if (
-            pending?.kind === 'block' && request.kind === 'block'
+            request.kind !== 'edge' && pending?.kind === request.kind
             && pending.dir === request.dir
         ) {
             return { ...pending, count: pending.count + request.count }
@@ -182,7 +222,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
             return
         }
         const gap = gapPx(true)
-        const index = stepBlocks(request.dir, request.count, gap)
+        const index = stepBlocks(request.dir, request.count, gap, request.kind)
         if (index === null) return
         const item = visualItems.value?.[index]
         if (!item) return
@@ -194,20 +234,26 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
      * index to land on (null when already at the end of that direction).
      * Walking in one go means repeated clicks cost a single scroll.
      */
-    function stepBlocks(dir, count, gap) {
-        const list = placedTargets.value
+    function stepBlocks(dir, count, gap, kind) {
+        const text = kind === 'text'
+        const list = text ? placedTextTargets.value : placedTargets.value
         const topOf = makeTopOf(gap)
+        const landings = kind === 'toolbar-block' ? toolbarLandings.value : null
+        const landingFor = index => landings?.get(index) ?? index
+        // Down leaves the current whole block. Up compares landings so it
+        // cannot jump downward or get stuck on the text it just reached.
+        const previousTopOf = index => topOf(landingFor(index))
+        const tolerance = text ? TEXT_BLOCK_REACHED_TOLERANCE_PX : undefined
         let position = currentScrollTop()
         let target = null
 
         for (let step = 0; step < count; step++) {
             const next = dir > 0
-                ? nextBlockTarget(list, topOf, position)
-                : prevBlockTarget(list, topOf, position)
+                ? nextBlockTarget(list, topOf, position, tolerance)
+                : prevBlockTarget(list, previousTopOf, position, tolerance)
             if (next === null) break
-            target = next
-            // Every intermediate hop lands exactly on a block start.
-            position = topOf(next)
+            target = landingFor(next)
+            position = topOf(target)
         }
         return target
     }
@@ -218,9 +264,15 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
         canGoBottom,
         canGoPrev,
         canGoNext,
+        canGoPrevText,
+        canGoNextText,
         goTop: () => run({ kind: 'edge', edge: 'top' }),
         goBottom: () => run({ kind: 'edge', edge: 'bottom' }),
         goPrevBlock: () => run({ kind: 'block', dir: -1, count: 1 }),
         goNextBlock: () => run({ kind: 'block', dir: 1, count: 1 }),
+        goPrevToolbarBlock: () => run({ kind: 'toolbar-block', dir: -1, count: 1 }),
+        goNextToolbarBlock: () => run({ kind: 'toolbar-block', dir: 1, count: 1 }),
+        goPrevText: () => run({ kind: 'text', dir: -1, count: 1 }),
+        goNextText: () => run({ kind: 'text', dir: 1, count: 1 }),
     }
 }

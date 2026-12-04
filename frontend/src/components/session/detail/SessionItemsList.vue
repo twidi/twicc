@@ -2413,21 +2413,29 @@ function handleSearchNavigate(lineNum) {
 // The scrolling element itself, so the toolbar pinned over it can forward wheel
 // events instead of swallowing them.
 const scrollerElement = computed(() => scrollerRef.value?.$el ?? null)
+const textNavigation = computed(() => store.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.CONVERSATION)
 
 const {
     hasNavigation: navHasNavigation,
     canGoTop: navCanGoTop,
     canGoPrev: navCanGoPrev,
     canGoNext: navCanGoNext,
+    canGoPrevText: navCanGoPrevText,
+    canGoNextText: navCanGoNextText,
     canGoBottom: navCanGoBottom,
     goTop: navGoTop,
     goPrevBlock: navGoPrevBlock,
     goNextBlock: navGoNextBlock,
+    goPrevToolbarBlock: navGoPrevToolbarBlock,
+    goNextToolbarBlock: navGoNextToolbarBlock,
+    goPrevText: navGoPrevText,
+    goNextText: navGoNextText,
     goBottom: navGoBottom,
 } = useChatNavigation({
     scrollerRef,
     visualItems,
     displayItems,
+    textNavigation,
     onNavigate: noteScrollIntent,
     // `align: 'start'` pins the block to the top of the viewport, so the reader
     // gets the whole screen to read it. scrollToIndex clamps to the maximum
@@ -2563,8 +2571,7 @@ defineExpose({
     getScrollerElement,
     handleForwardedDrop,
     // Transcript navigation, for the command-palette commands SessionView
-    // registers: the same four moves the ChatNavToolbar offers, plus the
-    // "anything to navigate at all" flag that gates them.
+    // registers: the conversation-block and transcript-edge moves.
     chatNav: {
         // A getter, not the ref itself: only top-level exposed refs are
         // unwrapped, and reading `.value` through two proxies invites the kind
@@ -2808,11 +2815,16 @@ defineExpose({
                     :can-go-top="navCanGoTop"
                     :can-go-prev="navCanGoPrev"
                     :can-go-next="navCanGoNext"
+                    :text-navigation="textNavigation"
+                    :can-go-prev-text="navCanGoPrevText"
+                    :can-go-next-text="navCanGoNextText"
                     :can-go-bottom="navCanGoBottom"
                     :scroll-element="scrollerElement"
                     @top="navGoTop"
-                    @prev="navGoPrevBlock"
-                    @next="navGoNextBlock"
+                    @prev="navGoPrevToolbarBlock"
+                    @next="navGoNextToolbarBlock"
+                    @prev-text="navGoPrevText"
+                    @next-text="navGoNextText"
                     @bottom="navGoBottom"
                 />
             </div>

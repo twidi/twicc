@@ -3,6 +3,7 @@
 import { DISPLAY_LEVEL, DISPLAY_MODE, SYNTHETIC_ITEM } from '../constants.js'
 import { getParsedContent, setParsedContent } from './parsedContent.js'
 import { dayKeyOfTimestamp, formatDayKey, formatDaySeparatorLabel, refreshDayKeysTimeZone } from './date.js'
+import { isTextNavigationToolRow } from './chatBlocks.js'
 
 /**
  * Decide whether an item is visible in conversation mode (non-detailed branch).
@@ -113,6 +114,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
     const alwaysLineNums = new Set()
     // Count items per group (keyed by group_head)
     const groupSizes = new Map()
+    const toolGroups = new Set()
     for (const item of items) {
         if (item.display_level === DISPLAY_LEVEL.ALWAYS) {
             alwaysLineNums.add(item.line_num)
@@ -120,6 +122,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
         // Count items belonging to each group
         if (item.group_head != null && item.display_level === DISPLAY_LEVEL.COLLAPSIBLE) {
             groupSizes.set(item.group_head, (groupSizes.get(item.group_head) || 0) + 1)
+            if (mode === DISPLAY_MODE.SIMPLIFIED && isTextNavigationToolRow(item)) toolGroups.add(item.group_head)
         }
     }
 
@@ -256,6 +259,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
             if (item.group_head != null) {
                 visualItem.prefixGroupHead = item.group_head
                 visualItem.prefixExpanded = expandedSet.has(item.group_head)
+                if (toolGroups.has(item.group_head)) visualItem.hasToolPrefix = true
             }
 
             // Check if this ALWAYS starts a group with its suffix (group_tail points to following item)
@@ -265,6 +269,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
                 visualItem.suffixGroupHead = item.line_num
                 visualItem.suffixExpanded = expandedSet.has(item.line_num)
                 visualItem.suffixGroupSize = groupSizes.get(item.line_num) || 0
+                if (toolGroups.has(item.line_num)) visualItem.hasToolSuffix = true
             }
 
             result.push(visualItem)
@@ -281,6 +286,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
                 result.push(makeVisualItem(item, {
                     isGroupHead: true,
                     isExpanded: isExpanded,
+                    ...(toolGroups.has(item.group_head) ? { hasToolGroup: true } : {}),
                     groupSize: groupSizes.get(item.group_head) || 0
                 }))
             } else if (groupHeadIsAlways) {

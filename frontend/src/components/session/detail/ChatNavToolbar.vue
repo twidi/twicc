@@ -20,6 +20,9 @@ const props = defineProps({
     canGoTop: { type: Boolean, default: false },
     canGoPrev: { type: Boolean, default: false },
     canGoNext: { type: Boolean, default: false },
+    textNavigation: { type: Boolean, default: false },
+    canGoPrevText: { type: Boolean, default: false },
+    canGoNextText: { type: Boolean, default: false },
     canGoBottom: { type: Boolean, default: false },
     // The scrolling element the toolbar covers. The toolbar is a sibling of the
     // scroller, not a descendant, so a wheel event over it would otherwise find
@@ -27,7 +30,7 @@ const props = defineProps({
     scrollElement: { type: Object, default: null },
 })
 
-const emit = defineEmits(['top', 'prev', 'next', 'bottom'])
+const emit = defineEmits(['top', 'prev', 'prev-text', 'next-text', 'next', 'bottom'])
 
 // Rough line height used to convert a line-based wheel delta into pixels.
 const WHEEL_LINE_HEIGHT_PX = 16
@@ -63,7 +66,29 @@ function onWheel(event) {
                 :disabled="!canGoPrev"
                 @click="emit('prev')"
             >
-                <wa-icon name="angles-up"></wa-icon>
+                <wa-icon :name="textNavigation ? 'angles-up' : 'chevron-up'"></wa-icon>
+            </wa-button>
+            <wa-button
+                v-if="textNavigation"
+                size="small"
+                variant="neutral"
+                appearance="filled"
+                :title="$t('session.chatNavigation.previousText')"
+                :disabled="!canGoPrevText"
+                @click="emit('prev-text')"
+            >
+                <wa-icon name="chevron-up"></wa-icon>
+            </wa-button>
+            <wa-button
+                v-if="textNavigation"
+                size="small"
+                variant="neutral"
+                appearance="filled"
+                :title="$t('session.chatNavigation.nextText')"
+                :disabled="!canGoNextText"
+                @click="emit('next-text')"
+            >
+                <wa-icon name="chevron-down"></wa-icon>
             </wa-button>
             <wa-button
                 size="small"
@@ -73,7 +98,7 @@ function onWheel(event) {
                 :disabled="!canGoNext"
                 @click="emit('next')"
             >
-                <wa-icon name="angles-down"></wa-icon>
+                <wa-icon :name="textNavigation ? 'angles-down' : 'chevron-down'"></wa-icon>
             </wa-button>
             <wa-button
                 size="small"

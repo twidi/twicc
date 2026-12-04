@@ -31,6 +31,107 @@ test('block navigation resolves keys through retained exit rows and events; defa
         assert.deepEqual(blocks.blockTargets(visualItems.value), [0, 2])
     }
 })
+
+test('text navigation jumps across tools and toggles with display mode', async () => {
+    const kinds = ['user_message', 'assistant_message', 'event', 'assistant_message',
+        'tool_use', 'assistant_message', 'user_message']
+    const visualItems = Vue.ref(kinds.map((kind, index) => ({
+        kind, lineNum: index, isSessionEvent: kind === 'event', isBlockStart: [0, 1, 6].includes(index),
+    })))
+    const textNavigation = Vue.ref(true)
+    const scroller = Vue.reactive({
+        positions: kinds.map((_, index) => ({ top: index * 100, height: 100 })),
+        scrollTop: 0,
+        getScrollState() { return { scrollTop: this.scrollTop } },
+        isAtBottom() { return this.scrollTop === 600 },
+    })
+    const jumps = []
+    const nav = useChatNavigation({ scrollerRef: Vue.ref(scroller), visualItems, textNavigation,
+        scrollToItem(line) { jumps.push(line); scroller.scrollTop = line * 100 },
+        scrollToEdge: () => assert.fail('text navigation should not jump to an edge'),
+    })
+    assert.equal(nav.canGoPrevText.value, false)
+    await nav.goNextText()
+    await nav.goPrevText()
+    await nav.goNextText()
+    await nav.goNextText()
+    await nav.goNextText()
+    assert.equal(nav.canGoNextText.value, false)
+    await nav.goPrevText()
+    await nav.goPrevText()
+    assert.deepEqual(jumps, [1, 0, 1, 5, 6, 5, 1])
+    textNavigation.value = false
+    assert.equal(nav.canGoPrevText.value, false)
+    assert.equal(nav.canGoNextText.value, false)
+    await nav.goNextText()
+    await nav.goNextBlock()
+    assert.deepEqual(jumps.slice(-2), [1, 6])
+})
+
+test('up reaches the user bubble even when the assistant landing overlaps its bottom margin', async () => {
+    const visualItems = Vue.ref([
+        { lineNum: 1, kind: 'user_message' },
+        { lineNum: 2, kind: 'assistant_message' },
+    ])
+    const scrollerRef = Vue.ref({
+        $el: {}, positions: [{ top: 0, height: 140 }, { top: 140, height: 100 }],
+        scrollTop: 140 - 20, isAtBottom: () => false,
+    })
+    const jumps = []
+    const createNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', {
+        computed: Vue.computed, getComputedStyle: () => ({ scrollPaddingTop: '20px' }), ...blocks,
+    })
+    const nav = createNavigation({ visualItems, scrollerRef, textNavigation: Vue.ref(true),
+        scrollToItem(line, offset) {
+            jumps.push(line)
+            scrollerRef.value.scrollTop = scrollerRef.value.positions[line - 1].top - offset
+        },
+        scrollToEdge: () => assert.fail('expected a text jump'),
+    })
+    assert.equal(nav.canGoPrevText.value, true)
+    await nav.goPrevText()
+    assert.equal(nav.canGoPrevText.value, false)
+    await nav.goNextText()
+    assert.deepEqual(jumps, [1, 2])
+})
+
+test('double chevrons land at the last assistant text block in either direction', async () => {
+    const kinds = ['user_message', 'assistant_message', 'tool_use', 'assistant_message',
+        'event', 'assistant_message', 'user_message', 'tool_use']
+    const visualItems = Vue.ref(kinds.map((kind, index) => ({
+        kind, lineNum: index, isSessionEvent: kind === 'event', isBlockStart: [0, 1, 6, 7].includes(index),
+    })))
+    const textNavigation = Vue.ref(true)
+    const scrollerRef = Vue.ref({ scrollTop: 0, positions: kinds.map((_, index) => ({ top: index * 100 })),
+        isAtBottom: () => false })
+    const jumps = []
+    const nav = useChatNavigation({ scrollerRef, visualItems, textNavigation,
+        scrollToItem(line) { jumps.push(line); scrollerRef.value.scrollTop = line * 100 },
+        scrollToEdge: () => assert.fail('expected a block jump'),
+    })
+    await nav.goNextToolbarBlock()
+    await nav.goNextToolbarBlock()
+    await nav.goNextToolbarBlock()
+    await nav.goPrevToolbarBlock()
+    await nav.goPrevToolbarBlock()
+    await nav.goPrevToolbarBlock()
+    assert.deepEqual(jumps, [3, 6, 7, 6, 3, 0])
+
+    scrollerRef.value.scrollTop = 150
+    await nav.goPrevToolbarBlock()
+    assert.equal(jumps.at(-1), 0, 'up never jumps downward to the current assistant text')
+    scrollerRef.value.scrollTop = 150
+    await nav.goNextToolbarBlock()
+    assert.equal(jumps.at(-1), 6, 'down still leaves the current assistant block')
+
+    scrollerRef.value.scrollTop = 0
+    await nav.goNextBlock()
+    assert.equal(jumps.at(-1), 1, 'command palette retains the original landing')
+    scrollerRef.value.scrollTop = 0
+    textNavigation.value = false
+    await nav.goNextToolbarBlock()
+    assert.equal(jumps.at(-1), 1, 'conversation mode retains the original landing')
+})
 test('mapped internal controls use their segment expansion and comment scope', async t => {
     const toggled = [], stub = { render: () => null }
     const ContentList = compileComponent(new URL('./items/claude_code/ContentList.vue', import.meta.url), {

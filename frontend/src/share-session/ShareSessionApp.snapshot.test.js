@@ -157,6 +157,7 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
         './shims/shareApi': shareApi,
         '../utils/attachmentStrip': await import('../utils/attachmentStrip.js'),
         '../inline-artifacts/context.js': await import('../inline-artifacts/context.js'),
+        '../constants.js': constants,
     })
     const component = compileComponent(new URL('./ShareSessionApp.vue', import.meta.url), {
         './ShareItemsList.vue': list,

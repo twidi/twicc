@@ -16,6 +16,7 @@ import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../util
 import { isSessionNotReadyError } from './shims/shareApi'
 import { ATTACHMENT_SHARE_MODE } from '../utils/attachmentStrip'
 import { INLINE_ARTIFACT_NAVIGATION, revealInlinePublication } from '../inline-artifacts/context.js'
+import { DISPLAY_MODE } from '../constants.js'
 
 const props = defineProps({
     projectId: { type: String, default: 'share' },
@@ -207,6 +208,7 @@ watch(() => [settings.displayMode, settings.areMessageTimestampsShown],
 // ── Navigation toolbar (extremes + block by block) ───────────────────────────
 
 const scrollerElement = computed(() => scrollerRef.value?.$el ?? null)
+const textNavigation = computed(() => store.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.CONVERSATION)
 
 /**
  * Bring one item to the top of the viewport. Items around the target are loaded
@@ -245,14 +247,19 @@ const {
     canGoTop: navCanGoTop,
     canGoPrev: navCanGoPrev,
     canGoNext: navCanGoNext,
+    canGoPrevText: navCanGoPrevText,
+    canGoNextText: navCanGoNextText,
     canGoBottom: navCanGoBottom,
     goTop: navGoTop,
-    goPrevBlock: navGoPrevBlock,
-    goNextBlock: navGoNextBlock,
+    goPrevToolbarBlock: navGoPrevToolbarBlock,
+    goNextToolbarBlock: navGoNextToolbarBlock,
+    goPrevText: navGoPrevText,
+    goNextText: navGoNextText,
     goBottom: navGoBottom,
 } = useChatNavigation({
     scrollerRef,
     visualItems,
+    textNavigation,
     scrollToItem,
     scrollToEdge: (edge) => scrollerRef.value?.scrollToEdge(edge),
 })
@@ -324,11 +331,16 @@ const {
             :can-go-top="navCanGoTop"
             :can-go-prev="navCanGoPrev"
             :can-go-next="navCanGoNext"
+            :text-navigation="textNavigation"
+            :can-go-prev-text="navCanGoPrevText"
+            :can-go-next-text="navCanGoNextText"
             :can-go-bottom="navCanGoBottom"
             :scroll-element="scrollerElement"
             @top="navGoTop"
-            @prev="navGoPrevBlock"
-            @next="navGoNextBlock"
+            @prev="navGoPrevToolbarBlock"
+            @next="navGoNextToolbarBlock"
+            @prev-text="navGoPrevText"
+            @next-text="navGoNextText"
             @bottom="navGoBottom"
         />
     </div>

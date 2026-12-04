@@ -1,5 +1,8 @@
 // frontend/src/utils/chatBlocks.js
 
+import { SYNTHETIC_ITEM } from '../constants.js'
+import { getParsedContent } from './parsedContent.js'
+
 /**
  * Block navigation over a transcript's visual items.
  *
@@ -26,6 +29,7 @@
  * block genuinely below the fold is never skipped.
  */
 export const BLOCK_REACHED_TOLERANCE_PX = 24
+export const TEXT_BLOCK_REACHED_TOLERANCE_PX = 8
 
 /**
  * Indices to scroll to, one per block, in document order.
@@ -44,6 +48,45 @@ export function blockTargets(visualItems) {
     for (let i = 0; i < visualItems.length; i++) {
         if (!visualItems[i]?.isBlockStart) continue
         targets.push(i > 0 && visualItems[i - 1]?.isDaySeparator ? i - 1 : i)
+    }
+    return targets
+}
+
+/** A Claude content row can carry tools, reasoning, or both. */
+export function isTextNavigationToolRow(item) {
+    if (item.kind === 'tool_use') return true
+    if (item.kind !== 'content_items') return false
+    const parsed = getParsedContent(item)
+    if (!parsed) return true
+    const content = parsed.message?.content
+    return Array.isArray(content) && content.some(block => /(?:^|_)tool_(?:use|result)$/.test(block?.type))
+}
+
+/**
+ * Starts of adjacent user or assistant text blocks. Non-text notifications do not
+ * affect adjacency, but tool groups split consecutive assistant text.
+ */
+export function textBlockTargets(items) {
+    const targets = []
+    let side = null
+    for (let index = 0; index < items.length; index++) {
+        const item = items[index]
+        if (!item || item.isSessionEvent || item.isDaySeparator) continue
+        let nextSide = null
+        if (item.kind === 'user_message') nextSide = 'user'
+        if (item.kind === 'assistant_message') {
+            const synthetic = item.syntheticKind
+            const liveText = synthetic === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
+                && getParsedContent(item)?.message?.content?.[0]?.type === 'text'
+            if (!synthetic || liveText || synthetic === SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind) nextSide = 'assistant'
+        }
+
+        if (side === 'assistant' && item.hasToolPrefix) side = null
+        if (nextSide) {
+            if (nextSide !== side) targets.push(index)
+            side = nextSide
+        }
+        if (side === 'assistant' && (item.hasToolSuffix || item.hasToolGroup || isTextNavigationToolRow(item))) side = null
     }
     return targets
 }

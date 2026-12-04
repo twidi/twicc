@@ -4,11 +4,15 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { DISPLAY_LEVEL, DISPLAY_MODE } from '../constants.js'
+import { computeVisualItems } from './visualItems.js'
+import { setParsedContent } from './parsedContent.js'
 import {
     BLOCK_REACHED_TOLERANCE_PX,
     blockTargets,
     nextBlockTarget,
     prevBlockTarget,
+    textBlockTargets,
 } from './chatBlocks.js'
 
 // Shorthand builders: `s` = block start, `i` = inner item, `d` = day separator.
@@ -80,4 +84,37 @@ test('prevBlockTarget returns null at the very first block', () => {
     assert.equal(prevBlockTarget(TARGETS, topOf, 0), null)
     assert.equal(prevBlockTarget(TARGETS, topOf, 10), null)
     assert.equal(prevBlockTarget([], topOf, 500), null)
+})
+
+test('text navigation joins adjacent text across timeline events and splits at tools', () => {
+    const user = { kind: 'user_message' }
+    const assistant = { kind: 'assistant_message' }
+    const items = [user, user, assistant, { isSessionEvent: true }, assistant,
+        { kind: 'tool_use' }, { kind: 'reasoning' }, assistant, user]
+    assert.deepEqual(textBlockTargets(items), [0, 2, 7, 8])
+})
+
+test('a collapsed tool suffix splits assistant text, but reasoning and statuses do not', () => {
+    const assistant = { kind: 'assistant_message' }
+    const items = [{ ...assistant, hasToolSuffix: true }, { isSessionEvent: true },
+        assistant, { kind: 'reasoning' }, assistant,
+        { ...assistant, syntheticKind: 'working-assistant-message' }]
+    assert.deepEqual(textBlockTargets(items), [0, 2])
+})
+
+test('simplified text navigation sees tools hidden by a collapsed group', () => {
+    const text = line_num => ({ line_num, kind: 'assistant_message', display_level: DISPLAY_LEVEL.ALWAYS })
+    const middle = kind => ({ line_num: 2, kind, display_level: DISPLAY_LEVEL.COLLAPSIBLE, group_head: 1 })
+    const project = item => computeVisualItems([{ ...text(1), group_tail: 2 }, item, text(3)], DISPLAY_MODE.SIMPLIFIED)
+    assert.deepEqual(textBlockTargets(project(middle('tool_use'))), [0, 1])
+    assert.deepEqual(textBlockTargets(project(middle('reasoning'))), [0])
+    const thinking = middle('content_items')
+    setParsedContent(thinking, { message: { content: [{ type: 'thinking' }] } })
+    assert.deepEqual(textBlockTargets(project(thinking)), [0])
+})
+
+test('tool-only turns do not add a destination between consecutive user messages', () => {
+    assert.deepEqual(textBlockTargets([
+        { kind: 'user_message' }, { kind: 'tool_use' }, { kind: 'user_message' }, { kind: 'assistant_message' },
+    ]), [0, 3])
 })
