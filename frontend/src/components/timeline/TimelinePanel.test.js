@@ -911,6 +911,14 @@ test('coming back to the Timeline tab catches up once', async (t) => {
     assert.equal(f.calls.length, 2, 'leaving the tab removes its live subscriptions')
 })
 
+test('a project panel reloads rewritten history on reconnect even while inactive', async (t) => {
+    const f = fixture({ fakeScroller: true })
+    await mount(t, f, 'p1', { active: false })
+    window.dispatchEvent(new Event('twicc:ws-reconnected'))
+    await settle()
+    assert.deepEqual(f.calls.map(call => call.afterId), [null, null])
+})
+
 test('an inactive timeline never paginates from an old visible range', async (t) => {
     const f = fixture({ fakeScroller: true, hasMore: true })
     const root = await mount(t, f, '__all__', { active: false })
@@ -982,7 +990,7 @@ test('scrolled within the top room (the room row is the anchor), a live insertio
 
 test('source pins: live events, active prop and reconnect events are wired', () => {
     const panel = readFileSync(new URL('./TimelinePanel.vue', import.meta.url), 'utf8')
-    assert.match(panel, /bindTimelineEvents\(window, feed\)/)
+    assert.match(panel, /bindTimelineEvents\(window, feed,/)
     // The order that keeps the view still: capture BEFORE the DOM moves (pre-flush watcher), restore after it.
     assert.match(panel, /watch\(items, async \(next\) => \{\s*const snapshot = scrollKeeper\.capture\(\)\s*if \(!snapshot\) return\s*await nextTick\(\)\s*scrollKeeper\.restore\(snapshot, [^\n]*\)\s*\}, \{ flush: 'pre' \}\)/)
     const socket = readFileSync(new URL('../../composables/useWebSocket.js', import.meta.url), 'utf8')

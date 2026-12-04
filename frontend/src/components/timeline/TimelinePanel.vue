@@ -108,13 +108,16 @@ watch([() => scope.value.projectIds, feedQueryKey], ([ids, key], previous) => {
 let unbindEvents = null
 function updateLiveEvents(active) {
     unbindEvents?.()
-    unbindEvents = active ? bindTimelineEvents(window, feed) : null
+    unbindEvents = active ? bindTimelineEvents(window, feed, { reconnect: false }) : null
 }
 let unbindRehomed
 onMounted(() => {
     feed.setActive(props.active)
     updateLiveEvents(props.active)
-    unbindRehomed = bindSessionRehomed(window, feed)
+    unbindRehomed = bindSessionRehomed(window, feed, () => {
+        if (scope.value.kind !== 'global') feed.reload()
+        else if (props.active) feed.refresh()
+    })
 })
 onBeforeUnmount(() => {
     unbindEvents?.()

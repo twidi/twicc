@@ -840,6 +840,7 @@ export const useDataStore = defineStore('data', {
             // A marked row is read once when its root enters ``agentLoaded`` or its
             // subagent tab opens, then the mark clears (``markSubagentRowsAfterReconnect``).
             staleSubagentRows: {},
+            sessionProjectMoves: {},
             // sessionId -> { tool_use_id: run_id } for the in-chat "View Workflow" button.
             workflowLinks: {},
 
@@ -1974,6 +1975,9 @@ export const useDataStore = defineStore('data', {
             // for child agents that predate the new cutoff
             const prev = this.sessions[session.id]
             session = mergeSidebarPlacement(prev, session)
+            if (prev?.project_id && session.project_id && prev.project_id !== session.project_id) {
+                this.localState.sessionProjectMoves[session.id] = { projectId: session.project_id, at: performance.now() }
+            }
             const startedAt = Object.hasOwn(session, 'last_started_at') ? session.last_started_at : prev?.last_started_at
             const stoppedAt = Object.hasOwn(session, 'last_stopped_at') ? session.last_stopped_at : prev?.last_stopped_at
             const parentId = Object.hasOwn(session, 'parent_session_id') ? session.parent_session_id : prev?.parent_session_id
@@ -2047,9 +2051,22 @@ export const useDataStore = defineStore('data', {
         // again the root rows not read since (`rereadRootRowsReadBefore`).
         updateSessionFromServer(session, { requestStartedAt } = {}) {
             if (rowReadPredatesRemoval(session.id, requestStartedAt)) return
+            const moves = this.localState?.sessionProjectMoves
+            let move = moves?.[session.id]
+            const parentMove = session.provider === 'claude_code' && moves?.[session.parent_session_id]
+            if (parentMove && (!move || parentMove.at > move.at)) move = parentMove
+            const staleProject = move && requestStartedAt != null && requestStartedAt <= move.at &&
+                session.project_id && session.project_id !== move.projectId
+            if (staleProject) {
+                if (this.sessions[session.id]?.project_id === move.projectId) return
+                // The old request can be the first sight of this row. Keep it visible
+                // in the destination and read its current metadata there.
+                session = { ...session, project_id: move.projectId, project_directory: this.projects[move.projectId]?.directory ?? null }
+            }
             const recorded = requestStartedAt != null ? recordedCostsFor(session.id, requestStartedAt) : null
             this.updateSession({ ...session, ...(recorded ? rowCosts(recorded) : {}), draft: false })
             if (requestStartedAt != null) noteRowRead(session.id, requestStartedAt)
+            if (staleProject) this.refreshSessionRecord(session.id)
         },
         /**
          * Apply the costs of a `statistics_updated` payload.
@@ -3675,6 +3692,9 @@ export const useDataStore = defineStore('data', {
 
         /** Keep an existing live process in its session's current project. */
         applySessionRehomed({ session_id, new_project_id }) {
+            this.localState.sessionProjectMoves[session_id] = { projectId: new_project_id, at: performance.now() }
+            const root = this.sessions[session_id]
+            if (root) root.project_id = new_project_id
             const process = this.processStates[session_id]
             if (process) process.project_id = new_project_id
             useCodeCommentsStore().rekeySessionComments(session_id, new_project_id)

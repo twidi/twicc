@@ -18,26 +18,30 @@ export const WS_FIRST_OPEN_EVENT = 'twicc:ws-first-open'
  * @param {{notifyLatest: (id: number) => void, refresh: () => void}} feed
  * @returns {() => void} Removes the listeners.
  */
-export function bindTimelineEvents(target, feed) {
+export function bindTimelineEvents(target, feed, { reconnect = true } = {}) {
     const onChanged = (event) => {
         const latestId = event.detail?.latestId
         if (Number.isInteger(latestId)) feed.notifyLatest(latestId)
     }
     const onOpen = () => feed.refresh()
     target.addEventListener(TIMELINE_CHANGED_EVENT, onChanged)
-    target.addEventListener(WS_RECONNECTED_EVENT, onOpen)
+    if (reconnect) target.addEventListener(WS_RECONNECTED_EVENT, onOpen)
     target.addEventListener(WS_FIRST_OPEN_EVENT, onOpen)
     return () => {
         target.removeEventListener(TIMELINE_CHANGED_EVENT, onChanged)
-        target.removeEventListener(WS_RECONNECTED_EVENT, onOpen)
+        if (reconnect) target.removeEventListener(WS_RECONNECTED_EVENT, onOpen)
         target.removeEventListener(WS_FIRST_OPEN_EVENT, onOpen)
     }
 }
 
 export const SESSION_REHOMED_EVENT = 'twicc:session-rehomed'
 
-export function bindSessionRehomed(target, feed) {
+export function bindSessionRehomed(target, feed, onReconnect) {
     const onRehomed = () => feed.reload()
     target.addEventListener(SESSION_REHOMED_EVENT, onRehomed)
-    return () => target.removeEventListener(SESSION_REHOMED_EVENT, onRehomed)
+    if (onReconnect) target.addEventListener(WS_RECONNECTED_EVENT, onReconnect)
+    return () => {
+        target.removeEventListener(SESSION_REHOMED_EVENT, onRehomed)
+        if (onReconnect) target.removeEventListener(WS_RECONNECTED_EVENT, onReconnect)
+    }
 }

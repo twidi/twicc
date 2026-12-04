@@ -21,19 +21,20 @@ const base = { id: 's', project_id: 'p', mtime: 10, title: 'Session', last_line:
     last_new_content_at: '2026-10-07T12:00:00Z',
     tasks: { items: [] }, goals: [{ objectives: ['Goal'] }], plan_paths: [{ path: 'docs/plan.md' }], layout: {} }
 
-function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true }, fetchPage = null } = {}) {
+function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true }, fetchPage = null, fetchRow = null } = {}) {
     let result = copy(base), ok = true
     const response = async () => ({ ok, status: ok ? 200 : 500, json: async () => copy(result) })
-    const deps = { getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement,
+    const deps = { useCodeCommentsStore: () => ({ rekeySessionComments() {} }),
+        getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement,
         jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
-        apiFetch: response, fetch: response, sessionsLoadInFlight: new Map(), sessionDetailReadsInFlight: new Map(),
+        apiFetch: fetchRow ?? response, fetch: response, sessionsLoadInFlight: new Map(), sessionDetailReadsInFlight: new Map(),
         syncBaseline: { sessionMtime: (_, local) => local }, isWorkspaceProjectId: () => false,
         FIRST_SESSIONS_PAGE_SIZE: 30, recordedCostsFor, rowCosts }
-    const names = ['updateSession', 'async loadSessions', 'async loadStickySessions', 'async loadSessionById',
+    const names = ['applySessionRehomed', 'updateSession', 'async loadSessions', 'async loadStickySessions', 'async loadSessionById',
         'async refreshSessionRecord', 'async renameSession']
     const actions = new Function(...Object.keys(deps), `return { ${names.map(action).join('')} }`)(...Object.values(deps))
     const useFixture = defineStore('session-rest-reconciliation', {
-        state: () => ({ sessions: { s: copy(base) }, localState: { agentRunStates: {},
+        state: () => ({ projects: { b: { directory: '/b' } }, processStates: {}, sessions: { s: copy(base) }, localState: { agentRunStates: {}, sessionProjectMoves: {},
             sessions: { s: { itemsFetched: true } }, projects: { p: copy(projectState) } } }),
         actions: { ...actions, _cleanStaleChildSynthetics() {}, _hydrateSessionLayoutFromPersisted() {},
             tryFinalizePendingBinding() {}, _tryLinkPeerDelivery() {}, _noteSessionEntered() {},
@@ -223,4 +224,57 @@ test('a server row that carries the reason supersedes a refusal read in flight; 
     store.updateSession({ ...copy(base), unavailable_reason: null })
     assert.equal(await applyUnavailableRefusal(refused(), server), null)
     assert.equal(store.sessions.s.unavailable_reason, null)
+})
+
+for (const loader of ['page', 'row']) {
+    test(`a delayed ${loader} response cannot undo a project move`, async () => {
+        let resume
+        const pending = new Promise(resolve => { resume = resolve })
+        const fetchPage = async () => {
+            const requestStartedAt = performance.now()
+            await pending
+            return { sessions: [copy(base)], has_more: false, requestStartedAt }
+        }
+        const fetchRow = async () => {
+            await pending
+            return { ok: true, json: async () => copy(base) }
+        }
+        const { store } = fixture({ fetchPage, fetchRow })
+        const loading = loader === 'page' ? store.loadSessions('p') : store.refreshSessionRecord('s')
+        store.updateSession({ ...base, project_id: 'b', project_directory: '/b', cwd: '/b' })
+        resume()
+        await loading
+        assert.equal(store.sessions.s.project_id, 'b')
+        assert.equal(store.sessions.s.cwd, '/b')
+    })
+}
+
+test('a late first list response honors the move frame and reads the destination row', async () => {
+    let finishPage, finishRow, rowRead
+    const page = new Promise(resolve => { finishPage = resolve })
+    const row = new Promise(resolve => { finishRow = resolve })
+    const rowStarted = new Promise(resolve => { rowRead = resolve })
+    const { store } = fixture({
+        fetchPage: async () => {
+            const requestStartedAt = performance.now()
+            await page
+            return { sessions: [copy(base)], has_more: false, requestStartedAt }
+        },
+        fetchRow: async () => {
+            rowRead()
+            await row
+            return { ok: true, json: async () => ({ ...base, project_id: 'b', title: 'Destination' }) }
+        },
+    })
+    delete store.sessions.s
+    const loading = store.loadSessions('p')
+    store.applySessionRehomed({ session_id: 's', new_project_id: 'b' })
+    finishPage()
+    await loading
+    assert.equal(store.sessions.s.project_id, 'b')
+    assert.equal(store.sessions.s.project_directory, '/b')
+    await rowStarted
+    finishRow()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(store.sessions.s.title, 'Destination')
 })

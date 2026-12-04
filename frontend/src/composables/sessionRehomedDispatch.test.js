@@ -29,7 +29,7 @@ const dataAction = (name) => {
 test('applySessionRehomed patches the process state and re-keys the comments', () => {
     const rekeys = []
     const useCodeCommentsStore = () => ({ rekeySessionComments: (...args) => rekeys.push(args) })
-    const self = { processStates: { s: { project_id: 'a' } } }
+    const self = { sessions: {}, localState: { sessionProjectMoves: {} }, processStates: { s: { project_id: 'a' } } }
     const apply = new Function('useCodeCommentsStore', `return { ${dataAction('applySessionRehomed')} }`)(useCodeCommentsStore).applySessionRehomed
     apply.call(self, { session_id: 's', old_project_id: 'a', new_project_id: 'b' })
     assert.equal(self.processStates.s.project_id, 'b')
