@@ -128,6 +128,7 @@ watch(() => props.active, (active) => {
 const context = computed(() => ({
     sessions: state.sessions,
     labelsFor: createLabelsFor(getProviderHelpers),
+    projectName: (id) => dataStore.getProject(id) ? dataStore.getProjectDisplayName(id) : null,
     // A subagent has no openable route as a top-level session; the store knows the ones it loaded.
     isSubagent: (id) => dataStore.getSession(id)?.type === 'subagent',
 }))

@@ -2731,6 +2731,7 @@
     "session.timeline.processSettings": "Processus redémarré pour appliquer les paramètres",
     "session.timeline.processStarted": "Processus démarré",
     "session.timeline.processStopped": "Processus arrêté",
+    "session.timeline.projectChanged": "Projet {old}{arrow}{new}",
     "session.timeline.question": "Question pour vous",
     "session.timeline.reason": "Raison : {value}",
     "session.timeline.reattached": "Rattachée au parent",

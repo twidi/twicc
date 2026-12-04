@@ -336,6 +336,7 @@ const eventHistory = useSessionEventHistory({ store,
 })
 const eventHistoryPending = computed(() => ['loading', 'recovering'].includes(eventHistory.state.value?.status))
 const eventContext = shallowReactive({ sessions: {}, labelsFor: createLabelsFor(getProviderHelpers),
+    projectName: id => store.getProject(id) ? store.getProjectDisplayName(id) : null,
     isSubagent: id => store.getSession(id)?.type === 'subagent' })
 watch(() => eventHistory.state.value?.snapshot?.sessions, sessions => { eventContext.sessions = sessions || {} }, { immediate: true })
 

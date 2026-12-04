@@ -335,6 +335,19 @@ function backendTooltip(data) {
 function describeKind(event, data, context, author) {
     switch (event.kind) {
         case 'session.created': return describeSessionCreated(event, data, context, author)
+        case 'session.project_changed': {
+            const oldId = asString(data.old_project_id) ?? ''
+            const newId = asString(data.new_project_id) ?? ''
+            return {
+                icon: 'folder',
+                severity: 'neutral',
+                parts: messageParts('session.timeline.projectChanged', {
+                    old: valuePart(context.projectName?.(oldId) ?? oldId),
+                    arrow: arrowPart(),
+                    new: valuePart(context.projectName?.(newId) ?? newId),
+                }),
+            }
+        }
         case 'title.changed': return describeTitleChanged(event, data, context)
         case 'settings.changed': return describeSettings(event, data, context)
         case 'process.started': return describeProcessStarted(event, data)
@@ -426,6 +439,7 @@ function describeTime(event, context) {
  * @param {Object} context
  * @param {Object<string, Object>} context.sessions - The side table.
  * @param {(provider: string|null) => (Object|null)} [context.labelsFor] - Settings labels of a provider.
+ * @param {(id: string) => (string|null)} [context.projectName] - Display name of a loaded project.
  * @param {(id: string) => boolean} [context.isSubagent]
  * @param {{locale?: string, timeZone?: string}} [context.time] - Tests pin them.
  * @returns {EventViewModel}

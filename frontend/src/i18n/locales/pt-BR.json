@@ -2731,6 +2731,7 @@
     "session.timeline.processSettings": "Processo reiniciado para aplicar configurações",
     "session.timeline.processStarted": "Processo iniciado",
     "session.timeline.processStopped": "Processo parado",
+    "session.timeline.projectChanged": "Projeto {old}{arrow}{new}",
     "session.timeline.question": "Pergunta para você",
     "session.timeline.reason": "Motivo: {value}",
     "session.timeline.reattached": "Vinculada novamente à sessão pai",

@@ -2578,6 +2578,7 @@ class TimelineKind(models.TextChoices):
     PEER_MESSAGE_REFUSED = "peer_message.refused", "Peer message refused"
     PEER_MESSAGE_SESSION_LINKED = "peer_message.session_linked", "Peer message session linked"
     PEER_MESSAGE_PROJECT_CHANGED = "peer_message.project_changed", "Peer message project changed"
+    SESSION_PROJECT_CHANGED = "session.project_changed", "Session project changed"
     PEER_MESSAGE_SENT = "peer_message.sent", "Peer message sent"
     PEER_MESSAGE_FAILED = "peer_message.failed", "Peer message failed"
     PEER_MESSAGE_RESOLVED = "peer_message.resolved", "Peer message resolved"

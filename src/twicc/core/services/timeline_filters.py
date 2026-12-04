@@ -65,6 +65,7 @@ FAMILIES: dict[str, tuple[str, ...]] = {
         TimelineKind.MUTED_STARTED, TimelineKind.MUTED_ENDED,
         TimelineKind.TREE_DETACHED_STARTED, TimelineKind.TREE_DETACHED_ENDED,
         TimelineKind.PINNED_STARTED, TimelineKind.PINNED_ENDED,
+        TimelineKind.SESSION_PROJECT_CHANGED,
     ),
     "workflows": (TimelineKind.WORKFLOW_STARTED, TimelineKind.WORKFLOW_ENDED),
     "peers": (

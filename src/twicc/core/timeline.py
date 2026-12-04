@@ -201,6 +201,11 @@ class PeerRenamedData(NamedTuple):
     new: str
 
 
+class SessionProjectChangedData(NamedTuple):
+    old_project_id: str
+    new_project_id: str
+
+
 class PeerMessageData(NamedTuple):
     # ``peer_message.*``. Never the message text, its attachments or the delivery note.
     peer_id: str
@@ -263,6 +268,7 @@ PAYLOAD_TYPES: dict[str, type | None] = {
     TimelineKind.PEER_MESSAGE_REFUSED: PeerMessageData,
     TimelineKind.PEER_MESSAGE_SESSION_LINKED: PeerMessageData,
     TimelineKind.PEER_MESSAGE_PROJECT_CHANGED: PeerMessageData,
+    TimelineKind.SESSION_PROJECT_CHANGED: SessionProjectChangedData,
     TimelineKind.PEER_MESSAGE_SENT: PeerMessageData,
     TimelineKind.PEER_MESSAGE_FAILED: PeerMessageData,
     TimelineKind.PEER_MESSAGE_RESOLVED: PeerMessageData,

@@ -24,8 +24,9 @@ const words = (vm) => vm.parts.map((part) => {
     return `<${part.mention.title}>`
 }).join('')
 
-test('the 23 kinds: wording, icon and severity (section 6.1)', () => {
+test('the 24 kinds: wording, icon and severity (section 6.1)', () => {
     const cases = [
+        ['session.project_changed', { data: { old_project_id: 'a', new_project_id: 'b' } }, 'Project [a] → [b]', 'folder', 'neutral'],
         ['session.created', { data: { origin: 'twicc' } }, 'Session created', 'plus', 'neutral'],
         ['title.changed', { data: { source: 'user', new: 'B', old: 'A' } }, 'Renamed [A] → [B]', 'pencil', 'neutral'],
         ['settings.changed', { data: { changes: { effort: ['low', 'high'] } } }, 'effort: [low] → [high]', 'sliders', 'neutral'],
@@ -50,11 +51,21 @@ test('the 23 kinds: wording, icon and severity (section 6.1)', () => {
         ['backend.started', { session_id: null, data: { version: '1.2.3' } }, 'TwiCC started', 'server', 'neutral'],
         ['backend.ended', { session_id: null, data: { clean: true } }, 'TwiCC stopped', 'power-off', 'neutral'],
     ]
-    assert.equal(cases.length, 23)
+    assert.equal(cases.length, 24)
     for (const [kind, fields, wording, icon, severity] of cases) {
         const vm = describe(kind, fields)
         assert.deepEqual([words(vm), vm.icon, vm.severity], [wording, icon, severity], kind)
     }
+})
+
+test('session.project_changed shows the old and the new project', () => {
+    const names = { a: 'Alpha', b: 'Beta' }
+    const data = { old_project_id: 'a', new_project_id: 'b' }
+    const named = describe('session.project_changed', { data }, { projectName: (id) => names[id] ?? null })
+    assert.equal(named.icon, 'folder')
+    assert.equal(named.severity, 'neutral')
+    assert.equal(words(named), 'Project [Alpha] → [Beta]')
+    assert.equal(words(describe('session.project_changed', { data })), 'Project [a] → [b]')
 })
 
 test('only a peer row has a click action', () => {

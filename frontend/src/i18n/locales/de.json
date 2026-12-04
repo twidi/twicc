@@ -2731,6 +2731,7 @@
     "session.timeline.processSettings": "Prozess neu gestartet, um Einstellungen anzuwenden",
     "session.timeline.processStarted": "Prozess gestartet",
     "session.timeline.processStopped": "Prozess gestoppt",
+    "session.timeline.projectChanged": "Projekt {old}{arrow}{new}",
     "session.timeline.question": "Frage an dich",
     "session.timeline.reason": "Grund: {value}",
     "session.timeline.reattached": "Wieder mit der übergeordneten Sitzung verbunden",
