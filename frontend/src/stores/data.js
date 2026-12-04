@@ -4735,7 +4735,7 @@ export const useDataStore = defineStore('data', {
                 if (!matched.has(bubble.line_num)) continue
                 const requestId = bubble._midTurn.requestId
                 const entry = inflightSends.get(requestId)
-                if (entry && !retainsAsyncQuestionSend(entry)) this._dropInflightSend(requestId)
+                if (entry && !entry.moveSend && !retainsAsyncQuestionSend(entry)) this._dropInflightSend(requestId)
             }
             for (const { bubbleLineNum, lineNum } of matches) this._followSendAnchor(sessionId, bubbleLineNum, lineNum)
         },
@@ -4862,7 +4862,7 @@ export const useDataStore = defineStore('data', {
         registerInflightSend(requestId, snapshot, { prePersisted = false } = {}) {
             const now = Date.now()
             for (const [id, entry] of inflightSends) {
-                if (now - entry.sentAt > INFLIGHT_SEND_TTL_MS) this._dropInflightSend(id)
+                if (!entry.moveSend && now - entry.sentAt > INFLIGHT_SEND_TTL_MS) this._dropInflightSend(id)
             }
             const entry = { ...snapshot, sentAt: snapshot.sentAt || now }
             inflightSends.set(requestId, entry)
@@ -4988,7 +4988,7 @@ export const useDataStore = defineStore('data', {
             // A mid-turn send resolves only with a line after its send point
             // (failedSendHealsWith): an older identical line is not the sent message.
             for (const [id, entry] of inflightSends) {
-                if (entry.sessionId !== sessionId) continue
+                if (entry.sessionId !== sessionId || entry.moveSend) continue
                 const key = inflightSendMatchKey(entry)
                 if (key && keys.get(key)?.some(item => failedSendHealsWith(entry, item))) this._dropInflightSend(id)
             }
@@ -4999,6 +4999,8 @@ export const useDataStore = defineStore('data', {
             // not the sent message (spec §A5).
             if (hasFailed) {
                 for (const entry of Object.values(failed)) {
+                    // Identical text or attachment counts cannot settle a specific move ticket.
+                    if (entry.moveSend) continue
                     const key = inflightSendMatchKey(entry)
                     const healing = key && keys.get(key)?.find(item => failedSendHealsWith(entry, item))
                     if (healing && !retainsAsyncQuestionSend(entry)) {
@@ -5046,6 +5048,7 @@ export const useDataStore = defineStore('data', {
             const messageParams = info.messageParams || {}
             const message = messageKey ? i18n.global.t(messageKey, messageParams) : info.message
             const failedAt = info.failedAt || Date.now()
+            const moveSend = entry.moveSend || info.moveSend || messageKey === 'session.move.heldSnapshot'
             const failedSend = {
                 requestId,
                 sessionId,
@@ -5056,6 +5059,7 @@ export const useDataStore = defineStore('data', {
                 code,
                 message,
                 messageKey,
+                ...(moveSend ? { moveSend: true } : {}),
                 messageParams,
                 ui_message: info.ui_message || info.error_ui_message || null,
                 sentAt: entry.sentAt || failedAt,
@@ -5088,7 +5092,8 @@ export const useDataStore = defineStore('data', {
             // The idle bubble goes without its own recompute (clearOptimisticMessage
             // recomputes): the final recompute below drops its row.
             if (entry.optimisticShown) delete this.localState.optimisticMessages[sessionId]
-            saveInflightSend(requestId, { ...entry, failed: { code, message, messageKey, messageParams, ui_message: failedSend.ui_message, failedAt } }).catch(err =>
+            saveInflightSend(requestId, { ...entry, ...(moveSend ? { moveSend: true } : {}),
+                failed: { code, message, messageKey, messageParams, ui_message: failedSend.ui_message, failedAt } }).catch(err =>
                 console.warn('Failed to persist send failure:', err)
             )
             this.recomputeVisualItems(sessionId)
@@ -5118,9 +5123,9 @@ export const useDataStore = defineStore('data', {
 
         /** An audit may already have turned this same snapshot into a failed bubble. */
         setMoveSendFailure(sessionId, requestId, info) {
-            if (this.failInflightSend(requestId, info)) return
+            const reason = { messageKey: null, message: '', ui_message: null, ...info, moveSend: true }
+            if (this.failInflightSend(requestId, reason)) return
             const failed = this.getFailedSend(sessionId, requestId)
-            const reason = { messageKey: null, message: '', ui_message: null, ...info }
             if (failed) {
                 if (failed.messageKey === reason.messageKey && failed.code === reason.code) return
                 Object.assign(failed, reason)
@@ -5128,7 +5133,7 @@ export const useDataStore = defineStore('data', {
                 setParsedContent(failed.item, { ...content, failedSend: { ...content.failedSend, ...reason } })
                 this.recomputeVisualItems(sessionId)
             }
-            updateInflightSend(requestId, { failed: reason }).catch(err => console.warn('Failed to persist move send status:', err))
+            updateInflightSend(requestId, { moveSend: true, failed: reason }).catch(err => console.warn('Failed to persist move send status:', err))
         },
 
         /**
@@ -5261,9 +5266,10 @@ export const useDataStore = defineStore('data', {
                 }
                 // An attachments-only send (staged refs, no text) is kept.
                 const retainsQuestions = retainsAsyncQuestionSend(entry)
+                const retainsMove = entry?.moveSend || entry?.failed?.messageKey === 'session.move.heldSnapshot'
                 const empty = !entry?.text && !entry?.medias?.length && !entry?.attachments?.length
                 if (!entry?.sessionId || (!retainsQuestions && empty)
-                    || (!retainsQuestions && now - (entry.sentAt || 0) > INFLIGHT_SEND_TTL_MS)) {
+                    || (!retainsQuestions && !retainsMove && now - (entry.sentAt || 0) > INFLIGHT_SEND_TTL_MS)) {
                     deleteInflightSend(requestId).catch(() => {})
                     continue
                 }

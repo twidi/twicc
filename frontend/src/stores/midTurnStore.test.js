@@ -13,6 +13,7 @@ import { matchableUserMessage } from '../utils/attachmentStrip.js'
 import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { i18n } from '../i18n/index.js'
 import { carriesAsyncQuestionAnswers, retainsAsyncQuestionSend } from '../utils/asyncQuestions.js'
+import { createSendFailureActions } from '../utils/ephemeralSessions.js'
 import { failedSendHealsWith } from '../utils/midTurnBubbles.js'
 import { hasContent } from '../utils/parsedContent.js'
 import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
@@ -655,4 +656,33 @@ test('a matched bubble drops its in-flight send, merged lines included; a questi
     assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r4'])
     assert.deepEqual(f.calls.dropped, ['r1', 'r2'], 'the merged line resolves both sends')
     assert.deepEqual([...f.inflightSends.keys()], ['r3', 'r4'], 'question evidence governs r3; r4 is still pending')
+})
+
+test('a chat line cannot settle either of two identical move-held requests', () => {
+    const f = fixture({ realAnchor: true })
+    const info = { code: 'send_uncertain', messageKey: 'session.move.heldSnapshot', moveSend: true }
+    const attachments = [{ bucket: 'b', id: 'file' }]
+    for (const id of ['one', 'two']) {
+        f.store.registerOutgoingSend('s', 'p', id, { text: 'repeat', attachments })
+        const entry = f.inflightSends.get(id)
+        f.inflightSends.delete(id)
+        f.store._applySendFailure(id, entry, info)
+    }
+    f.store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    assert.deepEqual(Object.keys(f.store.localState.failedSends.s || {}), ['one', 'two'])
+    const deleted = []
+    const sendActions = createSendFailureActions(f.inflightSends, { deleteInflight: id => deleted.push(id) })
+    const ack = { ...sendActions, localState: f.store.localState, removeFailedSend: f.store.removeFailedSend }
+    ack.confirmInflightSend('s', 'one')
+    assert.deepEqual(deleted, ['one'])
+    assert.deepEqual(Object.keys(f.store.localState.failedSends.s), ['two'])
+    assert.deepEqual(f.store.localState.failedSends.s.two.attachments, attachments)
+    const persisted = f.calls.saved.at(-1)[1]
+    assert.equal(persisted.moveSend, true)
+    // Reload after loss of the volatile ticket. Retry is now available, and
+    // the already-delivered twin's text still cannot consume this snapshot.
+    const next = fixture({ realAnchor: true })
+    next.store._applySendFailure('two', persisted, { code: 'delivery_unconfirmed', messageKey: 'session.sendFailure.unconfirmed' })
+    next.store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    assert.deepEqual(next.store.localState.failedSends.s.two.attachments, attachments)
 })

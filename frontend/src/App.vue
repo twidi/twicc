@@ -659,6 +659,10 @@ const androidShare = ref(null)
 // matching the existing dialog-event pattern.
 const globalProjectEditRef = ref(null)
 const SessionMoveDialog = defineAsyncComponent(() => import('./components/session/SessionMoveDialog.vue'))
+function reconcileMoveProject(sessionId, projectId) {
+    const row = dataStore.getSession(sessionId)
+    if (row && row.project_id !== projectId) dataStore.refreshSessionRecord(sessionId)
+}
 const sessionMove = useSessionMove({
     send: frame => sendWsMessage(frame, { buffer: false }),
     storage: {
@@ -673,10 +677,12 @@ const sessionMove = useSessionMove({
         return !!parent && !parent.archived && !parent.worktree_of
     },
     onSuccess: (destinationId, sessionId) => {
-        const row = dataStore.getSession(sessionId)
-        if (row && row.project_id !== destinationId) dataStore.refreshSessionRecord(sessionId)
+        reconcileMoveProject(sessionId, destinationId)
         toast.success(localUiMessage('session.move.success', { project: dataStore.getProjectDisplayName(destinationId) }))
     },
+    onSource: reconcileMoveProject,
+    onReleased: (sessionId, requestId) => dataStore.acknowledgeInflightSend(sessionId, requestId)
+        .catch(error => console.warn('Failed to persist released move send:', error)),
     onHeld: (sessionId, entries, phase) => dataStore.retainMoveSends(sessionId, entries, phase),
 })
 function openSessionMove(e) {

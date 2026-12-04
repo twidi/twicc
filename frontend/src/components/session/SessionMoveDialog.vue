@@ -21,7 +21,7 @@ const cancelButton = ref(null)
 const formId = 'session-move-form'
 const session = computed(() => store.getSession(s.session.id) || s.session)
 const destination = computed(() => store.getProject(s.destination))
-const currentProject = computed(() => session.value.project_id)
+const currentProject = computed(() => s.source)
 const options = computed(() => moveProjectOptions(store.projects, s.targets, store.projectListComparator))
 watch([() => s.destination, () => destination.value?.directory, () => destination.value?.archived,
     () => destination.value?.stale, () => store.getProject(destination.value?.worktree_of)?.archived],
@@ -104,6 +104,9 @@ function onHide(event) {
                 <code>{{ s.challenge.directory }}</code>
                 <p v-if="s.challenge.trust_root">{{ $t('session.move.root') }} <code>{{ s.challenge.trust_root }}</code></p>
                 <p v-if="!s.challenge.challenge_id">{{ $t('session.move.manageTrust') }}</p>
+                <wa-button v-if="!options.projects.length" size="small" @click="move.chooseAnother()">
+                    {{ $t('project.sessions.chooseAnotherProject') }}
+                </wa-button>
             </wa-callout>
             <wa-callout v-if="s.error && s.error !== s.challenge" variant="danger">
                 {{ resolveUiMessage(remoteUiMessage(s.error, localUiMessage('backend.sessionMove.failed'))) }}

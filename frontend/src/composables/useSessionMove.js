@@ -15,7 +15,7 @@ function initialState() {
 }
 
 /** One controller per tab. Lookups are connection-bound. Operation receipts survive a reload. */
-export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = () => true }) {
+export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onReleased, isEligible = () => true }) {
     const state = reactive(initialState())
     let receipts = []
     try {
@@ -23,7 +23,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
         if (Array.isArray(saved)) receipts = saved
     } catch { /* An unavailable store also prevents submission below. */ }
     const owned = new Set()
-    let lookup = '', releaseRequest = ''
+    const releases = new Map()
+    let lookup = ''
     const current = (sessionId = state.session?.id) => receipts.findLast(record => record.session_id === sessionId)
 
     function persist(records) {
@@ -45,6 +46,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
         state.phase = 'loading'
         state.preview = null
         state.progress = null
+        state.held = []
+        if (state.challenge?.challenge_id) state.challenge = null
         lookup = generateUUID()
         if (!transmit('targets', {}, lookup)) state.phase = 'unavailable'
     }
@@ -53,6 +56,11 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
         state.preview = null
         lookup = generateUUID()
         if (!transmit('preview', { destination_id: state.destination }, lookup)) state.phase = 'unavailable'
+    }
+    function chooseAnother() {
+        state.destination = ''
+        state.challenge = state.error = null
+        fetchTargets()
     }
     function selectDestination(id) {
         if (current() || state.releasing || !state.targets.includes(id) || !isEligible(id)) return
@@ -73,17 +81,21 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
     }
     function open(session) {
         if (state.visible) return
-        Object.assign(state, initialState(), { visible: true, session, source: session.project_id })
-        lookup = releaseRequest = ''
+        // A status lookup can restore this socket's native trust challenge.
+        // Its fresh preview needs the previous picker options to offer alternatives.
+        const targets = state.session?.id === session.id && current(session.id) ? state.targets : []
+        Object.assign(state, initialState(), { visible: true, session, source: session.project_id, targets })
+        lookup = ''
         if (current()) checkStatus()
         else fetchTargets()
     }
     function disconnect() {
         // A new connection can subscribe to progress, but cannot cancel another connection's wait.
         owned.clear()
+        releases.clear()
         state.owner = state.cancelling = false
         state.challenge = state.preview = state.progress = null
-        state.releasing = releaseRequest = lookup = ''
+        state.releasing = lookup = ''
         if (state.visible) {
             state.phase = current() ? 'checking' : 'unavailable'
             state.error = offlineError
@@ -104,6 +116,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
     function rowChanged(projectId) {
         if (!projectId || !state.visible || projectId === state.source) return
         if (current()) {
+            state.source = projectId
             if (state.phase === 'awaiting_observation' && state.progress?.settled) checkStatus()
             return
         }
@@ -187,7 +200,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
         state.visible = false
         state.challenge = null
         state.preview = null
-        lookup = releaseRequest = ''
+        lookup = ''
     }
     function cancel() {
         if (!state.visible || state.cancelling) return
@@ -200,9 +213,13 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
         dismiss()
     }
     function releaseSend(ticketId, projectId) {
-        if (current() || state.releasing || !projectId || !state.held.some(entry => entry.ticket_id === ticketId)) return
-        releaseRequest = generateUUID()
-        if (transmit('release_send', { ticket_id: ticketId, project_id: projectId }, releaseRequest)) state.releasing = ticketId
+        const ticket = state.held.find(entry => entry.ticket_id === ticketId)
+        if (current() || state.releasing || !ticket || projectId !== state.source) return
+        const requestId = generateUUID()
+        if (transmit('release_send', { ticket_id: ticketId, project_id: projectId }, requestId)) {
+            state.releasing = requestId
+            releases.set(requestId, { sessionId: state.session.id, ticket })
+        }
     }
     function applyHeld(frame) {
         if (!Array.isArray(frame.held_sends)) return
@@ -212,8 +229,16 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
     function receiveMoveResult(frame) {
         if (frame.type !== 'session_move_result') return
         const active = state.visible && state.session?.id === frame.session_id
-        if (active && frame.request_id === releaseRequest) {
-            releaseRequest = state.releasing = ''
+        const release = releases.get(frame.request_id)
+        if (release && release.sessionId === frame.session_id) {
+            releases.delete(frame.request_id)
+            // A durable native ticket waits for provider acceptance. A buffered
+            // ticket only acquires the lane here and sends its own send_ack later.
+            if (frame.phase === 'released' && release.ticket.delivery_state && release.ticket.origin === 'browser') {
+                onReleased?.(frame.session_id, release.ticket.request_id)
+            }
+            if (!active || state.releasing !== frame.request_id) return
+            state.releasing = ''
             if (frame.phase === 'released') applyHeld(frame)
             else {
                 state.error = frame
@@ -229,6 +254,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
                     state.error = changedError
                 }
                 state.source = frame.source_id
+                onSource?.(frame.session_id, frame.source_id)
                 state.targets = frame.target_ids
                 state.phase = 'choosing'
                 if (state.targets.includes(state.destination) && isEligible(state.destination)) fetchPreview()
@@ -259,6 +285,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
                 state.phase = frame.phase
                 state.progress = frame
                 state.owner = owned.has(record.request_id)
+                if (frame.can_reconcile) {
+                    state.source = record.destination_id
+                    onSource?.(frame.session_id, record.destination_id)
+                }
                 if (frame.phase !== 'waiting') state.cancelling = false
             }
             return
@@ -297,5 +327,5 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, isEligible = 
     }
 
     return reactive({ state, showTrustFields, trustNotice, canSubmit, open, selectDestination, submit, cancel, receiveMoveResult,
-        dismiss, checkStatus, disconnect, reconnect, rowChanged, destinationChanged, releaseSend, refresh: fetchTargets })
+        dismiss, checkStatus, disconnect, reconnect, rowChanged, destinationChanged, releaseSend, chooseAnother, refresh: fetchTargets })
 }

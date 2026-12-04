@@ -423,3 +423,132 @@ test('confirmed success identifies the exact row for a missed watcher update', (
     reply({ phase: 'succeeded', settled: true, destination_id: 'a' })
     assert.deepEqual(confirm, [['a', 's']])
 })
+
+test('same socket: a hidden trust challenge preserves the choice of another destination', () => {
+    const { move, targets, preview, reply, sent } = setup()
+    targets()
+    preview({ provider: 'claude_code' })
+    move.submit()
+    const operation = sent.at(-1)
+    reply({ phase: 'moving', destination_id: 'a' })
+    move.dismiss()
+    const challenge = { phase: 'needs_trust', destination_id: 'a', settled: true, directory: '/exact', challenge_id: 'token' }
+    reply(challenge, operation)
+    move.open(session)
+    reply(challenge)
+    reply(previewFrame({ provider: 'claude_code' }))
+    assert.deepEqual(move.state.targets, ['a', 'b'])
+    move.selectDestination('b')
+    assert.equal(move.state.challenge, null)
+    assert.equal(sent.at(-1).destination_id, 'b')
+})
+
+test('refresh discards the native trust capability that the targets lookup invalidates', () => {
+    const { move, targets, preview, reply, sent } = setup()
+    targets()
+    preview({ provider: 'claude_code' })
+    move.submit()
+    reply({ phase: 'needs_trust', destination_id: 'a', settled: true, directory: '/exact', challenge_id: 'token' })
+    move.refresh()
+    assert.equal(sent.at(-1).type, 'session_move_targets')
+    assert.equal(move.state.challenge?.challenge_id, undefined)
+})
+
+test('dialog badge and held-send action use the confirmed source while the row refresh is pending', async t => {
+    const { readFileSync } = await import('node:fs')
+    const { compileComponent, makeRenderer, descendants, flush } = await import('../../tests/helpers/scrollerComponentHarness.js')
+    const { h } = await import('vue')
+    const stale = { id: 's', project_id: 'old', title: 'Source test', provider: 'codex' }
+    const refreshed = [], sent = []
+    const store = { projects: {}, getProject: () => null, getSession: () => stale, getFailedSend: () => null,
+        getProjectDisplayName: id => id, retainMoveSends() {}, refreshSessionRecord: id => refreshed.push(id) }
+    const appSource = readFileSync(new URL('../App.vue', import.meta.url), 'utf8')
+    const init = appSource.slice(appSource.indexOf('\n', appSource.indexOf('const SessionMoveDialog =')), appSource.indexOf('function openSessionMove'))
+    const move = new Function('useSessionMove', 'dataStore', 'sessionStorage', 'sendWsMessage', init + '; return sessionMove')(
+        useSessionMove, store, storage(), frame => { sent.push(frame); return true })
+    move.open(stale)
+    move.receiveMoveResult({ type: 'session_move_result', session_id: 's', request_id: sent.at(-1).request_id,
+        phase: 'targets', source_id: 'actual', target_ids: [], held_sends: [{ ticket_id: 'ticket', request_id: 'original', origin: 'browser' }] })
+    const stub = { render: () => null }
+    const component = compileComponent(new URL('../components/session/SessionMoveDialog.vue', import.meta.url), {
+        '../../stores/data': { useDataStore: () => store },
+        '../../composables/usePickerScope': { usePickerScope: () => ({}) },
+        '../../i18n/remoteMessages.js': await import('../i18n/remoteMessages.js'),
+        '../../i18n/uiMessages.js': await import('../i18n/uiMessages.js'),
+        '../../utils/sessionTitle': { getSessionDisplayName: row => row.title },
+        '../project/ProjectBadge.vue': { props: ['projectId'], render() { return h('badge', this.projectId) } },
+        '../project/ProjectTargetSelect.vue': stub, '../project/ProjectTrustFields.vue': stub,
+        '../project/sessionMoveOptions.js': await import('../components/project/sessionMoveOptions.js'),
+    })
+    const { renderer, root } = makeRenderer(140, el => { el.setAttribute = (key, value) => { el.props[key] = value } })
+    const app = renderer.createApp(component, { move })
+    app.mount(root)
+    t.after(() => app.unmount())
+    await flush()
+    assert.equal(descendants(root, el => el.type === 'badge')[0].text, 'actual')
+    const release = descendants(root, el => el.type === 'wa-button' && el.text.includes('Send from actual'))[0]
+    assert.ok(release)
+    release.props.onClick()
+    assert.equal(sent.at(-1).project_id, 'actual')
+    assert.deepEqual(refreshed, ['s'])
+})
+
+test('only a durable native release acknowledges the original browser request', () => {
+    const sent = [], acknowledged = []
+    const move = useSessionMove({ send: frame => sent.push(frame), storage: storage(), onHeld() {},
+        onReleased: (sessionId, requestId) => acknowledged.push([sessionId, requestId]) })
+    const reply = body => move.receiveMoveResult({ ...body, type: 'session_move_result', session_id: 's', request_id: sent.at(-1).request_id })
+    move.open(session)
+    const buffered = { origin: 'browser', ticket_id: 'buffered', request_id: 'req-1' }
+    const native = { origin: 'browser', ticket_id: 'journal-ticket', request_id: 'req-2', delivery_state: 'uncertain' }
+    reply({ phase: 'targets', source_id: 'src', target_ids: [], held_sends: [buffered, native] })
+    move.releaseSend('buffered', 'src')
+    reply({ phase: 'released', held_sends: [native] })
+    assert.deepEqual(acknowledged, [], 'granting the lane is not an ACK')
+    move.releaseSend('journal-ticket', 'src')
+    reply({ phase: 'released', held_sends: [] })
+    assert.deepEqual(acknowledged, [['s', 'req-2']])
+})
+
+test('a same-socket challenge without cached options can discard the capability and reload destinations', () => {
+    const saved = storage()
+    saved.setItem('twicc.sessionMoves', JSON.stringify([{ session_id: 'other', destination_id: 'elsewhere',
+        request_id: 'other-operation', receipt: 'ab'.repeat(32) }]))
+    const { move, targets, preview, reply, sent } = setup(saved)
+    targets()
+    preview({ provider: 'claude_code' })
+    move.submit()
+    const first = sent.at(-1)
+    reply({ phase: 'moving', destination_id: 'a' })
+    move.dismiss()
+    move.open({ id: 'other', project_id: 'another' })
+    assert.equal(sent.at(-1).type, 'session_move_status')
+    move.cancel()
+    move.open(session)
+    reply({ phase: 'needs_trust', destination_id: 'a', settled: true, directory: '/exact', challenge_id: 'owner' }, first)
+    reply(previewFrame({ provider: 'claude_code' }))
+    move.chooseAnother()
+    assert.equal(move.state.destination, '')
+    assert.equal(move.state.challenge, null)
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['b'] })
+    move.selectDestination('b')
+    assert.equal(sent.at(-1).destination_id, 'b')
+})
+
+test('reload keeps an old move-held snapshot and its refs until request-specific settlement', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('../stores/data.js', import.meta.url), 'utf8')
+    const start = source.indexOf('        async hydrateInflightSends()')
+    const body = source.slice(start, source.indexOf('\n        /**', start))
+    const entry = { sessionId: 's', attachments: [{ bucket: 'b', id: 'a' }], sentAt: 1, moveSend: true,
+        failed: { code: 'send_uncertain', messageKey: 'session.move.heldSnapshot' } }
+    const deleted = [], restored = []
+    const deps = { getAllInflightSends: async () => ({ original: entry }), INFLIGHT_SEND_TTL_MS: 100,
+        deleteInflightSend: async id => { deleted.push(id) }, retainsAsyncQuestionSend: () => false }
+    const store = { ...new Function(...Object.keys(deps), 'return {' + body + '}')(...Object.values(deps)),
+        localState: { draftAliases: {}, failedSends: {} }, isEphemeralDiscarded: () => false,
+        _applySendFailure: (id, value) => restored.push([id, value.attachments]), auditAllLoadedInflightSends() {} }
+    await store.hydrateInflightSends()
+    assert.deepEqual(restored, [['original', entry.attachments]])
+    assert.deepEqual(deleted, [])
+})
