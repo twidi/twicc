@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
+import threading
 from pathlib import Path
 from stat import S_ISREG
 
@@ -22,7 +24,7 @@ from watchfiles import Change
 
 from twicc.core.services.session_rehome import rehome_session_sync, update_subagent_path_sync
 from twicc.providers.compute_executor import run_compute_sync
-from twicc.core.models import Session, SessionType, Workflow
+from twicc.core.models import Session, SessionItem, SessionType, Workflow
 from twicc.core.serializers import serialize_project, serialize_session
 from twicc.projects import compute_project_stale
 
@@ -69,6 +71,40 @@ def _state0_raw_json(run_id: str, script_text: str) -> str:
         "status": "pending",
         "synthetic": True,
     }).decode()
+
+
+def _restored_prefix_matches(path, session, cancelled):
+    """Prove the saved Claude history before a move recovery resumes its append checkpoint."""
+    rows = SessionItem.objects.filter(session_id=session.pk).order_by("line_num").values_list(
+        "line_num", "original_content__sha256", "current_content__sha256", "content",
+    ).iterator()
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        last_line = 0
+        while stream.tell() < session.last_offset:
+            if cancelled.is_set():
+                return False
+            raw = stream.readline(session.last_offset - stream.tell())
+            if not raw.endswith(b"\n"):
+                return False
+            text = raw.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            last_line += 1
+            item = next(rows, None)
+            if item is None or item[0] != last_line:
+                return False
+            _, original, current, legacy = item
+            expected = original or current
+            if expected is not None:
+                if hashlib.sha256(text.encode()).digest() != expected:
+                    return False
+            elif legacy != text:
+                return False
+        after = path.stat()
+        return (last_line == session.last_line and next(rows, None) is None
+                and (before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
+                == (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns))
 
 
 class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
@@ -386,6 +422,24 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             return False
         recorded = self.projects_dir / recorded_path
         return recorded == root or (not recorded.exists() and stat.st_size >= offset)
+
+    async def verify_restored_move_source(self, path, session_id):
+        """Clear a delete marker only when the restored file preserves the complete DB prefix."""
+        if path not in self._replaced_paths:
+            return
+        await self._observe_source(path)
+        generation = self._queue.source_generation(path)
+        session = await get_session_by_id(session_id)
+        if not (session and session.stale and session.type == SessionType.SESSION
+                and self.projects_dir / session.file_path == path):
+            return
+        cancelled = threading.Event()
+        try:
+            matched = await sync_to_async(_restored_prefix_matches)(path, session, cancelled)
+        finally:
+            cancelled.set()
+        if matched and self._queue.source_generation(path) == generation:
+            self._replaced_paths.discard(path)
 
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         session = await super()._existing_session(path, parsed)

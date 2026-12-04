@@ -288,17 +288,22 @@ async def _process_verified_file(target):
         if await _adapter(target.provider).locate_session(target, None) != "destination":
             return
         path = claude_projects_dir() / target.destination_id / (target.session_id + ".jsonl")
+        watcher = get_watcher()
+        if await Session.objects.filter(pk=target.session_id, stale=True, project_id=target.destination_id).aexists():
+            await watcher.verify_restored_move_source(path, target.session_id)
     else:
         from twicc.providers.codex.sessions_watcher import get_watcher
         filename = await Session.objects.values_list("file_path", flat=True).aget(pk=target.session_id)
         path = codex_sessions_dir() / filename
         if await _adapter(target.provider).locate_saved_file(target, path) != "destination":
             return
-    await get_watcher().process_path(path)
+        watcher = get_watcher()
+    await watcher.process_path(path)
 
 
 async def _observe(target, witness=None):
-    if await _row_project(target.session_id) == target.destination_id:
+    destination = Session.objects.filter(pk=target.session_id, project_id=target.destination_id, stale=False)
+    if await destination.aexists():
         return True
     if witness:
         try:
@@ -306,13 +311,13 @@ async def _observe(target, witness=None):
                 await witness.observed.wait()
         except TimeoutError:
             pass
-    if await _row_project(target.session_id) != target.destination_id:
+    if not await destination.aexists():
         try:
             async with asyncio.timeout(OBSERVATION_SECONDS / 2):
                 await _process_verified_file(target)
         except (TimeoutError, OSError):
             pass
-    return await _row_project(target.session_id) == target.destination_id
+    return await destination.aexists()
 
 
 async def _locate(target, agent):
@@ -556,7 +561,7 @@ async def reconcile_move(session_id, destination_id, *, source_id=None):
     if not fenced:
         await require_recovery_target(target)
         location = await _locate(target, gate._live_agent(session_id))
-        if location == "destination" and await _row_project(session_id) == destination_id:
+        if location == "destination" and await _observe(target):
             return "succeeded"
         return "changed" if location == "source" else "awaiting_observation"
     reservation = gate.reserve(session_id, "status", destination_project_id=destination_id)

@@ -306,7 +306,7 @@ def held_sends(session_id):
 
 async def _project(session_id):
     from twicc.core.models import Session
-    return await Session.objects.filter(pk=session_id).values_list("project_id", flat=True).afirst()
+    return await Session.objects.filter(pk=session_id, stale=False).values_list("project_id", flat=True).afirst()
 
 
 async def send_here(session_id, ticket_id, project_id):

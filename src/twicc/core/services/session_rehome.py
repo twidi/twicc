@@ -154,24 +154,39 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     return outcome
 
 
-_effects_runner: asyncio.Task | None = None
+# Each session drains its committed transitions in order. A slow provider
+# reply or process stop cannot delay another session's send barrier.
+_effect_queues: dict[str, deque[RehomeOutcome]] = {}
+_effect_runners: dict[str, asyncio.Task] = {}
+
+
+async def _drain_session_effects(session_id, queue):
+    try:
+        while queue:
+            with _effect(session_id, "process committed transition"):
+                await _run_rehome_effects(queue.popleft())
+    finally:
+        _effect_queues.pop(session_id, None)
+        _effect_runners.pop(session_id, None)
 
 
 def start_pending_rehome_effects() -> None:
-    global _effects_runner
-    if has_pending_rehome() and (_effects_runner is None or _effects_runner.done()):
-        _effects_runner = thread_lane_task("rehome-effects", run_pending_rehome_effects(), fresh=True)
+    for outcome in take_pending_rehomes():
+        sid = outcome.session_id
+        queue = _effect_queues.setdefault(sid, deque())
+        queue.append(outcome)
+        if sid not in _effect_runners:
+            _effect_runners[sid] = thread_lane_task("rehome-effects", _drain_session_effects(sid, queue), fresh=True)
 
 
 async def wait_rehome_effects() -> None:
-    if _effects_runner is not None and not _effects_runner.done():
-        await _effects_runner
+    while _effect_runners:
+        await asyncio.gather(*tuple(_effect_runners.values()))
 
 
 async def run_pending_rehome_effects() -> None:
-    while outcomes := take_pending_rehomes():
-        for outcome in outcomes:
-            await _run_rehome_effects(outcome)
+    start_pending_rehome_effects()
+    await wait_rehome_effects()
 
 
 @contextmanager

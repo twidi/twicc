@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import AsyncExitStack
 from weakref import WeakValueDictionary
 
 from asgiref.sync import sync_to_async
@@ -150,7 +151,7 @@ def _seed_read(directory: str) -> bool | None:
 # --- projection / materialization -----------------------------------------
 
 
-async def _project_decision(directory: str, trusted: bool) -> None:
+async def _project_decision(directory: str, trusted: bool, key: str) -> None:
     """Write an EXPLICIT decision onto the providers (the project's own keys).
 
     Codex is keyed by the git root, so we only write it when the project IS its
@@ -161,12 +162,11 @@ async def _project_decision(directory: str, trusted: bool) -> None:
     if not directory:
         return
     await asyncio.to_thread(_claude_write, directory, trusted)
-    key = await asyncio.to_thread(_codex_root_key, directory)
     if key == os.path.realpath(directory):
         await _codex_write(key, trusted)
 
 
-async def _clear_project_entries(directory: str) -> None:
+async def _clear_project_entries(directory: str, key: str) -> None:
     """Remove the project's own provider entries (used when resetting to inherit).
 
     Same own-root guard as ``_project_decision`` for Codex so we never clear an
@@ -175,12 +175,11 @@ async def _clear_project_entries(directory: str) -> None:
     if not directory:
         return
     await asyncio.to_thread(_claude_clear, directory)
-    key = await asyncio.to_thread(_codex_root_key, directory)
     if key == os.path.realpath(directory):
         await _codex_clear(key)
 
 
-async def _materialize(target, source_directory: str | None, state: bool) -> None:
+async def _materialize(target, source_directory: str | None, state: bool, project_key: str) -> None:
     """Write a project's own provider entries for an INHERITED resolution, only
     where the provider would not natively see it as trusted.
 
@@ -197,7 +196,6 @@ async def _materialize(target, source_directory: str | None, state: bool) -> Non
     if target.worktree_of_id is not None:
         await asyncio.to_thread(_claude_write, directory, state)
 
-    project_key = await asyncio.to_thread(_codex_root_key, directory)
     source_key = (
         await asyncio.to_thread(_codex_root_key, source_directory)
         if source_directory
@@ -326,8 +324,14 @@ _projection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary(
 async def _project_current(project_id, directory, *, action, expected=None, exact_directory=None):
     if not directory:
         return False
-    lock = _projection_locks.setdefault(os.path.realpath(directory), asyncio.Lock())
-    async with lock:
+    canonical = os.path.realpath(directory)
+    codex_key = canonical if action == "reapply" else await asyncio.to_thread(_codex_root_key, directory)
+    # A subdirectory can materialize inherited Codex trust at its Git root.
+    # Serialize every actual native key, then reread the decision. A fixed
+    # acquisition order permits overlapping directory/root projections.
+    async with AsyncExitStack() as locks:
+        for key in sorted({canonical, codex_key}):
+            await locks.enter_async_context(_projection_locks.setdefault(key, asyncio.Lock()))
         target, resolution, source = await sync_to_async(_load_resolution)(project_id)
         if target is None or target.directory != directory:
             return False
@@ -342,13 +346,13 @@ async def _project_current(project_id, directory, *, action, expected=None, exac
         # waiting for this lock. Always project the current DB decision.
         if action == "materialize":
             if resolution.state is not None:
-                await _materialize(target, source, resolution.state)
+                await _materialize(target, source, resolution.state, codex_key)
         elif target.trust is not None:
-            await _project_decision(directory, target.trust)
+            await _project_decision(directory, target.trust, codex_key)
         else:
-            await _clear_project_entries(directory)
+            await _clear_project_entries(directory, codex_key)
             if resolution.state is not None:
-                await _materialize(target, source, resolution.state)
+                await _materialize(target, source, resolution.state, codex_key)
         return True
 
 

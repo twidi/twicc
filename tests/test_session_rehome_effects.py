@@ -301,3 +301,36 @@ async def test_real_watcher_first_releases_writer_while_control_is_pending(reply
         watcher.stop_watcher()
         await watcher._drain_changes()
         await db_writer.stop_db_writer()
+
+
+def test_waiting_mover_does_not_delay_other_session_idle_stop(effects, monkeypatch):
+    from twicc.core.services import session_move
+
+    async def scenario():
+        entered, release, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def wait(*args):
+            entered.set()
+            await release.wait()
+
+        async def stop(sid, *args):
+            if sid == "other":
+                stopped.set()
+
+        monkeypatch.setattr(session_move, "observe_rehome", wait)
+        effects.update.side_effect = lambda *args: "idle"
+        effects.stop.side_effect = stop
+        session_rehome._pending_rehomes.append(
+            session_rehome.RehomeOutcome("s", "claude_code", "a", "b", (), False, object()))
+        session_rehome.start_pending_rehome_effects()
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            session_rehome._pending_rehomes.append(
+                session_rehome.RehomeOutcome("other", "claude_code", "a", "b", (), False))
+            session_rehome.start_pending_rehome_effects()
+            await asyncio.wait_for(stopped.wait(), .3)
+        finally:
+            release.set()
+            await session_rehome.wait_rehome_effects()
+
+    asyncio.run(scenario())

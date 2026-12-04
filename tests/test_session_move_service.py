@@ -377,3 +377,90 @@ async def test_status_reconciles_destination_archived_after_apply(setup):
     s.adapter.locate_session.return_value = "destination"
     assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
     s.adapter.move_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize("intact", [True, False])
+async def test_status_catches_up_a_stale_destination_before_releasing_sends(setup, provider_home, monkeypatch, intact):
+    import orjson
+    from watchfiles import Change
+    from twicc.providers import db_writer
+    from twicc.providers.claude_code import session_move as adapter, sessions_watcher
+
+    s = setup
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    op = moves.start_move("owner", "move", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    filename = f"{s.dst.pk}/{s.sid}.jsonl"
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk, new_file_path=filename)
+    path = provider_home.claude / "projects" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = orjson.dumps({"type": "user", "sessionId": s.sid, "uuid": "u1", "cwd": s.dst.directory,
+                           "message": {"role": "user", "content": "hello"}}) + b"\n"
+    path.write_bytes(record)
+    watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
+    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: watcher)
+    monkeypatch.setattr(moves, "OBSERVATION_SECONDS", 2)
+    s.adapter.locate_session.side_effect = adapter.locate_session
+    db_writer.start_db_writer()
+    try:
+        await watcher.process_path(path)
+        path.unlink()
+        watcher._enqueue(path, Change.deleted)
+        await watcher._consumer_task
+        assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=True).aexists()
+        assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+        # Both files identify the session. Only the intact history can resume its offset.
+        path.write_bytes(record if intact else record.replace(b"hello", b"other"))
+        process = AsyncMock(wraps=watcher.process_path)
+        monkeypatch.setattr(watcher, "process_path", process)
+        assert await moves.reconcile_move(s.sid, s.dst.pk) == ("succeeded" if intact else "awaiting_observation")
+        process.assert_awaited_once_with(path)
+        s.adapter.move_session.assert_awaited_once()
+        assert gate.unconfirmed_destination(s.sid) == (None if intact else s.dst.pk)
+        assert await Session.objects.filter(pk=s.sid, project_id=s.dst.pk, stale=not intact).aexists()
+    finally:
+        watcher.stop_watcher()
+        await watcher._drain_changes()
+        await session_rehome.wait_rehome_effects()
+        await db_writer.stop_db_writer()
+
+
+async def test_later_root_decline_wins_over_subdirectory_materialization(setup, tmp_path, monkeypatch):
+    s = setup
+    root = await sync_to_async(project)(tmp_path / "git", trust=None, trust_imported=True)
+    child = await sync_to_async(project)(tmp_path / "git" / "sub", trust=None, trust_imported=False)
+    # The explicit ancestor lies above the Git repository.
+    await Project.objects.filter(pk=s.src.pk).aupdate(directory=str(tmp_path), trust=True, trust_propagation=True)
+    monkeypatch.setattr(trust, "_codex_root_key", lambda directory: root.directory if directory.startswith(
+        root.directory) else directory)
+    first, release, contender = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    writes = []
+
+    class RootLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                contender.set()
+            return await super().acquire()
+
+    lock = RootLock()
+    monkeypatch.setitem(trust._projection_locks, root.directory, lock)
+
+    async def write(key, trusted):
+        if trusted:
+            first.set()
+            await release.wait()
+        writes.append((key, trusted))
+        if not trusted:
+            contender.set()
+
+    monkeypatch.setattr(trust, "_codex_write", write)
+    assert (await trust.resolve_project_trust(child.pk))["state"] is True
+    await asyncio.wait_for(first.wait(), 2)
+    try:
+        assert (await trust.decide_project_trust(root.pk, False, False))["ok"]
+        await asyncio.wait_for(contender.wait(), 2)
+        assert not writes
+    finally:
+        release.set()
+        await asyncio.gather(*trust._projection_tasks)
+    assert writes == [(root.directory, True), (root.directory, False)]

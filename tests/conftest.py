@@ -292,7 +292,8 @@ def fresh_process_state(monkeypatch):
         clear_provider_cache()
         clear_session_project_overrides()
         session_rehome.take_pending_rehomes()
-        session_rehome._effects_runner = None
+        session_rehome._effect_queues.clear()
+        session_rehome._effect_runners.clear()
         reset_dictionary_cache()
         reset_cold_cache()
         question_live_set.reset_live_set()
