@@ -139,8 +139,10 @@ test('the event transaction is skipped in anchor mode', () => {
     assert.equal(firstLine, 'if (anchorMode.value) return')
 })
 
-test('an unmounted main list ends its anchor', () => {
-    assert.ok(source.includes('onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })'))
+test('unmount keeps an optimistic main-chat anchor until the store can confirm its row', () => {
+    const cleanup = blockFrom('onBeforeUnmount(() => {\n    if (!props.parentSessionId', '\n})')
+    assert.match(cleanup, /isEphemeral\.value \|\| !isOptimisticUserLineNum\(sendAnchor\.anchor\.value\?\.rowLineNum\)/)
+    assert.match(cleanup, /store\.endSendAnchor\(props\.sessionId\)/)
 })
 
 test('the streaming swap restore keeps the anchor applied in anchor mode', () => {
@@ -162,6 +164,7 @@ function placement({ anchor = { seq: 1 }, applied = false, scrolled = false, app
     }
     const deps = {
         sendAnchor, isInitialScrolling: ref(true), props: { sessionId: 's' },
+        turnEndReveal: { onLayout: () => calls.push('check turn ending') },
         store: { endSendAnchor: id => { calls.push(`end ${id}`); anchorRef.value = null } },
         scrollToBottomUntilStable: async options => calls.push(['bottom', options]),
     }
@@ -194,7 +197,7 @@ test('placeAtBottomOrAnchor: an anchor scrolled away from stays put and ends the
 test('placeAtBottomOrAnchor: an applied anchor ends the reveal', async () => {
     const v = placement({ result: true })
     await v.place()
-    assert.deepEqual(v.calls, ['apply'])
+    assert.deepEqual(v.calls, ['apply', 'check turn ending'])
     assert.equal(v.isInitialScrolling.value, false)
 })
 

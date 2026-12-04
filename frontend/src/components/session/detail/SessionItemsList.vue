@@ -20,6 +20,7 @@ import { isSessionEvent, isTranscriptLoadCandidate } from '../../../utils/chatEv
 import { authorRunKey, authorRunPosition } from '../../../utils/timeline/authorLabel.js'
 import { buildTimelineUrl } from '../../../utils/timeline/feed.js'
 import { getParsedContent, hasContent } from '../../../utils/parsedContent'
+import { isOptimisticUserLineNum } from '../../../utils/midTurnBubbles.js'
 import { pendingSessionSearch } from '../../../utils/pendingSearch'
 import { createComputePendingHint } from '../../../utils/computePendingHint.js'
 import { resolveSessionComposerLock } from '../../../utils/sessionComposerLock.js'
@@ -256,9 +257,13 @@ const userMessageClamp = useUserMessageClamp({
 store.$onAction(({ name, args: [sessionId, from, to] }) => {
     if (name === '_followSendAnchor' && sessionId === props.sessionId) userMessageClamp.follow(from, to)
 })
-// The list's remount ends the anchor (spec §B3 lifetime). A KeepAlive return keeps it; the
-// Codex draft instance stays cached, so an anchor moved to the real id survives.
-onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })
+// Once confirmed, the pending reveal can follow the turn without its send
+// anchor. Before then, the store needs the anchor to match a background delivery.
+onBeforeUnmount(() => {
+    if (!props.parentSessionId && (isEphemeral.value || !isOptimisticUserLineNum(sendAnchor.anchor.value?.rowLineNum))) {
+        store.endSendAnchor(props.sessionId)
+    }
+})
 
 // Hybrid CLI mode: the embedded terminal block replaces the pending-request
 // widget and the composer is never sending-locked (steering is allowed).
@@ -618,7 +623,9 @@ const { displayItems } = exits
 const turnEndReveal = useTurnEndReveal({
     anchor: sendAnchor.anchor,
     sessionId: toRef(props, 'sessionId'),
-    active: computed(() => anchorMode.value && props.viewActive && sessionActive.value && !isEphemeral.value),
+    enabled: computed(() => anchorMode.value && !isEphemeral.value),
+    active: computed(() => props.viewActive && sessionActive.value),
+    viewReady: () => !reveal.hidden.value && showVirtualScroller.value && !scrollerRef.value?.suspended,
     rows: visualItems,
     sourceRows: items,
     scrollerRef,
@@ -626,7 +633,8 @@ const turnEndReveal = useTurnEndReveal({
     async fetchEndings(sessionId, signal) {
         const url = buildTimelineUrl({ query: { session: sessionId, families: 'turns', include_muted: '1' }, limit: 12 })
         const response = await apiFetch(url, { signal })
-        return response.ok ? (await response.json()).events : []
+        if (!response.ok) throw new Error(`Timeline request failed (${response.status})`)
+        return (await response.json()).events
     },
 })
 
@@ -688,7 +696,6 @@ watch(() => sendAnchor.anchor.value?.seq, async (seq, previousSeq) => {
     if (seq === undefined || seq === previousSeq) return
     stopBottomFollowOperations()
     await placeAtBottomOrAnchor()
-    turnEndReveal.onLayout()
 })
 
 // Row wrapper classes: the motion classes, plus what the row and the next rendered row
@@ -1508,6 +1515,8 @@ async function placeAtBottomOrAnchor(options = {}) {
         const result = await sendAnchor.apply()
         if (result === true) {
             isInitialScrolling.value = false
+            // A turn may already be over when a hidden chat finally applies its send anchor.
+            turnEndReveal.onLayout()
             return
         }
         if (result === 'hidden') {

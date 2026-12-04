@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getTurnEndRevealDecision, turnEndingForMessage, turnEndTextTarget } from './turnEndReveal.js'
+import { DISPLAY_LEVEL } from '../constants.js'
+import { getTurnEndRevealDecision, turnEndingForMessage, turnEndTextTarget, turnUserIdentity } from './turnEndReveal.js'
 
 test('turn-end reveal jumps just far enough and shows the actual bottom for a short final block', () => {
     const scroll = { scrollTop: 100, scrollHeight: 1400, clientHeight: 400 }
@@ -21,15 +22,16 @@ test('selects the start of the last text block from the matching logical turn', 
     const ending = { kind: 'turn.ended', occurred_at: time(7),
         data: { message_refs: [{ kind: 'claude_uuid', native_id: 'local-send' },
             { kind: 'claude_uuid', native_id: 'assistant-6' }] } }
-    assert.equal(turnEndTextTarget(items, items[0], ending), 4)
-    assert.equal(turnEndTextTarget(items, items[6], ending), null)
-    assert.equal(turnEndTextTarget(items.slice(0, 5), items[0], ending), null, 'wait for transcript materialization')
+    assert.equal(turnEndTextTarget(items, turnUserIdentity(items[0]), ending), 4)
+    assert.equal(turnEndTextTarget(items, turnUserIdentity(items[6]), ending), null)
+    assert.equal(turnEndTextTarget(items.slice(0, 5), turnUserIdentity(items[0]), ending), null, 'wait for transcript materialization')
 })
 
 test('matches a Codex client input via the native turn ID on its persisted item', () => {
     const item = (lineNum, kind, id, type, turn_id) => ({ lineNum, kind,
         content: JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', turn_id, item: { id, type } } }) })
-    const user = item(1, 'user_message', 'native-user-item', 'UserMessage', 'turn-with-user')
+    const row = item(1, 'user_message', 'native-user-item', 'UserMessage', 'turn-with-user')
+    const user = turnUserIdentity(row)
     const text = item(2, 'assistant_message', 'first-output', 'AgentMessage', 'turn-with-user')
     const final = item(3, 'assistant_message', 'final-output', 'AgentMessage', 'turn-with-user')
     const ending = { id: 8, kind: 'turn.ended', session_id: 'codex', occurred_at: '2026-12-04T15:00:00Z',
@@ -41,6 +43,21 @@ test('matches a Codex client input via the native turn ID on its persisted item'
         { kind: 'codex_item', native_id: 'older-output', turn_id: 'older-turn' },
     ] } }
     assert.equal(turnEndingForMessage([ending, previous], user, 'codex'), ending)
-    assert.equal(turnEndTextTarget([user, text, final], user, ending), 2)
-    assert.equal(turnEndTextTarget([user, text], user, ending, [null, user, text, final]), 2)
+    assert.equal(turnEndTextTarget([row, text, final], user, ending), 2)
+    assert.equal(turnEndTextTarget([row, text], user, ending, [null, user, text, final]), 2)
+})
+
+test('waits for the final source message to appear in the visible row list', () => {
+    const user = { lineNum: 1, kind: 'user_message', content: '{"uuid":"user"}' }
+    const early = { lineNum: 2, kind: 'assistant_message', content: '{"uuid":"early"}' }
+    const tool = { lineNum: 3, kind: 'tool_use' }
+    const final = { lineNum: 4, kind: 'assistant_message', display_level: DISPLAY_LEVEL.ALWAYS,
+        timestamp: '2026-12-04T15:00:00.001Z', content: '{"uuid":"answer"}' }
+    const rows = [user, early, tool]
+    const source = [...rows, final]
+    const ending = { occurred_at: '2026-12-04T15:00:00Z', data: { message_refs: [
+        { kind: 'claude_uuid', native_id: 'user' }, { kind: 'claude_uuid', native_id: 'answer' },
+    ] } }
+    assert.equal(turnEndTextTarget(rows, turnUserIdentity(user), ending, source), null)
+    assert.equal(turnEndTextTarget(source, turnUserIdentity(user), ending, source), 4)
 })

@@ -1,3 +1,4 @@
+import { DISPLAY_LEVEL } from '../constants.js'
 import { completedItem } from '../providers/codex/canonical.js'
 import { textBlockTargets } from './chatBlocks.js'
 import { normalizeChatTimestamp } from './chatEvents/placement.js'
@@ -17,15 +18,23 @@ function messageKeys(row) {
     return identities.filter(([, id]) => id).map(([kind, id]) => refKey({ kind, native_id: id }))
 }
 
+/** Only source identities are needed to follow a local send across a tab reload. */
+export function turnUserIdentity(row) {
+    const lineNum = row?.lineNum ?? row?.line_num
+    if (row?.kind !== 'user_message' || !(lineNum > 0)) return null
+    const keys = messageKeys(row)
+    if (!keys.length) return null
+    const data = getParsedContent(row)
+    const turnId = completedItem(data)?.type === 'UserMessage' ? data.payload.turn_id : null
+    return { lineNum, keys, turnId: turnId ?? null }
+}
+
 function coversUserMessage(ending, user) {
+    if (!user) return false
     const refs = ending.data?.message_refs ?? []
-    const keys = messageKeys(user)
-    if (refs.some(ref => keys.includes(refKey(ref)))) return true
-    // Codex can send a client ref in the boundary and only the native turn
-    // id on the persisted user message. The turn id is also on its output refs.
-    const data = getParsedContent(user)
-    const turnId = completedItem(data)?.type === 'UserMessage' && data.payload?.turn_id
-    return !!turnId && refs.some(ref => ref.kind === 'codex_item' && ref.turn_id === turnId)
+    if (refs.some(ref => user.keys.includes(refKey(ref)))) return true
+    // A Codex boundary can have the client ref while the row only has the native turn id.
+    return !!user.turnId && refs.some(ref => ref.kind === 'codex_item' && ref.turn_id === user.turnId)
 }
 
 /** Match the first logical end that includes this exact persisted user message. */
@@ -49,21 +58,28 @@ export function turnEndTextTarget(rows, user, ending, sourceRows = rows) {
     // The logical end may reach the client before its last referenced message.
     // Use the ref as a readiness fence, not as the reveal destination.
     const lastRef = refs.findLast(ref => ref.kind !== 'codex_client')
-    if (lastRef) {
+    let requiredTextLine = null
+    if (lastRef && !user.keys.includes(refKey(lastRef))) {
         const lastKey = refKey(lastRef)
-        const ready = messageKeys(user).includes(lastKey)
-            || sourceRows.findLast(row => (row?.line_num ?? row?.lineNum) > user.lineNum && messageKeys(row).includes(lastKey))
-        if (!ready) return null
+        const last = sourceRows.findLast(row =>
+            (row?.line_num ?? row?.lineNum) > user.lineNum && messageKeys(row).includes(lastKey))
+        if (!last) return null
+        if (last.kind === 'assistant_message' && last.display_level === DISPLAY_LEVEL.ALWAYS) {
+            requiredTextLine = last.line_num ?? last.lineNum
+        }
     }
     const turn = []
     for (let index = start + 1; index < rows.length; index++) {
         const row = rows[index]
         if (row.isSessionEvent || row.isDaySeparator || row.lineNum < 0) continue
         const time = normalizeChatTimestamp(row.timestamp)
-        if (time !== null && time > endedAt) break
-        if (row.kind === 'user_message' && !coversUserMessage(ending, row)) break
+        if (time !== null && time > endedAt && (requiredTextLine === null || row.lineNum > requiredTextLine)) break
+        if (row.kind === 'user_message' && !coversUserMessage(ending, turnUserIdentity(row))) break
         turn.push(row)
     }
+    // The source store and the display projection update separately. Do not
+    // consume the reveal on earlier text while the final visible row is pending.
+    if (requiredTextLine !== null && !turn.some(row => row.kind === 'assistant_message' && row.lineNum >= requiredTextLine)) return null
     const index = textBlockTargets(turn).findLast(at => turn[at].kind === 'assistant_message')
     return turn[index]?.lineNum ?? null
 }
