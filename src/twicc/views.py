@@ -49,6 +49,7 @@ from twicc.core.text_filter import match_text_query
 from twicc.core.ui_messages import ui_error
 from twicc.core.services.project_mutation import clean_project_agent_defaults
 from twicc.core.services import question_live_set, timeline_feed, timeline_final_messages
+from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_sidebar_parent_change
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
 from twicc.http_streams import AsyncFileResponse, prepare_download_response
 from twicc.paths import path_to_project_id
@@ -1326,8 +1327,17 @@ async def session_async_questions(request, project_id, session_id):
     return JsonResponse({**memory, "widget_enabled": session.question_widget is not False})
 
 
+def _sidebar_placement_error_response(error: SidebarPlacementError) -> JsonResponse:
+    status = {
+        "sidebar_placement_bad_request": 400,
+        "sidebar_placement_unavailable": 404,
+        "sidebar_placement_cycle": 409,
+    }[error.code]
+    return JsonResponse(ui_error(str(error), f"backend.sessions.{error.code}"), status=status)
+
+
 async def session_detail(request, project_id, session_id, parent_session_id=None):
-    """GET/PATCH /api/projects/<id>/sessions/<session_id>/ - Detail or rename session.
+    """GET/PATCH /api/projects/<id>/sessions/<session_id>/ - Detail or update session.
 
     Also handles subagent route:
     GET /api/projects/<id>/sessions/<parent_session_id>/subagent/<session_id>/
@@ -1335,23 +1345,71 @@ async def session_detail(request, project_id, session_id, parent_session_id=None
     When parent_session_id is provided, validates that session.parent_session_id matches.
     When accessing a subagent via the session endpoint (no parent_session_id in URL), returns 404.
 
-    PATCH: Rename a session (not available for subagents).
+    PATCH can update a session, including its sidebar placement.
+    A request for sidebar_parent_id must contain that field alone.
+
+    To rename a session:
         Body: {"title": "New title"}
         - Title is trimmed and must be non-empty
         - Max 200 characters
         - Writes custom-title entry to JSONL file (deferred if process is busy)
     """
-    session = await _resolve_session_or_404(session_id, project_id, parent_session_id)
-
+    data = None
+    invalid_json = False
     if request.method == "PATCH":
-        # Reject subagents (cannot be modified)
-        if session.type == SessionType.SUBAGENT:
-            return JsonResponse(ui_error("Subagents cannot be modified", 'backend.sessions.subagents_immutable'), status=400)
-
         try:
             data = orjson.loads(request.body)
         except orjson.JSONDecodeError:
+            invalid_json = True
+
+    manual_placement = isinstance(data, dict) and "sidebar_parent_id" in data
+    placement_update = manual_placement or (isinstance(data, dict) and "tree_detached" in data)
+    try:
+        session = await _resolve_session_or_404(session_id, project_id, parent_session_id)
+    except Http404:
+        if placement_update:
+            return _sidebar_placement_error_response(SidebarPlacementError("sidebar_placement_unavailable"))
+        raise
+
+    if request.method == "PATCH":
+        if session.type == SessionType.SUBAGENT and not manual_placement:
+            return JsonResponse(ui_error("Subagents cannot be modified", 'backend.sessions.subagents_immutable'), status=400)
+
+        if invalid_json:
             return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+
+        if not isinstance(data, dict):
+            return _sidebar_placement_error_response(SidebarPlacementError("sidebar_placement_bad_request"))
+
+        from twicc.core.services.session_update import (
+            apply_session_tree_detached_change, broadcast_session_row, read_session_row,
+        )
+
+        if placement_update:
+            placement_only = len(data) == 1
+            try:
+                if manual_placement:
+                    if not placement_only:
+                        raise SidebarPlacementError("sidebar_placement_bad_request")
+                    changed = await apply_sidebar_parent_change(session.id, data["sidebar_parent_id"])
+                else:
+                    tree_detached = data["tree_detached"]
+                    if not isinstance(tree_detached, bool):
+                        return JsonResponse(
+                            ui_error("tree_detached must be a boolean", 'backend.request.boolean_required', {'field': 'tree_detached'}),
+                            status=400,
+                        )
+                    changed = await apply_session_tree_detached_change(session, tree_detached, allow_hidden=False)
+
+                # Publish a committed placement even if a later field in a combined PATCH fails.
+                if placement_only or changed:
+                    fresh = await broadcast_session_row(session.id)
+                    if fresh is None or fresh.hidden:
+                        raise SidebarPlacementError("sidebar_placement_unavailable")
+                    if placement_only:
+                        return JsonResponse(serialize_session(fresh))
+            except SidebarPlacementError as error:
+                return _sidebar_placement_error_response(error)
 
         needs_broadcast = False
 
@@ -1437,19 +1495,6 @@ async def session_detail(request, project_id, session_id, parent_session_id=None
             await apply_session_mute_on_user_turn_change(session, mute_on_user_turn)
             needs_broadcast = True
 
-        if "tree_detached" in data:
-            tree_detached = data["tree_detached"]
-            if not isinstance(tree_detached, bool):
-                return JsonResponse(
-                    ui_error("tree_detached must be a boolean", 'backend.request.boolean_required', {'field': 'tree_detached'}),
-                    status=400,
-                )
-            from twicc.core.services.session_update import (
-                apply_session_tree_detached_change,
-            )
-            await apply_session_tree_detached_change(session, tree_detached)
-            needs_broadcast = True
-
         # Handle layout update: the per-session dockable-layout intention
         # (an object; {} = single pane). Persisted from the frontend via a
         # debounced PATCH as the user docks / resizes / loads layouts. Shares
@@ -1509,8 +1554,9 @@ async def session_detail(request, project_id, session_id, parent_session_id=None
         # lock, and a live slice (or a compute result, an agent start/stop)
         # may have committed newer values in between. The response carries
         # the same fresh row. Hidden sessions are not broadcast.
-        from twicc.core.services.session_update import broadcast_session_row, read_session_row
         fresh = await (broadcast_session_row if needs_broadcast else read_session_row)(session.id)
+        if placement_update and (fresh is None or fresh.hidden):
+            return _sidebar_placement_error_response(SidebarPlacementError("sidebar_placement_unavailable"))
         if fresh is not None:
             session = fresh
 

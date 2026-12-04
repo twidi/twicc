@@ -24,6 +24,7 @@ def _passthrough_db_write_lock(monkeypatch):
         return await coro_factory()
 
     monkeypatch.setattr("twicc.core.services.session_update.run_under_db_write_lock", _passthrough)
+    monkeypatch.setattr("twicc.core.services.sidebar_placement.run_under_db_write_lock", _passthrough)
 
 
 def _make_session(*, hidden=False, tree_detached=False):

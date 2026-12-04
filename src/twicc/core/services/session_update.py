@@ -75,6 +75,7 @@ from twicc.core.models import TimelineKind
 from twicc.core.services.session_timeline import (
     EventSpec, project_id_of, record_event_sync, record_events_bulk_sync,
 )
+from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_session_tree_detached_change
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 from twicc.providers.state import (
@@ -774,23 +775,6 @@ async def apply_session_mute_on_user_turn_change(session, mute_on_user_turn: boo
     await run_under_db_write_lock(_save_and_record)
 
 
-async def apply_session_tree_detached_change(session, tree_detached: bool) -> None:
-    """Persist the ``tree_detached`` flag and record a timeline row on change."""
-    was_detached = session.tree_detached
-    session.tree_detached = tree_detached
-
-    async def _save_and_record() -> None:
-        await session.asave(update_fields=["tree_detached"])
-        if tree_detached != was_detached:
-            await asyncio.to_thread(
-                record_event_sync,
-                TimelineKind.TREE_DETACHED_STARTED if tree_detached else TimelineKind.TREE_DETACHED_ENDED,
-                session_id=session.id, project_id=session.project_id, provider=session.provider,
-            )
-
-    await run_under_db_write_lock(_save_and_record)
-
-
 async def apply_session_layout_change(session, layout: dict) -> None:
     """Persist a ``layout`` change on a :class:`Session` row.
 
@@ -1038,7 +1022,12 @@ async def update_session_tree_detached_from_payload(payload: dict) -> UpdateSess
     if error is not None:
         return error
 
-    await apply_session_tree_detached_change(session, tree_detached)
+    try:
+        await apply_session_tree_detached_change(session, tree_detached)
+    except SidebarPlacementError as error:
+        return UpdateSessionResult(False, None, None, None, [
+            UpdateSessionError("tree_detached", error.code, str(error)),
+        ])
 
     await broadcast_session_row(session_id)
 

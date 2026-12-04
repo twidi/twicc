@@ -259,7 +259,10 @@ def serialize_session(session, *, artifacts_root=None):
         "archived": session.archived,  # Whether the session is archived
         "pinned": session.pinned,  # Whether the session is pinned
         "mute_on_user_turn": session.mute_on_user_turn,
-        "tree_detached": session.tree_detached,  # Sidebar tree display only (spawn links unchanged)
+        "tree_detached": session.tree_detached,
+        "sidebar_parent_id": session.sidebar_parent_id,
+        "sidebar_tree_root": session.sidebar_tree_root,
+        "tree_placement_revision": session.tree_placement_revision,
         # Auto-resume series after a provider error, or None. Shape and
         # transitions: ``twicc.agent.auto_resume`` (design
         # docs/plans/2026-12-02-provider-error-auto-resume-design.md, §4.2).

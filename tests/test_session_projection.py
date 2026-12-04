@@ -292,6 +292,7 @@ NEW_SLIM_FIELDS = {
 }
 DROPPED_FIELDS = {
     "inline_artifacts", "type",
+    "sidebar_parent_id", "sidebar_tree_root", "tree_placement_revision",
     "tasks", "plan_paths", "goals", "layout", "last_started_at", "last_updated_at",
     "last_stopped_at", "last_viewed_at", "mtime", "self_cost", "subagents_cost",
     "slug", "browser_url", "compute_version_up_to_date", "has_pending_title",

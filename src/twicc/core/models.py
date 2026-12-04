@@ -530,10 +530,16 @@ class Session(models.Model):
     # the sticky `unread_only` filter in `views._get_sessions_page`, never by
     # a write path. This is TwiCC UI behavior, not an AgentSettings field.
     mute_on_user_turn = models.BooleanField(default=False)
-    # The sidebar shows this session as a root even though it was spawned by
-    # another one: it leaves the tree of its spawner. TwiCC UI behavior,
-    # display only. Not an AgentSettings field.
+    # Detach the session from its spawner for the sidebar and archive cascade.
     tree_detached = models.BooleanField(default=False)
+    # A manual sidebar parent takes precedence over the normal spawn placement.
+    sidebar_parent = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="sidebar_children",
+    )
+    # Show the session at the root if deleting its manual parent makes the
+    # normal spawn placement unsafe.
+    sidebar_tree_root = models.BooleanField(default=False)
+    tree_placement_revision = models.PositiveBigIntegerField(default=0)
     # Auto-resume series after a provider error (rate limit, quota, 5xx), null
     # when none: ``{"phase", "due_at", "attempt", "first_failure_at",
     # "category", "reason", "anchor_event_id"}``. Written in the ``turn.ended``
