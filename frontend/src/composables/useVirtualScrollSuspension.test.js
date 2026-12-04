@@ -602,7 +602,7 @@ test('active replacement suspended before the post watcher defers its cleanup', 
     assert.equal(traversals.counts.entries, 1)
 })
 
-test('a resume over a stale taller DOM writes the DOM max at once and releases the anchor', async (t) => {
+test('a resume over a stale taller DOM writes past the reactive limit and releases the anchor', async (t) => {
     const nativeRequest = globalThis.requestAnimationFrame
     const nativeCancel = globalThis.cancelAnimationFrame
     let frames = 0
