@@ -268,11 +268,13 @@ def test_instance_configuration_buckets(project, monkeypatch, count, expected):
 def test_instance_configuration_flags(project, monkeypatch, share_url, configured, generation, auto_apply):
     monkeypatch.setattr(snapshot, "read_synced_settings", lambda: {
         "shareBaseUrl": share_url, "titleGenerationEnabled": generation, "titleAutoApply": auto_apply,
+        "titleAutoUpdate": generation,
     })
     block = snapshot.build_instance_block()
     assert block["sharing_configured"] is configured
     assert block["title_generation_enabled"] is generation
     assert block["title_auto_apply"] is auto_apply
+    assert block["title_auto_update"] is generation
     assert "share.example" not in orjson.dumps(block).decode()
 
 
@@ -290,6 +292,7 @@ def test_instance_configuration_defaults(project, monkeypatch):
     assert block["sharing_configured"] is False
     assert block["title_generation_enabled"] is True
     assert block["title_auto_apply"] is True
+    assert block["title_auto_update"] is True
 
 
 def test_new_configuration_snapshots_are_not_content(project, monkeypatch):

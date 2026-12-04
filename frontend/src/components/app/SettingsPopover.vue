@@ -449,6 +449,7 @@ const allowAgentSessionShares = computed(() => store.isAllowAgentSessionShares)
 const allowAgentArtifactShares = computed(() => store.isAllowAgentArtifactShares)
 const titleGenerationEnabled = computed(() => store.isTitleGenerationEnabled)
 const titleAutoApply = computed(() => store.isTitleAutoApply)
+const titleAutoUpdate = computed(() => store.isTitleAutoUpdate)
 // The radio shows the EFFECTIVE model, not the stored one: a forced choice
 // whose provider is disabled, or an OpenRouter choice without its key,
 // displays as the model that will really run. The stored value is left
@@ -1043,6 +1044,13 @@ function onTitleGenerationChange(event) {
  */
 function onTitleAutoApplyChange(event) {
     store.setTitleAutoApply(event.target.checked)
+}
+
+/**
+ * Toggle the updates of automatic titles.
+ */
+function onTitleAutoUpdateChange(event) {
+    store.setTitleAutoUpdate(event.target.checked)
 }
 
 /**
@@ -2050,6 +2058,16 @@ function onChangelogClose() {
                             >{{ $t('settings.titles.automaticTitles') }}</wa-switch>
                             <span v-if="titleGenerationEnabled" id="title-auto-apply-hint" class="setting-group-hint">
                                 {{ $t('settings.titles.automaticTitlesHint') }}
+                            </span>
+                            <wa-switch
+                                v-if="titleGenerationEnabled && titleAutoApply"
+                                :checked="titleAutoUpdate"
+                                @change="onTitleAutoUpdateChange"
+                                aria-describedby="title-auto-update-hint"
+                                size="small"
+                            >{{ $t('settings.titles.automaticUpdates') }}</wa-switch>
+                            <span v-if="titleGenerationEnabled && titleAutoApply" id="title-auto-update-hint" class="setting-group-hint">
+                                {{ $t('settings.titles.automaticUpdatesHint') }}
                             </span>
                             <label class="setting-group-label">{{ $t('common.labels.model') }}</label>
                             <SegmentedControl

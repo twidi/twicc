@@ -105,6 +105,7 @@ export const SETTINGS_SCHEMA = {
     orchestrationDisabledProviders: [],
     titleGenerationEnabled: null,
     titleAutoApply: null,
+    titleAutoUpdate: null,
     titleSuggestionModel: null,
     summaryModel: null,
     timelineSummaryEnabled: null,
@@ -173,6 +174,7 @@ const SETTINGS_VALIDATORS = {
     sessionTimeFormat: (v) => [SESSION_TIME_FORMAT.TIME, SESSION_TIME_FORMAT.RELATIVE_SHORT, SESSION_TIME_FORMAT.RELATIVE_NARROW].includes(v),
     titleGenerationEnabled: (v) => typeof v === 'boolean',
     titleAutoApply: (v) => typeof v === 'boolean',
+    titleAutoUpdate: (v) => typeof v === 'boolean',
     titleSuggestionModel: (v) => resolveTitleSuggestionModel(v) === v,
     summaryModel: (v) => ['auto', 'haiku', 'luna', 'openrouter'].includes(v),
     timelineSummaryEnabled: (v) => typeof v === 'boolean',
@@ -382,6 +384,7 @@ export const useSettingsStore = defineStore('settings', {
         getSessionTimeFormat: (state) => state.sessionTimeFormat,
         isTitleGenerationEnabled: (state) => state.titleGenerationEnabled,
         isTitleAutoApply: (state) => state.titleAutoApply,
+        isTitleAutoUpdate: (state) => state.titleAutoUpdate,
         getTitleSuggestionModel: (state) => resolveTitleSuggestionModel(state.titleSuggestionModel),
         /**
          * The title model actually in use: the stored one, unless its provider
@@ -596,6 +599,16 @@ export const useSettingsStore = defineStore('settings', {
         setTitleAutoApply(enabled) {
             if (SETTINGS_VALIDATORS.titleAutoApply(enabled)) {
                 this.titleAutoApply = enabled
+            }
+        },
+
+        /**
+         * Toggle the updates of automatic titles.
+         * @param {boolean} enabled
+         */
+        setTitleAutoUpdate(enabled) {
+            if (SETTINGS_VALIDATORS.titleAutoUpdate(enabled)) {
+                this.titleAutoUpdate = enabled
             }
         },
 
@@ -1383,6 +1396,7 @@ export function initSettings() {
             sessionTimeFormat: store.sessionTimeFormat,
             titleGenerationEnabled: store.titleGenerationEnabled,
             titleAutoApply: store.titleAutoApply,
+            titleAutoUpdate: store.titleAutoUpdate,
             titleSuggestionModel: store.getTitleSuggestionModel,
             summaryModel: store.summaryModel,
             timelineSummaryEnabled: store.timelineSummaryEnabled,

@@ -63,6 +63,7 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     "defaultLayoutId": "single-pane",
     "titleGenerationEnabled": True,
     "titleAutoApply": True,
+    "titleAutoUpdate": True,
     "titleSuggestionModel": "provider",
     "titleSystemPrompt": (
         "Write a title for a coding-agent session, from the user messages below.\n"

@@ -182,6 +182,9 @@ async def _check_owned_session_title(session_id: str, *, closing: bool) -> None:
     snapshot = await Session.objects.filter(pk=session_id).afirst()
     if snapshot is None or not _is_eligible(snapshot, closing=closing):
         return
+    # Without updates, only the first title remains: it is retried until one succeeds.
+    if not settings["titleAutoUpdate"] and snapshot.title_check_count is not None:
+        return
     now = timezone.now()
     state = TitleCheckState(snapshot.title_check_count, snapshot.title_checked_at)
     if not closing and not interval_elapsed(state, now):

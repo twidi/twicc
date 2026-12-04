@@ -29,7 +29,8 @@ GENERIC_KEY_DESCRIPTIONS: dict[str, str] = {
     "timelineSpeechFinalOnly": "Read only end-of-turn messages automatically in timeline speech; manual reading remains available.",
     "timelineSummaryEnabled": "Summarize eligible timeline messages automatically before speech; manual summaries remain available.",
     "titleGenerationEnabled": "Enable title suggestions and automatic title generation.",
-    "titleAutoApply": "Generate first titles and update automatic titles in the backend (requires titleGenerationEnabled).",
+    "titleAutoApply": "Generate first titles in the backend (requires titleGenerationEnabled).",
+    "titleAutoUpdate": "Keep automatic titles up to date as the conversation evolves (requires titleGenerationEnabled and titleAutoApply).",
     "titleSuggestionModel": (
         "Model used for title suggestions: provider, haiku, luna, or openrouter "
         "(a fast model through OpenRouter, needs TWICC_OPENROUTER_API_KEY). "

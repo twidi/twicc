@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Performance** — TwiCC is much faster and lighter: pages load quicker, the chat no longer stutters while agents work, and the server uses far less CPU (work started in v1.97.0).
+- **Automatic titles** — You can now have new sessions titled automatically without their titles changing later: the title setting is split in two in Settings → Titles.
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Codex runtime** — Update from v0.169.0 to v0.174.0.
 - **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.189 (bundled Claude Code CLI: 2.1.325 → 2.1.332)

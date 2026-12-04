@@ -260,6 +260,7 @@ def build_instance_block() -> dict:
         "sharing_configured": bool(usable_public_origin(preferences.get("shareBaseUrl"))),
         "title_generation_enabled": preferences.get("titleGenerationEnabled", True) is True,
         "title_auto_apply": preferences.get("titleAutoApply", True) is True,
+        "title_auto_update": preferences.get("titleAutoUpdate", True) is True,
         # Peer messaging adoption, in two steps: an empty `peerBaseUrl` keeps
         # the whole feature off, so the boolean is the configuration gate and
         # the bucket the scale actually reached. Only ACTIVE relationships

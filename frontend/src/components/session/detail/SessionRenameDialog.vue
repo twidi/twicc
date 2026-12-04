@@ -40,7 +40,11 @@ const localTitle = ref('')
 const isSaving = ref(false)
 const errorMessage = ref('')
 const showContextHint = ref(false)  // Show hint when opened during message send
-const automaticTitleHint = computed(() => showAutomaticTitleHint(props.session))
+// The hint announces updates to stop: only shown while automatic titles are updated.
+const automaticTitleHint = computed(() => (
+    settingsStore.isTitleGenerationEnabled && settingsStore.isTitleAutoApply && settingsStore.isTitleAutoUpdate
+    && showAutomaticTitleHint(props.session)
+))
 const isLoadingSuggestion = ref(false)
 // Set when the request never left the browser (WS down, unknown provider): no
 // reply will ever come, so the spinner must stop on the spot.

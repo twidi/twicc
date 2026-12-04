@@ -33,7 +33,7 @@ def env(monkeypatch):
     monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
     monkeypatch.setattr(pending_titles, "_pending", {})
     monkeypatch.setattr(title_echo, "_automatic_title_echoes", {})
-    settings = {"titleGenerationEnabled": True, "titleAutoApply": True,
+    settings = {"titleGenerationEnabled": True, "titleAutoApply": True, "titleAutoUpdate": True,
                 "titleSystemPrompt": "Summarize {text}", "titleSuggestionModel": "provider"}
     state = SimpleNamespace(
         module=module, settings=settings, messages=["Subject"] * 7, output="Session titles and provider sync",
@@ -200,6 +200,23 @@ def test_each_disabled_setting_skips_work(env, session, key):
     run(env, session)
     assert_untouched(env, session)
     env.read.assert_not_called()
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_disabled_updates_keep_the_first_title(env, session, closing):
+    env.settings["titleAutoUpdate"] = False
+    run(env, session, closing=closing)
+    assert_untouched(env, session)
+    env.read.assert_not_called()
+
+
+def test_disabled_updates_still_apply_the_first_title(env, session):
+    env.settings["titleAutoUpdate"] = False
+    session.title, session.title_origin = None, ""
+    session.title_check_count = session.title_checked_at = None
+    session.save()
+    run(env, session)
+    assert (session.title, session.title_origin) == (env.output, "auto")
 
 
 def test_missing_row_skips_work(env):
