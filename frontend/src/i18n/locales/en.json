@@ -2459,6 +2459,7 @@
     "session.selectionComment.summarize": "Summarize selection",
     "session.selectionComment.summaryRetryTooltip": "Retry summary availability: {reason}",
     "session.sendFailure.notDelivered": "The message could not be delivered.",
+    "session.sendFailure.midTurnNotTaken": "Sent while the agent was working, but it does not appear in the conversation. The agent may not have received it.",
     "session.sendFailure.unconfirmed": "This message could not be confirmed as delivered — it may never have reached the agent (interrupted connection?).",
     "session.sendFailure.waitingEvidence": "Delivery is not confirmed. Waiting for source evidence.",
     "session.settings.defaultValue": "Default: {value}",

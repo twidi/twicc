@@ -23,7 +23,8 @@ function action(name) {
     return source.slice(start, end)
 }
 const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMessages', 'registerOutgoingSend',
-    'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent']
+    'cancelStagedOutgoingSend', '_applySendFailure', 'updateSessionItemsContent', '_scheduleMidTurnOrphanCheck',
+    '_convertMidTurnOrphans']
 // The apiErrorRecovery getter: `(state) => (sessionId, lineNum) => ...`.
 function getter(name) {
     const start = source.indexOf(`        ${name}: (state) =>`)
@@ -33,7 +34,8 @@ function getter(name) {
 }
 
 let serial = 0
-function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9 } = {}) {
+function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false } = {}) {
+    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [] }
     const helpers = { buildOptimisticUserMessageContent: text => ({ text }), extractUserMessageText: parsed => parsed?.text }
     const settings = {}
     const inflightSends = new Map()
@@ -43,10 +45,18 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         getProviderHelpers: () => helpers, getParsedContent, setParsedContent,
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
         useSettingsStore: () => settings, inflightSends,
-        i18n, isLaunchedEphemeral: () => false, saveInflightSend: async () => {}, clearParsedContent,
+        i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
+        saveInflightSend: async (...args) => { calls.saved.push(args) },
     }
-    const actions = new Function(...Object.keys(deps), `let midTurnSeq = 0; return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
-    const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0 }
+    const actions = new Function(...Object.keys(deps),
+        `let midTurnSeq = 0; const midTurnOrphanTimers = new Map(); return { ${ACTIONS.map(action).join('\n')} }`)(...Object.values(deps))
+    // Records the conversion calls; removes the bubble like the real action.
+    const failureStub = {
+        _applySendFailure(requestId, entry, info) {
+            calls.failures.push([requestId, { ...entry }, info])
+            this._removeMidTurnMessage(entry.sessionId, requestId)
+        },
+    }
     const store = defineStore(`mid-turn-${++serial}`, {
         state: () => ({
             sessions: { s: { id: 's', provider: 'codex', last_line: lastLine } },
@@ -71,6 +81,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             releaseAsyncQuestionSendLock() {},
             lockAsyncQuestionSend() {},
             _materializeFailedSendItem(failedSend) { return { failedSend } },
+            ...(stubFailure ? failureStub : {}),
         },
     })(createPinia())
     return { store, calls, inflightSends, bubbles: () => store.localState.midTurnMessages.s ?? [] }
@@ -266,4 +277,98 @@ test('apiErrorRecovery offers nothing while a mid-turn bubble exists', () => {
     assert.equal(apiErrorRecovery(state)('s', 2), 'resend')
     delete state.localState.midTurnMessages
     assert.equal(apiErrorRecovery(state)('s', 2), 'resend', 'a state without the map still works')
+})
+
+test('a pre-persisted mid-turn send saves its registry entry again', () => {
+    const f = fixture()
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'answer', prePersisted: true, status: 'staged' })
+    const entry = f.inflightSends.get('r1')
+    assert.deepEqual(f.calls.saved, [['r1', entry]], 'the stored record gains midTurnShown and the send point')
+    assert.equal(entry.midTurnShown, true)
+    assert.equal(entry.midTurnSendPoint, 9)
+    assert.equal(entry.status, 'staged')
+})
+
+test('a pre-persisted send without a mid-turn bubble is not saved again', () => {
+    const idle = fixture({ state: PROCESS_STATE.USER_TURN })
+    idle.store.registerOutgoingSend('s', 'p', 'r1', { text: 'answer', prePersisted: true })
+    const command = fixture()
+    command.store.registerOutgoingSend('s', 'p', 'r2', { text: '/x', prePersisted: true })
+    assert.deepEqual(idle.calls.saved, [])
+    assert.deepEqual(command.calls.saved, [])
+})
+
+// Orphan mid-turn bubbles (spec §A5): the turn ends and no real line arrives.
+
+const nextTimers = () => new Promise(resolve => setTimeout(resolve, 0))
+const NOT_TAKEN = { code: 'mid_turn_not_taken', messageKey: 'session.sendFailure.midTurnNotTaken' }
+
+test('orphan check converts after the grace delay', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.addMidTurnMessage('s', 'r1', { sessionId: 's', text: 'go', midTurnSendPoint: 9 })
+    f.store.processStates.s.state = PROCESS_STATE.USER_TURN
+    f.store._scheduleMidTurnOrphanCheck('s')
+    assert.deepEqual(f.calls.failures, [], 'nothing before the grace delay')
+    await nextTimers()
+    assert.deepEqual(f.bubbles(), [])
+    assert.deepEqual(f.calls.failures, [['r1', { sessionId: 's', text: 'go', midTurnShown: true, midTurnSendPoint: 9 }, NOT_TAKEN]])
+})
+
+test('orphan check converts every bubble in send order', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.addMidTurnMessage('s', 'r1', { sessionId: 's', text: 'one', midTurnSendPoint: 9 })
+    f.store.addMidTurnMessage('s', 'r2', { sessionId: 's', text: 'two', midTurnSendPoint: 9 })
+    f.store.processStates.s.state = PROCESS_STATE.USER_TURN
+    f.store._scheduleMidTurnOrphanCheck('s')
+    f.store._scheduleMidTurnOrphanCheck('s')
+    await nextTimers()
+    assert.deepEqual(f.calls.failures.map(([requestId]) => requestId), ['r1', 'r2'], 'a re-schedule replaces the timer')
+    assert.deepEqual(f.bubbles(), [])
+})
+
+test('orphan check is cancelled by a new assistant turn', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.addMidTurnMessage('s', 'r1', { sessionId: 's', text: 'go', midTurnSendPoint: 9 })
+    f.store.processStates.s.state = PROCESS_STATE.USER_TURN
+    f.store._scheduleMidTurnOrphanCheck('s')
+    f.store.processStates.s.state = PROCESS_STATE.ASSISTANT_TURN
+    await nextTimers()
+    assert.deepEqual(f.calls.failures, [])
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r1'])
+})
+
+test('orphan check without bubbles does nothing', async () => {
+    const f = fixture({ stubFailure: true, state: PROCESS_STATE.USER_TURN })
+    f.store._scheduleMidTurnOrphanCheck('s')
+    f.store._scheduleMidTurnOrphanCheck('other')
+    await nextTimers()
+    assert.deepEqual(f.calls.failures, [])
+    assert.equal(f.calls.recompute, 0)
+})
+
+test('conversion consumes the in-flight entry', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'go' })
+    assert.ok(f.inflightSends.has('r1'))
+    f.store.processStates.s.state = PROCESS_STATE.DEAD
+    f.store._scheduleMidTurnOrphanCheck('s')
+    await nextTimers()
+    assert.equal(f.inflightSends.has('r1'), false, 'a late error frame or the audit cannot fail it twice')
+    assert.deepEqual(f.calls.failures.map(([requestId, , info]) => [requestId, info]), [['r1', NOT_TAKEN]])
+})
+
+test('an orphan becomes a failed bubble with the dedicated reason and its send point', async () => {
+    const f = fixture()
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'go' })
+    delete f.store.processStates.s
+    f.store._scheduleMidTurnOrphanCheck('s')
+    await nextTimers()
+    assert.deepEqual(f.bubbles(), [])
+    const failed = f.store.localState.failedSends.s.r1
+    assert.equal(failed.code, 'mid_turn_not_taken')
+    assert.equal(failed.messageKey, 'session.sendFailure.midTurnNotTaken')
+    assert.equal(failed.message, i18n.global.t('session.sendFailure.midTurnNotTaken'))
+    assert.notEqual(failed.message, 'session.sendFailure.midTurnNotTaken', 'the catalog carries the reason')
+    assert.equal(failed.midTurnSendPoint, 9)
+    assert.equal(failed.text, 'go')
 })

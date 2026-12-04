@@ -69,7 +69,7 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
         applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts,
-        metricsCosts, patchAgentCosts,
+        metricsCosts, patchAgentCosts, midTurnOrphanTimers: new Map(),
         writeWorkingTools: new Function('isLaunchedEphemeral', 'jsonValuesEqual', `${writeWorkingToolsSource}; return writeWorkingTools`)(() => false, jsonValuesEqual),
         ...overrides,
     }
@@ -100,6 +100,7 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         getAgentLink(owner, tool) { return this.localState.agentLinks[owner]?.[tool] },
         recomputeVisualItems() {},
         _dropOrphanedStreamingBlocks() {},
+        _scheduleMidTurnOrphanCheck() {},
         _hydrateSessionLayoutFromPersisted() {},
         tryFinalizePendingBinding() {},
         _tryLinkPeerDelivery() {},

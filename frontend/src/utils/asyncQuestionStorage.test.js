@@ -5,6 +5,7 @@ import * as storage from './draftStorage.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
 import { createSendFailureActions } from './ephemeralSessions.js'
 import { retainsAsyncQuestionSend } from './asyncQuestions.js'
+import { failedSendHealsWith } from './midTurnBubbles.js'
 
 const batch = { item_id: 'q1', status: 'ready', questions: [{ index: 3, title: 'Original title', options: [] }] }
 const saved = () => ({ choices: { q1: { 3: { kind: 'other', value: 'Old answer' } } }, sourceBatches: { q1: batch }, recoveredIds: [] })
@@ -445,7 +446,7 @@ function attachActualStoreActions(state, pending, disk) {
         INFLIGHT_SEND_TTL_MS: 10, INFLIGHT_AUDIT_MIN_AGE_MS: 0, INFLIGHT_AUDIT_FETCH_CAP: 10,
         PROCESS_STATE: { ASSISTANT_TURN: 'assistant_turn', STARTING: 'starting' },
         getProviderHelpers: () => ({}), getParsedContent: item => item.parsed,
-        userMessageMatchKey: (provider, parsed) => parsed.text, inflightSendMatchKey: entry => entry.text,
+        userMessageMatchKey: (provider, parsed) => parsed.text, inflightSendMatchKey: entry => entry.text, failedSendHealsWith,
         hasContent: () => true,
         saveInflightSend: async (id, entry) => { disk.inflight[id] = structuredClone(entry) },
         deleteInflightSend: async id => { delete disk.inflight[id] },
@@ -527,4 +528,18 @@ it('production ack coalesces concurrent persistence and leaves legacy sends sync
     assert.equal(disk.inflight.legacy, undefined)
     await ack
     assert.equal(commits, 1)
+})
+
+it('an older identical line does not heal a mid-turn failed bubble', () => {
+    const disk = { inflight: {} }
+    const state = { sessions: { s: { provider: 'codex' } }, localState: {}, recomputeVisualItems() {} }
+    attachActualStoreActions(state, new Map(), disk)
+    state.localState.failedSends = { s: { r: { requestId: 'r', sessionId: 's', midTurnSendPoint: 9, text: 'ok' } } }
+    state.resolveInflightSends('s', [{ line_num: 5, kind: 'user_message', parsed: { text: 'ok' } }])
+    assert.ok(state.localState.failedSends.s?.r, 'a line before the send point is not the sent message')
+    state.resolveInflightSends('s', [{ line_num: 9, kind: 'user_message', parsed: { text: 'ok' } }])
+    assert.ok(state.localState.failedSends.s?.r, 'the send point itself is before the send')
+    state.resolveInflightSends('s', [{ line_num: 5, kind: 'user_message', parsed: { text: 'ok' } },
+        { line_num: 10, kind: 'user_message', parsed: { text: 'ok' } }])
+    assert.equal(state.localState.failedSends.s, undefined)
 })

@@ -118,7 +118,7 @@ import { getParsedContent, setParsedContent, clearParsedContent, hasContent } fr
 import { createStreamPublicationIdentity } from '../utils/streamPublicationRegistry'
 import { initBuffer, feedDelta, flushBuffer, destroySessionBuffers, destroyAllBuffers, isBufferActive } from '../utils/streamingBuffer'
 import { visualItemsViews } from '../utils/visualItemsViews.js'
-import { matchMidTurnBubbles, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
+import { failedSendHealsWith, matchMidTurnBubbles, MID_TURN_ORPHAN_GRACE_MS, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
 
 /**
  * The local preview URLs the optimistic bubbles show (`attachmentItems[].src`,
@@ -431,6 +431,9 @@ let failedSendSeq = 0
 // Monotonic counter giving each mid-turn bubble its synthetic lineNum
 // (midTurnLineNum, wrapping inside SYNTHETIC_ITEM.MID_TURN_USER_MESSAGE).
 let midTurnSeq = 0
+// Pending orphan check of each session's mid-turn bubbles, after its turn ended
+// (sessionId → timeout id, see _scheduleMidTurnOrphanCheck).
+const midTurnOrphanTimers = new Map()
 
 // Identity of a user message for "is this the same send?" comparisons
 // (utils/attachmentStrip.js): its text when there is any, else its TOTAL
@@ -3851,6 +3854,8 @@ export const useDataStore = defineStore('data', {
             delete this.localState.workingTools?.[sessionId]
             delete this.localState.optimisticMessages[sessionId]
             delete this.localState.midTurnMessages?.[sessionId]
+            clearTimeout(midTurnOrphanTimers.get(sessionId))
+            midTurnOrphanTimers.delete(sessionId)
             this.clearAgentLinks(sessionId)
             delete this.localState.workflowLinks[sessionId]
             delete this.localState.toolStates[sessionId]
@@ -4594,6 +4599,49 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
+         * Check the session's mid-turn bubbles once its turn has ended (USER_TURN
+         * or DEAD): after MID_TURN_ORPHAN_GRACE_MS, a bubble whose real line did
+         * not arrive becomes a failed bubble (_convertMidTurnOrphans). One timer
+         * per session: a new turn end restarts the delay.
+         * @param {string} sessionId
+         */
+        _scheduleMidTurnOrphanCheck(sessionId) {
+            clearTimeout(midTurnOrphanTimers.get(sessionId))
+            midTurnOrphanTimers.delete(sessionId)
+            // No bubble now, none later: a bubble only appears during an assistant turn.
+            if (!this.localState.midTurnMessages?.[sessionId]?.length) return
+            midTurnOrphanTimers.set(sessionId, setTimeout(() => {
+                midTurnOrphanTimers.delete(sessionId)
+                this._convertMidTurnOrphans(sessionId)
+            }, MID_TURN_ORPHAN_GRACE_MS))
+        },
+
+        /**
+         * Turn the session's remaining mid-turn bubbles into failed bubbles with
+         * the dedicated "not taken" reason, in send order (spec §A5). Each keeps
+         * its send point: only a matching line after it heals the failed bubble
+         * (resolveInflightSends). A new assistant turn cancels the conversion:
+         * the agent may take the queued messages in it.
+         * @param {string} sessionId
+         */
+        _convertMidTurnOrphans(sessionId) {
+            if (this.processStates[sessionId]?.state === PROCESS_STATE.ASSISTANT_TURN) return
+            const bubbles = this.localState.midTurnMessages?.[sessionId]
+            if (!bubbles?.length) return
+            for (const bubble of [...bubbles]) {
+                const { requestId, sendPoint, entry } = bubble._midTurn
+                // Consumed first, as failInflightSend does: a late error frame, the
+                // audit or failPendingSendsForSession cannot fail it a second time.
+                inflightSends.delete(requestId)
+                // _applySendFailure removes the bubble. The raw entry: it is persisted.
+                this._applySendFailure(requestId, { ...toRaw(entry), midTurnShown: true, midTurnSendPoint: sendPoint }, {
+                    code: 'mid_turn_not_taken',
+                    messageKey: 'session.sendFailure.midTurnNotTaken',
+                })
+            }
+        },
+
+        /**
          * Move the send anchor from a removed bubble row to the row that
          * replaces it. No send anchor exists yet: nothing to move.
          * @param {string} sessionId
@@ -4702,6 +4750,11 @@ export const useDataStore = defineStore('data', {
                 midTurnSendPoint,
                 ephemeral: ephemeralSend,
             }, { prePersisted })
+            // A pre-persisted (staged) record predates these fields: save it
+            // again, so a failed bubble rebuilt after a reload keeps its send point.
+            if (prePersisted && midTurnShown) saveInflightSend(requestId, inflightSends.get(requestId)).catch(err =>
+                console.warn('Failed to persist in-flight send snapshot:', err)
+            )
             const sdkAttachments = (images?.length || documents?.length)
                 ? { images, documents }
                 : undefined
@@ -4731,11 +4784,12 @@ export const useDataStore = defineStore('data', {
             if ((!inflightSends.size && !hasFailed) || !items?.length) return
             const providerHelpers = getProviderHelpers(this.getSession(sessionId)?.provider)
             if (!providerHelpers) return
-            const keys = new Set()
+            // Match key → the user_message items that carry it.
+            const keys = new Map()
             for (const item of items) {
                 if (item?.kind !== 'user_message') continue
                 const key = userMessageMatchKey(providerHelpers, getParsedContent(item))
-                if (key) keys.add(key)
+                if (key) keys.set(key, [...(keys.get(key) ?? []), item])
             }
             if (!keys.size) return
             for (const [id, entry] of inflightSends) {
@@ -4745,11 +4799,14 @@ export const useDataStore = defineStore('data', {
             }
             // A failed bubble whose message finally arrived was delivered after
             // all (audited failures are best-effort guesses) — self-heal by
-            // removing it from the flow.
+            // removing it from the flow. A failed bubble from a mid-turn send only
+            // heals with a line after its send point: an older identical line is
+            // not the sent message (spec §A5).
             if (hasFailed) {
                 for (const entry of Object.values(failed)) {
                     const key = inflightSendMatchKey(entry)
-                    if (key && keys.has(key) && !retainsAsyncQuestionSend(entry)) this.removeFailedSend(sessionId, entry.requestId)
+                    const heals = key && keys.get(key)?.some(item => failedSendHealsWith(entry, item))
+                    if (heals && !retainsAsyncQuestionSend(entry)) this.removeFailedSend(sessionId, entry.requestId)
                 }
             }
         },
@@ -6246,6 +6303,8 @@ export const useDataStore = defineStore('data', {
                 : null
 
             if (state === 'dead') {
+                // The turn ended with the process: check its mid-turn bubbles.
+                if (wasAssistantTurn) this._scheduleMidTurnOrphanCheck(sessionId)
                 this._dropProcessState(sessionId)
             } else {
                 this._patchProcessState(sessionId, {
@@ -6309,8 +6368,11 @@ export const useDataStore = defineStore('data', {
                 // arrive. Drop those orphans when the session leaves
                 // assistant_turn. The recompute below always fires for this
                 // transition, repainting without the synthetic block.
+                // The mid-turn bubbles whose real line never comes become failed
+                // bubbles after a grace delay (_scheduleMidTurnOrphanCheck).
                 if (wasAssistantTurn && state !== PROCESS_STATE.ASSISTANT_TURN) {
                     this._dropOrphanedStreamingBlocks(sessionId)
+                    this._scheduleMidTurnOrphanCheck(sessionId)
                 }
             }
 
@@ -6372,10 +6434,14 @@ export const useDataStore = defineStore('data', {
             // appears, changes or goes away is recomputed too.
             const nowSeconds = snapshotAt / 1000
             const previousBackgroundStatusKeys = new Map()
+            // Sessions in an assistant turn before the rebuild: a turn that ended
+            // while the socket was down schedules its mid-turn orphan check below.
+            const previousAssistantTurns = []
             for (const [sid, st] of Object.entries(this.processStates)) {
                 if (st.state === PROCESS_STATE.ASSISTANT_TURN || st.state === PROCESS_STATE.STARTING) {
                     sessionsToRecompute.add(sid)
                 }
+                if (st.state === PROCESS_STATE.ASSISTANT_TURN) previousAssistantTurns.push(sid)
                 const key = backgroundWorkStatusKey(st, nowSeconds)
                 if (key !== null) previousBackgroundStatusKeys.set(sid, key)
             }
@@ -6448,6 +6514,11 @@ export const useDataStore = defineStore('data', {
             // lands after the snapshot (a real process state is never overwritten).
             for (const agentId of Object.keys(this.localState.agentRunStates)) {
                 this.applyAgentRunState(agentId)
+            }
+            // Turns that ended while the socket was down: the session left the
+            // snapshot (dead) or its state was patched out of the assistant turn.
+            for (const sid of previousAssistantTurns) {
+                if (this.processStates[sid]?.state !== PROCESS_STATE.ASSISTANT_TURN) this._scheduleMidTurnOrphanCheck(sid)
             }
 
             // Recompute the sessions we touched now that streaming blocks are

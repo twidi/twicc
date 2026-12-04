@@ -50,6 +50,19 @@ export function showsMidTurnBubble({ state, text }) {
 }
 
 /**
+ * True when a matching real line may heal (remove) a failed bubble. A failed
+ * bubble that came from a mid-turn bubble keeps its send point: only a line
+ * after it is the sent message (spec §A5). An idle failed send has none.
+ * @param {{ midTurnSendPoint?: number|null }} failedSend
+ * @param {{ line_num?: number }} item A real line whose content matches the failed send.
+ * @returns {boolean}
+ */
+export function failedSendHealsWith(failedSend, item) {
+    if (failedSend.midTurnSendPoint == null) return true
+    return item.line_num > failedSend.midTurnSendPoint
+}
+
+/**
  * True when `realText` carries `bubbleText` as whole lines: both trimmed, they
  * are equal, or `bubbleText` sits in `realText` with a line boundary (start or
  * end of string, or `\n`) on each side. An empty `bubbleText` never matches.

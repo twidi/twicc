@@ -2459,6 +2459,7 @@
     "session.selectionComment.summarize": "Auswahl zusammenfassen",
     "session.selectionComment.summaryRetryTooltip": "Verfügbarkeit der Zusammenfassung erneut prüfen: {reason}",
     "session.sendFailure.notDelivered": "Die Nachricht konnte nicht zugestellt werden.",
+    "session.sendFailure.midTurnNotTaken": "Gesendet, während der Agent arbeitete, erscheint aber nicht in der Unterhaltung. Der Agent hat sie möglicherweise nicht erhalten.",
     "session.sendFailure.unconfirmed": "Die Zustellung dieser Nachricht konnte nicht bestätigt werden – sie hat den Agent möglicherweise nie erreicht (unterbrochene Verbindung?).",
     "session.sendFailure.waitingEvidence": "Die Zustellung ist nicht bestätigt. Es wird auf einen Nachweis aus der Quelle gewartet.",
     "session.settings.defaultValue": "Standard: {value}",

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import {
     carriesText,
+    failedSendHealsWith,
     isMidTurnLineNum,
     isOptimisticUserLineNum,
     matchMidTurnBubbles,
@@ -145,4 +146,11 @@ test('matchMidTurnBubbles leaves unmatched bubbles out', () => {
         textOf,
     })
     assert.deepEqual(result, [{ bubbleLineNum: -2001, lineNum: 10 }])
+})
+
+test('failedSendHealsWith ignores lines at or before the send point', () => {
+    assert.equal(failedSendHealsWith({ midTurnSendPoint: 9 }, { line_num: 9 }), false)
+    assert.equal(failedSendHealsWith({ midTurnSendPoint: 9 }, { line_num: 10 }), true)
+    assert.equal(failedSendHealsWith({ midTurnSendPoint: null }, { line_num: 1 }), true)
+    assert.equal(failedSendHealsWith({}, { line_num: 1 }), true, 'an idle failed send has no send point')
 })

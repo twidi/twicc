@@ -2459,6 +2459,7 @@
     "session.selectionComment.summarize": "Resumir selección",
     "session.selectionComment.summaryRetryTooltip": "Reintentar la disponibilidad del resumen: {reason}",
     "session.sendFailure.notDelivered": "No se pudo entregar el mensaje.",
+    "session.sendFailure.midTurnNotTaken": "Enviado mientras el agente trabajaba, pero no aparece en la conversación. Es posible que el agente no lo haya recibido.",
     "session.sendFailure.unconfirmed": "No se pudo confirmar la entrega de este mensaje — puede que nunca haya llegado al agente (¿conexión interrumpida?).",
     "session.sendFailure.waitingEvidence": "La entrega no está confirmada. Esperando evidencia de la fuente.",
     "session.settings.defaultValue": "Predeterminado: {value}",

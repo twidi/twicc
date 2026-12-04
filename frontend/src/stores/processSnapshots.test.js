@@ -20,12 +20,12 @@ const deps = { PROCESS_STATE, backgroundWorkStatusKey, jsonValuesEqual, withAuto
     destroyAllBuffers() {}, sweepPendingRequestDrafts: () => Promise.resolve(), liveDraftKey: (id, key) => `${id}:${key}` }
 const actions = new Function(...Object.keys(deps), `return { ${source.slice(start, end)} ${source.slice(syntheticStart, syntheticEnd)} }`)(...Object.values(deps))
 const useSnapshots = defineStore('process-snapshot-tests', {
-    state: () => ({ processStates: {}, sessions: {}, sessionItems: {}, recomputes: [],
+    state: () => ({ processStates: {}, sessions: {}, sessionItems: {}, recomputes: [], orphanChecks: [],
         localState: { streamingBlocks: {}, sessionVisualItems: {}, agentRunStates: {} } }),
     actions: { ...actions, recomputeVisualItems(id) { this.recomputes.push(id) },
         _dropProcessState(id) { delete this.processStates[id] }, _dropOrphanedStreamingBlocks() {},
         getSessionProvider: () => 'claude_code', setSessionArchived(_, id, value) { this.sessions[id].archived = value },
-        applyAgentRunState() {},
+        applyAgentRunState() {}, _scheduleMidTurnOrphanCheck(id) { this.orphanChecks.push(id) },
     },
 })
 const fixture = () => useSnapshots(createPinia())
@@ -170,4 +170,38 @@ test('Claude and Codex updates preserve rail and aggregate subscribers while gen
     assert.strictEqual(s.processStates.claude, process); assert.strictEqual(s.processStates, map)
     assert.equal(summary.value.unreadCount, 1)
     assert.equal(rows.value[0].session.id, 'claude')
+})
+
+// A turn that ends schedules the orphan check of its mid-turn bubbles (spec §A5).
+
+test('assistant -> user schedules the orphan check', () => {
+    const s = fixture(); s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
+    s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
+    assert.deepEqual(s.orphanChecks, [], 'a same-state refresh does not end the turn')
+    s.setProcessState('s', 'p', 'user_turn', copy(extra))
+    assert.deepEqual(s.orphanChecks, ['s'])
+    s.setProcessState('s', 'p', 'user_turn', copy(extra)); s.setProcessState('s', 'p', 'dead')
+    assert.deepEqual(s.orphanChecks, ['s'], 'only the end of an assistant turn schedules it')
+})
+
+test('assistant -> dead schedules the orphan check', () => {
+    const s = fixture(); s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
+    s.setProcessState('s', 'p', 'dead')
+    assert.deepEqual(s.orphanChecks, ['s'])
+    assert.equal(s.processStates.s, undefined)
+})
+
+test('snapshot patched to USER_TURN schedules the orphan check', () => {
+    const s = fixture(); s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
+    s.setProcessState('busy', 'p', 'assistant_turn', copy(extra))
+    s.setActiveProcesses([{ session_id: 's', project_id: 'p', state: 'user_turn', ...copy(extra) },
+        { session_id: 'busy', project_id: 'p', state: 'assistant_turn', ...copy(extra) }])
+    assert.deepEqual(s.orphanChecks, ['s'], 'a session still in its turn is not checked')
+})
+
+test('snapshot without the session schedules the orphan check', () => {
+    const s = fixture(); s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
+    s.setProcessState('idle', 'p', 'user_turn', copy(extra))
+    s.setActiveProcesses([])
+    assert.deepEqual(s.orphanChecks, ['s'])
 })
