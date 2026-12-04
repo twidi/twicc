@@ -326,7 +326,7 @@ class HybridClaudeAgent(BaseAgent):
         # covers, and nobody answers in tmux: trust their roots (TwiCC's own
         # artifacts/, scratch/ and hybrid/ dirs), once for every session.
         await self._trust_own_dirs()
-        code_mode = await self._resume_needs_code_mode() if resume else False
+        code_mode = await self._start_needs_code_mode(resume)
         argv = build_argv(
             session_id=self.session_id,
             settings=self.agent_settings,
@@ -1125,11 +1125,11 @@ class HybridClaudeAgent(BaseAgent):
     # Pending clearing janitor + GUI-channel expiry
     # ------------------------------------------------------------------
 
-    async def _resume_needs_code_mode(self) -> bool:
-        """Whether this resume must turn Code Mode on (a Code Mode session, design doc §5.7)."""
-        from twicc.providers.claude_code.code_mode import session_needs_code_mode
+    async def _start_needs_code_mode(self, resume: bool) -> bool:
+        """Whether this launch turns Code Mode on (see ``start_needs_code_mode``)."""
+        from twicc.providers.claude_code.code_mode import start_needs_code_mode
 
-        return await session_needs_code_mode(self.session_id)
+        return await start_needs_code_mode(self.session_id, resume=resume)
 
     # Under ``start_failure.DIAGNOSTIC_MAX_CHARS``, which would cut the end.
     _START_EXIT_DIAGNOSTIC_MAX = 480

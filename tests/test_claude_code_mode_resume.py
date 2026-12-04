@@ -8,6 +8,7 @@ from claude_agent_sdk import ResultMessage
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
+from twicc.providers.claude_code import code_mode
 from twicc.providers.claude_code.agent.agent import result_error_diagnostic
 from twicc.providers.claude_code.agent.hybrid import launch
 from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
@@ -84,8 +85,24 @@ def test_result_errors_surface_as_diagnostic():
     assert result_error_diagnostic(with_result) == "boom"
 
 
-@pytest.mark.parametrize(("resume", "needs", "expected"), [(True, True, True), (True, False, False), (False, True, False)])
-def test_hybrid_start_passes_code_mode_to_argv(monkeypatch, tmp_path, resume, needs, expected):
+@pytest.mark.parametrize(("resume", "default", "transcript", "expected"), [
+    (False, False, True, False),
+    (False, True, False, True),
+    (True, False, True, True),
+    (True, True, False, False),
+])
+def test_start_needs_code_mode(monkeypatch, settings, resume, default, transcript, expected):
+    from unittest.mock import AsyncMock
+
+    settings.CLAUDE_CODE_MODE_DEFAULT = default
+    monkeypatch.setattr(code_mode, "session_needs_code_mode", AsyncMock(return_value=transcript))
+
+    assert asyncio.run(code_mode.start_needs_code_mode("s", resume=resume)) is expected
+
+
+@pytest.mark.parametrize("needs", [True, False])
+@pytest.mark.parametrize("resume", [True, False])
+def test_hybrid_start_passes_code_mode_to_argv(monkeypatch, tmp_path, resume, needs):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -108,7 +125,7 @@ def test_hybrid_start_passes_code_mode_to_argv(monkeypatch, tmp_path, resume, ne
     agent._read_system_prompt_addendum = lambda: None
     agent._resolve_temp_title = AsyncMock(return_value="t")
     agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
-    agent._resume_needs_code_mode = AsyncMock(return_value=needs)
+    agent._start_needs_code_mode = AsyncMock(return_value=needs)
     agent._start_liveness_monitor = lambda: None
 
     async def scenario():
@@ -117,4 +134,5 @@ def test_hybrid_start_passes_code_mode_to_argv(monkeypatch, tmp_path, resume, ne
             await agent._first_paste_task
 
     asyncio.run(scenario())
-    assert seen["code_mode"] is expected
+    assert seen["code_mode"] is needs
+    agent._start_needs_code_mode.assert_awaited_once_with(resume)

@@ -1327,12 +1327,13 @@ class ClaudeCodeAgent(BaseAgent):
             # starts with ``{`` (see ``_build_settings_value`` in the SDK's
             # ``subprocess_cli``).
             fast_mode_settings = build_sdk_flag_settings(self.agent_settings.fast_mode)
-            # A Code Mode session resumes only with Code Mode on, and the CLI
-            # reads it from ``settings`` in SDK runs (design doc 2026-11-28 §5.7).
-            if resume and not getattr(self, "ephemeral", False):
-                from ..code_mode import session_needs_code_mode, with_code_mode_env
+            # The CLI reads Code Mode from ``settings`` in SDK runs. A resume
+            # keeps the mode of the transcript (design doc 2026-11-28 §5.7); a
+            # new session follows ``TWICC_CLAUDE_CODE_MODE_DEFAULT``.
+            if not getattr(self, "ephemeral", False):
+                from ..code_mode import start_needs_code_mode, with_code_mode_env
 
-                if await session_needs_code_mode(self.session_id):
+                if await start_needs_code_mode(self.session_id, resume=resume):
                     fast_mode_settings = with_code_mode_env(fast_mode_settings)
 
             # ``question_widget=False`` → the agent must ask its questions as

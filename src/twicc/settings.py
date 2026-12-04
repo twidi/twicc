@@ -509,3 +509,9 @@ TIPS_DEFAULT_ENABLED = os.environ.get("TWICC_TIPS_DEFAULT_OFF", "").strip().lowe
 # renders no hybrid surface at all. Kept dormant until Anthropic's programmatic
 # billing change actually lands (it was postponed past its announced date).
 CLAUDE_HYBRID_ENABLED = os.environ.get("TWICC_CLAUDE_HYBRID_ENABLED", "").strip().lower() in ("1", "true", "yes")
+
+# Claude Code "Code Mode" for new sessions (experimental, default OFF)
+# Set TWICC_CLAUDE_CODE_MODE_DEFAULT=1 to start every NEW Claude Code session in
+# Code Mode. A resumed session keeps the mode of its transcript, whatever this
+# value (design: docs/plans/2026-11-28-claude-code-mode-display-design.md).
+CLAUDE_CODE_MODE_DEFAULT = os.environ.get("TWICC_CLAUDE_CODE_MODE_DEFAULT", "").strip().lower() in ("1", "true", "yes")

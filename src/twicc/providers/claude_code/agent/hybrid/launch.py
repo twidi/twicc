@@ -123,7 +123,7 @@ def build_hooks_settings(session_id: str, fast_mode: bool, *, skip_bypass_dialog
 
 
 def _with_code_mode(settings_json: str, code_mode: bool) -> str:
-    """``--settings`` JSON with Code Mode turned on for a Code Mode session's resume (spec §5.7)."""
+    """``--settings`` JSON with Code Mode turned on when this launch needs it (spec §5.7)."""
     if not code_mode:
         return settings_json
     from twicc.providers.claude_code.code_mode import with_code_mode_env

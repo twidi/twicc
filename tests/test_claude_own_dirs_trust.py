@@ -109,7 +109,7 @@ def test_a_hybrid_start_trusts_the_roots_of_its_add_dirs(config, monkeypatch, tm
     agent._read_system_prompt_addendum = lambda: None
     agent._resolve_temp_title = AsyncMock(return_value="t")
     agent._resolve_and_create_work_dirs = AsyncMock(return_value=work_dirs)
-    agent._resume_needs_code_mode = AsyncMock(return_value=False)
+    agent._start_needs_code_mode = AsyncMock(return_value=False)
     agent._start_liveness_monitor = lambda: None
 
     async def scenario():

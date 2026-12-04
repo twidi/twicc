@@ -439,6 +439,19 @@ async def session_needs_code_mode(session_id: str) -> bool:
     return await asyncio.to_thread(session_uses_code_mode, claude_projects_dir() / file_path)
 
 
+async def start_needs_code_mode(session_id: str, *, resume: bool) -> bool:
+    """Whether this agent start turns Code Mode on.
+
+    A resume keeps the mode of the transcript. A new session follows the
+    instance default (``TWICC_CLAUDE_CODE_MODE_DEFAULT``).
+    """
+    if resume:
+        return await session_needs_code_mode(session_id)
+    from django.conf import settings
+
+    return settings.CLAUDE_CODE_MODE_DEFAULT
+
+
 def with_code_mode_env(settings_json: str) -> str:
     """``settings_json`` (inline ``--settings`` JSON) with Code Mode turned on in its ``env`` block."""
     try:
