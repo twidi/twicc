@@ -27,12 +27,14 @@ const getters = new Function('buildProjectActivityIndex', 'createProjectActivity
 )(buildProjectActivityIndex, createProjectActivityComparator, createProjectListComparator,
     () => ({ isSortProjectsAlphabetically: false }), getArchivedProjectIds, getWorktreeIdsByParent, getProjectLists)
 const useProjects = defineStore('activity-ui-test', { state: () => ({ projects: {}, weeklyActivity: {} }), getters })
-const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, mtime: 10, archived: false, stale: false, ...fields })
+// The activity order compares whole minutes: fixtures put distinct activities in distinct minutes.
+const MINUTE = 60
+const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, mtime: 10 * MINUTE, archived: false, stale: false, ...fields })
 function fixture() {
     const data = useProjects(createPinia())
-    const projects = [project('parent'), project('other', { mtime: 20 }),
-        project('child', { mtime: 40, worktree_of: 'parent', archived: true }),
-        project('z-tree', { name: null, mtime: 60 }), project('a-tree', { name: null, mtime: 5 })]
+    const projects = [project('parent'), project('other', { mtime: 20 * MINUTE }),
+        project('child', { mtime: 40 * MINUTE, worktree_of: 'parent', archived: true }),
+        project('z-tree', { name: null, mtime: 60 * MINUTE }), project('a-tree', { name: null, mtime: 5 * MINUTE })]
     data.projects = Object.fromEntries(projects.map(p => [p.id, p]))
     data.getProject = id => data.projects[id]
     const settings = Vue.reactive({ isShowArchivedProjects: false })
@@ -60,7 +62,7 @@ test('global detail navigation inherits parent activity and preserves groups and
     const { items } = setup('./ProjectDetailNavList.vue', f, 'items', { projectId: '__all__' })
     assert.deepEqual(ids(items.value.filter(p => p.type === 'workspace')), ['ws-z', 'ws-a'])
     assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['parent', 'other', 'z-tree', 'a-tree'])
-    f.data.projects.child.mtime = 15
+    f.data.projects.child.mtime = 15 * MINUTE
     assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['other', 'parent', 'z-tree', 'a-tree'])
 })
 
@@ -87,7 +89,7 @@ test('project options retain workspace priority and alphabetical trees over effe
 
 test('new session picker inherits activity while retaining workspace priority and visibility filters', () => {
     const f = fixture()
-    f.data.projects.stale = project('stale', { mtime: 100, stale: true })
+    f.data.projects.stale = project('stale', { mtime: 100 * MINUTE, stale: true })
     const state = setup('./NewSessionProjectPicker.vue', f, 'splitNamedProjects, splitFlatTree, pickableWorktreesOf')
     assert.deepEqual(ids(state.splitNamedProjects.value.others), ['parent', 'other'])
     assert.deepEqual(treeIds(state.splitFlatTree.value.others), ['a-tree', 'z-tree'])
@@ -144,12 +146,12 @@ test('project card renders effective last activity in absolute date, relative da
         }
         return renderToString(app)
     }
-    assert.match(await renderCard(), /date:40/)
+    assert.match(await renderCard(), new RegExp(`date:${40 * MINUTE}\\b`))
     f.settings.getSessionTimeFormat = 'short'
-    assert.match(await renderCard(), /Last activity: date:40/)
-    assert.equal(date.getTime(), 40000)
-    f.data.projects.child.mtime = 50
-    assert.match(await renderCard(), /Last activity: date:50/)
-    assert.equal(date.getTime(), 50000)
-    assert.equal(props.project.mtime, 10)
+    assert.match(await renderCard(), new RegExp(`Last activity: date:${40 * MINUTE}\\b`))
+    assert.equal(date.getTime(), 40 * MINUTE * 1000)
+    f.data.projects.child.mtime = 50 * MINUTE
+    assert.match(await renderCard(), new RegExp(`Last activity: date:${50 * MINUTE}\\b`))
+    assert.equal(date.getTime(), 50 * MINUTE * 1000)
+    assert.equal(props.project.mtime, 10 * MINUTE)
 })

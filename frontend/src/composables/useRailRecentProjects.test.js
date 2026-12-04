@@ -35,6 +35,8 @@ const workspaceGetters = (useDataStore, useSettingsStore) => new Function(
 const useProjects = defineStore('rail-recent-projects-test', { state: () => ({ projects: {} }), getters: projectGetters })
 const NOW = 2_000_000
 const WEEK = 604_800
+// The activity order compares whole minutes: order fixtures put distinct activities in distinct minutes.
+const MINUTE = 60
 const ids = items => items.map(item => item.id)
 
 test('activity updates retain equivalent recent project and workspace lists', t => {
@@ -49,8 +51,8 @@ test('recent projects stay ordered by activity when the project lists are alphab
     projectSort.isSortProjectsAlphabetically = true
     t.after(() => { projectSort.isSortProjectsAlphabetically = false })
     const { api } = fixture(t, [
-        { id: 'a', name: 'Alpha', mtime: NOW - 30 },
-        { id: 'z', name: 'Zulu', mtime: NOW - 10 },
+        { id: 'a', name: 'Alpha', mtime: NOW - 30 * MINUTE },
+        { id: 'z', name: 'Zulu', mtime: NOW - 10 * MINUTE },
     ])
     assert.deepEqual(ids(api.recentProjects.value), ['z', 'a'])
 })
@@ -128,10 +130,10 @@ test('includes seven-day boundary and excludes expired, zero, and missing activi
 })
 
 test('uses effective worktree activity and global order without worktree entries or an item cap', t => {
-    const projects = Array.from({ length: 25 }, (_, i) => ({ id: `p${i}`, mtime: NOW - i }))
+    const projects = Array.from({ length: 25 }, (_, i) => ({ id: `p${i}`, mtime: NOW - i * MINUTE }))
     const { api, store } = fixture(t, [
         { id: 'parent', name: 'Zebra', mtime: NOW - WEEK - 1 },
-        { id: 'child', mtime: NOW + 1, worktree_of: 'parent', archived: true },
+        { id: 'child', mtime: NOW + MINUTE, worktree_of: 'parent', archived: true },
         ...projects,
     ])
     assert.deepEqual(ids(api.recentProjects.value), ['parent', ...projects.map(p => p.id)])
@@ -165,7 +167,7 @@ test('associates main members without promoting child-only workspace membership'
 test('reacts to archived visibility and retains stale projects with sessions', t => {
     const { api, settings, store, workspacesStore } = fixture(t, [
         { id: 'stale', mtime: NOW, stale: true, sessions_count: 1 },
-        { id: 'archived', mtime: NOW - 1, archived: true },
+        { id: 'archived', mtime: NOW - MINUTE, archived: true },
     ], [
         { id: 'visible', projectIds: ['stale'] },
         { id: 'hidden-member', projectIds: ['archived'] },
@@ -190,7 +192,7 @@ test('reacts to archived visibility and retains stale projects with sessions', t
 test('reacts to child dates, cached additions, and workspace membership and stored order', t => {
     const { api, store, workspacesStore } = fixture(t, [
         { id: 'parent', mtime: NOW - WEEK - 1 },
-        { id: 'other', mtime: NOW - 1 },
+        { id: 'other', mtime: NOW - MINUTE },
         { id: 'child', mtime: NOW - WEEK - 1, worktree_of: 'parent' },
     ], [{ id: 'main', projectIds: ['parent'] }, { id: 'other-ws', projectIds: ['other'] }])
     assert.deepEqual(ids(api.recentProjects.value), ['other'])
@@ -200,7 +202,7 @@ test('reacts to child dates, cached additions, and workspace membership and stor
     assert.deepEqual(ids(api.recentWorkspaces.value), ['main', 'other-ws'])
     workspacesStore.workspaces.reverse()
     assert.deepEqual(ids(api.recentWorkspaces.value), ['other-ws', 'main'])
-    store.projects.new = { id: 'new', mtime: NOW + 1 }
+    store.projects.new = { id: 'new', mtime: NOW + MINUTE }
     workspacesStore.workspaces.push({ id: 'new-ws', projectIds: ['new'] })
     assert.deepEqual(ids(api.recentProjects.value), ['new', 'parent', 'other'])
     assert.deepEqual(ids(api.recentWorkspaces.value), ['other-ws', 'main', 'new-ws'])
@@ -240,4 +242,20 @@ test('defaults to current Unix seconds and expires projects without an injected 
     assert.deepEqual(ids(api.recentProjects.value), ['p'])
     t.mock.timers.tick(60_000)
     assert.deepEqual(ids(api.recentProjects.value), [])
+})
+
+test('two projects that alternate their activity in the same minute keep the recent list', t => {
+    const minuteStart = Math.floor(NOW / MINUTE) * MINUTE
+    const { api, store } = fixture(t, [
+        { id: 'p', mtime: minuteStart + 1 },
+        { id: 'q', mtime: minuteStart + 2 },
+    ])
+    const projects = api.recentProjects.value
+    assert.deepEqual(ids(projects), ['p', 'q'])
+    for (const [id, second] of [['q', 10], ['p', 20], ['q', 59]]) {
+        store.projects[id].mtime = minuteStart + second
+        assert.strictEqual(api.recentProjects.value, projects, `${id} at +${second}s`)
+    }
+    store.projects.q.mtime = minuteStart + MINUTE
+    assert.deepEqual(ids(api.recentProjects.value), ['q', 'p'])
 })

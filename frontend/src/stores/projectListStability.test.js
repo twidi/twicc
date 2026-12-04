@@ -36,12 +36,14 @@ const makeStore = projects => {
     return store
 }
 const ids = projects => projects.map(project => project.id)
+// The activity order compares whole minutes: fixtures put distinct activities in distinct minutes.
+const MINUTE = 60
 const fixture = () => makeStore([
-    { id: 'a', name: 'A', mtime: 30, sessions_count: 1, archived: false },
-    { id: 'b', name: 'B', mtime: 20, sessions_count: 2, archived: false },
-    { id: 'c', name: 'C', mtime: 10, sessions_count: 3, archived: false },
-    { id: 'a-wt1', name: 'A wt1', mtime: 5, worktree_of: 'a' },
-    { id: 'a-wt2', name: 'A wt2', mtime: 4, worktree_of: 'a' },
+    { id: 'a', name: 'A', mtime: 30 * MINUTE, sessions_count: 1, archived: false },
+    { id: 'b', name: 'B', mtime: 20 * MINUTE, sessions_count: 2, archived: false },
+    { id: 'c', name: 'C', mtime: 10 * MINUTE, sessions_count: 3, archived: false },
+    { id: 'a-wt1', name: 'A wt1', mtime: 5 * MINUTE, worktree_of: 'a' },
+    { id: 'a-wt2', name: 'A wt2', mtime: 4 * MINUTE, worktree_of: 'a' },
 ])
 
 test('an activity update that keeps the order keeps every list instance', () => {
@@ -53,8 +55,8 @@ test('an activity update that keeps the order keeps every list instance', () => 
     assert.deepEqual(ids(all), ['a', 'b', 'c', 'a-wt1', 'a-wt2'])
     assert.deepEqual(ids(worktrees), ['a-wt1', 'a-wt2'])
     // Newer activity for the first project of each list: the order does not move.
-    store.projects.a.mtime = 40
-    store.projects['a-wt1'].mtime = 6
+    store.projects.a.mtime = 40 * MINUTE
+    store.projects['a-wt1'].mtime = 6 * MINUTE
     assert.strictEqual(store.getProjects, all)
     assert.strictEqual(store.getListableProjects, listable)
     assert.strictEqual(store.getWorktreesOf, worktreesOf)
@@ -65,7 +67,7 @@ test('a worktree reorder gives a new full list but keeps the listable list', () 
     const store = fixture()
     const all = store.getProjects
     const listable = store.getListableProjects
-    store.projects['a-wt2'].mtime = 7  // above a-wt1, still below its parent
+    store.projects['a-wt2'].mtime = 7 * MINUTE  // above a-wt1, still below its parent
     assert.notStrictEqual(store.getProjects, all)
     assert.deepEqual(ids(store.getProjects), ['a', 'b', 'c', 'a-wt2', 'a-wt1'])
     assert.strictEqual(store.getListableProjects, listable)
@@ -76,8 +78,8 @@ test('a project object replaced under the same id is the one the lists hold', ()
     const all = store.getProjects
     const listable = store.getListableProjects
     const worktrees = store.getWorktreesOf('a')
-    const freshProject = { id: 'b', name: 'B2', mtime: 20, sessions_count: 2, archived: false }
-    const freshWorktree = { id: 'a-wt1', name: 'A wt1 bis', mtime: 5, worktree_of: 'a' }
+    const freshProject = { id: 'b', name: 'B2', mtime: 20 * MINUTE, sessions_count: 2, archived: false }
+    const freshWorktree = { id: 'a-wt1', name: 'A wt1 bis', mtime: 5 * MINUTE, worktree_of: 'a' }
     store.projects.b = freshProject
     store.projects['a-wt1'] = freshWorktree
     // Same ids in the same order, but other objects: new arrays that hold the new objects.
@@ -93,10 +95,10 @@ test('a project object replaced under the same id is the one the lists hold', ()
 
 test('a change in the worktrees of one parent keeps the worktree list of another', () => {
     const store = fixture()
-    store.projects['b-wt1'] = { id: 'b-wt1', mtime: 3, worktree_of: 'b' }
+    store.projects['b-wt1'] = { id: 'b-wt1', mtime: 3 * MINUTE, worktree_of: 'b' }
     const ofA = store.getWorktreesOf('a')
     const ofB = store.getWorktreesOf('b')
-    store.projects['b-wt2'] = { id: 'b-wt2', mtime: 2, worktree_of: 'b' }
+    store.projects['b-wt2'] = { id: 'b-wt2', mtime: 2 * MINUTE, worktree_of: 'b' }
     assert.notStrictEqual(store.getWorktreesOf('b'), ofB)
     assert.deepEqual(ids(store.getWorktreesOf('b')), ['b-wt1', 'b-wt2'])
     assert.strictEqual(store.getWorktreesOf('a'), ofA)
@@ -107,7 +109,7 @@ test('a parent without worktrees gets one shared empty list', () => {
     const none = store.getWorktreesOf('c')
     assert.deepEqual(none, [])
     assert.strictEqual(store.getWorktreesOf('absent'), none)
-    store.projects.a.mtime = 99
+    store.projects.a.mtime = 99 * MINUTE
     assert.strictEqual(store.getWorktreesOf('c'), none)
 })
 
@@ -125,11 +127,11 @@ test('an order change gives a new list', () => {
     const all = store.getProjects
     const listable = store.getListableProjects
     const worktrees = store.getWorktreesOf('a')
-    store.projects.c.mtime = 50
+    store.projects.c.mtime = 50 * MINUTE
     assert.notStrictEqual(store.getProjects, all)
     assert.notStrictEqual(store.getListableProjects, listable)
     assert.deepEqual(ids(store.getListableProjects), ['c', 'a', 'b'])
-    store.projects['a-wt2'].mtime = 7
+    store.projects['a-wt2'].mtime = 7 * MINUTE
     assert.notStrictEqual(store.getWorktreesOf('a'), worktrees)
     assert.deepEqual(ids(store.getWorktreesOf('a')), ['a-wt2', 'a-wt1'])
 })
@@ -139,7 +141,7 @@ test('a project added or removed gives a new list', () => {
     const all = store.getProjects
     const listable = store.getListableProjects
     const worktrees = store.getWorktreesOf('a')
-    store.projects.d = { id: 'd', name: 'D', mtime: 1 }
+    store.projects.d = { id: 'd', name: 'D', mtime: 1 * MINUTE }
     assert.notStrictEqual(store.getProjects, all)
     assert.notStrictEqual(store.getListableProjects, listable)
     assert.deepEqual(ids(store.getListableProjects), ['a', 'b', 'c', 'd'])
@@ -147,7 +149,7 @@ test('a project added or removed gives a new list', () => {
     delete store.projects.b
     assert.notStrictEqual(store.getListableProjects, afterAdd)
     assert.deepEqual(ids(store.getListableProjects), ['a', 'c', 'd'])
-    store.projects['a-wt3'] = { id: 'a-wt3', mtime: 1, worktree_of: 'a' }
+    store.projects['a-wt3'] = { id: 'a-wt3', mtime: 1 * MINUTE, worktree_of: 'a' }
     assert.notStrictEqual(store.getWorktreesOf('a'), worktrees)
     assert.deepEqual(ids(store.getWorktreesOf('a')), ['a-wt1', 'a-wt2', 'a-wt3'])
 })
@@ -165,8 +167,8 @@ test('a project that becomes a worktree leaves the listable list', () => {
 
 test('switching to the alphabetical order gives a new list', () => {
     const store = makeStore([
-        { id: 'x', name: 'Zed', mtime: 30 },
-        { id: 'y', name: 'Alpha', mtime: 20 },
+        { id: 'x', name: 'Zed', mtime: 30 * MINUTE },
+        { id: 'y', name: 'Alpha', mtime: 20 * MINUTE },
     ])
     const listable = store.getListableProjects
     try {
@@ -187,8 +189,8 @@ test('a consumer that does not read activity does not rerun on an activity updat
     })
     const first = selectable.value
     assert.equal(runs, 1)
-    store.projects.a.mtime = 100
-    store.projects.b.mtime = 25
+    store.projects.a.mtime = 100 * MINUTE
+    store.projects.b.mtime = 25 * MINUTE
     assert.strictEqual(selectable.value, first)
     assert.equal(runs, 1)
 })
@@ -217,11 +219,76 @@ test('a non-deep watcher on a list fires on order or membership changes only', a
     const store = fixture()
     let fired = 0
     const stop = watch(() => store.getListableProjects, () => { fired++ })
-    store.projects.a.mtime = 100  // no move
+    store.projects.a.mtime = 100 * MINUTE  // no move
     await nextTick()
     assert.equal(fired, 0)
-    store.projects.c.mtime = 200  // c moves first
+    store.projects.c.mtime = 200 * MINUTE  // c moves first
     await nextTick()
     assert.equal(fired, 1)
     stop()
+})
+
+// Two projects working at the same time: each new line moves the activity of one of
+// them. In the same minute, they keep their order, so the lists keep their array and
+// no consumer re-renders. `BASE` is the first second of a minute.
+const BASE = 28_000_000 * MINUTE
+const sameMinuteFixture = () => makeStore([
+    { id: 'a', name: 'A', mtime: BASE + 1 },
+    { id: 'b', name: 'B', mtime: BASE + 2 },
+    { id: 'c', name: 'C', mtime: BASE - 10 * MINUTE },
+    { id: 'a-wt1', name: 'A wt1', mtime: BASE + 3, worktree_of: 'a' },
+    { id: 'a-wt2', name: 'A wt2', mtime: BASE + 4, worktree_of: 'a' },
+])
+
+test('two projects that alternate their activity in the same minute keep every list instance', async () => {
+    const store = sameMinuteFixture()
+    const all = store.getProjects
+    const listable = store.getListableProjects
+    const worktrees = store.getWorktreesOf('a')
+    assert.deepEqual(ids(listable), ['a', 'b', 'c'])
+    assert.deepEqual(ids(worktrees), ['a-wt1', 'a-wt2'])
+    let fired = 0
+    const stop = watch(() => store.getListableProjects, () => { fired++ })
+    let renders = 0
+    const rendered = computed(() => {
+        renders++
+        return ids(store.getListableProjects.filter(project => !project.archived))
+    })
+    assert.deepEqual(rendered.value, ['a', 'b', 'c'])
+    // Each step makes the moved project the most recent one by the second.
+    for (const [id, second] of [['b', 10], ['a', 20], ['b', 30], ['a', 40], ['b', 50], ['a', 59]]) {
+        store.projects[id].mtime = BASE + second
+        store.projects[id === 'a' ? 'a-wt2' : 'a-wt1'].mtime = BASE + second
+        assert.strictEqual(store.getProjects, all, `${id} at +${second}s`)
+        assert.strictEqual(store.getListableProjects, listable, `${id} at +${second}s`)
+        assert.strictEqual(store.getWorktreesOf('a'), worktrees, `${id} at +${second}s`)
+        assert.deepEqual(rendered.value, ['a', 'b', 'c'])
+        await nextTick()
+    }
+    assert.equal(fired, 0)
+    assert.equal(renders, 1)
+    // Positive control: the next minute moves b first and gives a new list.
+    store.projects.b.mtime = BASE + MINUTE
+    assert.notStrictEqual(store.getListableProjects, listable)
+    assert.deepEqual(ids(store.getListableProjects), ['b', 'a', 'c'])
+    assert.deepEqual(rendered.value, ['b', 'a', 'c'])
+    await nextTick()
+    assert.equal(fired, 1)
+    assert.equal(renders, 2)
+    stop()
+})
+
+test('a worktree that moves to the next minute reorders the worktree list only', () => {
+    const store = sameMinuteFixture()
+    const listable = store.getListableProjects
+    const worktrees = store.getWorktreesOf('a')
+    store.projects['a-wt2'].mtime = BASE + MINUTE
+    assert.notStrictEqual(store.getWorktreesOf('a'), worktrees)
+    assert.deepEqual(ids(store.getWorktreesOf('a')), ['a-wt2', 'a-wt1'])
+    // a-wt1 in that next minute too: same minute again, back to the id order.
+    store.projects['a-wt1'].mtime = BASE + MINUTE + 30
+    assert.deepEqual(ids(store.getWorktreesOf('a')), ['a-wt1', 'a-wt2'])
+    // The parent a, lifted to a later minute, stays first: the listable list keeps its array.
+    assert.strictEqual(store.getListableProjects, listable)
+    assert.deepEqual(ids(store.getListableProjects), ['a', 'b', 'c'])
 })

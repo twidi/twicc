@@ -174,10 +174,12 @@ export function buildSidebarState({ roots, subagentsPerRoot = 2, projects = 10, 
     }
 
     // Plain projects get a permuted activity; the worktrees of p2 are not in activity order by id.
+    // The project activity order compares whole minutes: activities 60 seconds or more
+    // apart are always in distinct minutes.
     const projectsById = {}
     for (let i = 0; i < projects; i++) projectsById[`p${i}`] = projectRecord(`p${i}`, T0 + ((i * 7) % projects) * 100)
     projectsById['p2-wt1'] = projectRecord('p2-wt1', T0 + projects * 100 + 10, 'p2')
-    projectsById['p2-wt2'] = projectRecord('p2-wt2', T0 + projects * 100 + 20, 'p2')
+    projectsById['p2-wt2'] = projectRecord('p2-wt2', T0 + projects * 100 + 70, 'p2')
     const rotation = Object.keys(projectsById)
 
     const regularCount = roots - TOP_ROOTS.length - PLACED_BELOW

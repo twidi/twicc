@@ -17,10 +17,20 @@ export function buildProjectActivityIndex(projects) {
     return activityById
 }
 
-/** Recent activity first; equal activity uses project IDs for stable ordering. */
+/**
+ * The activity order compares whole minutes. Two projects active in the same minute
+ * keep a fixed order instead of swapping at each new line of one of them: each swap
+ * gave a new sorted list and re-rendered every consumer, closed dialogs included
+ * (45-90 ms per swap, about 10 per minute with two working projects).
+ */
+export const PROJECT_ACTIVITY_ORDER_SECONDS = 60
+
+const activityMinute = (activityById, id) => Math.floor((activityById.get(id) ?? 0) / PROJECT_ACTIVITY_ORDER_SECONDS)
+
+/** Recent activity first, by the minute; the same minute uses project IDs for stable ordering. */
 export function createProjectActivityComparator(activityById) {
     return (a, b) => {
-        const difference = (activityById.get(b.id) ?? 0) - (activityById.get(a.id) ?? 0)
+        const difference = activityMinute(activityById, b.id) - activityMinute(activityById, a.id)
         if (difference) return difference
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     }
