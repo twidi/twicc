@@ -48,7 +48,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 
 import orjson
 from asgiref.sync import sync_to_async
@@ -74,6 +74,10 @@ from twicc.providers.write_coordinator import (
 from twicc.startup_progress import broadcast_startup_progress
 from twicc.thread_lanes import thread_lane_task
 from twicc.workspaces import auto_add_project_to_workspaces
+
+if TYPE_CHECKING:
+    from twicc.search import IndexedSession
+
 
 logger = logging.getLogger(__name__)
 
@@ -681,21 +685,9 @@ class _PersistProviderPricesJob(NamedTuple):
 
 
 class _MarkSessionsIndexedJob(NamedTuple):
-    """A request to bump ``search_version`` on a batch of just-indexed sessions.
+    """Mark a batch of committed, still-current search rebuilds from any provider."""
 
-    Cross-provider job: the producer (``search_indexing_task``) sweeps every
-    session needing indexing regardless of owning provider, in ``-mtime``
-    order, and accumulates session ids into batches of up to 50 (or up to 2 s
-    worth of slower indexing) before submitting one job for the batch. The
-    DB writer applies a single
-    ``Session.objects.filter(id__in=...).update(search_version=...)`` per job,
-    centralizing what used to be one direct ``session.save()`` per indexed
-    session — the producer was the last non-watcher, non-HTTP/WS writer left
-    in the runtime loop. ``provider`` is ``None`` because the batch mixes
-    sessions of every backend.
-    """
-
-    session_ids: list[str]
+    rows: list[IndexedSession]
     future: asyncio.Future  # → int (count of sessions actually updated)
     provider: Provider | None = None
 
@@ -3568,23 +3560,8 @@ def _apply_persist_provider_prices_job(job: _PersistProviderPricesJob) -> dict[s
 
 
 def _apply_mark_sessions_indexed_job(job: _MarkSessionsIndexedJob) -> int:
-    """Bump ``search_version`` on a batch of sessions that just hit Tantivy.
+    """Bump the search version only for rows that still match the indexed documents."""
+    from twicc.search import mark_indexed_sessions
 
-    One ``UPDATE Session SET search_version = ? WHERE id IN (...)`` per job,
-    wrapped in ``transaction.atomic`` for consistency with every other apply
-    on this writer. Sessions that no longer exist (e.g. the row was deleted
-    between the indexer's ``_index_session`` and the DB writer's apply)
-    contribute 0 to the count — a transient miss, not an error. Returns the
-    number of rows actually updated so the producer can sanity-check the
-    batch volumetry in its logs if needed.
-    """
-    from django.conf import settings
-
-    from twicc.core.models import Session
-
-    if not job.session_ids:
-        return 0
     with transaction.atomic():
-        return Session.objects.filter(id__in=job.session_ids).update(
-            search_version=settings.CURRENT_SEARCH_VERSION
-        )
+        return mark_indexed_sessions(job.rows)

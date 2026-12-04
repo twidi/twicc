@@ -19,6 +19,7 @@ Schema fields:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import shutil
@@ -26,6 +27,7 @@ import threading
 from collections import defaultdict
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, NamedTuple
+from weakref import WeakValueDictionary
 
 import tantivy
 from tantivy import Filter, Occur, Query, TextAnalyzerBuilder, Tokenizer
@@ -335,6 +337,8 @@ def index_document(
         spawned_by_id: session_id of the session that spawned this one, or None.
         spawn_root_id: session_id of the root of this session's spawn tree, or None.
     """
+    from twicc.core.services.session_timeline import committed_session_project
+
     _check_writer()
 
     if timestamp is None:
@@ -359,6 +363,10 @@ def index_document(
     doc.add_text("spawn_root", spawn_root_id or "")
 
     with _writer_lock:
+        # A watcher slice can finish after the destination rebuild. That rebuild
+        # includes its committed items. Discard its obsolete incremental document.
+        if committed_session_project(session_id, project_id) != project_id:
+            return
         _emptied_sessions.discard(session_id)
         _deleted_uncommitted.discard(session_id)
         _writer.add_document(doc)
@@ -420,61 +428,103 @@ async def invalidate_sessions_search_version(session_ids: list[str]) -> None:
     )
 
 
-async def areindex_session(session_id: str) -> bool:
-    """Rebuild a session with durable retry intent and mark only committed work."""
-    import asyncio
+class _SessionRebuild:
+    """Serialize replacements, including workers finishing after cancellation."""
 
-    from asgiref.sync import sync_to_async
-    from django.conf import settings
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.generation = 0
 
-    from twicc.core.models import Session, SessionType
-    from twicc.core.serializers import session_compute_ready
-    from twicc.providers.db_writer import run_under_db_write_lock
 
-    await invalidate_sessions_search_version([session_id])
-    if not await asyncio.to_thread(reindex_session, session_id):
-        return False
+# Workers and pending DB jobs keep this state alive until the last rebuild is marked.
+_rebuilds: WeakValueDictionary[str, _SessionRebuild] = WeakValueDictionary()
+_rebuilds_lock = threading.Lock()
 
-    def mark_current():
-        session = Session.objects.filter(id=session_id, type=SessionType.SESSION).only("provider", "compute_version").first()
-        if session is not None and session_compute_ready(session):
-            Session.objects.filter(id=session_id).update(search_version=settings.CURRENT_SEARCH_VERSION)
 
-    await run_under_db_write_lock(lambda: sync_to_async(mark_current)())
-    return True
+class IndexedSession(NamedTuple):
+    session_id: str
+    project_id: str
+    provider: str
+    compute_version: int
+    rebuild: _SessionRebuild
+    generation: int
+
+
+def _reserve_rebuild(session_id):
+    with _rebuilds_lock:
+        state = _rebuilds.setdefault(session_id, _SessionRebuild())
+        state.generation += 1
+        return state, state.generation
+
+
+def _write_rebuild(session_id, state, generation):
+    with state.lock:
+        if state.generation == generation:
+            return _reindex_session(session_id, state, generation)
+        return None
 
 
 def reindex_session(session_id: str) -> bool:
-    """Full re-index of a session: delete all docs, re-add title + all messages, commit.
+    """Replace this session's search documents synchronously."""
+    return _write_rebuild(session_id, *_reserve_rebuild(session_id)) is not None
 
-    Used when a session title changes (rename, initial title set) to keep
-    the title document in sync. Also re-indexes all messages since
-    Tantivy only supports deleting by a single field (session_id), not
-    compound deletes (session_id + from_role).
 
-    Runtime callers use ``areindex_session`` to invalidate the DB marker first.
-    Returns whether a complete current session was committed.
-    """
+async def rebuild_session_documents(session_id: str) -> IndexedSession | None:
+    state, generation = _reserve_rebuild(session_id)
+    await invalidate_sessions_search_version([session_id])
+    return await asyncio.to_thread(_write_rebuild, session_id, state, generation)
+
+
+def mark_indexed_sessions(rows: list[IndexedSession]) -> int:
+    """Mark committed documents in the DB writer lease if their source still matches."""
+    from django.conf import settings
+    from django.db.models import Q
+
+    from twicc.core.models import Session, SessionType
+
+    groups = defaultdict(list)
+    for row in rows:
+        if row.rebuild.generation == row.generation:
+            groups[row.project_id, row.provider, row.compute_version].append(row.session_id)
+    if not groups:
+        return 0
+    condition = Q()
+    for (project, provider, version), ids in groups.items():
+        condition |= Q(project_id=project, provider=provider, compute_version=version, pk__in=ids)
+    return Session.objects.filter(condition, type=SessionType.SESSION).update(search_version=settings.CURRENT_SEARCH_VERSION)
+
+
+async def areindex_session(session_id: str) -> bool:
+    """Rebuild a session with durable retry intent and mark only committed work."""
+    from asgiref.sync import sync_to_async
+
+    from twicc.providers.db_writer import run_under_db_write_lock
+
+    row = await rebuild_session_documents(session_id)
+    if row is None:
+        return False
+    return bool(await run_under_db_write_lock(lambda: sync_to_async(mark_indexed_sessions)([row])))
+
+
+def _reindex_session(session_id: str, state: _SessionRebuild, generation: int) -> IndexedSession | None:
+    """Rebuild from the row read after acquiring this session's search writer lock."""
     from twicc.core.enums import ItemKind
     from twicc.core.models import Session, SessionItem, SessionType
     from twicc.core.serializers import session_compute_ready
     from twicc.providers.helpers import get_provider_helpers
 
-    _check_writer()
-    _check_index()
-
     try:
         session = Session.objects.get(id=session_id)
     except Session.DoesNotExist:
         logger.warning("reindex_session: session %s not found, skipping", session_id)
-        return False
+        return None
 
     # Delete all existing documents for this session
     delete_session_documents(session_id)
     if session.type != SessionType.SESSION or not session_compute_ready(session):
         commit()
         logger.debug("reindex_session: ineligible session %s removed and skipped", session_id)
-        return False
+        return None
 
     # Index title (if any)
     if session.title:
@@ -506,16 +556,17 @@ def reindex_session(session_id: str) -> bool:
 
     # The compute version can change while extraction runs. Fail closed by
     # deleting everything again before the commit when that happened.
-    fresh = Session.objects.filter(id=session_id).only("type", "provider", "compute_version").first()
-    if fresh is None or fresh.type != SessionType.SESSION or not session_compute_ready(fresh):
+    fresh = Session.objects.filter(id=session_id).only("type", "provider", "compute_version", "project_id").first()
+    if (fresh is None or fresh.project_id != session.project_id
+            or fresh.type != SessionType.SESSION or not session_compute_ready(fresh)):
         delete_session_documents(session_id)
         commit()
         logger.debug("reindex_session: session %s became obsolete and was removed", session_id)
-        return False
+        return None
 
     commit()
     logger.debug("reindex_session: session %s re-indexed", session_id)
-    return True
+    return IndexedSession(session_id, session.project_id, session.provider, session.compute_version, state, generation)
 
 
 # ---------------------------------------------------------------------------

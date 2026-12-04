@@ -85,6 +85,11 @@ def set_session_project_override(session_ids: Iterable[str], project_id: str) ->
     transaction.on_commit(committed)
 
 
+def committed_session_project(session_id: str, fallback: str) -> str:
+    """Resolve a writer's captured project without DB I/O after a move commits."""
+    return _session_project_overrides.get(session_id, fallback)
+
+
 def _current_project_overrides():
     # Django discards these callbacks on savepoint rollback. Newer moves take precedence.
     pending = [

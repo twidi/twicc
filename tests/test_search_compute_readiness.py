@@ -356,8 +356,8 @@ def test_cleanup_then_compute_rollback_schedules_missing_session(monkeypatch, tm
         original_index = indexing._index_session
 
         class Buffer:
-            async def add(self, session_id):
-                indexed.append(session_id)
+            async def add(self, row):
+                indexed.append(row.session_id)
 
         async def index_without_writer_queue(session_id, _buffer):
             await original_index(session_id, Buffer())
@@ -573,3 +573,81 @@ def test_session_documents_absent_never_waits_for_the_writer_lock():
     finally:
         release.set()
         holder.join(5)
+
+
+@pytest.mark.parametrize("during", ["sweep", "runtime", "buffered_mark"])
+def test_project_move_during_search_indexing(monkeypatch, tmp_path, during):
+    import threading
+
+    from tests.db_write_helpers import run_with_writer
+    from twicc import paths
+
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+    search.init_search_index()
+    source = _session("moving", settings.CLAUDE_CODE_COMPUTE_VERSION, "needlemove")
+    destination = Project.objects.create(id="destination")
+    entered, release = threading.Event(), threading.Event()
+    operation = "commit" if during == "runtime" else "delete_session_documents"
+    original = getattr(search, operation)
+
+    def pause_first(*args):
+        result = original(*args)
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return result
+
+    async def scenario():
+        buffer = indexing._MarkIndexedBuffer()
+        if during == "buffered_mark":
+            await indexing._index_session(source.id, buffer)
+        else:
+            monkeypatch.setattr(search, operation, pause_first)
+            worker = asyncio.create_task(search.areindex_session(source.id) if during == "runtime"
+                                         else indexing._index_session(source.id, buffer))
+            assert await asyncio.to_thread(entered.wait, 3)
+        await Session.objects.filter(id=source.id).aupdate(project=destination, search_version=None)
+        if during == "sweep":
+            replacement = asyncio.create_task(search.areindex_session(source.id))
+            await asyncio.wait([replacement], timeout=0.1)
+        release.set()
+        if during != "buffered_mark":
+            await worker
+        if during == "sweep":
+            await replacement
+        await buffer.drain()
+        if during != "sweep":
+            # A stop here must leave the next boot a durable retry.
+            assert (await Session.objects.aget(id=source.id)).search_version is None
+            await indexing._index_session(source.id, buffer)
+            await buffer.drain()
+
+    try:
+        run_with_writer(scenario)
+        source.refresh_from_db()
+        assert source.search_version == settings.CURRENT_SEARCH_VERSION
+        assert search.search("needlemove", project_id=destination.id).total_sessions == 1
+        assert search.search("needlemove", project_id="search-readiness-project").total_sessions == 0
+    finally:
+        release.set()
+        search.shutdown_search_index()
+
+
+def test_incremental_write_captured_before_move_cannot_restore_old_documents(monkeypatch, tmp_path):
+    from twicc import paths
+    from twicc.core.services.session_rehome import rehome_session_sync
+
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+    search.init_search_index()
+    source = _session("moving", settings.CLAUDE_CODE_COMPUTE_VERSION, "needlemove")
+    try:
+        rehome_session_sync(source.id, "destination")
+        assert run_with_direct_writes(lambda: search.areindex_session(source.id))
+
+        message = SearchMessage(1, "needlemove", "user", None)
+        run_with_direct_writes(lambda: BaseSessionsWatcher()._index_messages_for_search(source, (message,)))
+        assert search.search("needlemove", project_id="destination").total_sessions == 1
+        assert search.search("needlemove", project_id=source.project_id).total_sessions == 0
+        assert Session.objects.get(pk=source.id).search_version == settings.CURRENT_SEARCH_VERSION
+    finally:
+        search.shutdown_search_index()

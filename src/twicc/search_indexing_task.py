@@ -5,7 +5,7 @@ Walks every session whose ``search_version`` is outdated and feeds it
 into the global Tantivy index. The extraction of indexable text from
 ``SessionItem.content`` is provider-specific and therefore delegated to
 ``BaseProviderHelpers.get_indexable_messages`` — exactly the same path
-used by ``twicc.search.reindex_session`` for live re-indexes. Sessions
+used by ``twicc.search.rebuild_session_documents`` for live re-indexes. Sessions
 are processed in ``-mtime`` order so the user's most recent activity
 becomes searchable first.
 
@@ -42,10 +42,8 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 
 from twicc import search
-from twicc.core.enums import ItemKind
 from twicc.core.models import Session, SessionType
 from twicc.core.serializers import session_compute_ready
-from twicc.providers.helpers import get_provider_helpers
 from twicc.startup_progress import broadcast_startup_progress
 from twicc.thread_lanes import (
     ThreadLane,
@@ -144,13 +142,13 @@ class _MarkIndexedBuffer:
     MAX_AGE_SECONDS = 2.0
 
     def __init__(self) -> None:
-        self._items: list[str] = []
+        self._items: list[search.IndexedSession] = []
         self._flush_task: asyncio.Task | None = None
         self._pending_futures: list[asyncio.Future] = []
 
-    async def add(self, session_id: str) -> None:
+    async def add(self, row: search.IndexedSession) -> None:
         """Queue a session id for the next mark batch."""
-        self._items.append(session_id)
+        self._items.append(row)
         if len(self._items) >= self.MAX_SIZE:
             await self._flush_now()
         elif self._flush_task is None or self._flush_task.done():
@@ -210,7 +208,7 @@ class _MarkIndexedBuffer:
         self._pending_futures.append(future)
         try:
             enqueue_async_job(_MarkSessionsIndexedJob(
-                session_ids=batch,
+                rows=batch,
                 future=future,
                 provider=None,
             ))
@@ -545,76 +543,9 @@ async def _index_session(session_id: str, buffer: _MarkIndexedBuffer):
     sweep collapses into ``ceil(N / MAX_SIZE)`` batched DB writes routed
     via the DB writer instead of one direct write per session.
     """
-    session = await sync_to_async(Session.objects.get)(id=session_id)
-
-    await search.invalidate_sessions_search_version([session.id])
-
-    if session.type != SessionType.SESSION or not session_compute_ready(session):
-        await asyncio.to_thread(search.delete_session_documents, session.id)
-        await asyncio.to_thread(search.commit)
-        return
-
-    items = await sync_to_async(
-        lambda: list(
-            session.items.filter(
-                kind__in=[ItemKind.USER_MESSAGE, ItemKind.ASSISTANT_MESSAGE],
-            ).order_by("line_num")
-        )
-    )()
-
-    from twicc.core.content_storage.readers import aload_current
-
-    await aload_current(items)
-    helpers = get_provider_helpers(session.provider)
-
-    # Delete existing documents for this session (re-indexing case)
-    await asyncio.to_thread(search.delete_session_documents, session.id)
-
-    # Index session title (if any)
-    if session.title:
-        await asyncio.to_thread(
-            search.index_document,
-            session.id,
-            session.project_id,
-            0,  # line_num 0 = title document
-            session.title,
-            "title",
-            session.created_at,
-            session.archived,
-            hidden=session.hidden,
-            spawned_by_id=session.spawned_by_id,
-            spawn_root_id=session.spawn_root_id,
-        )
-
-    # Provider extracts the text + role; we just pipe it into the index.
-    for msg in helpers.get_indexable_messages(items):
-        await asyncio.to_thread(
-            search.index_document,
-            session.id,
-            session.project_id,
-            msg.line_num,
-            msg.text,
-            msg.from_role,
-            msg.timestamp,
-            session.archived,
-            hidden=session.hidden,
-            spawned_by_id=session.spawned_by_id,
-            spawn_root_id=session.spawn_root_id,
-        )
-
-    fresh = await sync_to_async(
-        lambda: Session.objects.filter(id=session.id).only("type", "provider", "compute_version").first()
-    )()
-    if fresh is None or fresh.type != SessionType.SESSION or not session_compute_ready(fresh):
-        await asyncio.to_thread(search.delete_session_documents, session.id)
-        await asyncio.to_thread(search.commit)
-        return
-
-    # Commit after each session
-    await asyncio.to_thread(search.commit)
-
-    # Mark the session as indexed via the DB writer (batched).
-    await buffer.add(session.id)
+    row = await search.rebuild_session_documents(session_id)
+    if row is not None:
+        await buffer.add(row)
 
 
 def stop_search_index_task():
