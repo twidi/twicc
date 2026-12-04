@@ -10,6 +10,11 @@
  *
  * Purely presentational — the logic lives in composables/useChatNavigation.js.
  */
+import topSvg from '../../../../public/icons/chat-top.svg?raw'
+import bottomSvg from '../../../../public/icons/chat-bottom.svg?raw'
+
+const topIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(topSvg)}`
+const bottomIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(bottomSvg)}`
 
 const props = defineProps({
     canGoTop: { type: Boolean, default: false },
@@ -48,7 +53,7 @@ function onWheel(event) {
                 :disabled="!canGoTop"
                 @click="emit('top')"
             >
-                <wa-icon name="angles-up"></wa-icon>
+                <wa-icon :src="topIcon"></wa-icon>
             </wa-button>
             <wa-button
                 size="small"
@@ -58,7 +63,7 @@ function onWheel(event) {
                 :disabled="!canGoPrev"
                 @click="emit('prev')"
             >
-                <wa-icon name="chevron-up"></wa-icon>
+                <wa-icon name="angles-up"></wa-icon>
             </wa-button>
             <wa-button
                 size="small"
@@ -68,7 +73,7 @@ function onWheel(event) {
                 :disabled="!canGoNext"
                 @click="emit('next')"
             >
-                <wa-icon name="chevron-down"></wa-icon>
+                <wa-icon name="angles-down"></wa-icon>
             </wa-button>
             <wa-button
                 size="small"
@@ -78,7 +83,7 @@ function onWheel(event) {
                 :disabled="!canGoBottom"
                 @click="emit('bottom')"
             >
-                <wa-icon name="angles-down"></wa-icon>
+                <wa-icon :src="bottomIcon"></wa-icon>
             </wa-button>
         </wa-button-group>
     </div>

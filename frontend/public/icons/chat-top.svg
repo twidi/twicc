@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" fill="currentColor">
+    <!-- Adapted from Font Awesome Free 6.7.2 angles-up by Fonticons, Inc. (CC BY 4.0, https://fontawesome.com/license/free). Replaces the top chevron with a bar and trims the horizontal padding. -->
+    <rect y="112" width="384" height="64" rx="32"/>
+    <path transform="translate(-32 0)" d="M406.6 393.4l-160-160c-12.5-12.5-32.8-12.5-45.3 0l-160 160c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L224 301.3 361.4 438.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3z"/>
+</svg>
