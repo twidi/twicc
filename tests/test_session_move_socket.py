@@ -386,12 +386,13 @@ async def test_cached_result_expiry_never_reuses_operation_id(setup, tabs):
     assert s.adapter.move_session.await_count == 1
 
 
-async def test_cancel_before_slow_receipt_write_finishes(setup, tabs, monkeypatch):
+@pytest.mark.parametrize("stop", ["cancel", "disconnect"])
+async def test_duplicate_start_before_slow_receipt_write_finishes(setup, tabs, monkeypatch, stop):
     import threading
     from twicc.core.services import session_move_socket
 
     s = setup
-    a, _ = tabs
+    a, b = tabs
     registering, finish = threading.Event(), threading.Event()
     real = session_move_socket._receipt
 
@@ -403,15 +404,30 @@ async def test_cancel_before_slow_receipt_write_finishes(setup, tabs, monkeypatc
 
     monkeypatch.setattr(session_move_socket, "_receipt", blocked)
     token = await a.preview(s.dst.pk)
-    start = asyncio.create_task(a.send("start", "op", preview_id=token, after_turn=False, receipt=secrets.token_hex(32)))
+    proof = secrets.token_hex(32)
+    fields = {"preview_id": token, "after_turn": False, "receipt": proof}
+    start = asyncio.create_task(a.send("start", "op", **fields))
     try:
         assert await asyncio.to_thread(registering.wait, 2)
         await asyncio.wait_for(asyncio.shield(start), 0.5)
-        await a.send("cancel", "op")
+        await a.result("waiting")
+        async with asyncio.timeout(0.5):
+            await a.send("start", "op", **fields)
+            assert (await a.result())["phase"] == "waiting"
+            await a.send("start", "op", **(fields | {"receipt": secrets.token_hex(32)}))
+            assert (await a.result())["code"] == "invalid_move"
+            await a.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+            assert (await a.result())["phase"] == "waiting"
+            if stop == "cancel":
+                await a.send("cancel", "op")
+            else:
+                await a.ws.disconnect(1000)
     finally:
         finish.set()
         await start
-    await a.result("cancelled")
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await b.send("status", "op", destination_id=s.dst.pk, receipt=proof)
+    assert (await b.result())["phase"] == "cancelled"
     s.adapter.move_session.assert_not_awaited()
 
 
@@ -433,3 +449,45 @@ async def test_expired_preview_and_challenge_cannot_write(setup, tabs, monkeypat
                  after_turn=False, receipt=secrets.token_hex(32))
     assert (await a.result())["code"] == "invalid_challenge"
     assert s.adapter.move_session.await_count == 1
+
+
+async def test_long_codex_project_id_round_trip(setup, tabs, tmp_path):
+    s = setup
+    a, b = tabs
+    await Session.objects.filter(pk=s.sid).aupdate(provider="codex")
+    parent = tmp_path / ("directory" * 16)
+    parent.mkdir()
+    target = await sync_to_async(project)(parent / ("subdirectory" * 12), trust=True, trust_imported=True)
+    assert len(target.pk) > 255
+    await a.send("targets", "targets")
+    assert target.pk in (await a.result())["target_ids"]
+    await a.send("preview", "lookup", destination_id=target.pk)
+    preview = await a.result()
+    assert preview["phase"] == "preview"
+    proof = secrets.token_hex(32)
+
+    async def apply(*args, **kwargs):
+        await sync_to_async(session_rehome.rehome_session_sync)(s.sid, target.pk)
+        return ProviderMoveResult("applied")
+
+    s.adapter.move_session.side_effect = apply
+    s.adapter.locate_session.return_value = "destination"
+    await a.send("start", "op", preview_id=preview["preview_id"], receipt=proof, after_turn=False)
+    assert (await a.result("succeeded"))["destination_id"] == target.pk
+    moves._operations.clear()
+    await b.send("status", "op", destination_id=target.pk, receipt=proof)
+    assert (await b.result())["phase"] == "succeeded"
+    assert s.adapter.move_session.await_count == 1
+
+
+async def test_provider_busy_refreshes_preview_when_local_agent_is_idle(setup, tabs):
+    s = setup
+    a, _ = tabs
+    s.live[0] = SimpleNamespace(state=AgentState.USER_TURN)
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    token = await a.preview(s.dst.pk)
+    await a.send("start", "op", preview_id=token, receipt=secrets.token_hex(32), after_turn=False)
+    changed = await a.result("changed")
+    assert changed["code"] == "move_busy"
+    assert changed["preview"]["preview_id"] != token
+    assert changed["preview"]["busy"] is False

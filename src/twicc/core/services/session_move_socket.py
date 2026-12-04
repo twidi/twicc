@@ -25,7 +25,6 @@ from twicc.paths import get_db_dir
 CREDENTIAL_SECONDS = 600
 RECEIPT_SECONDS = 30 * 24 * 3600
 MAX_RECEIPTS = 16384
-_admissions: dict[str, asyncio.Event] = {}
 FIELDS = {
     "targets": set(), "preview": {"destination_id"},
     "start": {"preview_id", "receipt", "edit", "after_turn", "challenge_id"},
@@ -48,8 +47,15 @@ def _error(code, phase="failed"):
     return {"phase": phase, "settled": True, "code": code, "ui_message": ui_message("backend.sessionMove." + key)}
 
 
-def _id(value):
-    if not isinstance(value, str) or not 1 <= len(value) <= 255 or not value.isprintable():
+def _identifier(value):
+    if not isinstance(value, str) or not value or not value.isprintable():
+        raise moves.MoveError("invalid_move")
+    return value
+
+
+def _wire_id(value):
+    value = _identifier(value)
+    if len(value) > 255:
         raise moves.MoveError("invalid_move")
     return value
 
@@ -67,6 +73,14 @@ class Binding(NamedTuple):
     destination: str
     owner: str
     digest: bytes
+
+
+class Admission(NamedTuple):
+    binding: Binding
+    registered: asyncio.Event
+
+
+_admissions: dict[str, Admission] = {}
 
 
 def _receipt(request, binding=None):
@@ -246,8 +260,9 @@ class MoveSocket:
             while self.pending:
                 session, request, phase = key = next(iter(self.pending))
                 body, owner = self.pending.pop(key)
-                if (owner and phase == "changed" and body.get("code") in ("move_changed", "move_busy")
-                        and self.selected == (session, body["destination_id"]) and _busy(session)
+                code = body.get("code")
+                if (owner and phase == "changed" and (code == "move_busy" or (code == "move_changed" and _busy(session)))
+                        and self.selected == (session, body["destination_id"])
                         and await _visible(session).aexists()):
                     try:
                         body["preview"] = await self.preview(session, request, body["destination_id"])
@@ -277,8 +292,8 @@ class MoveSocket:
     async def handle(self, frame):
         session = request = ""
         try:
-            session = _id(frame.get("session_id"))
-            request = _id(frame.get("request_id"))
+            session = _wire_id(frame.get("session_id"))
+            request = _wire_id(frame.get("request_id"))
             action = frame["type"].removeprefix("session_move_")
             if action not in FIELDS or set(frame) - FIELDS[action] - {"type", "session_id", "request_id"}:
                 raise moves.MoveError("invalid_move")
@@ -298,11 +313,11 @@ class MoveSocket:
             return {"phase": "targets", "source_id": targets.source_id, "provider": targets.provider,
                     "target_ids": list(targets.target_ids), "held_sends": gate.held_sends(session)}
         if action == "preview":
-            return await self.preview(session, request, _id(frame.get("destination_id")))
+            return await self.preview(session, request, _identifier(frame.get("destination_id")))
         if action == "status":
             return await self.status(frame, session, request)
         if action == "release_send":
-            await gate.send_here(session, _id(frame.get("ticket_id")), _id(frame.get("project_id")))
+            await gate.send_here(session, _wire_id(frame.get("ticket_id")), _identifier(frame.get("project_id")))
             return {"phase": "released", "held_sends": gate.held_sends(session)}
         if action == "cancel":
             op = moves.get_move(self.owner, request)
@@ -321,12 +336,17 @@ class MoveSocket:
             self.feeds.add(op.on_change)
             op.on_change.listeners.add(self)
 
-    async def status(self, frame, session, request):
-        destination = _id(frame.get("destination_id"))
-        digest = _digest(frame)
+    async def binding(self, request):
         if pending := _admissions.get(request):
-            await pending.wait()
-        binding = await asyncio.to_thread(_receipt, request)
+            if pending.binding.owner == self.owner:
+                return pending.binding
+            await pending.registered.wait()
+        return await asyncio.to_thread(_receipt, request)
+
+    async def status(self, frame, session, request):
+        destination = _identifier(frame.get("destination_id"))
+        digest = _digest(frame)
+        binding = await self.binding(request)
         if (not binding or not hmac.compare_digest(binding.digest, digest)
                 or (binding.session, binding.destination) != (session, destination)):
             raise moves.MoveError("invalid_move")
@@ -359,16 +379,14 @@ class MoveSocket:
         digest = _digest(frame)
         existing = moves.get_move(self.owner, request)
         if existing:
-            if pending := _admissions.get(request):
-                await pending.wait()
-            binding = await asyncio.to_thread(_receipt, request)
+            binding = await self.binding(request)
             if not binding or binding.session != session or not hmac.compare_digest(binding.digest, digest):
                 raise moves.MoveError("invalid_move")
             return self.snapshot(existing)
         feed = Feed()
         if action == "reconcile":
             from twicc.providers.claude_code.agent.move_recovery import read_move_target
-            destination = _id(frame.get("destination_id"))
+            destination = _identifier(frame.get("destination_id"))
             offer = self.policy_offer
             if (not offer or offer.expires <= time.monotonic() or frame.get("reconciliation_id") != offer.token
                     or frame.get("confirm_policy") is not True or gate.unconfirmed_destination(session) != destination
@@ -397,7 +415,8 @@ class MoveSocket:
         binding = Binding(session, target.source_id, target.destination_id, self.owner, digest)
         if await asyncio.to_thread(_receipt, request) or request in _admissions:
             raise moves.MoveError("invalid_move")
-        registered = _admissions[request] = asyncio.Event()
+        registered = asyncio.Event()
+        _admissions[request] = Admission(binding, registered)
 
         async def register():
             try:
