@@ -244,3 +244,23 @@ async def test_unproven_root_cannot_prove_a_child_move(watcher, root_state):
     await event(watcher, f'b/{SIDE}')
     sub = await Session.objects.aget(pk='abc')
     assert (sub.file_path, sub.last_line) == (f'a/{SIDE}', 1)
+
+
+@pytest.mark.parametrize("destination_root", ["copy", "moved", "absent", "truncated"])
+async def test_new_child_under_foreign_folder_uses_root_proof(watcher, destination_root):
+    root = watcher.projects_dir / "b/s.jsonl"
+    if destination_root == "copy":
+        shutil.copyfile(watcher.projects_dir / "a/s.jsonl", root)
+    elif destination_root in ("moved", "truncated"):
+        move(watcher)
+        if destination_root == "truncated":
+            root.write_text("{}\n")
+    child = watcher.projects_dir / "b" / SIDE
+    append(child)
+    await asyncio.wait_for(watcher.process_path(child), 5)
+    row = await Session.objects.filter(pk="abc").afirst()
+    if destination_root in ("copy", "truncated"):
+        assert row is None
+    else:
+        assert (row.parent_session_id, row.project_id, row.file_path, row.last_line) == ("s", "a", f"b/{SIDE}", 1)
+    await assert_root("a")

@@ -1170,6 +1170,9 @@ class BaseSessionsWatcher:
         session = locked.session
 
         if session is None:
+            row_project_id = await self._new_row_project_id(parsed, parent_session)
+            if row_project_id is None:
+                return self._discard_source(path)
             # For new sessions, check that the file has content BEFORE creating
             # the Project row, so an empty-file event doesn't leave a project
             # (and later a session) row with nothing behind it.
@@ -1181,7 +1184,7 @@ class BaseSessionsWatcher:
             # ``project_added`` on creation. Auto-add is deferred until after
             # ``sync_session_slice`` has resolved the directory from
             # the JSONL body — see the explicit call at the end of this method.
-            project, project_created = await register_project(self._new_row_project_id(parsed, parent_session))
+            project, project_created = await register_project(row_project_id)
 
             # The directory may not be resolvable on THIS event: recent Claude
             # CLI session files open with header lines (``last-prompt``, ``mode``,
@@ -1561,8 +1564,15 @@ class BaseSessionsWatcher:
     def _ignores_delete(self, session: Session, parsed: ParsedSessionFile) -> bool:
         return False
 
-    def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
+    async def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str | None:
         return parsed.project_id
+
+    def _discard_source(self, path: Path) -> SessionChangeResult:
+        self._replaced_paths.discard(path)
+        snapshot = self._sources.get(path)
+        if snapshot is None:
+            return SessionChangeResult('drained')
+        return SessionChangeResult('drained', self._queue.source_generation(path), snapshot.end_offset)
 
     def _ignores_source(self, path: Path) -> bool:
         """Whether the provider identified this path as unrelated to the stored transcript."""
@@ -1618,11 +1628,7 @@ class BaseSessionsWatcher:
         if change_type != Change.deleted:
             session = await self._existing_session(path, parsed)
             if self._ignores_source(path):
-                self._replaced_paths.discard(path)
-                snapshot = self._sources.get(path)
-                if snapshot is None:
-                    return SessionChangeResult('drained')
-                return SessionChangeResult('drained', self._queue.source_generation(path), snapshot.end_offset)
+                return self._discard_source(path)
             if session is not None and session.last_offset:
                 stat_path = read_path if read_path is not None else path
                 size = self._source_size_read_with(path, session, stat_path)

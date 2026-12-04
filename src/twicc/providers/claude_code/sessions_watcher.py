@@ -13,6 +13,7 @@ import hashlib
 import logging
 import re
 from pathlib import Path
+from stat import S_ISREG
 
 import orjson
 from django.db import transaction
@@ -351,8 +352,15 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
     def _ignores_delete(self, session: Session, parsed: ParsedSessionFile) -> bool:
         return session.file_path != parsed.file_path
 
-    def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
-        return parent_session.project_id if parent_session is not None else parsed.project_id
+    async def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str | None:
+        if parent_session is None:
+            return parsed.project_id
+        if parent_session.project_id != parsed.project_id:
+            root = self.projects_dir / parsed.project_id / f"{parent_session.id}.jsonl"
+            if not await asyncio.to_thread(self._root_allows_sidecar, root, parent_session.file_path,
+                                           parent_session.last_offset, allow_missing=True):
+                return None
+        return parent_session.project_id
 
     def _ignores_source(self, path: Path) -> bool:
         if self._relocations.get(path) == "copy":
@@ -365,17 +373,19 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             return False
         root = self.projects_dir / parsed.project_id / f"{parsed.parent_session_id}.jsonl"
         parent = Session.objects.filter(pk=session.parent_session_id).values_list("file_path", "last_offset").first()
-        if parent is None or not root.is_file():
-            return False
-        recorded = self.projects_dir / parent[0]
-        if recorded == root:
-            return True
-        # A child event can arrive before D1. A copied or truncated root
-        # cannot establish the move on its behalf.
+        return parent is not None and self._root_allows_sidecar(root, *parent, allow_missing=False)
+
+    def _root_allows_sidecar(self, root: Path, recorded_path: str, offset: int, *, allow_missing: bool) -> bool:
         try:
-            return not recorded.exists() and root.stat().st_size >= parent[1]
+            stat = root.stat()
         except FileNotFoundError:
+            # A new child can appear before its root file. An existing child
+            # needs proof before it can abandon its recorded path.
+            return allow_missing
+        if not S_ISREG(stat.st_mode):
             return False
+        recorded = self.projects_dir / recorded_path
+        return recorded == root or (not recorded.exists() and stat.st_size >= offset)
 
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         session = await super()._existing_session(path, parsed)
