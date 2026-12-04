@@ -463,3 +463,38 @@ test('the clamp undo does nothing once the setting is turned off', async () => {
     assert.equal(env.log.length, 0)
     assert.equal(env.s.scrollTop, 650)
 })
+
+test('a hide during the settle reports hidden, keeps the anchor live and not applied', async () => {
+    for (const hide of [s => { s.suspended = true }, s => { s.clientHeight = 0 }]) {
+        const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
+        // The real scrollToKey gives up (returns false) when the scroller suspends mid-settle.
+        env.scroller.scrollToKey = async () => { hide(env.s); return false }
+        assert.equal(await env.sa.apply(), 'hidden')
+        assert.equal(env.sa.isApplied(), false, 'the next placement re-applies')
+        assert.equal(env.sa.isApplying(), false)
+        assert.ok(env.sa.anchor.value, 'the anchor stays live')
+        assert.equal(env.log.some(([name]) => name === 'setScrollTop'), false)
+    }
+    // A visible scroller that cannot reach the row still reports it missing.
+    const missing = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
+    missing.scroller.scrollToKey = async () => false
+    assert.equal(await missing.sa.apply(), 'missing')
+})
+
+test('writeKeepingApplied: a list write keeps the applied state, and never creates it', async () => {
+    const env = await appliedEnv()
+    env.sa.writeKeepingApplied(() => env.scroller.setScrollTop(900))
+    assert.equal(env.s.scrollTop, 900)
+    assert.equal(env.sa.scrolledSinceApply(), false, 'not a user scroll')
+    // The same write without it counts as scrolled.
+    env.scroller.setScrollTop(800)
+    assert.equal(env.sa.scrolledSinceApply(), true)
+    // Already scrolled: the write does not reset it.
+    env.sa.writeKeepingApplied(() => env.scroller.setScrollTop(700))
+    assert.equal(env.sa.scrolledSinceApply(), true)
+    // No scroller: the write still runs.
+    const detached = setup({ attach: false })
+    let ran = false
+    detached.sa.writeKeepingApplied(() => { ran = true })
+    assert.equal(ran, true)
+})

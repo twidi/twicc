@@ -8,6 +8,8 @@
  * - `captureRows()` / `restoreRows()`: keep the view in place across a rows change.
  * - `onScroll()`: undoes a browser clamp (content shrink, viewport growth) and records the
  *   resting position.
+ * - `writeKeepingApplied(write)`: runs a programmatic scroll write of the list without
+ *   counting it as a user scroll since the apply.
  *
  * Values exposed by VirtualScroller arrive unwrapped through Vue's expose proxy: read
  * `scrollerRef.value?.totalHeight` (etc.) as plain values, never `.value` on them. The
@@ -96,7 +98,10 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         return applying
     }
 
-    /** A write of the composable keeps the "not scrolled since apply" state, never creates it. */
+    /**
+     * A write keeps the "not scrolled since apply" state, never creates it. Exposed as
+     * `writeKeepingApplied(write)` for the list's own position restores (streaming swap).
+     */
     function writeKeepingApplied(scroller, write) {
         const kept = !scrolledSinceApply()
         write()
@@ -127,7 +132,15 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
             // The store may have followed the anchor (bubble -> real line) meanwhile, or ended it.
             if (anchor.value?.seq !== current.seq) return 'missing'
             const userRevision = scroller.getUserScrollRevision()
-            if (!await scroller.scrollToKey(anchor.value.rowLineNum, { align: 'start' })) return 'missing'
+            if (!await scroller.scrollToKey(anchor.value.rowLineNum, { align: 'start' })) {
+                // Hidden during the settle (tab hide, KeepAlive deactivation): the row is not
+                // missing, the anchor stays live and not applied, so the next placement re-applies.
+                if (isHidden(scrollerRef.value)) {
+                    appliedSeq = null
+                    return 'hidden'
+                }
+                return 'missing'
+            }
             if (anchor.value?.seq !== current.seq) return 'missing'
             if (scroller.getUserScrollRevision() !== userRevision) {
                 // The user scrolled during the settle: never undo it. The anchor stays applied,
@@ -254,5 +267,10 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         scrolledSinceApply,
         isApplied,
         isApplying,
+        writeKeepingApplied: write => {
+            const scroller = scrollerRef.value
+            if (scroller) writeKeepingApplied(scroller, write)
+            else write()
+        },
     }
 }

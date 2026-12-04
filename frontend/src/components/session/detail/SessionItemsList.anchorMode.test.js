@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { ref } from 'vue'
 
 const source = readFileSync(new URL('./SessionItemsList.vue', import.meta.url), 'utf8')
 
@@ -96,6 +97,8 @@ test('a send applies the anchor after stopping every bottom-follow operation', (
 
 test('a send made while the list is inactive is applied on return', () => {
     const body = functionSource('handlePostResume')
+    assert.match(body, /followsBottom\(\)\s+&& itemCountAtDeactivation !== null/,
+        'the setting turned on while inactive never follows the bottom on return')
     assert.match(body, /sendAnchor\.onResume\(\)/)
     assert.match(body, /anchorMode\.value && !sendAnchor\.isApplying\(\) && sendAnchor\.anchor\.value && !sendAnchor\.isApplied\(\)/)
     assert.match(body, /placeAtBottomOrAnchor\(\)/)
@@ -135,4 +138,80 @@ test('the event transaction is skipped in anchor mode', () => {
 
 test('an unmounted main list ends its anchor', () => {
     assert.ok(source.includes('onBeforeUnmount(() => { if (!props.parentSessionId) store.endSendAnchor(props.sessionId) })'))
+})
+
+test('the streaming swap restore keeps the anchor applied in anchor mode', () => {
+    const hook = blockFrom("if (name !== '_retireStreamingBlocks') return", '\n})')
+    assert.ok(hook.includes('if (anchorMode.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))'))
+    assert.equal(hook.split('setScrollTop(').length - 1, 2, 'no other write in the swap restore')
+})
+
+// placeAtBottomOrAnchor, run from the real source with fakes.
+function placement({ anchor = { seq: 1 }, applied = false, scrolled = false, applying = false, result = true, during } = {}) {
+    const calls = []
+    const anchorRef = ref(anchor)
+    const sendAnchor = {
+        anchor: anchorRef,
+        isApplying: () => applying,
+        isApplied: () => applied,
+        scrolledSinceApply: () => scrolled,
+        apply: async () => { calls.push('apply'); during?.(anchorRef); return result },
+    }
+    const deps = {
+        sendAnchor, isInitialScrolling: ref(true), props: { sessionId: 's' },
+        store: { endSendAnchor: id => { calls.push(`end ${id}`); anchorRef.value = null } },
+        scrollToBottomUntilStable: async options => calls.push(['bottom', options]),
+    }
+    const api = new Function(...Object.keys(deps), `let pendingScrollToBottom = null
+        ${functionSource('placeAtBottomOrAnchor')}
+        return { place: placeAtBottomOrAnchor, pending: () => pendingScrollToBottom }`)(...Object.values(deps))
+    return { ...api, calls, isInitialScrolling: deps.isInitialScrolling }
+}
+
+test('placeAtBottomOrAnchor: no anchor places at the bottom', async () => {
+    const v = placement({ anchor: null })
+    await v.place({ isInitial: true })
+    assert.deepEqual(v.calls, [['bottom', { isInitial: true }]])
+})
+
+test('placeAtBottomOrAnchor: an apply in flight owns the placement and the reveal', async () => {
+    const v = placement({ applying: true, applied: true, scrolled: true })
+    await v.place({ isInitial: true })
+    assert.deepEqual(v.calls, [])
+    assert.equal(v.isInitialScrolling.value, true)
+})
+
+test('placeAtBottomOrAnchor: an anchor scrolled away from stays put and ends the reveal', async () => {
+    const v = placement({ applied: true, scrolled: true })
+    await v.place({ isInitial: true })
+    assert.deepEqual(v.calls, [])
+    assert.equal(v.isInitialScrolling.value, false)
+})
+
+test('placeAtBottomOrAnchor: an applied anchor ends the reveal', async () => {
+    const v = placement({ result: true })
+    await v.place()
+    assert.deepEqual(v.calls, ['apply'])
+    assert.equal(v.isInitialScrolling.value, false)
+})
+
+test('placeAtBottomOrAnchor: a hidden panel defers the placement and keeps the anchor', async () => {
+    const v = placement({ result: 'hidden' })
+    v.isInitialScrolling.value = false
+    await v.place({ isInitial: true })
+    assert.deepEqual(v.calls, ['apply'])
+    assert.deepEqual(v.pending(), { isInitial: true })
+    assert.equal(v.isInitialScrolling.value, true, 'the list stays hidden until the anchor applies')
+})
+
+test('placeAtBottomOrAnchor: a missing row ends the anchor, then places at the bottom', async () => {
+    const v = placement({ result: 'missing' })
+    await v.place({ isInitial: true })
+    assert.deepEqual(v.calls, ['apply', 'end s', ['bottom', { isInitial: true }]])
+})
+
+test('placeAtBottomOrAnchor: a superseded apply leaves the newer anchor alone', async () => {
+    const v = placement({ result: 'missing', during: anchor => { anchor.value = { seq: 2 } } })
+    await v.place()
+    assert.deepEqual(v.calls, ['apply'], 'neither ends the new anchor nor scrolls')
 })

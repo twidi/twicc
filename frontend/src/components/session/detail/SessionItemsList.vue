@@ -846,7 +846,8 @@ function handlePostResume() {
     sendAnchor.onResume()
 
     if (
-        itemCountAtDeactivation !== null
+        followsBottom()
+        && itemCountAtDeactivation !== null
         && visualItems.value?.length > itemCountAtDeactivation
         && wasNearBottomAtDeactivation
         && scrollIntentAtDeactivation === scrollIntent
@@ -1360,7 +1361,9 @@ store.$onAction(({ name, args, after }) => {
             for (let frame = 0; frame < STREAM_SWAP_HOLD_FRAMES; frame++) {
                 if (seq !== streamSwapSeq) return
                 if (userTookOver) break
-                scroller.setScrollTop(saved)
+                // Anchor mode: a list restore, not a user scroll since the anchor applied.
+                if (anchorMode.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))
+                else scroller.setScrollTop(saved)
                 await nextFrame()
             }
             streamSwapSavedScrollTop = null
@@ -1445,6 +1448,7 @@ function scrollToBottomUntilStable(options = {}) {
  * Place the view at the bottom, unless a live send anchor takes the placement (spec §B2:
  * a live anchor beats every placement at the bottom).
  *
+ * - Being applied: the running apply places the view.
  * - Applied, then scrolled away by the user: the view stays where the user left it.
  * - Live: apply it. Hidden panel: defer it to onScrollerBecameVisible, keeping the anchor.
  *   Anchored row missing: end the anchor, then place at the bottom.
@@ -1456,6 +1460,8 @@ function scrollToBottomUntilStable(options = {}) {
 async function placeAtBottomOrAnchor(options = {}) {
     const anchor = sendAnchor.anchor.value
     if (anchor) {
+        // An apply in flight owns the placement (and the reveal it ends).
+        if (sendAnchor.isApplying()) return
         if (sendAnchor.isApplied() && sendAnchor.scrolledSinceApply()) {
             // End the reveal like scrollToEdgeUntilStable: unconditionally (see there).
             isInitialScrolling.value = false
