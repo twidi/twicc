@@ -63,7 +63,7 @@
               ]
             ],
             [
-              "codex-agent-runs-project",
+              "-tmp-codex-agent-runs",
               "claude_code",
               "2026-09-27",
               [
@@ -526,7 +526,7 @@
               ]
             ],
             [
-              "codex-agent-runs-project",
+              "-tmp-codex-agent-runs",
               "claude_code",
               "2026-09-27",
               [
@@ -979,7 +979,7 @@
               []
             ],
             [
-              "codex-agent-runs-project",
+              "-tmp-codex-agent-runs",
               "claude_code",
               "2026-09-27",
               []
@@ -1277,7 +1277,7 @@
               ]
             ],
             [
-              "codex-agent-runs-project",
+              "-tmp-codex-agent-runs",
               "claude_code",
               "2026-09-27",
               [

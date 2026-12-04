@@ -199,7 +199,7 @@ def compute_project_stale(directory: str | None) -> bool:
     return directory is not None and not os.path.isdir(directory)
 
 
-def ensure_project_directory(project_id: str, cwd: str) -> None:
+def ensure_project_directory(project_id: str, cwd: str, *, current_project: Project | None = None) -> None:
     """
     Ensure the project's directory is set and up-to-date.
 
@@ -215,11 +215,10 @@ def ensure_project_directory(project_id: str, cwd: str) -> None:
     if not cwd_encodes_to_project(cwd, project_id):
         return
 
-    # Load project into cache if not present. Compare with the value read or
-    # filled here, never with a second lookup in the global: a reload can
-    # rebind it in between, and the new map may lack the key.
+    # A re-home supplies the loaded destination row. Its directory can differ
+    # from the cached value until the transaction commits.
     try:
-        directory = _project_directories[project_id]
+        directory = current_project.directory if current_project is not None else _project_directories[project_id]
     except KeyError:
         try:
             directory = Project.objects.values_list('directory', flat=True).get(id=project_id)

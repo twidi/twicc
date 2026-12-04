@@ -478,7 +478,7 @@ def initialize_compute_session(session_id):
 
 
 _TARGET_FIELDS = ('storage_incarnation', 'history_epoch', 'last_offset', 'last_line', 'type', 'parent_session_id',
-                  *COLD_FIELDS)
+                  'project_id', *COLD_FIELDS)
 
 
 def _native_ancestry(session_id, *, metadata=None):
@@ -567,7 +567,7 @@ def validate_compute_application(operation):
 def _validate_observation(observation, expected_epoch, *, reject_current=False):
     # Reuse one fresh native-tree read for the target, ancestry, root, and
     # lifecycle fences. No row survives this validation call.
-    extra = ('history_epoch', 'last_offset', 'last_line')
+    extra = ('history_epoch', 'last_offset', 'last_line', 'project_id')
     if reject_current:
         extra += ('provider', 'compute_version')
     metadata = load_native_metadata([observation.session_id], extra_fields=extra)
@@ -610,6 +610,8 @@ def begin_compute_application(msg, *, progressive_facts=False):
         BaseSessionCompute.validate_item_fields(msg.get('item_fields', ()))
         initialize_compute_session(msg['session_id'])
         session = Session.objects.get(pk=msg['session_id'])
+        if msg.get('project_id') is not None and session.project_id != msg['project_id']:
+            raise SupersededStorageResult('superseded')
         upper_line = msg.get('observed_upper_line')
         if upper_line is None:
             upper_line = max(session.last_line,

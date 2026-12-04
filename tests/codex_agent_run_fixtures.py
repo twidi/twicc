@@ -23,7 +23,7 @@ import orjson
 
 T0 = datetime(2026, 9, 27, 10, tzinfo=UTC)
 
-PROJECT_ID = "codex-agent-runs-project"
+PROJECT_ID = "-tmp-codex-agent-runs"
 ROOT = "019f0000-0000-7000-8000-00000000r00t"
 AGENT_A = "019f0000-0000-7000-8000-0000000000a1"
 AGENT_B = "019f0000-0000-7000-8000-0000000000b2"

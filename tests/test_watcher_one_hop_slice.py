@@ -206,26 +206,10 @@ def test_a_failed_slice_raises_before_any_follow_up(known_session, monkeypatch):
     assert calls == []
 
 
-def test_a_known_session_whose_project_row_is_missing_announces_it_before_its_slice(known_session, monkeypatch):
-    """The rare case: the project row is created by this event. It is announced before the slice runs."""
+def test_a_known_session_ignores_the_project_of_its_path(known_session, monkeypatch):
     hops = Hops(monkeypatch)
     sent = []
-    order = []
-    original_slice = watcher_module._sync_live_session_items
-
-    def slice_(*args, **kwargs):
-        order.append("slice")
-        return original_slice(*args, **kwargs)
-
-    slice_.__name__ = "_sync_live_session_items"
-    monkeypatch.setattr(watcher_module, "_sync_live_session_items", slice_)
     known_session.parsed.project_id = "-tmp-one-hop-other"
-
-    async def announce(project):
-        order.append(("project_added", project.id))
-
-    from twicc import projects
-    monkeypatch.setattr(projects, "_broadcast_project_added", announce)
 
     async def scenario():
         hops.active = True
@@ -236,9 +220,10 @@ def test_a_known_session_whose_project_row_is_missing_announces_it_before_its_sl
             hops.active = False
 
     asyncio.run(scenario())
-    assert order == [("project_added", "-tmp-one-hop-other"), "slice"]
-    assert Project.objects.filter(id="-tmp-one-hop-other").exists()
-    assert hops.compute == ["_locked_slice", "_sync_live_session_items", "_read_after_slice"]
+    assert not Project.objects.filter(id="-tmp-one-hop-other").exists()
+    assert hops.compute == ["_locked_slice"]
+    assert hops.thread_sensitive == []
+    assert next(frame for frame in sent if frame["type"] == "session_items_added")["project_id"] == PROJECT_ID
     assert SessionItem.objects.filter(session_id="one-hop").count() == 2
 
 

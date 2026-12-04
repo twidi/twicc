@@ -1627,6 +1627,10 @@ class BaseSessionCompute:
         """
         return None
 
+    def detect_project_change(self, session: Session, cwd: str | None) -> str | None:
+        """Return the destination project when the provider moves this session."""
+        return None
+
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
         if cwd := runtime.get('cwd'):
             return CwdState(state.first or cwd, cwd, state.stated)
@@ -4209,6 +4213,7 @@ class BaseSessionCompute:
     def guard_compute_revision(
         session_id: str, observed_last_offset: int | None, observed_incarnation: str | None = None,
         observed_epoch: int | None = None, observed_upper_line: int | None = None,
+        observed_project_id: str | None = None,
     ) -> str:
         """Check that a compute result is still current for ``session_id``.
 
@@ -4220,6 +4225,8 @@ class BaseSessionCompute:
         watcher commit could invalidate.
         """
         query = Session.objects.filter(id=session_id)
+        if observed_project_id is not None:
+            query = query.filter(project_id=observed_project_id)
         if observed_last_offset is not None:
             query = query.filter(last_offset__lte=observed_last_offset)
         if observed_incarnation is not None:
@@ -4353,7 +4360,7 @@ class BaseSessionCompute:
         """
         Apply a ``session_complete`` payload produced by :meth:`compute_session_metadata`.
 
-        Pure DB plumbing — no provider hook involved. Performs item
+        Applies the provider project change after writing session fields. Performs item
         bulk_updates, link create/update/delete diffs, session field
         updates, cost recalculation, title persistence, and project
         metadata refresh. Returns an explicit apply outcome and, after a
@@ -4386,7 +4393,7 @@ class BaseSessionCompute:
         observed_last_offset = msg.get('observed_last_offset')
         outcome = BaseSessionCompute.guard_compute_revision(
             session_id, observed_last_offset, msg.get('observed_incarnation'),
-            msg.get('observed_epoch'), msg.get('observed_upper_line'),
+            msg.get('observed_epoch'), msg.get('observed_upper_line'), msg.get('project_id'),
         )
         if outcome != "ok":
             logger.info(
@@ -4657,6 +4664,11 @@ class BaseSessionCompute:
                         f" (compute_version={session_fields.get('compute_version')})"
                     )
 
+            from twicc.providers.launcher_lookup import _compute
+
+            published_compute = _compute(session.provider)
+            moved_project = published_compute.detect_project_change(session, session_fields.get('cwd'))
+
             # Remap private snapshot anchors before advancing outside this atomic
             # metadata apply. The greatest matching line includes every canonical
             # row that shares the source timestamp.
@@ -4750,9 +4762,11 @@ class BaseSessionCompute:
 
         with timed_sync_phase('compute_final_project_directory'):
             # 9. Update project directory
-            project_id = msg.get('project_id')
-            project_directory = select_project_directory(project_id, msg.get('stated_cwd'), msg.get('project_directory'))
-            if project_directory:
+            project_id = moved_project or session.project_id
+            project_directory = session_fields.get('cwd') if moved_project else select_project_directory(
+                project_id, msg.get('stated_cwd'), msg.get('project_directory'),
+            )
+            if project_directory and not moved_project:
                 ensure_project_directory(project_id, project_directory)
 
             # 10. Resolve project git_root if session has git info but project doesn't
@@ -4766,9 +4780,7 @@ class BaseSessionCompute:
                 # cache fallback is reliable, so passing None is also correct.
                 ensure_project_git_root(project_id, project_directory)
 
-        from twicc.providers.launcher_lookup import _compute
         published_owner = Session.objects.get(id=session_id)
-        published_compute = _compute(published_owner.provider)
         recovered_agent_links = ()
         if published_compute.rebuild_agent_prompt_links:
             recovered_agent_links = tuple(published_compute._recover_metadata_agent_links(published_owner))
@@ -5346,6 +5358,13 @@ class BaseSessionCompute:
                 # nested calls whose notification landed first).
                 tool_result_updates.extend(self.link_early_results_live(session.id, item, parsed))
 
+        moved_project = None
+        if cwd_state.last is not None:
+            moved_project = self.detect_project_change(session, cwd_state.last)
+            if moved_project is not None:
+                session.project_id = moved_project
+                session.plan_paths = _session_value(session.id, "plan_paths")
+
         # Keep launcher recovery after the per-line agent-run hooks.
         if self.rebuild_agent_prompt_links and any(
             self.extract_task_tool_uses(parsed) for _item, parsed in items_to_create
@@ -5396,7 +5415,7 @@ class BaseSessionCompute:
 
         # Update runtime environment fields if changed
         stated_changed = cwd_state.stated != session.stated_cwd
-        if session.type == SessionType.SESSION:
+        if session.type == SessionType.SESSION and moved_project is None:
             directory = select_project_directory(
                 session.project_id,
                 cwd_state.stated if stated_changed else None,

@@ -91,7 +91,7 @@ def test_indexed_history_uses_no_rollout_access(provider_home, monkeypatch):
 def test_real_plain_callback_adds_no_association_or_worker_cost(provider_home, monkeypatch):
     watcher = CodexSessionsWatcher()
     path = source(watcher, records())
-    Session.objects.create(id=SID, project=Project.objects.create(id='p'), provider='codex',
+    Session.objects.create(id=SID, project=Project.objects.create(id='-tmp-p'), provider='codex',
                            file_path=str(path.relative_to(watcher.projects_dir)), title='known',
                            compute_version=watcher.get_compute().compute_version)
     monkeypatch.setattr(base, 'broadcast_message', AsyncMock())

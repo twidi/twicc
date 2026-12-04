@@ -216,7 +216,7 @@ from twicc.core.models import (
 )
 from twicc.core.services import question_live_set
 from twicc.core.services.attachments.types import UserTextSlot
-from twicc.paths import get_artifacts_dir
+from twicc.paths import get_artifacts_dir, path_to_project_id
 from twicc.pricing import calculate_line_context_usage
 from twicc.providers.goals import GOAL_STATE_ACTIVE, GOAL_STATE_COMPLETED, GoalEvent
 from twicc.providers.helpers import humanize_identifier
@@ -4813,6 +4813,16 @@ class CodexSessionCompute(BaseSessionCompute):
             "slug": slug,
             "context_max": context_max,
         }
+
+    def detect_project_change(self, session: Session, cwd: str | None) -> str | None:
+        if session.type == SessionType.SESSION and cwd:
+            project_id = path_to_project_id(cwd)
+            if project_id != session.project_id:
+                from twicc.core.services.session_rehome import rehome_session_sync
+
+                rehome_session_sync(session.id, project_id, directory=cwd)
+                return project_id
+        return None
 
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
         settings_cwd = runtime.get("settings_cwd")

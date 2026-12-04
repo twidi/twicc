@@ -15,7 +15,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
 from twicc.core.services.session_timeline import record_event_sync, set_session_project_override
 from twicc.paths import cwd_encodes_to_project
-from twicc.projects import register_project_db_only, update_project_metadata
+from twicc.projects import ensure_project_directory, register_project_db_only, update_project_metadata
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
 from twicc.providers.plan_docs import normalize_stored_path, resolve_stored_path
@@ -91,6 +91,10 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     if directory and not cwd_encodes_to_project(directory, new_project_id):
         directory = None
     destination, _, _ = register_project_db_only(new_project_id, directory=directory)
+
+    if directory and destination.directory != directory:
+        ensure_project_directory(new_project_id, directory, current_project=destination)
+        destination.directory = directory
 
     fields = {"project_id": new_project_id, "search_version": None}
     if new_file_path is not None:

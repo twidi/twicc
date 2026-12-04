@@ -370,6 +370,7 @@ class SliceReads(NamedTuple):
     """What the broadcasts after a live slice read back, in one pass (:func:`read_after_slice`)."""
     new_items: list[dict]  # serialized new items, when the session's content is pushed
     updated_metadata: list[dict]  # metadata of the modified items, sent with the new ones
+    moved_project: Project | None = None
 
 
 def _read_after_slice(session: Session, project: Project, parent_session: Session | None,
@@ -387,8 +388,11 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
     counted_before = counts_in_project(session)
     # Each refresh is one prepared statement (``twicc.core.prepared_models``): the slice runs it every time.
     prepared_refresh(session)
+    moved_project = None
+    if project.pk != session.project_id:
+        moved_project = project = prepared_get(Project, session.project_id)
     if not new_line_nums or not (session.user_message_count > 0 or is_subagent):
-        return SliceReads([], [])
+        return SliceReads([], [], moved_project)
     new_items = updated_metadata = []
     if not session.hidden and session_unavailable_reason(session, parent=parent_session) is None:
         if new_contents is not None and set(new_line_nums) <= new_contents.keys():
@@ -402,11 +406,12 @@ def _read_after_slice(session: Session, project: Project, parent_session: Sessio
     if is_subagent and parent_session and refresh_parent:
         # Every field, the deferred ones of a narrow row included (a refresh reloads the loaded ones only).
         prepared_reload(parent_session)
-    prepared_refresh(project)
+    if moved_project is None:
+        prepared_refresh(project)
     # A subagent never counts in its project's sessions or date: no recount for it.
     if not is_subagent:
         update_project_metadata_after_slice(project, recount=counted_before != counts_in_project(session))
-    return SliceReads(new_items, updated_metadata)
+    return SliceReads(new_items, updated_metadata, moved_project)
 
 
 async def read_after_slice(*args, **kwargs) -> SliceReads:
@@ -520,7 +525,7 @@ def _locked_slice(
         # The creation path links the new row to its parent: the whole row, as a full read gave it.
         return LockedSlice(None, parent_root_id=root_id,
                            parent_session=None if parent is None else prepared_get(Session, parent.pk))
-    project, project_created, _adopted = register_project_db_only(project_id)
+    project, project_created, _adopted = register_project_db_only(session.project_id)
     project_had_no_directory = not project.directory
     if project_created:
         return LockedSlice(session, project, True, project_had_no_directory,
@@ -1108,7 +1113,7 @@ class BaseSessionsWatcher:
                         "session": serialize_session(session),
                     })
                 # Update project metadata (includes total_cost which changes for subagents too)
-                project = await get_project_by_id(parsed.project_id)
+                project = await get_project_by_id(session.project_id)
                 if project:
                     await update_project_metadata(project)
                     project = await refresh_project(project)
@@ -1274,6 +1279,8 @@ class BaseSessionsWatcher:
             raise locked.read_error
         else:
             reads = locked.reads
+        parsed.project_id = session.project_id
+        project = reads.moved_project or project
         title_changed = session.title != old_title
 
         # Live-only signal: a freshly-ingested COMPACT_SUMMARY line means a

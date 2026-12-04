@@ -849,7 +849,7 @@ def test_one_compute_instance_keeps_fork_owners_per_session():
 @pytest.mark.parametrize("provider", ["claude", "hybrid", "codex"])
 def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
     settings.TWICC_PASSWORD_HASH = ""
-    project = Project.objects.create(id="-tmp-attachments-readers", directory=str(tmp_path))
+    project = Project.objects.create(id="-home-u-project", directory="/home/u/project")
     if provider == "codex":
         session_id, provider_value = CODEX_SID, Provider.CODEX
         records = [
