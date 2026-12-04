@@ -602,6 +602,34 @@ test('active replacement suspended before the post watcher defers its cleanup', 
     assert.equal(traversals.counts.entries, 1)
 })
 
+test('a resume over a stale taller DOM writes the DOM max at once and releases the anchor', async (t) => {
+    const nativeRequest = globalThis.requestAnimationFrame
+    const nativeCancel = globalThis.cancelAnimationFrame
+    let frames = 0
+    globalThis.requestAnimationFrame = () => ++frames
+    globalThis.cancelAnimationFrame = () => {}
+    t.after(() => {
+        globalThis.requestAnimationFrame = nativeRequest
+        globalThis.cancelAnimationFrame = nativeCancel
+    })
+    const { scroller, items, container } = setup(t, { count: 10, height: 100, viewport: 100 })
+    container.scrollTop = 450
+    scroller.syncScrollPosition()
+    await nextTick()
+    scroller.suspend()
+    items.value = Array.from({ length: 2 }, (_, index) => ({ id: `suspension-test:short-${index}` }))
+    // performResume runs before Vue re-renders: the DOM still has the 10-row height.
+    assert.equal(container.domHeight, 1000)
+    scroller.resume()
+    // The short list's final item with the saved 50px offset: 150, past the list's own
+    // maximum (100) but inside the stale DOM's (900). The browser clamps after the re-render.
+    assert.equal(container.scrollTop, 150, 'the write is not cut to the reactive limit')
+    assert.equal(scroller.scrollTop.value, 150)
+    // The DOM accepted the write: the restore released the anchor instead of retrying.
+    assert.equal(frames, 0, 'no retry frame')
+    assert.equal(scroller.suspended.value, false)
+})
+
 test('clamped anchor restore publishes intended window and retries within eight frames', async (t) => {
     const nativeRequest = globalThis.requestAnimationFrame
     const nativeCancel = globalThis.cancelAnimationFrame

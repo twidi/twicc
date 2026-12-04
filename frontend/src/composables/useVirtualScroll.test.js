@@ -724,10 +724,10 @@ test('the height compensation bumps anchorCorrectionSeq', () => {
 test('setScrollTop reaches the DOM max when viewportHeight holds clientHeight', () => {
     // The fake's scrollHeight carries the list padding (top and bottom) beyond content + tail.
     const { vs, container } = setup({ tail: 100 })
-    vs.syncScrollPosition()
+    // setup() already ran syncScrollPosition: viewportHeight holds clientHeight.
     assert.equal(vs.viewportHeight.value, container.clientHeight)
     const target = domMax(container)
-    assert.ok(target > vs.scrollableHeight.value - vs.viewportHeight.value, 'the DOM limit sits below the reactive one')
+    assert.ok(target > vs.scrollableHeight.value - vs.viewportHeight.value, 'the DOM limit is larger than the reactive one')
     vs.setScrollTop(target)
     assert.equal(container.scrollTop, target)
     assert.equal(vs.scrollTop.value, target)
@@ -735,7 +735,7 @@ test('setScrollTop reaches the DOM max when viewportHeight holds clientHeight', 
     assert.equal(container.scrollTop, target, 'still clamped to the DOM max')
 })
 
-test('scrollToAnchor and the KeepAlive restore reach the DOM max the same way', async () => {
+test('scrollToAnchor and the KeepAlive restore reach the DOM max the same way', () => {
     const { vs, container } = setup()
     const bottom = domMax(container)
     const last = vs.positions.value[39]
