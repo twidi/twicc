@@ -3,8 +3,10 @@
 import asyncio
 import os
 import subprocess
+from pathlib import Path
 from uuid import uuid4
 
+import claude_agent_sdk
 import orjson
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
@@ -22,6 +24,8 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def claude(tmp_path, model_endpoint, monkeypatch):
+    binary = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
+    assert binary.is_file()
     home = tmp_path / "home"
     config = home / "config"
     config.mkdir(parents=True)
@@ -51,6 +55,7 @@ def claude(tmp_path, model_endpoint, monkeypatch):
     def client(cwd=None, resume=None):
         return ClaudeSDKClient(
             ClaudeAgentOptions(
+                cli_path=binary,
                 cwd=cwd,
                 resume=resume,
                 model="sonnet",
@@ -165,6 +170,9 @@ async def test_absorbed_input_belongs_to_the_source_turn(tmp_path, claude, model
         await send(client, "SOURCE_MARKER", current)
         first = await model_endpoint.next_call()
         await send(client, "STEER_MARKER", absorbed)
+        # The CLI consumes stdin in order. Wait for its response to the control after this input.
+        refusal = await move(client, model_endpoint, tmp_path / "destination")
+        assert (refusal["status"], refusal["reason"]) == ("rejected", "busy")
         output = await pwd(model_endpoint, first, source)
         assert orjson.dumps(output.body["messages"]).count(b"STEER_MARKER") == 1
         assert (await cancel(client, absorbed))["cancelled"] is False
