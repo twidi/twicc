@@ -115,6 +115,9 @@
 </head>
 <body>
     <div id="app"></div>
+    <!-- Toast layer (main.js: createNotivue teleportTo). Notivue inserts its list only while a
+         toast shows; inserted here, the list has no sibling, so Chrome re-checks nothing else. -->
+    <div id="twicc-toasts"></div>
     <script type="module" src="/src/main.js"></script>
 </body>
 </html>

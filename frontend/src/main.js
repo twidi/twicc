@@ -150,6 +150,11 @@ const notivue = createNotivue({
     enqueue: true,
     pauseOnHover: true,
     pauseOnTabChange: false,
+    // A dedicated, always-present container (index.html). Teleported to <body>, the list was
+    // inserted at the teleport anchor, between later body children (Web Awesome popups, other
+    // teleports): the first toast and the last one's removal made Chrome re-check the style of
+    // the following siblings' subtrees (~20 ms each). Alone in its container, the list has no sibling.
+    teleportTo: '#twicc-toasts',
     // Toast motion: styles/toast-motion.css.
     animations: {
         enter: 'twicc-toast-enter',
