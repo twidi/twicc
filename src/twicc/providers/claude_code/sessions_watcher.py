@@ -19,7 +19,9 @@ from django.db import transaction
 from asgiref.sync import sync_to_async
 from watchfiles import Change
 
-from twicc.core.models import SessionType, Workflow
+from twicc.core.services.session_rehome import rehome_session_sync, update_subagent_path_sync
+from twicc.providers.compute_executor import run_compute_sync
+from twicc.core.models import Session, SessionType, Workflow
 from twicc.core.serializers import serialize_project, serialize_session
 from twicc.projects import compute_project_stale
 
@@ -94,6 +96,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         # Resolved at instantiation (``get_watcher()`` creates the singleton
         # lazily), never at import: the home is configurable per instance.
         self.projects_dir = claude_projects_dir()
+        self._relocations: dict[Path, str] = {}
         # Agents currently surfaced in each live run's STATE 1 envelope, keyed
         # run_id → set of agent_id. Populated by every rebuild
         # (:meth:`_rebuild_workflow_state1`); read by the agent-sync trigger
@@ -345,6 +348,34 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             return None
         return (workflow.session_id, workflow.session.project_id, workflow.session.hidden)
 
+    def _ignores_delete(self, session: Session, parsed: ParsedSessionFile) -> bool:
+        return session.file_path != parsed.file_path
+
+    def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
+        return parent_session.project_id if parent_session is not None else parsed.project_id
+
+    async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
+        session = await super()._existing_session(path, parsed)
+        self._relocations.pop(path, None)
+        if session is None:
+            return None
+
+        if parsed.type == SessionType.SUBAGENT:
+            if session.file_path.partition("/")[0] == parsed.project_id:
+                return session
+            recorded = self.projects_dir / session.file_path
+            root = self.projects_dir / parsed.project_id / f"{parsed.parent_session_id}.jsonl"
+            if await asyncio.to_thread(lambda: not recorded.exists() and root.is_file()):
+                self._relocations[path] = "path_update"
+                self._replaced_paths.discard(path)
+        elif getattr(session, "project_id", parsed.project_id) != parsed.project_id:
+            if await asyncio.to_thread((self.projects_dir / session.file_path).exists):
+                self._relocations[path] = "copy"
+            else:
+                self._relocations[path] = "move"
+                self._replaced_paths.discard(path)
+        return session
+
     async def sync_and_broadcast(
         self,
         path: Path,
@@ -359,6 +390,15 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         it across this method), so the follow-up rebuild writes safely — mirroring
         the journal handler, which also rebuilds + broadcasts under the lock.
         """
+        relocation = self._relocations.pop(path, None)
+        if change_type != Change.deleted:
+            if relocation == "copy":
+                return SessionChangeResult("drained")
+            if relocation == "move":
+                await run_compute_sync(rehome_session_sync, parsed.session_id, parsed.project_id,
+                                       new_file_path=parsed.file_path)
+            elif relocation == "path_update":
+                await run_compute_sync(update_subagent_path_sync, parsed.session_id, parsed.file_path)
         indexing = await super().sync_and_broadcast(path, parsed, change_type, channel_layer)
         await self._maybe_rebuild_on_agent_sync(parsed, channel_layer)
         return indexing

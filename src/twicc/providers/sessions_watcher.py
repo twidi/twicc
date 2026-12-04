@@ -1104,6 +1104,8 @@ class BaseSessionsWatcher:
                     return SessionChangeResult('failed')
             # File deleted - mark as stale
             session = await get_session_by_id(parsed.session_id)
+            if session and self._ignores_delete(session, parsed):
+                return SessionChangeResult('drained')
             if session and not session.stale:
                 session.stale = True
                 await sync_to_async(session.save)(update_fields=["stale"])
@@ -1179,7 +1181,7 @@ class BaseSessionsWatcher:
             # ``project_added`` on creation. Auto-add is deferred until after
             # ``sync_session_slice`` has resolved the directory from
             # the JSONL body — see the explicit call at the end of this method.
-            project, project_created = await register_project(parsed.project_id)
+            project, project_created = await register_project(self._new_row_project_id(parsed, parent_session))
 
             # The directory may not be resolvable on THIS event: recent Claude
             # CLI session files open with header lines (``last-prompt``, ``mode``,
@@ -1555,6 +1557,12 @@ class BaseSessionsWatcher:
                     [update for update in updates if update.parent_session_id == owner_id],
                     session, session.project_id, self._channel_layer or get_channel_layer(), set(),
                 )
+
+    def _ignores_delete(self, session: Session, parsed: ParsedSessionFile) -> bool:
+        return False
+
+    def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str:
+        return parsed.project_id
 
     async def _existing_session(self, path: Path, parsed: ParsedSessionFile) -> Session | None:
         """The stored session of a change, read before the DB write lock (``None`` when absent).
