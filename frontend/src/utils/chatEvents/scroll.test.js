@@ -47,3 +47,12 @@ test('top and events-only anchors remain valid; a day heading yields to the next
         getScrollAnchor: () => ({ key: 'daysep-1', index: 0, offset: 0 }), getScrollRevision: () => 1, isAtBottom: () => false } })
     assert.deepEqual(snapshot.anchor, { key: 1, index: 1, offset: -30 })
 })
+test('captureEventScroll never reports atBottom when follow is false', () => {
+    const rows = [row(1), row(2)], positions = [{ key: 1, top: 0, height: 100 }, { key: 2, top: 100, height: 100 }]
+    const scroller = { positions, getScrollAnchor: () => ({ key: 2, index: 1, offset: 0 }), isAtBottom: () => true,
+        getScrollRevision: () => 1 }
+    assert.equal(captureEventScroll({ scroller, rows, intent: 0 }).atBottom, true)
+    const snapshot = captureEventScroll({ scroller, rows, intent: 0, follow: false })
+    assert.equal(snapshot.atBottom, false)
+    assert.deepEqual(snapshot.anchor, { key: 2, index: 1, offset: 0 })
+})

@@ -12,7 +12,8 @@ export function eventStructureChanged(previous, next) {
         || controlState(row) !== controlState(next[index]))
 }
 
-export function captureEventScroll({ scroller, rows, intent }) {
+/** `follow: false` (anchor mode, nothing follows the bottom) never reports `atBottom`. */
+export function captureEventScroll({ scroller, rows, intent, follow = true }) {
     if (!scroller) return null
     const contentKeys = new Set(rows.filter(row => !row.isDaySeparator).map(row => row.lineNum))
     const positions = scroller.positions, cachedAnchor = scroller.getScrollAnchor()
@@ -32,7 +33,7 @@ export function captureEventScroll({ scroller, rows, intent }) {
     // A native upward scroll can also precede the bottom sentinel's next report.
     const movedUp = Number.isFinite(scrollTop) && Number.isFinite(cachedTop) && scrollTop < cachedTop
     return { anchor: chooseAnchor(anchor, positions, key => contentKeys.has(key)), positions,
-        atBottom: scroller.isAtBottom() && !movedUp, intent, revision: scroller.getScrollRevision() }
+        atBottom: follow && scroller.isAtBottom() && !movedUp, intent, revision: scroller.getScrollRevision() }
 }
 
 export function planEventScrollRestore({ snapshot, rows, positions, intent, revision }) {
