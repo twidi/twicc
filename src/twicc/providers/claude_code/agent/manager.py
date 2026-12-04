@@ -22,6 +22,7 @@ from twicc.agent import (
     SendDeliveryError,
 )
 from twicc.agent import session_move_gate
+from twicc.agent.send_lanes import send_lane
 from twicc.agent.exceptions import AgentStartError, SessionUnavailableError
 from twicc.agent.completion_types import CompletionInput, CompletionSnapshot
 from twicc.core.enums import Provider
@@ -1978,16 +1979,19 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         return f"deferred-settings-{agent.session_id}-{id(agent)}"
 
     async def _apply_pending_settings(self, agent: ClaudeCodeAgent) -> None:
-        with session_move_gate.maintenance_admission(agent.session_id) as admitted:
-            if admitted:
-                return await self._apply_pending_settings_now(agent)
-
-        async def after_move():
-            async with session_move_gate.send_admission(agent.session_id, origin="settings_update"), self._lock:
+        async def recheck():
+            async with send_lane(agent.session_id), self._lock:
                 if self.get_live_agent(agent.session_id) is agent and agent.state == AgentState.USER_TURN:
-                    await self._apply_pending_settings_now(agent)
+                    # Re-enter admission in case a new move won the lane.
+                    await self._apply_pending_settings(agent)
 
-        agent._spawn(after_move(), name=f"move-pending-settings-{agent.session_id}")
+        def schedule_recheck():
+            if self.get_live_agent(agent.session_id) is agent:
+                agent._spawn(recheck(), name=f"move-pending-settings-{agent.session_id}")
+
+        with session_move_gate.maintenance_admission(agent.session_id, when_ready=schedule_recheck) as admitted:
+            if admitted:
+                await self._apply_pending_settings_now(agent)
 
     async def _apply_pending_settings_now(self, agent: ClaudeCodeAgent) -> None:
         """Check DB settings vs agent settings and apply/restart on USER_TURN.

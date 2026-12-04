@@ -79,6 +79,44 @@ async def test_failure_is_recoverable_without_automatic_send(live, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_settings_recheck_waits_for_confirmed_location_without_a_send(live, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    move = gate.reserve("s", "move", destination_project_id="destination")
+    recheck = Mock()
+    with gate.maintenance_admission("s", when_ready=recheck) as admitted:
+        assert not admitted
+    await gate.finish(move, "failed", location_known=False)
+    assert gate.held_sends("s") == []
+    recheck.assert_not_called()
+
+    # A later idle notification reads the same live settings when the location is confirmed.
+    latest = Mock()
+    with gate.maintenance_admission("s", when_ready=latest) as admitted:
+        assert not admitted
+    retry = gate.reserve("s", "retry", destination_project_id="destination")
+    monkeypatch.setattr(gate, "_project", AsyncMock(return_value="destination"))
+    assert await gate.confirm_location(retry, "destination", policy_confirmed=True)
+    latest.assert_not_called()
+    await gate.finish(retry, "success")
+    latest.assert_called_once_with()
+    recheck.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_discards_deferred_settings_recheck(live):
+    from unittest.mock import Mock
+
+    move = gate.reserve("s", "move")
+    recheck = Mock()
+    with gate.maintenance_admission("s", when_ready=recheck) as admitted:
+        assert not admitted
+    gate.shutdown()
+    await gate.finish(move, "cancelled")
+    recheck.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_question_does_not_deadlock_move_cancel(live):
     live[0].state = AgentState.ASSISTANT_TURN
     move = gate.reserve("s", "move")

@@ -79,6 +79,7 @@ class _Session:
     tickets: list[Ticket] = field(default_factory=list)
     admitting: Ticket | None = None
     maintenance: int = 0
+    deferred_maintenance: Callable[[], None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     failed: bool = False
     shutting_down: bool = False
@@ -95,6 +96,11 @@ class _Session:
         if self.reservation and self.reservation.on_wait_change and not self.reservation.executing:
             queued = sum(ticket is not self.admitting for ticket in self.tickets)
             self.reservation.on_wait_change(queued, bool(getattr(self.reservation.agent, "pending_requests", ())))
+        if (self.deferred_maintenance and not self.reservation and self.known
+                and all(ticket.retained for ticket in self.tickets)):
+            schedule = self.deferred_maintenance
+            self.deferred_maintenance = None
+            schedule()
 
 
 _sessions: dict[str, _Session] = {}
@@ -156,12 +162,18 @@ def _adopt_parked(session_id):
 
 
 @contextmanager
-def maintenance_admission(session_id):
+def maintenance_admission(session_id, *, when_ready):
     """State callbacks may already own the manager lock. Never park that lock."""
     slot = _sessions.setdefault(session_id, _Session())
-    if slot.reservation or slot.failed:
+    if slot.shutting_down:
         yield False
         return
+    if slot.reservation or not slot.known:
+        # A settings recheck reads the latest values. One callback covers repeated idle notifications.
+        slot.deferred_maintenance = when_ready
+        yield False
+        return
+    slot.deferred_maintenance = None
     slot.maintenance += 1
     try:
         yield True
@@ -408,6 +420,7 @@ def shutdown():
     """Wake parked callers before drop watchers and transports shut down."""
     for slot in tuple(_sessions.values()):
         slot.shutting_down = True
+        slot.deferred_maintenance = None
         slot.notify()
 
 

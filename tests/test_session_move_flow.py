@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from collections import OrderedDict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import orjson
 import pytest
@@ -22,7 +22,6 @@ from twicc.core.services import session_move, session_move_socket, session_rehom
 from twicc.providers import db_writer, state
 from twicc.providers.claude_code import session_move as adapter, sessions_watcher, trust
 from twicc.providers.claude_code.agent import move_recovery
-from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
@@ -80,9 +79,10 @@ async def flow(tmp_path, provider_home, monkeypatch, search_index, projects):
     await owner.ws.connect()
     await sender.ws.connect()
     settings = get_provider_helpers(Provider.CLAUDE_CODE).resolve_agent_settings(AgentSettings())
-    agent = ClaudeCodeAgent(sid, src.pk, src.directory, settings, AsyncMock(), AsyncMock(), AsyncMock())
-    agent.state = AgentState.USER_TURN
+    agent = await manager._create_agent(sid, src.pk, src.directory, resume=True, settings=settings)
     manager._agents[sid] = agent
+    manager._bind_completion_callbacks(agent)
+    agent._set_state(AgentState.USER_TURN)
     ctx = SimpleNamespace(src=src, dst=dst, sid=sid, owner=owner, sender=sender, manager=manager, agent=agent,
                           source=source, destination=destination, watcher=watcher, turns=[], challenge=False)
 
@@ -131,14 +131,26 @@ async def start(f, *, after_turn=False, operation="move", **extra):
 
 async def wait_with_send(f):
     f.agent._set_state(AgentState.ASSISTANT_TURN)
+    await f.agent._notify_state_change()
     await f.owner.send("targets", "targets")
     targets = await f.owner.result("targets")
     assert (targets["source_id"], targets["target_ids"]) == (f.src.pk, [f.dst.pk])
     await start(f, after_turn=True)
     await f.owner.result("waiting")
-    await f.sender.ws.receive_json({"type": "send_message", "request_id": "next", "session_id": f.sid,
-                                    "project_id": f.src.pk, "text": "next turn"})
-    assert (await f.owner.result("waiting"))["queued_count"] == 1
+    # Let the gate consume the queued-send wakeup before the provider finishes its turn.
+    waiting_after_send = asyncio.Event()
+    verify = f.agent.verify_move_boundary
+
+    def observe_boundary(reservation):
+        verify(reservation)
+        if gate.browser_send_state(f.sid, "next") == "pending":
+            waiting_after_send.set()
+
+    with patch.object(f.agent, "verify_move_boundary", observe_boundary):
+        await f.sender.ws.receive_json({"type": "send_message", "request_id": "next", "session_id": f.sid,
+                                        "project_id": f.src.pk, "text": "next turn"})
+        assert (await f.owner.result("waiting"))["queued_count"] == 1
+        await asyncio.wait_for(waiting_after_send.wait(), 2)
     assert not f.turns
     f.control.assert_not_awaited()
 
@@ -168,7 +180,7 @@ async def test_busy_move_releases_same_agent_after_watcher_confirmation(flow):
     assert history
     await wait_with_send(f)
     f.agent._set_state(AgentState.USER_TURN)
-    gate.state_changed(f.sid)
+    await f.agent._notify_state_change()
     await f.owner.result("awaiting_observation")
     assert (await Session.objects.aget(pk=f.sid)).project_id == f.src.pk
     assert f.destination.is_file() and not f.turns and await events(f) == 0
@@ -184,9 +196,13 @@ async def test_busy_move_releases_same_agent_after_watcher_confirmation(flow):
 async def test_missing_worktree_retains_input_until_explicit_source_release(flow):
     f = flow
     await wait_with_send(f)
+    # A real idle setting must apply in the known source while the user's send remains held.
+    setting_applied = asyncio.Event()
+    f.client.set_model = AsyncMock(side_effect=lambda model: setting_applied.set())
+    await Session.objects.filter(pk=f.sid).aupdate(selected_model="haiku")
     shutil.rmtree(f.dst.directory)
     f.agent._set_state(AgentState.USER_TURN)
-    gate.state_changed(f.sid)
+    await f.agent._notify_state_change()
     failure = await f.owner.result("changed")
     assert failure["code"] == "invalid_target"
     assert failure["ui_message"]["key"] and not f.turns
@@ -196,6 +212,9 @@ async def test_missing_worktree_retains_input_until_explicit_source_release(flow
     assert targets["target_ids"] == []
     held, = targets["held_sends"]
     assert held["request_id"] == "next"
+    await asyncio.wait_for(setting_applied.wait(), 2)
+    assert f.agent.agent_settings.selected_model == "haiku" and f.agent.cwd == f.src.directory
+    assert not f.turns
     await f.owner.send("release_send", "send-here", ticket_id=held["ticket_id"], project_id=f.src.pk)
     assert (await f.owner.result("released"))["held_sends"] == []
     await ack(f)
