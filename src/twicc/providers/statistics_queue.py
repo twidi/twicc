@@ -25,6 +25,7 @@ class QueueBatch(NamedTuple):
     # day (``twicc.providers.statistics_prepare.CostPartials``), or ``None`` when an entry named the day
     # without its sessions (the form of the earlier versions): that day's costs are read again in full.
     day_cost_sessions: tuple = ()
+    former_projects: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def queued_daily_key(entry) -> tuple[DailyKey, tuple[str, ...] | None]:
@@ -66,7 +67,10 @@ def _daily_key_entries(daily_keys) -> list | None:
     return [[key.project_id, key.provider, key.day.isoformat()] for key in order]
 
 
-def append_roots(root_ids: Iterable[str], *, force_cost_session_ids: Iterable[str] = (), daily_keys=None) -> None:
+def append_roots(
+    root_ids: Iterable[str], *, force_cost_session_ids: Iterable[str] = (), daily_keys=None,
+    former_project_ids: Iterable[str] = (),
+) -> None:
     """Append once per root in this call, atomically with the source writes.
 
     ``daily_keys``: the daily activity keys this change can affect, when the caller knows
@@ -80,9 +84,11 @@ def append_roots(root_ids: Iterable[str], *, force_cost_session_ids: Iterable[st
     if not roots:
         return
     forced = sorted(set(force_cost_session_ids))
+    former = sorted(set(former_project_ids)) or None
     keys = _daily_key_entries(daily_keys)
     StatisticsQueueEntry.objects.bulk_create(
-        [StatisticsQueueEntry(root_session_id=root_id, force_cost_session_ids=forced, daily_keys=keys)
+        [StatisticsQueueEntry(root_session_id=root_id, force_cost_session_ids=forced, daily_keys=keys,
+                              former_project_ids=former)
          for root_id in roots], batch_size=500,
     )
     transaction.on_commit(_notify_consumer)
@@ -133,7 +139,7 @@ def peek_changed_cost_sessions() -> frozenset[str] | None:
 _LAST_ID = PreparedValues(lambda: StatisticsQueueEntry.objects.order_by('-id').values_list('id')[:1])
 _ENTRIES = PreparedValues(
     lambda max_id: StatisticsQueueEntry.objects.filter(id__lte=max_id).order_by('id').values_list(
-        'root_session_id', 'force_cost_session_ids', 'daily_keys'),
+        'root_session_id', 'force_cost_session_ids', 'daily_keys', 'former_project_ids'),
     max_id=987_654_321,
 )
 
@@ -146,7 +152,10 @@ def capture_queue() -> QueueBatch | None:
             return None
         max_id = last[0][0]
         roots, forced, keys, sessions = {}, set(), {}, {}
-        for root, session_ids, daily_keys in _ENTRIES(max_id=max_id):
+        former_projects = {}
+        for root, session_ids, daily_keys, former in _ENTRIES(max_id=max_id):
+            if former:
+                former_projects.setdefault(root, set()).update(former)
             roots[root] = None
             forced.update(session_ids or ())
             if daily_keys is None:
@@ -163,7 +172,8 @@ def capture_queue() -> QueueBatch | None:
         hinted = tuple((root, tuple(sorted(days, key=lambda key: (key.provider, key.day, key.project_id or ''))))
                        for root, days in keys.items() if days is not None)
         day_sessions = tuple((day, None if ids is None else tuple(sorted(ids))) for day, ids in sorted(sessions.items()))
-        return QueueBatch(max_id, tuple(roots), tuple(sorted(forced)), hinted, day_sessions)
+        former = tuple((root, tuple(sorted(ids))) for root, ids in former_projects.items())
+        return QueueBatch(max_id, tuple(roots), tuple(sorted(forced)), hinted, day_sessions, former)
 
 
 def acknowledge_queue(max_id: int) -> None:

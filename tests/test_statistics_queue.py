@@ -176,3 +176,10 @@ def test_forced_queue_field_migration_changes_only_small_queue_table():
     sql = output.getvalue()
     assert 'force_cost_session_ids' in sql
     assert 'core_session' not in sql.replace('core_statisticsqueueentry', '')
+
+
+def test_repeated_root_entries_keep_former_projects():
+    with transaction.atomic():
+        append_roots(['root'], former_project_ids=('p',))
+        append_roots(['root'])
+    assert capture_queue().former_projects == (('root', ('p',)),)

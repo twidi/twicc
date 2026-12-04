@@ -218,8 +218,12 @@ def apply_contribution_changes(
     # Its entry forces its session too: the statistics reader reads again only the members a batch names
     # (``statistics_prepare.TreeCache``), and a note lands after the commit, so a batch can miss it.
     undated = {item.session_id for item in _changed_cost_items(before_items, after_items) if item.timestamp is None}
+    before_projects = {s.session_id: s.project_id for s in before_sessions}
+    former = {before_projects[s.session_id] for s in after_sessions
+              if s.session_id in before_projects and before_projects[s.session_id] != s.project_id}
     # Deleted roots cannot be calculated. Historical removal is a separate path.
     append_roots(sorted(row[0] for row in _EXISTING_SESSIONS(ids=roots)), force_cost_session_ids=undated,
+                 former_project_ids=tuple(sorted(former)),
                  daily_keys=changed_daily_keys(before_items, after_items, before_sessions, after_sessions,
                                                crossed=crossed))
     if undated:

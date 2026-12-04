@@ -103,8 +103,10 @@ class World:
             self.published.append(tuple(dailies))
             await publish(prepared, dailies=dailies)
 
-        async def notify(*args, **kwargs):
-            pass
+        self.notified = []
+
+        async def notify(roots, project_ids, owners, **kwargs):
+            self.notified.append((project_ids, kwargs['activity_project_ids']))
 
         monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
         monkeypatch.setattr(publication, 'publish_tree_costs', tree_costs)
@@ -114,6 +116,17 @@ class World:
         async def close():
             await self.consumer.close()
         asyncio.run(close())
+
+    def restart(self):
+        from twicc.providers.statistics_prepare import CostPartials
+        from twicc.providers.statistics_runtime import StatisticsConsumer
+
+        self.close()
+        self.consumer = StatisticsConsumer()
+        self.consumer.cost_partials = CostPartials(clock=self.clock, today=self.today)
+
+    def last_notified_project_ids(self):
+        return self.notified[-1][0]
 
     def session(self, sid, *, project='p', provider='claude_code', parent=None, created=None):
         session = Session.objects.create(
@@ -898,3 +911,42 @@ def test_keys_found_while_a_batch_reads_are_published_by_the_next_batch():
     assert partials.republish_keys() == ()
     partials.begin()
     assert set(partials.republish_keys()) == {DailyKey('q', 'claude_code', DAY), DailyKey(None, 'claude_code', DAY)}
+
+
+def move_whole_tree(world):
+    world.session('r')
+    world.session('k', parent='r')
+    world.items('r', (at(0, 10), '1.00'))
+    world.items('k', (at(0, 11), '0.25'))
+    world.batch()
+    world.today.day = DAY + timedelta(days=2)
+    world.move('r', 'q')
+    world.move('k', 'q')
+
+
+def assert_moved_costs(world):
+    world.exact()
+    assert not DailyActivity.objects.filter(project_id='p', cost__gt=0).exists()
+    assert not WeeklyActivity.objects.filter(project_id='p', cost__gt=0).exists()
+    assert Project.objects.get(id='p').total_cost in (None, Decimal('0'))
+    assert Project.objects.get(id='q').total_cost == Decimal('1.25')
+
+
+def test_a_whole_tree_moved_to_another_project_leaves_nothing_in_the_old_one(world):
+    move_whole_tree(world)
+    world.batch()
+    assert_moved_costs(world)
+
+
+def test_the_former_project_is_named_in_the_published_projects(world):
+    move_whole_tree(world)
+    world.batch()
+    assert 'p' in world.last_notified_project_ids()
+    assert 'p' in world.notified[-1][1]
+
+
+def test_the_former_project_survives_a_restart_of_the_consumer(world):
+    move_whole_tree(world)
+    world.restart()
+    world.batch()
+    assert_moved_costs(world)

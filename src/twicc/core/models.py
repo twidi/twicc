@@ -2524,6 +2524,7 @@ class StatisticsQueueEntry(models.Model):
     # list, the form of earlier versions, reads that day's costs in full), or null: every day of the
     # root's tree is recalculated.
     daily_keys = models.JSONField(null=True)
+    former_project_ids = models.JSONField(null=True)
 
 
 class TimelineKind(models.TextChoices):

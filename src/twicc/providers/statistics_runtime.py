@@ -92,8 +92,17 @@ def _prepare_tree_slice(batch: QueueBatch, roots, full, hinted, partials, failed
                                       failed, batch.max_id)
     # A root queued without days names no session: its tree's members are re-read on every cached day
     # that holds them or where the read of the tree's days finds them.
+    former = dict(batch.former_projects)
+    ordinary = tuple(root for root in full if root not in former)
+    affected = list(prepare.prepare_affected_days(ordinary, partials)) if ordinary else []
+    for root in full:
+        if root in former:
+            keys = prepare.prepare_affected_days((root,), partials)
+            affected.extend(keys)
+            affected.extend(key._replace(project_id=project) for key in keys if key.project_id is not None
+                            for project in former[root])
     days = tuple(dict.fromkeys((
-        *(prepare.prepare_affected_days(full, partials) if full else ()),
+        *affected,
         *(key for root in roots for key in hinted.get(root, ())),
     )))
     # One read of each day for its project and global keys; the costs of a cached day from the cache.
@@ -237,7 +246,8 @@ class StatisticsConsumer:
         days = tuple(dict.fromkeys((*days, *(key for key, _ in dailies))))
         self._notify_pending.update(row.session_id for row in tree.session_costs)
         await publication.publish_tree_costs(tree, dailies=tuple(dailies))
-        project_ids = tuple(dict.fromkeys(tree.project_ids))
+        former = tuple(project for _, projects in batch.former_projects for project in projects)
+        project_ids = tuple(dict.fromkeys((*tree.project_ids, *former)))
         workflow_ids = tuple(dict.fromkeys(tree.workflow_ids))
         weeks = tuple(dict.fromkeys(day._replace(day=day.day - timedelta(days=day.day.weekday())) for day in days))
         projects, workflows, weeklies, changed = await self._read(
@@ -249,14 +259,14 @@ class StatisticsConsumer:
         # The values the database holds now, not the prepared ones: a later write may have won.
         owners, costs = ((), ()) if not workflows_changed and not self._notify_pending else await self._read(
             _read_notified, workflows_changed, tuple(self._notify_pending))
-        activity = tuple(dict.fromkeys(day.project_id for day in days if day.project_id is not None))
+        activity = tuple(dict.fromkeys((*(day.project_id for day in days if day.project_id is not None), *former)))
         # No root ``session_updated``: a batch writes only the three costs of its sessions, and
         # ``statistics_updated`` carries them (``costs``: every visible session whose costs a batch wrote and no
         # notification carried yet, roots included). ``_notify_pending`` lives in memory: a batch that wrote
         # costs and was not notified before a server restart sends no frame for them; every client reconnects
         # and reads again then.
         await publication.notify_statistics_published(
-            roots, tree.project_ids, owners, sessions=costs, activity_project_ids=activity,
+            roots, project_ids, owners, sessions=costs, activity_project_ids=activity,
         )
         self._notify_pending.clear()
         self._notify_pending_workflows.clear()
