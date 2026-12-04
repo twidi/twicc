@@ -14,7 +14,7 @@
  * geometry uses DOM values (`getScrollState()`); the scroller's reactive `totalHeight`,
  * `viewportHeight` and `positions` are the reactive triggers.
  */
-import { computed, nextTick, ref, unref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import { captureEventScroll, planEventScrollRestore } from '../utils/chatEvents/scroll.js'
 import { anchoredClampPx, classifyScroll, computeTailSpace, planAnchoredRowRestore } from '../utils/sendAnchorGeometry.js'
@@ -30,7 +30,7 @@ function rowTopOf(positions, key) {
 
 /** The scroller cannot measure anything: KeepAlive detach, hidden tab, not mounted. */
 function isHidden(scroller) {
-    return !scroller || unref(scroller.suspended) || scroller.getScrollState().clientHeight === 0
+    return !scroller || scroller.suspended || scroller.getScrollState().clientHeight === 0
 }
 
 /**
@@ -71,7 +71,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         const positions = scroller.positions
         const clientHeight = scroller.getScrollState().clientHeight
         // Hidden: no measure. Keep the tail, so the position restored on resume stays reachable.
-        if (unref(scroller.suspended) || clientHeight === 0) return previous ?? 0
+        if (scroller.suspended || clientHeight === 0) return previous ?? 0
         const current = anchor.value
         const anchorTop = current ? rowTopOf(positions, current.rowLineNum) : null
         return computeTailSpace({ contentHeight: totalHeight, viewportHeight: clientHeight, anchorTop,
@@ -124,12 +124,19 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
             // The clamp shapes the row height: freeze it before the scroll.
             store.freezeSendAnchorClamp(sessionId.value, anchoredClampPx(scroller.getScrollState().clientHeight))
             await nextTick()
-            // The store may have followed the anchor (bubble -> real line) meanwhile.
-            const key = anchor.value?.rowLineNum
-            if (key === undefined) return 'missing'
-            if (!await scroller.scrollToKey(key, { align: 'start' })) return 'missing'
+            // The store may have followed the anchor (bubble -> real line) meanwhile, or ended it.
+            if (anchor.value?.seq !== current.seq) return 'missing'
+            const userRevision = scroller.getUserScrollRevision()
+            if (!await scroller.scrollToKey(anchor.value.rowLineNum, { align: 'start' })) return 'missing'
+            if (anchor.value?.seq !== current.seq) return 'missing'
+            if (scroller.getUserScrollRevision() !== userRevision) {
+                // The user scrolled during the settle: never undo it. The anchor stays applied,
+                // the view counts as scrolled since apply, and onScroll keeps restingTop.
+                appliedRevision = null
+                return true
+            }
             // scrollToKey succeeds as soon as the row is visible: write the exact top once.
-            const rowTop = rowTopOf(scroller.positions, anchor.value?.rowLineNum ?? key)
+            const rowTop = rowTopOf(scroller.positions, anchor.value.rowLineNum)
             if (rowTop === null) return 'missing'
             scroller.setScrollTop(rowTop)
             restingTop.value = rowTop
@@ -204,7 +211,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
             const target = previousTop
             nextTick(() => {
                 const current = scrollerRef.value
-                if (current !== scroller || isHidden(current)) return
+                if (!enabled.value || current !== scroller || isHidden(current)) return
                 writeKeepingApplied(current, () => current.setScrollTop(target))
             })
         } else if (top >= currentMax - 1) {

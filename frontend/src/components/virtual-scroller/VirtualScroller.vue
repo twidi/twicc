@@ -361,6 +361,7 @@ const {
     scrollToEdge: composableScrollToEdge,
     getScrollState: composableGetScrollState,
     getScrollRevision,
+    getUserScrollRevision,
     updateViewportHeight,
     syncScrollPosition,
     isAtBottom,
@@ -821,6 +822,8 @@ defineExpose({
     holdScrollPosition,
     getScrollState,
     getScrollRevision,
+    // User input only (getScrollRevision also counts explicit scrolls).
+    getUserScrollRevision,
     getVisibleRange,
     // Additional utility methods that may be useful
     isAtBottom,

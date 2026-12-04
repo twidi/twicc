@@ -23,7 +23,7 @@ const rowsOf = positions => positions.map(position => ({ lineNum: position.key }
  */
 function makeScroller(init, log) {
     const s = reactive({ total: 1500, viewportHeight: 600, clientHeight: 600, pad: 0, scrollTop: 0, positions: [],
-        revision: 0, correctionSeq: 0, suspended: false, atBottom: false, ...init })
+        revision: 0, userRevision: 0, correctionSeq: 0, suspended: false, atBottom: false, ...init })
     let tail = () => 0
     const reactiveMax = () => s.total + tail() - s.viewportHeight
     const domMax = () => s.total + tail() + s.pad - s.clientHeight
@@ -40,6 +40,7 @@ function makeScroller(init, log) {
                 get scrollHeight() { return s.total + tail() + s.pad } }
         },
         getScrollRevision: () => s.revision,
+        getUserScrollRevision: () => s.userRevision,
         getScrollAnchor: () => null,
         isAtBottom: () => s.atBottom,
         setScrollTop(top) {
@@ -98,6 +99,7 @@ function setup({ enabled = true, anchor = null, scroller: init = {}, attach = tr
 // A user scroll: the scroller bumps its user revision, the DOM moves, then the scroll event.
 function userScroll(env, top) {
     env.s.revision++
+    env.s.userRevision++
     env.s.scrollTop = top
     env.sa.onScroll()
 }
@@ -401,4 +403,63 @@ test('tailHeight keeps its value while the scroller is hidden or suspended', () 
     assert.equal(env.sa.tailHeight.value, 300)
     env.s.suspended = false
     assert.equal(env.sa.tailHeight.value, 500) // 700 + 600 - 800
+})
+
+// The anchored bubble -2001 at 1000 below 1000px of history; `during` runs while scrollToKey settles.
+function settleEnv(during) {
+    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1100, positions: layout([[1, 1000], [-2001, 100]]) } })
+    const scrollToKey = env.scroller.scrollToKey
+    env.scroller.scrollToKey = async (key, options) => {
+        const reached = await scrollToKey(key, options)
+        during(env)
+        return reached
+    }
+    return env
+}
+
+test('apply never undoes a user scroll made while scrollToKey settles', async () => {
+    const env = settleEnv(env => {
+        env.s.revision++
+        env.s.userRevision++
+        env.s.scrollTop = 500
+    })
+    assert.equal(await env.sa.apply(), true)
+    assert.equal(env.log.some(([name]) => name === 'setScrollTop'), false) // no exact write
+    assert.equal(env.s.scrollTop, 500)
+    assert.equal(env.sa.isApplied(), true)
+    assert.equal(env.sa.scrolledSinceApply(), true)
+})
+
+test('apply writes the exact top of the row the anchor followed to during the settle', async () => {
+    const env = settleEnv(env => {
+        env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: 12 }
+        env.s.positions = layout([[1, 1000], [11, 100], [12, 100]])
+        env.s.total = 1200
+    })
+    assert.equal(await env.sa.apply(), true)
+    assert.deepEqual(env.log.at(-1), ['setScrollTop', 1100])
+    assert.equal(env.s.scrollTop, 1100)
+    assert.equal(env.sa.scrolledSinceApply(), false)
+})
+
+test('apply returns missing without writing when the anchor is replaced during the settle', async () => {
+    const env = settleEnv(env => { env.store.localState.sendAnchors[SID] = anchorAt(-2002, { seq: 2 }) })
+    assert.equal(await env.sa.apply(), 'missing')
+    assert.equal(env.log.some(([name]) => name === 'setScrollTop'), false)
+    assert.equal(env.sa.isApplying(), false)
+    const ended = settleEnv(env => env.store.endSendAnchor(SID))
+    assert.equal(await ended.sa.apply(), 'missing')
+    assert.equal(ended.log.some(([name]) => name === 'setScrollTop'), false)
+})
+
+test('the clamp undo does nothing once the setting is turned off', async () => {
+    const env = setup({ scroller: { total: 1500 } })
+    userScroll(env, 700)
+    env.s.total = 1250
+    env.s.scrollTop = 650
+    env.sa.onScroll() // a clamp: the undo waits for the next tick
+    env.enabledRef.value = false
+    await nextTick()
+    assert.equal(env.log.length, 0)
+    assert.equal(env.s.scrollTop, 650)
 })

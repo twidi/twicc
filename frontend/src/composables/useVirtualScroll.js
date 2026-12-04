@@ -1159,6 +1159,11 @@ export function useVirtualScroll(options) {
         return userScrollSeq + explicitScrollSeq
     }
 
+    /** User input only (wheel, touch, pointer, scroll keys): never bumped by explicit scrolls. */
+    function getUserScrollRevision() {
+        return userScrollSeq
+    }
+
     /**
      * Get the current scroll state of the container.
      *
@@ -1904,6 +1909,7 @@ export function useVirtualScroll(options) {
         scrollToEdge,
         getScrollState,
         getScrollRevision,
+        getUserScrollRevision,
         isAtBottom,
         isAtTop,
         // Reactive "near bottom" flag — written by VirtualScroller's

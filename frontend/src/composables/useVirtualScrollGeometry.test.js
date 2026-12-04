@@ -229,3 +229,20 @@ test('scroll revision changes on navigation input and explicit navigation, but n
     listeners.get('keydown')({ key: 'PageUp', defaultPrevented: false })
     assert.equal(scroll.getScrollRevision(), initial + 3)
 })
+
+test('the user scroll revision changes on user input only, not on explicit scrolls or height compensation', t => {
+    const listeners = new Map()
+    const container = { scrollTop: 200, clientHeight: 100, scrollHeight: 800,
+        addEventListener(type, handler) { listeners.set(type, handler) }, removeEventListener() {} }
+    const { scroll } = setup(t, { container })
+    const initial = scroll.getUserScrollRevision()
+    scroll.scrollToIndex(5)
+    scroll.setScrollTop(400)
+    scroll.batchUpdateItemHeights(new Map([[1, 30]]))
+    assert.equal(scroll.getUserScrollRevision(), initial)
+    assert.equal(scroll.getScrollRevision() > initial, true)
+    listeners.get('wheel')({ type: 'wheel', target: container })
+    assert.equal(scroll.getUserScrollRevision(), initial + 1)
+    listeners.get('keydown')({ key: 'PageUp', defaultPrevented: false })
+    assert.equal(scroll.getUserScrollRevision(), initial + 2)
+})
