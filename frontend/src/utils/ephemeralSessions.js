@@ -83,12 +83,12 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
         },
         shouldAuditInflightSend(requestId) {
             const entry = inflightSends.get(requestId)
-            return !!entry && !retainsAsyncQuestionSend(entry) && entry.status !== 'accepted'
+            return !!entry && !entry.movePending && !retainsAsyncQuestionSend(entry) && entry.status !== 'accepted'
         },
         failPendingSendsForSession(sessionId, info) {
             let any = false
             for (const [id, entry] of inflightSends) {
-                if (entry.sessionId !== sessionId || entry.status === 'accepted' || retainsAsyncQuestionSend(entry)) continue
+                if (entry.sessionId !== sessionId || entry.movePending || entry.status === 'accepted' || retainsAsyncQuestionSend(entry)) continue
                 inflightSends.delete(id)
                 this._applySendFailure(id, entry, info)
                 any = true

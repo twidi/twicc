@@ -712,3 +712,67 @@ async def test_retained_browser_sends_notify_only_the_sender_before_chat(live, m
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", ["before_failure", "before_release", "after_release"])
+async def test_sender_resumes_held_requests_and_exact_ack(live, monkeypatch, reconnect):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+    from channels.generic.websocket import AsyncJsonWebsocketConsumer
+    from twicc.asgi import WSConsumer
+
+    original, replacement, other = WSConsumer(), WSConsumer(), WSConsumer()
+    session, sender = str(uuid4()), uuid4().hex
+    frames = {ws: [] for ws in (original, replacement, other)}
+    closed = set()
+    delivered = []
+
+    async def write(ws, frame, close=False):
+        if ws not in closed:
+            frames[ws].append(frame)
+
+    async def resume(ws, key):
+        await ws.receive_json({"type": "resume_browser_sends", "sender": key})
+        return frames[ws][-1]
+
+    async def admit(_, content):
+        request = content["request_id"]
+        delivered.append(request)
+        gate.remember_browser_ack(session, request)
+        await original.send_json({"type": "send_ack", "request_id": request, "session_id": session})
+
+    monkeypatch.setattr(AsyncJsonWebsocketConsumer, "send_json", write)
+    monkeypatch.setattr(gate, "_project", AsyncMock(return_value="source"))
+    original._send_message_in_lane = admit
+    assert (await resume(original, sender))["sends"] == []
+    move = gate.reserve(session, "move", destination_project_id="destination")
+    tasks = [asyncio.create_task(original._run_send_message(session, {"request_id": i, "text": "same"}))
+             for i in ("one", "two")]
+    closed.add(original)
+    try:
+        if reconnect == "before_failure":
+            before = await resume(replacement, sender)
+            assert [(s["request_id"], s["state"]) for s in before["sends"]] == [("one", "pending"), ("two", "pending")]
+        await gate.finish(move, "failed")
+        first, second = gate.held_sends(session)
+        assert (await resume(other, uuid4().hex))["sends"] == []
+        if reconnect == "after_release":
+            await gate.send_here(session, first["ticket_id"], "source")
+            await tasks[0]
+        if reconnect != "before_failure":
+            result = await resume(replacement, sender)
+            states = {s["request_id"]: s["state"] for s in result["sends"]}
+            assert states == {"one": "accepted" if reconnect == "after_release" else "held", "two": "held"}
+        if reconnect != "after_release":
+            await gate.send_here(session, first["ticket_id"], "source")
+            await tasks[0]
+            assert frames[replacement][-1] == {"type": "send_ack", "session_id": session, "request_id": "one"}
+        if reconnect == "before_failure":
+            assert [f["request_id"] for f in frames[replacement] if f["type"] == "session_move_send_status"] == ["one", "two"]
+        assert gate.held_sends(session) == [second]
+        assert delivered == ["one"]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

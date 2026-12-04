@@ -754,6 +754,7 @@ export const useDataStore = defineStore('data', {
 
         // Local UI state (separate from server data to avoid being overwritten)
         localState: {
+            awaitingSendResume: false,
             ephemeralControls: {},
             ephemeralIds: {},
             projectsList: {
@@ -4708,6 +4709,7 @@ export const useDataStore = defineStore('data', {
          * @param {Array<Object>} items - Real session items just added or loaded
          */
         resolveMidTurnMessages(sessionId, items) {
+            if (this.localState.awaitingSendResume) return
             const bubbles = this.localState.midTurnMessages?.[sessionId]
             if (!bubbles?.length || !items?.length) return
             const helpers = getProviderHelpers(this.getSession(sessionId)?.provider)
@@ -4769,11 +4771,13 @@ export const useDataStore = defineStore('data', {
          * @param {string} sessionId
          */
         _convertMidTurnOrphans(sessionId) {
+            if (this.localState.awaitingSendResume) return
             if (this.processStates[sessionId]?.state === PROCESS_STATE.ASSISTANT_TURN) return
             const bubbles = this.localState.midTurnMessages?.[sessionId]
             if (!bubbles?.length) return
             for (const bubble of [...bubbles]) {
                 const { requestId, sendPoint, entry } = bubble._midTurn
+                if (inflightSends.get(requestId)?.moveSend) continue
                 if (carriesAsyncQuestionAnswers(entry)) continue
                 // Consumed first, as failInflightSend does: a late error frame, the
                 // audit or failPendingSendsForSession cannot fail it a second time.
@@ -4969,6 +4973,7 @@ export const useDataStore = defineStore('data', {
          * @param {Array<Object>} items
          */
         resolveInflightSends(sessionId, items) {
+            if (this.localState.awaitingSendResume) return
             const failed = this.localState.failedSends[sessionId]
             const hasFailed = !!failed && Object.keys(failed).length > 0
             if ((!inflightSends.size && !hasFailed) || !items?.length) return
@@ -5097,6 +5102,41 @@ export const useDataStore = defineStore('data', {
                 console.warn('Failed to persist send failure:', err)
             )
             this.recomputeVisualItems(sessionId)
+        },
+
+        /** Install this page's request receipts before any missed chat line can heal a sibling. */
+        resumeBrowserSends(sends) {
+            for (const entry of inflightSends.values()) delete entry.movePending
+            for (const { session_id: session, request_id: id, state } of sends) {
+                if (state === 'accepted') {
+                    this.acknowledgeInflightSend(session, id).catch(error => console.warn('Failed to persist send acceptance:', error))
+                } else if (state === 'held') {
+                    this.retainMoveSends(session, [{ origin: 'browser', request_id: id }])
+                } else if (state === 'pending') {
+                    const entry = inflightSends.get(id)
+                    if (entry) {
+                        entry.moveSend = true
+                        entry.movePending = true
+                        updateInflightSend(id, { moveSend: true }).catch(error => console.warn('Failed to persist move send:', error))
+                    } else if (this.getFailedSend(session, id)) {
+                        this.retainMoveSends(session, [{ origin: 'browser', request_id: id }])
+                    }
+                }
+            }
+            if (!this.localState.awaitingSendResume) return
+            this.localState.awaitingSendResume = false
+            const sessions = new Set([...Object.keys(this.localState.midTurnMessages), ...Object.keys(this.localState.failedSends)])
+            for (const entry of inflightSends.values()) sessions.add(entry.sessionId)
+            for (const session of sessions) {
+                const items = this.sessionItems[session]
+                if (!items) continue
+                this.resolveMidTurnMessages(session, items)
+                this.auditInflightSends(session)
+                if ([PROCESS_STATE.USER_TURN, PROCESS_STATE.DEAD].includes(this.processStates[session]?.state)) {
+                    this._scheduleMidTurnOrphanCheck(session)
+                }
+                this.recomputeVisualItems(session)
+            }
         },
 
         /** The gate still owns these payloads and refs. Only its original ticket can release them. */
@@ -5310,6 +5350,7 @@ export const useDataStore = defineStore('data', {
          * @param {string} sessionId
          */
         async auditInflightSends(sessionId) {
+            if (this.localState.awaitingSendResume) return
             if (this.sessions[sessionId]?.ephemeral) return
             const items = this.sessionItems[sessionId]
             if (items?.length) this.resolveInflightSends(sessionId, items)
@@ -5362,7 +5403,7 @@ export const useDataStore = defineStore('data', {
             const message = i18n.global.t(messageKey)
             for (const id of candidates) {
                 const entry = inflightSends.get(id)
-                if (!entry || !this.shouldAuditInflightSend(id)) continue // resolved or accepted during the content fetch
+                if (this.localState.awaitingSendResume || !entry || !this.shouldAuditInflightSend(id)) continue
                 inflightSends.delete(id)
                 this._applySendFailure(id, entry, { code: 'delivery_unconfirmed', message, messageKey })
             }

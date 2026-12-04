@@ -8,7 +8,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from time import monotonic
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -62,9 +62,12 @@ class Ticket:
     native: bool = False
     recovery: object = None
     on_retained: Callable[[str, str], None] | None = None
+    browser_sender: str | None = None
+    reconnected_reply: Callable[[dict], Awaitable[None]] | None = None
 
     def retain(self):
         self.retained = True
+        self.intercepted = True
         if self.on_retained and self.request_id:
             self.on_retained(self.session_id, self.request_id)
             self.on_retained = None
@@ -412,18 +415,22 @@ _browser_acks = OrderedDict()
 def remember_browser_ack(session_id, request_id):
     ticket = current_ticket(session_id)
     if ticket and ticket.intercepted:
-        remember_recovered_ack(session_id, request_id, ticket.origin)
+        remember_recovered_ack(session_id, request_id, ticket.origin, sender=ticket.browser_sender)
 
 
-def remember_recovered_ack(session_id, request_id, origin):
+def remember_recovered_ack(session_id, request_id, origin, *, sender=None):
     if origin == "browser" and isinstance(request_id, str) and request_id:
-        _browser_acks[session_id, request_id] = monotonic()
+        key = session_id, request_id
+        if sender is None and key in _browser_acks:
+            sender = _browser_acks[key][1]
+        _browser_acks[key] = monotonic(), sender
+        _browser_acks.move_to_end(key)
         _prune_acks()
 
 
 def _prune_acks():
     while _browser_acks:
-        timestamp = next(iter(_browser_acks.values()))
+        timestamp, _ = next(iter(_browser_acks.values()))
         if len(_browser_acks) <= 4096 and monotonic() - timestamp <= 600:
             break
         _browser_acks.popitem(last=False)
@@ -432,6 +439,25 @@ def _prune_acks():
 def browser_acknowledged(session_id, request_id):
     _prune_acks()
     return isinstance(request_id, str) and (session_id, request_id) in _browser_acks
+
+
+def resume_browser_sends(sender, on_retained, reply):
+    """Reconnect this page to the existing tickets. Changing sockets never starts delivery."""
+    sends = []
+    for session, slot in _sessions.items():
+        for ticket in slot.tickets:
+            if ticket.browser_sender != sender or not ticket.request_id:
+                continue
+            ticket.on_retained = on_retained
+            ticket.reconnected_reply = reply
+            if ticket.intercepted:
+                sends.append({"session_id": session, "request_id": ticket.request_id,
+                              "state": "held" if ticket.retained else "pending"})
+    _prune_acks()
+    for (session, request), (_, owner) in _browser_acks.items():
+        if owner == sender:
+            sends.append({"session_id": session, "request_id": request, "state": "accepted"})
+    return sends
 
 
 _native_tasks: set[asyncio.Task] = set()
@@ -535,9 +561,10 @@ def before_provider_admission(session_id):
         raise MoveWon
 
 
-def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None, on_retained=None):
+def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None, on_retained=None, browser_sender=None):
     """Take FIFO order in the ingress frame, before the detached task starts."""
     ticket = new_ticket(session_id, origin, request_id, on_retained=on_retained)
+    ticket.browser_sender = browser_sender
     ticket.retryable = True
     if not refs and isinstance(text, str) and text.lstrip().startswith("/"):
         from twicc.providers.codex.agent.hardcoded_commands import parse_hardcoded_command

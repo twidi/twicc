@@ -8,6 +8,7 @@ messages for sending messages to agent sessions (any provider).
 
 import asyncio
 import logging
+import re
 from collections import deque
 from time import perf_counter
 from datetime import datetime
@@ -539,6 +540,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._move_socket = None
+        self._browser_sender = None
         self._move_send_notices = deque()
         self._move_send_writer = None
         self._provider_handlers: dict[Provider, object] = {
@@ -977,6 +979,15 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         if msg_type == "ping":
             await self.send_json({"type": "pong"})
 
+        elif msg_type == "resume_browser_sends":
+            # A fresh page chooses its own proof. Only that page keeps it across
+            # reconnects. Never include it in a URL, a broadcast or a move result.
+            sender = content.get("sender")
+            if self._browser_sender is None and isinstance(sender, str) and re.fullmatch(r"[a-f0-9]{32}", sender):
+                self._browser_sender = sender
+                sends = session_move_gate.resume_browser_sends(sender, self._notify_move_send_retained, self.send_json)
+                await self.send_json({"type": "browser_sends_resumed", "sends": sends})
+
         elif isinstance(msg_type, str) and msg_type.startswith("session_move_"):
             if self._move_socket is not None:
                 await self._move_socket.handle(content)
@@ -1138,6 +1149,11 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             self._move_send_writer = None
 
     async def send_json(self, content, close=False):
+        if content.get("type") in ("send_ack", "error") and content.get("request_id"):
+            ticket = session_move_gate.current_ticket(content.get("session_id"))
+            if (ticket and ticket.request_id == content["request_id"] and ticket.reconnected_reply
+                    and ticket.reconnected_reply != self.send_json):
+                return await ticket.reconnected_reply(content)
         # A released message can produce the same chat line as a retained sibling.
         # Protect this sender's snapshots before any later ACK or broadcast reaches it.
         if self._move_send_writer is not None:
@@ -1217,6 +1233,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 origin="browser", request_id=request_id, text=content.get("text"),
                 refs=attachment_planner.validate_attachment_frame(content),
                 on_retained=self._notify_move_send_retained,
+                browser_sender=self._browser_sender,
             )
         except session_move_gate.GateError as exc:
             if exc.code == "move_location_unconfirmed":

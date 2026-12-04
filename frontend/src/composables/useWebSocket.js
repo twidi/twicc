@@ -1,4 +1,5 @@
 import { i18n } from '../i18n/index.js'
+import { claimBrowserSender } from '../utils/browserSendIdentity.js'
 import { configureTelemetry, setTelemetryEpoch, reportClient } from '../utils/telemetryClient.js'
 import { localUiMessage } from '../i18n/uiMessages.js'
 import { remoteUiMessage } from '../i18n/remoteMessages.js'
@@ -58,6 +59,7 @@ let updateReminder = null
 // Without this, Vite HMR resets these variables to their initial values,
 // causing "WebSocket not initialized" errors even though the connection is alive.
 const __hmrState = import.meta.hot?.data ?? {}
+__hmrState.browserSender ??= claimBrowserSender(window)
 
 // Module-level reference to the WebSocket send function
 // Allows components to access it without going through the composable
@@ -1096,6 +1098,7 @@ export function useWebSocket() {
 
     // Track if we've ever been connected (to distinguish first connect from reconnect)
     let wasConnected = false
+    let senderSocket = null
 
     // Use wss:// for https, ws:// for http
     // immediate: false — connection is deferred until openWs() is called by App.vue
@@ -1124,7 +1127,16 @@ export function useWebSocket() {
             scheduler: (ping) => useIntervalFn(ping, 30000, { immediate: false }),
             pongTimeout: 5000
         },
+        onConnected(ws) {
+            // VueUse invokes this before flushing buffered send_message frames.
+            senderSocket = ws
+            ws.send(JSON.stringify({ type: 'resume_browser_sends', sender: __hmrState.browserSender }))
+        },
         onDisconnected(ws, event) {
+            if (ws === senderSocket) {
+                store.localState.awaitingSendResume = true
+                senderSocket = null
+            }
             if (event.code === WS_CLOSE_AUTH_FAILURE) {
                 console.warn('WebSocket closed with auth failure code (4001), stopping reconnection')
                 __hmrState.lastCloseWasAuthFailure = true
@@ -1141,6 +1153,7 @@ export function useWebSocket() {
                 console.warn('WebSocket received non-JSON message:', event.data)
                 return
             }
+            if (msg.type === 'browser_sends_resumed' && ws !== senderSocket) return
             try {
                 handleMessage(msg)
             } catch (e) {
@@ -2050,6 +2063,9 @@ export function useWebSocket() {
                 break
             case 'session_move_result':
                 window.dispatchEvent(new CustomEvent('twicc:session-move-result', { detail: msg }))
+                break
+            case 'browser_sends_resumed':
+                store.resumeBrowserSends(msg.sends)
                 break
             case 'session_move_send_status':
                 if (['move_send_retained', 'move_send_uncertain'].includes(msg.code)) {

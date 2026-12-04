@@ -339,6 +339,8 @@ async function initializeApp() {
         // Hydrate drafts from IndexedDB before mounting the WebSocket consumer
         // Order matters: sessions first so draft messages have their session available
         const dataStore = useDataStore()
+        // Hydration can match a chat line before the socket restores this tab's move-held sends.
+        dataStore.localState.awaitingSendResume = true
 
         // Seed per-provider usage from the bootstrap so the UI can render immediately
         // without waiting for the WS connect-time ``usage_updated`` push. The WS will

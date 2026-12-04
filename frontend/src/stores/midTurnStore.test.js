@@ -41,7 +41,7 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
 const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend',
-    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure']
+    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure', 'resumeBrowserSends', 'async hydrateInflightSends']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
     source.indexOf('\n}\n', source.indexOf('function userMessageMatchesOptimistic(')) + 3)
@@ -70,6 +70,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (id, entry) => { calls.saved.push([id, entry]); records.set(id, entry) },
         updateInflightSend: async (id, info) => { if (records.has(id)) Object.assign(records.get(id), info) },
+        getAllInflightSends: async () => Object.fromEntries(records), INFLIGHT_SEND_TTL_MS: 7 * 86400000,
         followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
         hasContent, debugAppendSafeSessions: new Set(), failedSendHealsWith, retainsAsyncQuestionSend,
         inflightSendMatchKey: entry => entry?.text ? 't:' + entry.text : null,
@@ -716,4 +717,60 @@ test('the sending tab protects its own live snapshots after a move in another ta
     assert.deepEqual([...records.keys()], ['two'])
     assert.deepEqual(records.get('two').attachments, [{ bucket: 'b', id: 'two' }])
     assert.equal(sender.store.getFailedSend('s', 'two').code, 'send_uncertain')
+})
+
+test('a reconnect audit keeps both snapshots until the sender resumes its request-specific receipts', () => {
+    const records = new Map()
+    const sender = fixture({ realAnchor: true, records })
+    const store = sender.store
+    Object.assign(store, createSendFailureActions(sender.inflightSends, { deleteInflight: id => records.delete(id) }))
+    store.isEphemeralDiscarded = () => false
+    store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
+    store.acknowledgeInflightSend = async (...args) => store.confirmInflightSend(...args)
+    store.auditInflightSends = () => store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    for (const id of ['one', 'two']) {
+        store.registerOutgoingSend('s', 'p', id, { text: 'repeat', attachments: [{ bucket: 'b', id }] })
+        records.set(id, { ...sender.inflightSends.get(id) })
+    }
+    // The failed move notifies another page while this page is offline.
+    // Its in-memory entries have never received the private status.
+    store.localState.awaitingSendResume = true
+    store.resolveMidTurnMessages('s', [userLine(10, 'repeat')])
+    store.auditInflightSends()
+    assert.deepEqual([...records.keys()], ['one', 'two'])
+    store.resumeBrowserSends([
+        { session_id: 's', request_id: 'two', state: 'held' },
+        { session_id: 's', request_id: 'one', state: 'accepted' },
+    ])
+    assert.equal(store.localState.awaitingSendResume, false)
+    store.resolveMidTurnMessages('s', [userLine(10, 'repeat')])
+    store.auditInflightSends()
+    assert.deepEqual([...records.keys()], ['two'])
+    assert.deepEqual(store.getFailedSend('s', 'two').attachments, [{ bucket: 'b', id: 'two' }])
+})
+
+test('a reload before move failure protects hydrated sends before the first socket reply', async () => {
+    const records = new Map(['one', 'two'].map(id => [id, {
+        sessionId: 's', text: 'repeat', attachments: [{ bucket: 'b', id }], sentAt: Date.now(),
+    }]))
+    const { store, inflightSends } = fixture({ realAnchor: true, records })
+    Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
+    store.isEphemeralDiscarded = () => false
+    store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
+    store.auditInflightSends = () => store.resolveInflightSends('s', [userLine(10, 'repeat')])
+    store.auditAllLoadedInflightSends = store.auditInflightSends
+    const boot = readFileSync(new URL('../main.js', import.meta.url), 'utf8')
+    const guard = boot.indexOf('dataStore.localState.awaitingSendResume = true')
+    assert.ok(guard >= 0 && guard < boot.indexOf('dataStore.hydrateInflightSends()'))
+    store.localState.awaitingSendResume = true
+    await store.hydrateInflightSends()
+    assert.deepEqual([...inflightSends.keys()], ['one', 'two'])
+    store.resumeBrowserSends(['one', 'two'].map(id => ({ session_id: 's', request_id: id, state: 'pending' })))
+    assert.equal(store.shouldAuditInflightSend('two'), false)
+    assert.deepEqual([...records.keys()], ['one', 'two'])
+    for (const id of ['one', 'two']) store.retainMoveSends('s', [{ origin: 'browser', request_id: id }])
+    store.auditInflightSends()
+    store.confirmInflightSend('s', 'one')
+    assert.deepEqual([...records.keys()], ['two'])
+    assert.deepEqual(store.getFailedSend('s', 'two').attachments, [{ bucket: 'b', id: 'two' }])
 })
