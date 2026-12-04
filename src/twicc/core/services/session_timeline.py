@@ -190,7 +190,8 @@ def record_event_sync_outcome(
     admission.
     """
     try:
-        if session_id is not None:
+        # A move records its destination before the new override becomes visible at commit.
+        if session_id is not None and (kind != TimelineKind.SESSION_PROJECT_CHANGED or project_id is None):
             project_id = _session_project_overrides.get(session_id, project_id)
         if final_message_resolution is not None:
             ending = _resolve_final_message(kind, session_id=session_id, project_id=project_id,
