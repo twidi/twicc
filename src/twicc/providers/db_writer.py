@@ -59,7 +59,7 @@ from twicc.sync_diagnostics import log_slow, sync_timing_context
 
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
-from twicc.paths import cwd_encodes_to_project
+from twicc.paths import select_project_directory
 from twicc.providers.compute_executor import (
     close_compute_application_connection, run_compute_application_sync, run_compute_sync,
     start_compute_application_executor, start_compute_executor,
@@ -2832,17 +2832,8 @@ async def _complete_compute_result(msg, result, state, received_at, apply_starte
     if project_id:
         state.pending_project_ids.add(project_id)
 
-    project_directory = msg.get("project_directory")
-    if project_id and msg.get("stated_cwd") and (
-        not project_directory or not cwd_encodes_to_project(project_directory, project_id)
-    ):
-        project_directory = msg["stated_cwd"]
-    if (
-        project_id
-        and project_directory
-        and project_id not in state.auto_added_project_ids
-        and cwd_encodes_to_project(project_directory, project_id)
-    ):
+    project_directory = select_project_directory(project_id, msg.get("stated_cwd"), msg.get("project_directory"))
+    if project_directory and project_id not in state.auto_added_project_ids:
         state.auto_added_project_ids.add(project_id)
         await auto_add_project_to_workspaces(project_id, project_directory)
         # Link to its main repo if this project is a git worktree (local

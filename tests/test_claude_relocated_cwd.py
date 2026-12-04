@@ -79,3 +79,39 @@ def test_the_rehome_core_takes_the_directory_from_the_stated_cwd_of_the_row(case
     Session.objects.filter(pk="s").update(stated_cwd="/srv/zz")
     rehome_session_sync("s", "-srv-zz", new_file_path="-srv-zz/s.jsonl")
     assert Project.objects.get(pk="-srv-zz").directory == "/srv/zz"
+
+
+def test_stated_directory_wins_when_both_paths_encode_to_the_project(case):
+    Project.objects.filter(pk="-srv-b").update(directory="/srv/b")
+    ingest(case, {"type": "user", "cwd": "/srv-b"}, relocated("/srv/b"))
+    assert Project.objects.get(pk="-srv-b").directory == "/srv/b"
+
+
+@pytest.mark.asyncio
+async def test_compute_notifications_use_the_stated_directory_for_the_same_project(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from twicc import projects
+    from twicc.core.enums import Provider
+    from twicc.providers import db_writer
+    from twicc.providers.compute_base import ComputeApplyResult
+
+    state = db_writer._ComputeProviderState(Provider.CLAUDE_CODE, 1, set(), 0)
+    monkeypatch.setitem(db_writer._compute_states, state.run_id, state)
+    monkeypatch.setattr(db_writer, "broadcast_session_updated", AsyncMock())
+    async def run_locked(operation, **kwargs):
+        return await operation()
+
+    monkeypatch.setattr(db_writer, "run_under_storage_write_lock", run_locked)
+    effects = []
+    for module, name in ((db_writer, "auto_add_project_to_workspaces"),
+                         (projects, "ensure_worktree_link"), (projects, "ensure_project_color")):
+        effect = AsyncMock()
+        monkeypatch.setattr(module, name, effect)
+        effects.append(effect)
+
+    message = {"run_id": state.run_id, "session_id": "s", "project_id": "-srv-b",
+               "project_directory": "/srv-b", "stated_cwd": "/srv/b"}
+    await db_writer._complete_compute_result(message, ComputeApplyResult("applied"), state, 0, 0)
+    for effect in effects:
+        effect.assert_awaited_once_with("-srv-b", "/srv/b")

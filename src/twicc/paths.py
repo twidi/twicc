@@ -574,6 +574,14 @@ def cwd_encodes_to_project(cwd: str, project_id: str) -> bool:
     return project_id.startswith(prefix) and len(project_id) > len(prefix)
 
 
+def select_project_directory(project_id: str | None, stated_cwd: str | None, first_cwd: str | None) -> str | None:
+    """Prefer the stated directory when multiple transcript paths encode to this project."""
+    for directory in (stated_cwd, first_cwd):
+        if project_id and directory and cwd_encodes_to_project(directory, project_id):
+            return directory
+    return None
+
+
 def _migrate_legacy_data_files() -> None:
     """Rename legacy data files left over from older TwiCC versions.
 

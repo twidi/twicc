@@ -75,7 +75,7 @@ from twicc.core.models import (
 from twicc.core.session_queries import aggregate_tool_state, message_items, tool_state_of_rows
 from twicc.git import is_git_root_related, read_head_branch, resolve_git_from_path
 from twicc.inline_artifacts.publications import merge_publications
-from twicc.paths import cwd_encodes_to_project
+from twicc.paths import select_project_directory
 from twicc.providers.enrichment_cache import BorrowedEnrichment, EnrichmentCache
 from twicc.providers.live_sync import (
     LiveSyncLimits, LiveSyncResult, LiveSyncUpdates, RawLiveSlice, SearchMessage, WorkflowTimelineSignal,
@@ -4751,12 +4751,9 @@ class BaseSessionCompute:
         with timed_sync_phase('compute_final_project_directory'):
             # 9. Update project directory
             project_id = msg.get('project_id')
-            project_directory = None
-            for directory in (msg.get('stated_cwd'), msg.get('project_directory')):
-                if project_id and directory and cwd_encodes_to_project(directory, project_id):
-                    project_directory = directory
-                    ensure_project_directory(project_id, directory)
-                    break
+            project_directory = select_project_directory(project_id, msg.get('stated_cwd'), msg.get('project_directory'))
+            if project_directory:
+                ensure_project_directory(project_id, project_directory)
 
             # 10. Resolve project git_root if session has git info but project doesn't
             session_git_dir = session_fields.get('git_directory') if session_fields else None
@@ -5398,12 +5395,16 @@ class BaseSessionCompute:
                 break
 
         # Update runtime environment fields if changed
-        if cwd_state.last is not None and cwd_state.last != session.cwd:
-            # Update project directory only on first sync (when session.cwd was None)
-            # The first cwd of a session is the project directory (where the agent CLI was launched)
-            # Only for real sessions, not subagents (which may be launched from a different directory)
-            if session.cwd is None and cwd_state.first and session.type == SessionType.SESSION:
-                ensure_project_directory(session.project_id, cwd_state.first)
+        stated_changed = cwd_state.stated != session.stated_cwd
+        if session.type == SessionType.SESSION:
+            directory = select_project_directory(
+                session.project_id,
+                cwd_state.stated if stated_changed else None,
+                cwd_state.first if session.cwd is None else None,
+            )
+            if directory:
+                ensure_project_directory(session.project_id, directory)
+        if cwd_state.last is not None:
             session.cwd = cwd_state.last
         if last_cwd_git_branch and last_cwd_git_branch != session.cwd_git_branch:
             session.cwd_git_branch = last_cwd_git_branch
@@ -5510,11 +5511,9 @@ class BaseSessionCompute:
             "git_directory", "git_branch", "model", "slug", "created_at",
             "last_started_at", "last_updated_at", "last_new_content_at", "compacted",
         ]
-        if cwd_state.stated != session.stated_cwd:
+        if stated_changed:
             session.stated_cwd = cwd_state.stated
             session_update_fields.append("stated_cwd")
-            if session.type == SessionType.SESSION:
-                ensure_project_directory(session.project_id, cwd_state.stated)
         if subagent_lifecycle_changed:
             session_update_fields.append("last_stopped_at")
         if context_max_changed:
