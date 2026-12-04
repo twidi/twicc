@@ -233,6 +233,7 @@ from twicc.providers.compute_base import (
     BatchAgentSignals,
     BatchAgentState,
     ContentAnalysis,
+    CwdState,
     INSERT_SCREENSHOT_TAG_RE,
     LiveAgentSignals,
     ToolResultInfo,
@@ -4710,7 +4711,7 @@ class CodexSessionCompute(BaseSessionCompute):
         # with an ``agent_nickname`` (e.g. ``"Chandrasekhar"``) inside
         # ``session_meta.payload.source.subagent.thread_spawn`` — top-level
         # sessions have no equivalent, so ``slug`` stays ``None`` for them.
-        # Three line shapes contribute to runtime fields:
+        # Four line shapes contribute to runtime fields:
         #
         # - ``session_meta`` (opening line, one per session) carries the
         #   initial ``payload.cwd`` and ``payload.git.branch``. The latter
@@ -4733,6 +4734,8 @@ class CodexSessionCompute(BaseSessionCompute):
         #   keeps its initial value from ``session_meta``; the resolved
         #   ``Session.git_directory`` / ``Session.git_branch`` get
         #   re-derived from the new ``cwd`` downstream by the base.
+        # - ``event_msg.thread_settings_applied`` carries the thread cwd, even
+        #   when a resumed thread has no new turn.
         # - ``event_msg.task_started`` (emitted alongside every new turn)
         #   carries ``payload.model_context_window`` — Codex's published
         #   compaction threshold, equal to 95% of the model's nominal
@@ -4753,11 +4756,14 @@ class CodexSessionCompute(BaseSessionCompute):
         context_max: int | None = None
         wrapper_type = parsed_json.get("type")
         payload = _payload(parsed_json)
+        cwd_fields = {}
         if payload is not None:
             if wrapper_type == _TYPE_SESSION_META:
+                cwd_fields["meta_id"] = payload.get("id")
                 value = payload.get("cwd")
                 if isinstance(value, str) and value:
                     cwd = value
+                    cwd_fields["cwd_source"] = wrapper_type
                 git_info = payload.get("git")
                 if isinstance(git_info, dict):
                     branch = git_info.get("branch")
@@ -4776,9 +4782,16 @@ class CodexSessionCompute(BaseSessionCompute):
                 value = payload.get("cwd")
                 if isinstance(value, str) and value:
                     cwd = value
+                    cwd_fields["cwd_source"] = wrapper_type
                 value = payload.get("model")
                 if isinstance(value, str) and value:
                     model = value
+            elif wrapper_type == _TYPE_EVENT_MSG and payload.get("type") == "thread_settings_applied":
+                settings = payload.get("thread_settings")
+                if isinstance(settings, dict):
+                    value = settings.get("cwd")
+                    if isinstance(value, str) and value:
+                        cwd_fields.update(settings_cwd=value, settings_thread_id=payload.get("thread_id"))
             elif (
                 wrapper_type == _TYPE_EVENT_MSG
                 and payload.get("type") == _PAYLOAD_TASK_STARTED
@@ -4793,12 +4806,30 @@ class CodexSessionCompute(BaseSessionCompute):
                     nominal = window / _TASK_STARTED_WINDOW_HEADROOM_FACTOR
                     context_max = round(nominal / 1000) * 1000
         return {
+            **cwd_fields,
             "cwd": cwd,
             "cwd_git_branch": cwd_git_branch,
             "model": model,
             "slug": slug,
             "context_max": context_max,
         }
+
+    def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
+        settings_cwd = runtime.get("settings_cwd")
+        if not (settings_cwd or runtime.get("cwd")):
+            return state
+        if session_id not in self._fork_fields:
+            self._fork_fields[session_id] = self._live_fork_fields(session_id)
+        if self._fork_fields[session_id].forked_from_id:
+            if settings_cwd and runtime.get("settings_thread_id") != session_id:
+                return state
+            if runtime.get("cwd_source") == _TYPE_SESSION_META and runtime.get("meta_id") != session_id:
+                return state
+            if runtime.get("cwd_source") == _TYPE_TURN_CONTEXT and state.stated is None:
+                return state
+        if settings_cwd:
+            return CwdState(state.first or settings_cwd, settings_cwd, settings_cwd)
+        return super().fold_cwd(state, parsed_json, runtime, session_id)
 
     def compute_item_cost_and_usage(
         self,
