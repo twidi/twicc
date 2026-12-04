@@ -64,3 +64,10 @@ test('followSendAnchor to a failed bubble drops the clamp', () => {
 test('followSendAnchor to null ends the anchor', () => {
     assert.equal(followSendAnchor(createSendAnchor(1, -2000, 'r1'), -2000, null), null)
 })
+
+test('anchorRowMissing scans from the end: a row near the end never reads the older rows', () => {
+    const anchor = createSendAnchor(1, -2001, 'r1')
+    const untouchable = { get lineNum() { throw new Error('read an older row') } }
+    const items = [...Array.from({ length: 50 }, () => untouchable), { lineNum: 40 }, { lineNum: -2001 }, { lineNum: 41 }]
+    assert.equal(anchorRowMissing(anchor, items), false)
+})

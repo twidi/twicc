@@ -46,7 +46,11 @@ export function moveSessionKeyed(map, fromId, toId) {
  */
 export function anchorRowMissing(anchor, visualItems) {
     if (!anchor) return false
-    return !visualItems.some(item => item.lineNum === anchor.rowLineNum)
+    // From the end: the anchored row is near the end of the list.
+    for (let index = visualItems.length - 1; index >= 0; index -= 1) {
+        if (visualItems[index].lineNum === anchor.rowLineNum) return false
+    }
+    return true
 }
 
 /**

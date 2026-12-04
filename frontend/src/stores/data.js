@@ -4637,6 +4637,15 @@ export const useDataStore = defineStore('data', {
             const remaining = bubbles.filter(item => !matched.has(item.line_num))
             if (remaining.length) this.localState.midTurnMessages[sessionId] = remaining
             else delete this.localState.midTurnMessages[sessionId]
+            // The message is visible: its in-flight send is done. Dropped here, the key-only
+            // resolveInflightSends (a merged line carries another key) and the audit can never
+            // fail it later. An async-question send stays: question evidence governs it.
+            for (const bubble of bubbles) {
+                if (!matched.has(bubble.line_num)) continue
+                const requestId = bubble._midTurn.requestId
+                const entry = inflightSends.get(requestId)
+                if (entry && !retainsAsyncQuestionSend(entry)) this._dropInflightSend(requestId)
+            }
             for (const { bubbleLineNum, lineNum } of matches) this._followSendAnchor(sessionId, bubbleLineNum, lineNum)
         },
 

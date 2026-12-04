@@ -125,6 +125,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             dropDiscardedSendFailure() { return false },
             releaseAsyncQuestionSendLock() {},
             lockAsyncQuestionSend() {},
+            _dropInflightSend(id) { calls.dropped = [...(calls.dropped ?? []), id]; inflightSends.delete(id) },
             _materializeFailedSendItem(failedSend) { return { failedSend } },
             ...(stubFailure ? failureStub : {}),
             ...anchorStubs,
@@ -660,4 +661,18 @@ test('clearAllSendAnchors empties the map and endSendAnchor ends one', () => {
     assert.deepEqual(Object.keys(f.store.localState.sendAnchors), ['s'])
     f.store.clearAllSendAnchors()
     assert.deepEqual(f.store.localState.sendAnchors, {})
+})
+
+test('a matched bubble drops its in-flight send, merged lines included; a question answer stays', () => {
+    const f = fixture({ itemsLength: 7, lastLine: 9 })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'one' })
+    f.store.registerOutgoingSend('s', 'p', 'r2', { text: 'two' })
+    f.store.registerOutgoingSend('s', 'p', 'r3', { text: 'answer', async_questions: { batch_ids: ['q1'], answers: [] } })
+    f.store.registerOutgoingSend('s', 'p', 'r4', { text: 'later' })
+    assert.deepEqual([...f.inflightSends.keys()], ['r1', 'r2', 'r3', 'r4'])
+    // One merged line carries both plain messages (another key than each of them); the answer arrives too.
+    f.store.resolveMidTurnMessages('s', [userLine(10, 'one\n\ntwo'), userLine(11, 'answer')])
+    assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r4'])
+    assert.deepEqual(f.calls.dropped, ['r1', 'r2'], 'the merged line resolves both sends')
+    assert.deepEqual([...f.inflightSends.keys()], ['r3', 'r4'], 'question evidence governs r3; r4 is still pending')
 })

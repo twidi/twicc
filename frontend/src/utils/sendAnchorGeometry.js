@@ -54,7 +54,8 @@ export function classifyScroll({ previousTop, top, currentMax, revisionChanged, 
  * @returns {{ action: 'top', top: number } | { action: 'none' }}
  */
 export function planAnchoredRowRestore({ anchorKeyBefore, anchorOffset, rowLineNum, positions }) {
-    const row = positions?.find(position => position.key === rowLineNum)
+    // From the end: the anchored row is recent.
+    const row = positions?.findLast(position => position.key === rowLineNum)
     if (!row) return { action: 'none' }
     return { action: 'top', top: row.top - anchorOffset }
 }

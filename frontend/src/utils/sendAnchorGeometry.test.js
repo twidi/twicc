@@ -48,3 +48,10 @@ test('planAnchoredRowRestore does nothing when the row is not rendered', () => {
     assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: -2001, anchorOffset: 0, rowLineNum: 12, positions }),
         { action: 'none' })
 })
+
+test('planAnchoredRowRestore scans the positions from the end', () => {
+    const untouchable = { get key() { throw new Error('read an older position') } }
+    const positions = [...Array.from({ length: 50 }, () => untouchable), { key: 11, top: 5000 }, { key: 12, top: 5100 }]
+    assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: 12, anchorOffset: 100, rowLineNum: 12, positions }),
+        { action: 'top', top: 5000 })
+})
