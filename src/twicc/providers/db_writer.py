@@ -2003,6 +2003,8 @@ async def _background_turn(factory, *, content_activity=True, diagnostics=None, 
 
 async def _drain_one() -> bool:
     """Serve foreground FIFO first, then one bounded turn per background class."""
+    from twicc.core.services.session_rehome import has_pending_rehome, start_pending_rehome_effects
+
     global _pending_compute
     processed = False
     try:
@@ -2061,9 +2063,13 @@ async def _drain_one() -> bool:
                 else:
                     await _process_thread_message(payload)
         processed |= await _background_turn(ingest)
+        if has_pending_rehome():
+            start_pending_rehome_effects()
 
     if _pending_compute is not None:
         processed |= await _advance_pending_compute()
+        if has_pending_rehome():
+            start_pending_rehome_effects()
         return processed
     try:
         raw = _subprocess_queue.get_nowait()
@@ -2082,6 +2088,8 @@ async def _drain_one() -> bool:
         if msg.get('type') == 'session_complete' and state is not None and not state.abandoned:
             _pending_compute = PendingComputeApplication(msg, msg.get('run_id'), state)
             await _advance_pending_compute()
+            if has_pending_rehome():
+                start_pending_rehome_effects()
         else:
             # Control messages perform notifications and state settlement only.
             await _process_compute_message(msg)

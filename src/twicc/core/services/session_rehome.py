@@ -1,20 +1,27 @@
 """Move a session's relational data in the caller's DB writer lease."""
 
+import asyncio
+import logging
 import os
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+from channels.layers import get_channel_layer
 from django.db import transaction
 
 from twicc.core.enums import Provider
-from twicc.core.models import ArtifactBookmark, Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
+from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
 from twicc.core.services.session_timeline import record_event_sync, set_session_project_override
 from twicc.paths import cwd_encodes_to_project
 from twicc.projects import register_project_db_only, update_project_metadata
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
 from twicc.providers.plan_docs import normalize_stored_path, resolve_stored_path
+from twicc.thread_lanes import thread_lane_task
+
+logger = logging.getLogger(__name__)
 
 
 class RehomeOutcome(NamedTuple):
@@ -117,3 +124,87 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
 
     transaction.on_commit(lambda: _pending_rehomes.append(outcome))
     return outcome
+
+
+_effects_runner: asyncio.Task | None = None
+
+
+def start_pending_rehome_effects() -> None:
+    global _effects_runner
+    if has_pending_rehome() and (_effects_runner is None or _effects_runner.done()):
+        _effects_runner = thread_lane_task("rehome-effects", run_pending_rehome_effects(), fresh=True)
+
+
+async def wait_rehome_effects() -> None:
+    if _effects_runner is not None and not _effects_runner.done():
+        await _effects_runner
+
+
+async def run_pending_rehome_effects() -> None:
+    while outcomes := take_pending_rehomes():
+        for outcome in outcomes:
+            await _run_rehome_effects(outcome)
+
+
+@contextmanager
+def _effect(session_id, operation):
+    try:
+        yield
+    except Exception:
+        logger.exception("Re-home effect %s failed for session %s", operation, session_id)
+
+
+async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
+    from twicc.agent.registry import get_agent_manager_registry
+    from twicc.core.services.artifact_bookmark_mutation import broadcast_artifact_bookmark_updated
+    from twicc.core.services.session_update import broadcast_session_row
+    from twicc.core.services.session_visibility import _broadcast_live_process_state, _broadcast_project_updated
+    from twicc.projects import ensure_project_color, ensure_worktree_link
+    from twicc.providers.subagents_signal import note_subagent_changed
+    from twicc.search import areindex_session
+    from twicc.workspaces import auto_add_project_to_workspaces
+
+    sid = outcome.session_id
+    new_id = outcome.new_project_id
+    directory = result = None
+    with _effect(sid, "read destination directory"):
+        directory = await Project.objects.filter(pk=new_id).values_list("directory", flat=True).afirst()
+    with _effect(sid, "update agent"):
+        registry = get_agent_manager_registry()
+        result = registry.update_rehomed_agent(sid, new_id, directory)
+
+    with _effect(sid, "broadcast session"):
+        await broadcast_session_row(sid)
+    for child in outcome.subagent_ids:
+        with _effect(sid, "announce subagent"):
+            note_subagent_changed(child)
+    for project_id in (outcome.old_project_id, new_id):
+        with _effect(sid, "broadcast project"):
+            await _broadcast_project_updated(project_id)
+    with _effect(sid, "read bookmarks"):
+        async for bookmark in ArtifactBookmark.objects.filter(session_id=sid):
+            with _effect(sid, "broadcast bookmark"):
+                await broadcast_artifact_bookmark_updated(bookmark)
+    if not outcome.hidden:
+        with _effect(sid, "broadcast move"):
+            layer = get_channel_layer()
+            if layer is not None:
+                await layer.group_send("updates", {"type": "broadcast", "data": {
+                    "type": "session_rehomed", "session_id": sid,
+                    "old_project_id": outcome.old_project_id, "new_project_id": new_id,
+                }})
+    if result == "updated":
+        with _effect(sid, "broadcast process state"):
+            await _broadcast_live_process_state(sid)
+    if directory:
+        for operation in (auto_add_project_to_workspaces, ensure_worktree_link, ensure_project_color):
+            with _effect(sid, "update destination project"):
+                await operation(new_id, directory)
+    if result == "idle":
+        with _effect(sid, "stop idle agent"):
+            result = await registry.stop_rehomed_agent(sid, new_id, directory)
+        if result == "updated":
+            with _effect(sid, "broadcast process state"):
+                await _broadcast_live_process_state(sid)
+    with _effect(sid, "reindex session"):
+        await areindex_session(sid)

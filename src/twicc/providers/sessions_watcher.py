@@ -40,6 +40,7 @@ from twicc.core.content_storage.readers import load_current
 from twicc.core.content_storage.state import NATIVE_METADATA_FIELDS, native_metadata_row
 from twicc.core.agent_runs import late_tree_rule_payloads
 from twicc.core.models import Project, Session, SessionItem, SessionType
+from twicc.core.services.session_rehome import has_pending_rehome, start_pending_rehome_effects
 from twicc.core.session_queries import SpawnRef, spawn_display_names
 from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.serializers import (
@@ -1515,6 +1516,9 @@ class BaseSessionsWatcher:
             project = await refresh_project(project)
             if project.directory:
                 await auto_add_project_to_workspaces(project.id, project.directory)
+                from twicc.agent.registry import get_agent_manager_registry
+
+                get_agent_manager_registry().set_project_directory(project.id, project.directory)
                 await ensure_worktree_link(project.id, project.directory)
 
         return SessionChangeResult(
@@ -1630,6 +1634,9 @@ class BaseSessionsWatcher:
                                                 **({"read_path": read_path} if read_path is not None else {})),
                 content_activity=True,
             )
+
+        if has_pending_rehome():
+            start_pending_rehome_effects()
 
         indexing = result.indexing
 
