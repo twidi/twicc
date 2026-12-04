@@ -44,6 +44,8 @@ def _connection():
             logical TEXT NOT NULL, source TEXT NOT NULL, destination TEXT, phase TEXT NOT NULL,
             native TEXT NOT NULL, payload BLOB NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS fences (session TEXT PRIMARY KEY, destination TEXT)")
+        db.execute("""CREATE TABLE IF NOT EXISTS move_targets (
+            session TEXT PRIMARY KEY, destination TEXT NOT NULL, target BLOB NOT NULL)""")
         db.execute("BEGIN IMMEDIATE")
         yield db
 
@@ -275,6 +277,46 @@ async def prepare(agent, reservation, delivery):
     return record
 
 
+async def begin_location_change(target):
+    """Record both ends and fence a crash before the first provider mutation."""
+    def write():
+        with _connection() as db:
+            db.execute("INSERT OR REPLACE INTO move_targets VALUES(?, ?, ?)",
+                       (target.session_id, target.destination_id, orjson.dumps(list(target))))
+            db.execute("INSERT OR REPLACE INTO fences VALUES(?, ?)", (target.session_id, target.destination_id))
+    await asyncio.to_thread(write)
+
+
+async def read_move_target(session_id, destination):
+    from twicc.core.services.session_move_targets import MoveTarget
+    from twicc.core.enums import Provider
+
+    def read():
+        if not _path().exists():
+            return None, None
+        with _connection() as db:
+            row = db.execute("SELECT target FROM move_targets WHERE session=? AND destination=?",
+                             (session_id, destination)).fetchone()
+            if row:
+                return MoveTarget(*orjson.loads(row[0])), None
+            # A crash while withdrawing a queued input precedes cwd control.
+            # The input journal already recorded the exact endpoints.
+            sources = db.execute("SELECT DISTINCT source FROM inputs WHERE session=? AND destination=?",
+                                 (session_id, destination)).fetchall()
+            return None, sources[0][0] if len(sources) == 1 else None
+    target, source = await asyncio.to_thread(read)
+    if target:
+        return target._replace(provider=Provider(target.provider))
+    if source:
+        from twicc.core.models import Project
+        paths = {pk: directory async for pk, directory in Project.objects.filter(
+            pk__in=[source, destination]).values_list("pk", "directory")}
+        if paths.get(destination):
+            return MoveTarget(session_id, Provider.CLAUDE_CODE, source, paths.get(source), destination, paths[destination])
+    return None
+
+
+
 async def save_location_fence(session_id, destination, *, uncertain):
     def write():
         with _connection() as db:
@@ -282,6 +324,7 @@ async def save_location_fence(session_id, destination, *, uncertain):
                 db.execute("INSERT OR REPLACE INTO fences VALUES(?, ?)", (session_id, destination))
             else:
                 db.execute("DELETE FROM fences WHERE session=?", (session_id,))
+                db.execute("DELETE FROM move_targets WHERE session=?", (session_id,))
     await asyncio.to_thread(write)
 
 

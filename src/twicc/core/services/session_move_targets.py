@@ -49,7 +49,7 @@ class MoveTarget(NamedTuple):
     destination_directory: str
 
 
-async def _saved_root(session_id: str) -> tuple[Session, Provider]:
+async def _saved_root(session_id: str, *, allow_stale=False) -> tuple[Session, Provider]:
     session = await Session.objects.select_related("project").only(
         "project__directory", "provider", "file_path", "type", "parent_session_id",
         "unavailable_reason", "stale", "hybrid",
@@ -60,7 +60,7 @@ async def _saved_root(session_id: str) -> tuple[Session, Provider]:
         raise MoveTargetError("session_subagent")
     if await asession_unavailable_reason(session) is not None:
         raise MoveTargetError(SESSION_UNAVAILABLE)
-    if session.stale:
+    if session.stale and not allow_stale:
         raise MoveTargetError("session_stale")
     if session.hybrid:
         raise MoveTargetError("session_hybrid")
@@ -129,3 +129,20 @@ async def require_move_target(session_id: str, expected_source: str, target_id: 
     if source_directory:
         source_directory = await asyncio.to_thread(os.path.realpath, source_directory)
     return MoveTarget(session.pk, provider, session.project_id, source_directory, target_id, destination_directory)
+
+
+async def require_recovery_target(target: MoveTarget) -> None:
+    """Check a recorded move even when the authoritative row already reached its destination.
+
+    A source-delete observation can temporarily mark the row stale. Allow the
+    verified destination file to clear it through the normal watcher.
+    """
+    session, provider = await _saved_root(target.session_id, allow_stale=True)
+    if provider != target.provider or session.project_id not in (target.source_id, target.destination_id):
+        raise MoveTargetError("source_changed")
+    # Archiving after a completed native move changes picker membership.
+    # Recovery still needs to recognize the recorded directory.
+    destination = await Project.objects.filter(pk=target.destination_id).values_list("directory", flat=True).afirst()
+    canonical = await asyncio.to_thread(os.path.realpath, destination) if destination else None
+    if canonical != target.destination_directory:
+        raise MoveTargetError("invalid_target")

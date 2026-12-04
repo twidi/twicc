@@ -140,3 +140,16 @@ def test_idle_process_exit_before_stop_releases_senders():
         await asyncio.wait_for(waiting, 1)
 
     asyncio.run(scenario())
+
+
+def test_only_exact_idle_mover_survives(live):
+    manager, agent = live
+    agent.state = AgentState.USER_TURN
+    agent.is_hybrid = False
+    assert manager.update_rehomed_agent("s", "b", "/srv/b", mover=agent) == "updated"
+    assert agent.cwd == "/srv/b"
+    replacement = _make_agent("s")
+    replacement.state = AgentState.USER_TURN
+    replacement.is_hybrid = False
+    manager._agents["s"] = replacement
+    assert manager.update_rehomed_agent("s", "b", "/srv/b", mover=agent) == "idle"

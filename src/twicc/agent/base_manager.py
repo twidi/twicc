@@ -266,12 +266,12 @@ class BaseAgentManager:
             return True
 
     def update_rehomed_agent(
-        self, session_id: str, project_id: str, cwd: str | None,
+        self, session_id: str, project_id: str, cwd: str | None, *, mover=None,
     ) -> Literal["updated", "idle"] | None:
         agent = self.get_live_agent(session_id)
         if agent is None:
             return None
-        if agent.state == AgentState.USER_TURN and not getattr(agent, "is_hybrid", False):
+        if agent is not mover and agent.state == AgentState.USER_TURN and not getattr(agent, "is_hybrid", False):
             self._idle_rehome_stops.setdefault(session_id, asyncio.Event())
             return "idle"
         agent.set_project(project_id, cwd)

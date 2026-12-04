@@ -33,6 +33,7 @@ class Reservation:
     destination_project_id: str | None
     agent: object
     reconciliation_required: bool = False
+    on_wait_change: object = None
     superseded_goal: bool = False
     executing: bool = False
     cancelled: bool = False
@@ -81,6 +82,9 @@ class _Session:
     def notify(self):
         self.changed.set()
         self.changed = asyncio.Event()
+        if self.reservation and self.reservation.on_wait_change and not self.reservation.executing:
+            queued = sum(ticket is not self.admitting for ticket in self.tickets)
+            self.reservation.on_wait_change(queued, bool(getattr(self.reservation.agent, "pending_requests", ())))
 
 
 _sessions: dict[str, _Session] = {}
@@ -166,14 +170,16 @@ def cancel_wait(reservation):
     return True
 
 
-async def wait_until_movable(reservation):
+async def wait_until_movable(reservation, *, after_turn=True):
     slot = _sessions[reservation.session_id]
     prepared = False
     while True:
-        if reservation.cancelled or slot.reservation is not reservation:
+        if slot.shutting_down or reservation.cancelled or slot.reservation is not reservation:
             raise GateError("move_cancelled")
         agent = _live_agent(reservation.session_id)
         if agent is not reservation.agent:
+            raise GateError("move_changed")
+        if not after_turn and agent is not None and agent.state != AgentState.USER_TURN:
             raise GateError("move_changed")
         changed = slot.changed
         if slot.admitting is None and not slot.maintenance:
@@ -193,6 +199,21 @@ async def wait_until_movable(reservation):
                 reservation.executing = True
                 return agent
         await changed.wait()
+
+
+async def arm_location_change(reservation, target):
+    """Persist the original target before control I/O. finish clears a confirmed fence."""
+    from twicc.providers.claude_code.agent.move_recovery import begin_location_change
+
+    _sessions[reservation.session_id].location_fence = True
+    # SQLite runs on a worker thread. Let this commit settle before finish
+    # clears the fence, including during task cancellation at shutdown.
+    write = asyncio.create_task(begin_location_change(target))
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
 
 
 async def finish(reservation, outcome, *, location_known=True):
@@ -476,6 +497,8 @@ def new_ticket(session_id, origin, request_id=None, *, native=False):
         slot.tickets.insert(index, ticket)
     else:
         slot.tickets.append(ticket)
+    if slot.reservation:
+        slot.notify()
     return ticket
 
 

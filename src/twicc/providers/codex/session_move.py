@@ -58,11 +58,17 @@ async def _loaded_thread(target: MoveTarget, agent: CodexAgent):
     return None
 
 
+async def locate_saved_file(target: MoveTarget, path: Path) -> MoveLocation:
+    """Verify identity and cwd on the precise rollout selected for a watcher drain."""
+    cwd = await asyncio.to_thread(_persisted_cwd, path, target.session_id)
+    return classify_directory(target, cwd)
+
+
 async def locate_session(target: MoveTarget, agent: CodexAgent | None) -> MoveLocation:
     try:
         if agent is None:
             file_path = await Session.objects.values_list("file_path", flat=True).aget(pk=target.session_id)
-            cwd = await asyncio.to_thread(_persisted_cwd, codex_sessions_dir() / file_path, target.session_id)
+            return await locate_saved_file(target, codex_sessions_dir() / file_path)
         else:
             thread = await _loaded_thread(target, agent)
             if thread is None:

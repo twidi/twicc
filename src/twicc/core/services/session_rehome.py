@@ -31,6 +31,7 @@ class RehomeOutcome(NamedTuple):
     new_project_id: str
     subagent_ids: tuple[str, ...]
     hidden: bool
+    mover_witness: object = None
 
 
 _pending_rehomes: deque[RehomeOutcome] = deque()
@@ -145,7 +146,9 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     record_event_sync(TimelineKind.SESSION_PROJECT_CHANGED, session_id=session_id, project_id=new_project_id,
                       provider=root.provider, actor=TimelineActor.SYSTEM,
                       data={"old_project_id": old_project_id, "new_project_id": new_project_id})
-    outcome = RehomeOutcome(session_id, root.provider, old_project_id, new_project_id, child_ids, root.hidden)
+    from twicc.core.services.session_move import capture_witness
+    witness = capture_witness(session_id, old_project_id, new_project_id)
+    outcome = RehomeOutcome(session_id, root.provider, old_project_id, new_project_id, child_ids, root.hidden, witness)
 
     transaction.on_commit(lambda: _pending_rehomes.append(outcome))
     return outcome
@@ -194,9 +197,19 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
     directory = result = None
     with _effect(sid, "read destination directory"):
         directory = await Project.objects.filter(pk=new_id).values_list("directory", flat=True).afirst()
+    mover = None
+    registry = get_agent_manager_registry()
+    if outcome.mover_witness is not None:
+        with _effect(sid, "identify mover"):
+            from twicc.core.services.session_move import observe_rehome
+            manager = registry.find_manager_for_session(sid)
+            agent = manager.get_live_agent(sid) if manager else None
+            mover = await observe_rehome(outcome, agent)
     with _effect(sid, "update agent"):
-        registry = get_agent_manager_registry()
-        result = registry.update_rehomed_agent(sid, new_id, directory)
+        if mover is None:
+            result = registry.update_rehomed_agent(sid, new_id, directory)
+        else:
+            result = registry.update_rehomed_agent(sid, new_id, directory, mover=mover)
 
     with _effect(sid, "broadcast session"):
         await broadcast_session_row(sid)

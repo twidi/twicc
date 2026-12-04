@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from weakref import WeakValueDictionary
 
 from asgiref.sync import sync_to_async
+from django.db import transaction
 
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.thread_lanes import thread_lane_task
@@ -158,8 +160,8 @@ async def _project_decision(directory: str, trusted: bool) -> None:
     """
     if not directory:
         return
-    await sync_to_async(_claude_write)(directory, trusted)
-    key = await sync_to_async(_codex_root_key)(directory)
+    await asyncio.to_thread(_claude_write, directory, trusted)
+    key = await asyncio.to_thread(_codex_root_key, directory)
     if key == os.path.realpath(directory):
         await _codex_write(key, trusted)
 
@@ -172,8 +174,8 @@ async def _clear_project_entries(directory: str) -> None:
     """
     if not directory:
         return
-    await sync_to_async(_claude_clear)(directory)
-    key = await sync_to_async(_codex_root_key)(directory)
+    await asyncio.to_thread(_claude_clear, directory)
+    key = await asyncio.to_thread(_codex_root_key, directory)
     if key == os.path.realpath(directory):
         await _codex_clear(key)
 
@@ -193,11 +195,11 @@ async def _materialize(target, source_directory: str | None, state: bool) -> Non
         return
 
     if target.worktree_of_id is not None:
-        await sync_to_async(_claude_write)(directory, state)
+        await asyncio.to_thread(_claude_write, directory, state)
 
-    project_key = await sync_to_async(_codex_root_key)(directory)
+    project_key = await asyncio.to_thread(_codex_root_key, directory)
     source_key = (
-        await sync_to_async(_codex_root_key)(source_directory)
+        await asyncio.to_thread(_codex_root_key, source_directory)
         if source_directory
         else None
     )
@@ -316,128 +318,123 @@ def clamp_permission_mode_for_untrusted(provider, permission_mode: str | None) -
 # --- public entry points --------------------------------------------------
 
 
-async def resolve_project_trust(project_id: str) -> dict:
-    """Resolve a project's effective trust, seeding from providers if needed.
+# Every provider projection for a directory, including an explicit Claude
+# reapply, shares one lane. Idle directories retain no lock.
+_projection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    Returns ``{state, via, source_id}`` where ``state`` is True / False / None
-    (None → the caller should prompt the user). Side effects: on a resolved
-    project at its first gate, materializes the provider entries and marks
-    ``trust_imported``; on an unresolved-but-seedable project, adopts and
-    persists the provider's own decision.
-    """
+
+async def _project_current(project_id, directory, *, action, expected=None, exact_directory=None):
+    if not directory:
+        return False
+    lock = _projection_locks.setdefault(os.path.realpath(directory), asyncio.Lock())
+    async with lock:
+        target, resolution, source = await sync_to_async(_load_resolution)(project_id)
+        if target is None or target.directory != directory:
+            return False
+        if action == "reapply":
+            if (resolution.state is not True or (target, resolution) != expected
+                    or os.path.realpath(directory) != exact_directory):
+                return False
+            await asyncio.to_thread(_claude_write, exact_directory, True)
+            return True
+
+        # A foreground edit can commit while an older background task is
+        # waiting for this lock. Always project the current DB decision.
+        if action == "materialize":
+            if resolution.state is not None:
+                await _materialize(target, source, resolution.state)
+        elif target.trust is not None:
+            await _project_decision(directory, target.trust)
+        else:
+            await _clear_project_entries(directory)
+            if resolution.state is not None:
+                await _materialize(target, source, resolution.state)
+        return True
+
+
+async def reapply_claude_trust(target, resolution, exact_directory):
+    """Project the approved effective value only to the exact Claude key."""
+    return await _project_current(target.id, target.directory, action="reapply", expected=(target, resolution),
+                                  exact_directory=exact_directory)
+
+
+@transaction.atomic
+def _finish_import(project_id, directory, seed, propagation):
     from twicc.core.models import Project
 
-    target, resolution, source_directory = await sync_to_async(_load_resolution)(
-        project_id
-    )
+    target, resolution, _ = _load_resolution(project_id)
+    project = Project.objects.filter(pk=project_id)
+    if target is None:
+        return TrustResolution(None, None, "unresolved"), None
+    if target.directory != directory or project.values_list("trust_imported", flat=True).get():
+        return resolution, None
+    if resolution.state is not None:
+        project.update(trust_imported=True)
+        return resolution, "materialize"
+    if seed is not None:
+        project.update(trust=seed, trust_imported=True, trust_propagation=propagation)
+        return TrustResolution(seed, project_id, "seed"), "seed"
+    return resolution, None
+
+
+async def resolve_project_trust(project_id: str) -> dict:
+    """Import once. Recheck effective trust under the writer lease after provider I/O."""
+    from twicc.core.models import Project
+
+    target, resolution, _ = await sync_to_async(_load_resolution)(project_id)
     if target is None:
         return {"state": None, "via": "unresolved", "source_id": None}
-
-    # Resolved (self-explicit or inherited).
-    if resolution.state is not None:
-        # Materialize + mark imported ONLY at the first gate of this project.
-        project = await Project.objects.filter(id=project_id).afirst()
-        if project is not None and not project.trust_imported:
-            _schedule_projection(
-                _materialize(target, source_directory, resolution.state),
-                f"materialize {project_id}",
-            )
-            await run_under_db_write_lock(
-                lambda: Project.objects.filter(id=project_id).aupdate(
-                    trust_imported=True
-                )
-            )
-        return {
-            "state": resolution.state,
-            "via": resolution.via,
-            "source_id": resolution.source_id,
-        }
-
-    # Unresolved: seed once from the providers (guarded by trust_imported).
-    project = await Project.objects.filter(id=project_id).afirst()
-    if project is None:
-        return {"state": None, "via": "unresolved", "source_id": None}
-    if project.trust_imported:
-        return {"state": None, "via": "unresolved", "source_id": None}
-
-    seeded = await sync_to_async(_seed_read)(target.directory)
-    if seeded is not None:
-        propagation = await sync_to_async(_is_git)(target.directory) if target.directory else False
-        await run_under_db_write_lock(
-            lambda: Project.objects.filter(id=project_id).aupdate(
-                trust=seeded, trust_propagation=propagation, trust_imported=True
-            )
+    if await Project.objects.filter(pk=project_id, trust_imported=False).aexists():
+        seed = propagation = None
+        if resolution.state is None and target.directory:
+            seed = await asyncio.to_thread(_seed_read, target.directory)
+            if seed is not None:
+                propagation = await asyncio.to_thread(_is_git, target.directory)
+        resolution, action = await run_under_db_write_lock(
+            lambda: sync_to_async(_finish_import)(project_id, target.directory, seed, propagation)
         )
-        # Reconcile the project's own provider entries to the adopted value.
-        _schedule_projection(
-            _project_decision(target.directory, seeded),
-            f"seed projection {project_id}",
-        )
-        await _broadcast_project_updated(project_id)
-        return {"state": seeded, "via": "seed", "source_id": project_id}
-
-    # Nothing to import → ask. Do NOT mark imported; decide() will.
-    return {"state": None, "via": "unresolved", "source_id": None}
+        if action:
+            _schedule_projection(_project_current(project_id, target.directory, action=action), f"{action} {project_id}")
+        if action == "seed":
+            await _broadcast_project_updated(project_id)
+    else:
+        # Another importer/editor may have won between the two initial reads.
+        _, resolution, _ = await sync_to_async(_load_resolution)(project_id)
+    return (resolution or TrustResolution(None, None, "unresolved"))._asdict()
 
 
-async def decide_project_trust(
-    project_id: str, trusted: bool | None, propagation: bool | None = None
-) -> dict:
-    """Persist a trust decision (or reset to inherit) and re-project it.
-
-    ``trusted`` is True / False for an explicit decision, or ``None`` to reset the
-    project to inheritance. ``propagation`` defaults to "the project is under git"
-    for an explicit decision (ignored on reset).
-    """
+def save_decision_sync(project_id, trusted, propagation):
+    """Write an already validated decision within the caller's DB writer lease."""
     from twicc.core.models import Project
 
-    project = await Project.objects.filter(id=project_id).afirst()
-    if project is None:
-        return {"ok": False, "error": "project_not_found"}
+    fields = {"trust": trusted, "trust_imported": True}
+    if trusted is not None:
+        fields["trust_propagation"] = propagation
+    return Project.objects.filter(pk=project_id).update(**fields)
 
-    if trusted is None:
-        # Reset to inherit: drop the explicit decision (keep trust_imported so we
-        # never re-seed), then reconcile the providers to the NEW effective trust —
-        # clear the project's own entries, then materialize the inherited value
-        # where the providers cannot inherit it (worktrees / above-git-root).
-        await run_under_db_write_lock(
-            lambda: Project.objects.filter(id=project_id).aupdate(
-                trust=None, trust_imported=True
-            )
-        )
 
-        async def _reset_projection() -> None:
-            # Ordered sequence: clear the own entries first, THEN materialize
-            # the newly-effective inherited value where providers need it.
-            await _clear_project_entries(project.directory)
-            target, resolution, source_directory = await sync_to_async(
-                _load_resolution
-            )(project_id)
-            if target is not None and resolution.state is not None:
-                await _materialize(target, source_directory, resolution.state)
-
-        _schedule_projection(_reset_projection(), f"reset projection {project_id}")
-        await _broadcast_project_updated(project_id)
-        return {"ok": True, "state": None}
-
-    if propagation is None:
-        propagation = (
-            await sync_to_async(_is_git)(project.directory)
-            if project.directory
-            else False
-        )
-
-    await run_under_db_write_lock(
-        lambda: Project.objects.filter(id=project_id).aupdate(
-            trust=trusted, trust_propagation=bool(propagation), trust_imported=True
-        )
-    )
-    _schedule_projection(
-        _project_decision(project.directory, trusted),
-        f"decide projection {project_id}",
-    )
+async def project_saved_decision(project_id, directory):
+    _schedule_projection(_project_current(project_id, directory, action="decision"), f"decision {project_id}")
     await _broadcast_project_updated(project_id)
-    return {"ok": True, "state": trusted, "propagation": bool(propagation)}
+
+
+async def decide_project_trust(project_id: str, trusted: bool | None, propagation: bool | None = None) -> dict:
+    """Persist a human decision or reset to inheritance. Project the latest decision asynchronously."""
+    from twicc.core.models import Project
+
+    row = await Project.objects.filter(id=project_id).values_list("directory").afirst()
+    if row is None:
+        return {"ok": False, "error": "project_not_found"}
+    directory, = row
+    if trusted is not None and propagation is None:
+        propagation = bool(directory) and await asyncio.to_thread(_is_git, directory)
+    if not await run_under_db_write_lock(lambda: sync_to_async(save_decision_sync)(project_id, trusted, propagation)):
+        return {"ok": False, "error": "project_not_found"}
+    await project_saved_decision(project_id, directory)
+    result = {"ok": True, "state": trusted}
+    if trusted is not None:
+        result["propagation"] = bool(propagation)
+    return result
 
 
 async def backfill_unimported_trust() -> None:

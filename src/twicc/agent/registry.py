@@ -165,12 +165,12 @@ class AgentManagerRegistry:
         return mgr.set_session_hidden(session_id, hidden)
 
     def update_rehomed_agent(
-        self, session_id: str, project_id: str, cwd: str | None,
+        self, session_id: str, project_id: str, cwd: str | None, *, mover=None,
     ) -> Literal["updated", "idle"] | None:
         mgr = self.find_manager_for_session(session_id)
         if mgr is None:
             return None
-        return mgr.update_rehomed_agent(session_id, project_id, cwd)
+        return mgr.update_rehomed_agent(session_id, project_id, cwd, mover=mover)
 
     async def stop_rehomed_agent(
         self, session_id: str, project_id: str, cwd: str | None, provider: Provider,

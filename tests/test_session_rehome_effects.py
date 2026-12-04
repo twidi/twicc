@@ -211,3 +211,93 @@ def test_visibility_changes_between_project_and_move_frames(effects, monkeypatch
     queue()
     asyncio.run(session_rehome.run_pending_rehome_effects())
     assert [frame["type"] for frame in effects.sent] == ["session_updated", "project_updated", "project_updated"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["applied", "failed"])
+async def test_real_watcher_first_releases_writer_while_control_is_pending(reply, provider_home, tmp_path, monkeypatch):
+    from asgiref.sync import sync_to_async
+
+    from tests.test_agent_hidden_broadcast_gate import _make_agent
+    from tests.test_claude_rehome_watcher import append
+    from tests.test_session_move_targets import project
+    from twicc.agent.states import AgentState
+    from twicc.core.enums import Provider
+    from twicc.core.models import TimelineEvent, TimelineKind
+    from twicc.core.services import session_move
+    from twicc.providers import db_writer, state
+    from twicc.providers.claude_code import session_move as adapter
+    from twicc.providers.claude_code.agent import move_recovery
+    from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
+    from twicc.providers.session_move import ProviderMoveResult
+
+    source = await sync_to_async(project)(tmp_path / "source", trust=True, trust_imported=True)
+    dest = await sync_to_async(project)(tmp_path / "destination", trust=True, trust_imported=True)
+    watcher = ClaudeCodeSessionsWatcher()
+    initial = watcher.projects_dir / source.pk / "observed.jsonl"
+    final = watcher.projects_dir / dest.pk / initial.name
+    final.parent.mkdir(parents=True, exist_ok=True)
+    append(initial, source.directory)
+    from twicc.agent import session_move_gate
+    monkeypatch.setattr(session_move_gate, "_sessions", {})
+    monkeypatch.setattr(session_move, "_operations", {})
+    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(state, "_states", {Provider.CLAUDE_CODE: state.ProviderState.RUNNING})
+    monkeypatch.setattr(state, "read_synced_settings", lambda: {"disabledProviders": []})
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def control(target, actual, **kwargs):
+        assert actual is agent
+        initial.rename(final)
+        # Production process_path commits the transition, schedules effects and drains.
+        await watcher.process_path(final)
+        await asyncio.wait_for(session_move._witnesses["observed"].observed.wait(), 5)
+        entered.set()
+        await release.wait()
+        return ProviderMoveResult(reply)
+
+    monkeypatch.setattr(adapter, "move_session", control)
+    manager = get_agent_manager_registry().get(Provider.CLAUDE_CODE)
+    agent = _make_agent("observed")
+    agent.provider = Provider.CLAUDE_CODE
+    agent.state = AgentState.USER_TURN
+    agent.project_id = source.pk
+    agent.is_hybrid = False
+    stop = AsyncMock()
+    monkeypatch.setattr(agent, "interrupt_or_kill", stop)
+    monkeypatch.setattr(agent, "note_interrupt_requested", AsyncMock())
+    monkeypatch.setattr(manager, "_broadcast_info", AsyncMock())
+    monkeypatch.setattr("twicc.agent.base_manager._cancel_auto_resume_on_stop", Mock())
+    db_writer.start_db_writer()
+    op = None
+    try:
+        await watcher.process_path(initial)
+        monkeypatch.setitem(manager._agents, "observed", agent)
+        preview = await session_move.preview_move("observed", dest.pk)
+        op = session_move.start_move("owner", "watcher-first", preview, None)
+        await asyncio.wait_for(entered.wait(), 5)
+        # A second writer finishes before the provider replies. The pending
+        # watcher effect holds neither the manager nor the DB lease.
+        updated = await asyncio.wait_for(db_writer.run_under_db_write_lock(
+            lambda: Project.objects.filter(pk=source.pk).aupdate(stale=False)), 2)
+        assert updated == 1
+        stop.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(op.task, 5)
+        await asyncio.wait_for(session_rehome.wait_rehome_effects(), 5)
+        assert await TimelineEvent.objects.filter(session_id="observed", kind=TimelineKind.SESSION_PROJECT_CHANGED
+                                                 ).acount() == 1
+        if reply == "applied":
+            assert (op.phase, agent.project_id, agent.cwd) == ("succeeded", dest.pk, dest.directory)
+            stop.assert_not_awaited()
+        else:
+            assert op.phase == "awaiting_observation"
+            stop.assert_awaited_once()
+    finally:
+        release.set()
+        if op:
+            await op.task
+        await session_rehome.wait_rehome_effects()
+        watcher.stop_watcher()
+        await watcher._drain_changes()
+        await db_writer.stop_db_writer()

@@ -1,0 +1,379 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from asgiref.sync import sync_to_async
+
+from tests.test_session_move_targets import project
+from twicc.agent import session_move_gate as gate
+from twicc.agent.states import AgentState
+from twicc.core.enums import Provider
+from twicc.core.models import Project, Session, TimelineEvent, TimelineKind
+from twicc.core.services import session_move as moves, session_rehome, trust
+from twicc.providers import state
+from twicc.providers.claude_code.agent import move_recovery
+from twicc.providers.session_move import ProviderMoveResult
+
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch, provider_home):
+    source = project(tmp_path / "source", trust=True, trust_imported=True)
+    dest = project(tmp_path / "dest", trust=True, trust_imported=True)
+    session = Session.objects.create(pk="saved", project=source, file_path="saved.jsonl", provider=Provider.CLAUDE_CODE)
+    monkeypatch.setattr("twicc.providers.db_writer._db_write_lock", asyncio.Lock())
+    monkeypatch.setattr("twicc.providers.db_writer._db_writer_stop_event", asyncio.Event())
+    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(state, "_states", dict.fromkeys(Provider, state.ProviderState.RUNNING))
+    monkeypatch.setattr(state, "read_synced_settings", lambda: {"disabledProviders": []})
+    monkeypatch.setattr(gate, "_sessions", {})
+    monkeypatch.setattr(moves, "_operations", {})
+    monkeypatch.setattr(moves, "_witnesses", {})
+    live = [None]
+    monkeypatch.setattr(gate, "_live_agent", lambda _: live[0])
+    monkeypatch.setattr(moves, "OBSERVATION_SECONDS", 0.1)
+    adapter = SimpleNamespace(move_session=AsyncMock(), locate_session=AsyncMock(return_value="unknown"),
+                              reconcile_live_policy=AsyncMock(return_value=True))
+    monkeypatch.setattr(moves, "_adapter", lambda _: adapter)
+    monkeypatch.setattr(trust, "_codex_write", AsyncMock())
+    yield SimpleNamespace(src=source, dst=dest, sid=session.pk, live=live, adapter=adapter)
+    session_rehome.take_pending_rehomes()
+
+
+@pytest.mark.parametrize("provider", list(Provider))
+@pytest.mark.parametrize("destination", [True, False, None, "inherit"])
+@pytest.mark.parametrize("source_trust", [True, False, None])
+async def test_trust_matrix_at_execution(setup, provider, destination, source_trust):
+    s = setup
+    await Session.objects.filter(pk=s.sid).aupdate(provider=provider)
+    inherited = destination == "inherit"
+    await Project.objects.filter(pk=s.src.pk).aupdate(trust=source_trust, trust_propagation=inherited)
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=None if inherited else destination,
+                                                       worktree_of=s.src if inherited else None)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    op = moves.start_move("owner", "id", preview, None)
+    await op.task
+    trusted = (source_trust if inherited else destination) is True
+    assert preview.allows_edit is (not trusted and (provider == Provider.CLAUDE_CODE or source_trust is True))
+    if provider == Provider.CLAUDE_CODE and not trusted:
+        assert op.phase == "needs_trust"
+        s.adapter.move_session.assert_not_awaited()
+    else:
+        s.adapter.move_session.assert_awaited_once_with(preview.target, None, effective_trust=trusted)
+    await s.dst.arefresh_from_db()
+    assert s.dst.trust is (None if inherited else destination)
+
+
+async def test_changed_trust_during_wait_needs_fresh_confirmation(setup):
+    s = setup
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    op = moves.start_move("owner", "id", preview, None, after_turn=True)
+    assert not moves.cancel_move("different owner", "id")
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    await op.task
+    assert (op.phase, op.edit_saved) == ("changed", False)
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_watcher_first_and_timeout_after_commit(setup):
+    s = setup
+    agent = SimpleNamespace(state=AgentState.USER_TURN, set_project=Mock())
+    s.live[0] = agent
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def control(target, actual, **kwargs):
+        assert actual is agent
+        entered.set()
+        await release.wait()
+        return ProviderMoveResult("applied")
+
+    s.adapter.move_session.side_effect = control
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None)
+    await asyncio.wait_for(entered.wait(), 2)
+    outcome = await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    effect = asyncio.create_task(moves.observe_rehome(outcome, agent))
+    await asyncio.sleep(0)
+    assert not effect.done()
+    release.set()
+    assert await effect is agent
+    await op.task
+    assert op.phase == "succeeded"
+    assert await TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED).acount() == 1
+
+
+async def test_reapply_inherited_does_not_make_explicit(setup, monkeypatch):
+    s = setup
+    await Project.objects.filter(pk=s.src.pk).aupdate(trust_propagation=True)
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=None, trust_propagation=False, worktree_of=s.src)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    writes = Mock()
+    monkeypatch.setattr(trust, "_claude_write", writes)
+    s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, s.src.directory)
+    first = moves.start_move("owner", "first", preview, None)
+    await first.task
+    writes.assert_not_called()
+    with pytest.raises(moves.MoveError, match="invalid_challenge"):
+        moves.start_move("other", "retry", preview, None, reapply=True)
+    retry = moves.start_move("owner", "retry", await moves.preview_move(s.sid, s.dst.pk), None, reapply=True)
+    await retry.task
+    assert (retry.phase, retry.directory, retry.trust_root, retry.edit_saved) == (
+        "needs_trust", s.dst.directory, s.src.directory, False)
+    writes.assert_called_once_with(s.dst.directory, True)
+    await s.dst.arefresh_from_db()
+    assert (s.dst.trust, s.dst.trust_imported, s.dst.trust_propagation) == (None, True, False)
+
+
+async def test_wider_root_never_written(setup, monkeypatch):
+    s = setup
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    writes = Mock()
+    monkeypatch.setattr(trust, "_claude_write", writes)
+    s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, "/wider/git/root")
+    first = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk),
+                             moves.TrustEdit(True, False))
+    await first.task
+    assert first.edit_saved
+    retry = moves.start_move("owner", "retry", await moves.preview_move(s.sid, s.dst.pk), None, reapply=True)
+    await retry.task
+    assert retry.trust_root == "/wider/git/root"
+    assert writes.call_count == 2 and all(call.args == (s.dst.directory, True) for call in writes.call_args_list)
+    await s.dst.arefresh_from_db()
+    assert (s.dst.trust, s.dst.trust_propagation) == (True, False)
+
+
+@pytest.mark.parametrize("replace", [True, False])
+async def test_replaced_agent_is_not_the_mover(setup, replace):
+    s = setup
+    original = SimpleNamespace(state=AgentState.USER_TURN, set_project=Mock())
+    s.live[0] = original
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def control(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return ProviderMoveResult("applied" if replace else "failed")
+
+    s.adapter.move_session.side_effect = control
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None)
+    await asyncio.wait_for(entered.wait(), 2)
+    outcome = await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    if replace:
+        s.live[0] = SimpleNamespace(state=AgentState.USER_TURN)
+    effect = asyncio.create_task(moves.observe_rehome(outcome, s.live[0]))
+    await asyncio.sleep(0)
+    assert effect.done() is replace
+    release.set()
+    assert await effect is None
+    await op.task
+    assert op.phase == "awaiting_observation"
+    assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+
+
+async def test_lost_event_runs_exact_watcher_path(setup, monkeypatch, provider_home):
+    from twicc.providers.claude_code import sessions_watcher
+    s = setup
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    s.adapter.move_session.return_value = ProviderMoveResult("applied")
+    s.adapter.locate_session.return_value = "destination"
+    seen = []
+
+    async def process(path):
+        seen.append(path)
+        outcome = await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+        assert outcome
+    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(process_path=process))
+    op = moves.start_move("owner", "id", preview, None)
+    attempts = []
+
+    async def held_send():
+        async with gate.send_admission(s.sid, request_id="msg", origin="browser"):
+            attempts.append(await moves._row_project(s.sid))
+
+    await asyncio.gather(op.task, held_send())
+    assert seen == [provider_home.claude / "projects" / s.dst.pk / (s.sid + ".jsonl")]
+    assert op.phase == "succeeded"
+    assert attempts == [s.dst.pk]
+
+
+async def test_permanently_inconclusive_then_restart_at_destination(setup):
+    s = setup
+    op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    await op.task
+    assert (op.phase, op.settled) == ("awaiting_observation", True)
+    with pytest.raises(gate.GateError, match="move_location_unconfirmed"):
+        gate.new_ticket(s.sid, "drop", "msg")
+    gate._sessions.clear()
+    await move_recovery.restore()
+    uncertain = await moves.reconcile_move(s.sid, s.dst.pk)
+    assert uncertain == "awaiting_observation"
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
+    assert s.adapter.locate_session.await_args.args[0].source_id == s.src.pk
+    assert gate.unconfirmed_destination(s.sid) is None
+    assert await move_recovery.read_move_target(s.sid, s.dst.pk) is None
+    assert s.adapter.move_session.await_count == 1
+    s.adapter.reconcile_live_policy.assert_not_awaited()
+
+
+async def test_status_never_reasserts_codex_policy(setup):
+    s = setup
+    await Session.objects.filter(pk=s.sid).aupdate(provider=Provider.CODEX)
+    s.live[0] = SimpleNamespace(state=AgentState.USER_TURN, project_id=s.src.pk, _untrusted=False)
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "awaiting_observation"
+    s.adapter.reconcile_live_policy.assert_not_awaited()
+    retry = await moves.retry_reconciliation("owner", "new", s.sid, s.dst.pk)
+    await retry.task
+    assert retry.phase == "succeeded"
+    s.adapter.reconcile_live_policy.assert_awaited_once_with(op.preview.target, s.live[0], effective_trust=True)
+    assert s.adapter.move_session.await_count == 1
+
+
+async def test_human_edit_wins_over_slow_provider_import(setup, monkeypatch):
+    import threading
+    from twicc.providers.claude_code import trust as claude_trust
+    s = setup
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=None, trust_imported=False)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_seed(directory):
+        entered.set()
+        assert release.wait(5)
+        return True
+
+    monkeypatch.setattr(trust, "_seed_read", slow_seed)
+    seed = asyncio.create_task(trust.resolve_project_trust(s.dst.pk))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert (await trust.decide_project_trust(s.dst.pk, False, False))["ok"]
+    finally:
+        release.set()
+    assert (await seed)["state"] is False
+    await asyncio.gather(*trust._projection_tasks)
+    await s.dst.arefresh_from_db()
+    assert (s.dst.trust, s.dst.trust_imported, s.dst.trust_propagation) == (False, True, False)
+    assert claude_trust.read_trust(s.dst.directory) is False
+
+
+async def test_slow_reset_cannot_overwrite_later_editor_decision(setup, monkeypatch):
+    import threading
+    from twicc.providers.claude_code import trust as claude_trust
+    s = setup
+    entered, release = threading.Event(), threading.Event()
+    real_clear = trust._claude_clear
+
+    def slow_clear(directory):
+        entered.set()
+        assert release.wait(5)
+        real_clear(directory)
+
+    monkeypatch.setattr(trust, "_claude_clear", slow_clear)
+    monkeypatch.setattr(trust, "_codex_clear", AsyncMock())
+    assert (await trust.decide_project_trust(s.dst.pk, None))["ok"]
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert (await trust.decide_project_trust(s.dst.pk, True, False))["ok"]
+        await s.dst.arefresh_from_db()
+        assert (s.dst.trust, s.dst.trust_propagation) == (True, False)
+    finally:
+        release.set()
+    await asyncio.gather(*trust._projection_tasks)
+    assert claude_trust.read_trust(s.dst.directory) is True
+
+
+async def test_disabled_runtime_after_preview_skips_trust_and_provider(setup):
+    s = setup
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    op = moves.start_move("owner", "id", preview, moves.TrustEdit(True, False), after_turn=True)
+    state._states[preview.target.provider] = state.ProviderState.STOPPING
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    await op.task
+    assert (op.phase, op.error, op.edit_saved) == ("changed", "provider_disabled", False)
+    await s.dst.arefresh_from_db()
+    assert s.dst.trust is False
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_cancelled_wait_releases_send_and_discards_edit(setup):
+    s = setup
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    agent = SimpleNamespace(state=AgentState.ASSISTANT_TURN, pending_requests=())
+    s.live[0] = agent
+    snapshots = []
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    op = moves.start_move("owner", "id", preview, moves.TrustEdit(True, False), after_turn=True,
+                          on_change=lambda op: snapshots.append((op.phase, op.queued_count, op.requires_response)))
+    sent = []
+
+    async def send():
+        async with gate.send_admission(s.sid, origin="browser", request_id="msg"):
+            sent.append(await moves._row_project(s.sid))
+
+    dispatch = asyncio.create_task(send())
+    await asyncio.sleep(0)
+    agent.pending_requests = ("question",)
+    gate.state_changed(s.sid)
+    assert ("waiting", 1, True) in snapshots
+    assert moves.cancel_move("owner", "id")
+    await asyncio.gather(op.task, dispatch)
+    assert sent == [s.src.pk]
+    assert (op.phase, op.edit_saved) == ("cancelled", False)
+    await s.dst.arefresh_from_db()
+    assert s.dst.trust is False
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_busy_without_after_turn_consent_and_disallowed_edits(setup):
+    s = setup
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    with pytest.raises(moves.MoveError, match="invalid_edit"):
+        moves.start_move("owner", "invalid", preview, moves.TrustEdit(False))
+    op = moves.start_move("owner", "immediate", preview, None)
+    await asyncio.wait_for(op.task, 1)
+    assert op.phase == "changed"
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_commit_seen_before_late_effect_keeps_exact_idle_agent(setup):
+    s = setup
+    agent = SimpleNamespace(state=AgentState.USER_TURN, set_project=Mock())
+    s.live[0] = agent
+    s.adapter.move_session.return_value = ProviderMoveResult("applied")
+    observing = asyncio.Event()
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None,
+                          on_change=lambda op: observing.set() if op.phase == "awaiting_observation" else None)
+    await asyncio.wait_for(observing.wait(), 2)
+    outcome = await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    await asyncio.wait_for(op.task, 2)
+    assert op.phase == "succeeded"
+    assert await moves.observe_rehome(outcome, agent) is agent
+    assert await moves.observe_rehome(outcome, SimpleNamespace(state=AgentState.USER_TURN)) is None
+
+
+async def test_status_reconciles_destination_archived_after_apply(setup):
+    s = setup
+    s.adapter.move_session.return_value = ProviderMoveResult("applied")
+    op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    assert (op.phase, op.settled) == ("awaiting_observation", True)
+    await Project.objects.filter(pk=s.dst.pk).aupdate(archived=True)
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
+    s.adapter.move_session.assert_awaited_once()

@@ -1,0 +1,569 @@
+"""Coordinate human-initiated provider moves with the authoritative watcher.
+
+The socket owns authentication and its opaque preview/recovery credentials.
+Operations belong to the accepted connection. The control task and committed
+watcher witness have independent lifetimes.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import NamedTuple
+from weakref import WeakValueDictionary
+
+from asgiref.sync import sync_to_async
+from django.db import transaction
+
+from twicc.agent import session_move_gate as gate
+from twicc.core.enums import Provider
+from twicc.core.models import Project, Session, SessionType, TimelineEvent, TimelineKind
+from twicc.core.session_availability import session_unavailable_reason
+from twicc.core.services import trust
+from twicc.core.services.session_move_targets import (
+    MoveTarget, MoveTargetError, _candidate_projects, require_move_target, require_recovery_target,
+)
+from twicc.provider_homes import claude_projects_dir, codex_sessions_dir
+from twicc.providers import state
+from twicc.providers.db_writer import run_under_db_write_lock
+from twicc.providers.session_move import ProviderMoveResult
+from twicc.thread_lanes import thread_lane_task
+from twicc.trust import ProjectTrustRow, TrustResolution, effective_trust, load_trust_rows, resolve_project
+
+logger = logging.getLogger(__name__)
+OBSERVATION_SECONDS = 10
+CONTROL_SECONDS = 45
+RESULT_SECONDS = 600
+
+
+class TrustEdit(NamedTuple):
+    trusted: bool | None
+    propagation: bool | None = None
+
+
+class MovePreview(NamedTuple):
+    target: MoveTarget
+    source: ProjectTrustRow
+    destination: ProjectTrustRow
+    source_trust: TrustResolution
+    destination_trust: TrustResolution
+    inherited_trust: TrustResolution
+
+    @property
+    def allows_edit(self):
+        return self.destination_trust.state is not True and (
+            self.target.provider == Provider.CLAUDE_CODE or self.source_trust.state is True
+        )
+
+
+class MoveError(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _check_runtime(provider):
+    if not state.is_provider_running(provider):
+        raise MoveError("provider_disabled")
+
+
+def _adapter(provider):
+    if provider == Provider.CLAUDE_CODE:
+        from twicc.providers.claude_code import session_move
+    elif provider == Provider.CODEX:
+        from twicc.providers.codex import session_move
+    else:
+        raise MoveError("provider_unsupported")
+    return session_move
+
+
+def _snapshot(target, rows=None):
+    rows = load_trust_rows() if rows is None else rows
+    by_id = {r.id: r for r in rows}
+    try:
+        source, destination = by_id[target.source_id], by_id[target.destination_id]
+    except KeyError:
+        raise MoveError("move_changed") from None
+    inherit = destination._replace(trust=None)
+    inherited_rows = [inherit if row.id == inherit.id else row for row in rows]
+    return MovePreview(target, source, destination, effective_trust(source, rows),
+                       effective_trust(destination, rows), effective_trust(inherit, inherited_rows))
+
+
+async def preview_move(session_id: str, destination_id: str) -> MovePreview:
+    source = await _row_project(session_id)
+    target = await require_move_target(session_id, source, destination_id)
+    _check_runtime(target.provider)
+    for project_id in (target.source_id, target.destination_id):
+        await trust.resolve_project_trust(project_id)
+    return await sync_to_async(_snapshot)(target)
+
+
+def _validate_edit(preview, edit):
+    if edit is None:
+        return
+    if not isinstance(edit, TrustEdit) or not preview.allows_edit:
+        raise MoveError("invalid_edit")
+    if any(value is not None and type(value) is not bool for value in edit):
+        raise MoveError("invalid_edit")
+
+
+@transaction.atomic
+def _apply_edit(preview, edit):
+    target = preview.target
+    _check_runtime(target.provider)
+    rows = load_trust_rows()
+    session = Session.objects.filter(pk=target.session_id, project_id=target.source_id, provider=target.provider,
+                                     stale=False, hybrid=False, type=SessionType.SESSION,
+                                     parent_session_id__isnull=True).only("file_path", "unavailable_reason",
+                                                                         "parent_session_id").first()
+    if not session or not session.file_path or session_unavailable_reason(session) is not None:
+        raise MoveError("move_changed")
+    if _snapshot(target, rows) != preview or not _candidate_projects(target.source_id).filter(
+        pk=target.destination_id,
+    ).exists():
+        raise MoveError("move_changed")
+    if edit is None:
+        return preview
+    destination = preview.destination._replace(trust=edit.trusted)
+    if edit.trusted is not None:
+        destination = destination._replace(trust_propagation=edit.propagation)
+    updated = _snapshot(target, [destination if r.id == destination.id else r for r in rows])
+    if target.provider == Provider.CLAUDE_CODE and updated.destination_trust.state is not True:
+        raise MoveError("invalid_edit")
+    trust.save_decision_sync(target.destination_id, edit.trusted, edit.propagation)
+    return updated
+
+
+@dataclass(eq=False)
+class _Witness:
+    target: MoveTarget
+    agent: object
+    observed: asyncio.Event = field(default_factory=asyncio.Event)
+    evidence: asyncio.Event = field(default_factory=asyncio.Event)
+    moved: bool = False
+    uncertain: bool = False
+    acknowledged: bool = False
+    effective: bool = False
+
+
+# The exact live agent owns its pending witness. Its death releases the cycle
+# even when the watcher can never find the file. A committed outcome keeps
+# its own reference until the deferred effect runs.
+_witnesses: WeakValueDictionary[str, _Witness] = WeakValueDictionary()
+
+
+def capture_witness(session_id, old_project_id, new_project_id):
+    """Called in the watcher's transaction. Carry this exact witness into its post-commit effect."""
+    witness = _witnesses.get(session_id)
+    if witness and (witness.target.source_id, witness.target.destination_id) == (old_project_id, new_project_id):
+        return witness
+    return None
+
+
+async def observe_rehome(outcome, agent):
+    """Wake the observer; an idle process survives only with evidence from that instance."""
+    witness = outcome.mover_witness
+    if witness is None:
+        return None
+    witness.observed.set()
+    if agent is None or agent is not witness.agent:
+        return None
+    try:
+        async with asyncio.timeout(CONTROL_SECONDS + OBSERVATION_SECONDS + 1):
+            await witness.evidence.wait()
+    except TimeoutError:
+        return None
+    if witness.moved or (witness.uncertain and await _locate(witness.target, agent) == "destination"):
+        return agent
+    return None
+
+
+@dataclass(eq=False)
+class MoveOperation:
+    owner: str
+    request_id: str
+    preview: MovePreview
+    reservation: gate.Reservation | None
+    phase: str = "waiting"
+    error: str | None = None
+    edit_saved: bool = False
+    directory: str | None = None
+    trust_root: str | None = None
+    challenge: MovePreview | None = None
+    settled: bool = False
+    control_started: bool = False
+    queued_count: int = 0
+    requires_response: bool = False
+    task: asyncio.Task | None = None
+    on_change: Callable | None = None
+
+    def waiting_changed(self, queued, needs_response):
+        if self.phase == "waiting" and (queued, needs_response) != (self.queued_count, self.requires_response):
+            self.queued_count, self.requires_response = queued, needs_response
+            self.publish("waiting")
+
+    def publish(self, phase):
+        self.phase = phase
+        if self.on_change:
+            try:
+                self.on_change(self)
+            except Exception:
+                logger.exception("Move status listener failed")
+
+
+_operations: dict[tuple[str, str], MoveOperation] = {}
+
+
+def get_move(owner, request_id):
+    return _operations.get((owner, request_id))
+
+
+def cancel_move(owner, request_id):
+    op = get_move(owner, request_id)
+    return bool(op and op.reservation and gate.cancel_wait(op.reservation))
+
+
+def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=False, on_change=None):
+    """Reserve synchronously. The owner can detach the listener while the task continues."""
+    key = owner, request_id
+    if existing := _operations.get(key):
+        if preview.target != existing.preview.target:
+            raise MoveError("move_changed")
+        return existing
+    if type(reapply) is not bool or type(after_turn) is not bool:
+        raise MoveError("invalid_move")
+    _validate_edit(preview, edit)
+    target = preview.target
+    _check_runtime(target.provider)
+    challenges = [op for op in _operations.values()
+                  if op.owner == owner and op.preview.target.session_id == target.session_id and op.challenge]
+    if reapply and (edit is not None or not any(op.challenge == preview for op in challenges)):
+        raise MoveError("invalid_challenge")
+    op = _track(owner, request_id, preview, edit, reapply, after_turn, on_change, reconciliation_only=False)
+    for previous in challenges:
+        previous.challenge = None
+    return op
+
+
+def _track(owner, request_id, preview, edit, reapply, after_turn, on_change, *, reconciliation_only):
+    target = preview.target
+    reservation = gate.reserve(target.session_id, request_id, destination_project_id=target.destination_id)
+    op = MoveOperation(owner, request_id, preview, reservation, on_change=on_change)
+    _operations[owner, request_id] = op
+    reservation.on_wait_change = op.waiting_changed
+    gate.state_changed(target.session_id)
+    op.task = thread_lane_task("session-move", _run(op, edit, reapply, after_turn, reconciliation_only), fresh=True)
+    return op
+
+
+async def retry_reconciliation(owner, request_id, session_id, destination_id, *, after_turn=False, on_change=None):
+    """Explicit policy-only recovery after the row already reached the destination."""
+    from twicc.providers.claude_code.agent.move_recovery import read_move_target
+
+    if existing := get_move(owner, request_id):
+        if (existing.preview.target.session_id, existing.preview.target.destination_id) != (session_id, destination_id):
+            raise MoveError("move_changed")
+        return existing
+    if type(after_turn) is not bool:
+        raise MoveError("invalid_move")
+    original = await read_move_target(session_id, destination_id)
+    if not original:
+        raise MoveError("move_changed")
+    preview = await sync_to_async(_snapshot)(original)
+    if gate.unconfirmed_destination(session_id) != destination_id:
+        raise MoveError("move_changed")
+    return _track(owner, request_id, preview, None, False, after_turn, on_change, reconciliation_only=True)
+
+
+async def _row_project(session_id):
+    return await Session.objects.filter(pk=session_id).values_list("project_id", flat=True).afirst()
+
+
+async def _process_verified_file(target):
+    # For live Codex, thread/read describes the process. Verify the saved file
+    # separately before submitting the exact rollout to the ordinary watcher.
+    if target.provider == Provider.CLAUDE_CODE:
+        from twicc.providers.claude_code.sessions_watcher import get_watcher
+        if await _adapter(target.provider).locate_session(target, None) != "destination":
+            return
+        path = claude_projects_dir() / target.destination_id / (target.session_id + ".jsonl")
+    else:
+        from twicc.providers.codex.sessions_watcher import get_watcher
+        filename = await Session.objects.values_list("file_path", flat=True).aget(pk=target.session_id)
+        path = codex_sessions_dir() / filename
+        if await _adapter(target.provider).locate_saved_file(target, path) != "destination":
+            return
+    await get_watcher().process_path(path)
+
+
+async def _observe(target, witness=None):
+    if await _row_project(target.session_id) == target.destination_id:
+        return True
+    if witness:
+        try:
+            async with asyncio.timeout(OBSERVATION_SECONDS / 2):
+                await witness.observed.wait()
+        except TimeoutError:
+            pass
+    if await _row_project(target.session_id) != target.destination_id:
+        try:
+            async with asyncio.timeout(OBSERVATION_SECONDS / 2):
+                await _process_verified_file(target)
+        except (TimeoutError, OSError):
+            pass
+    return await _row_project(target.session_id) == target.destination_id
+
+
+async def _locate(target, agent):
+    if not state.is_provider_running(target.provider):
+        return "unknown"
+    try:
+        async with asyncio.timeout(OBSERVATION_SECONDS):
+            return await _adapter(target.provider).locate_session(target, agent)
+    except TimeoutError:
+        return "unknown"
+
+
+async def _live_policy(target, agent, trusted, *, acknowledged, action):
+    if agent is None:
+        return True
+    if target.provider == Provider.CLAUDE_CODE:
+        if action == "status":
+            return trusted and getattr(agent, "project_id", None) == target.destination_id and not agent._untrusted
+        if trusted:
+            agent.set_project(target.destination_id, target.destination_directory)
+            agent._untrusted = False
+        return trusted
+    if acknowledged:
+        return True
+    if action == "retry":
+        return await _adapter(target.provider).reconcile_live_policy(target, agent, effective_trust=trusted)
+    return False
+
+
+class _Result(NamedTuple):
+    phase: str
+    known: bool
+    error: str | None = None
+
+
+_PENDING = _Result("awaiting_observation", False, "move_location_unconfirmed")
+
+
+async def _confirm_destination(reservation, target, *, acknowledged_trust, action, witness=None):
+    if not await _observe(target, witness):
+        return _PENDING
+    await require_recovery_target(target)
+    if not await Session.objects.filter(pk=target.session_id, stale=False).aexists():
+        return _PENDING
+    if gate._live_agent(target.session_id) is not reservation.agent:
+        return _PENDING
+    current = (await sync_to_async(resolve_project)(target.destination_id)).state is True
+    _check_runtime(target.provider)
+    if not await _live_policy(target, reservation.agent, current,
+                              acknowledged=acknowledged_trust is current, action=action):
+        return _PENDING
+    if ((await sync_to_async(resolve_project)(target.destination_id)).state is True) != current:
+        return _PENDING
+    if not await gate.confirm_location(reservation, target.destination_id, policy_confirmed=True):
+        return _PENDING
+    return _Result("succeeded", True)
+
+
+async def _reconcile(reservation, target, *, repair):
+    await require_recovery_target(target)
+    _check_runtime(target.provider)
+    agent = reservation.agent
+    location = await _locate(target, agent)
+    if location == "destination":
+        witness = getattr(agent, "_session_move_witness", None)
+        acknowledged_trust = witness.effective if witness and witness.target == target and witness.acknowledged else None
+        return await _confirm_destination(reservation, target, acknowledged_trust=acknowledged_trust,
+                                          action="retry" if repair else "status")
+    if location == "source":
+        source_trusted = (await sync_to_async(resolve_project)(target.source_id)).state is True
+        source_policy = agent is None or (
+            getattr(agent, "project_id", None) == target.source_id and agent._untrusted == (not source_trusted)
+        )
+        if await gate.confirm_location(reservation, target.source_id, policy_confirmed=source_policy):
+            return _Result("changed", True, "move_changed")
+    return _PENDING
+
+
+async def _execute(op, edit, reapply, after_turn, reconciliation_only):
+    reservation = op.reservation
+    target = op.preview.target
+    _check_runtime(target.provider)
+    agent = await gate.wait_until_movable(reservation, after_turn=after_turn)
+    op.publish("moving")
+    if reservation.reconciliation_required:
+        from twicc.providers.claude_code.agent.move_recovery import read_move_target
+        original = await read_move_target(target.session_id, target.destination_id)
+        if not original:
+            return _PENDING
+        result = await _reconcile(reservation, original, repair=True)
+        if reconciliation_only or result.phase != "changed" or not result.known:
+            return result
+    elif reconciliation_only:
+        raise MoveError("move_changed")
+
+    actual = await require_move_target(target.session_id, target.source_id, target.destination_id)
+    if actual != target:
+        raise MoveError("move_changed")
+    if agent is not gate._live_agent(target.session_id) or (agent and (
+        getattr(agent, "is_hybrid", False) or getattr(agent, "provider", target.provider) != target.provider
+    )):
+        raise MoveError("move_changed")
+
+    _check_runtime(target.provider)
+    if edit and edit.trusted is not None and edit.propagation is None:
+        edit = edit._replace(propagation=await sync_to_async(trust._is_git)(target.destination_directory))
+    current = await run_under_db_write_lock(lambda: sync_to_async(_apply_edit)(op.preview, edit))
+    if edit:
+        op.edit_saved = True
+        await trust.project_saved_decision(target.destination_id, current.destination.directory)
+    trusted = current.destination_trust.state is True
+    if target.provider == Provider.CLAUDE_CODE and not trusted:
+        op.directory = target.destination_directory
+        return _Result("needs_trust", True)
+    if reapply and not await trust.reapply_claude_trust(
+        current.destination, current.destination_trust, target.destination_directory,
+    ):
+        raise MoveError("move_changed")
+
+    witness = _Witness(target, agent)
+    try:
+        await gate.arm_location_change(reservation, target)
+        if (await sync_to_async(_snapshot)(target) != current
+                or await require_move_target(target.session_id, target.source_id, target.destination_id) != target
+                or gate._live_agent(target.session_id) is not agent):
+            raise MoveError("move_changed")
+        _check_runtime(target.provider)
+        _witnesses[target.session_id] = witness
+        if agent is not None:
+            agent._session_move_witness = witness
+        op.control_started = True
+        try:
+            async with asyncio.timeout(CONTROL_SECONDS):
+                reply = await _adapter(target.provider).move_session(target, agent, effective_trust=trusted)
+        except Exception:
+            logger.warning("Missing move control result for %s", target.session_id, exc_info=True)
+            reply = ProviderMoveResult("uncertain")
+        if reply.kind in ("applied", "uncertain"):
+            op.publish("awaiting_observation")
+            witness.uncertain = reply.kind == "uncertain"
+            if witness.uncertain and await _locate(target, agent) != "destination":
+                return _PENDING
+            witness.acknowledged = reply.kind == "applied"
+            witness.effective = trusted
+            witness.moved = True
+            witness.evidence.set()
+            return await _confirm_destination(reservation, target, acknowledged_trust=trusted if witness.acknowledged else None,
+                                              action="control", witness=witness)
+
+        if await _row_project(target.session_id) != target.source_id:
+            return _PENDING
+        if reply.kind == "needs_trust" and target.provider == Provider.CLAUDE_CODE:
+            op.directory, op.trust_root = reply.directory, reply.trust_root
+            if reply.directory == target.destination_directory:
+                op.challenge = None if reapply else current
+            return _Result("needs_trust", True)
+        return _Result("changed" if reply.kind == "busy" else "failed", True,
+                       "move_busy" if reply.kind == "busy" else "move_failed")
+    finally:
+        witness.evidence.set()
+        if not (witness.moved or witness.uncertain) or witness.observed.is_set():
+            if _witnesses.get(target.session_id) is witness:
+                del _witnesses[target.session_id]
+
+
+async def _run(op, edit, reapply, after_turn, reconciliation_only):
+    result = _Result("failed", False, "move_failed")
+    try:
+        result = await _execute(op, edit, reapply, after_turn, reconciliation_only)
+    except (MoveError, MoveTargetError, gate.GateError) as exc:
+        known = not op.control_started and not op.reservation.reconciliation_required
+        phase = "cancelled" if exc.code == "move_cancelled" else "changed"
+        result = _Result(phase, known, exc.code)
+    except asyncio.CancelledError:
+        if not op.control_started and not op.reservation.reconciliation_required:
+            result = _Result("cancelled", True, "move_cancelled")
+        else:
+            result = _PENDING
+        raise
+    except Exception:
+        logger.exception("Session move failed for %s", op.preview.target.session_id)
+        if not op.control_started and not op.reservation.reconciliation_required:
+            result = _Result("failed", True, "move_failed")
+        else:
+            result = _PENDING
+    finally:
+        op.reservation.on_wait_change = None
+        outcome = {"succeeded": "success", "cancelled": "cancelled"}.get(result.phase, "failed")
+        try:
+            await gate.finish(op.reservation, outcome, location_known=result.known)
+        except Exception:
+            logger.exception("Could not finish move for %s", op.preview.target.session_id)
+            result = _Result("failed", False, "move_recovery_unavailable")
+        op.error = result.error
+        op.settled = True
+        op.publish(result.phase)
+        op.on_change = None
+        if result.known:
+            agent = op.reservation.agent
+            witness = getattr(agent, "_session_move_witness", None)
+            if witness and witness.target == op.preview.target:
+                if _witnesses.get(witness.target.session_id) is witness:
+                    del _witnesses[witness.target.session_id]
+                del agent._session_move_witness
+        op.reservation = None
+        asyncio.get_running_loop().call_later(RESULT_SECONDS, _operations.pop, (op.owner, op.request_id), None)
+
+
+async def reconcile_move(session_id, destination_id, *, source_id=None):
+    """Read-only recovery for a private status request, after socket authorization.
+
+    A fenced live Codex whose policy ACK was lost needs an explicit recovery
+    attempt. Status never writes native trust, cwd or policy.
+    """
+    from twicc.providers.claude_code.agent.move_recovery import read_move_target
+
+    if any(not op.settled and op.preview.target.session_id == session_id for op in _operations.values()):
+        return "awaiting_observation"
+    fenced = gate.unconfirmed_destination(session_id)
+    if fenced is not None and fenced != destination_id:
+        return "changed"
+    target = await read_move_target(session_id, destination_id)
+    if not target:
+        # A confirmed operation clears its crash fence. The latest committed
+        # transition retains its original source, including for hidden sessions.
+        event = await TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.SESSION_PROJECT_CHANGED
+                                                  ).order_by("-id").values_list("data", flat=True).afirst()
+        if not event or event.get("new_project_id") != destination_id:
+            return "changed" if await _row_project(session_id) != destination_id else "awaiting_observation"
+        old_id = event.get("old_project_id")
+        session = await Session.objects.filter(pk=session_id).values("provider").afirst()
+        rows = {pk: directory async for pk, directory in Project.objects.filter(
+            pk__in=[old_id, destination_id]).values_list("pk", "directory")}
+        if not session or not rows.get(destination_id):
+            return "awaiting_observation"
+        target = MoveTarget(session_id, Provider(session["provider"]), old_id, rows.get(old_id),
+                            destination_id, rows[destination_id])
+    if source_id is not None and source_id != target.source_id:
+        return "changed"
+    _check_runtime(target.provider)
+    if not fenced:
+        await require_recovery_target(target)
+        location = await _locate(target, gate._live_agent(session_id))
+        if location == "destination" and await _row_project(session_id) == destination_id:
+            return "succeeded"
+        return "changed" if location == "source" else "awaiting_observation"
+    reservation = gate.reserve(session_id, "status", destination_project_id=destination_id)
+    result = _PENDING
+    try:
+        result = await _reconcile(reservation, target, repair=False)
+    finally:
+        await gate.finish(reservation, "success" if result.phase == "succeeded" else "failed",
+                          location_known=result.known)
+    return result.phase
