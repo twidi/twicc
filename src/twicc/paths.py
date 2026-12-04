@@ -551,6 +551,29 @@ def path_to_project_id(path: str) -> str:
     return re.sub(r'[^a-zA-Z0-9]', '-', path)
 
 
+CLAUDE_FOLDER_NAME_MAX = 200
+
+
+def _claude_folder_stem(cwd: str) -> str:
+    """Replace each non-ASCII-alphanumeric UTF-16 unit with one dash."""
+    return "".join(
+        ch if ch.isascii() and ch.isalnum() else "-" * (2 if ord(ch) > 0xFFFF else 1)
+        for ch in cwd
+    )
+
+
+def cwd_encodes_to_project(cwd: str, project_id: str) -> bool:
+    """Match a cwd against a TwiCC project ID or a Claude Code folder name."""
+    if path_to_project_id(cwd) == project_id:
+        return True
+    stem = _claude_folder_stem(cwd)
+    if len(stem) <= CLAUDE_FOLDER_NAME_MAX:
+        return stem == project_id
+    # Claude Code appends a hash to the truncated stem. Treat the hash as opaque.
+    prefix = stem[:CLAUDE_FOLDER_NAME_MAX] + "-"
+    return project_id.startswith(prefix) and len(project_id) > len(prefix)
+
+
 def _migrate_legacy_data_files() -> None:
     """Rename legacy data files left over from older TwiCC versions.
 
