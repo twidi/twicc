@@ -3734,11 +3734,13 @@ export const useDataStore = defineStore('data', {
                 entry = { waiting: 0, queued: false, promise: null }
                 entry.refresh = createStatisticsRefresh(async () => {
                     entry.queued = true
-                    await this._limitSubagentRowRead(() => {
+                    const ok = await this._limitSubagentRowRead(() => {
                         // The GET starts now (synchronously, in `refreshSessionRecord`).
                         entry.queued = false
+                        delete this.localState.staleSubagentRows[sessionId]
                         return this.refreshSessionRecord(sessionId)
                     })
+                    if (!ok && this.sessions[sessionId]) this.localState.staleSubagentRows[sessionId] = true
                 })
                 subagentRowReads.coalescers.set(sessionId, entry)
             }
@@ -3779,12 +3781,18 @@ export const useDataStore = defineStore('data', {
          * `readStaleSubagentRowsOfRoot` or `readStaleSubagentRow`.
          * @returns {Promise<void>} settles when the reads it started settle.
          */
-        markSubagentRowsAfterReconnect() {
+        markSubagentRowsAfterReconnect(failedIds = []) {
+            const failed = new Set(failedIds)
             const stale = this.localState.staleSubagentRows
             const reads = []
             for (const [id, session] of Object.entries(this.sessions)) {
                 const rootId = session?.parent_session_id
-                if (!rootId || this.localState.sessions[id]?.itemsFetched) continue
+                if (!rootId) continue
+                if (failed.has(rootId) || failed.has(id)) {
+                    stale[id] = true
+                    continue
+                }
+                if (this.localState.sessions[id]?.itemsFetched) continue
                 if (this.localState.agentLoaded[rootId]) {
                     reads.push(id)
                     delete stale[id]

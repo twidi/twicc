@@ -266,3 +266,20 @@ test('a subagent row uses the current project of its parent', async () => {
     await respond('x')
     await done
 })
+
+test('a failed cached subagent read leaves a mark for the next attempt', async () => {
+    const { store, requests, respond } = fixture({
+        sessions: { root: root('root'), child: subagent('child', 'root') },
+        agentLoaded: { root: true },
+    })
+    const done = store.markSubagentRowsAfterReconnect()
+    await flush()
+    requests.shift().resolve({ ok: false, status: 503 })
+    await done
+    assert.equal(store.localState.staleSubagentRows.child, true)
+    const retry = store.readStaleSubagentRow('child')
+    await flush()
+    await respond('child')
+    await retry
+    assert.equal(store.localState.staleSubagentRows.child, undefined)
+})

@@ -71,7 +71,9 @@ export function useReconciliation() {
         // that failed all retries. Sweep every loaded session — refresh its
         // record, then heal its holes — so no open pane is left stale until
         // the user happens to re-activate it.
-        const sweepFailed = await sweepLoadedSessions(store)
+        const realReconnect = isReconnection || pendingRealReconnect
+        pendingRealReconnect = false
+        const sweepFailed = await sweepLoadedSessions(store, realReconnect ? lastReconnectAt : null)
         if (sweepFailed.length) {
             console.warn('Reconciliation sweep: coverage still incomplete for', sweepFailed)
         }
@@ -87,14 +89,8 @@ export function useReconciliation() {
         // The subagent rows without loaded items missed every field during the
         // outage (design 2026-11-28-statistics-refresh-traffic §4.5.2). Only
         // after a real outage: a first connect loaded them fresh.
-        const realReconnect = isReconnection || pendingRealReconnect
-        pendingRealReconnect = false
         if (realReconnect) {
-            store.markSubagentRowsAfterReconnect()
-            // The root rows this pass did not read (no loaded items, project
-            // `mtime` unchanged) missed every frame of the outage: one request
-            // reads them again. Not on a first connect: it loaded them fresh.
-            if (lastReconnectAt != null) logRereadFailures(store.rereadRootRowsReadBefore(lastReconnectAt))
+            store.markSubagentRowsAfterReconnect(sweepFailed)
             // An `activity_updated` may have been lost during the outage: the
             // displayed statistics views read now, the others on show (§7).
             store.markStatisticsStale()
@@ -128,20 +124,13 @@ export function useReconciliation() {
         // Frames were dropped up to now: every root row not read since (the
         // sweep reads the rows with loaded items) is read again.
         const since = performance.now()
-        const sweepFailed = await sweepLoadedSessions(store)
+        const sweepFailed = await sweepLoadedSessions(store, since)
         if (sweepFailed.length) {
             console.warn('Resync sweep: coverage still incomplete for', sweepFailed)
         }
         await store.refreshAllLoadedToolStates()
-        store.markSubagentRowsAfterReconnect()
-        await logRereadFailures(store.rereadRootRowsReadBefore(since))
+        store.markSubagentRowsAfterReconnect(sweepFailed)
         store.markStatisticsStale()
-    }
-
-    /** Log the ids a `rereadRootRowsReadBefore` failed to read (it never rejects). */
-    async function logRereadFailures(reread) {
-        const failed = await reread
-        if (failed.length) console.warn('Root rows read again: failed for', failed)
     }
 
     // ═══════════════════════════════════════════════════════════════════════════

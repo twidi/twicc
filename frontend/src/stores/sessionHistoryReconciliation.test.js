@@ -521,8 +521,8 @@ test('a real reconnect marks the subagent rows after the tool states; a first co
     const { calls, rereads, readsAt, reconciliation } = fixture({ fetched: true })
     const before = performance.now()
     await reconciliation.onReconnected('p', 's', true)
-    assert.deepEqual(calls.slice(-5), ['refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'rereadRootRowsReadBefore', 'markStatisticsStale', 'auditAllLoadedInflightSends'])
+    assert.deepEqual(calls.slice(-5), ['rereadRootRowsReadBefore', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
+        'markStatisticsStale', 'auditAllLoadedInflightSends'])
     // The root rows read again are those not read since the reconnect: the reads of this pass do not count.
     assert.equal(rereads.length, 1)
     assert.ok(rereads[0] >= before && rereads[0] <= readsAt[0], 'since = the reconnect, before the pass reads')
@@ -562,8 +562,8 @@ test('onResyncKept runs the sweep, the tool states and the marks, not the full r
     const { calls, rereads, readsAt, reconciliation } = fixture({ fetched: true })
     assert.equal(reconciliation.onResyncKept.length, 0)
     await reconciliation.onResyncKept()
-    assert.deepEqual(calls, ['refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'rereadRootRowsReadBefore', 'markStatisticsStale'])
+    assert.deepEqual(calls, ['refreshSessionRecord:s', 'rereadRootRowsReadBefore', 'refreshAllLoadedToolStates',
+        'markSubagentRowsAfterReconnect', 'markStatisticsStale'])
     // Every root row not read since the pass started is read again; the sweep read comes after.
     assert.equal(rereads.length, 1)
     assert.ok(rereads[0] <= readsAt[0])
@@ -576,15 +576,15 @@ test('a burst of onResyncKept calls runs one pass in flight and one trailing pas
     store.refreshAllLoadedToolStates = async () => { await gate.promise; return refreshAllLoadedToolStates() }
     const first = reconciliation.onResyncKept()
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(calls, ['refreshSessionRecord:s'], 'the first pass is in flight')
+    assert.deepEqual(calls, ['refreshSessionRecord:s', 'rereadRootRowsReadBefore'], 'the first pass is in flight')
     // Two more "ask" frames while the first pass runs.
     const burst = [first, reconciliation.onResyncKept(), reconciliation.onResyncKept()]
     gate.resolve()
     await Promise.all(burst)
     assert.deepEqual(calls, [
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'rereadRootRowsReadBefore', 'markStatisticsStale',
-        'refreshSessionRecord:s', 'refreshAllLoadedToolStates', 'markSubagentRowsAfterReconnect',
-        'rereadRootRowsReadBefore', 'markStatisticsStale',
+        'refreshSessionRecord:s', 'rereadRootRowsReadBefore', 'refreshAllLoadedToolStates',
+        'markSubagentRowsAfterReconnect', 'markStatisticsStale',
+        'refreshSessionRecord:s', 'rereadRootRowsReadBefore', 'refreshAllLoadedToolStates',
+        'markSubagentRowsAfterReconnect', 'markStatisticsStale',
     ], 'one pass in flight, one trailing pass for the two calls during it')
 })

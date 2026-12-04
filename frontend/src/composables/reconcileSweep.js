@@ -17,15 +17,16 @@
 /**
  * @param {Object} store - data store (localState.sessions, sessions,
  *   refreshSessionRecord, ensureSessionItemsCoverage)
+ * @param {number|null} reconnectAt - Read the remaining roots in a batch after a real outage.
  * @returns {Promise<string[]>} ids of the sessions whose refresh or coverage
  *   fetch failed (their lines may still be missing).
  */
-export async function sweepLoadedSessions(store) {
+export async function sweepLoadedSessions(store, reconnectAt = null) {
     const sessionIds = Object.entries(store.localState.sessions)
         .filter(([sessionId, local]) => local?.itemsFetched && store.sessions[sessionId] && !store.sessions[sessionId].ephemeral)
         .map(([sessionId]) => sessionId)
 
-    const failed = []
+    const failed = new Set()
     async function readRecord(sessionId) {
         try {
             // A failed refresh is not fatal for the scan: the record may
@@ -37,29 +38,36 @@ export async function sweepLoadedSessions(store) {
         }
     }
     const roots = new Set(sessionIds.filter(id => !store.sessions[id].parent_session_id))
-    for (const session of Object.values(store.sessions)) {
-        const parentId = session.parent_session_id
-        if (!parentId || !store.sessions[parentId] || store.sessions[parentId].ephemeral) continue
-        // Loaded children are read here. Cached children of loaded agent trees
-        // are read just after this sweep. Both URLs need the current root.
-        if (store.localState.sessions[session.id]?.itemsFetched || store.localState.agentLoaded?.[parentId]) {
-            roots.add(parentId)
+    if (reconnectAt === null) {
+        // First connect has no batch read. Resolve cached parent rows directly.
+        for (const id of sessionIds) {
+            const parentId = store.sessions[id].parent_session_id
+            if (parentId && store.sessions[parentId] && !store.sessions[parentId].ephemeral) roots.add(parentId)
         }
     }
-    const rootReads = new Map([...roots].map(id => [id, readRecord(id)]))
-    const loaded = new Set(sessionIds)
-    await Promise.all([...new Set([...roots, ...sessionIds])].map(async id => {
-        const parent = rootReads.get(store.sessions[id]?.parent_session_id)
-        if (parent) await parent
-        let ok = await (rootReads.get(id) ?? readRecord(id))
-        if (loaded.has(id)) {
-            try {
-                ok = (await store.ensureSessionItemsCoverage(id)) && ok
-            } catch {
-                ok = false
-            }
-        }
-        if (!ok) failed.push(id)
+    await Promise.all([...roots].map(async id => {
+        if (!await readRecord(id)) failed.add(id)
     }))
-    return failed
+    if (reconnectAt !== null) {
+        // A successful direct read is already current. The batch recovers missed
+        // roots, including failed direct reads, before any child builds its URL.
+        const batchFailed = await store.rereadRootRowsReadBefore(reconnectAt)
+        failed.clear()
+        for (const id of batchFailed) failed.add(id)
+    }
+    const failedRoots = new Set(failed)
+    await Promise.all(sessionIds.map(async id => {
+        if (failedRoots.has(store.sessions[id]?.parent_session_id)) {
+            failed.add(id)
+            return
+        }
+        let ok = roots.has(id) || await readRecord(id)
+        try {
+            ok = (await store.ensureSessionItemsCoverage(id)) && ok
+        } catch {
+            ok = false
+        }
+        if (!ok) failed.add(id)
+    }))
+    return [...failed]
 }

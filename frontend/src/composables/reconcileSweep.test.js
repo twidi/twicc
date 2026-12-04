@@ -100,6 +100,38 @@ test('a root with loaded agent state is current before reconnect refreshes its s
     const store = makeStore({ loaded: [], known: ['root', 'child'] })
     store.localState.agentLoaded = { root: true }
     store.sessions.child.parent_session_id = 'root'
-    await sweepLoadedSessions(store)
-    assert.deepEqual(store.calls, [['refresh', 'root']])
+    store.rereadRootRowsReadBefore = async () => {
+        store.sessions.root.project_id = 'b'
+        return []
+    }
+    await sweepLoadedSessions(store, 100)
+    assert.equal(store.sessions.root.project_id, 'b')
+    assert.deepEqual(store.calls, [])
+})
+
+test('a failed root read recovers through the batch before reading a loaded child', async () => {
+    const store = makeStore({ loaded: ['child', 'root'], known: ['root', 'child'] })
+    store.sessions.child.parent_session_id = 'root'
+    store.sessions.root.project_id = 'a'
+    const projects = []
+    store.refreshSessionRecord = async id => {
+        if (id === 'root') return false
+        projects.push(store.sessions.root.project_id)
+        return true
+    }
+    store.rereadRootRowsReadBefore = async since => {
+        assert.equal(since, 100)
+        store.sessions.root.project_id = 'b'
+        return []
+    }
+    assert.deepEqual(await sweepLoadedSessions(store, 100), [])
+    assert.deepEqual(projects, ['b'])
+})
+
+test('a failed batch root read defers its child and reports both rows', async () => {
+    const store = makeStore({ loaded: ['child', 'root'], known: ['root', 'child'], refreshResults: { root: false } })
+    store.sessions.child.parent_session_id = 'root'
+    store.rereadRootRowsReadBefore = async () => ['root']
+    assert.deepEqual((await sweepLoadedSessions(store, 100)).sort(), ['child', 'root'])
+    assert.ok(!store.calls.some(([, id]) => id === 'child'))
 })
