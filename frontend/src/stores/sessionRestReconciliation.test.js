@@ -5,7 +5,7 @@ import { createPinia, defineStore } from 'pinia'
 import { getSessionCutoffMs } from '../utils/sessions.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { noteRowRead, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
-import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
+import { applyNewerSidebarPlacement, mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 import { applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate } from '../utils/sessionAvailability.js'
 import { recordedCostsFor, rowCosts } from '../utils/statisticsCosts.js'
@@ -26,7 +26,7 @@ function fixture({ projectState = { sessionsFetched: true, hasMoreSessions: true
     const response = async () => ({ ok, status: ok ? 200 : 500, json: async () => copy(result) })
     const deps = { useCodeCommentsStore: () => ({ rekeySessionComments() {} }),
         getSessionCutoffMs, markAgentIdle: () => {}, noteRowRead, rowReadPredatesRemoval, mergeSidebarPlacement,
-        jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
+        applyNewerSidebarPlacement, jsonValuesEqual, noteUnavailableReasonUpdate, remoteUiError,
         apiFetch: fetchRow ?? response, fetch: response, sessionsLoadInFlight: new Map(), sessionDetailReadsInFlight: new Map(),
         syncBaseline: { sessionMtime: (_, local) => local }, isWorkspaceProjectId: () => false,
         FIRST_SESSIONS_PAGE_SIZE: 30, recordedCostsFor, rowCosts }
@@ -277,4 +277,23 @@ test('a late first list response honors the move frame and reads the destination
     finishRow()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(store.sessions.s.title, 'Destination')
+})
+
+test('a late response from the former project can still supply a newer sidebar placement', async () => {
+    let finishPage
+    const page = new Promise(resolve => { finishPage = resolve })
+    const { store } = fixture({ fetchPage: async () => {
+        const requestStartedAt = performance.now()
+        await page
+        return { sessions: [{ ...base, sidebar_parent_id: 'group', tree_placement_revision: 2 }],
+            has_more: false, requestStartedAt }
+    } })
+    const loading = store.loadSessions('p')
+    store.updateSession({ ...base, project_id: 'b', cwd: '/b', sidebar_parent_id: null, tree_placement_revision: 1 })
+    finishPage()
+    await loading
+    assert.equal(store.sessions.s.project_id, 'b')
+    assert.equal(store.sessions.s.cwd, '/b')
+    assert.equal(store.sessions.s.sidebar_parent_id, 'group')
+    assert.equal(store.sessions.s.tree_placement_revision, 2)
 })

@@ -112,7 +112,7 @@ import { debounce } from '../utils/debounce'
 import { apiFetch } from '../utils/api'
 import { useCodeCommentsStore } from './codeComments.js'
 import { noteRowRead, noteRowRemoval, rereadRootRows, ROOT_ROWS_PER_READ, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
-import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
+import { applyNewerSidebarPlacement, mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { applySessionMuteOnUserTurn } from '../utils/sessionMute'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
 import { syncBaseline } from '../utils/syncBaseline'
@@ -2058,7 +2058,11 @@ export const useDataStore = defineStore('data', {
             const staleProject = move && requestStartedAt != null && requestStartedAt <= move.at &&
                 session.project_id && session.project_id !== move.projectId
             if (staleProject) {
-                if (this.sessions[session.id]?.project_id === move.projectId) return
+                const current = this.sessions[session.id]
+                if (current?.project_id === move.projectId) {
+                    applyNewerSidebarPlacement(current, session)
+                    return
+                }
                 // The old request can be the first sight of this row. Keep it visible
                 // in the destination and read its current metadata there.
                 session = { ...session, project_id: move.projectId, project_directory: this.projects[move.projectId]?.directory ?? null }

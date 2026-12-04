@@ -68,6 +68,21 @@ def test_codex_only_moves_root_and_preserves_path(setup):
     assert row("sub").project_id == "a"
 
 
+def test_sidebar_group_survives_move_without_moving_group_members(setup):
+    Session.objects.create(id="group", project_id="a", file_path="a/group.jsonl")
+    Session.objects.filter(pk="s").update(sidebar_parent_id="group", tree_placement_revision=2)
+    Session.objects.create(id="member", project_id="a", file_path="a/member.jsonl", sidebar_parent_id="s")
+
+    outcome = move()
+
+    assert outcome.subagent_ids == ("sub",)
+    root = row("s")
+    assert (root.project_id, root.sidebar_parent_id, root.tree_placement_revision) == ("b", "group", 2)
+    assert row("group").project_id == "a"
+    member = row("member")
+    assert (member.project_id, member.sidebar_parent_id) == ("a", "s")
+
+
 def test_history_bookmark_counts_and_queue(setup):
     Project.objects.create(id="c")
     Session.objects.create(id="t", project_id="a", provider="codex", file_path="t.jsonl")

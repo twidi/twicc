@@ -2,6 +2,15 @@ import { isBlocking, treeParentId } from './sessionTree.js'
 
 const PLACEMENT_FIELDS = ['sidebar_parent_id', 'sidebar_tree_root', 'tree_detached', 'tree_placement_revision']
 
+/** A response from a former project can still carry a newer sidebar placement. */
+export function applyNewerSidebarPlacement(current, incoming) {
+    if (incoming.tree_placement_revision == null
+        || incoming.tree_placement_revision <= (current.tree_placement_revision ?? -1)) return
+    for (const field of PLACEMENT_FIELDS) {
+        if (Object.hasOwn(incoming, field)) current[field] = incoming[field]
+    }
+}
+
 export function isSidebarGroupingSession(session) {
     return !!session?.id && !isBlocking(session)
 }
