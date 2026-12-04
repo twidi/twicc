@@ -84,10 +84,13 @@ async def send_message_from_drop_payload(payload: dict) -> SendMessageResult:
     try:
         return await session_move_gate.dispatch(
             session_id, lambda: send_message_to_session_from_payload(payload, release_refs_on_outcome=True),
-            origin=payload.get("_send_origin", "drop"),
+            origin=payload.get("_send_origin", "drop"), text=payload.get("text"),
             request_id=payload.get("_send_request_id"), refs=attachment_drop.refs_to_release(payload),
         )
     except session_move_gate.GateError as exc:
+        if exc.code == "move_location_unconfirmed":
+            attachment_lifecycle.delivery_release(attachment_drop.refs_to_release(payload))()
+            return _rejected("session", exc.code, "Confirm the session location and retry this message.")
         if exc.code == "move_send_shutdown":
             return _rejected("session", exc.code, "The backend stopped before delivery. Retry this message.")
         # The original send task still owns its attachment refs and receipt.

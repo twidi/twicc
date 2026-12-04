@@ -4563,6 +4563,7 @@
     "backend.browser_probe.blocked_target": "Destino bloqueado",
     "backend.notifications.invalid_url": "URL do Apprise inválida",
     "backend.notifications.rejected": "O serviço rejeitou a notificação",
+    "backend.websocket.moveLocationUnconfirmed": "Confirme a localização da sessão antes de enviar a mensagem novamente.",
     "backend.websocket.send_fields_required": "send_message exige session_id e project_id",
     "backend.websocket.questions_object_required": "async_questions deve ser um objeto",
     "backend.websocket.invalid_attachments": "Anexos inválidos",

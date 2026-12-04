@@ -1178,10 +1178,16 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         try:
             return session_move_gate.dispatch(
                 session_id, lambda: self._send_message_in_lane(session_id, content),
-                origin="browser", request_id=request_id,
+                origin="browser", request_id=request_id, text=content.get("text"),
                 refs=attachment_planner.validate_attachment_frame(content),
             )
         except session_move_gate.GateError as exc:
+            if exc.code == "move_location_unconfirmed":
+                return self.send_json({
+                    "type": "error", "code": exc.code, "session_id": session_id, "request_id": request_id,
+                    "message": ui_message_text("Confirm the session location before sending again.",
+                                               "backend.websocket.moveLocationUnconfirmed"),
+                })
             return self.send_json({
                 "type": "session_move_send_status", "code": exc.code,
                 "session_id": session_id, "request_id": request_id,

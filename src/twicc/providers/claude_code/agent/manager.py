@@ -73,7 +73,7 @@ def _parked_content_kwargs(pending: dict) -> dict:
     """
     content = pending.get("content")
     kwargs = {"content": content} if content is not None else {}
-    for key in ("completion_token", "completion_cursor"):
+    for key in ("completion_token", "completion_cursor", "move_delivery"):
         if pending.get(key) is not None:
             kwargs[key] = pending[key]
     return kwargs
@@ -154,6 +154,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     def __init__(self) -> None:
         super().__init__()
         self._cron_expiry_monitor_task: asyncio.Task[None] | None = None
+        self._cron_renewal_tasks: dict[str, asyncio.Task] = {}
         self._cron_restart_tasks: dict[str, asyncio.Task[None]] = {}  # session_id -> restart task
         # Pending content to send after a settings-triggered restart completes.
         # Stored when the user sends text + startup settings changes during USER_TURN:
@@ -507,6 +508,15 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         settings = helpers.enforce_agent_settings_consistency(
             helpers.resolve_agent_settings(AgentSettings.from_session(session)),
         )
+        ticket = session_move_gate.current_ticket(session_id)
+        if ticket and ticket.recovery:
+            if session.hybrid:
+                raise session_move_gate.GateError("move_changed")
+            # This input already applied its settings at its original SDK admission.
+            # Replay on the live policy. New saved startup settings have their usual idle hook.
+            live = self.get_live_agent(session_id)
+            if live is not None:
+                settings = live.agent_settings
         return await self.send_to_session(
             session_id, session.project_id, session.project.directory, kwargs["text"], settings=settings,
             images=kwargs.get("images"), documents=kwargs.get("documents"), saved_content=kwargs.get("content"),
@@ -624,6 +634,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         # Only when there is content: legacy calls keep their exact kwargs.
         content_kwargs = {"content": content} if content is not None else {}
         content_kwargs.update(completion_kwargs)
+        ticket = session_move_gate.current_ticket(session_id)
+        if ticket and ticket.recovery:
+            content_kwargs["move_delivery"] = ticket
 
         # The release of a parked send this call delivers itself: called once
         # ``_lock`` is released (the release itself never takes ``_lock``).
@@ -1293,10 +1306,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
 
     def _cancel_monitors_for_tests(self) -> None:
         super()._cancel_monitors_for_tests()
-        for task in (self._cron_expiry_monitor_task, *self._cron_restart_tasks.values()):
+        for task in (self._cron_expiry_monitor_task, *self._cron_renewal_tasks.values(), *self._cron_restart_tasks.values()):
             self._cancel_task_for_tests(task)
         self._cron_expiry_monitor_task = None
         self._cron_restart_tasks.clear()
+        self._cron_renewal_tasks.clear()
 
     async def _stop_extra_monitors(self) -> None:
         """Cancel the cron expiry monitor."""
@@ -1307,6 +1321,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             except asyncio.CancelledError:
                 pass
             self._cron_expiry_monitor_task = None
+        tasks = list(self._cron_renewal_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def shutdown(self, timeout: float = 5.0) -> None:
         """Drain DEAD callbacks and inactive title writes before closing publication.
@@ -1637,89 +1655,38 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         logger.info("Cron expiry monitor stopped")
 
     async def _check_expired_crons(self) -> None:
-        """Check all active agents for expired recurring crons.
+        """Give each eligible session one independently owned renewal."""
+        for agent in tuple(self._agents.values()):
+            if agent.state == AgentState.USER_TURN and agent.session_id not in self._cron_renewal_tasks:
+                self._cron_renewal_tasks[agent.session_id] = thread_lane_task(
+                    f"cron-renewal:{agent.session_id}", self._renew_expired_crons(agent),
+                )
 
-        Only checks agents in USER_TURN state: this guarantees the last cron fire
-        has completed (Claude is no longer working on the cron's prompt).
-
-        When expired crons are found, they are deleted from the DB and a message is
-        sent to Claude Code asking it to recreate them via CronCreate. The new crons will
-        be persisted by the existing PostToolUse hooks.
-        """
+    async def _renew_expired_crons(self, agent) -> None:
         from twicc.core.models import SessionCron
         from twicc.providers.claude_code.cron_restart import _build_renewal_message
 
-        # Snapshot active agents (no lock needed — dict iteration is safe in asyncio)
-        agents = list(self._agents.values())
-
-        for agent in agents:
-            if agent.state != AgentState.USER_TURN:
-                continue
-            try:
-                expired = await asyncio.to_thread(agent.get_expired_recurring_crons)
-                if not expired:
-                    continue
-
-                logger.info(
-                    "Session %s has %d expired recurring cron(s): %s",
-                    agent.session_id,
-                    len(expired),
-                    ", ".join(c.cron_id for c in expired),
-                )
-
-                # Build renewal message from expired crons data before deleting them.
-                # Includes cron_id so Claude can delete the old CLI crons first.
-                crons_data = [
-                    {
-                        "cron_id": c.cron_id,
-                        "cron_expr": c.cron_expr,
-                        "recurring": c.recurring,
-                        "prompt": c.prompt,
-                    }
+        sid = agent.session_id
+        try:
+            expired = await asyncio.to_thread(agent.get_expired_recurring_crons)
+            if not expired:
+                return
+            async with session_move_gate.send_admission(sid, origin="cron_renewal") as ticket:
+                if ticket.intercepted:
+                    expired = await asyncio.to_thread(agent.get_expired_recurring_crons)
+                if not expired or self.get_live_agent(sid) is not agent or agent.state != AgentState.USER_TURN:
+                    return
+                crons = [
+                    {"cron_id": c.cron_id, "cron_expr": c.cron_expr, "recurring": c.recurring, "prompt": c.prompt}
                     for c in expired
                 ]
-                message = _build_renewal_message(crons_data)
-
-                # Delete expired crons from DB (they're already dead in the CLI)
-                expired_ids = [c.pk for c in expired]
-                # ``ids=`` binds this iteration's list into the outer factory
-                # rather than closing over the loop variable. The helper does
-                # await the inner task to completion, but the binding keeps that
-                # guarantee local to the call site. It must sit on the OUTER
-                # lambda: the inner one is only built when the factory runs.
-                await run_under_db_write_lock(
-                    lambda ids=expired_ids: asyncio.to_thread(
-                        lambda: SessionCron.objects.filter(pk__in=ids).delete()
-                    )
-                )
-                logger.info(
-                    "Deleted %d expired cron(s) from DB for session %s",
-                    len(expired_ids), agent.session_id,
-                )
-
-                # Send message to Claude Code asking to recreate the crons.
-                # A TwiCC-internal prompt: it never lifts the approve block of
-                # the approval timeout (spec 2026-11-23, rule 1b).
-                try:
-                    async with session_move_gate.send_admission(agent.session_id, origin="cron_renewal"):
-                        if self.get_live_agent(agent.session_id) is not agent:
-                            continue
-                        await agent.send(message, keep_approve_block=True)
-                    logger.info(
-                        "Sent cron renewal message to session %s for %d cron(s)",
-                        agent.session_id, len(crons_data),
-                    )
-                except Exception as e:
-                    logger.error(
-                        "Failed to send cron renewal message to session %s: %s",
-                        agent.session_id, e,
-                    )
-
-            except Exception as e:
-                logger.error(
-                    "Error checking expired crons for session %s: %s",
-                    agent.session_id, e,
-                )
+                if await agent.send(_build_renewal_message(crons), keep_approve_block=True):
+                    await run_under_db_write_lock(lambda: SessionCron.objects.filter(
+                        pk__in=[c.pk for c in expired]).adelete())
+        except Exception:
+            logger.exception("Cron renewal failed for session %s", sid)
+        finally:
+            self._cron_renewal_tasks.pop(sid, None)
 
     # ------------------------------------------------------------------
     # Cron restart helpers

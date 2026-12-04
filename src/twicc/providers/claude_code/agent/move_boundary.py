@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 
 from twicc.agent import session_move_gate
-from twicc.request_origin import capture_origin, origin_scope
+from twicc.request_origin import capture_origin
+
+from . import move_recovery
 
 
 @dataclass
@@ -17,6 +19,7 @@ class Delivery:
     ingress: str
     # Result of the *first* physical turn ending after SDK admission.
     absorbed: bool | None = None
+    recovery: move_recovery.Record | None = None
 
 
 class MoveBoundary:
@@ -48,28 +51,39 @@ class MoveBoundary:
         for delivery in deliveries.values():
             if delivery.absorbed is True:
                 continue
-            response = await agent._client._query._send_control_request(
-                {"subtype": "cancel_async_message", "message_uuid": delivery.uuid}, timeout=10,
-            )
+            if delivery.recovery is not None:
+                # A previous control request had no usable reply. Its held ticket
+                # already owns this UUID. Never prepare a second recovery record.
+                verdict = await delivery.recovery.reconcile()
+                if verdict == "held":
+                    reservation.boundary.pop(delivery.uuid, None)
+                    continue
+                if verdict == "delivered":
+                    self.pending.pop(delivery.uuid, None)
+                    raise session_move_gate.GateError("move_changed")
+                raise session_move_gate.GateError("move_send_uncertain")
+            record = await move_recovery.prepare(agent, reservation, delivery)
+            delivery.recovery = record
+            try:
+                response = await agent._client._query._send_control_request(
+                    {"subtype": "cancel_async_message", "message_uuid": delivery.uuid}, timeout=10,
+                )
+            except BaseException:
+                session_move_gate.retain_native(record.session, record.request, record.origin, record.send, recovery=record)
+                raise
             if response == {"cancelled": True, "message_uuid": delivery.uuid}:
                 self.pending.pop(delivery.uuid, None)
                 reservation.boundary.pop(delivery.uuid, None)
                 agent._turn_trigger_forget_delivery(delivery.uuid)
-                session_move_gate.retain_native(
-                    agent.session_id, delivery.request_id, delivery.ingress,
-                    lambda item=delivery: self._redeliver(agent.session_id, item),
-                )
+                session_move_gate.retain_native(record.session, record.request, record.origin, record.send, recovery=record)
+                await record.set_phase("held")
                 await agent.withdraw_move_receipt(delivery)
             elif isinstance(response, dict) and response.get("cancelled") is False:
                 # The CLI can absorb it in the current turn or start a separate
                 # turn before TwiCC reads the result. Only the result decides.
+                await record.forget()
+                delivery.recovery = None
                 reservation.boundary[delivery.uuid] = delivery
             else:
+                session_move_gate.retain_native(record.session, record.request, record.origin, record.send, recovery=record)
                 raise session_move_gate.GateError("move_changed")
-
-    @staticmethod
-    async def _redeliver(session_id, delivery):
-        from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
-
-        with origin_scope(delivery.origin):
-            await get_claude_code_agent_manager()._send_saved_content(session_id, delivery.kwargs, delivery.logical_id)

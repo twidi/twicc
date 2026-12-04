@@ -14,6 +14,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from uuid import uuid4
 
+from twicc.thread_lanes import thread_lane_task
+
 from .send_lanes import send_lane
 from .states import AgentState
 
@@ -30,6 +32,8 @@ class Reservation:
     request_id: str
     destination_project_id: str | None
     agent: object
+    reconciliation_required: bool = False
+    superseded_goal: bool = False
     executing: bool = False
     cancelled: bool = False
     boundary: object = None
@@ -52,7 +56,9 @@ class Ticket:
     intercepted: bool = False
     expected_project: str | None = None
     release_checked: asyncio.Future | None = None
+    delivery_result: asyncio.Future | None = None
     native: bool = False
+    recovery: object = None
 
 
 @dataclass
@@ -66,6 +72,8 @@ class _Session:
     shutting_down: bool = False
     destination: str | None = None
     known: bool = True
+    location_fence: bool = False
+    generation: int = 0
     permission_mode: str | None = None
     paused_goal: object = None
 
@@ -91,7 +99,8 @@ def state_changed(session_id):
 
 
 def _clean(session_id, slot):
-    if _sessions.get(session_id) is slot and not (slot.tickets or slot.reservation or slot.paused_goal or slot.maintenance):
+    idle = not (slot.tickets or slot.reservation or slot.paused_goal or slot.maintenance)
+    if slot.known and idle and _sessions.get(session_id) is slot:
         _sessions.pop(session_id, None)
 
 
@@ -105,15 +114,19 @@ def reserve(session_id, request_id, *, destination_project_id=None):
     reservation = Reservation(session_id, request_id, destination_project_id, agent)
     if hasattr(type(agent), "capture_move_boundary"):
         reservation.boundary = agent.capture_move_boundary()
+    reservation.reconciliation_required = not slot.known
     reservation.paused_goal = slot.paused_goal
     reservation.permission_mode = slot.permission_mode
     for ticket in slot.tickets:
         if ticket is not slot.admitting:
             ticket.intercepted = True
-            if ticket.release_checked and not ticket.release_checked.done():
+        if ticket.expected_project:
+            if not ticket.release_checked.done():
                 ticket.release_checked.set_result(False)
-                ticket.expected_project = None
-                ticket.retained = True
+            ticket.release_checked = None
+            ticket.expected_project = None
+            ticket.retained = True
+    slot.generation += 1
     slot.reservation = reservation
     _adopt_parked(session_id)
     slot.notify()
@@ -186,6 +199,10 @@ async def finish(reservation, outcome, *, location_known=True):
         return
     if reservation.preparing:
         await reservation.preparing.wait()
+    if reservation.reconciliation_required or not location_known:
+        outcome, location_known = "failed", False
+    if reservation.superseded_goal:
+        reservation.paused_goal = None
     try:
         if reservation.paused_goal and location_known:
             agent = _live_agent(reservation.session_id)
@@ -196,6 +213,10 @@ async def finish(reservation, outcome, *, location_known=True):
         outcome = "failed"
         raise
     finally:
+        if not location_known or slot.location_fence:
+            from twicc.providers.claude_code.agent.move_recovery import save_location_fence
+            await save_location_fence(reservation.session_id, reservation.destination_project_id, uncertain=not location_known)
+            slot.location_fence = not location_known
         slot.paused_goal = reservation.paused_goal
         slot.permission_mode = reservation.permission_mode
         # A cancelled retry cannot authorize sends kept after a previous failure.
@@ -214,6 +235,20 @@ async def finish(reservation, outcome, *, location_known=True):
         _clean(reservation.session_id, slot)
 
 
+async def confirm_location(reservation, project_id, *, policy_confirmed):
+    """The coordinator verifies native cwd and policy. Also require the current row and exact agent."""
+    slot = _sessions.get(reservation.session_id)
+    if not slot or slot.reservation is not reservation or not policy_confirmed or not project_id:
+        return False
+    row_project = await _project(reservation.session_id)
+    if (row_project != project_id or slot.reservation is not reservation
+            or _live_agent(reservation.session_id) is not reservation.agent):
+        return False
+    reservation.reconciliation_required = False
+    slot.known = True
+    return True
+
+
 def note_move_permission(session_id, mode):
     """Remember the adapter's effective policy for pre-move sends only."""
     slot = _sessions.get(session_id)
@@ -221,10 +256,17 @@ def note_move_permission(session_id, mode):
         slot.reservation.permission_mode = mode
 
 
+def unconfirmed_destination(session_id):
+    """Expose the retry target even when an uncertain session has no held sends."""
+    slot = _sessions.get(session_id)
+    return slot.destination if slot and not slot.known else None
+
+
 def held_sends(session_id):
     slot = _sessions.get(session_id)
     return [
-        {"ticket_id": t.ticket_id, "request_id": t.request_id, "origin": t.origin}
+        {"ticket_id": t.ticket_id, "request_id": t.request_id, "origin": t.origin,
+         **({"delivery_state": "held" if t.recovery.phase == "held" else "uncertain"} if t.recovery else {})}
         for t in slot.tickets if t.retained
     ] if slot else []
 
@@ -236,21 +278,32 @@ async def _project(session_id):
 
 async def send_here(session_id, ticket_id, project_id):
     slot = _sessions.get(session_id)
-    if not slot or slot.reservation or not slot.known or not project_id:
+    if not slot or slot.reservation or not project_id:
         raise GateError("move_changed")
+    generation = slot.generation
     if await _project(session_id) != project_id:
         raise GateError("move_changed")
-    if _sessions.get(session_id) is not slot or slot.reservation or not slot.known:
+    if _sessions.get(session_id) is not slot or slot.reservation or generation != slot.generation:
         raise GateError("move_changed")
     ticket = next((t for t in slot.tickets if t.ticket_id == ticket_id and t.retained), None)
     if not ticket:
         raise GateError("move_changed")
+    if not slot.known:
+        if slot.location_fence or not ticket.recovery or not await ticket.recovery.confirmed_project(project_id):
+            raise GateError("move_changed")
+    if (_sessions.get(session_id) is not slot or slot.reservation or generation != slot.generation
+            or not ticket.retained):
+        raise GateError("move_changed")
+    slot.known = True
     ticket.expected_project = project_id
     ticket.retained = False
     checked = ticket.release_checked = asyncio.get_running_loop().create_future()
+    result = ticket.delivery_result = asyncio.get_running_loop().create_future() if ticket.recovery else None
     slot.notify()
     if not await asyncio.shield(checked):
         raise GateError("move_changed")
+    if result and (error := await asyncio.shield(result)):
+        raise GateError(error)
 
 
 def _can_enter(slot, ticket):
@@ -304,7 +357,12 @@ _browser_acks = OrderedDict()
 
 def remember_browser_ack(session_id, request_id):
     ticket = current_ticket(session_id)
-    if ticket and ticket.intercepted and isinstance(request_id, str) and request_id:
+    if ticket and ticket.intercepted:
+        remember_recovered_ack(session_id, request_id, ticket.origin)
+
+
+def remember_recovered_ack(session_id, request_id, origin):
+    if origin == "browser" and isinstance(request_id, str) and request_id:
         _browser_acks[session_id, request_id] = monotonic()
         _prune_acks()
 
@@ -325,20 +383,65 @@ def browser_acknowledged(session_id, request_id):
 _native_tasks: set[asyncio.Task] = set()
 
 
-def retain_native(session_id, request_id, origin, deliver, *, refs=()):
+def restore_location_fence(session_id, destination):
+    slot = _sessions.setdefault(session_id, _Session())
+    slot.known = False
+    slot.failed = slot.location_fence = True
+    slot.destination = destination
+
+
+def restore_native(record):
+    slot = _sessions.setdefault(record.session, _Session())
+    if any(ticket.ticket_id == record.ticket for ticket in slot.tickets):
+        return
+    slot.failed = True
+    slot.known = False
+    if not slot.location_fence:
+        slot.destination = record.destination
+    retain_native(record.session, record.request, record.origin, record.send, recovery=record)
+
+
+def retain_native(session_id, request_id, origin, deliver, *, refs=(), recovery=None):
     ticket = new_ticket(session_id, origin, request_id, native=True)
 
-    async def replay():
-        async with send_admission(session_id, origin=origin, ticket=ticket, refs=refs):
-            await deliver()
+    if recovery:
+        ticket.ticket_id = recovery.ticket
+        ticket.recovery = recovery
 
-    task = asyncio.create_task(replay())
+    async def replay():
+        while True:
+            async with send_admission(session_id, origin=origin, ticket=ticket, refs=refs):
+                try:
+                    await deliver()
+                    if ticket.delivery_result and not ticket.delivery_result.done():
+                        ticket.delivery_result.set_result(None)
+                    return
+                except Exception:
+                    if not recovery:
+                        raise
+                    # Keep ownership across a provider refusal or an ambiguous write.
+                    # A retry checks the durable phase and exact native UUID first.
+                    logging.getLogger(__name__).warning("Native move input retained for %s", session_id, exc_info=True)
+                    slot = _sessions[session_id]
+                    slot.failed = True
+                    slot.destination = recovery.destination
+                    for waiting in slot.tickets:
+                        waiting.retained = True
+                    ticket.retrying = True
+                    ticket.expected_project = None
+                    if ticket.delivery_result and not ticket.delivery_result.done():
+                        ticket.delivery_result.set_result("move_send_retained" if recovery.phase == "held" else "move_send_uncertain")
+
+    task = thread_lane_task(f"move-send:{session_id}", replay())
     _native_tasks.add(task)
 
     def ended(task):
         _native_tasks.discard(task)
+        if ticket.delivery_result and not ticket.delivery_result.done():
+            ticket.delivery_result.set_result("move_send_shutdown")
         if not task.cancelled() and (exception := task.exception()):
-            logging.getLogger(__name__).error("Withdrawn delivery failed for %s", session_id, exc_info=exception)
+            if not isinstance(exception, GateError) or exception.code != "move_send_shutdown":
+                logging.getLogger(__name__).error("Withdrawn delivery failed for %s", session_id, exc_info=exception)
 
     task.add_done_callback(ended)
 
@@ -348,6 +451,8 @@ def new_ticket(session_id, origin, request_id=None, *, native=False):
     if request_id and any(t.request_id == request_id and t.origin == origin and (not native or t is not slot.admitting)
                           for t in slot.tickets):
         raise GateError("move_send_retained")
+    if not slot.known and not native:
+        raise GateError("move_location_unconfirmed")
     ticket = Ticket(session_id, request_id, origin, retained=slot.failed, native=native,
                     intercepted=bool(slot.reservation or slot.failed))
     if native:
@@ -369,10 +474,16 @@ def before_provider_admission(session_id):
         raise MoveWon
 
 
-def dispatch(session_id, deliver, *, origin, request_id=None, refs=()):
+def dispatch(session_id, deliver, *, origin, request_id=None, refs=(), text=None):
     """Take FIFO order in the ingress frame, before the detached task starts."""
     ticket = new_ticket(session_id, origin, request_id)
     ticket.retryable = True
+    reservation = _sessions[session_id].reservation
+    if reservation and text and hasattr(type(reservation.agent), "resume_move_goal"):
+        from twicc.providers.codex.agent.hardcoded_commands import parse_hardcoded_command
+        command = parse_hardcoded_command(text) if isinstance(text, str) else None
+        if command and command.name == "goal" and command.args and not refs:
+            reservation.superseded_goal = True
     return _dispatch(ticket, deliver, refs)
 
 
@@ -406,8 +517,9 @@ async def send_admission(session_id, *, origin, request_id=None, refs=(), ticket
                     queued = True
                     continue
                 if ticket.expected_project:
+                    grant = ticket.release_checked
                     project = await _project(session_id)
-                    if ticket.retained or slot.reservation:
+                    if ticket.release_checked is not grant or ticket.retained or slot.reservation:
                         continue
                     if project != ticket.expected_project:
                         ticket.retained = True

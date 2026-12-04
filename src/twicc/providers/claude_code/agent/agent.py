@@ -1170,6 +1170,7 @@ class ClaudeCodeAgent(BaseAgent):
         on_delivered: Callable[[], Any] | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
+        move_delivery=None,
     ) -> None:
         """Start the process and send the first message.
 
@@ -1200,7 +1201,7 @@ class ClaudeCodeAgent(BaseAgent):
         completion_token = completion_token or str(uuid.uuid4())
         from twicc.agent.session_move_gate import current_ticket
 
-        ticket = current_ticket(self.session_id)
+        ticket = move_delivery or current_ticket(self.session_id)
         native_uuid = str(uuid.uuid4()) if ticket and ticket.native else completion_token
         if native_uuid != completion_token:
             self._withdrawn_receipts.add(completion_token)
@@ -1514,6 +1515,8 @@ class ClaudeCodeAgent(BaseAgent):
                 prompt, images, documents, content=content, message_uuid=native_uuid,
             )
             self.handoff_attempted = True
+            if ticket and ticket.recovery:
+                await ticket.recovery.set_phase("sending", native_uuid)
             await self._client.query(query_prompt)
             self._completion_input_settled(completion_token, "accepted")
 
@@ -1553,6 +1556,9 @@ class ClaudeCodeAgent(BaseAgent):
                 f"Failed to start process: {e}", exc=e,
                 presentation=ui_message("backend.claude.start_failed", {"diagnostic": str(e)}),
             )
+            if ticket and ticket.recovery:
+                # The durable replay owner needs the actual result even on a cold launch.
+                raise
 
     async def _record_start_failure(self, exc: Exception, completion_token: str) -> None:
         """Record why the agent did not start, for the caller that waits for the launch."""
@@ -2545,6 +2551,7 @@ class ClaudeCodeAgent(BaseAgent):
         content: AttachmentContent | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
+        move_delivery=None,
     ) -> bool:
         """Send a follow-up message to the process.
 
@@ -2580,7 +2587,7 @@ class ClaudeCodeAgent(BaseAgent):
         completion_token = completion_token or str(uuid.uuid4())
         from twicc.agent.session_move_gate import current_ticket
 
-        ticket = current_ticket(self.session_id)
+        ticket = move_delivery or current_ticket(self.session_id)
         native_uuid = str(uuid.uuid4()) if ticket and ticket.native else completion_token
         if native_uuid != completion_token:
             self._withdrawn_receipts.add(completion_token)
@@ -2624,6 +2631,8 @@ class ClaudeCodeAgent(BaseAgent):
             query_prompt = await self._build_query_prompt(
                 text, images, documents, content=content, message_uuid=native_uuid,
             )
+            if ticket and ticket.recovery:
+                await ticket.recovery.set_phase("sending", native_uuid)
             await self._client.query(query_prompt)
             self._completion_input_settled(completion_token, "accepted")
             return True

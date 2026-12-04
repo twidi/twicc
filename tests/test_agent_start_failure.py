@@ -516,3 +516,20 @@ def test_status_file_has_reason_only_when_set():
     assert _error_payload(SendMessageError("session", "other", "m")) == {
         "field": "session", "code": "other", "message": "m",
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("stage", ["connect", "query"])
+def test_cold_move_replay_reports_its_actual_handoff_failure(monkeypatch, tmp_path, stage):
+    sdk_call = AsyncMock(side_effect=CLIConnectionError("disconnected"))
+    agent = make_started_claude_agent(monkeypatch, str(tmp_path), **{stage: sdk_call}, report=False)
+    recovery = SimpleNamespace(set_phase=AsyncMock())
+    ticket = SimpleNamespace(native=True, recovery=recovery)
+    with pytest.raises(CLIConnectionError):
+        asyncio.run(agent.start("hi", AsyncMock(), completion_token="stable", move_delivery=ticket))
+    sdk_call.assert_awaited_once()
+    if stage == "connect":
+        recovery.set_phase.assert_not_awaited()
+    else:
+        phase, native = recovery.set_phase.await_args.args
+        assert phase == "sending" and native != "stable"

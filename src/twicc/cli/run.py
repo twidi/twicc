@@ -458,6 +458,8 @@ async def run_server(port: int):
             logger.exception("No shared file watch: each watcher uses its own")
             shared_directories = []
         await start_shared_watch(shared_directories)
+        from twicc.providers.claude_code.agent.move_recovery import restore as restore_move_inputs
+        await restore_move_inputs()
         await orchestrators.start_all(shutdown_event, search_index_ready)
 
         # Configure uvicorn
