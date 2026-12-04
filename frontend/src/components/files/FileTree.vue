@@ -35,10 +35,10 @@
  *   focus(path): emitted when any node is clicked (file or directory), for focus tracking
  */
 
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
-import { readDirectoryListing } from '../../utils/directoryListing'
+import { loadDirectoryChain, readDirectoryListing } from '../../utils/directoryListing'
 import { getIconUrl, getFileIconId, getFolderIconId } from '../../utils/fileIcons'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import GitStatusBadge from '../ui/GitStatusBadge.vue'
@@ -212,6 +212,8 @@ const isOpen = ref(
 const isLoading = ref(false)
 // Why the last lazy listing of this directory failed; null otherwise.
 const loadError = ref(null)
+let unmounted = false
+onUnmounted(() => { unmounted = true })
 
 // React to revealedPaths changes: open this node if its effective path appears in the set
 watch(
@@ -237,39 +239,42 @@ function handleClick() {
 }
 
 async function toggleOpen() {
-    if (props.node.type !== 'directory') return
-
-    const { effectiveNode, effectivePath } = compact.value
+    if (props.node.type !== 'directory' || isLoading.value) return
 
     // If opening a not-yet-loaded directory, fetch its children first.
     // In git mode all data is already loaded, so skip the API call.
-    if (!isOpen.value && effectiveNode.loaded === false && props.mode !== 'git') {
+    if (!isOpen.value && compact.value.effectiveNode.loaded === false && props.mode !== 'git') {
+        const startPath = nodePath.value
         isLoading.value = true
         loadError.value = null
         try {
-            let data
-            if (props.lazyLoadFn) {
-                data = await props.lazyLoadFn(effectivePath)
-            } else {
-                const res = await apiFetch(
-                    `${apiPrefix.value}/directory-tree/?path=${encodeURIComponent(effectivePath)}${props.extraQuery}`
-                )
-                data = await readDirectoryListing(res)
-            }
-            if (data) {
-                // Mutate the node in-place: inject fetched children
-                effectiveNode.children = data.children || []
-                effectiveNode.loaded = true
-            }
+            await loadDirectoryChain(() => compact.value, fetchListing, () => unmounted)
         } catch (error) {
             // The directory opens on the reason; closing and reopening retries.
             loadError.value = error.uiMessage || localUiMessage('files.errors.loadDirectory')
         } finally {
             isLoading.value = false
         }
+        followCompactedPath(startPath)
     }
 
     isOpen.value = !isOpen.value
+}
+
+async function fetchListing(path) {
+    if (props.lazyLoadFn) return await props.lazyLoadFn(path)
+    const res = await apiFetch(
+        `${apiPrefix.value}/directory-tree/?path=${encodeURIComponent(path)}${props.extraQuery}`
+    )
+    return await readDirectoryListing(res)
+}
+
+// Focus is tracked by path, and loading can lengthen this row's path. Move the
+// focus (and the picked directory) with it, unless the user moved elsewhere.
+function followCompactedPath(startPath) {
+    if (unmounted || nodePath.value === startPath || props.focusedPath !== startPath) return
+    emit('focus', nodePath.value)
+    if (props.directoriesOnly) emit('select', nodePath.value)
 }
 
 const iconUrl = computed(() => {
