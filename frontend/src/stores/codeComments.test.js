@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 
 import { createPinia } from 'pinia'
-import { buildCommentKey, commentedSessionIds, rekeyedComments, useCodeCommentsStore, formatComment, formatAllComments } from './codeComments.js'
+import { buildKeyArray, buildCommentKey, commentedSessionIds, rekeyedComments, useCodeCommentsStore, formatComment, formatAllComments } from './codeComments.js'
 import { installColonBlocks } from '../utils/markdownColonBlocks.js'
 
 const md = MarkdownIt({ html: false, breaks: true })
@@ -175,7 +175,7 @@ test('the commented sessions are listed once each', () => {
 
 function commentsFixture(comments = [comment]) {
     const store = useCodeCommentsStore(createPinia())
-    store.comments = Object.fromEntries(comments.map(c => [buildCommentKey(c), c]))
+    store.comments = Object.fromEntries(comments.map(c => [buildCommentKey(c), structuredClone(c)]))
     return store
 }
 
@@ -187,7 +187,7 @@ test('reconciliation applies each visible row and leaves hidden sessions alone',
         assert.deepEqual(ids, ['hidden', 's'])
         return [{ id: 's', project_id: 'b' }]
     })
-    assert.deepEqual(rekeys, [['s', 'b']])
+    assert.deepEqual(rekeys, [['s', 'b', true]])
 })
 
 test('reconciliation skips the read when there are no comments', async t => {
@@ -215,30 +215,179 @@ test('a live move supersedes an older row read even when the frame already match
     assert.deepEqual(Object.values(store.comments), [comment])
 })
 
-test('moving comments uses one IndexedDB transaction and reports an aborted commit', async t => {
-    const { moveCodeComments } = await import('../utils/codeCommentsStorage.js')
-    const operations = []
-    const objectStore = {
-        delete: key => operations.push(['delete', key]),
-        put: value => operations.push(['put', value]),
+// IndexedDB serializes read/write transactions. Each fake transaction takes a
+// snapshot when it starts and publishes it only when the transaction commits.
+function commentDatabase(t, initial) {
+    let rows = new Map(initial.map(c => [JSON.stringify(buildKeyArray(c)), structuredClone(c)]))
+    let queue = Promise.resolve()
+    let abortNext = false
+    let gate
+    const db = {
+        close() {},
+        transaction() {
+            const jobs = []
+            const tx = { objectStore: () => store }
+            const request = run => {
+                const req = {}
+                jobs.push(values => {
+                    req.result = run(values)
+                    req.onsuccess?.()
+                })
+                return req
+            }
+            const store = {
+                get: key => request(values => values.get(JSON.stringify(key))),
+                getAll: () => request(values => [...values.values()]),
+                delete: key => request(values => values.delete(JSON.stringify(key))),
+                put: value => request(values => values.set(JSON.stringify(buildKeyArray(value)), structuredClone(value))),
+            }
+            queue = queue.then(async () => {
+                if (gate) await gate
+                const values = new Map(rows)
+                for (const job of jobs) job(values)
+                if (abortNext) {
+                    abortNext = false
+                    tx.error = new Error('transaction aborted')
+                    tx.onabort?.()
+                } else {
+                    rows = values
+                    tx.oncomplete?.()
+                }
+            })
+            return tx
+        },
     }
-    const error = new Error('transaction aborted')
-    const transactions = []
-    const db = { transaction(name, mode) {
-        transactions.push([name, mode])
-        const tx = { objectStore: () => objectStore, error }
-        setImmediate(() => tx.onabort())
-        return tx
-    } }
-    t.after(() => { delete globalThis.indexedDB })
+    const previous = globalThis.indexedDB
     globalThis.indexedDB = { open() {
         const request = { result: db }
         queueMicrotask(() => request.onsuccess())
         return request
     } }
-    const before = { [buildCommentKey(comment)]: comment }
-    const { moved } = rekeyedComments(before, 's', 'b')
-    await assert.rejects(() => moveCodeComments(moved), error)
-    assert.deepEqual(transactions, [['codeComments', 'readwrite']])
-    assert.deepEqual(operations, [['delete', moved[0].oldKey], ['put', moved[0].comment]])
+    t.after(() => {
+        db.onversionchange?.()
+        if (previous) globalThis.indexedDB = previous
+        else delete globalThis.indexedDB
+    })
+    return {
+        all: () => [...rows.values()],
+        failNext: () => { abortNext = true },
+        pause() {
+            let release
+            gate = new Promise(resolve => { release = resolve })
+            return () => { gate = null; release() }
+        },
+        settle: async () => { await new Promise(resolve => setImmediate(resolve)); await queue },
+    }
+}
+
+test('reconciliation retries a failed move even after the visible comments moved', async t => {
+    const db = commentDatabase(t, [comment])
+    const store = commentsFixture()
+    t.mock.method(console, 'error', () => {})
+    db.failNext()
+    store.rekeySessionComments('s', 'b')
+    await db.settle()
+    assert.deepEqual(db.all(), [comment])
+    await store.reconcileCommentProjects(async () => [{ id: 's', project_id: 'b' }])
+    await db.settle()
+    assert.deepEqual(db.all(), [{ ...comment, projectId: 'b' }])
+})
+
+for (const removeAll of [false, true]) {
+    test(`deleting ${removeAll ? 'all comments' : 'a comment'} after an aborted move removes the stored source`, async t => {
+        const db = commentDatabase(t, [comment])
+        const store = commentsFixture()
+        t.mock.method(console, 'error', () => {})
+        db.failNext()
+        store.rekeySessionComments('s', 'b')
+        await db.settle()
+        if (removeAll) store.removeAllSessionComments('b', 's')
+        else store.removeComment({ ...comment, projectId: 'b' }, comment.lineNumber)
+        await db.settle()
+        await store.hydrateComments()
+        assert.deepEqual(store.comments, {})
+    })
+}
+
+for (const [label, rows, expected] of [
+    ['newer stored source', [{ ...comment, content: 'newer', updatedAt: 20 }], 'newer'],
+    ['already moved and edited destination', [{ ...comment, projectId: 'b', content: 'later', updatedAt: 20 }], 'later'],
+    ['source deleted by another tab', [], null],
+]) {
+    test(`a move respects a ${label}`, async t => {
+        const db = commentDatabase(t, rows)
+        const store = commentsFixture()
+        store.rekeySessionComments('s', 'b')
+        await db.settle()
+        const values = Object.values(store.comments)
+        assert.deepEqual(values, db.all())
+        assert.deepEqual(values.map(c => [c.projectId, c.content]), expected ? [['b', expected]] : [])
+    })
+}
+
+test('a move preserves an unflushed local edit and does not recreate its old key', async t => {
+    const db = commentDatabase(t, [comment])
+    const store = commentsFixture()
+    store.updateComment(comment, 3, 'local edit')
+    store.rekeySessionComments('s', 'b')
+    await db.settle()
+    assert.deepEqual(db.all().map(c => [c.projectId, c.content]), [['b', 'local edit']])
+})
+
+test('an edit during a delayed move survives even when its debounce fires before commit', async t => {
+    const db = commentDatabase(t, [comment])
+    const store = commentsFixture()
+    const release = db.pause()
+    store.rekeySessionComments('s', 'b')
+    store.updateComment({ ...comment, projectId: 'b' }, 3, 'during move')
+    await new Promise(resolve => setTimeout(resolve, 550))
+    release()
+    await db.settle()
+    assert.deepEqual(db.all().map(c => [c.projectId, c.content]), [['b', 'during move']])
+})
+
+test('a later move recovers the first source after an aborted move', async t => {
+    const db = commentDatabase(t, [comment])
+    const store = commentsFixture()
+    t.mock.method(console, 'error', () => {})
+    db.failNext()
+    store.rekeySessionComments('s', 'b')
+    store.rekeySessionComments('s', 'c')
+    await db.settle()
+    assert.deepEqual(db.all(), [{ ...comment, projectId: 'c' }])
+})
+
+test('multiple old project copies converge to the newest value at the destination', async t => {
+    const other = { ...comment, projectId: 'other', content: 'other copy', updatedAt: 20 }
+    const target = { ...comment, projectId: 'b' }
+    const db = commentDatabase(t, [comment, other, target])
+    const store = commentsFixture([comment, other, target])
+    store.updateComment(target, 3, 'local destination edit')
+    store.rekeySessionComments('s', 'b')
+    await db.settle()
+    assert.deepEqual(db.all().map(c => [c.projectId, c.content]), [['b', 'local destination edit']])
+})
+
+for (const projectId of ['c', 'a']) {
+    test(`one reconnect recovers a comment another tab moved to an intermediate project before moving to ${projectId}`, async t => {
+        const intermediate = { ...comment, projectId: 'b', content: 'edited in b', updatedAt: 20 }
+        const db = commentDatabase(t, [intermediate])
+        const store = commentsFixture()
+        await store.reconcileCommentProjects(async () => [{ id: 's', project_id: projectId }])
+        await db.settle()
+        const expected = [{ ...intermediate, projectId }]
+        assert.deepEqual(db.all(), expected)
+        assert.deepEqual(Object.values(store.comments), expected)
+    })
+}
+
+test('deleting after a failed move also removes an unknown intermediate key', async t => {
+    const db = commentDatabase(t, [{ ...comment, projectId: 'b' }])
+    const store = commentsFixture()
+    t.mock.method(console, 'error', () => {})
+    db.failNext()
+    await store.rekeySessionComments('s', 'c')
+    store.removeComment({ ...comment, projectId: 'c' }, 3)
+    await db.settle()
+    assert.deepEqual(db.all(), [])
 })
