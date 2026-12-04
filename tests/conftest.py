@@ -284,11 +284,12 @@ def fresh_process_state(monkeypatch):
     from twicc.core.content_storage.cold_cache import reset_cold_cache
     from twicc.core.content_storage.dictionaries import reset_dictionary_cache
     from twicc.core.services import question_live_set
-    from twicc.core.services.session_timeline import clear_provider_cache
+    from twicc.core.services.session_timeline import clear_provider_cache, clear_session_project_overrides
 
     def clear_caches():
         synced_settings._cache.clear()
         clear_provider_cache()
+        clear_session_project_overrides()
         reset_dictionary_cache()
         reset_cold_cache()
         question_live_set.reset_live_set()

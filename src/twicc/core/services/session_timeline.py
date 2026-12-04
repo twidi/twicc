@@ -12,6 +12,7 @@ import asyncio
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from django.db import IntegrityError, connection, transaction
@@ -63,11 +64,24 @@ _PROVIDER_CACHE_MAX = 4096
 _provider_cache: OrderedDict[str, str] = OrderedDict()
 _provider_cache_lock = threading.Lock()
 
+# A writer can still hold the old project after the re-home commits.
+_session_project_overrides: dict[str, str] = {}
+
 
 def clear_provider_cache() -> None:
     """Forget every cached provider (tests)."""
     with _provider_cache_lock:
         _provider_cache.clear()
+
+
+def set_session_project_override(session_ids: Iterable[str], project_id: str) -> None:
+    """Use the committed project for subsequent events of these sessions."""
+    _session_project_overrides.update(dict.fromkeys(session_ids, project_id))
+
+
+def clear_session_project_overrides() -> None:
+    """Forget every project override (tests)."""
+    _session_project_overrides.clear()
 
 
 def _provider_value(raw) -> str | None:
@@ -176,6 +190,8 @@ def record_event_sync_outcome(
     admission.
     """
     try:
+        if session_id is not None:
+            project_id = _session_project_overrides.get(session_id, project_id)
         if final_message_resolution is not None:
             ending = _resolve_final_message(kind, session_id=session_id, project_id=project_id,
                 provider=provider, occurred_at=occurred_at, dedupe_key=dedupe_key,
@@ -366,8 +382,11 @@ def record_events_bulk_sync(specs: list[EventSpec]) -> int:
                 if spec.kind in STARTED_OF:
                     data = inherit_started_fields(spec.kind, data, _open_started_data(spec.session_id, spec.kind))
                 payload = validate_data(spec.kind, data)
+                project_id = spec.project_id
+                if spec.session_id is not None:
+                    project_id = _session_project_overrides.get(spec.session_id, project_id)
                 built.append((spec, TimelineEvent(
-                    session_id=spec.session_id, project_id=spec.project_id, kind=spec.kind,
+                    session_id=spec.session_id, project_id=project_id, kind=spec.kind,
                     occurred_at=spec.occurred_at or now, precision=spec.precision,
                     provider=resolve_provider(spec.session_id, explicit=spec.provider, data=payload),
                     reason=spec.reason, caused_by_id=spec.caused_by_id, data=payload,
