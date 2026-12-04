@@ -332,3 +332,52 @@ async def test_move_adapter_keeps_thread_and_untrusted_policy(tmp_path, codex, m
             agent._request_lane_close()
         await client.close()
         provider_homes.reset_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_cold_trusted_destination_preserves_inherited_source_floor(tmp_path, codex, model_endpoint, monkeypatch):
+    from twicc import provider_homes
+    from twicc.core.enums import Provider
+    from twicc.core.models import Project, Session
+    from twicc.providers.codex import session_move
+    from twicc.providers.codex.permission_modes import resolve_codex_policy
+
+    home = tmp_path / "home/.codex"
+    config_path = home / "config.toml"
+    config = config_path.read_text().replace('= "untrusted"', '= "trusted"')
+    config_path.write_text(config.replace(f'[projects."{tmp_path / "source"}"]\ntrust_level = "trusted"',
+                                          f'[projects."{tmp_path / "source"}"]\ntrust_level = "untrusted"'))
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("TWICC_NO_MCP", "1")
+    provider_homes.reset_cache()
+    try:
+        # The previous agent was clamped by its untrusted worktree parent.
+        policy = resolve_codex_policy("read_only")
+        async with codex() as client:
+            thread = await client.thread_start_with_policy(
+                cwd=str(tmp_path / "source"), sandbox=policy.sandbox_mode,
+                approval_policy=policy.approval_policy, approvals_reviewer=policy.approvals_reviewer,
+            )
+            seed = await thread.turn("SEED")
+            (await model_endpoint.next_call()).reply()
+            assert (await seed.run()).status.value == "completed"
+        target = session_move_provider_helpers.target_for(tmp_path, Provider.CODEX, thread.id)
+        parent = await Project.objects.acreate(id="main", trust=False, trust_propagation=True)
+        source = await Project.objects.acreate(id=target.source_id, directory=target.source_directory, worktree_of=parent)
+        await Project.objects.acreate(id=target.destination_id, directory=target.destination_directory, trust=True)
+        (path,) = (home / "sessions").rglob(f"*{thread.id}.jsonl")
+        await Session.objects.acreate(pk=thread.id, project=source, file_path=str(path.relative_to(home / "sessions")),
+                                      provider=Provider.CODEX, permission_mode="yolo")
+        before = len(model_endpoint.calls)
+        assert (await session_move.move_session(target, None, effective_trust=True)).kind == "applied"
+        native = [row["payload"]["thread_settings"] for row in rollout(tmp_path, thread)
+                  if row["payload"].get("type") == "thread_settings_applied"][-1]
+        assert native["cwd"] == target.destination_directory
+        assert native["approval_policy"] == "on-request"
+        assert native["permission_profile"]["file_system"]["type"] == "restricted"
+        assert all(entry["access"] != "write" for entry in native["permission_profile"]["file_system"]["entries"])
+        assert (await Session.objects.aget(pk=thread.id)).permission_mode == "yolo"
+        assert len(model_endpoint.calls) == before
+    finally:
+        provider_homes.reset_cache()

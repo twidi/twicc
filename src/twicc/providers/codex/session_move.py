@@ -11,7 +11,7 @@ from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.core.enums import Provider
 from twicc.core.models import Session
 from twicc.core.services.session_move_targets import MoveTarget
-from twicc.core.services.trust import clamp_permission_mode_for_untrusted
+from twicc.core.services.trust import clamp_permission_mode_for_untrusted, project_is_untrusted
 from twicc.provider_homes import codex_sessions_dir
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.agent.manager import _apply_codex_work_dirs, build_codex_thread_config
@@ -114,10 +114,16 @@ async def reconcile_live_policy(target: MoveTarget, agent: CodexAgent, *, effect
     return (await _update_loaded_policy(target, agent, effective_trust, change_cwd=False)).kind == "applied"
 
 
-def _saved_settings(session_id: str) -> AgentSettings:
+def _saved_settings(target: MoveTarget) -> AgentSettings:
     helpers = get_provider_helpers(Provider.CODEX)
-    settings = AgentSettings.from_session(Session.objects.get(pk=session_id))
-    return helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(settings))
+    settings = AgentSettings.from_session(Session.objects.get(pk=target.session_id))
+    settings = helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(settings))
+    # A stopped session stores the configured mode, including any mode its source
+    # trust floor suppressed. Reconstruct that floor before applying the destination's.
+    if project_is_untrusted(target.source_id):
+        mode = clamp_permission_mode_for_untrusted(Provider.CODEX, settings.permission_mode)
+        settings = settings._replace(permission_mode=mode)
+    return settings
 
 
 async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effective_trust: bool) -> ProviderMoveResult:
@@ -128,7 +134,7 @@ async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effectiv
     try:
         if await locate_session(target, None) != "source":
             return ProviderMoveResult("uncertain")
-        settings = await sync_to_async(_saved_settings)(target.session_id)
+        settings = await sync_to_async(_saved_settings)(target)
         mode = await _destination_mode(settings.permission_mode, effective_trust)
         policy = resolve_codex_policy(mode)
         config = await make_codex_config(cwd=cwd, disable_async_questions=True, use_agent_launcher=True)
