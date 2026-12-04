@@ -3,7 +3,18 @@ export const ASYNC_QUESTION_RECOVERY_NOTICE = 'These questions were handled else
 
 /** Native question resolution must settle these sends before generic audit or expiry. */
 export function retainsAsyncQuestionSend(entry) {
-    return !!entry?.acceptancePending || !!(entry?.async_questions ?? entry?.asyncQuestions)?.batch_ids?.length
+    return !!entry?.acceptancePending || carriesAsyncQuestionAnswers(entry)
+}
+
+/**
+ * True when a send carries async-question answers (a question payload with
+ * batch ids). Unlike retainsAsyncQuestionSend, an accepted plain send
+ * (`acceptancePending`) does not count.
+ * @param {Object|null|undefined} entry - An in-flight send snapshot
+ * @returns {boolean}
+ */
+export function carriesAsyncQuestionAnswers(entry) {
+    return !!(entry?.async_questions ?? entry?.asyncQuestions)?.batch_ids?.length
 }
 
 const clone = value => JSON.parse(JSON.stringify(value))

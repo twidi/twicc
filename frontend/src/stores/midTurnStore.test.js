@@ -12,7 +12,7 @@ import { matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, midTurnLineNum, showsMidT
 import { matchableUserMessage } from '../utils/attachmentStrip.js'
 import { clearParsedContent, getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { i18n } from '../i18n/index.js'
-import { retainsAsyncQuestionSend } from '../utils/asyncQuestions.js'
+import { carriesAsyncQuestionAnswers } from '../utils/asyncQuestions.js'
 
 // data.js cannot be imported by Node: slice the real actions out of the source.
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -47,7 +47,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
         useSettingsStore: () => settings, inflightSends,
         i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
-        MID_TURN_NOT_TAKEN_CODE, retainsAsyncQuestionSend,
+        MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (...args) => { calls.saved.push(args) },
     }
     const actions = new Function(...Object.keys(deps),
@@ -388,3 +388,17 @@ test('an async-question answer stays pending after its turn ended', async () => 
     assert.deepEqual(f.bubbles().map(item => item._midTurn.requestId), ['r1'])
     assert.ok(f.inflightSends.has('r1'), 'its in-flight entry is not consumed')
 })
+
+test('an acknowledged plain mid-turn send still converts after its turn ended', async () => {
+    const f = fixture({ stubFailure: true })
+    f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'plain' })
+    // An ack in a session with an async-question draft (markInflightSendAccepted).
+    Object.assign(f.inflightSends.get('r1'), { status: 'accepted', acceptancePending: true })
+    f.store.processStates.s.state = PROCESS_STATE.USER_TURN
+    f.store._scheduleMidTurnOrphanCheck('s')
+    await nextTimers()
+    assert.deepEqual(f.calls.failures.map(([requestId]) => requestId), ['r1'], 'whatever the ack state (spec §A5)')
+    assert.deepEqual(f.bubbles(), [])
+    assert.equal(f.inflightSends.has('r1'), false)
+})
+

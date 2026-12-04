@@ -86,7 +86,7 @@ import { createAsyncQuestionActions } from '../utils/asyncQuestionState'
 import {
     applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason, noteUnavailableReasonUpdate,
 } from '../utils/sessionAvailability.js'
-import { retainsAsyncQuestionSend } from '../utils/asyncQuestions'
+import { carriesAsyncQuestionAnswers, retainsAsyncQuestionSend } from '../utils/asyncQuestions'
 import { saveInflightSend, updateInflightSend, deleteInflightSend, getAllInflightSends } from '../utils/inflightStorage'
 import { liveDraftKey, sweepPendingRequestDrafts } from '../utils/pendingRequestDraftStorage'
 import { withAutoDenyDeadlines } from '../utils/autoDeny'
@@ -4622,8 +4622,8 @@ export const useDataStore = defineStore('data', {
          * its send point: only a matching line after it heals the failed bubble
          * (resolveInflightSends). A new assistant turn cancels the conversion:
          * the agent may take the queued messages in it. An async-question answer
-         * stays pending: question-resolution evidence governs it, as in
-         * failPendingSendsForSession and shouldAuditInflightSend.
+         * stays pending: question-resolution evidence governs it. A plain send
+         * converts whatever its ack state (an accepted send is still converted).
          * @param {string} sessionId
          */
         _convertMidTurnOrphans(sessionId) {
@@ -4632,7 +4632,7 @@ export const useDataStore = defineStore('data', {
             if (!bubbles?.length) return
             for (const bubble of [...bubbles]) {
                 const { requestId, sendPoint, entry } = bubble._midTurn
-                if (retainsAsyncQuestionSend(entry)) continue
+                if (carriesAsyncQuestionAnswers(entry)) continue
                 // Consumed first, as failInflightSend does: a late error frame, the
                 // audit or failPendingSendsForSession cannot fail it a second time.
                 inflightSends.delete(requestId)

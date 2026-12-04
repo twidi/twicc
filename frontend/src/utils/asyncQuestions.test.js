@@ -157,3 +157,12 @@ describe('async question pure transforms', () => {
         assert.deepEqual(result.choices, record())
     })
 })
+
+it('carriesAsyncQuestionAnswers counts a question payload, never an accepted plain send', () => {
+    assert.equal(questions.carriesAsyncQuestionAnswers({ async_questions: { batch_ids: ['q1'] } }), true)
+    assert.equal(questions.carriesAsyncQuestionAnswers({ asyncQuestions: { batch_ids: ['q1'] } }), true)
+    assert.equal(questions.carriesAsyncQuestionAnswers({ async_questions: { batch_ids: [] } }), false)
+    assert.equal(questions.carriesAsyncQuestionAnswers({ acceptancePending: true }), false)
+    assert.equal(questions.retainsAsyncQuestionSend({ acceptancePending: true }), true)
+    assert.equal(questions.carriesAsyncQuestionAnswers(undefined), false)
+})
