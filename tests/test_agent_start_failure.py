@@ -112,7 +112,7 @@ class Manager(BaseAgentManager):
     def __init__(self, create):
         super().__init__()
         self._create_agent = create
-        self._check_session_writable = AsyncMock()
+        self._check_session_writable = AsyncMock(return_value=None)
 
 
 def start(manager, directory, **kwargs):

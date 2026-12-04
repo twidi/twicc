@@ -125,3 +125,49 @@ def test_the_pending_settings_restart_uses_the_row(monkeypatch, directory):
         assert broadcast.await_args.args == ("s", "b", AgentState.DEAD)
         assert broadcast.await_args.kwargs["error_ui_message"]
         assert "s" not in manager._pending_after_restart
+
+
+@pytest.mark.parametrize("provider", [Provider.CLAUDE_CODE, Provider.CODEX])
+@pytest.mark.parametrize("configured", [True, False])
+def test_send_delayed_before_admission_uses_current_project(monkeypatch, provider, configured, tmp_path):
+    from twicc.agent.exceptions import AgentStartError
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+
+    destination = tmp_path / "b"
+    destination.mkdir()
+    Project.objects.create(id="a", directory=str(tmp_path))
+    Project.objects.create(id="b", directory=str(destination) if configured else None)
+    Session.objects.create(id="s", project_id="a", provider=provider, file_path="s.jsonl")
+    manager = (ClaudeCodeAgentManager if provider == Provider.CLAUDE_CODE else CodexAgentManager)()
+    launch = AsyncMock(return_value="s")
+    monkeypatch.setattr(manager, "_start_agent_with_admission", launch)
+
+    async def scenario():
+        async with manager._lock:
+            sending = asyncio.create_task(manager.send_to_session("s", "a", str(tmp_path), "hello", AgentSettings()))
+            await asyncio.sleep(0)
+            await Session.objects.filter(pk="s").aupdate(project_id="b")
+        if configured:
+            assert await sending
+        else:
+            with pytest.raises(AgentStartError, match="working directory"):
+                await sending
+    asyncio.run(scenario())
+    if configured:
+        assert launch.await_args.args[:3] == ("s", "b", str(destination))
+    else:
+        launch.assert_not_awaited()
+
+
+def test_cron_resume_uses_the_session_cwd(monkeypatch, tmp_path):
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    Project.objects.create(id="b", directory=str(project_dir))
+    Session.objects.create(id="s", project_id="b", provider=Provider.CLAUDE_CODE, file_path="s.jsonl", cwd=str(tmp_path))
+    manager = ClaudeCodeAgentManager()
+    launch = AsyncMock(return_value="s")
+    monkeypatch.setattr(manager, "_start_agent_with_admission", launch)
+    assert asyncio.run(manager.send_to_session(
+        "s", "b", str(tmp_path), "restore crons", AgentSettings(), cancel_cron_restart=False,
+    ))
+    assert launch.await_args.args[:3] == ("s", "b", str(tmp_path))

@@ -134,7 +134,24 @@ def ensure_session_id_available(session_id: str) -> None:
 
     An unknown id passes: "not found" is the caller's check.
     """
-    reason = unavailable_reason_by_id(session_id)
+    _require_available(session_id, unavailable_reason_by_id(session_id))
+
+
+def writable_session_location(session_id: str) -> tuple[str, str | None] | None:
+    """Check availability and read the launch project in the same query."""
+    from twicc.core.models import Session
+
+    row = Session.objects.filter(pk=session_id).values_list(
+        "project_id", "project__directory", "unavailable_reason", "parent_session__unavailable_reason",
+    ).first()
+    if row is None:
+        return None
+    project, directory, own_reason, parent_reason = row
+    _require_available(session_id, own_reason if own_reason is not None else parent_reason)
+    return project, directory
+
+
+def _require_available(session_id: str, reason: str | None) -> None:
     if reason is not None:
         # Lazy: ``twicc.agent`` loads the whole agent runtime, which imports this module.
         from twicc.agent.exceptions import SessionUnavailableError

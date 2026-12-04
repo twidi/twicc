@@ -344,7 +344,7 @@ def _manager(events: list) -> ClaudeCodeAgentManager:
     manager = ClaudeCodeAgentManager()
     manager._lock = RecordingLock(events)
     manager._check_ephemeral_readonly = lambda *args: None
-    manager._check_session_writable = AsyncMock()  # no DB here: availability is tested elsewhere
+    manager._check_session_writable = AsyncMock(return_value=None)  # no DB here: availability is tested elsewhere
     return manager
 
 
@@ -554,7 +554,6 @@ def test_pending_settings_restart_starts_with_the_parked_content(monkeypatch):
         SimpleNamespace(filter=lambda **kw: SimpleNamespace(first=lambda: SimpleNamespace())),
     )
     monkeypatch.setattr(AgentSettings, "from_session", staticmethod(lambda session: requested))
-    monkeypatch.setattr("twicc.providers.claude_code.agent.manager._session_launch_location", lambda session_id: None)
     helpers = get_provider_helpers("claude_code")
     monkeypatch.setattr(helpers, "resolve_agent_settings", lambda settings: settings)
     monkeypatch.setattr(helpers, "enforce_agent_settings_consistency", lambda settings: settings)
@@ -578,7 +577,6 @@ def test_pending_settings_restart_keeps_the_legacy_parked_shape(monkeypatch):
         SimpleNamespace(filter=lambda **kw: SimpleNamespace(first=lambda: SimpleNamespace())),
     )
     monkeypatch.setattr(AgentSettings, "from_session", staticmethod(lambda session: AgentSettings(effort="max")))
-    monkeypatch.setattr("twicc.providers.claude_code.agent.manager._session_launch_location", lambda session_id: None)
     helpers = get_provider_helpers("claude_code")
     monkeypatch.setattr(helpers, "resolve_agent_settings", lambda settings: settings)
     monkeypatch.setattr(helpers, "enforce_agent_settings_consistency", lambda settings: settings)

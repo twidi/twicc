@@ -42,13 +42,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _session_launch_location(session_id: str) -> tuple[str, str | None] | None:
-    """Return the current project and its directory for a session restart."""
-    from twicc.core.models import Session
-
-    return Session.objects.filter(id=session_id).values_list("project_id", "project__directory").first()
-
-
 def read_hybrid_flag(session_id: str) -> bool:
     """Hybrid flag of a session: its row, else its pending entry (sync, any thread)."""
     from twicc.pending_session_attributes import read_creation_attributes
@@ -698,6 +691,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                             images=pending.get("images"),
                                             documents=pending.get("documents"),
                                             report_start_failure=cancel_cron_restart,
+                                            **({"use_cron_cwd": True} if not cancel_cron_restart else {}),
                                             **_parked_start_kwargs(pending),
                                         )
                                 except AgentStartError:
@@ -773,6 +767,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         settings=settings,
                         images=images, documents=documents,
                         report_start_failure=cancel_cron_restart,
+                        **({"use_cron_cwd": True} if not cancel_cron_restart else {}),
                         **content_kwargs,
                     )
                 except AgentStartError as failure:
@@ -2030,12 +2025,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 # became unavailable, so the agent keeps running as it is and the
                 # parked send (its refs go to the reaper) is dropped.
                 try:
-                    await self._check_session_writable(agent.session_id)
+                    location = await self._check_session_writable(agent.session_id)
                 except SessionUnavailableError as error:
                     self._pending_after_restart.pop(agent.session_id, None)
                     logger.info("Pending startup settings for session %s not applied: %s", agent.session_id, error)
                     return
-                location = await sync_to_async(_session_launch_location)(agent.session_id)
                 if location is not None:
                     project_id, directory = location
                     # An unconfigured destination follows the normal missing-directory refusal.
