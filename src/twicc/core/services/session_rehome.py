@@ -175,26 +175,20 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
 
     with _effect(sid, "broadcast session"):
         await broadcast_session_row(sid)
-    visible_root = Session.objects.filter(pk=sid, hidden=False)
-    if outcome.subagent_ids and not outcome.hidden:
-        with _effect(sid, "read subagent parent visibility"):
-            if await visible_root.aexists():
-                for child in outcome.subagent_ids:
-                    with _effect(sid, "announce subagent"):
-                        note_subagent_changed(child)
+    for child in outcome.subagent_ids:
+        with _effect(sid, "announce subagent"):
+            note_subagent_changed(child)
     for project_id in (outcome.old_project_id, new_id):
         with _effect(sid, "broadcast project"):
             await _broadcast_project_updated(project_id)
+    with _effect(sid, "read bookmarks"):
+        async for bookmark in ArtifactBookmark.objects.filter(session_id=sid):
+            with _effect(sid, "broadcast bookmark"):
+                await broadcast_artifact_bookmark_updated(bookmark)
     if not outcome.hidden:
-        with _effect(sid, "read bookmarks"):
-            async for bookmark in ArtifactBookmark.objects.filter(session_id=sid):
-                with _effect(sid, "broadcast bookmark"):
-                    if not await visible_root.aexists():
-                        break
-                    await broadcast_artifact_bookmark_updated(bookmark)
         with _effect(sid, "broadcast move"):
             layer = get_channel_layer()
-            if layer is not None and await visible_root.aexists():
+            if layer is not None and await Session.objects.filter(pk=sid, hidden=False).aexists():
                 await layer.group_send("updates", {"type": "broadcast", "data": {
                     "type": "session_rehomed", "session_id": sid,
                     "old_project_id": outcome.old_project_id, "new_project_id": new_id,

@@ -185,13 +185,17 @@ def test_bookmarks_and_destination_project_effects(effects):
         operation.assert_awaited_once_with("b", "/srv/b")
 
 
-def test_session_hidden_after_move_commit_suppresses_identifying_frames(effects):
+@pytest.mark.parametrize("hidden_at_commit", [False, True])
+def test_hidden_root_keeps_bookmarks_and_subagent_notifications(effects, hidden_at_commit):
     ArtifactBookmark.objects.create(session_id="s", project_id="b", relative_path="index.html")
-    queue()
+    queue(hidden=hidden_at_commit)
     Session.objects.filter(pk="s").update(hidden=True)
     asyncio.run(session_rehome.run_pending_rehome_effects())
-    assert [frame["type"] for frame in effects.sent] == ["project_updated", "project_updated"]
-    effects.noted.assert_not_called()
+    assert [frame["type"] for frame in effects.sent] == [
+        "project_updated", "project_updated", "artifact_bookmark_updated",
+    ]
+    assert effects.sent[-1]["bookmark"]["project_id"] == "b"
+    assert [call.args for call in effects.noted.call_args_list] == [("sub",), ("sub2",)]
     effects.reindex.assert_awaited_once_with("s")
 
 
