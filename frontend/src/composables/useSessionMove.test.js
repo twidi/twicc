@@ -575,3 +575,15 @@ test('shared snapshot lookups serialize exact request IDs and ignore unrelated r
     reply('lookup-1', 'accepted')
     assert.equal(await two, 'accepted')
 })
+
+test('a confirmed cancellation leaves the mounted dialog outside its waiting phase', () => {
+    const { targets, preview, move, reply } = setup()
+    targets()
+    preview({ busy: true })
+    move.submit()
+    reply({ phase: 'waiting', destination_id: 'a', queued_count: 1 })
+    move.cancel()
+    reply({ phase: 'cancelled', destination_id: 'a', settled: true })
+    assert.equal(move.state.visible, false)
+    assert.notEqual(move.state.phase, 'waiting')
+})

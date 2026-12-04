@@ -198,6 +198,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     }
     function dismiss() {
         state.visible = false
+        state.phase = ''
+        state.progress = null
         state.challenge = null
         state.preview = null
         lookup = ''
