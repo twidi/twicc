@@ -1430,7 +1430,7 @@ function onChangelogClose() {
                         </div>
                         <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.externalAddress.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="setting-input-apply-row">
+                            <div class="setting-input-apply-row setting-after-label">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example URL. -->
                                 <wa-input
                                     ref="publicBaseUrlInputRef"
@@ -1450,8 +1450,8 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <wa-callout v-if="publicBaseUrlError" variant="danger" size="small">{{ publicBaseUrlError }}</wa-callout>
-                            <span class="setting-group-hint">
+                            <wa-callout v-if="publicBaseUrlError" variant="danger" size="small" class="setting-after-label">{{ publicBaseUrlError }}</wa-callout>
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.general.externalAddress.hint') }}
                                 <HelpIconButton help-key="external-url" :label="$t('help.externalAccess')" />
                             </span>
@@ -1463,8 +1463,9 @@ function onChangelogClose() {
                                 :checked="reduceEffects"
                                 @change="onReduceEffectsChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('settings.general.reduceEffects.hint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.reduceEffects.hint') }}</span>
                         </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.colorScheme.label') }}</label>
@@ -1472,6 +1473,7 @@ function onChangelogClose() {
                                 :value.prop="colorScheme"
                                 @change="onColorSchemeChange"
                                 size="small"
+                                class="setting-after-label"
                             >
                                 <wa-option
                                     v-for="option in colorSchemeOptions"
@@ -1489,6 +1491,7 @@ function onChangelogClose() {
                                 :value.prop="fontSize"
                                 @input="onFontSizeChange"
                                 size="small"
+                                class="setting-after-label"
                             ></wa-slider>
                         </div>
                         <div class="setting-group settings-before-divider">
@@ -1497,6 +1500,7 @@ function onChangelogClose() {
                                 :checked="sidebarRailVisibleWhenClosed"
                                 @change="onSidebarRailVisibleWhenClosedChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <wa-divider></wa-divider>
@@ -1506,7 +1510,7 @@ function onChangelogClose() {
                                 :value.prop="sessionTimeFormat"
                                 @change="onSessionTimeFormatChange"
                                 size="small"
-                                class="session-time-format-select"
+                                class="session-time-format-select setting-after-label"
                             >
                                 <wa-option
                                     v-for="option in sessionTimeFormatOptions"
@@ -1521,6 +1525,7 @@ function onChangelogClose() {
                                 :checked="showCosts"
                                 @change="onShowCostsChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <wa-divider></wa-divider>
@@ -1530,12 +1535,13 @@ function onChangelogClose() {
                                 :checked="sortProjectsAlphabetically"
                                 @change="onSortProjectsAlphabeticallyChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
                         </div>
                         <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.worktreeDirectory.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon><HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
-                            <div class="setting-input-apply-row">
+                            <div class="setting-input-apply-row setting-after-label">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder preserves the worktree template syntax. -->
                                 <wa-input
                                     :value="worktreeDirInput"
@@ -1555,7 +1561,7 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <i18n-t keypath="settings.general.worktreeDirectory.hint" scope="global" tag="span" class="setting-group-hint">
+                            <i18n-t keypath="settings.general.worktreeDirectory.hint" scope="global" tag="span" class="setting-group-hint setting-after-label">
                                 <template #relative><code>../</code></template>
                                 <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
                                 <template #gitRoot><code>{git_root}</code></template>
@@ -1572,7 +1578,7 @@ function onChangelogClose() {
                                 v-if="worktreeDirInput.trim() && !worktreeTemplateValidation.valid"
                                 variant="danger"
                                 size="small"
-                                class="usage-file-validation"
+                                class="usage-file-validation setting-after-label"
                             >{{ worktreeTemplateError }}</wa-callout>
                         </div>
                         <wa-divider></wa-divider>
@@ -1582,12 +1588,13 @@ function onChangelogClose() {
                                 :checked="telemetryEnabled"
                                 @change="onTelemetryEnabledChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.general.telemetry.hint') }}
                                 <a href="https://twicc-telemetry.twidi.com/" target="_blank" rel="noopener">{{ $t('settings.general.telemetry.collectionLink') }}</a>
                             </span>
-                            <div v-if="telemetryEnabled" class="telemetry-actions">
+                            <div v-if="telemetryEnabled" class="telemetry-actions setting-after-label">
                                 <wa-button size="small" appearance="outlined" @click="showTelemetryPayload = true">{{ $t('settings.general.telemetry.viewPayload') }}</wa-button>
                                 <wa-button size="small" appearance="outlined" @click="resetTelemetryInstanceId">{{ $t('settings.general.telemetry.resetInstanceId') }}</wa-button>
                             </div>
@@ -1633,6 +1640,7 @@ function onChangelogClose() {
                                 :value.prop="defaultProvider"
                                 @change="onDefaultProviderChange"
                                 size="small"
+                                class="setting-after-label"
                             >
                                 <ProviderIcon
                                     v-if="providerIconFor(defaultProvider)"
@@ -1657,7 +1665,7 @@ function onChangelogClose() {
                         <wa-divider></wa-divider>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.providers.approvalTimeout.label') }}</label>
-                            <div class="approval-timeout-row">
+                            <div class="approval-timeout-row setting-after-label">
                                 <wa-select
                                     :value.prop="approvalTimeoutAction"
                                     @change="onApprovalTimeoutActionChange"
@@ -1688,7 +1696,7 @@ function onChangelogClose() {
                                     >{{ option.label }}</wa-option>
                                 </wa-select>
                             </div>
-                            <span class="setting-group-hint">{{ $t('settings.providers.approvalTimeout.help') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.providers.approvalTimeout.help') }}</span>
                         </div>
                     </section>
 
@@ -1715,7 +1723,7 @@ function onChangelogClose() {
                         </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.sharing.host.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="setting-input-apply-row">
+                            <div class="setting-input-apply-row setting-after-label">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example share hostname. -->
                                 <wa-input
                                     ref="shareBaseUrlInputRef"
@@ -1735,8 +1743,8 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <wa-callout v-if="shareBaseUrlError" variant="danger" size="small">{{ shareBaseUrlError }}</wa-callout>
-                            <span class="setting-group-hint">
+                            <wa-callout v-if="shareBaseUrlError" variant="danger" size="small" class="setting-after-label">{{ shareBaseUrlError }}</wa-callout>
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.sharing.host.hint') }}
                             </span>
                         </div>
@@ -1746,16 +1754,18 @@ function onChangelogClose() {
                                 :checked="allowAgentSessionShares"
                                 @change="onAllowAgentSessionSharesChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.sharing.agentPermissions.sessionShares') }}</wa-switch>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.sharing.agentPermissions.sessionSharesHint') }}
                             </span>
                             <wa-switch
                                 :checked="allowAgentArtifactShares"
                                 @change="onAllowAgentArtifactSharesChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.sharing.agentPermissions.artifactShares') }}</wa-switch>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.sharing.agentPermissions.artifactSharesHint') }}
                             </span>
                         </div>
@@ -1799,7 +1809,7 @@ function onChangelogClose() {
                         <wa-divider v-if="hasPeerActions"></wa-divider>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.peers.name.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="setting-input-apply-row">
+                            <div class="setting-input-apply-row setting-after-label">
                                 <wa-input
                                     :value="peerDisplayNameInput"
                                     @input="onPeerDisplayNameInputChange"
@@ -1816,13 +1826,13 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.peers.name.hint') }}
                             </span>
                         </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.peers.address.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="setting-input-apply-row">
+                            <div class="setting-input-apply-row setting-after-label">
                                 <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example URL. -->
                                 <wa-input
                                     ref="peerBaseUrlInputRef"
@@ -1842,9 +1852,9 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <wa-callout v-if="peerBaseUrlError" variant="danger" size="small">{{ peerBaseUrlError }}</wa-callout>
-                            <wa-callout v-if="peerBaseUrlWarning" variant="warning" size="small">{{ peerBaseUrlWarning }}</wa-callout>
-                            <wa-callout v-if="peerBaseUrlConfirmation" variant="warning" size="small">
+                            <wa-callout v-if="peerBaseUrlError" variant="danger" size="small" class="setting-after-label">{{ peerBaseUrlError }}</wa-callout>
+                            <wa-callout v-if="peerBaseUrlWarning" variant="warning" size="small" class="setting-after-label">{{ peerBaseUrlWarning }}</wa-callout>
+                            <wa-callout v-if="peerBaseUrlConfirmation" variant="warning" size="small" class="setting-after-label">
                                 <div class="peer-address-confirmation">
                                     <span>
                                         {{ $t('settings.peers.address.changeWarning') }}
@@ -1865,12 +1875,12 @@ function onChangelogClose() {
                                  line under a field. -->
                             <button
                                 v-if="canPrefillPeerBaseUrl"
-                                type="button" class="settings-link-button"
+                                type="button" class="settings-link-button setting-after-label"
                                 @click="prefillPeerBaseUrlFromPublic"
                             >
                                 {{ $t('settings.peers.address.useExternalAddress') }}
                             </button>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.peers.address.hint') }}
                             </span>
                         </div>
@@ -1885,6 +1895,7 @@ function onChangelogClose() {
                                 :value.prop="displayMode"
                                 @change="onDisplayModeChange"
                                 size="small"
+                                class="setting-after-label"
                             >
                                 <wa-option
                                     v-for="option in displayModeOptions"
@@ -1899,18 +1910,21 @@ function onChangelogClose() {
                                 :checked="showDiffs"
                                 @change="onShowDiffsChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.sessions.diffs.autoOpenEdits') }}</wa-switch>
                             <wa-switch
                                 :checked="toolDiffWordWrap"
                                 @change="onToolDiffWordWrapChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.display.wordWrap') }}</wa-switch>
                             <wa-switch
                                 :checked="toolDiffSideBySide"
                                 @change="onToolDiffSideBySideChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.sessions.diffs.sideBySide') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('common.display.sideBySideNarrowHint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('common.display.sideBySideNarrowHint') }}</span>
                         </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.sessions.timestamps.label') }}</label>
@@ -1918,6 +1932,7 @@ function onChangelogClose() {
                                 :checked="showMessageTimestamps"
                                 @change="onShowMessageTimestampsChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.sessions.timestamps.showTime') }}</wa-switch>
                         </div>
                         <div class="setting-group settings-before-divider">
@@ -1926,6 +1941,7 @@ function onChangelogClose() {
                                 :checked="autoUnpinOnArchive"
                                 @change="onAutoUnpinOnArchiveChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <wa-divider></wa-divider>
@@ -1935,6 +1951,7 @@ function onChangelogClose() {
                                 :checked="compactSessionList"
                                 @change="onCompactSessionListChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <div class="setting-group">
@@ -1943,6 +1960,7 @@ function onChangelogClose() {
                                 :checked="showSessionsAsTree"
                                 @change="onShowSessionsAsTreeChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <div class="setting-group">
@@ -1951,6 +1969,7 @@ function onChangelogClose() {
                                 :checked="showProviderIcons"
                                 @change="onShowProviderIconsChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
                         <div class="setting-group settings-before-divider">
@@ -1959,8 +1978,9 @@ function onChangelogClose() {
                                 :checked="showActiveAcrossFilters"
                                 @change="onShowActiveAcrossFiltersChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('session.list.activeAcrossProjects.hint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('session.list.activeAcrossProjects.hint') }}</span>
                         </div>
                         <wa-divider></wa-divider>
                         <div class="setting-group">
@@ -1972,8 +1992,9 @@ function onChangelogClose() {
                                 :value.prop="maxCachedSessions"
                                 @input="onMaxCachedSessionsChange"
                                 size="small"
+                                class="setting-after-label"
                             ></wa-slider>
-                            <span class="setting-group-hint">{{ $t('settings.sessions.cache.hint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.sessions.cache.hint') }}</span>
                         </div>
                     </section>
 
@@ -1986,6 +2007,7 @@ function onChangelogClose() {
                                 :value.prop="defaultLayoutId"
                                 @change="onDefaultLayoutChange"
                                 size="small"
+                                class="setting-after-label"
                             >
                                 <wa-option
                                     v-for="l in selectableLayouts"
@@ -1994,7 +2016,7 @@ function onChangelogClose() {
                                     :label="l.name"
                                 >{{ l.name }}</wa-option>
                             </wa-select>
-                            <i18n-t keypath="settings.layouts.saveHint" scope="global" tag="span" class="setting-group-hint">
+                            <i18n-t keypath="settings.layouts.saveHint" scope="global" tag="span" class="setting-group-hint setting-after-label">
                                 <template #button><wa-icon name="chevron-down" class="inline-hint-icon"></wa-icon></template>
                             </i18n-t>
                         </div>
@@ -2038,15 +2060,16 @@ function onChangelogClose() {
                                 @update:model-value="store.setTitleSuggestionModel($event)"
                                 @click="onTitleSuggestionModelClick"
                                 @keydown="onTitleSuggestionModelKeydown"
+                                class="setting-after-label"
                             />
                             <!-- Why a model is not selectable (the tooltip of its segment is not reachable on a phone). -->
                             <span
                                 v-for="(reason, model) in disabledTitleSuggestionModels"
                                 :key="model"
-                                class="setting-group-hint"
+                                class="setting-group-hint setting-after-label"
                             >{{ $t('settings.titles.model.unavailable', { model: TITLE_SUGGESTION_MODEL_LABELS[model], reason }) }}</span>
-                            <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" />
-                            <span v-if="titleGenerationEnabled" class="setting-group-hint">
+                            <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" class="setting-after-label" />
+                            <span v-if="titleGenerationEnabled" class="setting-group-hint setting-after-label">
                                 {{ $t('settings.titles.model.fallbackHint') }}
                                 <template v-if="titleSuggestionModelIsDisplaced">
                                     <template v-if="displacedTitleModelIsOpenRouter">
@@ -2057,7 +2080,7 @@ function onChangelogClose() {
                                     </template>
                                 </template>
                             </span>
-                            <div v-if="titleGenerationEnabled" class="title-prompt-section">
+                            <div v-if="titleGenerationEnabled" class="title-prompt-section setting-after-label">
                                 <label class="setting-group-label">{{ $t('settings.titles.systemPrompt.label') }}</label>
                                 <wa-textarea
                                     :value.prop="titleSystemPromptInput"
@@ -2104,13 +2127,15 @@ function onChangelogClose() {
                                 :checked="editorWordWrap"
                                 @change="onEditorWordWrapChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.display.wordWrap') }}</wa-switch>
                             <wa-switch
                                 :checked="diffSideBySide"
                                 @change="onDiffSideBySideChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.editor.display.sideBySide') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('common.display.sideBySideNarrowHint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('common.display.sideBySideNarrowHint') }}</span>
                         </div>
                     </section>
 
@@ -2123,12 +2148,13 @@ function onChangelogClose() {
                                 :checked="terminalUseTmux"
                                 @change="onTmuxChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint">{{ $t('settings.terminal.persistence.hint') }}</span>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.terminal.persistence.hint') }}</span>
                         </div>
                         <div class="setting-group" v-if="terminalUseTmux">
                             <label class="setting-group-label">{{ $t('settings.terminal.config.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="usage-file-input-row">
+                            <div class="usage-file-input-row setting-after-label">
                                 <wa-input
                                     :value="tmuxConfigPathInput"
                                     @input="onTmuxConfigPathInputChange"
@@ -2148,7 +2174,7 @@ function onChangelogClose() {
                                     {{ $t('common.actions.apply') }}
                                 </wa-button>
                             </div>
-                            <i18n-t keypath="settings.terminal.config.hint" scope="global" tag="span" class="setting-group-hint">
+                            <i18n-t keypath="settings.terminal.config.hint" scope="global" tag="span" class="setting-group-hint setting-after-label">
                                 <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is the literal tmux option. -->
                                 <template #mouseOff><code>mouse off</code></template>
                             </i18n-t>
@@ -2156,7 +2182,7 @@ function onChangelogClose() {
                                 v-if="tmuxConfigValidation && !tmuxConfigValidation.valid"
                                 variant="danger"
                                 size="small"
-                                class="usage-file-validation"
+                                class="usage-file-validation setting-after-label"
                             >{{ resolveUiMessage(tmuxConfigValidation.message) }}</wa-callout>
                         </div>
                         <div class="setting-group">
@@ -2165,8 +2191,9 @@ function onChangelogClose() {
                                 :checked="terminalCopyOnSelect"
                                 @change="onCopyOnSelectChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 <i18n-t keypath="settings.terminal.copyOnSelect.hint" scope="global" tag="span">
                                     <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- Keyboard shortcuts preserve their key notation. -->
                                     <template #shortcut><kbd>{{ isMac ? '⌘V' : 'Ctrl+V' }}</kbd></template>
@@ -2180,8 +2207,9 @@ function onChangelogClose() {
                                 :checked="terminalMacOptionIsMeta"
                                 @change="onMacOptionIsMetaChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.terminal.optionKey.useAsMeta') }}</wa-switch>
-                            <i18n-t keypath="settings.terminal.optionKey.hint" scope="global" tag="span" class="setting-group-hint">
+                            <i18n-t keypath="settings.terminal.optionKey.hint" scope="global" tag="span" class="setting-group-hint setting-after-label">
                                 <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is the literal shell keyboard shortcut. -->
                                 <template #back><kbd>⌥B</kbd></template>
                                 <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is the literal shell keyboard shortcut. -->
@@ -2208,6 +2236,7 @@ function onChangelogClose() {
                                 :checked="extraUsageOnlyWhenNeeded"
                                 @change="onExtraUsageOnlyWhenNeededChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.usage.extraQuota.onlyWhenNeeded') }}</wa-switch>
                         </div>
                         <div class="setting-group">
@@ -2216,8 +2245,9 @@ function onChangelogClose() {
                                 :checked="hideFiveHourUsage"
                                 @change="onHideFiveHourUsageChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.usage.fiveHourQuota.hide') }}</wa-switch>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.usage.fiveHourQuota.hint', enabledProviders.size) }}
                             </span>
                         </div>
@@ -2227,8 +2257,9 @@ function onChangelogClose() {
                                 :checked="notifyOnExtraUsageStart"
                                 @change="onNotifyOnExtraUsageStartChange"
                                 size="small"
+                                class="setting-after-label"
                             >{{ $t('settings.usage.extraUsageNotification.notify') }}</wa-switch>
-                            <i18n-t keypath="settings.usage.extraUsageNotification.hint" tag="span" class="setting-group-hint" scope="global">
+                            <i18n-t keypath="settings.usage.extraUsageNotification.hint" tag="span" class="setting-group-hint setting-after-label" scope="global">
                                 <template #notificationsLink><a href="#" @click.prevent="selectSection('notifications')">{{ $t('settings.sections.notifications') }}</a></template>
                             </i18n-t>
                         </div>
@@ -2244,7 +2275,7 @@ function onChangelogClose() {
                                 </h4>
                             <div v-if="supportsWakeup(provider)" class="setting-group">
                                 <label class="setting-group-label">{{ $t('settings.usage.wakeUp.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                                <div class="wakeup-time-row">
+                                <div class="wakeup-time-row setting-after-label">
                                     <wa-select
                                         :value="getWakeupHour(provider)"
                                         @change="onWakeupHourChange(provider, $event)"
@@ -2351,19 +2382,19 @@ function onChangelogClose() {
                         <wa-divider></wa-divider>
                         <div class="setting-group usage-mode-explanation">
                             <label class="setting-group-label">{{ $t('settings.usage.wakeUp.helpTitle') }}</label>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.usage.wakeUp.helpDescription') }}
                             </span>
                         </div>
                         <div class="setting-group usage-mode-explanation">
                             <label class="setting-group-label">{{ $t('settings.usage.readFile.helpTitle') }}</label>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.usage.readFile.helpDescription') }}
                             </span>
                         </div>
                         <div class="setting-group usage-mode-explanation">
                             <label class="setting-group-label">{{ $t('settings.usage.dumpFile.helpTitle') }}</label>
-                            <span class="setting-group-hint">
+                            <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.usage.dumpFile.helpDescription') }}
                             </span>
                         </div>
@@ -3096,7 +3127,7 @@ wa-popover > wa-divider {
 }
 
 /* Balance the space around a divider: the last child of a group carries a bottom
-   margin (handed to every post-label sibling, or the switch row's own), which
+   margin (handed to every `.setting-after-label` child, or the switch row's own), which
    would add to the divider margin on the "before" side only.
    The template marks every group directly followed by a <wa-divider> with
    `.settings-before-divider` (here and in the child section components). Never
@@ -3130,7 +3161,14 @@ wa-popover > wa-divider {
     display: flex;
     flex-direction: column;
     gap: var(--wa-space-xs);
-    > label ~ :not(label) {
+    /* Every non-label child that follows the group's <label>: the template sets
+       `.setting-after-label` on each of them (here and in the child section
+       components; settingsAfterLabel.test.js checks it). Never write this as
+       `> label ~ :not(label)`: a class-less compound after a `~` makes Chrome
+       restyle the following siblings' subtrees on every element insertion or
+       removal in the middle of <body> or of a big container (a Notivue toast,
+       a v-if at the top of the session view): ~73 ms instead of ~20 ms each. */
+    > .setting-after-label {
         margin-left: var(--wa-space-s);
         justify-content: flex-start;
         margin-bottom: var(--wa-space-s);
@@ -3162,7 +3200,7 @@ wa-popover > wa-divider {
     text-decoration: var(--wa-link-decoration-default);
     text-decoration-thickness: 0.09375em;
     text-underline-offset: 0.125em;
-    /* Cancels the bottom margin the group hands every post-label sibling, so
+    /* Cancels the bottom margin the group hands every `.setting-after-label`, so
        the link sits just under the field it acts on instead of a gap away. */
     margin-top: calc(-1 * var(--wa-space-s));
 }

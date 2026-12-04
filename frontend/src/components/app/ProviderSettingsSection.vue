@@ -173,14 +173,15 @@ function onOrchestrationToggle(event) {
             <wa-switch
                 :checked="settingsStore.isClaudeHybridDefault"
                 @change="settingsStore.setClaudeHybridDefault($event.target.checked)"
+                class="setting-after-label"
             >{{ $t('settings.providers.hybridDefault') }}</wa-switch>
-            <HybridModeExplainer />
+            <HybridModeExplainer class="setting-after-label" />
         </div>
         <wa-divider v-if="provider === 'claude_code' && settingsStore.isClaudeHybridEnabled"></wa-divider>
 
         <!-- Default model × effort matrix (+ score task controls) and the switch row.
              Own wrapper class (not .setting-group) so the section's
-             `label ~ :not(label)` indent rule doesn't shift the wide grid. -->
+             post-label indent rule (`.setting-after-label`) doesn't shift the wide grid. -->
         <div class="agent-defaults-group">
             <div class="matrix-heading">
                 <label class="setting-group-label">{{ $t('settings.providers.modelEffortPicker') }}</label>
@@ -211,6 +212,7 @@ function onOrchestrationToggle(event) {
                 :value.prop="row.value"
                 size="small"
                 @change="onPermissionChange(row.field, $event)"
+                class="setting-after-label"
             >
                 <PermissionModeIcon
                     v-if="row.iconInfo"
@@ -235,17 +237,17 @@ function onOrchestrationToggle(event) {
                     <span v-if="opt.description" class="option-description">{{ opt.description }}</span>
                 </wa-option>
             </wa-select>
-            <span v-if="row.helpText" class="setting-group-hint">{{ row.helpText }}</span>
+            <span v-if="row.helpText" class="setting-group-hint setting-after-label">{{ row.helpText }}</span>
         </div>
 
         <wa-divider></wa-divider>
 
         <div class="setting-group settings-before-divider">
             <label class="setting-group-label">{{ $t('settings.presets.label') }}</label>
-            <span class="setting-group-hint">
+            <span class="setting-group-hint setting-after-label">
                 {{ $t('settings.presets.hint', { provider: helpers.constructor.label }) }}
             </span>
-            <wa-button size="small" @click="openPresetsDialog">
+            <wa-button size="small" @click="openPresetsDialog" class="setting-after-label">
                 <wa-icon slot="start" name="sliders"></wa-icon>
                 {{ $t('settings.presets.manage') }}
             </wa-button>
@@ -259,11 +261,12 @@ function onOrchestrationToggle(event) {
                 :checked="orchestrationEnabled"
                 :disabled="isLastOrchestrationProvider"
                 @change="onOrchestrationToggle"
+                class="setting-after-label"
             >{{ $t('settings.providers.orchestration.enabled') }}</wa-switch>
-            <span class="setting-group-hint">
+            <span class="setting-group-hint setting-after-label">
                 {{ $t('settings.providers.orchestration.hint', { provider: helpers.constructor.label }) }}
             </span>
-            <span v-if="isLastOrchestrationProvider" class="setting-group-hint">
+            <span v-if="isLastOrchestrationProvider" class="setting-group-hint setting-after-label">
                 {{ $t('settings.providers.orchestration.lastProvider') }}
             </span>
         </div>
@@ -292,7 +295,7 @@ function onOrchestrationToggle(event) {
 }
 
 /* Heading + picker stack. A dedicated class (not .setting-group) so the
-   section's `.setting-group > label ~ :not(label)` indent rule never shifts
+   section's `.setting-group > .setting-after-label` indent rule never shifts
    the wide matrix grid; the label still gets its styling from the class-keyed
    `.settings-sections .setting-group-label` rule. The callout / matrix /
    task controls / switches layout lives in AgentSettingsDefaultsPicker. */

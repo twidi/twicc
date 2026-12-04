@@ -510,6 +510,9 @@ function addQuoteToolsIn(root, src) {
         const source = aligned ? sources[index] : ''
         if (!source.trim() && !(quote.textContent ?? '').trim()) return
         if (source) quote.dataset.quoteSource = source
+        // The bar takes the first-child slot: its new next sibling gets the margin
+        // reset of a quote's first child (`.quote-first-block`, styles below).
+        quote.firstElementChild?.classList.add('quote-first-block')
         quote.prepend(blockToolsBar(blockToolsButton('copy', 'copy', t('markdown.tools.copyQuote'))))
     })
 }
@@ -1576,8 +1579,11 @@ function handleLinkClick(event) {
 }
 /* github-markdown-css resets the top margin of a quote's first child; the bar
    now holds that slot, so the reset moves to the element after it. Without it, a
-   quote opening on a heading gains a stray margin. */
-.markdown-body blockquote > .block-tools-bar + * {
+   quote opening on a heading gains a stray margin. addQuoteToolsIn marks that
+   element. Never write this as `.block-tools-bar + *`: a class-less compound after
+   a `+` or `~` widens Chrome's sibling invalidation on DOM insertions (see
+   styles/nonSubjectHasGuard.test.js). Same specificity (0,2,1) as that selector. */
+.markdown-body blockquote > .quote-first-block {
     margin-top: 0;
 }
 /* Only the innermost hovered block shows its bar: a quote inside a quote, or a

@@ -14,6 +14,16 @@ import postcss from 'postcss'
 // long session page, where Vue mutates the DOM every second). A class on the
 // subject (`.group-before-divider > :last-child`) fixes it; `[attr]`,
 // `:not(x)` or `:where()` do not (measured). Set a class from the template.
+//
+// Second guard, same file because it reads selectors the same way: no compound
+// right after a `~` or `+` combinator may lack a class or id of its own, like
+// `.group > label ~ :not(label)` or `.bar + *`. With such a rule, Chrome restyles
+// the following siblings' subtrees when an element is inserted or removed before
+// them: one Notivue toast (teleported into the middle of <body>) cost ~73 ms of
+// style recalc instead of ~20 ms, a v-if at the top of the session view ~62 ms
+// instead of ~16 ms. Set a class on the target from the template (or from the
+// code that builds the DOM). The allow-list below holds the measured or
+// justified exceptions.
 
 const SRC = fileURLToPath(new URL('..', import.meta.url))
 
@@ -55,6 +65,45 @@ function compounds(selector) {
         parts[parts.length - 1] += char
     }
     if (parts[parts.length - 1] === '') parts.pop()
+    return parts
+}
+
+/**
+ * Split a selector at its top-level combinators, keeping each one: a list of
+ * `{ combinator, compound }`, where `combinator` is the combinator before the
+ * compound (`null` for the first one, `' '` for a descendant combinator).
+ */
+function combinedCompounds(selector) {
+    const parts = []
+    let combinator = null
+    let current = ''
+    let depth = 0
+    let quote = null
+    const close = () => {
+        if (current === '') return
+        parts.push({ combinator: parts.length === 0 && combinator === ' ' ? null : combinator, compound: current })
+        current = ''
+        combinator = null
+    }
+    for (const char of selector.trim()) {
+        if (quote) {
+            current += char
+            if (char === quote) quote = null
+            continue
+        }
+        if (depth === 0 && /[\s>+~]/.test(char)) {
+            close()
+            // A `>`, `+` or `~` wins over the whitespace around it.
+            if (char !== ' ' && !/\s/.test(char)) combinator = char
+            else if (combinator === null) combinator = ' '
+            continue
+        }
+        if (char === '"' || char === "'") quote = char
+        else if (char === '(' || char === '[') depth++
+        else if (char === ')' || char === ']') depth--
+        current += char
+    }
+    close()
     return parts
 }
 
@@ -109,8 +158,9 @@ function splitList(list) {
 /**
  * The selectors in the arguments of the :is()/:where() found outside any other
  * parentheses (the arguments of :has()/:not() are not matched elements of their own).
+ * `pattern` widens the list of functional pseudo-classes (Vue's :deep(), …).
  */
-function forgivingArguments(selector) {
+function forgivingArguments(selector, pattern = /^:(?:is|where)\(/) {
     const found = []
     let depth = 0
     let quote = null
@@ -122,7 +172,7 @@ function forgivingArguments(selector) {
         else if (char === '(' || char === '[') depth++
         else if (char === ')' || char === ']') depth--
         else if (char === ':' && depth === 0) {
-            const match = /^:(?:is|where)\(/.exec(selector.slice(i))
+            const match = pattern.exec(selector.slice(i))
             if (!match) continue
             const open = i + match[0].length - 1
             let level = 0
@@ -215,4 +265,118 @@ test('no frontend style puts a :has() before a class-less subject', () => {
         }
     }
     assert.deepEqual(offenders, [])
+})
+
+// --- Second guard: a class-less compound after a sibling combinator ----------------------------
+
+/** Comments out, whitespace collapsed. */
+const normalize = selector => selector.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim()
+
+// Kept on purpose: `file: selector` (selector as written, normalized). Remove an entry when its
+// rule goes away (the test fails on a stale entry).
+const SIBLING_ALLOWED = new Set([
+    // Scoped rules in small components: Vue adds the component's [data-v-…] attribute to the
+    // target compound, so it only matches that component's own elements, and the component is
+    // not a big container (a dialog body, a pane header, a terminal button).
+    'components/app/ArchiveDescendantsDialog.vue: .dialog-content p + p',
+    'components/app/StopProcessConfirmDialog.vue: .dialog-content p + p',
+    'components/files/FilePane.vue: .file-path-header + wa-divider',
+    'components/git/GitPanel.vue: .git-panel-header + wa-divider',
+    'components/git/GitPanel.vue: .file-path-header + wa-divider',
+    'components/terminal/AttachTerminalMenu.vue: .attach-terminal-trigger wa-icon + wa-icon',
+    // Scoped too, in the chat (tool results): the key element before it has a class, and the
+    // target carries the component's [data-v-…] attribute. The value after a key has no fixed tag.
+    'components/json/JsonHumanView.vue: .jhv-block-key + *',
+    // Joined runs of wa-details (global). Not replaced yet: it applies to every wa-details of the
+    // app, including raw <wa-details> kept by the markdown sanitizer (no class to rely on), and a
+    // class would raise the specificity from (0,0,2) to (0,1,2), so `padding-top: 0` would then
+    // beat `wa-details.item-details` (0,1,1). It needs a computed-style check in a browser.
+    'components/session/detail/SessionItem.vue: wa-details + wa-details',
+    'components/session/detail/SessionItem.vue: wa-details + wa-details::part(base)',
+])
+
+/**
+ * Whether a selector, or a selector inside one of its :is()/:where()/:deep()/:global()/:slotted()
+ * arguments, has a compound without a class or id of its own right after a `~` or `+` combinator.
+ */
+function hasBareSiblingTarget(selector) {
+    const bare = combinedCompounds(selector).some(({ combinator, compound }) =>
+        (combinator === '~' || combinator === '+') && !hasClassOrId(compound))
+    if (bare) return true
+    return forgivingArguments(selector, /^:(?:is|where|deep|global|slotted)\(/).some(hasBareSiblingTarget)
+}
+
+function bareSiblingSelectors(css) {
+    const found = []
+    postcss.parse(css).walkRules(rule => {
+        if (rule.parent?.type === 'atrule' && /keyframes$/i.test(rule.parent.name)) return
+        for (const selector of fullSelectors(rule)) {
+            if (hasBareSiblingTarget(selector)) found.push(normalize(selector))
+        }
+    })
+    return found
+}
+
+test('the splitter keeps each combinator with the compound after it', () => {
+    assert.deepEqual(combinedCompounds('.a .b>c + d~ .e'), [
+        { combinator: null, compound: '.a' },
+        { combinator: ' ', compound: '.b' },
+        { combinator: '>', compound: 'c' },
+        { combinator: '+', compound: 'd' },
+        { combinator: '~', compound: '.e' },
+    ])
+    assert.deepEqual(combinedCompounds('  + .x:nth-child(2n + 1)[data-a="b ~ c"]'), [
+        { combinator: '+', compound: '.x:nth-child(2n + 1)[data-a="b ~ c"]' },
+    ])
+    assert.deepEqual(combinedCompounds('.a\n    + .b'), [
+        { combinator: null, compound: '.a' },
+        { combinator: '+', compound: '.b' },
+    ])
+})
+
+test('the sibling detector flags a class-less target and accepts a classed one', () => {
+    // The costly shapes.
+    assert.equal(hasBareSiblingTarget('.s .g > label ~ :not(label)'), true)
+    assert.equal(hasBareSiblingTarget('.bar + *'), true)
+    assert.equal(hasBareSiblingTarget('.x ~ div'), true)
+    assert.equal(hasBareSiblingTarget('wa-details + wa-details::part(base)'), true)
+    assert.equal(hasBareSiblingTarget('.a + [data-x]'), true)
+    assert.equal(hasBareSiblingTarget('.a ~ :is(.b, .c)'), true)
+    assert.equal(hasBareSiblingTarget('.a + :where(.b)'), true)
+    assert.equal(hasBareSiblingTarget('.a + [class~="b"]'), true)
+    // A bare compound after a sibling combinator, even when the subject further right has a class.
+    assert.equal(hasBareSiblingTarget('.a ~ div .c'), true)
+    // Inside :is()/:where()/:deep().
+    assert.equal(hasBareSiblingTarget('.w :is(.a + span)'), true)
+    assert.equal(hasBareSiblingTarget('.w :deep(.a ~ p)'), true)
+    // Cheap shapes.
+    assert.equal(hasBareSiblingTarget('.s .g > .setting-after-label'), false)
+    assert.equal(hasBareSiblingTarget('.a + .b'), false)
+    assert.equal(hasBareSiblingTarget('.a ~ #b'), false)
+    assert.equal(hasBareSiblingTarget('div ~ span.b::part(base)'), false)
+    assert.equal(hasBareSiblingTarget('.a > span .b'), false)
+    assert.equal(hasBareSiblingTarget('.a:nth-child(2n + 1)'), false)
+    assert.equal(hasBareSiblingTarget('[data-a="x + y"] .b'), false)
+    // :has()/:not() arguments are another guard's business (hasGuard.test.js).
+    assert.equal(hasBareSiblingTarget('.a:has(+ wa-divider)'), false)
+    assert.equal(hasBareSiblingTarget('.a:not(p + p)'), false)
+    // Nesting is resolved, and keyframe steps are not selectors.
+    assert.deepEqual(bareSiblingSelectors('.g { > label ~ :not(label) { margin: 0 } & + .h { margin: 0 } }'), ['.g > label ~ :not(label)'])
+    assert.deepEqual(bareSiblingSelectors('.k { & + & { margin: 0 } }'), [])
+    assert.deepEqual(bareSiblingSelectors('wa-details { & + wa-details { padding: 0 } }'), ['wa-details + wa-details'])
+    assert.deepEqual(bareSiblingSelectors('@keyframes k { from { opacity: 0 } to { opacity: 1 } }'), [])
+})
+
+test('no frontend style puts a class-less compound right after a ~ or + combinator', () => {
+    const found = []
+    for (const path of sourceFiles(SRC)) {
+        for (const css of styleBlocks(path)) {
+            if (!/[+~]/.test(css)) continue
+            for (const selector of bareSiblingSelectors(css)) found.push(`${relative(SRC, path)}: ${selector}`)
+        }
+    }
+    const unexpected = found.filter(entry => !SIBLING_ALLOWED.has(entry))
+    assert.deepEqual(unexpected, [], `Set a class on the target from the template instead:\n${unexpected.join('\n')}`)
+    const stale = [...SIBLING_ALLOWED].filter(entry => !found.includes(entry))
+    assert.deepEqual(stale, [], 'Allow-list entries without a rule: remove them')
 })

@@ -76,7 +76,7 @@ test('Android replaces all four web selectors and previews with independent cate
 test('ordinary browsers keep all four selectors and sound previews', async () => {
     const html = await render(false)
     assert.equal((html.match(/<wa-select/g) || []).length, 4)
-    assert.equal((html.match(/class="notif-test-link"/g) || []).length, 4)
+    assert.equal((html.match(/class="notif-test-link[ "]/g) || []).length, 4)
     assert.doesNotMatch(html, /notif-android-sound-settings|saved instances/)
 })
 test('sound publication hints use soundLibrary independently of registration status', async () => {

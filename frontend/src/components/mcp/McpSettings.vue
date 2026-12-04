@@ -83,7 +83,7 @@ function manage() { window.dispatchEvent(new CustomEvent('twicc:open-mcp-manager
 
         <div class="setting-group">
             <label class="setting-group-label">{{ $t('mcp.settings.url') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-            <div class="setting-input-apply-row">
+            <div class="setting-input-apply-row setting-after-label">
                 <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This URL is a technical hostname example. -->
                 <wa-input placeholder="https://mcp.example.com"
                     :value="url" @input="url = $event.target.value" @keydown.enter.prevent="apply"
@@ -94,7 +94,7 @@ function manage() { window.dispatchEvent(new CustomEvent('twicc:open-mcp-manager
                     {{ $t('common.actions.apply') }}
                 </wa-button>
             </div>
-            <span class="setting-group-hint">
+            <span class="setting-group-hint setting-after-label">
                 <i18n-t keypath="mcp.settings.urlHint" scope="global">
                     <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This URL path is a technical endpoint. -->
                     <template #path><code>/mcp</code></template>
@@ -107,11 +107,12 @@ function manage() { window.dispatchEvent(new CustomEvent('twicc:open-mcp-manager
             <wa-switch
                 size="small" :checked="enabled"
                 :disabled="saving || !passwordConfigured || !store.config.mcpBaseUrl" @change="toggle"
+                class="setting-after-label"
             >{{ $t('mcp.settings.acceptClients') }}</wa-switch>
-            <wa-callout v-if="store.config.passwordConfigured === false" variant="danger" size="small">
+            <wa-callout v-if="store.config.passwordConfigured === false" variant="danger" size="small" class="setting-after-label">
                 {{ $t('mcp.settings.passwordRequired') }}
             </wa-callout>
-            <span class="setting-group-hint">
+            <span class="setting-group-hint setting-after-label">
                 {{ $t('mcp.settings.revokeHint') }}
             </span>
         </div>
@@ -124,14 +125,14 @@ function manage() { window.dispatchEvent(new CustomEvent('twicc:open-mcp-manager
 
         <div v-if="enabled" class="setting-group">
             <label class="setting-group-label">{{ $t('mcp.settings.endpoint') }}</label>
-            <div class="mcp-endpoint-row">
+            <div class="mcp-endpoint-row setting-after-label">
                 <code class="mcp-endpoint">{{ endpoint }}</code>
                 <wa-button size="small" variant="neutral" appearance="outlined" @click="copyEndpoint">
                     <wa-icon name="copy" slot="start"></wa-icon>
                     {{ $t('mcp.settings.copy') }}
                 </wa-button>
             </div>
-            <span class="setting-group-hint">{{ $t('mcp.settings.endpointHint') }}</span>
+            <span class="setting-group-hint setting-after-label">{{ $t('mcp.settings.endpointHint') }}</span>
         </div>
     </section>
 </template>

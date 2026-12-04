@@ -498,6 +498,7 @@ function answerNo(id) {
                 @input="onTestTextInput"
                 @change="onTestTextChange"
                 @blur="onTestTextBlur"
+                class="setting-after-label"
             ></wa-textarea>
         </div>
 

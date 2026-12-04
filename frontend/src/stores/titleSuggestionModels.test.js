@@ -29,8 +29,8 @@ test('the Titles setting offers OpenRouter, disabled while the OpenRouter key is
 
 test('the Titles model is a segmented control with the reasons and the OpenRouter help link under it', () => {
     const source = flat(popoverSource)
-    assert.match(source, /<SegmentedControl fit :label="\$t\('common\.labels\.model'\)" :model-value="titleSuggestionModel" :options="titleModelOptions" @update:model-value="store\.setTitleSuggestionModel\(\$event\)" @click="onTitleSuggestionModelClick" @keydown="onTitleSuggestionModelKeydown" \/>/)
-    assert.match(source, /v-for="\(reason, model\) in disabledTitleSuggestionModels"[^>]*class="setting-group-hint" >\{\{ \$t\('settings\.titles\.model\.unavailable', \{ model: TITLE_SUGGESTION_MODEL_LABELS\[model\], reason \}\) \}\}<\/span> <HelpFeatureLink help-key="openrouter" :label="\$t\('help\.openrouter'\)" \/>/)
+    assert.match(source, /<SegmentedControl fit :label="\$t\('common\.labels\.model'\)" :model-value="titleSuggestionModel" :options="titleModelOptions" @update:model-value="store\.setTitleSuggestionModel\(\$event\)" @click="onTitleSuggestionModelClick" @keydown="onTitleSuggestionModelKeydown" class="setting-after-label" \/>/)
+    assert.match(source, /v-for="\(reason, model\) in disabledTitleSuggestionModels"[^>]*class="setting-group-hint setting-after-label" >\{\{ \$t\('settings\.titles\.model\.unavailable', \{ model: TITLE_SUGGESTION_MODEL_LABELS\[model\], reason \}\) \}\}<\/span> <HelpFeatureLink help-key="openrouter" :label="\$t\('help\.openrouter'\)" class="setting-after-label" \/>/)
     // No radio, no per-model detail text any more.
     assert.doesNotMatch(popoverSource, /name="title-suggestion-model"/)
     assert.equal(en['settings.titles.model.everySession'], undefined)

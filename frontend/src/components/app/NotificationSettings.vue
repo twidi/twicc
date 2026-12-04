@@ -353,6 +353,7 @@ defineExpose({ sync })
                 :value.prop="userTurnSound"
                 @change="onUserTurnSoundChange"
                 size="small"
+                class="setting-after-label"
             >
                 <wa-option
                     v-for="opt in soundOptions"
@@ -360,17 +361,17 @@ defineExpose({ sync })
                     :value="opt.value"
                 >{{ opt.label }}</wa-option>
             </wa-select>
-            <a v-if="!isAndroidApp && userTurnSound !== 'none'" href="#" class="notif-test-link" @click.prevent="testUserTurnSound">
+            <a v-if="!isAndroidApp && userTurnSound !== 'none'" href="#" class="notif-test-link setting-after-label" @click.prevent="testUserTurnSound">
                 <wa-icon name="volume-up"></wa-icon> {{ $t('settings.notifications.testSound') }}
             </a>
-            <div class="notif-switch-row">
+            <div class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="userTurnToast"
                     @change="onUserTurnToastChange"
                     size="small"
                 >{{ $t('settings.notifications.inAppToast') }}</wa-switch>
             </div>
-            <div v-if="canChooseNotification" class="notif-switch-row">
+            <div v-if="canChooseNotification" class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="userTurnBrowser"
                     @change="onUserTurnBrowserChange"
@@ -388,6 +389,7 @@ defineExpose({ sync })
                 :value.prop="pendingRequestSound"
                 @change="onPendingRequestSoundChange"
                 size="small"
+                class="setting-after-label"
             >
                 <wa-option
                     v-for="opt in soundOptions"
@@ -395,10 +397,10 @@ defineExpose({ sync })
                     :value="opt.value"
                 >{{ opt.label }}</wa-option>
             </wa-select>
-            <a v-if="!isAndroidApp && pendingRequestSound !== 'none'" href="#" class="notif-test-link" @click.prevent="testPendingRequestSound">
+            <a v-if="!isAndroidApp && pendingRequestSound !== 'none'" href="#" class="notif-test-link setting-after-label" @click.prevent="testPendingRequestSound">
                 <wa-icon name="volume-up"></wa-icon> {{ $t('settings.notifications.testSound') }}
             </a>
-            <div v-if="canChooseNotification" class="notif-switch-row">
+            <div v-if="canChooseNotification" class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="pendingRequestBrowser"
                     @change="onPendingRequestBrowserChange"
@@ -412,7 +414,7 @@ defineExpose({ sync })
         <!-- When extra usage starts -->
         <div class="setting-group">
             <label class="setting-group-label">{{ $t('settings.usage.extraUsageNotification.label') }}</label>
-            <div class="notif-switch-row">
+            <div class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="notifyOnExtraUsageStart"
                     @change="onNotifyOnExtraUsageStartChange"
@@ -423,6 +425,7 @@ defineExpose({ sync })
                 :value.prop="extraUsageStartSound"
                 @change="onExtraUsageStartSoundChange"
                 size="small"
+                class="setting-after-label"
             >
                 <wa-option
                     v-for="opt in soundOptions"
@@ -430,10 +433,10 @@ defineExpose({ sync })
                     :value="opt.value"
                 >{{ opt.label }}</wa-option>
             </wa-select>
-            <a v-if="!isAndroidApp && extraUsageStartSound !== 'none'" href="#" class="notif-test-link" @click.prevent="testExtraUsageStartSound">
+            <a v-if="!isAndroidApp && extraUsageStartSound !== 'none'" href="#" class="notif-test-link setting-after-label" @click.prevent="testExtraUsageStartSound">
                 <wa-icon name="volume-up"></wa-icon> {{ $t('settings.notifications.testSound') }}
             </a>
-            <div v-if="canChooseNotification" class="notif-switch-row">
+            <div v-if="canChooseNotification" class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="extraUsageStartBrowser"
                     @change="onExtraUsageStartBrowserChange"
@@ -442,7 +445,7 @@ defineExpose({ sync })
                 <button v-if="isAndroidApp" type="button" class="notif-android-sound-settings"
                     @click="openSoundSettings('extra_usage')">{{ $t('settings.notifications.android.soundSettings') }}</button>
             </div>
-            <p class="setting-group-hint">
+            <p class="setting-group-hint setting-after-label">
                 {{ $t('settings.notifications.extraUsage.hint') }}
             </p>
         </div>
@@ -454,6 +457,7 @@ defineExpose({ sync })
                 :value.prop="peerSound"
                 @change="onPeerSoundChange"
                 size="small"
+                class="setting-after-label"
             >
                 <wa-option
                     v-for="opt in soundOptions"
@@ -461,10 +465,10 @@ defineExpose({ sync })
                     :value="opt.value"
                 >{{ opt.label }}</wa-option>
             </wa-select>
-            <a v-if="!isAndroidApp && peerSound !== 'none'" href="#" class="notif-test-link" @click.prevent="testPeerSound">
+            <a v-if="!isAndroidApp && peerSound !== 'none'" href="#" class="notif-test-link setting-after-label" @click.prevent="testPeerSound">
                 <wa-icon name="volume-up"></wa-icon> {{ $t('settings.notifications.testSound') }}
             </a>
-            <div v-if="canChooseNotification" class="notif-switch-row">
+            <div v-if="canChooseNotification" class="notif-switch-row setting-after-label">
                 <wa-switch
                     :checked="peerBrowser"
                     @change="onPeerBrowserChange"
@@ -473,7 +477,7 @@ defineExpose({ sync })
                 <button v-if="isAndroidApp" type="button" class="notif-android-sound-settings"
                     @click="openSoundSettings('peer')">{{ $t('settings.notifications.android.soundSettings') }}</button>
             </div>
-            <p class="setting-group-hint">
+            <p class="setting-group-hint setting-after-label">
                 {{ $t('settings.notifications.peer.hint') }}
             </p>
         </div>
@@ -482,7 +486,7 @@ defineExpose({ sync })
         <wa-divider></wa-divider>
         <div class="setting-group">
             <label class="setting-group-label">{{ $t('settings.notifications.push.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-            <p class="setting-group-hint">
+            <p class="setting-group-hint setting-after-label">
                 <i18n-t keypath="settings.notifications.push.hint" scope="global">
                     <template #apprise><a href="https://appriseit.com" target="_blank" rel="noopener">{{ $t('settings.notifications.push.appriseUrls') }}</a></template>
                     <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is an Apprise URL syntax example. -->
@@ -490,7 +494,7 @@ defineExpose({ sync })
                     <template #builder><a href="https://appriseit.com/url-builder/" target="_blank" rel="noopener">{{ $t('settings.notifications.push.urlBuilder') }}</a></template>
                 </i18n-t>
             </p>
-            <wa-callout v-if="!hasPublicBaseUrl" variant="neutral" size="small" class="public-base-url-callout">
+            <wa-callout v-if="!hasPublicBaseUrl" variant="neutral" size="small" class="public-base-url-callout setting-after-label">
                 <wa-icon slot="icon" name="link"></wa-icon>
                 <i18n-t keypath="settings.notifications.push.missingAddress" scope="global">
                     <template #address><strong>{{ $t('settings.general.externalAddress.label') }}</strong></template>
@@ -498,7 +502,7 @@ defineExpose({ sync })
                 </i18n-t>
             </wa-callout>
             <label class="setting-group-label">{{ $t('settings.notifications.targets.label') }}</label>
-            <div class="apprise-targets">
+            <div class="apprise-targets setting-after-label">
                 <div v-for="(target, index) in externalRows" :key="index" class="apprise-target">
                     <div class="apprise-target-row">
                         <wa-input
@@ -583,13 +587,13 @@ defineExpose({ sync })
                     <div v-if="targetTestErrors[index]" class="apprise-test-error">{{ resolveUiMessage(targetTestErrors[index]) }}</div>
                 </div>
             </div>
-            <wa-button size="small" appearance="outlined" @click="addExternalTarget">
+            <wa-button size="small" appearance="outlined" @click="addExternalTarget" class="setting-after-label">
                 <wa-icon slot="start" name="plus"></wa-icon> {{ $t('settings.notifications.targets.add') }}
             </wa-button>
-            <p v-if="externalRows.length" class="setting-group-hint">
+            <p v-if="externalRows.length" class="setting-group-hint setting-after-label">
                 {{ $t('settings.notifications.targets.testHint') }}
             </p>
-            <p v-if="externalRows.length" class="setting-group-hint">
+            <p v-if="externalRows.length" class="setting-group-hint setting-after-label">
                 {{ $t('settings.notifications.targets.awayHint') }}
             </p>
         </div>

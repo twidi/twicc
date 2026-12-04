@@ -52,7 +52,7 @@ function harness(t, options = {}) {
         applyMermaidTheme: text => text,
         mermaidThemeFor: scheme => scheme,
     }
-    const setup = new Function(...Object.keys(dependencies), `${extracted}\nreturn { blocks, artifactPlacement: typeof artifactPlacement === 'function' ? artifactPlacement : undefined, renderCache, coordinator, container, renderOneBlock, renderNestedMarkdown, renderMermaidIn, toolOwnership, applyCodeRendered, handleCodeToolsAction, restoreCodeToolsState, codeToolsState, withRememberedDetails };`)
+    const setup = new Function(...Object.keys(dependencies), `${extracted}\nreturn { blocks, artifactPlacement: typeof artifactPlacement === 'function' ? artifactPlacement : undefined, renderCache, coordinator, container, renderOneBlock, renderNestedMarkdown, renderMermaidIn, toolOwnership, applyCodeRendered, handleCodeToolsAction, restoreCodeToolsState, codeToolsState, withRememberedDetails, addQuoteToolsIn };`)
     const component = scope.run(() => setup(...Object.values(dependencies)))
     t.after(() => scope.stop())
     return { ...component, props, eligible, calls, errors, emitted, settingsStore, scope, reports, i18n }
@@ -540,4 +540,36 @@ test('restored cached details and nested Markdown receive the current generated 
     const nested = await h.renderNestedMarkdown('nested', 'default', () => true)
     assert.ok(nested.includes(`>${expected}</span>`))
     assert.ok(summaries.every(summary => summary.textContent === expected))
+})
+
+test('a quote toolbar marks the element it pushes out of the first-child slot', t => {
+    const element = tag => ({ tag, className: '', innerHTML: '', dataset: {}, setAttribute() {}, append() {}, outerHTML: `<${tag}>` })
+    const h = harness(t, { document: { createElement: element } })
+    const quote = (firstElementChild, { equipped = false, text = 'quoted' } = {}) => {
+        const prepended = []
+        const node = {
+            dataset: {}, textContent: text, firstElementChild, prepended,
+            querySelector: selector => (equipped && selector === ':scope > .block-tools-bar' ? {} : null),
+        }
+        // As in the DOM, the prepended bar becomes the first element child.
+        node.prepend = child => { prepended.push(child); node.firstElementChild = child }
+        return node
+    }
+    const first = () => { const classes = new Set(); return { classes, classList: { add: name => classes.add(name) } } }
+    const plainFirst = first()
+    const plain = quote(plainFirst)
+    const equipped = quote(first(), { equipped: true })
+    const empty = quote(first(), { text: '  ' })
+    const childless = quote(null)
+    h.addQuoteToolsIn({ querySelectorAll: () => [plain, equipped, empty, childless] }, '')
+    // The element that held the first-child slot gets the class, then the bar takes the slot.
+    assert.deepEqual([...plainFirst.classes], ['quote-first-block'])
+    assert.equal(plain.prepended.length, 1)
+    assert.equal(plain.prepended[0].className, 'block-tools-bar')
+    // No bar, no class: an already equipped quote (nested render) and an empty quote.
+    assert.deepEqual([...equipped.firstElementChild.classes], [])
+    assert.deepEqual([...empty.firstElementChild.classes], [])
+    assert.equal(equipped.prepended.length + empty.prepended.length, 0)
+    // A quote with no element child still gets its bar.
+    assert.equal(childless.prepended.length, 1)
 })
