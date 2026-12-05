@@ -2,19 +2,18 @@
 /**
  * Transcript navigation toolbar: jump to the extremes, or block by block.
  *
- * Pinned to the bottom-right corner of the scroll area, over the content. Same
- * shape as the markdown toolbar that sits on the opposite corner of a message
- * (`.markdown-toolbar` in MarkdownContent.vue): a vertical `wa-button-group` of
- * small filled buttons, scaled down, fading in on hover — so the two read as
- * one family. Reused as-is by the read-only share viewer.
- *
- * Purely presentational — the logic lives in composables/useChatNavigation.js.
+ * The compact toggle stays in the bottom-right corner when its actions open.
+ * The chat and the share viewer both use this control.
  */
+import { ref } from 'vue'
+import { useDisclosureToolbar } from '../../../composables/useDisclosureToolbar.js'
+import navigationSvg from '../../../../public/icons/chat-navigation.svg?raw'
 import topSvg from '../../../../public/icons/chat-top.svg?raw'
 import bottomSvg from '../../../../public/icons/chat-bottom.svg?raw'
 
 const topIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(topSvg)}`
 const bottomIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(bottomSvg)}`
+const navigationIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(navigationSvg)}`
 
 const props = defineProps({
     canGoTop: { type: Boolean, default: false },
@@ -31,12 +30,27 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['top', 'prev', 'prev-text', 'next-text', 'next', 'bottom'])
+const toolbar = ref(null)
+const trigger = ref(null)
+const actions = ref(null)
+const { opened, open, close, toggle } = useDisclosureToolbar(toolbar, trigger)
+
+function onPointerEnter(event) {
+    if (event.pointerType === 'mouse') open(true)
+}
+
+function onPointerLeave(event) {
+    if (event.pointerType === 'mouse' && !toolbar.value.querySelector(':focus-visible')) close()
+}
 
 // Rough line height used to convert a line-based wheel delta into pixels.
 const WHEEL_LINE_HEIGHT_PX = 16
 
 /** Forward the wheel to the scroller so the toolbar isn't a dead zone. */
 function onWheel(event) {
+    // On a short viewport the actions have their own scrollbar.
+    const panel = actions.value
+    if (panel?.contains(event.target) && panel.scrollHeight > panel.clientHeight) return
     const el = props.scrollElement
     if (!el) return
     const factor = event.deltaMode === 1 ? WHEEL_LINE_HEIGHT_PX : 1
@@ -46,71 +60,79 @@ function onWheel(event) {
 </script>
 
 <template>
-    <div class="chat-nav-toolbar" @wheel="onWheel">
-        <wa-button-group orientation="vertical" :label="$t('session.chatNavigation.label')">
-            <wa-button
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.first')"
-                :disabled="!canGoTop"
-                @click="emit('top')"
-            >
-                <wa-icon :src="topIcon"></wa-icon>
-            </wa-button>
-            <wa-button
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.previous')"
-                :disabled="!canGoPrev"
-                @click="emit('prev')"
-            >
-                <wa-icon :name="textNavigation ? 'angles-up' : 'chevron-up'"></wa-icon>
-            </wa-button>
-            <wa-button
-                v-if="textNavigation"
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.previousText')"
-                :disabled="!canGoPrevText"
-                @click="emit('prev-text')"
-            >
-                <wa-icon name="chevron-up"></wa-icon>
-            </wa-button>
-            <wa-button
-                v-if="textNavigation"
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.nextText')"
-                :disabled="!canGoNextText"
-                @click="emit('next-text')"
-            >
-                <wa-icon name="chevron-down"></wa-icon>
-            </wa-button>
-            <wa-button
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.next')"
-                :disabled="!canGoNext"
-                @click="emit('next')"
-            >
-                <wa-icon :name="textNavigation ? 'angles-down' : 'chevron-down'"></wa-icon>
-            </wa-button>
-            <wa-button
-                size="small"
-                variant="neutral"
-                appearance="filled"
-                :title="$t('session.chatNavigation.last')"
-                :disabled="!canGoBottom"
-                @click="emit('bottom')"
-            >
-                <wa-icon :src="bottomIcon"></wa-icon>
-            </wa-button>
-        </wa-button-group>
+    <div ref="toolbar" class="chat-nav-toolbar" :class="{ 'is-open': opened }" @wheel="onWheel"
+        @pointerenter="onPointerEnter" @pointerleave="onPointerLeave">
+        <wa-button ref="trigger" class="nav-toggle" size="small" variant="neutral" appearance="filled"
+            :aria-label="$t('session.chatNavigation.label')" :title="$t('session.chatNavigation.label')"
+            :aria-expanded="opened" @click="toggle">
+            <wa-icon :src="navigationIcon"></wa-icon>
+        </wa-button>
+        <div v-show="opened" ref="actions" class="nav-actions">
+            <wa-button-group orientation="vertical" :label="$t('session.chatNavigation.label')">
+                <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.first')"
+                    :disabled="!canGoTop"
+                    @click="emit('top')"
+                >
+                    <wa-icon :src="topIcon"></wa-icon>
+                </wa-button>
+                <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.previous')"
+                    :disabled="!canGoPrev"
+                    @click="emit('prev')"
+                >
+                    <wa-icon :name="textNavigation ? 'angles-up' : 'chevron-up'"></wa-icon>
+                </wa-button>
+                <wa-button
+                    v-if="textNavigation"
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.previousText')"
+                    :disabled="!canGoPrevText"
+                    @click="emit('prev-text')"
+                >
+                    <wa-icon name="chevron-up"></wa-icon>
+                </wa-button>
+                <wa-button
+                    v-if="textNavigation"
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.nextText')"
+                    :disabled="!canGoNextText"
+                    @click="emit('next-text')"
+                >
+                    <wa-icon name="chevron-down"></wa-icon>
+                </wa-button>
+                <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.next')"
+                    :disabled="!canGoNext"
+                    @click="emit('next')"
+                >
+                    <wa-icon :name="textNavigation ? 'angles-down' : 'chevron-down'"></wa-icon>
+                </wa-button>
+                <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="filled"
+                    :title="$t('session.chatNavigation.last')"
+                    :disabled="!canGoBottom"
+                    @click="emit('bottom')"
+                >
+                    <wa-icon :src="bottomIcon"></wa-icon>
+                </wa-button>
+            </wa-button-group>
+        </div>
     </div>
 </template>
 
@@ -133,31 +155,74 @@ function onWheel(event) {
     ));
     /* Flush right: the squared corners below only make sense against the edge. */
     right: 0;
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    max-height: calc(100% - var(--wa-space-s));
     padding: 0;
     background: transparent;
     border: none;
     opacity: 0.55;
-    transform: scale(0.8);
-    transform-origin: bottom right;
+    pointer-events: none;
     transition: opacity 0.15s ease;
     z-index: 2;
 }
 
-.chat-nav-toolbar:hover {
+.chat-nav-toolbar.is-open,
+.chat-nav-toolbar:focus-within {
     opacity: 1;
+}
+
+.chat-nav-toolbar.is-open,
+.nav-toggle {
+    pointer-events: auto;
+}
+
+.nav-toggle {
+    flex: none;
+    /* Its original scale leaves a gap above the visible button. The parent's
+       hover area covers that gap all the way to the larger actions. */
+    transform: scale(0.8);
+    transform-origin: bottom right;
+}
+
+.nav-toggle wa-icon {
+    width: 0.6rem;
+    height: 0.6rem;
+    transform: scale(2);
+}
+
+.nav-toggle::part(base) {
+    /* A button in the original group sized itself to its icon and padding. */
+    width: max-content;
+    aspect-ratio: auto;
+}
+
+.nav-actions {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    line-height: 0;
+}
+
+.nav-actions wa-button::part(base) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
 }
 
 /* Flush against the right edge of the scroll area: the two outer corners that
    touch it stay square, so the group reads as anchored rather than floating. */
-.chat-nav-toolbar wa-button:first-child::part(base) {
+.nav-toggle::part(base),
+.nav-actions wa-button:first-child::part(base) {
     border-start-end-radius: 0;
 }
-.chat-nav-toolbar wa-button:last-child::part(base) {
+.nav-toggle::part(base),
+.nav-actions wa-button:last-child::part(base) {
     border-end-end-radius: 0;
 }
 
-.chat-nav-toolbar wa-button wa-icon {
-    width: 0.6rem;
+.nav-actions wa-icon {
+    width: 1rem;
 }
 
 @media print {

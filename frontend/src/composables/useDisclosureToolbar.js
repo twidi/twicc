@@ -3,19 +3,26 @@ import { ref, watch, onScopeDispose, onDeactivated } from 'vue'
 // Only the open toolbar owns document listeners. Closed messages add none.
 let closeActiveToolbar = null
 
-export function useMarkdownToolbar(toolbar, toggleButton) {
+export function useDisclosureToolbar(toolbar, toggleButton) {
     const opened = ref(false)
+    let openedByHover = false
 
     function close() {
         opened.value = false
         if (closeActiveToolbar === close) closeActiveToolbar = null
     }
 
-    function toggle() {
-        if (opened.value) return close()
+    function open(byHover = false) {
+        if (opened.value) return
         closeActiveToolbar?.()
         closeActiveToolbar = close
+        openedByHover = byHover
         opened.value = true
+    }
+
+    function toggle() {
+        if (opened.value) close()
+        else open()
     }
 
     // WA does not forward aria-expanded from its host to the native button.
@@ -38,7 +45,7 @@ export function useMarkdownToolbar(toolbar, toggleButton) {
             event.preventDefault()
             event.stopPropagation()
             close()
-            toggleButton.value?.focus()
+            if (!openedByHover || toolbar.value?.contains(document.activeElement)) toggleButton.value?.focus()
         }
         document.addEventListener('pointerdown', closeOutside, true)
         document.addEventListener('focusin', closeOutside, true)
@@ -52,5 +59,5 @@ export function useMarkdownToolbar(toolbar, toggleButton) {
 
     onDeactivated(close)
     onScopeDispose(close)
-    return { opened, toggle, close }
+    return { opened, open, toggle, close }
 }

@@ -327,7 +327,8 @@ const {
         </Transition>
 
         <ChatNavToolbar
-            v-show="navHasNavigation && !reveal.hidden.value"
+            v-if="navHasNavigation && !reveal.hidden.value"
+            :key="sessionId"
             :can-go-top="navCanGoTop"
             :can-go-prev="navCanGoPrev"
             :can-go-next="navCanGoNext"

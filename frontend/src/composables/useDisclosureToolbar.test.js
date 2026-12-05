@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { effectScope, shallowRef } from 'vue'
 
-import { useMarkdownToolbar } from './useMarkdownToolbar.js'
+import { useDisclosureToolbar } from './useDisclosureToolbar.js'
 
 /** Minimal document: records the listeners the composable adds and removes. */
 function makeDocument() {
@@ -22,7 +22,7 @@ function mount(document) {
     const toolbarEl = { ownerDocument: document }
     const toggleEl = { focused: 0, focus() { this.focused++ } }
     const scope = effectScope()
-    const api = scope.run(() => useMarkdownToolbar(shallowRef(toolbarEl), shallowRef(toggleEl)))
+    const api = scope.run(() => useDisclosureToolbar(shallowRef(toolbarEl), shallowRef(toggleEl)))
     return { ...api, scope, toolbarEl, toggleEl }
 }
 
@@ -83,6 +83,19 @@ test('other keys leave the toolbar open', () => {
     t.toggle()
     document.dispatch('keydown', { key: 'a', preventDefault() {}, stopPropagation() {} })
     assert.equal(t.opened.value, true)
+    t.scope.stop()
+})
+
+test('hover opens once and Escape preserves focus outside the toolbar', () => {
+    const document = makeDocument()
+    const t = mount(document)
+    t.toolbarEl.contains = () => false
+    t.open(true)
+    t.open(true)
+    assert.equal(t.opened.value, true)
+    document.dispatch('keydown', escapeEvent())
+    assert.equal(t.opened.value, false)
+    assert.equal(t.toggleEl.focused, 0)
     t.scope.stop()
 })
 

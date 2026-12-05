@@ -18,7 +18,7 @@ import { inlineArtifactPlacement } from '../../inline-artifacts/rendering.js'
 import InlineArtifactBlock from '../../inline-artifacts/InlineArtifactBlock.vue'
 import TextToSpeechButton from './TextToSpeechButton.vue'
 import ContextMenu from './ContextMenu.vue'
-import { useMarkdownToolbar } from '../../composables/useMarkdownToolbar.js'
+import { useDisclosureToolbar } from '../../composables/useDisclosureToolbar.js'
 import { hashString } from '../../utils/hash.js'
 import { sessionLinkLocation } from '../../utils/sessionRoute.js'
 import { isSpaRoute, parseLineSuffix } from '../../utils/fileLinks.js'
@@ -703,7 +703,7 @@ const showSummaryButton = computed(() => !!props.summaryContext?.available
 
 const toolbar = ref(null)
 const toolbarToggle = ref(null)
-const { opened: toolbarOpen, toggle: toggleToolbar, close: closeToolbar } = useMarkdownToolbar(toolbar, toolbarToggle)
+const { opened: toolbarOpen, toggle: toggleToolbar, close: closeToolbar } = useDisclosureToolbar(toolbar, toolbarToggle)
 // Provided by SessionItem: false when the toolbar is hidden (debug display mode).
 const toolbarEnabled = inject('markdownToolbarEnabled', ref(true))
 watch([() => props.showToolbar, toolbarEnabled], ([shown, enabled]) => {

@@ -2742,10 +2742,8 @@ defineExpose({
             </div>
 
             <!--
-                Items list (virtualized), plus the navigation toolbar pinned over its
-                bottom-right corner. The wrapper is what gives the toolbar its
-                positioning context: `.session-items-list` also holds the composer
-                below, so anchoring to it would drop the toolbar onto the composer.
+                The list and toolbar share visibility. The toolbar is positioned
+                against the chat stage, which also includes any docked activity.
 
                 IMPORTANT: Uses v-show instead of v-if/v-else-if to keep the VirtualScroller
                 mounted across KeepAlive deactivation/activation cycles. Without this, the
@@ -2865,7 +2863,8 @@ defineExpose({
                      initial scroll; `.initial-scrolling` only covers the scroller itself),
                      and on a transcript that fits on one screen. -->
                 <ChatNavToolbar
-                    v-show="navHasNavigation && !reveal.hidden.value"
+                    v-if="showVirtualScroller && navHasNavigation && !reveal.hidden.value"
+                    :key="sessionId"
                     :can-go-top="navCanGoTop"
                     :can-go-prev="navCanGoPrev"
                     :can-go-next="navCanGoNext"
@@ -2884,7 +2883,7 @@ defineExpose({
             </div>
 
             <div v-if="showVirtualScroller && dockedActivity" ref="activityRef" class="chat-activity"
-                :class="{ 'initial-scrolling': reveal.hidden.value }">
+                :class="{ 'initial-scrolling': reveal.hidden.value, 'has-navigation': navHasNavigation }">
                 <SessionItem
                     :key="sessionId + ':' + dockedActivity.lineNum"
                     :content="getParsedContent(dockedActivity)"
@@ -3190,10 +3189,8 @@ defineExpose({
     font-weight: 500;
 }
 
-/* Positioning context for the navigation toolbar, and nothing else: it takes
-   the scroller's place in the column so the layout is unchanged. */
+/* Leave the chat stage as the toolbar's positioning context. */
 .chat-scroll-area {
-    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -3220,6 +3217,10 @@ defineExpose({
 .chat-activity {
     flex: none;
     padding: var(--wa-space-2xs) var(--wa-space-m);
+}
+
+.chat-activity.has-navigation {
+    padding-right: var(--wa-form-control-height);
 }
 
 /* Keep the final layout measurable while the chat takes its initial position. */
