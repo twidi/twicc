@@ -2448,6 +2448,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         # experiment token the CLI sends as the `x-cc-atis` request header.
         # The "api-request" family (CLI 2.1.301+) logs the raw API request
         # payloads (shape + deduplicated blobs): hundreds of lines per session.
+        # api-request-route records which provider and credential served a request.
         # This list is deliberately NOT versioned: adding a type here without
         # bumping CLAUDE_CODE_COMPUTE_VERSION leaves already-stored lines as
         # COLLAPSIBLE and only fixes newly computed ones, which is enough for
@@ -2465,6 +2466,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             'marble-origami-commit', 'marble-origami-snapshot',
             'marble-origami-reset', 'cost-state',
             'api-request', 'api-request-shape', 'api-request-blob',
+            'api-request-route',
             'tools-used', 'session-owner',
             # CLI 2.1.332+: data-flow bookkeeping (every session), the Code
             # Mode flag, and the live copies of nested Code Mode calls
