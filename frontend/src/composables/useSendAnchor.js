@@ -23,9 +23,7 @@ import { classifyScroll, contentBelowReadingPosition } from '../utils/sendAnchor
 
 // Use the bubble edges, excluding its margins inside the virtual row. Before
 // the row mounts, its estimated bounds give scrollToKey an initial target.
-function sendTarget(scroller, row) {
-    const { clientHeight, scrollTop } = scroller.getScrollState()
-    if (!clientHeight) return null
+function sendTarget(scroller, row, placementHeight, scrollTop) {
     const bubble = scroller.$el?.querySelector(`.session-item[data-line-num="${row.key}"]`)
     const wrapper = bubble?.closest('.virtual-scroller-item')
     let top = row.top
@@ -37,7 +35,7 @@ function sendTarget(scroller, row) {
         bottom = origin + rect.bottom
     }
     // When the history cannot fill the upper half, leave a visible bubble in place.
-    const midpointTarget = bottom - clientHeight / 2
+    const midpointTarget = bottom - placementHeight / 2
     // A tall attachment or the first complete line can exceed the clamp budget.
     return Math.max(0, Math.min(top, midpointTarget < 0 ? scrollTop : midpointTarget))
 }
@@ -64,6 +62,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
     let applyingSeq = null
     let releasedSeq = null
     let assistantPosition = null
+    let placementViewport = null
     // Revision at the anchored position (input of scrolledSinceApply).
     let appliedRevision = null
     // Values seen at the previous scroll event (inputs of classifyScroll).
@@ -78,16 +77,36 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         return key != null ? scrollerRef.value?.positions?.findLast(row => row.key === key) : null
     })
 
+    // Measure the available height once per send and per chat-stage resize.
+    // Activity can resize the scrollport alone, even before the first text
+    // arrives. Keep the same height for midpoint placement and bubble clamping.
+    function getPlacementViewport(clientHeight) {
+        const scroller = scrollerRef.value
+        const current = anchor.value
+        if (!current || !scroller) return null
+        const stageHeight = scroller.$el?.closest?.('.chat-stage')?.clientHeight
+        if (!stageHeight) return null
+        if (placementViewport?.seq !== current.seq || placementViewport.stageHeight !== stageHeight) {
+            const height = clientHeight ?? scroller.getScrollState().clientHeight
+            if (!height) return null
+            placementViewport = { seq: current.seq, stageHeight, height }
+        }
+        return placementViewport
+    }
+
     function targetNow() {
         const scroller = scrollerRef.value
         const row = anchorRow.value
         if (!scroller || !row) return null
+        const { clientHeight, scrollTop } = scroller.getScrollState()
+        if (!clientHeight) return null
+        const viewport = getPlacementViewport(clientHeight)
         if (assistantPosition?.seq === anchor.value.seq && assistantPosition.key === row.key
-            && assistantPosition.stageHeight === scroller.$el?.closest('.chat-stage')?.clientHeight) {
+            && assistantPosition.stageHeight === viewport?.stageHeight) {
             // Only the activity footer changed. The assistant text follow handles it.
             return Math.max(0, row.top + assistantPosition.offset)
         }
-        return sendTarget(scroller, row)
+        return sendTarget(scroller, row, viewport?.height ?? clientHeight, scrollTop)
     }
 
     function rememberAssistantPosition() {
@@ -319,6 +338,7 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
 
     return {
         anchor,
+        getPlacementViewport,
         tailHeight,
         tailContentBelow,
         apply,

@@ -11,7 +11,8 @@ export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemRe
     const budget = computed(previous => {
         if (!enabled.value) return null
         const height = scrollerRef.value?.observedClientHeight
-        return height > 0 ? anchoredClampPx(height) : previous ?? null
+        if (!(height > 0)) return previous ?? null
+        return anchoredClampPx(sendAnchor.getPlacementViewport()?.height ?? height)
     })
 
     function budgetFor(item) {

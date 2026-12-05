@@ -6,7 +6,7 @@ import { useUserMessageClamp } from './useUserMessageClamp.js'
 
 const userItem = { kind: 'user_message' }
 
-function setup(readingRow) {
+function setup(readingRow, getPlacementViewport = () => null) {
     const enabled = ref(true)
     const height = ref(400)
     const writes = []
@@ -26,7 +26,7 @@ function setup(readingRow) {
         setScrollTop(top) { writes.push(top); scrollTop = top },
     }
     const clamp = useUserMessageClamp({
-        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { releasePlacement() {}, writeKeepingApplied: write => write() },
+        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { getPlacementViewport, releasePlacement() {}, writeKeepingApplied: write => write() },
         onItemResized() {}, readingRow,
     })
     const payload = {
@@ -65,6 +65,17 @@ test('a keyboard resize keeps text at the reading offset in a collapsed message'
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 8 }), 50)
     readingRow.value = null
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 50)
+})
+
+test('activity disappearing cannot reveal extra lines above the first streamed text', () => {
+    const placement = ref({ height: 400 })
+    const { clamp, height } = setup(undefined, () => placement.value)
+    assert.equal(clamp.budgetFor(userItem), 200)
+    height.value = 480
+    assert.equal(clamp.budgetFor(userItem), 200)
+    placement.value = { height: 720 } // The keyboard closes.
+    height.value = 720
+    assert.equal(clamp.budgetFor(userItem), 360)
 })
 
 test('expansion is local to the row and follows an optimistic replacement', async () => {

@@ -173,6 +173,44 @@ test('a visible response stays still through activity resizes and follows keyboa
     assert.equal(env.s.scrollTop, 670)
 })
 
+test('activity cannot recenter the send when the first streamed row appears', async () => {
+    const env = setup({ anchor: anchorAt(2), scroller: { total: 1100, positions: layout([[1, 1000], [2, 100]]) } })
+    const stage = { clientHeight: 640 } // 600px of messages, 40px of activity
+    env.scroller.$el = { closest: () => stage, querySelector: () => null }
+    await env.sa.apply()
+    assert.equal(env.s.scrollTop, 800)
+
+    const snapshot = env.sa.captureRows(rowsOf(env.s.positions))
+    env.s.positions = layout([[1, 1000], [2, 100], [-1000, 40]])
+    env.s.total = 1140
+    env.s.clientHeight = 640 // The DOM changes before ResizeObserver fires.
+    env.sa.restoreRows(snapshot, rowsOf(env.s.positions))
+    assert.equal(env.s.scrollTop, 800)
+    env.s.viewportHeight = 640
+    await nextTick()
+    assert.equal(env.s.scrollTop, 800)
+
+    env.s.clientHeight = env.s.viewportHeight = 560 // Activity returns with two lines.
+    await nextTick()
+    assert.equal(env.s.scrollTop, 800)
+    stage.clientHeight = 840 // The keyboard closes with both lines visible.
+    env.s.clientHeight = env.s.viewportHeight = 760
+    await nextTick()
+    assert.equal(env.s.scrollTop, 720)
+
+    env.s.clientHeight = env.s.viewportHeight = 840
+    env.s.positions = layout([[1, 1000], [2, 120], [-1000, 40]]) // Late attachment measurement.
+    env.s.total = 1160
+    await nextTick()
+    assert.equal(env.s.scrollTop, 740)
+
+    env.store.localState.sendAnchors[SID] = anchorAt(3, { seq: 2 })
+    env.s.positions = layout([[1, 1000], [2, 120], [4, 40], [3, 80]])
+    env.s.total = 1240
+    await env.sa.apply()
+    assert.equal(env.s.scrollTop, 820) // The next send uses the current 840px.
+})
+
 test('apply returns missing when the row is missing, hidden when the scroller is hidden, and always clears isApplying', async () => {
     assert.equal(await setup().sa.apply(), 'missing') // no anchor
     const missing = setup({ anchor: anchorAt(-2001), scroller: { positions: layout([[1, 1500]]) } })
