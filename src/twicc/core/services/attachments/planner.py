@@ -323,7 +323,8 @@ def validate_attachment_frame(payload: dict) -> tuple[AttachmentRef, ...]:
         return ()
     if any(payload.get(field) for field in _LEGACY_FIELDS):
         raise AttachmentError(ERROR_INVALID_ATTACHMENTS, ui_message_text("attachments cannot be combined with images or documents", 'backend.attachments.legacy_conflict'))
-    refs: list[AttachmentRef] = []
+    # Dict keys preserve composer order and give each ref a constant-time duplicate check.
+    refs: dict[AttachmentRef, None] = {}
     for item in raw:
         if not isinstance(item, dict):
             raise AttachmentError(ERROR_INVALID_ATTACHMENTS, ui_message_text("Each attachment must be an object", 'backend.attachments.object_required'))
@@ -333,5 +334,5 @@ def validate_attachment_frame(payload: dict) -> tuple[AttachmentRef, ...]:
             raise AttachmentError(ERROR_INVALID_ATTACHMENTS, str(exc)) from None
         if ref in refs:
             raise AttachmentError(ERROR_INVALID_ATTACHMENTS, ui_message_text("The same attachment is listed twice", 'backend.attachments.duplicate'))
-        refs.append(ref)
+        refs[ref] = None
     return tuple(refs)

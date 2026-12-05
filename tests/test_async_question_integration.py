@@ -246,7 +246,7 @@ def test_recorded_questions_hydrate_and_send_partial_answers_text_and_attachment
         "session_id": harness.session.id, "project_id": harness.session.project_id, "request_id": "send-1",
         "text": "Limit the tooltip width to 24rem.", "async_questions": structured(ready), "images": [image],
         "send_origin": "internal", "permission_mode": "yolo",
-    }))
+    }, ()))
     consumer.send_json.assert_awaited_once_with({"type": "send_ack", "request_id": "send-1",
                                                 "session_id": harness.session.id})
     harness.thread.turn_with_policy.assert_awaited_once()

@@ -332,7 +332,7 @@ async def test_uncertain_empty_session_rejects_later_sends_until_reconciled(live
     browser = WSConsumer()
     browser.send_json = AsyncMock()
     browser._send_message_in_lane = AsyncMock()
-    await browser._run_send_message("s", {"request_id": "later"})
+    await browser._run_send_message("s", {"request_id": "later"}, ())
     assert browser.send_json.await_args.args[0]["code"] == "move_location_unconfirmed"
     browser._send_message_in_lane.assert_not_awaited()
     result = await send_message_from_drop_payload({"session_id": "s", "text": "later"})
@@ -347,7 +347,7 @@ async def test_uncertain_empty_session_rejects_later_sends_until_reconciled(live
     assert not await gate.confirm_location(retry, "source", policy_confirmed=True)
     assert await gate.confirm_location(retry, "destination", policy_confirmed=True)
     await gate.finish(retry, "success")
-    await browser._run_send_message("s", {"request_id": "later"})
+    await browser._run_send_message("s", {"request_id": "later"}, ())
     browser._send_message_in_lane.assert_awaited_once()
 
 
@@ -404,7 +404,7 @@ async def test_websocket_goal_command_supersedes_pause_before_finish(live, comma
     await gate.finish(move, "success")
     await asyncio.sleep(.01)
     agent.resume_move_goal.assert_not_awaited()
-    ws._send_message_in_lane.assert_awaited_once_with("s", body)
+    ws._send_message_in_lane.assert_awaited_once_with("s", body, ())
 
 
 @pytest.mark.asyncio
@@ -707,7 +707,7 @@ async def test_retained_browser_sends_notify_only_the_sender_before_chat(live, m
     monkeypatch.setattr(gate, "_project", AsyncMock(return_value="source"))
     delivered = []
 
-    async def deliver_message(_, content):
+    async def deliver_message(_, content, attachment_refs):
         delivered.append(content["request_id"])
         assert gate.browser_send_state(session, content["request_id"]) == "delivering"
         await sender.send_json({"type": "send_ack", "request_id": content["request_id"]})
@@ -716,7 +716,7 @@ async def test_retained_browser_sends_notify_only_the_sender_before_chat(live, m
 
     def submit(request):
         body = {"session_id": session, "request_id": request, "text": "identical"}
-        return asyncio.create_task(sender._run_send_message(session, body))
+        return asyncio.create_task(sender._run_send_message(session, body, ()))
 
     await submit("ordinary")
     assert frames[sender] == [{"type": "send_ack", "request_id": "ordinary"}]
@@ -780,7 +780,7 @@ async def test_sender_resumes_held_requests_and_exact_ack(live, monkeypatch, rec
         await ws.receive_json({"type": "resume_browser_sends", "sender": key})
         return frames[ws][-1]
 
-    async def admit(_, content):
+    async def admit(_, content, attachment_refs):
         request = content["request_id"]
         delivered.append(request)
         gate.remember_browser_ack(session, request)
@@ -791,7 +791,7 @@ async def test_sender_resumes_held_requests_and_exact_ack(live, monkeypatch, rec
     original._send_message_in_lane = admit
     assert (await resume(original, sender))["sends"] == []
     move = gate.reserve(session, "move", destination_project_id="destination")
-    tasks = [asyncio.create_task(original._run_send_message(session, {"request_id": i, "text": "same"}))
+    tasks = [asyncio.create_task(original._run_send_message(session, {"request_id": i, "text": "same"}, ()))
              for i in ("one", "two")]
     closed.add(original)
     try:

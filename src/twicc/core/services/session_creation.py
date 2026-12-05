@@ -33,6 +33,7 @@ from twicc.core.services.attachments import lifecycle as attachment_lifecycle
 from twicc.core.services.attachments import planner as attachment_planner
 from twicc.core.services.attachments import target as plan_target
 from twicc.core.services.attachments.staging import AttachmentError
+from twicc.core.services.attachments.types import AttachmentRef
 from twicc.core.enums import Provider
 from twicc.pending_agent_settings import set_pending_agent_settings
 from twicc.pending_session_attributes import set_pending_session_attributes
@@ -96,24 +97,31 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
 async def create_session_from_payload(
     payload: dict, *, allow_hybrid: bool = False, allow_ephemeral: bool = False,
     ephemeral_admission=None, release_refs_on_outcome: bool = False,
+    validated_attachment_refs: tuple[AttachmentRef, ...] | None = None,
 ) -> SessionCreationResult:
     """Create a session; with ``release_refs_on_outcome`` (drop-request callers), release the refs.
 
     The WS handler never passes ``release_refs_on_outcome``: it owns its refs with the phase 1
-    rules (release on delivery only, so the browser can retry a failure).
+    rules (release on delivery only, so the browser can retry a failure). It passes
+    the references validated at frame receipt separately from the raw payload.
     """
-    owned_refs = attachment_drop.refs_to_release(payload) if release_refs_on_outcome else ()
+    owned_refs = ()
+    if release_refs_on_outcome:
+        owned_refs = (validated_attachment_refs if validated_attachment_refs is not None
+                      else attachment_drop.refs_to_release(payload))
     try:
         return await _admit_and_create(
             payload, allow_hybrid=allow_hybrid, allow_ephemeral=allow_ephemeral,
-            ephemeral_admission=ephemeral_admission,
+            ephemeral_admission=ephemeral_admission, validated_attachment_refs=validated_attachment_refs,
         )
     finally:
-        attachment_lifecycle.delivery_release(owned_refs)()
+        if owned_refs:
+            attachment_lifecycle.delivery_release(owned_refs)()
 
 
 async def _admit_and_create(
     payload: dict, *, allow_hybrid: bool, allow_ephemeral: bool, ephemeral_admission,
+    validated_attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Admit ephemeral creation before any asynchronous operation or buffer write."""
     session_id = payload.get("session_id")
@@ -141,6 +149,7 @@ async def _admit_and_create(
                 )])
         result = await _create_session_from_payload(
             payload, allow_hybrid=allow_hybrid, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
+            attachment_refs=validated_attachment_refs,
         )
         return result
     finally:
@@ -152,6 +161,7 @@ async def _admit_and_create(
 
 async def _create_session_from_payload(
     payload: dict, *, allow_hybrid: bool = False, ephemeral: bool = False, ephemeral_admission=None,
+    attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Create a new session from a normalised payload.
 
@@ -238,10 +248,11 @@ async def _create_session_from_payload(
     layout = payload.get("layout")
 
     errors: list[SessionCreationError] = []
-    try:
-        attachment_refs = attachment_planner.validate_attachment_frame(payload)
-    except AttachmentError as e:
-        return SessionCreationResult(False, None, None, None, [SessionCreationError("attachments", e.code, attachment_drop.message_with_names(e))])
+    if attachment_refs is None:
+        try:
+            attachment_refs = attachment_planner.validate_attachment_frame(payload)
+        except AttachmentError as e:
+            return SessionCreationResult(False, None, None, None, [SessionCreationError("attachments", e.code, attachment_drop.message_with_names(e))])
     if not session_id:
         errors.append(SessionCreationError("session_id", "missing", ui_message_text("session_id is required", 'backend.sessions.id_required')))
     if not project_id:

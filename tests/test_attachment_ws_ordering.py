@@ -67,7 +67,7 @@ class FakePlanner:
         for gate in self.gates.values():
             gate.set()
 
-    async def __call__(self, content: dict, *, ephemeral_admission=None) -> bool:
+    async def __call__(self, content: dict, attachment_refs, *, ephemeral_admission=None) -> bool:
         name = content["text"]
         self.started[name].set()
         if self.on_admitted is not None:
@@ -397,8 +397,8 @@ def test_transport_keeps_dispatching_and_disconnect_never_cancels_an_admitted_se
     async def scenario():
         planner = FakePlanner("first")
 
-        async def admitted(self, content, *, ephemeral_admission=None):
-            return await planner(content, ephemeral_admission=ephemeral_admission)
+        async def admitted(self, content, attachment_refs, *, ephemeral_admission=None):
+            return await planner(content, attachment_refs, ephemeral_admission=ephemeral_admission)
 
         unrelated_frame_handled = asyncio.Event()
         outgoing_broadcast_sent = asyncio.Event()

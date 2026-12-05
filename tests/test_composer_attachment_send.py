@@ -318,7 +318,10 @@ def _errors(frames):
 
 @pytest.mark.django_db(transaction=True)
 def test_delivered_send_acks_first_then_releases_its_refs(ws):
-    asyncio.run(ws.send(ws.frame()))
+    frame = ws.frame()
+    with patch.object(planner, "validate_attachment_frame", wraps=planner.validate_attachment_frame) as validate:
+        asyncio.run(ws.send(frame))
+    validate.assert_called_once_with(frame)
 
     assert ws.frames == [{"type": "send_ack", "request_id": REQUEST_ID, "session_id": SESSION_ID}]
     assert ws.released == [REFS]
@@ -557,7 +560,8 @@ def test_new_session_passes_its_refs_to_the_trusted_service_and_releases(ws, mon
 
     assert "allow_attachments" not in create.await_args.kwargs
     assert "release_refs_on_outcome" not in create.await_args.kwargs
-    assert create.await_args.args[0]["attachments"] == WIRE_REFS
+    assert "attachments" not in create.await_args.args[0]
+    assert create.await_args.kwargs["validated_attachment_refs"] == REFS
     assert _acks(ws.frames) == [{"type": "send_ack", "request_id": REQUEST_ID, "session_id": SESSION_ID}]
     assert ws.released == [REFS]
 
@@ -637,6 +641,18 @@ def creation(monkeypatch, tmp_path):
     yield h
     for store in (pending_titles, pending_settings, pending_attributes):
         store.pop(SESSION_ID, None)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("wire_refs", [WIRE_REFS, []])
+def test_websocket_creation_validates_refs_only_at_receipt(ws, creation, monkeypatch, wire_refs):
+    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", AsyncMock(return_value=None))
+    frame = ws.frame(provider="claude_code", attachments=wire_refs)
+    with patch.object(planner, "validate_attachment_frame", wraps=planner.validate_attachment_frame) as validate:
+        asyncio.run(ws.send(frame))
+    validate.assert_called_once_with(frame)
+    assert _acks(ws.frames) == [{"type": "send_ack", "request_id": REQUEST_ID, "session_id": SESSION_ID}]
+    assert [refs for refs, _, _ in creation.plan_calls] == ([REFS] if wire_refs else [])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1044,22 +1060,26 @@ def test_move_failure_reconnect_and_retry_delivers_original_refs_once(ws, monkey
     async def scenario():
         move = gate.reserve(SESSION_ID, "move", destination_project_id="destination")
         frame = ws.frame(request_id="reconnecting-request")
-        await ws.consumer._handle_send_message(frame)
+        with patch.object(gate, "dispatch", wraps=gate.dispatch) as dispatch:
+            await ws.consumer._handle_send_message(frame)
+        held_refs = dispatch.call_args.kwargs["refs"]
+        assert held_refs == REFS
         await gate.finish(move, "failed")
         held, = gate.held_sends(SESSION_ID)
         assert held["request_id"] == frame["request_id"]
         reconnect = WSConsumer()
         reconnect.send_json = AsyncMock()
-        await reconnect._run_send_message(SESSION_ID, frame)
+        await reconnect._run_send_message(SESSION_ID, frame, REFS)
         assert reconnect.send_json.await_args.args[0]["code"] == "move_send_retained"
         assert not ws.frames and not ws.plan_calls and not ws.released
         retry = gate.reserve(SESSION_ID, "retry", destination_project_id="destination")
         assert await gate.wait_until_movable(retry) is None
         await gate.finish(retry, "success")
         await _drain()
-        await reconnect._run_send_message(SESSION_ID, frame)
+        await reconnect._run_send_message(SESSION_ID, frame, REFS)
         assert reconnect.send_json.await_args.args[0]["type"] == "send_ack"
         assert len(ws.manager.calls) == 1
+        assert ws.plan_calls[0][0] is held_refs
         assert ws.manager.calls[0].kwargs["attachment_plan"] == _plan()
         assert ws.released == [REFS]
         lookup.assert_awaited_once_with("destination")

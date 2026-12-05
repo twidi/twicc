@@ -46,6 +46,7 @@ from twicc.core.services.attachments import lifecycle as attachment_lifecycle
 from twicc.core.services.attachments import planner as attachment_planner
 from twicc.core.services.attachments.staging import AttachmentError
 from twicc.core.services.attachments.target import resolve_existing_session_plan_target
+from twicc.core.services.attachments.types import AttachmentRef
 from twicc.core.services.session_creation import create_session_from_payload
 from twicc.core.services.title_suggestion import requested_title_model, suggest_title
 from twicc.agent import ephemeral as ephemeral_runs
@@ -1201,7 +1202,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             return
         # Composer refs: shape only (no disk access), answered at once (spec §6.6, §8).
         try:
-            attachment_planner.validate_attachment_frame(content)
+            attachment_refs = attachment_planner.validate_attachment_frame(content)
         except AttachmentError as exc:
             frame = {"type": "error", "code": exc.code, "message": _exception_message(exc), "session_id": session_id}
             if request_id := content.get("request_id"):
@@ -1222,20 +1223,20 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             await self.send_json(frame)
             return
         _spawn_detached(
-            self._run_send_message(session_id, content),
+            self._run_send_message(session_id, content, attachment_refs),
             label=f"send_message({session_id})",
         )
 
-    def _run_send_message(self, session_id: str, content: dict):
+    def _run_send_message(self, session_id: str, content: dict, attachment_refs: tuple[AttachmentRef, ...]):
         """Run one admitted send while holding the session's lane."""
         request_id = content.get("request_id")
         if session_move_gate.browser_acknowledged(session_id, request_id):
             return self.send_json({"type": "send_ack", "session_id": session_id, "request_id": request_id})
         try:
             return session_move_gate.dispatch(
-                session_id, lambda: self._send_message_in_lane(session_id, content),
+                session_id, lambda: self._send_message_in_lane(session_id, content, attachment_refs),
                 origin="browser", request_id=request_id, text=content.get("text"),
-                refs=attachment_planner.validate_attachment_frame(content),
+                refs=attachment_refs,
                 on_retained=self._notify_move_send_retained,
                 browser_sender=self._browser_sender,
             )
@@ -1251,7 +1252,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 "session_id": session_id, "request_id": request_id,
             })
 
-    async def _send_message_in_lane(self, session_id: str, content: dict) -> None:
+    async def _send_message_in_lane(
+        self, session_id: str, content: dict, attachment_refs: tuple[AttachmentRef, ...],
+    ) -> None:
         """Reserve ephemeral admission before the first asynchronous lookup."""
         admission = None
         try:
@@ -1269,11 +1272,13 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             return
         delivered = False
         try:
-            delivered = await self._handle_send_message_admitted(content, ephemeral_admission=admission)
+            delivered = await self._handle_send_message_admitted(content, attachment_refs, ephemeral_admission=admission)
         finally:
             await ephemeral_runs.finish(admission, failed=not delivered)
 
-    async def _handle_send_message_admitted(self, content: dict, *, ephemeral_admission=None) -> bool | None:
+    async def _handle_send_message_admitted(
+        self, content: dict, attachment_refs: tuple[AttachmentRef, ...], *, ephemeral_admission=None,
+    ) -> bool | None:
         """Handle send_message request from client.
 
         Expected content format:
@@ -1312,12 +1317,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         # frontend can match an error to the exact send it made (and run its
         # recovery flow: restore the draft, drop the optimistic message).
         request_id = content.get("request_id")
-        # Composer refs, already shape-checked inline by ``_handle_send_message``
-        # (re-read here: pure, and it keeps direct callers of this method safe).
-        try:
-            attachment_refs = attachment_planner.validate_attachment_frame(content)
-        except AttachmentError:
-            attachment_refs = None
 
         async def send_error(message: str, *, code: str, **extra) -> None:
             frame: dict = {"type": "error", "code": code, "message": message, **extra}
@@ -1326,10 +1325,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             if session_id:
                 frame["session_id"] = session_id
             await self.send_json(frame)
-
-        if attachment_refs is None:
-            await send_error(ui_message_text("Invalid attachments", 'backend.websocket.invalid_attachments'), code=attachment_planner.ERROR_INVALID_ATTACHMENTS)
-            return
 
         # Validate required fields (text is allowed to be empty for settings-only updates)
         if not session_id or not project_id:
@@ -1582,15 +1577,12 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     # (drop-request files, CLI) keeps the default False.
                     "hybrid": bool(content.get("hybrid")),
                     "ephemeral": bool(content.get("ephemeral")),
-                    # Composer refs, planned by the service. The WS path keeps owning
-                    # them (phase 1 rules: released on delivery only, below).
-                    "attachments": [ref._asdict() for ref in attachment_refs],
                     **agent_settings_kwargs_from_frontend_payload(content),
                 }
 
                 result = await create_session_from_payload(
                     payload, allow_hybrid=True, allow_ephemeral=True,
-                    ephemeral_admission=ephemeral_admission,
+                    ephemeral_admission=ephemeral_admission, validated_attachment_refs=attachment_refs,
                 )
                 if not result.success:
                     # Translate the first error to the WS-specific error frame shape.

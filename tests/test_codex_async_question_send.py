@@ -592,7 +592,7 @@ def test_ws_rejects_structured_fields_on_draft_and_other_provider(harness, monke
                 "text": "next",
                 "request_id": "browser-1",
                 "async_questions": response(),
-            }
+            }, (),
         )
     )
     frame = consumer.send_json.await_args.args[0]
@@ -626,7 +626,7 @@ def test_ws_answer_only_passes_raw_text_and_trusted_origin(harness, monkeypatch)
                     "request_id": "browser-1",
                     "async_questions": response(),
                     "send_origin": "agent",
-                }
+                }, (),
             )
             return consumer
 

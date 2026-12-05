@@ -32,7 +32,7 @@ def test_each_frame_runs_with_the_ui_origin_and_restores_the_carrier(monkeypatch
 def test_a_detached_task_spawned_by_a_frame_inherits_the_ui_origin(monkeypatch):
     seen = []
 
-    async def probe(self, session_id, content):
+    async def probe(self, session_id, content, attachment_refs):
         seen.append(current_origin())
 
     monkeypatch.setattr(WSConsumer, "_run_send_message", probe)

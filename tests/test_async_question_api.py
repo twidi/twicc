@@ -337,7 +337,7 @@ def test_browser_settings_only_updates_publish_once(monkeypatch, ready_session, 
     run_with_direct_writes(lambda: consumer._handle_send_message_admitted({
         "session_id": ready_session.id, "project_id": ready_session.project_id,
         "text": "", "request_id": "settings", "question_widget": False,
-    }))
+    }, ()))
     assert updates(layer) == []
     ready_session.refresh_from_db()
     assert ready_session.question_widget is False
