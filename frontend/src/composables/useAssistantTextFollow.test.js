@@ -37,7 +37,14 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
                 const row = scroller.positions.find(pos => pos.key === key)
                 if (!row) return null
                 const top = 40 + row.top - state.scrollTop
-                return { querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ top, bottom: top + row.height }) }
+                return {
+                    querySelector(selector) {
+                        if (selector !== ':scope > .message-timestamp' || !row.timestampHeight) return null
+                        return { getBoundingClientRect: () => ({ bottom: top + row.height + row.timestampHeight }) }
+                    },
+                    querySelectorAll: () => [],
+                    getBoundingClientRect: () => ({ top, bottom: top + row.height }),
+                }
             },
         },
     }
@@ -87,6 +94,30 @@ test('follows growing text by the overflow, stops at its start and follows the n
     v.rows.value = [...v.rows.value, text(4)]
     await flush()
     assert.deepEqual(v.writes, [520, 540, 700, 1100])
+})
+
+test('reveals the timestamp that appears when a short stream becomes a confirmed row', async t => {
+    const v = fixture(t)
+    const live = { ...text(-1000), syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind }
+    setParsedContent(live, { message: { content: [{ type: 'text', text: 'Short reply' }] } })
+    v.scroller.positions.push({ key: live.lineNum, top: 700, height: 190 })
+    v.rows.value = [user, live]
+    await flush()
+    assert.deepEqual(v.writes, [])
+
+    Object.assign(v.scroller.positions[1], { height: 190, timestampHeight: 25 })
+    v.follow.onRowsRetired([{ streamingLineNum: live.lineNum, realLineNum: 2 }])
+    v.rows.value = [user, text(2)]
+    await flush()
+    assert.deepEqual(v.writes, [515])
+})
+
+test('uses the text alone when including the timestamp would exceed the viewport', async t => {
+    const v = fixture(t)
+    Object.assign(v.scroller.positions[1], { height: 390, timestampHeight: 25 })
+    v.rows.value = [user, text(2)]
+    await flush()
+    assert.deepEqual(v.writes, [690])
 })
 
 test('manual scrolling postpones the latest block for 20 seconds after the last movement', async t => {

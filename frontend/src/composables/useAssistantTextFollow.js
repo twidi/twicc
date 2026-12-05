@@ -21,8 +21,11 @@ function rowBounds(scroller, key, state, text = false) {
         const first = plan || elements[0] || bubble
         const last = plan || elements[elements.length - 1] || bubble
         const origin = state.scrollTop - container.getBoundingClientRect().top - container.clientTop
+        const timestamp = text && bubble.querySelector(':scope > .message-timestamp')
         return { top: origin + first.getBoundingClientRect().top,
-            bottom: origin + last.getBoundingClientRect().bottom, measured: true, element: last }
+            bottom: origin + last.getBoundingClientRect().bottom,
+            timestampBottom: timestamp ? origin + timestamp.getBoundingClientRect().bottom : null,
+            measured: true, element: last }
     }
     const row = scroller.positions?.findLast(position => position.key === key)
     return row ? { top: row.top, bottom: row.top + row.height, measured: false } : null
@@ -202,23 +205,28 @@ export function useAssistantTextFollow({
         const last = block.first === block.last ? first : rowBounds(scroller, block.last, state, true)
         if (!first || !last) return
         observeText(current, last.element)
+        const limit = pinPosition(scroller, first.top)
+        // Include the rendered timestamp only if it can fit without
+        // scrolling past the first-line limit.
+        const bottom = last.timestampBottom != null && last.timestampBottom <= limit + state.clientHeight
+            ? Math.max(last.bottom, last.timestampBottom)
+            : last.bottom
         // Moving an unchanged block (e.g. opening a tool above it) is not new
         // text. A virtual scroll correction after our write can still need a retry.
         const seen = current.seen
         if (seen && seen.first === block.first && seen.last === block.last && seen.streamId === block.streamId
-            && Math.abs((last.bottom - first.top) - seen.height) < 1
+            && Math.abs((bottom - first.top) - seen.height) < 1
             && !current.reopened && seen.measured === (first.measured && last.measured)
             && (seen.manualAt !== current.lastManualAt || Math.abs(state.scrollTop - seen.scrollTop) < 1)) return
         if (last.measured && last.bottom <= last.top) return
-        const limit = pinPosition(scroller, first.top)
-        const top = textFollowTop(state, limit, last.bottom, current.reopened && current.lastManualAt === null)
+        const top = textFollowTop(state, limit, bottom, current.reopened && current.lastManualAt === null)
         if (Math.abs(top - state.scrollTop) > 0.5) scroller.setScrollTop(top)
         const actualTop = scroller.getScrollState().scrollTop
         // Virtual rows can initially have estimated heights. Settle again once
         // they mount instead of declaring the first line pinned on an estimate.
         const measured = first.measured && last.measured
         if (Math.abs(actualTop - top) > 1) return
-        current.seen = { ...block, height: last.bottom - first.top, measured,
+        current.seen = { ...block, height: bottom - first.top, measured,
             scrollTop: actualTop, manualAt: current.lastManualAt }
         if (first.measured && last.bottom - limit >= state.clientHeight - 1 && actualTop >= limit - 1) {
             const keepTop = actualTop <= limit + 1 || current.lastManualAt === null
