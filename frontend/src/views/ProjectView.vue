@@ -3002,20 +3002,28 @@ div.sidebar-header.sidebar-header--list-has-items.sidebar-header--list-has-items
 }
 
 
-/* The button label shrinks in two steps as the sidebar narrows: "New session", then "Session",
-   then the icon alone. The thresholds are the sidebar's width (the size container). Split button
-   at 16px (measured): 175px / 143px, i.e. 10.94rem / 8.94rem. The thresholds are
-   that plus the 0.5rem left gutter and the scrollbar (7px measured, wider on some platforms),
-   minus 0.5rem: at the limit the button may nibble into the gutter, never the sidebar's edge. */
+/* Use the short label as the sidebar narrows, then show only the icon. */
 .new-session-label-short {
     display: none;
 }
 
-@container sidebar (width <= 12rem) {
-    .new-session-label-full {
+/* At a 16px root size, the widest split button is about 205px with the French
+   full label and 145px with the English or French short label. The 14rem and
+   10rem thresholds leave room for the scrollbar. */
+@container sidebar (width <= 14rem) {
+    :where(.new-session-split-button) .new-session-label-full {
         display: none;
     }
-    .new-session-label-short {
+    :where(.new-session-split-button) .new-session-label-short {
+        display: inline;
+    }
+}
+
+@container sidebar (width <= 12rem) {
+    :where(.new-session-dropdown) .new-session-label-full {
+        display: none;
+    }
+    :where(.new-session-dropdown) .new-session-label-short {
         display: inline;
     }
 }
