@@ -1345,8 +1345,15 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         # Resolve the provider that owns this session: an existing session's
         # provider is authoritative; for a brand new session, the front must
         # tell us via the ``provider`` field in the payload.
+        switch_to_hybrid = content.get("switch_to_hybrid") is True
+        ticket = session_move_gate.current_ticket(session_id)
+        release_project = ticket.expected_project if ticket else None
         existing_provider = await get_session_provider(session_id)
         exists = existing_provider is not None
+        if switch_to_hybrid and not exists:
+            await send_error(ui_message_text(f"Session {session_id} not found", "backend.websocket.session_missing",
+                                             {"session_id": session_id}), code="session_not_found")
+            return
         if exists and ephemeral_admission is not None and ephemeral_admission.ephemeral:
             try:
                 await ephemeral_runs.finish(ephemeral_admission, failed=True)
@@ -1358,6 +1365,10 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             if ephemeral_admission is not None:
                 ephemeral_runs.release(ephemeral_admission)
             row_project_id = await sync_to_async(get_session_project_id)(session_id)
+            if switch_to_hybrid and release_project and row_project_id != release_project:
+                await send_error(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
+                                 code="move_changed")
+                return
             if row_project_id is not None:
                 project_id = row_project_id
             try:
@@ -1461,6 +1472,12 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         try:
             if exists:
                 session_move_gate.before_provider_admission(session_id)
+                if switch_to_hybrid and await self._needs_hybrid_switch(session_id, project_id):
+                    session_move_gate.before_provider_admission(session_id)
+                    # The kill starts the paired operation. A later move must wait through its send.
+                    if ticket:
+                        ticket.retryable = False
+                    await self._switch_hybrid_in_lane(session_id, project_id)
                 # Save all session settings to DB in one query.
                 # Values are null (use global default) or explicit (forced).
                 from twicc.core.models import Session
@@ -1527,6 +1544,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                         manager, session_id, provider, effective_agent_settings, cwd, text, attachment_refs,
                     )
 
+                if switch_to_hybrid and await sync_to_async(get_session_project_id)(session_id) != project_id:
+                    raise SendDeliveryError(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
+                                            code="move_changed")
                 # Session exists: send message to it
                 session_move_gate.before_provider_admission(session_id)
                 delivered = await manager.send_to_session(
@@ -1669,94 +1689,69 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             raise error from exc
 
     async def _handle_set_session_hybrid(self, content: dict) -> None:
-        """Switch an existing session to hybrid CLI mode (one-way).
+        """Apply the standalone UI switch. A paired switch runs inside its message's admission."""
+        session_id = content.get("session_id")
+        try:
+            if not await self._needs_hybrid_switch(session_id):
+                return
+            ticket = session_move_gate.new_ticket(session_id, "hybrid_switch")
+        except session_move_gate.GateError as exc:
+            await self.send_json({
+                "type": "error", "code": exc.code, "session_id": session_id, "request_id": content.get("request_id"),
+                "message": ui_message_text("Confirm the session location before sending again.",
+                                           "backend.websocket.moveLocationUnconfirmed"),
+            })
+            return
+        except SendDeliveryError as exc:
+            await self.send_json({"type": "error", "code": exc.code, "session_id": session_id,
+                                  "request_id": content.get("request_id"), "message": _exception_message(exc)})
+            return
+        _spawn_detached(self._run_switch_hybrid(session_id, ticket), label=f"switch_hybrid({session_id})")
 
-        Human-only and UI-only: this WS handler is the single place the flag
-        can be flipped on an existing session (drafts go through the
-        ``send_message`` payload + ``allow_hybrid``). There is deliberately
-        no payload field to set it back to False — a session resumed by the
-        CLI can never go back to the SDK.
-        """
+    @staticmethod
+    async def _needs_hybrid_switch(session_id, expected_project=None):
         from twicc.core.models import Session, SessionType
 
         if not settings.CLAUDE_HYBRID_ENABLED:
-            await self.send_json({
-                "type": "error",
-                "message": ui_message_text("Hybrid mode is disabled on this server", 'backend.websocket.hybrid_disabled'),
-            })
-            return
-
-        session_id = content.get("session_id")
+            raise SendDeliveryError(ui_message_text("Hybrid mode is disabled on this server",
+                                                    "backend.websocket.hybrid_disabled"))
         if not session_id:
-            await self.send_json({
-                "type": "error",
-                "message": ui_message_text("set_session_hybrid requires session_id", 'backend.websocket.hybrid_session_required'),
-            })
-            return
-
+            raise SendDeliveryError(ui_message_text("set_session_hybrid requires session_id",
+                                                    "backend.websocket.hybrid_session_required"))
         session = await sync_to_async(Session.objects.filter(id=session_id).first)()
         if session is None:
-            await self.send_json({
-                "type": "error",
-                "message": ui_message_text(f"Session {session_id} not found", 'backend.websocket.session_missing', {"session_id": session_id}),
-            })
-            return
-        if session.hybrid:
-            return  # Already hybrid — idempotent no-op.
-        if (
-            session.provider != Provider.CLAUDE_CODE.value
-            or session.type != SessionType.SESSION
-            or session.hidden
-        ):
-            await self.send_json({
-                "type": "error",
-                "message": ui_message_text("Hybrid mode is only available for visible top-level Claude Code sessions", 'backend.websocket.hybrid_visible_session'),
-            })
-            return
-        # A top-level row: the rule reads no other row.
+            raise SendDeliveryError(ui_message_text(f"Session {session_id} not found", "backend.websocket.session_missing",
+                                                    {"session_id": session_id}))
+        if expected_project and (session.project_id != expected_project or session.stale):
+            raise SendDeliveryError(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
+                                    code="move_changed")
+        if session.provider != Provider.CLAUDE_CODE.value or session.type != SessionType.SESSION or session.hidden:
+            raise SendDeliveryError(ui_message_text("Hybrid mode is only available for visible top-level Claude Code sessions",
+                                                    "backend.websocket.hybrid_visible_session"))
         if (reason := session_unavailable_reason(session)) is not None:
-            await self.send_json({
-                "type": "error", "code": SESSION_UNAVAILABLE, "message": unavailable_message(session_id, reason),
-            })
-            return
-
-        # A live SDK agent cannot survive the switch (the CLI will own the session
-        # from now on) — kill it first, then flip the flag. Detached: the kill
-        # holds the manager grace window for up to ~30s, and the whole tail must
-        # stay ordered (kill → DB → broadcast), so run it off the receive loop to
-        # avoid freezing this consumer (no heartbeat → the WS would drop).
-        # The task is created before this handler returns, so before the task of
-        # any ``send_message`` frame that follows: it joins the session's send
-        # lane first (see ``_run_switch_hybrid``).
-        _spawn_detached(
-            self._run_switch_hybrid(session_id, session_move_gate.new_ticket(session_id, "hybrid_switch")),
-            label=f"switch_hybrid({session_id})",
-        )
+            raise SendDeliveryError(unavailable_message(session_id, reason), code=SESSION_UNAVAILABLE)
+        return not session.hybrid
 
     async def _run_switch_hybrid(self, session_id: str, ticket=None) -> None:
-        """Kill the SDK agent, mark the session hybrid, broadcast. Off the receive loop.
+        """Serialize a standalone switch with sends from all callers."""
+        async with session_move_gate.send_admission(session_id, origin="hybrid_switch", ticket=ticket):
+            await self._switch_hybrid_in_lane(session_id)
 
-        The kill and the flag write hold the session's send lane, taken before
-        the first await. A send queued behind the switch (the composer sends
-        ``set_session_hybrid`` then ``send_message``; a CLI or MCP send can come
-        at any time) runs once ``Session.hybrid`` is written: its attachment
-        plan and the agent the manager builds both read that flag. A send
-        already in the lane runs first, through the SDK agent the switch then
-        kills. ``kill_agent`` never takes the lane, so holding it cannot
-        deadlock.
-        """
+    @staticmethod
+    async def _switch_hybrid_in_lane(session_id, expected_project=None):
         from twicc.core.models import Session
         from twicc.core.services.session_update import broadcast_session_row
 
-        async with session_move_gate.send_admission(session_id, origin="hybrid_switch", ticket=ticket):
-            manager = get_agent_manager_registry().get(Provider.CLAUDE_CODE)
-            await manager.kill_agent(session_id, reason="switch-hybrid")
-
-            await run_under_db_write_lock(
-                lambda: Session.objects.filter(id=session_id).aupdate(hybrid=True)
-            )
+        manager = get_agent_manager_registry().get(Provider.CLAUDE_CODE)
+        await manager.kill_agent(session_id, reason="switch-hybrid")
+        rows = Session.objects.filter(id=session_id)
+        if expected_project:
+            rows = rows.filter(project_id=expected_project, stale=False, hidden=False)
+        updated = await run_under_db_write_lock(lambda: rows.aupdate(hybrid=True))
+        if expected_project and not updated:
+            raise SendDeliveryError(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
+                                    code="move_changed")
         logger.info("Session %s switched to hybrid CLI mode", session_id)
-        # Like every mutation: the row read after the write, never sent for a hidden session.
         await broadcast_session_row(session_id)
 
     async def _handle_kill_process(self, content: dict) -> None:

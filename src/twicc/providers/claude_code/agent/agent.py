@@ -336,6 +336,7 @@ class ClaudeCodeAgent(BaseAgent):
         # untrusted-allowed set, project/local setting sources are dropped and
         # the bypassPermissions opt-in flag is withheld.
         self._untrusted = False
+        self._move_suppressed_mode: str | None = None
         self._interrupting = False  # Set when interrupt() is called, suppresses error toast
         # Set when soft_interrupt() is called: the loop treats the resulting
         # error ResultMessage as a clean turn end (→ USER_TURN, session kept

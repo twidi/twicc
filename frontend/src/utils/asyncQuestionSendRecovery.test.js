@@ -371,8 +371,9 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     }
     const send = new Function(...Object.keys(deps), `${source.slice(start, end)}; return handleSend`)(...Object.values(deps))
     await send()
-    assert.equal(frames[0].type, 'set_session_hybrid')
-    assert.equal(frames[1].type, 'send_message')
+    assert.equal(frames.length, 1)
+    assert.equal(frames[0].type, 'send_message')
+    assert.equal(frames[0].switch_to_hybrid, true)
     assert.equal(messageText.value, 'New typing')
     assert.deepEqual(forgotten, [['original']], 'Only the sent record is forgotten; the attachment added meanwhile stays')
 })

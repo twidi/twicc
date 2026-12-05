@@ -259,3 +259,76 @@ def test_a_switch_cancelled_while_it_waits_for_the_lane_leaves_no_lane(switch):
     assert switch.manager.killed == []
     assert _session_hybrid() is False
     assert send_lanes._live_keys() == set()
+
+
+def test_release_sends_original_attachment_through_its_hybrid_switch(switch):
+    from twicc.agent import session_move_gate as gate
+
+    frame = {"type": "send_message", "session_id": SESSION_ID, "project_id": PROJECT_ID, "text": "look",
+             "request_id": "paired", "attachments": [REF._asdict()], "switch_to_hybrid": True}
+
+    async def scenario():
+        move = gate.reserve(SESSION_ID, "move", destination_project_id="other")
+        await switch.consumer._handle_send_message(frame)
+        await gate.finish(move, "failed")
+        held, = gate.held_sends(SESSION_ID)
+        assert held["request_id"] == "paired"
+        with pytest.raises(gate.GateError, match="move_changed"):
+            await gate.send_here(SESSION_ID, held["ticket_id"], "other")
+        assert switch.manager.killed == [] and switch.released == []
+        switch.manager.kill_gate.set()
+        await gate.send_here(SESSION_ID, held["ticket_id"], PROJECT_ID)
+        await _drain()
+
+    _run(scenario)
+    assert switch.manager.killed == ["switch-hybrid"]
+    assert switch.manager.deliveries == [(HybridClaudeAgent, True)]
+    assert switch.released == [(REF,)]
+    assert switch.consumer.frames[-1] == {"type": "send_ack", "session_id": SESSION_ID, "request_id": "paired"}
+
+
+def test_standalone_switch_returns_localized_location_refusal(switch, monkeypatch):
+    from twicc.agent import session_move_gate as gate
+
+    monkeypatch.setattr(gate, "_sessions", {})
+    gate.restore_location_fence(SESSION_ID, "other")
+    _run(lambda: switch.consumer.receive_json({"type": "set_session_hybrid", "session_id": SESSION_ID,
+                                              "request_id": "switch"}))
+    frame, = switch.consumer.frames
+    assert (frame["type"], frame["code"], frame["request_id"]) == ("error", "move_location_unconfirmed", "switch")
+    assert frame["message"].ui_message["key"] == "backend.websocket.moveLocationUnconfirmed"
+    assert not switch.manager.killed
+
+
+def test_paired_release_checks_the_project_again_after_slow_kill(switch, monkeypatch, tmp_path):
+    from twicc.agent import session_move_gate as gate
+    from twicc.core.models import Project, Session
+
+    other = Project.objects.create(id="other", directory=str(tmp_path / "other"))
+    entered = asyncio.Event()
+    kill = switch.manager.kill_agent
+
+    async def slow_kill(*args, **kwargs):
+        entered.set()
+        return await kill(*args, **kwargs)
+
+    monkeypatch.setattr(switch.manager, "kill_agent", slow_kill)
+
+    async def scenario():
+        move = gate.reserve(SESSION_ID, "move", destination_project_id=other.pk)
+        await switch.consumer._handle_send_message({
+            "session_id": SESSION_ID, "project_id": PROJECT_ID, "request_id": "paired-rehome", "text": "look",
+            "attachments": [REF._asdict()], "switch_to_hybrid": True,
+        })
+        await gate.finish(move, "failed")
+        held, = gate.held_sends(SESSION_ID)
+        await gate.send_here(SESSION_ID, held["ticket_id"], PROJECT_ID)
+        await asyncio.wait_for(entered.wait(), 1)
+        await Session.objects.filter(pk=SESSION_ID).aupdate(project=other)
+        switch.manager.kill_gate.set()
+        await _drain()
+
+    _run(scenario)
+    assert not _session_hybrid() and not switch.manager.deliveries and not switch.released
+    frame = switch.consumer.frames[-1]
+    assert (frame["type"], frame["request_id"], frame["code"]) == ("error", "paired-rehome", "move_changed")

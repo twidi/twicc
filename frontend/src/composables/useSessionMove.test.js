@@ -251,7 +251,7 @@ test('retry of an unconfirmed ordinary send preserves its request ID and attachm
     const { readFileSync } = await import('node:fs')
     const source = readFileSync(new URL('../components/session/detail/items/FailedSendBanner.vue', import.meta.url), 'utf8')
     const body = source.slice(source.indexOf('async function retry()'), source.indexOf('/** Put the message back'))
-    const entry = { code: 'delivery_unconfirmed', requestId: 'original', text: 'message', attachments: [{ id: 'a', bucket: 'b' }] }
+    const entry = { code: 'delivery_unconfirmed', requestId: 'original', text: 'message', switchToHybrid: true, attachments: [{ id: 'a', bucket: 'b' }] }
     const frames = [], removed = []
     const store = { getSession: () => session, applyCreationSendMode() {}, registerOutgoingSend() {},
         removeFailedSend(...args) { removed.push(args) } }
@@ -261,6 +261,7 @@ test('retry of an unconfirmed ordinary send preserves its request ID and attachm
         sendWsMessage: frame => { frames.push(frame); return true }, toast: { error() {} }, t: key => key }
     await new Function(...Object.keys(deps), body + '; return retry()')(...Object.values(deps))
     assert.equal(frames[0].request_id, 'original')
+    assert.equal(frames[0].switch_to_hybrid, true)
     assert.deepEqual(frames[0].attachments, entry.attachments)
     assert.deepEqual(removed, [['s', 'original', { preserveSnapshot: true }]])
 })
@@ -586,4 +587,24 @@ test('a confirmed cancellation leaves the mounted dialog outside its waiting pha
     reply({ phase: 'cancelled', destination_id: 'a', settled: true })
     assert.equal(move.state.visible, false)
     assert.notEqual(move.state.phase, 'waiting')
+})
+
+test('fresh tab confirms the current policy with its own operation receipt', () => {
+    const { move, sent, reply } = setup()
+    move.open(session)
+    reply({ phase: 'awaiting_observation', destination_id: 'src', settled: true,
+        can_reconcile: true, reconciliation_id: 'offer', busy: false })
+    assert.equal(move.canSubmit, true)
+    move.checkStatus()
+    assert.equal(sent.at(-1).type, 'session_move_targets')
+    assert.equal(move.canSubmit, false)
+    reply({ phase: 'awaiting_observation', destination_id: 'src', settled: true,
+        can_reconcile: true, reconciliation_id: 'offer', busy: false })
+    move.submit()
+    const frame = sent.at(-1)
+    assert.equal(frame.type, 'session_move_reconcile')
+    assert.equal(frame.destination_id, 'src')
+    assert.equal(frame.reconciliation_id, 'offer')
+    assert.equal(frame.confirm_policy, true)
+    assert.match(frame.receipt, /^[0-9a-f]{64}$/)
 })

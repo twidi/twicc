@@ -5077,6 +5077,7 @@ export const useDataStore = defineStore('data', {
                 message,
                 messageKey,
                 ...(moveSend ? { moveSend: true } : {}),
+                ...(entry.switchToHybrid ? { switchToHybrid: true } : {}),
                 messageParams,
                 ui_message: info.ui_message || info.error_ui_message || null,
                 sentAt: entry.sentAt || failedAt,

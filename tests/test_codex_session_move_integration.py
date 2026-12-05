@@ -385,7 +385,7 @@ async def test_cold_trusted_destination_preserves_inherited_source_floor(tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("outcome", ["success", "failed", "cancelled", "cleared"])
+@pytest.mark.parametrize("outcome", ["success", "failed", "cancelled", "cleared", "lost_applied", "lost_unapplied"])
 async def test_gate_pauses_and_restores_exact_native_goal(tmp_path, codex, model_endpoint, monkeypatch, outcome):
     from twicc.agent import session_move_gate as gate
     from twicc.agent.states import AgentState
@@ -407,10 +407,38 @@ async def test_gate_pauses_and_restores_exact_native_goal(tmp_path, codex, model
                                          tokenBudget=50000)
             held_turn = await model_endpoint.next_call()
             request = gate.reserve(thread.id, "move", destination_project_id=target.destination_id)
+            if outcome in ("lost_applied", "lost_unapplied"):
+                update = thread.set_automatic_goal_status
+                writes = []
+
+                async def lose_pause_reply(status):
+                    writes.append(status)
+                    if status == "paused":
+                        if outcome == "lost_applied":
+                            await update(status)
+                        raise TimeoutError
+                    return await update(status)
+
+                monkeypatch.setattr(thread, "set_automatic_goal_status", lose_pause_reply)
+                with pytest.raises(TimeoutError):
+                    await gate.wait_until_movable(request)
+                await gate.finish(request, "failed")
+                goal = await thread.goal_get()
+                assert goal.status.value == "active"
+                assert (goal.created_at, goal.objective, goal.token_budget) == (
+                    original.created_at, original.objective, original.token_budget,
+                )
+                assert writes == (["paused", "active"] if outcome == "lost_applied" else ["paused"])
+                assert len(model_endpoint.calls) == 1
+                assert await thread.goal_clear()
+                held_turn.reply()
+                await wait_idle(client, thread)
+                return
             waiting = asyncio.create_task(gate.wait_until_movable(request))
             async with asyncio.timeout(5):
-                while request.paused_goal is None:
+                while not request.preparing:
                     await asyncio.sleep(.01)
+                await request.preparing.wait()
             assert (await thread.goal_get()).status.value == "paused"
             current = await pwd(model_endpoint, held_turn, source)
             current.reply()

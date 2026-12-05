@@ -318,3 +318,98 @@ async def test_external_move_has_no_mover_exemption(flow):
     assert (await Session.objects.aget(pk=f.sid)).project_id == f.dst.pk
     assert await events(f) == 1
     f.control.assert_not_awaited()
+
+
+@pytest.mark.parametrize("saved,queued", [("bypassPermissions", None), ("bypassPermissions", "bypassPermissions"),
+                                          ("default", "bypassPermissions")])
+async def test_busy_claude_move_preserves_live_mode_and_pending_model(flow, saved, queued):
+    f = flow
+    await type(f.src).objects.filter(pk=f.src.pk).aupdate(trust=False)
+    await type(f.dst).objects.filter(pk=f.dst.pk).aupdate(trust=True)
+    await Session.objects.filter(pk=f.sid).aupdate(permission_mode=saved, selected_model="haiku")
+    f.agent.agent_settings = f.agent.agent_settings._replace(permission_mode="default")
+    f.agent._untrusted = True
+    f.client.set_permission_mode = AsyncMock()
+    model_applied = asyncio.Event()
+    f.client.set_model = AsyncMock(side_effect=lambda model: model_applied.set())
+    f.agent._set_state(AgentState.ASSISTANT_TURN)
+    await f.agent._notify_state_change()
+    preview = await f.owner.preview(f.dst.pk)
+    await f.owner.send("start", "move", preview_id=preview, receipt=secrets.token_hex(32), after_turn=True)
+    await f.owner.result("waiting")
+    if queued:
+        await f.sender.ws.receive_json({"type": "send_message", "request_id": "next", "session_id": f.sid,
+                                        "project_id": f.src.pk, "text": "next turn", "selected_model": "haiku",
+                                        "permission_mode": queued})
+        assert (await f.owner.result("waiting"))["queued_count"] == 1
+    f.agent._set_state(AgentState.USER_TURN)
+    await f.agent._notify_state_change()
+    await f.owner.result("awaiting_observation")
+    await observe(f)
+    await f.owner.result("succeeded")
+    if queued:
+        await ack(f)
+    await asyncio.wait_for(model_applied.wait(), 2)
+    assert f.agent.agent_settings.permission_mode == "default"
+    assert (await Session.objects.aget(pk=f.sid)).permission_mode == (queued or saved)
+    f.client.set_permission_mode.assert_not_awaited()
+
+    await Session.objects.filter(pk=f.sid).aupdate(permission_mode="plan")
+    await f.manager._apply_pending_settings(f.agent)
+    assert f.agent.agent_settings.permission_mode == "plan"
+
+
+@pytest.mark.parametrize("hot,lost_reply", [(True, False), (False, False), (True, True)])
+async def test_late_watcher_releases_confirmed_location_without_receipt(flow, monkeypatch, hot, lost_reply):
+    f = flow
+    if not hot:
+        del f.manager._agents[f.sid]
+    monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", .1)
+    monkeypatch.setattr(session_move, "_process_verified_file", AsyncMock())
+    if lost_reply:
+        f.agent._untrusted = True
+        control = f.control.side_effect
+
+        async def lose_reply(request, **kwargs):
+            result = await control(request, **kwargs)
+            if request["subtype"] == "set_cwd":
+                raise TimeoutError
+            return result
+
+        f.control.side_effect = lose_reply
+    await start(f)
+    await next(iter(session_move._operations.values())).task
+    assert gate.unconfirmed_destination(f.sid) == f.dst.pk
+    await f.owner.ws.disconnect(1000)
+    await observe(f)
+    assert gate.unconfirmed_destination(f.sid) is None
+    if hot:
+        await f.sender.ws.receive_json({"type": "send_message", "request_id": "next", "session_id": f.sid,
+                                        "project_id": f.dst.pk, "text": "next turn"})
+        await ack(f)
+        assert f.turns == [(f.sid, f.dst.directory, "next turn")]
+    assert await events(f) == 1
+
+
+async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, monkeypatch):
+    f = flow
+    monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", .05)
+    monkeypatch.setattr(session_move, "_process_verified_file", AsyncMock())
+    saving, release = asyncio.Event(), asyncio.Event()
+    persist = move_recovery.save_location_fence
+
+    async def hold_fence(*args, uncertain):
+        if uncertain:
+            saving.set()
+            await release.wait()
+        await persist(*args, uncertain=uncertain)
+
+    monkeypatch.setattr(move_recovery, "save_location_fence", hold_fence)
+    await start(f)
+    await asyncio.wait_for(saving.wait(), 2)
+    try:
+        await observe(f)
+    finally:
+        release.set()
+    await next(iter(session_move._operations.values())).task
+    assert gate.unconfirmed_destination(f.sid) is None

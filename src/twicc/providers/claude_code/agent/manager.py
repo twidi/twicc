@@ -596,6 +596,15 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         await self._wait_for_rehome_stop(session_id)
         session_move_gate.before_provider_admission(session_id)
         staged_agent = self._agents.get(session_id)
+        ticket = session_move_gate.current_ticket(session_id)
+        if (ticket and ticket.moved and ticket.permission_mode is not None
+                and settings.permission_mode not in provider_helpers.UNTRUSTED_PERMISSION_MODES):
+            if staged_agent:
+                staged_agent._move_suppressed_mode = settings.permission_mode
+            settings = settings._replace(permission_mode=ticket.permission_mode)
+        elif not (ticket and ticket.recovery):
+            # A native replay already uses the live bundle, irrespective of the saved preference.
+            settings = self._settings_after_move(staged_agent, settings)
         is_command = text.lstrip().startswith("/") or (
             getattr(staged_agent, "is_hybrid", False) and text.lstrip().startswith("!"))
         has_input = (not is_command and (
@@ -635,7 +644,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         # Only when there is content: legacy calls keep their exact kwargs.
         content_kwargs = {"content": content} if content is not None else {}
         content_kwargs.update(completion_kwargs)
-        ticket = session_move_gate.current_ticket(session_id)
         if ticket and ticket.recovery:
             content_kwargs["move_delivery"] = ticket
 
@@ -1191,6 +1199,16 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     # ------------------------------------------------------------------
     # Factory hook (Claude Code agent construction)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _settings_after_move(agent, settings):
+        """Keep the live floor while the saved mode still matches its pre-move value."""
+        suppressed = getattr(agent, "_move_suppressed_mode", None)
+        if isinstance(suppressed, str):
+            if settings.permission_mode == suppressed:
+                return settings._replace(permission_mode=agent.agent_settings.permission_mode)
+            agent._move_suppressed_mode = None
+        return settings
 
     @staticmethod
     async def _hybrid_trust_clamped(agent: BaseAgent, settings: AgentSettings) -> AgentSettings:
@@ -2023,6 +2041,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             ),
         )
 
+        requested_settings = self._settings_after_move(agent, requested_settings)
         applied = await self._hybrid_trust_clamped(agent, requested_settings)
         changes = provider_helpers.classify_agent_settings_changes(
             agent.agent_settings, applied,

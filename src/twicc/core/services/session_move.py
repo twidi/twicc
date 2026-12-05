@@ -145,12 +145,22 @@ class _Witness:
     uncertain: bool = False
     acknowledged: bool = False
     effective: bool = False
+    suppressed_claude_mode: str | None = None
 
 
 # The exact live agent owns its pending witness. Its death releases the cycle
 # even when the watcher can never find the file. A committed outcome keeps
 # its own reference until the deferred effect runs.
 _witnesses: WeakValueDictionary[str, _Witness] = WeakValueDictionary()
+_observation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _forget_witness(agent, target):
+    witness = getattr(agent, "_session_move_witness", None)
+    if witness and witness.target == target:
+        if _witnesses.get(target.session_id) is witness:
+            del _witnesses[target.session_id]
+        del agent._session_move_witness
 
 
 def capture_witness(session_id, old_project_id, new_project_id):
@@ -193,6 +203,7 @@ class MoveOperation:
     challenge: MovePreview | None = None
     settled: bool = False
     control_started: bool = False
+    observed: asyncio.Event = field(default_factory=asyncio.Event)
     queued_count: int = 0
     requires_response: bool = False
     task: asyncio.Task | None = None
@@ -335,12 +346,27 @@ async def _locate(target, agent):
         return "unknown"
 
 
+def _suppressed_claude_mode(session_id):
+    """Identify a saved preference the source trust floor could not apply."""
+    from twicc.providers.helpers import AgentSettings, get_provider_helpers
+
+    helpers = get_provider_helpers(Provider.CLAUDE_CODE)
+    session = Session.objects.get(pk=session_id)
+    raw = AgentSettings.from_session(session)
+    settings = helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(raw))
+    return settings.permission_mode if settings.permission_mode not in helpers.UNTRUSTED_PERMISSION_MODES else None
+
+
 async def _live_policy(target, agent, trusted, *, acknowledged, action):
     if agent is None:
         return True
     if target.provider == Provider.CLAUDE_CODE:
         if action == "status":
-            return trusted and getattr(agent, "project_id", None) == target.destination_id and not agent._untrusted
+            witness = getattr(agent, "_session_move_witness", None)
+            if not (witness and witness.target == target and (witness.moved or witness.uncertain)):
+                return trusted and getattr(agent, "project_id", None) == target.destination_id and not agent._untrusted
+            # Reconciliation verified this exact CLI and transcript. A lost cwd reply
+            # leaves only the process metadata to adopt. Its native mode stays in place.
         if trusted:
             agent.set_project(target.destination_id, target.destination_directory)
             agent._untrusted = False
@@ -376,6 +402,9 @@ async def _confirm_destination(reservation, target, *, acknowledged_trust, actio
         return _PENDING
     if ((await sync_to_async(resolve_project)(target.destination_id)).state is True) != current:
         return _PENDING
+    live_witness = getattr(reservation.agent, "_session_move_witness", None)
+    if live_witness and live_witness.target == target and live_witness.suppressed_claude_mode:
+        reservation.agent._move_suppressed_mode = live_witness.suppressed_claude_mode
     if not await gate.confirm_location(reservation, target.destination_id, policy_confirmed=True):
         return _PENDING
     return _Result("succeeded", True)
@@ -444,7 +473,10 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     ):
         raise MoveError("move_changed")
 
-    witness = _Witness(target, agent)
+    witness = _Witness(target, agent, observed=op.observed)
+    if agent and target.provider == Provider.CLAUDE_CODE and current.source_trust.state is not True:
+        reservation.permission_mode = agent.agent_settings.permission_mode
+        witness.suppressed_claude_mode = await sync_to_async(_suppressed_claude_mode)(target.session_id)
     try:
         await gate.arm_location_change(reservation, target)
         if (await sync_to_async(_snapshot)(target) != current
@@ -522,22 +554,40 @@ async def _run(op, edit, reapply, after_turn, reconciliation_only, admit):
         except Exception:
             logger.exception("Could not finish move for %s", op.preview.target.session_id)
             result = _Result("failed", False, "move_recovery_unavailable")
-        op.error = result.error
         op.settled = True
+        if result is _PENDING and op.observed.is_set():
+            # The watcher can commit after the last row read, while finish persists its fence.
+            target = op.preview.target
+            try:
+                phase = await reconcile_move(target.session_id, target.destination_id, source_id=target.source_id,
+                                             watcher=True)
+                if phase == "succeeded":
+                    result = _Result("succeeded", True)
+            except Exception:
+                logger.warning("Late observation remains pending for %s", target.session_id, exc_info=True)
+        op.error = result.error
         op.publish(result.phase)
         op.on_change = None
         if result.known:
-            agent = op.reservation.agent
-            witness = getattr(agent, "_session_move_witness", None)
-            if witness and witness.target == op.preview.target:
-                if _witnesses.get(witness.target.session_id) is witness:
-                    del _witnesses[witness.target.session_id]
-                del agent._session_move_witness
+            _forget_witness(op.reservation.agent, op.preview.target)
         op.reservation = None
         asyncio.get_running_loop().call_later(RESULT_SECONDS, _operations.pop, (op.owner, op.request_id), None)
 
 
-async def reconcile_move(session_id, destination_id, *, source_id=None):
+async def reconcile_move(session_id, destination_id, *, source_id=None, watcher=False):
+    """Serialize status readers. A watcher need not join a reader draining that same watcher."""
+    lock = _observation_locks.setdefault(session_id, asyncio.Lock())
+    if watcher and lock.locked():
+        return "awaiting_observation"
+    async with lock:
+        if watcher:
+            committed = Session.objects.filter(pk=session_id, project_id=destination_id, stale=False)
+            if gate.unconfirmed_destination(session_id) != destination_id or not await committed.aexists():
+                return "awaiting_observation"
+        return await _reconcile_move(session_id, destination_id, source_id=source_id)
+
+
+async def _reconcile_move(session_id, destination_id, *, source_id):
     """Read-only recovery for a private status request, after socket authorization.
 
     A fenced live Codex whose policy ACK was lost needs an explicit recovery
@@ -575,11 +625,18 @@ async def reconcile_move(session_id, destination_id, *, source_id=None):
         if location == "destination" and await _observe(target):
             return "succeeded"
         return "changed" if location == "source" else "awaiting_observation"
-    reservation = gate.reserve(session_id, "status", destination_project_id=destination_id)
+    try:
+        reservation = gate.reserve(session_id, "status", destination_project_id=destination_id)
+    except gate.GateError as exc:
+        if exc.code == "move_busy":
+            return "awaiting_observation"
+        raise
     result = _PENDING
     try:
         result = await _reconcile(reservation, target, repair=False)
     finally:
         await gate.finish(reservation, "success" if result.phase == "succeeded" else "failed",
                           location_known=result.known)
+        if result.known:
+            _forget_witness(reservation.agent, target)
     return result.phase

@@ -70,7 +70,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         fetchPreview()
     }
     function checkStatus(record = current()) {
-        if (!record) return
+        if (!record) {
+            if (state.visible) fetchTargets()
+            return
+        }
         if (state.visible && state.session.id === record.session_id) {
             state.phase = 'checking'
             state.preview = state.progress = null
@@ -261,6 +264,11 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
                 state.phase = 'choosing'
                 if (state.targets.includes(state.destination) && isEligible(state.destination)) fetchPreview()
                 else state.destination = ''
+            } else if (frame.phase === 'awaiting_observation') {
+                state.phase = frame.phase
+                state.source = state.destination = frame.destination_id
+                state.progress = frame
+                onSource?.(frame.session_id, frame.destination_id)
             } else if (frame.phase === 'preview') setPreview(frame)
             else if (frame.phase === 'failed') {
                 state.error = frame

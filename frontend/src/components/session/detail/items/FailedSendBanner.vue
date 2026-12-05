@@ -139,6 +139,7 @@ async function retry() {
             context_max: session?.context_max ?? null,
             request_id: requestId,
         }
+        if (entry.switchToHybrid) payload.switch_to_hybrid = true
         if (retryState.value.asyncQuestions) payload.async_questions = retryState.value.asyncQuestions
         if (refs.length) payload.attachments = refs
         if (images.length) payload.images = images
@@ -162,6 +163,7 @@ async function retry() {
         store.registerOutgoingSend(props.sessionId, props.projectId, requestId, {
             text: entry.text,
             ...(entry.moveSend ? { moveSend: true } : {}),
+            ...(entry.switchToHybrid ? { switchToHybrid: true } : {}),
             attachments: entry.attachments || [],
             medias: refs.length ? [] : (entry.medias || []),
             images,
@@ -184,6 +186,7 @@ async function edit() {
         } else {
             insertTextAtCursor(entry.text)
         }
+        if (entry.switchToHybrid) store.setStagedHybrid(props.sessionId, true)
         // insertTextAtCursor only focuses when the composer is already expanded; a
         // collapsed composer just gets the text appended to its draft and stays put
         // (so reading + commenting never pops it open). But Edit is an explicit "I

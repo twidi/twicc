@@ -526,3 +526,54 @@ async def test_provider_busy_refreshes_preview_when_local_agent_is_idle(setup, t
     assert changed["code"] == "move_busy"
     assert changed["preview"]["preview_id"] != token
     assert changed["preview"]["busy"] is False
+
+
+async def test_fresh_socket_can_confirm_only_current_codex_policy(setup, tabs):
+    s = setup
+    a, b = tabs
+    await Session.objects.filter(pk=s.sid).aupdate(provider="codex")
+    s.live[0] = SimpleNamespace(state=AgentState.USER_TURN, project_id=s.src.pk, _untrusted=False)
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    await a.send("start", "old", preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=False)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await a.ws.disconnect(1000)
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    await b.send("targets", "lookup")
+    offer = await b.result()
+    assert offer["phase"] == "awaiting_observation" and offer["can_reconcile"]
+    assert offer["destination_id"] == s.dst.pk
+    assert not ({"edit_saved", "source_id", "receipt", "challenge_id"} & offer.keys())
+    s.adapter.reconcile_live_policy.assert_not_awaited()
+    await b.send("cancel", "old")
+    assert (await b.result())["phase"] == "failed"
+    retry = {"reconciliation_id": offer["reconciliation_id"], "destination_id": s.dst.pk, "after_turn": False,
+             "receipt": secrets.token_hex(32), "confirm_policy": True}
+    await b.send("reconcile", "new", **retry, edit={"trusted": True})
+    assert (await b.result())["phase"] == "failed"
+    await b.send("reconcile", "new", **retry)
+    await b.result("succeeded")
+    assert s.adapter.reconcile_live_policy.await_count == 1
+    assert s.adapter.move_session.await_count == 1
+
+
+async def test_fresh_socket_checks_restored_cold_fence_without_old_operation(setup, tabs):
+    from twicc.providers.claude_code.agent import move_recovery
+
+    s = setup
+    a, b = tabs
+    s.adapter.move_session.return_value = ProviderMoveResult("applied")
+    await a.send("start", "old", preview_id=await a.preview(s.dst.pk), receipt=secrets.token_hex(32), after_turn=False)
+    await asyncio.gather(*(op.task for op in moves._operations.values()))
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    moves._operations.clear()
+    gate._sessions.clear()
+    await move_recovery.restore()
+    assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+    s.adapter.locate_session.return_value = "destination"
+    await b.send("targets", "lookup")
+    targets = await b.result()
+    assert targets["phase"] == "targets" and targets["source_id"] == s.dst.pk
+    assert gate.unconfirmed_destination(s.sid) is None
+    assert await move_recovery.read_move_target(s.sid, s.dst.pk) is None
+    s.adapter.move_session.assert_awaited_once()

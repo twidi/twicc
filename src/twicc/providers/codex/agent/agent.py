@@ -2709,11 +2709,14 @@ class CodexAgent(BaseAgent):
             goal = await self._thread.goal_get()
             if goal is None or goal.status != ThreadGoalStatus.active:
                 return
+            # The server may apply a pause even if its reply never arrives.
+            # Finish reads back the original goal before it attempts any resume.
+            reservation.paused_goal = (self._goal_revision, goal)
             paused = await self._thread.set_automatic_goal_status("paused")
             if (paused is None or paused.status != ThreadGoalStatus.paused
-                    or (paused.created_at, paused.objective) != (goal.created_at, goal.objective)):
+                    or (paused.created_at, paused.objective, paused.token_budget)
+                    != (goal.created_at, goal.objective, goal.token_budget)):
                 raise GateError("move_changed")
-            reservation.paused_goal = (self._goal_revision, paused)
             physical_turn = self.capture_move_boundary()
             if physical_turn and physical_turn != reservation.boundary:
                 raise GateError("move_changed")

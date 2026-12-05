@@ -226,6 +226,13 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
         else:
             result = registry.update_rehomed_agent(sid, new_id, directory, mover=mover)
 
+    with _effect(sid, "confirm late move observation"):
+        from twicc.agent.session_move_gate import unconfirmed_destination
+        from twicc.core.services.session_move import reconcile_move
+
+        if unconfirmed_destination(sid) == new_id:
+            await reconcile_move(sid, new_id, source_id=outcome.old_project_id, watcher=True)
+
     with _effect(sid, "broadcast session"):
         await broadcast_session_row(sid)
     for child in outcome.subagent_ids:

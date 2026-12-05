@@ -313,6 +313,11 @@ class MoveSocket:
         if action == "targets":
             self.select(None)
             targets = await move_targets(session)
+            current = targets.source_id
+            if gate.unconfirmed_destination(session) == current:
+                phase = await moves.reconcile_move(session, current)
+                if phase == "awaiting_observation":
+                    return await self.pending_location(session, current)
             return {"phase": "targets", "source_id": targets.source_id, "provider": targets.provider,
                     "target_ids": list(targets.target_ids), "held_sends": gate.held_sends(session)}
         if action == "preview":
@@ -361,18 +366,24 @@ class MoveSocket:
         result = {"phase": phase, "settled": True, "destination_id": destination,
                   "edit_saved": op.edit_saved if op else None, "held_sends": gate.held_sends(session)}
         if phase == "awaiting_observation":
-            result.update(_error("move_location_unconfirmed", phase))
-            from twicc.providers.claude_code.agent.move_recovery import read_move_target
-            row = _visible(session).filter(project_id=destination, provider=Provider.CODEX)
-            if gate.unconfirmed_destination(session) == destination and await row.aexists():
-                target = await read_move_target(session, destination)
-                if target and target.source_id == binding.source:
-                    token = secrets.token_urlsafe(24)
-                    self.policy_offer = PolicyOffer(token, target, time.monotonic() + CREDENTIAL_SECONDS)
-                    self.expire_credentials()
-                    result.update(can_reconcile=True, reconciliation_id=token, busy=_busy(session))
+            result.update(await self.pending_location(session, destination, source=binding.source))
         if phase == "changed":
             result.update(_error("move_changed", phase))
+        return result
+
+    async def pending_location(self, session, destination, *, source=None):
+        """Offer a new policy-only action on the visible session at its current project."""
+        from twicc.providers.claude_code.agent.move_recovery import read_move_target
+
+        result = {**_error("move_location_unconfirmed", "awaiting_observation"), "destination_id": destination}
+        row = _visible(session).filter(project_id=destination, provider=Provider.CODEX, stale=False, hybrid=False)
+        if gate.unconfirmed_destination(session) == destination and await row.aexists():
+            target = await read_move_target(session, destination)
+            if target and source in (None, target.source_id):
+                token = secrets.token_urlsafe(24)
+                self.policy_offer = PolicyOffer(token, target, time.monotonic() + CREDENTIAL_SECONDS)
+                self.expire_credentials()
+                result.update(can_reconcile=True, reconciliation_id=token, busy=_busy(session))
         return result
 
     async def start(self, action, frame, session, request):

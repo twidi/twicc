@@ -864,3 +864,41 @@ async def test_repeated_cancellation_joins_location_write_before_cleanup(live, m
             await task
         await asyncio.wait_for(committed.wait(), 2)
     assert order == ["commit", "cleanup"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [True, False])
+async def test_lost_goal_pause_reply_restores_only_an_applied_pause(live, applied):
+    from unittest.mock import AsyncMock, Mock
+    from twicc.providers.codex.agent.agent import CodexAgent, ThreadGoalStatus
+
+    goal = SimpleNamespace(status=ThreadGoalStatus.active, created_at=1, objective="original", token_budget=42)
+    requests = []
+
+    async def set_status(status):
+        requests.append(status)
+        if status == "paused":
+            if applied:
+                goal.status = ThreadGoalStatus.paused
+            raise TimeoutError
+        goal.status = ThreadGoalStatus.active
+
+    class GoalAgent:
+        prepare_move_boundary = CodexAgent.prepare_move_boundary
+        resume_move_goal = CodexAgent.resume_move_goal
+
+    agent = live[0] = GoalAgent()
+    agent.state = AgentState.ASSISTANT_TURN
+    agent._goal_change_lock = asyncio.Lock()
+    agent._goal_revision = 0
+    agent._thread = SimpleNamespace(goal_get=AsyncMock(return_value=goal), set_automatic_goal_status=set_status)
+    agent._goal_monitor = SimpleNamespace(command_done=asyncio.Event())
+    agent._turn_task = SimpleNamespace(done=lambda: False)
+    agent._set_state = Mock()
+    agent._notify_state_change = AsyncMock()
+    move = gate.reserve("s", "move")
+    with pytest.raises(TimeoutError):
+        await gate.wait_until_movable(move)
+    await gate.finish(move, "failed")
+    assert goal.status == ThreadGoalStatus.active
+    assert requests == (["paused", "active"] if applied else ["paused"])
