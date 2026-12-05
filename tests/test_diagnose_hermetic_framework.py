@@ -603,10 +603,11 @@ def test_unrestricted_drops_every_restriction_and_keeps_the_rest(tmp_path):
     transport = SubprocessCLITransport(prompt="x", options=control)
     transport._cli_path = "claude"
     cmd = transport._build_command()
-    assert "--disable-slash-commands" not in cmd and "--strict-mcp-config" not in cmd and "--tools" not in cmd
+    assert "--disable-slash-commands" not in cmd and "--strict-mcp-config" not in cmd
+    assert not any(part.startswith("--tools") for part in cmd)
     assert not any(part.startswith("--setting-sources") for part in cmd)
-    assert cmd[cmd.index("--permission-mode") + 1] == "bypassPermissions"
-    assert cmd[cmd.index("--max-turns") + 1] == "8"
+    assert "--permission-mode=bypassPermissions" in cmd
+    assert "--max-turns=8" in cmd
 
 
 def test_unrestricted_options_fall_back_to_a_copy_for_a_non_dataclass():

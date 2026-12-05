@@ -420,12 +420,10 @@ def check_o8_claude_options(report: Report) -> None:
     transport._cli_path = transport._find_cli()
     cmd = transport._build_command()
 
-    def followed_by(flag: str, value: str) -> bool:
-        return flag in cmd and cmd.index(flag) + 1 < len(cmd) and cmd[cmd.index(flag) + 1] == value
-
+    # The SDK passes each option value as one ``--flag=value`` argument (0.2.190+).
     for flag, value in (("--tools", ""), ("--max-turns", "1"), ("--permission-mode", "dontAsk")):
-        if not followed_by(flag, value):
-            problems.append(f"command lacks {flag} {value!r}")
+        if f"{flag}={value}" not in cmd:
+            problems.append(f"command lacks {flag}={value!r}")
     for flag in ("--setting-sources=", "--strict-mcp-config", "--disable-slash-commands"):
         if flag not in cmd:
             problems.append(f"command lacks {flag}")

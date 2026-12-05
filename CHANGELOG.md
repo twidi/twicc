@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
 - **Codex runtime** — Update from v0.169.0 to v0.174.0.
-- **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.189 (bundled Claude Code CLI: 2.1.325 → 2.1.332). Not the latest Claude Code: Anthropic's package publishing is currently broken.
+- **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.190 (bundled Claude Code CLI: 2.1.325 → 2.1.337)
 
 ### Fixed
 
