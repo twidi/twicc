@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections import ChainMap, OrderedDict
+from collections import OrderedDict
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -76,13 +76,7 @@ def clear_provider_cache() -> None:
 
 def set_session_project_override(session_ids: Iterable[str], project_id: str) -> None:
     """Expose the move to its transaction, then to every writer after commit."""
-    changes = dict.fromkeys(session_ids, project_id)
-
-    def committed():
-        _session_project_overrides.update(changes)
-
-    committed.session_project_changes = changes
-    transaction.on_commit(committed)
+    connection.stage_session_projects(dict.fromkeys(session_ids, project_id), _session_project_overrides)
 
 
 def committed_session_project(session_id: str, fallback: str) -> str:
@@ -91,14 +85,8 @@ def committed_session_project(session_id: str, fallback: str) -> str:
 
 
 def _current_project_overrides():
-    # Django discards these callbacks on savepoint rollback. Newer moves take precedence.
-    pending = [
-        changes for _, callback, _ in reversed(connection.run_on_commit)
-        if (changes := getattr(callback, "session_project_changes", None)) is not None
-    ]
-    if pending:
-        return ChainMap(*pending, _session_project_overrides)
-    return _session_project_overrides
+    pending = connection.pending_session_projects
+    return _session_project_overrides if pending is None else pending
 
 
 def clear_session_project_overrides() -> None:
