@@ -2588,8 +2588,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         return formatted
 
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
-        value = parsed_json.get("relocatedCwd")
-        if parsed_json.get("type") == "relocated" and isinstance(value, str):
+        if parsed_json.get("type") == "relocated" and isinstance(value := parsed_json.get("relocatedCwd"), str):
             if value == state.stated:
                 return state
             return CwdState(state.first or value, value, value)

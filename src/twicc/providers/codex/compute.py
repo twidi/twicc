@@ -4839,6 +4839,8 @@ class CodexSessionCompute(BaseSessionCompute):
             if runtime.get("cwd_source") == _TYPE_TURN_CONTEXT and state.stated is None:
                 return state
         if settings_cwd:
+            if settings_cwd == state.last and settings_cwd == state.stated and state.first:
+                return state
             return CwdState(state.first or settings_cwd, settings_cwd, settings_cwd)
         return super().fold_cwd(state, parsed_json, runtime, session_id)
 

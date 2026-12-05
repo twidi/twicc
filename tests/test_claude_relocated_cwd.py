@@ -7,6 +7,7 @@ from tests.live_sync_helpers import drain_live_sync
 from twicc.core.models import Project, Session
 from twicc.core.services.session_rehome import rehome_session_sync
 from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
+from twicc.providers.compute_base import CwdState
 
 
 @pytest.fixture
@@ -41,6 +42,22 @@ def rebuild(session):
 def test_relocated_sets_the_session_cwd(case):
     ingest(case, {"type": "user", "cwd": "/srv/a"}, relocated("/srv/b"))
     assert (case[0].cwd, case[0].stated_cwd) == ("/srv/b", "/srv/b")
+
+
+def test_ordinary_lines_reuse_the_cwd_state_until_the_directory_changes():
+    compute = ClaudeCodeSessionCompute()
+
+    def fold(state, cwd):
+        row = {"type": "user", "cwd": cwd}
+        return compute.fold_cwd(state, row, compute.extract_runtime_fields(row), "s")
+
+    state = fold(CwdState(None, None, "/srv/a"), "/srv/a")
+    assert state == ("/srv/a", "/srv/a", "/srv/a")
+    assert fold(state, "/srv/a") is state
+    assert fold(state, None) is state
+    moved = fold(state, "/srv/b")
+    assert moved == ("/srv/a", "/srv/b", "/srv/a")
+    assert fold(moved, "/srv/b") is moved
 
 
 def test_a_repeated_relocated_line_does_not_bring_the_cwd_back(case):

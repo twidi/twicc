@@ -1632,7 +1632,8 @@ class BaseSessionCompute:
         return None
 
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
-        if cwd := runtime.get('cwd'):
+        cwd = runtime.get('cwd')
+        if cwd and (cwd != state.last or not state.first):
             return CwdState(state.first or cwd, cwd, state.stated)
         return state
 

@@ -5,6 +5,7 @@ from tests.live_sync_helpers import drain_live_sync
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
 from twicc.providers.codex.compute import CodexSessionCompute
+from twicc.providers.compute_base import CwdState
 
 
 @pytest.fixture
@@ -40,6 +41,22 @@ def settings(cwd, **fields):
 
 def test_a_resume_with_another_cwd_and_no_turn_changes_the_cwd(thread):
     assert thread(meta(), turn("/srv/a"), settings("/srv/b")).cwd == "/srv/b"
+
+
+def test_repeated_settings_reuse_state_but_can_restore_the_declared_cwd():
+    compute = CodexSessionCompute()
+    compute._latch_fork_fields(meta(), session_id="thread", line_num=1)
+
+    def fold(state, row):
+        return compute.fold_cwd(state, row, compute.extract_runtime_fields(row), "thread")
+
+    state = fold(CwdState(None, None, None), meta())
+    declared = fold(state, settings("/srv/a"))
+    assert declared == ("/srv/a", "/srv/a", "/srv/a")
+    assert fold(declared, settings("/srv/a")) is declared
+    moved = fold(declared, turn("/srv/b"))
+    assert moved == ("/srv/a", "/srv/b", "/srv/a")
+    assert fold(moved, settings("/srv/a")) == declared
 
 
 def test_a_turn_cwd_still_counts_for_a_plain_thread(thread):
