@@ -6,7 +6,7 @@ import { useUserMessageClamp } from './useUserMessageClamp.js'
 
 const userItem = { kind: 'user_message' }
 
-function setup() {
+function setup(readingRow) {
     const enabled = ref(true)
     const height = ref(400)
     const writes = []
@@ -27,7 +27,7 @@ function setup() {
     }
     const clamp = useUserMessageClamp({
         enabled, scrollerRef: shallowRef(scroller), sendAnchor: { releasePlacement() {}, writeKeepingApplied: write => write() },
-        onItemResized() {},
+        onItemResized() {}, readingRow,
     })
     const payload = {
         bubble: {
@@ -55,6 +55,16 @@ test('the viewport budget applies to all user history, and follows list resizes'
     assert.equal(clamp.budgetFor(userItem), 120)
     enabled.value = false
     assert.equal(clamp.budgetFor(userItem), null)
+})
+
+test('a keyboard resize keeps text at the reading offset in a collapsed message', () => {
+    const readingRow = ref({ key: 7, clientHeight: 400 })
+    const { clamp, height } = setup(readingRow)
+    height.value = 100
+    assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 200)
+    assert.equal(clamp.budgetFor({ ...userItem, lineNum: 8 }), 50)
+    readingRow.value = null
+    assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 50)
 })
 
 test('expansion is local to the row and follows an optimistic replacement', async () => {

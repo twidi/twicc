@@ -30,7 +30,8 @@ function mount(t, { height = 140 } = {}) {
         setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
         scrollToBottomUntilStable: () => corrections.push(true),
         // Anchor mode off: the gap load follows the bottom as before.
-        followsBottom: () => true, sendAnchor: { onScroll() {} }, assistantTextFollow: { onLayout() {}, onScroll() {} } }
+        followsBottom: () => true, sendAnchor: { onScroll() {} }, keyboardScroll: { isRestoring: () => false },
+        assistantTextFollow: { onLayout() {}, onScroll() {} } }
     const app = renderer.createApp({ setup() {
         api = new Function(...Object.keys(dependencies), `${block}; return { onScrollerUpdate, executePendingLoad, onGapScroll }`)(...Object.values(dependencies))
         return () => null

@@ -1535,13 +1535,14 @@ export function useVirtualScroll(options) {
      * before the VirtualScroller might be destroyed and recreated (e.g., by v-if/v-else-if
      * conditions inside a KeepAlive boundary).
      *
+     * @param {number} [top] - A live reading position, before the next reactive scroll update.
      * @returns {{ index: number, key: any, offset: number } | null}
      */
-    function getScrollAnchor() {
+    function getScrollAnchor(top = scrollTop.value) {
         const posArray = positions.value
         if (posArray.length === 0) return null
 
-        const currentScrollTop = suspended.value ? suspendedSnapshot.scrollTop : scrollTop.value
+        const currentScrollTop = suspended.value ? suspendedSnapshot.scrollTop : top
         const anchorIndex = findIndexAtPosition(currentScrollTop, posArray)
         const anchorItem = posArray[anchorIndex]
         if (!anchorItem) return null

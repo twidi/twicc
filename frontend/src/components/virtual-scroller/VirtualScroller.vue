@@ -797,8 +797,8 @@ function resume() {
  * Used by parent components to save scroll state before VirtualScroller destruction.
  * @returns {{ index: number, key: any, offset: number } | null}
  */
-function getScrollAnchor() {
-    return composableGetScrollAnchor()
+function getScrollAnchor(top) {
+    return composableGetScrollAnchor(top)
 }
 
 /**

@@ -333,6 +333,10 @@ export function useSendAnchor({ sessionId, enabled, scrollerRef, store }) {
         releasePlacement() {
             releasedSeq = anchor.value?.seq ?? null
         },
+        releaseRestingPosition() {
+            restingTop.value = null
+            previousTop = null
+        },
         writeKeepingApplied: write => {
             const scroller = scrollerRef.value
             if (scroller) writeKeepingApplied(scroller, write)

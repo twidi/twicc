@@ -125,8 +125,8 @@ test('the message row gets its own clamp and expansion state', () => {
 
 test('the VirtualScroller receives the tail and the follow switch', () => {
     // The Ref itself: a tail change re-renders the scroller's tail element only, never this list.
-    assert.ok(source.includes(':tail-height="sendAnchor.tailHeight"'))
-    assert.ok(source.includes(':tail-content-below="sendAnchor.tailContentBelow"'))
+    assert.ok(source.includes(':tail-height="keyboardScroll.tailHeight"'))
+    assert.ok(source.includes(':tail-content-below="keyboardScroll.tailContentBelow"'))
     const template = source.slice(source.indexOf('<template>'))
     assert.doesNotMatch(template, /tailHeight\.value/, 'the list render never reads the tail value')
     assert.ok(source.includes(':follow-bottom="!anchorMode"'))

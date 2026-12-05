@@ -4,7 +4,7 @@ import { anchoredClampPx } from '../utils/sendAnchorGeometry.js'
 import { getUserMessageClampScrollTop } from '../utils/userMessageClamp.js'
 
 /** Expansion state belongs to the list so virtual rows can unmount safely. */
-export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemResized }) {
+export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemResized, readingRow }) {
     const expandedKeys = reactive(new Set())
     let toggleRevision = 0
 
@@ -15,8 +15,9 @@ export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemRe
     })
 
     function budgetFor(item) {
-        return item.kind === 'user_message' && item.syntheticKind !== SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind
-            ? budget.value : null
+        if (!enabled.value || item.kind !== 'user_message' || item.syntheticKind === SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind) return null
+        const held = readingRow?.value
+        return held && held.key === item.lineNum ? anchoredClampPx(held.clientHeight) : budget.value
     }
 
     function isExpanded(lineNum) {

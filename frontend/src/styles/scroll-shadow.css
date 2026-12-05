@@ -40,7 +40,8 @@
    dropdown carries `data-scroll-shadow-menu`. */
 
 /* The numbers live on the scroller and are inherited by its pseudo-elements; the transition
-   belongs to the element that owns them. */
+   belongs to the element that owns them. The chat sets its number on the layer itself. */
+.chat-bottom-shadow,
 wa-dialog::part(body),
 wa-drawer::part(body),
 [data-scroll-shadow],

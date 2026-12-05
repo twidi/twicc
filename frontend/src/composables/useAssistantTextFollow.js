@@ -386,5 +386,12 @@ export function useAssistantTextFollow({
             job = null
         }
     })
-    return { onGesture, onScroll, onLayout, onManualNavigation, onRowsRetired }
+    function onViewportRestored() {
+        // A keyboard resize can move the exact bottom. Accept that position
+        // for the last measured text. New text still gets its normal reveal.
+        if (job?.seen && !job.done) job.seen.scrollTop = scrollerRef.value.getScrollState().scrollTop
+        onLayout()
+    }
+
+    return { onGesture, onScroll, onLayout, onManualNavigation, onRowsRetired, onViewportRestored }
 }

@@ -9,6 +9,7 @@ import { createMessageSummaryVisit, MESSAGE_SUMMARY_VISIT } from '../../../compo
 import { computed, watch, ref, reactive, shallowReactive, provide, nextTick, inject, onMounted, onBeforeUnmount, onActivated, onDeactivated, toRef, unref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../../../utils/scrollerLoadWindow.js'
+import { edgeState } from '../../../utils/scrollEdges.js'
 import { useDataStore } from '../../../stores/data'
 import { DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants'
 import { createProjectDirectoryStatus, PROJECT_DIRECTORY_STATUS } from '../../../utils/projectDirectoryStatus.js'
@@ -53,6 +54,7 @@ import { useGroupReveal } from '../../../composables/useGroupReveal.js'
 import { useListExit } from '../../../composables/useListExit.js'
 import { useChatReveal } from '../../../composables/useChatReveal.js'
 import { useSendAnchor } from '../../../composables/useSendAnchor.js'
+import { useChatKeyboardScroll } from '../../../composables/useChatKeyboardScroll.js'
 import { useAssistantTextFollow } from '../../../composables/useAssistantTextFollow.js'
 import { useUserMessageClamp } from '../../../composables/useUserMessageClamp.js'
 import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'
@@ -249,8 +251,14 @@ const settingsStore = useSettingsStore()
 const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)
 const followsBottom = () => !anchorMode.value
 const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
+const keyboardScroll = useChatKeyboardScroll({
+    scrollerRef, sendAnchor, sessionId: toRef(props, 'sessionId'),
+    active: computed(() => props.viewActive && sessionActive.value),
+    onSettled: () => assistantTextFollow.onViewportRestored(),
+})
 const userMessageClamp = useUserMessageClamp({
     enabled: computed(() => settingsStore.isAnchorSentMessageEnabled), scrollerRef, sendAnchor, onItemResized,
+    readingRow: keyboardScroll.readingRow,
 })
 store.$onAction(({ name, args: [sessionId, from, to] }) => {
     if (name === '_followSendAnchor' && sessionId === props.sessionId) userMessageClamp.follow(from, to)
@@ -648,7 +656,7 @@ const assistantTextFollow = useAssistantTextFollow({
     ephemeral: isEphemeral,
     active: computed(() => props.viewActive && sessionActive.value),
     viewReady: () => !reveal.hidden.value && showVirtualScroller.value
-        && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null,
+        && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null && !keyboardScroll.isRestoring(),
     rows: visualItems,
     sourceRows: items,
     scrollerRef,
@@ -1818,7 +1826,7 @@ function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
 
 // A real scroll can retry an unchanged gap after failure without geometry churn.
 function onGapScroll() {
-    sendAnchor.onScroll()
+    if (!keyboardScroll.isRestoring()) sendAnchor.onScroll()
     assistantTextFollow.onScroll()
     inlineContext.value?.runtime.geometry.schedule()
     gapMeasurementRevision.value++
@@ -2466,6 +2474,17 @@ function handleSearchNavigate(lineNum) {
 // The scrolling element itself, so the toolbar pinned over it can forward wheel
 // events instead of swallowing them.
 const scrollerElement = computed(() => scrollerRef.value?.$el ?? null)
+const hasMoreBelow = ref(false)
+// Measure after the virtual rows and tail render. The navigation toolbar's
+// "near bottom" threshold is wider than the dialog shadow's edge tolerance.
+watch([
+    scrollerElement, showVirtualScroller, () => reveal.hidden.value,
+    () => scrollerRef.value?.scrollTop, () => scrollerRef.value?.scrollableHeight,
+    () => scrollerRef.value?.observedClientHeight,
+], () => {
+    const el = scrollerElement.value
+    hasMoreBelow.value = !!el?.clientHeight && edgeState(el).bottom
+}, { flush: 'post', immediate: true })
 const textNavigation = computed(() => store.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.CONVERSATION)
 
 const {
@@ -2761,8 +2780,8 @@ defineExpose({
                     :buffer="5000"
                     :unload-buffer="10000"
                     :prevent-auto-scroll-to-bottom="!!parentSessionId"
-                    :tail-height="sendAnchor.tailHeight"
-                    :tail-content-below="sendAnchor.tailContentBelow"
+                    :tail-height="keyboardScroll.tailHeight"
+                    :tail-content-below="keyboardScroll.tailContentBelow"
                     :follow-bottom="!anchorMode"
                     :item-class="rowClass"
                     :item-style="rowStyle"
@@ -2858,6 +2877,9 @@ defineExpose({
                         />
                     </template>
                 </VirtualScroller>
+
+                <div v-if="!reveal.hidden.value" data-scroll-shadow-edge="bottom" class="chat-bottom-shadow"
+                    :style="{ '--scroll-edge-bottom': hasMoreBelow ? 1 : 0 }" aria-hidden="true"></div>
 
                 <!-- Hidden alongside the scroller while the chat is hidden (load and
                      initial scroll; `.initial-scrolling` only covers the scroller itself),
@@ -3195,6 +3217,11 @@ defineExpose({
     flex-direction: column;
     flex: 1;
     min-height: 0;
+}
+
+/* The shared edge layer overlaps the list from outside its scrollable content. */
+.chat-bottom-shadow {
+    position: relative;
 }
 
 .session-items {
