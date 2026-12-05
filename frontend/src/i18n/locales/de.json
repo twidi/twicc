@@ -1621,6 +1621,8 @@
     "project.worktrees.loadFailed": "Worktrees konnten nicht geladen werden.",
     "project.worktrees.loading": "Worktrees werden geladen…",
     "project.worktrees.networkError": "Netzwerkfehler. Bitte versuche es erneut.",
+    "project.worktrees.moveAction": "Worktree erstellen",
+    "project.worktrees.moveActionKeys": "Drücke die Pfeiltaste nach rechts, um „Worktree erstellen“ zu fokussieren. Drücke die Pfeiltaste nach links, um zum Projekt zurückzukehren.",
     "project.worktrees.newSession": "Neue Sitzung in einem Worktree",
     "project.worktrees.newTab": "Neuer Worktree",
     "project.worktrees.noDefaultHint": "Kein Standard-Worktree-Verzeichnis festgelegt – lege eines pro Projekt (Projekt bearbeiten → Worktree-Verzeichnis) oder global (Einstellungen → Standard-Worktree-Verzeichnis) fest, um diesen Pfad vorzubelegen und den Branch-Namen automatisch anzuhängen.",

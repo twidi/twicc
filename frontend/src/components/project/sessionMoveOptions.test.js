@@ -101,6 +101,28 @@ function selectableIds(root) {
     return projectRows(root).filter(row => !row.props.disabled).map(row => row.props.value)
 }
 
+test('eligible hosts join selectable and grouping parents with their own permissions', () => {
+    const projects = index([
+        project('source'), project('destination'), project('missing-parent', { directory: null, stale: true }),
+        worktree('sibling', 'missing-parent'), project('archived', { archived: true }),
+    ])
+    const options = moveProjectOptions(projects, ['destination', 'sibling'], undefined,
+        ['source', 'missing-parent', 'archived', 'sibling', 'unknown'])
+    assert.deepEqual(options.projects.map(row => row.id), ['source', 'destination', 'missing-parent'])
+    assert.deepEqual(options.disabledProjectIds, new Set(['source', 'missing-parent']))
+    assert.deepEqual(options.worktreeParentIds, new Set(['source']))
+    assert.deepEqual(options.onlyWorktreeIds, new Set(['sibling']))
+})
+
+test('a current worktree can move to its eligible parent or a sibling', () => {
+    const projects = index([project('parent'), worktree('current', 'parent'), worktree('sibling', 'parent')])
+    const options = moveProjectOptions(projects, ['parent', 'sibling'], undefined, ['parent'])
+    assert.deepEqual(options.projects, [projects.parent])
+    assert.deepEqual(options.disabledProjectIds, new Set())
+    assert.deepEqual(options.worktreeParentIds, new Set(['parent']))
+    assert.deepEqual(options.onlyWorktreeIds, new Set(['sibling']))
+})
+
 test('source repository lists two worktrees but cannot be selected', context => {
     const projects = index([
         project('source'), worktree('one', 'source'), worktree('two', 'source'), worktree('excluded', 'source'),

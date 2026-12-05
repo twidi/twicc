@@ -1621,6 +1621,8 @@
     "project.worktrees.loadFailed": "No se pudieron cargar los worktrees.",
     "project.worktrees.loading": "Cargando worktrees…",
     "project.worktrees.networkError": "Error de red. Inténtalo de nuevo.",
+    "project.worktrees.moveAction": "Crear un worktree",
+    "project.worktrees.moveActionKeys": "Pulsa la flecha derecha para enfocar «Crear un worktree». Pulsa la flecha izquierda para volver al proyecto.",
     "project.worktrees.newSession": "Sesión nueva en un worktree",
     "project.worktrees.newTab": "Worktree nuevo",
     "project.worktrees.noDefaultHint": "No hay un directorio de worktrees predeterminado: defínelo por proyecto (Editar proyecto → Directorio de worktrees) o de forma global (Configuración → Directorio de worktrees predeterminado) para rellenar esta ruta y añadir el nombre de la rama automáticamente.",

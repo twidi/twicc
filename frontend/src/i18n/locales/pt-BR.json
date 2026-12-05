@@ -1621,6 +1621,8 @@
     "project.worktrees.loadFailed": "Falha ao carregar worktrees.",
     "project.worktrees.loading": "Carregando worktrees…",
     "project.worktrees.networkError": "Erro de rede. Tente novamente.",
+    "project.worktrees.moveAction": "Criar um worktree",
+    "project.worktrees.moveActionKeys": "Pressione a seta para a direita para colocar o foco em «Criar um worktree». Pressione a seta para a esquerda para voltar ao projeto.",
     "project.worktrees.newSession": "Nova sessão em um worktree",
     "project.worktrees.newTab": "Novo worktree",
     "project.worktrees.noDefaultHint": "Nenhum diretório padrão de worktrees definido — defina um por projeto (Editar projeto → Diretório de worktrees) ou globalmente (Configurações → Template de diretório de worktrees) para preencher este caminho e adicionar o nome do branch automaticamente.",

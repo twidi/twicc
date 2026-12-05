@@ -90,13 +90,14 @@ test('project options retain workspace priority and alphabetical trees over effe
 test('new session picker inherits activity while retaining workspace priority and visibility filters', () => {
     const f = fixture()
     f.data.projects.stale = project('stale', { mtime: 100 * MINUTE, stale: true })
-    const state = setup('./NewSessionProjectPicker.vue', f, 'splitNamedProjects, splitFlatTree, pickableWorktreesOf')
+    const props = { moveOptions: null, moveWorkspace: null }
+    const state = setup('./NewSessionProjectPicker.vue', f, 'splitNamedProjects, splitFlatTree, pickableWorktreesOf', props)
     assert.deepEqual(ids(state.splitNamedProjects.value.others), ['parent', 'other'])
     assert.deepEqual(treeIds(state.splitFlatTree.value.others), ['a-tree', 'z-tree'])
     assert.deepEqual(ids(state.pickableWorktreesOf('parent')), [])
     f.settings.isShowArchivedProjects = true
     assert.deepEqual(ids(state.pickableWorktreesOf('parent')), ['child'])
-    const prioritized = setup('./NewSessionProjectPicker.vue', f, 'splitNamedProjects', {},
+    const prioritized = setup('./NewSessionProjectPicker.vue', f, 'splitNamedProjects', props,
         { useRoute: () => ({ query: { workspace: 'ws-z' } }) })
     assert.deepEqual(ids(prioritized.splitNamedProjects.value.prioritized), ['other', 'parent'])
 })

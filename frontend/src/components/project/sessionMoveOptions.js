@@ -1,7 +1,7 @@
 import { resolveProjectTrust } from '../../utils/trust.js'
 
 /** Group the server's target IDs using the ordinary project picker's rows. */
-export function moveProjectOptions(projectsById, targetIds, compareProjects) {
+export function moveProjectOptions(projectsById, targetIds, compareProjects, hostIds = []) {
     const selectableParentIds = new Set()
     const groupingParentIds = new Set()
     const onlyWorktreeIds = new Set()
@@ -18,12 +18,21 @@ export function moveProjectOptions(projectsById, targetIds, compareProjects) {
         onlyWorktreeIds.add(id)
     }
 
+    const worktreeParentIds = new Set()
+    for (const id of hostIds) {
+        const project = projectsById[id]
+        if (project && !project.archived && !project.stale && !project.worktree_of) {
+            worktreeParentIds.add(id)
+            groupingParentIds.add(id)
+        }
+    }
+
     const projects = Object.values(projectsById).filter(({ id }) =>
         selectableParentIds.has(id) || groupingParentIds.has(id)
     )
     if (compareProjects) projects.sort(compareProjects)
     const disabledProjectIds = new Set([...groupingParentIds].filter(id => !selectableParentIds.has(id)))
-    return { projects, disabledProjectIds, onlyWorktreeIds }
+    return { projects, disabledProjectIds, onlyWorktreeIds, worktreeParentIds }
 }
 
 /** Resolve the draft locally. The server checks its preview again on submit. */

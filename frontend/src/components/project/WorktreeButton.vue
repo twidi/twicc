@@ -32,6 +32,7 @@ const NO_GIT_FLASH_MS = 15000
 
 const props = defineProps({
     projectId: { type: String, required: true },
+    moveContext: { type: Boolean, default: false },
 })
 const emit = defineEmits(['create'])
 
@@ -63,6 +64,20 @@ onBeforeUnmount(clearFlash)
 function onCreate(e) {
     e.stopPropagation()
     emit('create')
+}
+
+function handleMoveKeydown(event) {
+    if (!props.moveContext) return
+    if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.currentTarget.closest('wa-dropdown-item')?.focus({ preventScroll: true })
+    } else if (event.key === 'Enter' || event.key === ' ') {
+        // Keep the key from the menu and emit once instead of a native click.
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) emit('create')
+    }
 }
 
 async function onRefresh(e) {
@@ -99,14 +114,16 @@ async function onRefresh(e) {
 <template>
     <span class="worktree-button-overlay" @click.stop>
         <wa-button
-            v-if="hasGitRoot"
+            v-if="moveContext || hasGitRoot"
             appearance="plain"
             size="small"
             class="worktree-button-trigger"
-            :title="$t('project.worktrees.newSession')"
+            :title="$t(moveContext ? 'project.worktrees.moveAction' : 'project.worktrees.newSession')"
+            :tabindex="moveContext ? -1 : undefined"
+            @keydown="handleMoveKeydown"
             @click="onCreate"
         >
-            <wa-icon name="code-branch" :label="$t('project.worktrees.title')"></wa-icon>
+            <wa-icon name="code-branch" :label="$t(moveContext ? 'project.worktrees.moveAction' : 'project.worktrees.title')"></wa-icon>
             <wa-icon name="plus"></wa-icon>
         </wa-button>
         <wa-button

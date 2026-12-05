@@ -17,7 +17,13 @@ import ProjectEditDialog from './ProjectEditDialog.vue'
 const { t } = useI18n()
 
 defineOptions({ inheritAttrs: false })
-const emit = defineEmits(['select-project'])
+const props = defineProps({
+    // Move mode uses the server-authorized rows and delegates creation to its caller.
+    moveOptions: { type: Object, default: null },
+    moveWorkspace: { type: Object, default: null },
+})
+const emit = defineEmits(['select-project', 'create-project', 'create-worktree'])
+const isMove = computed(() => props.moveOptions != null)
 const store = useDataStore()
 const settingsStore = useSettingsStore()
 const workspacesStore = useWorkspacesStore()
@@ -29,46 +35,73 @@ const { bodyMounted: menuMounted, mountBody: mountMenu } = useDeferredBody()
 const createProjectDialogRef = ref(null)
 const worktreeDialogRef = ref(null)
 const showArchivedProjects = computed(() => settingsStore.isShowArchivedProjects)
-const activeWorkspaceId = computed(() => route.query.workspace || null)
-const activeWorkspace = computed(() =>
-    activeWorkspaceId.value ? workspacesStore.getWorkspaceById(activeWorkspaceId.value) : null
-)
-const workspaceVisibleProjectIds = computed(() =>
-    activeWorkspaceId.value ? workspacesStore.getVisibleProjectIds(activeWorkspaceId.value) : []
-)
+const routeWorkspaceId = computed(() => route.query.workspace || null)
+const activeWorkspace = computed(() => {
+    if (isMove.value) return props.moveWorkspace
+    return routeWorkspaceId.value ? workspacesStore.getWorkspaceById(routeWorkspaceId.value) : null
+})
+const activeWorkspaceId = computed(() => isMove.value ? activeWorkspace.value?.id : routeWorkspaceId.value)
 const activeWsLabel = computed(() =>
     activeWorkspace.value ? t('project.picker.workspaceProjects', { workspace: activeWorkspace.value.name }) : null
 )
-const nonStaleProjects = computed(() =>
-    store.getListableProjects.filter(p => (showArchivedProjects.value || !p.archived) && !p.stale)
-)
-const nonStaleNamedProjects = computed(() => nonStaleProjects.value.filter(p => p.name !== null))
-const wsVisibleSet = computed(() =>
-    activeWorkspaceId.value ? new Set(workspaceVisibleProjectIds.value) : null
-)
-const wsPriorityIds = computed(() => activeWorkspace.value ? activeWorkspace.value.projectIds : null)
-const splitNamedProjects = computed(() =>
-    splitProjectsByPriority(nonStaleNamedProjects.value, wsPriorityIds.value, wsVisibleSet.value)
-)
+function isLiveDestination(project) {
+    return !project.stale && (!project.archived || (!isMove.value && showArchivedProjects.value))
+}
+function pickableWorktreesOf(id) {
+    return store.getWorktreesOf(id).filter(project =>
+        isLiveDestination(project) && (!isMove.value || props.moveOptions.onlyWorktreeIds.has(project.id))
+    )
+}
+const visibleProjects = computed(() => {
+    if (!isMove.value) return store.getListableProjects.filter(isLiveDestination)
+    return props.moveOptions.projects.filter(project => isLiveDestination(project) || pickableWorktreesOf(project.id).length)
+})
+const workspaceSplit = computed(() => {
+    const visibleIds = activeWorkspaceId.value ? new Set(workspacesStore.getVisibleProjectIds(activeWorkspaceId.value)) : null
+    return splitProjectsByPriority(visibleProjects.value, activeWorkspace.value?.projectIds, visibleIds)
+})
 const splitFlatTree = computed(() => {
-    const unnamed = nonStaleProjects.value.filter(p => p.name === null)
-    if (!wsPriorityIds.value) {
-        return { prioritized: [], others: flattenProjectTree(buildProjectTree(unnamed)) }
+    const flatten = projects => flattenProjectTree(buildProjectTree(projects.filter(project => project.name === null)))
+    return { prioritized: flatten(workspaceSplit.value.prioritized), others: flatten(workspaceSplit.value.others) }
+})
+const splitNamedProjects = computed(() => {
+    function flatRows(projects, tree) {
+        if (!isMove.value) return projects.filter(project => project.name !== null)
+        // The trie omits null paths and keeps one project per path.
+        const treeIds = new Set(tree.filter(item => !item.isFolder).map(item => item.project.id))
+        return projects.filter(project => !treeIds.has(project.id))
     }
-    const { prioritized, others } = splitProjectsByPriority(unnamed, wsPriorityIds.value, wsVisibleSet.value)
     return {
-        prioritized: flattenProjectTree(buildProjectTree(prioritized)),
-        others: flattenProjectTree(buildProjectTree(others)),
+        prioritized: flatRows(workspaceSplit.value.prioritized, splitFlatTree.value.prioritized),
+        others: flatRows(workspaceSplit.value.others, splitFlatTree.value.others),
     }
 })
+const sections = computed(() => ['prioritized', 'others'].map(key => {
+    const named = splitNamedProjects.value[key]
+    const tree = splitFlatTree.value[key]
+    const label = key === 'prioritized' ? activeWsLabel.value : activeWsLabel.value && t('project.list.otherSection')
+    const rows = [...named.map(project => ({ key: project.id, project, depth: 0 })), ...tree]
+    return { key, label, rows, treeStart: named.length }
+}).filter(section => section.rows.length))
+
+function canCreateWorktree(project) {
+    return !project.worktree_of && (!isMove.value ||
+        (isLiveDestination(project) && props.moveOptions.worktreeParentIds.has(project.id)))
+}
+function canSelectParent(project) {
+    return !isMove.value || (isLiveDestination(project) && !props.moveOptions.disabledProjectIds.has(project.id))
+}
+function canSelectMoveProject(id) {
+    const parent = visibleProjects.value.find(project => project.id === id)
+    if (parent) return canSelectParent(parent)
+    const worktree = store.getProject(id)
+    return worktree && isLiveDestination(worktree) && props.moveOptions.onlyWorktreeIds.has(id)
+}
 
 // Each selector keeps its own ephemeral expansion state.
 const expandedWorktrees = ref(new Set())
 function isNewSessionWorktreesExpanded(id) {
     return expandedWorktrees.value.has(id)
-}
-function pickableWorktreesOf(id) {
-    return store.getWorktreesOf(id).filter(p => (showArchivedProjects.value || !p.archived) && !p.stale)
 }
 function handleNewSessionSelect(event) {
     const value = event.detail?.item?.value
@@ -80,20 +113,71 @@ function handleNewSessionSelect(event) {
         event.preventDefault()
         return
     }
-    if (value === '__new_project__') createProjectDialogRef.value?.open()
-    else emit('select-project', value)
+    if (value === '__new_project__') {
+        if (isMove.value) closeForMoveAction(() => emit('create-project'))
+        else createProjectDialogRef.value?.open()
+    } else if (isMove.value && !canSelectMoveProject(value)) {
+        event.preventDefault()
+    } else {
+        emit('select-project', value)
+    }
 }
 function handleProjectResolved(project) {
     emit('select-project', project.id)
 }
 function openWorktreeDialog(project) {
+    if (isMove.value) {
+        if (canCreateWorktree(project)) closeForMoveAction(() => emit('create-worktree', project))
+        return
+    }
     if (dropdownRef.value) dropdownRef.value.open = false
     worktreeDialogRef.value?.open(project)
+}
+
+let pendingMoveAction = null
+function closeForMoveAction(action) {
+    const dropdown = dropdownRef.value
+    if (!dropdown?.open) return
+    pendingMoveAction = action
+    dropdown.open = false
+}
+function guardPendingMoveClick(event) {
+    if (!pendingMoveAction) return
+    // The trigger can still receive clicks during the hide animation.
+    event.preventDefault()
+    event.stopPropagation()
+}
+function finishMoveAction(event) {
+    if (event.target !== event.currentTarget || !pendingMoveAction) return
+    if (event.currentTarget.open) {
+        // A programmatic reopen can leave the popup active after wa-after-hide.
+        event.currentTarget.open = false
+        return
+    }
+    const action = pendingMoveAction
+    pendingMoveAction = null
+    // wa-select restores trigger focus before the hide animation completes.
+    action()
+}
+function focusWorktreeAction(event) {
+    if (!isMove.value || event.key !== 'ArrowRight' || event.target !== event.currentTarget) return
+    const button = event.currentTarget.querySelector('.worktree-button-trigger')
+    if (!button) return
+    event.preventDefault()
+    event.stopPropagation()
+    button.focus({ preventScroll: true })
 }
 </script>
 
 <template>
-    <wa-dropdown v-bind="$attrs" ref="dropdownRef" @wa-select="handleNewSessionSelect" @wa-show="mountMenu">
+    <wa-dropdown
+        v-bind="$attrs"
+        ref="dropdownRef"
+        @click.capture="guardPendingMoveClick"
+        @wa-select="handleNewSessionSelect"
+        @wa-show.self="mountMenu"
+        @wa-after-hide="finishMoveAction"
+    >
         <slot name="trigger" />
         <template v-if="menuMounted">
             <wa-dropdown-item value="__new_project__">
@@ -101,99 +185,61 @@ function openWorktreeDialog(project) {
                 {{ $t('project.actions.create') }}
             </wa-dropdown-item>
 
-            <!-- Workspace projects first (when workspace active) -->
-            <template v-if="splitNamedProjects.prioritized.length || splitFlatTree.prioritized.length">
+            <template v-for="section in sections" :key="section.key">
                 <wa-divider></wa-divider>
-                <wa-dropdown-item v-if="activeWsLabel" disabled class="section-header-item"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWsLabel }}</wa-dropdown-item>
-            </template>
-            <template v-for="p in splitNamedProjects.prioritized" :key="p.id">
-                <wa-dropdown-item :value="p.id" class="project-picker-row">
-                    <ProjectBadge :project-id="p.id" />
-                    <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
+                <wa-dropdown-item v-if="section.label" disabled class="section-header-item">
+                    <wa-icon
+                        v-if="section.key === 'prioritized'"
+                        name="layer-group"
+                        auto-width
+                        :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"
+                    ></wa-icon>
+                    {{ section.label }}
                 </wa-dropdown-item>
-                <WorktreePickerRows
-                    :parent-id="p.id"
-                    :worktrees="pickableWorktreesOf(p.id)"
-                    :expanded="isNewSessionWorktreesExpanded(p.id)"
-                    :base-depth="0"
-                />
-            </template>
-            <template v-for="item in splitFlatTree.prioritized" :key="'wsp-' + item.key">
-                <wa-dropdown-item
-                    v-if="item.isFolder"
-                    disabled
-                    class="tree-folder-dropdown-item"
-                >
-                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                        {{ item.segment }}
-                    </span>
-                </wa-dropdown-item>
-                <template v-else>
-                    <wa-dropdown-item :value="item.project.id" class="project-picker-row">
-                        <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                            <ProjectBadge :project-id="item.project.id" />
+                <template v-for="(row, index) in section.rows" :key="row.key">
+                    <wa-divider
+                        v-if="section.key === 'others' && index === section.treeStart
+                            && (index > 0 || (!isMove && section.label))"
+                    ></wa-divider>
+                    <wa-dropdown-item v-if="row.isFolder" disabled class="tree-folder-dropdown-item">
+                        <span class="tree-folder-label" :title="row.path" :style="{ paddingLeft: `${row.depth * 12}px` }">
+                            {{ row.segment }}
                         </span>
-                        <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
                     </wa-dropdown-item>
-                    <WorktreePickerRows
-                        :parent-id="item.project.id"
-                        :worktrees="pickableWorktreesOf(item.project.id)"
-                        :expanded="isNewSessionWorktreesExpanded(item.project.id)"
-                        :base-depth="item.depth"
-                    />
-                </template>
-            </template>
-
-            <!-- Other projects -->
-            <template v-if="activeWsLabel && (splitNamedProjects.others.length || splitFlatTree.others.length)">
-                <wa-divider></wa-divider>
-                <wa-dropdown-item disabled class="section-header-item">{{ $t('project.list.otherSection') }}</wa-dropdown-item>
-            </template>
-            <wa-divider v-else-if="splitNamedProjects.others.length"></wa-divider>
-            <template v-for="p in splitNamedProjects.others" :key="p.id">
-                <wa-dropdown-item :value="p.id" class="project-picker-row">
-                    <ProjectBadge :project-id="p.id" />
-                    <WorktreeButton v-if="!p.worktree_of" :project-id="p.id" slot="details" @create="openWorktreeDialog(p)" />
-                </wa-dropdown-item>
-                <WorktreePickerRows
-                    :parent-id="p.id"
-                    :worktrees="pickableWorktreesOf(p.id)"
-                    :expanded="isNewSessionWorktreesExpanded(p.id)"
-                    :base-depth="0"
-                />
-            </template>
-
-            <!-- Other unnamed projects (flattened tree) -->
-            <wa-divider v-if="splitFlatTree.others.length"></wa-divider>
-            <template v-for="item in splitFlatTree.others" :key="item.key">
-                <wa-dropdown-item
-                    v-if="item.isFolder"
-                    disabled
-                    class="tree-folder-dropdown-item"
-                >
-                    <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                        {{ item.segment }}
-                    </span>
-                </wa-dropdown-item>
-                <template v-else>
-                    <wa-dropdown-item :value="item.project.id" class="project-picker-row">
-                        <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                            <ProjectBadge :project-id="item.project.id" />
-                        </span>
-                        <WorktreeButton v-if="!item.project.worktree_of" :project-id="item.project.id" slot="details" @create="openWorktreeDialog(item.project)" />
-                    </wa-dropdown-item>
-                    <WorktreePickerRows
-                        :parent-id="item.project.id"
-                        :worktrees="pickableWorktreesOf(item.project.id)"
-                        :expanded="isNewSessionWorktreesExpanded(item.project.id)"
-                        :base-depth="item.depth"
-                    />
+                    <template v-else>
+                        <wa-dropdown-item
+                            :value="row.project.id"
+                            class="project-picker-row"
+                            :disabled="!canSelectParent(row.project) && !canCreateWorktree(row.project)"
+                            :aria-description="isMove && canCreateWorktree(row.project)
+                                ? $t('project.worktrees.moveActionKeys') : undefined"
+                            @keydown="focusWorktreeAction"
+                        >
+                            <span v-if="index >= section.treeStart" :style="{ paddingLeft: `${row.depth * 12}px` }">
+                                <ProjectBadge :project-id="row.project.id" />
+                            </span>
+                            <ProjectBadge v-else :project-id="row.project.id" />
+                            <WorktreeButton
+                                v-if="canCreateWorktree(row.project)"
+                                :project-id="row.project.id"
+                                :move-context="isMove"
+                                slot="details"
+                                @create="openWorktreeDialog(row.project)"
+                            />
+                        </wa-dropdown-item>
+                        <WorktreePickerRows
+                            :parent-id="row.project.id"
+                            :worktrees="pickableWorktreesOf(row.project.id)"
+                            :expanded="isNewSessionWorktreesExpanded(row.project.id)"
+                            :base-depth="row.depth"
+                        />
+                    </template>
                 </template>
             </template>
         </template>
     </wa-dropdown>
     <!-- Keep dialog controls outside a hosting wa-button-group's default slot. -->
-    <Teleport to="body">
+    <Teleport v-if="!isMove" to="body">
         <ProjectEditDialog ref="createProjectDialogRef" @saved="handleProjectResolved" />
         <WorktreeDialog ref="worktreeDialogRef" @resolved="handleProjectResolved" />
     </Teleport>

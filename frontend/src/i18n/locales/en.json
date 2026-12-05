@@ -1621,6 +1621,8 @@
     "project.worktrees.loadFailed": "Failed to load worktrees.",
     "project.worktrees.loading": "Loading worktrees…",
     "project.worktrees.networkError": "Network error. Please try again.",
+    "project.worktrees.moveAction": "Create a worktree",
+    "project.worktrees.moveActionKeys": "Press Right Arrow to focus Create a worktree. Press Left Arrow to return to the project.",
     "project.worktrees.newSession": "New session in a worktree",
     "project.worktrees.newTab": "New worktree",
     "project.worktrees.noDefaultHint": "No default worktree directory set — set one per project (Edit project → Worktree directory) or globally (Settings → Default worktree directory) to pre-fill this path and append the branch name automatically.",

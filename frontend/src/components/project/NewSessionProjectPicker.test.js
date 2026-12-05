@@ -13,7 +13,7 @@ const source = read('./NewSessionProjectPicker.vue')
 const { descriptor } = parse(source)
 const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, archived: false, stale: false, ...fields })
 
-function setup({ workspace = null, projects = [], worktrees = [] } = {}) {
+function setup({ workspace = null, moveWorkspace = null, moveOptions = null, projects = [], worktrees = [] } = {}) {
     const settings = reactive({ isShowArchivedProjects: false })
     const emitted = []
     const state = runInNewContext(`${descriptor.scriptSetup.content.replace(/^import .*$/gm, '')}; ({
@@ -21,16 +21,17 @@ function setup({ workspace = null, projects = [], worktrees = [] } = {}) {
         isNewSessionWorktreesExpanded, handleNewSessionSelect, handleProjectResolved,
         openWorktreeDialog, dropdownRef, createProjectDialogRef, worktreeDialogRef,
         menuMounted, mountMenu,
+        finishMoveAction, guardPendingMoveClick, focusWorktreeAction, canSelectParent, canCreateWorktree, isMove, sections, activeWorkspace,
     })`, {
         useI18n: () => createAppI18n().global, computed, ref, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
-        defineOptions: () => {}, defineEmits: () => (...args) => emitted.push(args),
-        useDataStore: () => ({ getListableProjects: projects, getWorktreesOf: () => worktrees }),
+        defineOptions: () => {}, defineProps: () => ({ moveWorkspace, moveOptions }), defineEmits: () => (...args) => emitted.push(args),
+        useDataStore: () => ({ getListableProjects: projects, getProject: id => worktrees.find(p => p.id === id), getWorktreesOf: id => worktrees.filter(p => !p.worktree_of || p.worktree_of === id) }),
         useSettingsStore: () => settings,
         // The menu rows render as soon as the picker mounts (the deferred mount is tested in
         // composables/useDeferredBody.test.js).
         useDeferredBody: () => ({ bodyMounted: ref(true), mountBody: () => {} }),
         useRoute: () => ({ query: workspace ? { workspace: workspace.id } : {} }),
-        useWorkspacesStore: () => ({ getWorkspaceById: () => workspace, getVisibleProjectIds: () => workspace.visibleIds }),
+        useWorkspacesStore: () => ({ getWorkspaceById: () => workspace, getVisibleProjectIds: id => [workspace, moveWorkspace].find(ws => ws?.id === id)?.visibleIds }),
     })
     return { state, settings, emitted }
 }
@@ -100,15 +101,107 @@ test('New project and new worktree resolution feed the same selection flow', () 
     assert.deepEqual(emitted, [['select-project', 'created-project'], ['select-project', 'created-worktree']])
 })
 
-test('shared menu preserves all row sections, worktree controls, and dialog events', () => {
+test('move picker uses the caller workspace and retains rows omitted by the directory tree', () => {
+    const source = project('source', { name: null, directory: '/dev/shared' })
+    const destination = project('destination', { name: null, directory: '/dev/shared' })
+    const missingParent = project('missing-parent', { name: null, directory: null, stale: true })
+    const sibling = project('sibling', { worktree_of: missingParent.id })
+    const { state } = setup({
+        workspace: { id: 'route', name: 'Route', projectIds: ['excluded'], visibleIds: ['excluded'] },
+        moveWorkspace: { id: 'caller', name: 'Caller', projectIds: ['source', 'destination'], visibleIds: ['source', 'destination'] },
+        projects: [project('excluded')],
+        worktrees: [sibling, project('current', { worktree_of: missingParent.id })],
+        moveOptions: {
+            projects: [source, destination, missingParent],
+            disabledProjectIds: new Set(['source', 'missing-parent']),
+            worktreeParentIds: new Set(['source']),
+            onlyWorktreeIds: new Set(['sibling']),
+        },
+    })
+    assert.deepEqual(ids(state.splitNamedProjects.value.prioritized), ['source'])
+    assert.deepEqual(leaves(state.splitFlatTree.value.prioritized), ['destination'])
+    assert.deepEqual(ids(state.splitNamedProjects.value.others), ['missing-parent'])
+    assert.equal(state.activeWsLabel.value, 'Caller projects')
+    assert.deepEqual(ids(state.pickableWorktreesOf('missing-parent')), ['sibling'])
+})
+
+test('move picker rejects a host-only row and emits its create action after closing', () => {
+    const sourceProject = project('source')
+    const { state, emitted } = setup({
+        moveOptions: { projects: [sourceProject], disabledProjectIds: new Set(['source']),
+            worktreeParentIds: new Set(['source']), onlyWorktreeIds: new Set() },
+    })
+    const dropdown = { open: true }
+    state.dropdownRef.value = dropdown
+    state.handleNewSessionSelect({ detail: { item: { value: 'source' } }, preventDefault() {} })
+    assert.deepEqual(emitted, [])
+    assert.equal(state.dropdownRef.value.open, true)
+    state.openWorktreeDialog(sourceProject)
+    assert.equal(state.dropdownRef.value.open, false)
+    assert.deepEqual(emitted, [])
+    state.finishMoveAction({ target: state.dropdownRef.value, currentTarget: state.dropdownRef.value })
+    assert.deepEqual(emitted, [['create-worktree', sourceProject]])
+})
+
+test('move picker can create a project with an empty list', () => {
+    const { state, emitted } = setup({
+        moveOptions: { projects: [], disabledProjectIds: new Set(),
+            worktreeParentIds: new Set(), onlyWorktreeIds: new Set() },
+    })
+    state.dropdownRef.value = { open: true }
+    state.handleNewSessionSelect({ detail: { item: { value: '__new_project__' } } })
+    assert.equal(state.dropdownRef.value.open, false)
+    state.finishMoveAction({ target: state.dropdownRef.value, currentTarget: state.dropdownRef.value })
+    assert.deepEqual(emitted, [['create-project']])
+})
+
+test('a trigger click during the close animation cannot reopen the menu before a move action', async context => {
+    const { app, group, state, emitted } = await renderPicker({
+        moveOptions: { projects: [], disabledProjectIds: new Set(),
+            worktreeParentIds: new Set(), onlyWorktreeIds: new Set() },
+    })
+    context.after(() => app.unmount())
+    const menu = group.querySelector('wa-dropdown')
+    menu.open = true
+    state.handleNewSessionSelect({ detail: { item: { value: '__new_project__' } } })
+    assert.equal(menu.open, false)
+    assert.deepEqual(emitted, [])
+
+    // Web Awesome toggles open if the click reaches its trigger slot.
+    const click = new Event('click', { bubbles: true, cancelable: true })
+    menu.props.onClickCapture?.(click)
+    if (!click.cancelBubble) menu.open = !menu.open
+
+    // Web Awesome reports after-hide even if the click has reopened the menu.
+    const afterHide = { target: menu, currentTarget: menu }
+    state.finishMoveAction(afterHide)
+    assert.equal(menu.open, false)
+    assert.deepEqual(emitted, [['create-project']])
+    state.finishMoveAction(afterHide)
+    assert.deepEqual(emitted, [['create-project']])
+})
+
+test('a programmatic reopen delays the move action until the second close completes', () => {
+    const { state, emitted } = setup({
+        moveOptions: { projects: [], disabledProjectIds: new Set(),
+            worktreeParentIds: new Set(), onlyWorktreeIds: new Set() },
+    })
+    state.dropdownRef.value = { open: true }
+    const menu = state.dropdownRef.value
+    state.handleNewSessionSelect({ detail: { item: { value: '__new_project__' } } })
+    menu.open = true
+
+    const afterHide = { target: menu, currentTarget: menu }
+    state.finishMoveAction(afterHide)
+    assert.equal(menu.open, false)
+    assert.deepEqual(emitted, [])
+    state.finishMoveAction(afterHide)
+    assert.deepEqual(emitted, [['create-project']])
+})
+
+test('shared menu preserves the trigger and New session dialog events', () => {
     const content = descriptor.template.content
     assert.equal((content.match(/value="__new_project__"/g) ?? []).length, 1)
-    for (const section of ['splitNamedProjects.prioritized', 'splitFlatTree.prioritized', 'splitNamedProjects.others', 'splitFlatTree.others']) {
-        assert.ok(content.includes(section), section)
-    }
-    assert.equal((content.match(/<WorktreePickerRows/g) ?? []).length, 4)
-    assert.equal((content.match(/<WorktreeButton/g) ?? []).length, 4)
-    assert.match(content, /Other projects/)
     assert.match(content, /<slot name="trigger"/)
     assert.match(content, /<ProjectEditDialog[^>]*@saved="handleProjectResolved"/)
     assert.match(content, /<WorktreeDialog[^>]*@resolved="handleProjectResolved"/)
@@ -138,9 +231,9 @@ test('picker and both integrated views compile their SFC scripts, templates, and
     }
 })
 
-test('compiled picker keeps dialog controls outside the native Web Awesome split-button group', async () => {
+async function renderPicker(options) {
     const Vue = await import('vue')
-    const { state } = setup()
+    const { state, emitted } = setup(options)
     const body = { children: [] }
     function node(kind, tagName = '') {
         const classes = new Set()
@@ -199,13 +292,34 @@ test('compiled picker keeps dialog controls outside the native Web Awesome split
         Vue.h(picker, {}, { trigger: () => Vue.h('wa-button', { id: 'arrow', slot: 'trigger' }) }),
     ]) })
     for (const name of ['ProjectEditDialog', 'WorktreeDialog']) app.component(name, dialog)
-    for (const name of ['ProjectBadge', 'WorktreeButton', 'WorktreePickerRows']) {
-        app.component(name, { render: () => null })
-    }
+    const badge = { props: ['projectId'], render() { return Vue.h('span', this.projectId) } }
+    app.component('ProjectBadge', badge)
+    app.component('WorktreeButton', {
+        props: ['projectId', 'moveContext'],
+        render() { return Vue.h('wa-button', { slot: 'details', projectId: this.projectId, moveContext: this.moveContext }) },
+    })
+    const worktreeFile = 'WorktreePickerRows.vue'
+    const worktreeDescriptor = parse(read('./' + worktreeFile)).descriptor
+    const script = compileScript(worktreeDescriptor, { id: worktreeFile })
+    const template = compileTemplate({
+        source: worktreeDescriptor.template.content, filename: worktreeFile, id: worktreeFile,
+        compilerOptions: { mode: 'function', isCustomElement: tag => tag.startsWith('wa-'), bindingMetadata: script.bindings },
+    })
+    assert.deepEqual(template.errors, [])
+    const worktreeSetup = script.content.replace(/^import .*$/gm, '').replace('export default', 'return')
+    app.component('WorktreePickerRows', {
+        ...new Function('computed', 'ProjectBadge', worktreeSetup)(Vue.computed, badge),
+        render: new Function('Vue', template.code)(Vue),
+    })
     const container = { children: [] }
     app.use(createAppI18n())
     app.mount(container)
     const group = container.children.find(el => el.tagName === 'WA-BUTTON-GROUP')
+    return { app, body, group, state, emitted }
+}
+
+test('compiled picker keeps dialog controls outside the native Web Awesome split-button group', async () => {
+    const { app, body, group } = await renderPicker()
     const assignedElements = group.children.filter(el => el.kind === 'element' && !el.props.slot)
 
     // Execute the installed Web Awesome class algorithm on the rendered host elements.
@@ -229,4 +343,66 @@ test('compiled picker keeps dialog controls outside the native Web Awesome split
         assert.equal(el.querySelector('wa-button').classList.contains('wa-button-group__button'), false)
     }
     app.unmount()
+})
+
+test('move menu renders the branch-plus in all four sections and counts only eligible children', async context => {
+    const projects = [
+        project('named-member'), project('tree-member', { name: null }), project('named-other'),
+        project('tree-other', { name: null }),
+        project('missing-parent', { name: null, directory: null, stale: true }),
+    ]
+    const { app, body, group, state } = await renderPicker({
+        moveWorkspace: { id: 'ws', name: 'Workspace', projectIds: ['named-member', 'tree-member'],
+            visibleIds: ['named-member', 'tree-member'] },
+        worktrees: [project('eligible', { worktree_of: 'missing-parent' }),
+            project('excluded', { worktree_of: 'missing-parent' })],
+        moveOptions: {
+            projects,
+            disabledProjectIds: new Set(['named-member', 'missing-parent']),
+            worktreeParentIds: new Set(projects.slice(0, 4).map(p => p.id)),
+            onlyWorktreeIds: new Set(['eligible']),
+        },
+    })
+    context.after(() => app.unmount())
+    const menu = group.querySelector('wa-dropdown')
+    const elements = () => menu.children.filter(element => element.kind === 'element')
+    assert.deepEqual(elements().slice(1, 4).map(row => row.tagName), ['WA-DROPDOWN-ITEM', 'WA-DIVIDER', 'WA-DROPDOWN-ITEM'])
+    assert.equal(elements().filter(row => row.tagName === 'WA-DIVIDER').length, 3)
+    const projectRows = elements().filter(row => projects.some(project => project.id === row.props.value))
+    assert.deepEqual(projectRows.map(row => row.props.value), ['named-member', 'tree-member', 'named-other', 'missing-parent', 'tree-other'])
+    for (const row of projectRows) {
+        const button = row.querySelector('wa-button')
+        if (row.props.value === 'missing-parent') {
+            assert.equal(button, null)
+            assert.equal(row.props.disabled, true)
+        } else {
+            assert.equal(row.props.disabled, false)
+            assert.equal(button.props.moveContext, true)
+            assert.equal(button.props.projectId, row.props.value)
+            assert.match(row.props['aria-description'], /Right Arrow/)
+        }
+    }
+    const header = elements().find(row => row.props.value === 'worktrees-toggle:missing-parent')
+    assert.ok(header.children[0].children.some(child => child.kind === 'text' && child.text.trim() === 'Worktrees (1)'))
+    assert.equal(elements().some(row => row.props.value === 'eligible'), false)
+    state.handleNewSessionSelect({ detail: { item: header.props }, preventDefault() {} })
+    const { nextTick } = await import('vue')
+    await nextTick()
+    assert.equal(elements().some(row => row.props.value === 'eligible'), true)
+    assert.equal(elements().some(row => row.props.value === 'excluded'), false)
+    assert.equal(body.children.some(el => el.tagName === 'WA-DIALOG'), false)
+})
+
+test('move menu adds one leading divider with only a tree section and none with no projects', async context => {
+    for (const projects of [[project('tree', { name: null })], []]) {
+        const { app, group } = await renderPicker({
+            moveOptions: { projects, disabledProjectIds: new Set(), worktreeParentIds: new Set(), onlyWorktreeIds: new Set() },
+        })
+        context.after(() => app.unmount())
+        const menu = group.querySelector('wa-dropdown')
+        const elements = menu.children.filter(element => element.kind === 'element').slice(1)
+        assert.equal(elements[0].props.value, '__new_project__')
+        assert.equal(elements.filter(row => row.tagName === 'WA-DIVIDER').length, projects.length)
+        if (projects.length) assert.equal(elements[1].tagName, 'WA-DIVIDER')
+    }
 })
