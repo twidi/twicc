@@ -138,6 +138,22 @@ Assumes the new version is published as a `rust-vX.Y.Z` GitHub tag/Release with 
 6. Re-verify the TwiCC MCP server's per-thread config keys (`src/twicc/providers/codex/agent/manager.py`, `_twicc_mcp_server_config`): `url`, `http_headers`, `default_tools_approval_mode`, `tool_timeout_sec`, `startup_timeout_sec` against `codex-rs/config/src/mcp_types.rs`; that the streamable-HTTP MCP client stays un-gated (`codex-rs/codex-mcp/src/connection_manager.rs`); and the `tool_search_always_defer_mcp_tools` feature key (`codex-rs/features/src/lib.rs`) — `Stage::Removed` with `default_enabled: true` since at least 0.144.6, so Codex silently ignores the key and always defers. `_apply_codex_mcp_context_mode` is therefore a harmless no-op: flip `TWICC_MCP_CODEX_DEFER=False` in `src/twicc/mcp/__init__.py` (eager fallback) only if deferral itself regresses, not because the flag disappeared.
 7. Run `uv lock`, then `./scripts/build-release.sh` and check the resulting single `py3-none-any` wheel installs and runs locally (first launch downloads the runtime).
 8. Run the hermetic diagnostic: `uv run python scripts/diagnose_hermetic_llm.py --provider all --live --yes`. Do not ship on a `FAIL` or `INCONCLUSIVE`.
+9. After verification, update the local upstream source checkout at
+   `/home/twidi/dev/codex`. Keep it at the exact tag in `CODEX_RELEASE_TAG`
+   so source investigations use the same release as TwiCC. Run this on the
+   machine that owns the checkout. If it has local changes, resolve them
+   before switching. Replace `rust-vX.Y.Z` with the pinned tag.
+
+   ```bash
+   tag=rust-vX.Y.Z
+   if test -z "$(git -C /home/twidi/dev/codex status --porcelain=v1)"; then
+       git -C /home/twidi/dev/codex fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag" &&
+           git -C /home/twidi/dev/codex switch --detach "refs/tags/$tag" &&
+           git -C /home/twidi/dev/codex describe --tags --exact-match HEAD
+   else
+       git -C /home/twidi/dev/codex status --short
+   fi
+   ```
 
 ## Why we still vendor the SDK
 
