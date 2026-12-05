@@ -3242,7 +3242,9 @@ defineExpose({
 
 .chat-activity {
     flex: none;
-    padding: var(--wa-space-2xs) var(--wa-space-m);
+    /* Align the last status line with the navigation chevrons, including when
+       the status wraps or the navigation button is hidden. */
+    padding: var(--wa-space-2xs) var(--wa-space-m) var(--wa-space-s);
 }
 
 .chat-activity.has-navigation {
