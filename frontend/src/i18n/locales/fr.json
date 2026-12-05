@@ -828,6 +828,8 @@
     "files.preview.toggleHtml": "Afficher ou masquer l'aperçu HTML",
     "files.preview.toggleMarkdown": "Afficher ou masquer l'aperçu Markdown",
     "files.preview.toggleMermaid": "Afficher ou masquer l'aperçu Mermaid",
+    "files.preview.toggleJson": "Afficher ou masquer l'aperçu JSON",
+    "files.preview.invalidJson": "JSON invalide : {error}",
     "files.preview.toggleSvg": "Afficher ou masquer l'aperçu SVG",
     "files.rename.newName": "Nouveau nom",
     "files.rename.title.directory": "Renommer le répertoire",

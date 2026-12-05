@@ -14,6 +14,7 @@ import { usePanZoom } from '../../composables/usePanZoom'
 import { useFocusRetry } from '../../composables/useFocusRetry'
 import MarkdownContent from '../ui/MarkdownContent.vue'
 import MermaidDiagram from '../ui/MermaidDiagram.vue'
+import JsonViewer from '../json/JsonViewer.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CodeEditor from '../editor/CodeEditor.vue'
 import DiffEditor from '../editor/DiffEditor.vue'
@@ -125,6 +126,7 @@ const htmlPreviewReloadButtonId = useId()
 const responsiveButtonId = useId()
 const selectButtonId = useId()
 const mermaidPreviewButtonId = useId()
+const jsonPreviewButtonId = useId()
 const viewInFilesButtonId = useId()
 const searchButtonId = useId()
 const editSwitchId = useId()
@@ -287,12 +289,36 @@ const isHtmlPreviewActive = computed(() => isHtmlFile.value && showHtmlPreview.v
 const isMermaidFile = computed(() => /\.(?:mmd|mermaid)$/i.test(props.filePath || ''))
 const showMermaidPreview = ref(false)
 
-// Whether any preview overlay (Markdown / SVG / HTML / Mermaid) is active.
+// --- JSON preview state (.json — rendered as a collapsible tree) ---
+const isJsonFile = computed(() => /\.json$/i.test(props.filePath || ''))
+const showJsonPreview = ref(false)
+// Collapsed nodes of the tree. Kept across content refreshes of the same file,
+// reset when the file changes.
+const jsonCollapsedPaths = ref(new Set())
+
+function toggleJsonNode(path) {
+    if (!jsonCollapsedPaths.value.delete(path)) jsonCollapsedPaths.value.add(path)
+}
+
+// Parsed only while the preview is on. ``ok`` is false for an invalid document
+// (``null`` is a valid one, so the data alone cannot say it).
+const jsonPreview = computed(() => {
+    if (!showJsonPreview.value || !isJsonFile.value) return null
+    const text = props.diffMode ? (props.modifiedContent ?? '') : currentContent.value
+    try {
+        return { ok: true, data: JSON.parse(text.replace(/^\uFEFF/, '')) }
+    } catch (err) {
+        return { ok: false, message: err.message }
+    }
+})
+
+// Whether any preview overlay (Markdown / SVG / HTML / Mermaid / JSON) is active.
 // A preview is a read-only rendering, so the editing affordances (Search,
 // Edit toggle, Save/Revert) are irrelevant and hidden while it's on; only the
 // preview "eye" stays reachable to toggle back to the source.
 const isPreviewing = computed(() =>
     showMarkdownPreview.value || showSvgPreview.value || showHtmlPreview.value || showMermaidPreview.value
+    || showJsonPreview.value
 )
 
 // --- Binary media (PDF / audio / video) — rendered straight from the raw
@@ -889,6 +915,7 @@ const hasActivePreview = computed(() =>
     || showImagePreview.value
     || (showHtmlPreview.value && isHtmlFile.value && !!htmlPreviewSrc.value && !props.diffMode)
     || (showMermaidPreview.value && isMermaidFile.value && !props.diffMode)
+    || (showJsonPreview.value && isJsonFile.value)
     || (isPdfFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isAudioFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isVideoFile.value && !!rawFileUrl.value && !props.diffMode),
@@ -1074,6 +1101,8 @@ watch(() => props.filePath, async (newPath) => {
     showSvgPreview.value = previewOn && isSvgFile.value
     showHtmlPreview.value = previewOn && isHtmlFile.value
     showMermaidPreview.value = previewOn && isMermaidFile.value
+    showJsonPreview.value = previewOn && isJsonFile.value
+    jsonCollapsedPaths.value = new Set()
 
     // In diff mode, content is passed via props — don't fetch.
     if (props.diffMode) {
@@ -1115,6 +1144,7 @@ function setEditing(enabled) {
         showSvgPreview.value = false       // exit SVG preview when entering edit mode
         showHtmlPreview.value = false      // exit HTML preview when entering edit mode
         showMermaidPreview.value = false   // exit Mermaid preview when entering edit mode
+        showJsonPreview.value = false      // exit JSON preview when entering edit mode
         saveError.value = null
     } else {
         // Revert silently when leaving edit mode
@@ -1254,6 +1284,11 @@ function reloadHtmlPreview() {
 function toggleMermaidPreview() {
     showMermaidPreview.value = !showMermaidPreview.value
     if (showMermaidPreview.value) isEditing.value = false
+}
+
+function toggleJsonPreview() {
+    showJsonPreview.value = !showJsonPreview.value
+    if (showJsonPreview.value) isEditing.value = false
 }
 
 async function save() {
@@ -1565,7 +1600,7 @@ function goToNextDiff() {
                     @change="onWordWrapToggle"
                 >{{ $t('files.editor.wrap') }}</wa-switch>
                 <wa-switch
-                    v-if="diffMode && !showMarkdownPreview && canSideBySide"
+                    v-if="diffMode && !showMarkdownPreview && !showJsonPreview && canSideBySide"
                     :checked="sideBySide"
                     size="small"
                     class="diff-layout-toggle"
@@ -1648,6 +1683,21 @@ function goToNextDiff() {
                     <wa-icon name="eye"></wa-icon>
                 </wa-button>
                 <AppTooltip :for="mermaidPreviewButtonId">{{ $t('files.preview.toggleMermaid') }}</AppTooltip>
+                <!-- JSON preview toggle: shown for .json files, including while
+                     editing (disabled until saved). -->
+                <wa-button
+                    v-if="isJsonFile && !renderOnly"
+                    size="small"
+                    variant="neutral"
+                    :appearance="showJsonPreview ? 'filled' : 'outlined'"
+                    :disabled="isEditing && isDirty"
+                    :id="jsonPreviewButtonId"
+                    class="reduced-height"
+                    @click="toggleJsonPreview"
+                >
+                    <wa-icon name="eye"></wa-icon>
+                </wa-button>
+                <AppTooltip :for="jsonPreviewButtonId">{{ $t('files.preview.toggleJson') }}</AppTooltip>
             </div>
         </div>
 
@@ -1678,6 +1728,25 @@ function goToNextDiff() {
                         :show-toolbar="false"
                         :show-toc="true"
                     />
+                </div>
+
+                <!-- JSON preview (when toggled on for .json files). Nothing is
+                     rendered while the file loads or failed to load: the buffer
+                     then holds the previous file or nothing. -->
+                <div v-if="showJsonPreview && isJsonFile" class="json-preview-container">
+                    <template v-if="!loading && !switching && !error">
+                        <JsonViewer
+                            v-if="jsonPreview.ok"
+                            :key="filePath"
+                            :data="jsonPreview.data"
+                            path="root"
+                            :collapsed-paths="jsonCollapsedPaths"
+                            @toggle="toggleJsonNode"
+                        />
+                        <wa-callout v-else variant="danger" size="small">
+                            {{ $t('files.preview.invalidJson', { error: jsonPreview.message }) }}
+                        </wa-callout>
+                    </template>
                 </div>
 
                 <!-- Image preview (binary images or SVG preview) -->
@@ -1826,7 +1895,7 @@ function goToNextDiff() {
             <!-- CodeMirror editor — mounted once, never destroyed on file switch -->
             <CodeEditor
                 v-if="!diffMode"
-                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !isBinaryMediaFile"
+                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showJsonPreview && !isBinaryMediaFile"
                 ref="codeEditorRef"
                 v-model="currentContent"
                 :file-path="filePath"
@@ -2080,6 +2149,15 @@ function goToNextDiff() {
     inset: 0;
     overflow-y: auto;
     padding: var(--wa-space-m) var(--wa-space-l);
+}
+
+.json-preview-container {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    padding: var(--wa-space-m) var(--wa-space-l);
+    font-family: var(--wa-font-family-code);
+    font-size: var(--wa-font-size-s);
 }
 
 .image-preview-container {

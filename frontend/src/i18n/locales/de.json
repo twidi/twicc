@@ -828,6 +828,8 @@
     "files.preview.toggleHtml": "HTML-Vorschau umschalten",
     "files.preview.toggleMarkdown": "Markdown-Vorschau umschalten",
     "files.preview.toggleMermaid": "Mermaid-Vorschau umschalten",
+    "files.preview.toggleJson": "JSON-Vorschau umschalten",
+    "files.preview.invalidJson": "Ungültiges JSON: {error}",
     "files.preview.toggleSvg": "SVG-Vorschau umschalten",
     "files.rename.newName": "Neuer Name",
     "files.rename.title.directory": "Verzeichnis umbenennen",

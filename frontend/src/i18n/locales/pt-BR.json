@@ -828,6 +828,8 @@
     "files.preview.toggleHtml": "Alternar prévia de HTML",
     "files.preview.toggleMarkdown": "Alternar prévia de Markdown",
     "files.preview.toggleMermaid": "Alternar prévia de Mermaid",
+    "files.preview.toggleJson": "Alternar prévia de JSON",
+    "files.preview.invalidJson": "JSON inválido: {error}",
     "files.preview.toggleSvg": "Alternar prévia de SVG",
     "files.rename.newName": "Novo nome",
     "files.rename.title.directory": "Renomear diretório",
