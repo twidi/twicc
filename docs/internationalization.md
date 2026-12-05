@@ -2,7 +2,7 @@
 
 ## Interface languages
 
-Choose **Settings → General → Language** to switch between **English**,
+Choose **Settings → Display → Language** to switch between **English**,
 **Deutsch**, **Español**, **Français** and **Português (Brasil)**. The change is
 immediate.
 

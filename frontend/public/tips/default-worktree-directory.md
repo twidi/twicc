@@ -2,7 +2,7 @@
 title: "Choose where worktrees go by default"
 ---
 
-Set **Settings → General → Worktree directory template** to choose where new worktrees go.
+Set **Settings → Projects → Worktree directory template** to choose where new worktrees go.
 
 For example, `{git_root}/.worktrees` keeps them inside each repository. You can override the directory per project in its edit dialog.
 

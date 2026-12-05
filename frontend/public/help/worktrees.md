@@ -19,8 +19,8 @@ with placeholders resolved per project — `{git_root}` (its git root),
 `{project_name}` (its name, or folder name if unnamed) and `{project_basedir}`
 (its folder name) — so `{git_root}/.worktrees` keeps worktrees inside each repo
 while `/home/me/worktrees/{project_name}` gathers them all in one place. Each
-project can override it with its own absolute path — set the global one in
-Settings, and a project's in its edit dialog.
+project can override it with its own absolute path. Set the global template in
+**Settings → Projects**. Set a project's path in its edit dialog.
 
 ### Creating one
 

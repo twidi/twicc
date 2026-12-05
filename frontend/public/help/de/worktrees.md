@@ -14,8 +14,8 @@ mit Platzhaltern, die pro Projekt aufgelöst werden – `{git_root}` (sein Git-S
 `{project_name}` (sein Name oder, falls unbenannt, der Ordnername) und `{project_basedir}`
 (sein Ordnername) –, sodass `{git_root}/.worktrees` die Worktrees in jedem Repository hält,
 während `/home/me/worktrees/{project_name}` alle an einem Ort sammelt. Jedes
-Projekt kann sie mit einem eigenen absoluten Pfad überschreiben – die globale Einstellung legst du in den
-Einstellungen fest, die eines Projekts in dessen Bearbeiten-Dialog.
+Projekt kann sie mit einem eigenen absoluten Pfad überschreiben. Lege die globale Vorlage unter
+**Einstellungen → Projekte** fest. Lege den Pfad eines Projekts in dessen Bearbeiten-Dialog fest.
 
 ### Einen erstellen
 

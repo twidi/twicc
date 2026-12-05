@@ -125,7 +125,7 @@ See the [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
   - **Orchestration** — the sessions this one spawned (with a link to the session that spawned it) and its subagents
   - **Workflows** — Claude Code workflow runs, live as they execute
   - **Browser** — an embedded web browser
-- **Color scheme**: light, dark, or following the system
+- **Color scheme**: light, dark, or following the system in **Settings → Display**
 
 ### Search and navigation
 
@@ -244,14 +244,14 @@ TwiCC runs on **Linux** and **macOS**. There is no native Windows support — th
 
 ## Interface languages
 
-Choose **Settings → General → Language** for English, **Deutsch**, **Español**,
+Choose **Settings → Display → Language** for English, **Deutsch**, **Español**,
 **Français** or **Português (Brasil)**. The preference is saved in your browser
 and applies immediately. See [Internationalization](docs/internationalization.md)
 for what is translated and how to contribute another language.
 
 ## Anonymous telemetry
 
-TwiCC sends anonymous usage statistics by default: counters, booleans, enums, and buckets, never content, titles, or paths. You can inspect the exact payload, disable telemetry, or reset its anonymous instance identifier in **Settings → General**. See the [telemetry transparency page](https://twicc-telemetry.twidi.com/) for the complete schema.
+TwiCC sends anonymous usage statistics by default: counters, booleans, enums, and buckets, never content, titles, or paths. You can inspect the exact payload, disable telemetry, or reset its anonymous instance identifier in **Settings → Other → Anonymous telemetry**. See the [telemetry transparency page](https://twicc-telemetry.twidi.com/) for the complete schema.
 
 ## FAQ
 

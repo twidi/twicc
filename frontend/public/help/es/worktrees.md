@@ -15,8 +15,8 @@ con marcadores que se resuelven por proyecto: `{git_root}` (su raíz de Git),
 `{project_name}` (su nombre, o el nombre de la carpeta si no tiene) y `{project_basedir}`
 (el nombre de su carpeta). Así, `{git_root}/.worktrees` mantiene los worktrees dentro de cada repositorio,
 mientras que `/home/me/worktrees/{project_name}` los reúne todos en un solo lugar. Cada
-proyecto puede sobrescribirlo con su propia ruta absoluta: define el global en
-Configuración, y el de un proyecto en su cuadro de diálogo de edición.
+proyecto puede sobrescribirlo con su propia ruta absoluta. Define la plantilla global en
+**Configuración → Proyectos**. Define la ruta de un proyecto en su cuadro de diálogo de edición.
 
 ### Crear uno
 

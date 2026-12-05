@@ -3,6 +3,8 @@ dispositivos. O TwiCC também o usa para criar links para suas sessões. Assim, 
 notificação externa abre a conversa correta em vez de um endereço `localhost`
 inacessível.
 
+Defina-o em **Configurações → Outros → Endereço externo**.
+
 ### Para que serve
 
 - Abra uma sessão pelo **telefone ou por outro computador** enquanto o TwiCC continua

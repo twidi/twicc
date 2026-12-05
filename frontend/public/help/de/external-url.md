@@ -2,6 +2,8 @@ Die **Externe Adresse** ist die Adresse, unter der du *diese* TwiCC-Instanz von 
 Geräten aus erreichst. TwiCC nutzt sie auch, um Links zurück zu deinen Sitzungen zu erzeugen. Eine externe
 Benachrichtigung kann dann die richtige Unterhaltung öffnen statt einer toten `localhost`-Adresse.
 
+Lege sie unter **Einstellungen → Sonstiges → Externe Adresse** fest.
+
 ### Wofür sie gedacht ist
 
 - Öffne eine Sitzung von deinem **Smartphone oder einem anderen Computer** aus, während TwiCC

@@ -7,6 +7,8 @@ devices. TwiCC also uses it to build links back to your sessions. An external
 notification can then open the right conversation instead of a dead `localhost`
 address.
 
+Set it in **Settings → Other → External address**.
+
 ### What it's for
 
 - Open a session from your **phone or another computer** while TwiCC keeps

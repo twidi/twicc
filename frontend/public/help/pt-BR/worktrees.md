@@ -15,8 +15,8 @@ com placeholders resolvidos para cada projeto: `{git_root}` (sua raiz git),
 `{project_name}` (seu nome, ou o nome da pasta se não tiver nome) e `{project_basedir}`
 (o nome da pasta). Assim, `{git_root}/.worktrees` mantém os worktrees dentro de cada repositório,
 enquanto `/home/me/worktrees/{project_name}` reúne todos no mesmo local. Cada
-projeto pode substituir essa configuração com seu próprio caminho absoluto. Defina a configuração global em
-Configurações e a de um projeto no diálogo de edição dele.
+projeto pode substituir essa configuração com seu próprio caminho absoluto. Defina o template global em
+**Configurações → Projetos**. Defina o caminho de um projeto no diálogo de edição dele.
 
 ### Criar um worktree
 

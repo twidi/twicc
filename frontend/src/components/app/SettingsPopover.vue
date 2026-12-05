@@ -126,10 +126,11 @@ const providerSections = computed(() =>
 )
 
 const sections = computed(() => [
-    { id: 'general',       label: t('settings.sections.general') },
+    { id: 'display',       label: t('settings.sections.display') },
     { id: 'notifications', label: t('settings.sections.notifications') },
     { id: 'providers',     label: t('settings.sections.providers'), synced: true },
     ...providerSections.value.filter(s => s.enabled),
+    { id: 'projects',      label: t('common.entities.projects'), synced: true },
     { id: 'sessions',      label: t('common.entities.sessions') },
     { id: 'layouts',       label: t('settings.sections.layouts'), synced: true },
     { id: 'title',         label: t('settings.sections.titleSuggestion'), navLabel: t('settings.sections.titles'), synced: true },
@@ -141,9 +142,10 @@ const sections = computed(() => [
     { id: 'tts',           label: t('settings.sections.textToSpeech') },
     { id: 'mcp',           label: t('settings.sections.externalMcp'), navLabel: t('settings.sections.mcp'), synced: true },
     { id: 'peers',         label: t('settings.sections.peers'), synced: true, badge: peersStore.inboxCount },
+    { id: 'other',         label: t('settings.sections.other'), synced: true },
 ])
 
-const activeSection = ref('general')
+const activeSection = ref('display')
 const mobileShowContent = ref(false)
 const popoverRef = ref(null)
 let popoverOpen = false
@@ -239,8 +241,10 @@ const activeSectionLabel = computed(() => {
 function selectSection(id) {
     activeSection.value = id
     mobileShowContent.value = true
-    if (id === 'general') {
+    if (id === 'projects') {
         worktreeDirInput.value = worktreeDirectoryTemplate.value || ''
+    }
+    if (id === 'other') {
         seedOriginField('publicBaseUrl')
     }
     if (id === 'sharing') {
@@ -867,12 +871,11 @@ function openPeerInbox() {
     window.dispatchEvent(new CustomEvent('twicc:open-peer-inbox'))
 }
 
-// Called when the Notifications section's callout is clicked: jump to General and
-// focus the External address field. After a section swap the field only exists once General
-// enters (after the exit fade), so the focus waits for the Transition's enter hook.
+// The Notifications callout opens Other and focuses the External address field.
+// On a section swap, wait for the Transition's enter hook to mount the field.
 function goToPublicBaseUrl() {
-    const swaps = activeSection.value !== 'general'
-    selectSection('general')
+    const swaps = activeSection.value !== 'other'
+    selectSection('other')
     const focusInput = () => publicBaseUrlInputRef.value?.focus()
     if (swaps) afterSwap = focusInput
     else nextTick(focusInput)
@@ -1279,9 +1282,7 @@ function onPopoverShow() {
     mobileShowContent.value = false
     // A pending post-swap focus whose swap never ran must not fire later.
     afterSwap = null
-    // Seed the worktree-directory template input from the persisted value
-    // (General is the default section, so selectSection('general') may not fire
-    // on open).
+    // Refresh persisted settings even when reopening the same section.
     worktreeDirInput.value = worktreeDirectoryTemplate.value || ''
     seedOriginField('publicBaseUrl')
     seedOriginField('shareBaseUrl')
@@ -1425,10 +1426,10 @@ function onChangelogClose() {
                         >
                         <div :key="activeSection" class="settings-swap">
 
-                    <!-- General Section -->
-                    <section v-if="activeSection === 'general'" class="settings-section">
-                        <h3 class="settings-section-title">{{ $t('settings.sections.general') }}</h3>
-                        <div class="setting-group">
+                    <!-- Display Section -->
+                    <section v-if="activeSection === 'display'" class="settings-section">
+                        <h3 class="settings-section-title">{{ $t('settings.sections.display') }}</h3>
+                        <div class="setting-group settings-before-divider">
                             <wa-select
                                 :label="$t('settings.general.language.label')"
                                 :value.prop="store.locale"
@@ -1444,45 +1445,7 @@ function onChangelogClose() {
                                 {{ resolveUiMessage(interfaceLocaleCompatibility) }}
                             </wa-callout>
                         </div>
-                        <div class="setting-group settings-before-divider">
-                            <label class="setting-group-label">{{ $t('settings.general.externalAddress.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <div class="setting-input-apply-row setting-after-label">
-                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example URL. -->
-                                <wa-input
-                                    ref="publicBaseUrlInputRef"
-                                    :value="publicBaseUrlInput"
-                                    @input="onPublicBaseUrlInputChange"
-                                    @keydown.enter="onPublicBaseUrlApply"
-                                    placeholder="https://twicc.example.com"
-                                    size="small"
-                                ></wa-input>
-                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
-                                <wa-button
-                                    size="small"
-                                    variant="neutral"
-                                    @click="onPublicBaseUrlApply"
-                                >
-                                    <wa-icon :name="publicBaseUrlApplyIcon" slot="start"></wa-icon>
-                                    {{ $t('common.actions.apply') }}
-                                </wa-button>
-                            </div>
-                            <wa-callout v-if="publicBaseUrlError" variant="danger" size="small" class="setting-after-label">{{ publicBaseUrlError }}</wa-callout>
-                            <span class="setting-group-hint setting-after-label">
-                                {{ $t('settings.general.externalAddress.hint') }}
-                                <HelpIconButton help-key="external-url" :label="$t('help.externalAccess')" />
-                            </span>
-                        </div>
                         <wa-divider></wa-divider>
-                        <div class="setting-group">
-                            <label class="setting-group-label">{{ $t('settings.general.reduceEffects.label') }}</label>
-                            <wa-switch
-                                :checked="reduceEffects"
-                                @change="onReduceEffectsChange"
-                                size="small"
-                                class="setting-after-label"
-                            >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.reduceEffects.hint') }}</span>
-                        </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.colorScheme.label') }}</label>
                             <wa-select
@@ -1510,16 +1473,6 @@ function onChangelogClose() {
                                 class="setting-after-label"
                             ></wa-slider>
                         </div>
-                        <div class="setting-group settings-before-divider">
-                            <label class="setting-group-label">{{ $t('settings.general.keepRailVisible.label') }}</label>
-                            <wa-switch
-                                :checked="sidebarRailVisibleWhenClosed"
-                                @change="onSidebarRailVisibleWhenClosedChange"
-                                size="small"
-                                class="setting-after-label"
-                            >{{ $t('common.status.enabled') }}</wa-switch>
-                        </div>
-                        <wa-divider></wa-divider>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.timeDisplay.label') }}</label>
                             <wa-select
@@ -1546,74 +1499,23 @@ function onChangelogClose() {
                         </div>
                         <wa-divider></wa-divider>
                         <div class="setting-group">
-                            <label class="setting-group-label">{{ $t('settings.general.sortProjectsAlphabetically.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <label class="setting-group-label">{{ $t('settings.general.keepRailVisible.label') }}</label>
                             <wa-switch
-                                :checked="sortProjectsAlphabetically"
-                                @change="onSortProjectsAlphabeticallyChange"
-                                size="small"
-                                class="setting-after-label"
-                            >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
-                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
-                        </div>
-                        <div class="setting-group settings-before-divider">
-                            <label class="setting-group-label">{{ $t('settings.general.worktreeDirectory.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon><HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
-                            <div class="setting-input-apply-row setting-after-label">
-                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder preserves the worktree template syntax. -->
-                                <wa-input
-                                    :value="worktreeDirInput"
-                                    @input="onWorktreeDirInputChange"
-                                    @keydown.enter="onWorktreeDirApply"
-                                    placeholder="{git_root}/.worktrees"
-                                    size="small"
-                                ></wa-input>
-                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
-                                <wa-button
-                                    size="small"
-                                    variant="neutral"
-                                    @click="onWorktreeDirApply"
-                                    :disabled="!worktreeTemplateValidation.valid"
-                                >
-                                    <wa-icon :name="worktreeDirApplyIcon" slot="start"></wa-icon>
-                                    {{ $t('common.actions.apply') }}
-                                </wa-button>
-                            </div>
-                            <i18n-t keypath="settings.general.worktreeDirectory.hint" scope="global" tag="span" class="setting-group-hint setting-after-label">
-                                <template #relative><code>../</code></template>
-                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
-                                <template #gitRoot><code>{git_root}</code></template>
-                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
-                                <template #projectName><code>{project_name}</code></template>
-                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
-                                <template #projectBasedir><code>{project_basedir}</code></template>
-                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This example preserves the worktree template syntax. -->
-                                <template #exampleRelative><code>{git_root}/.worktrees</code></template>
-                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This example preserves a path and worktree template syntax. -->
-                                <template #exampleAbsolute><code>/home/me/worktrees/{project_name}</code></template>
-                            </i18n-t>
-                            <wa-callout
-                                v-if="worktreeDirInput.trim() && !worktreeTemplateValidation.valid"
-                                variant="danger"
-                                size="small"
-                                class="usage-file-validation setting-after-label"
-                            >{{ worktreeTemplateError }}</wa-callout>
-                        </div>
-                        <wa-divider></wa-divider>
-                        <div class="setting-group">
-                            <label class="setting-group-label">{{ $t('settings.general.telemetry.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <wa-switch
-                                :checked="telemetryEnabled"
-                                @change="onTelemetryEnabledChange"
+                                :checked="sidebarRailVisibleWhenClosed"
+                                @change="onSidebarRailVisibleWhenClosedChange"
                                 size="small"
                                 class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint setting-after-label">
-                                {{ $t('settings.general.telemetry.hint') }}
-                                <a href="https://twicc-telemetry.twidi.com/" target="_blank" rel="noopener">{{ $t('settings.general.telemetry.collectionLink') }}</a>
-                            </span>
-                            <div v-if="telemetryEnabled" class="telemetry-actions setting-after-label">
-                                <wa-button size="small" appearance="outlined" @click="showTelemetryPayload = true">{{ $t('settings.general.telemetry.viewPayload') }}</wa-button>
-                                <wa-button size="small" appearance="outlined" @click="resetTelemetryInstanceId">{{ $t('settings.general.telemetry.resetInstanceId') }}</wa-button>
-                            </div>
+                        </div>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.reduceEffects.label') }}</label>
+                            <wa-switch
+                                :checked="reduceEffects"
+                                @change="onReduceEffectsChange"
+                                size="small"
+                                class="setting-after-label"
+                            >{{ $t('common.status.enabled') }}</wa-switch>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.reduceEffects.hint') }}</span>
                         </div>
                     </section>
 
@@ -1902,9 +1804,67 @@ function onChangelogClose() {
                         </div>
                     </section>
 
+                    <!-- Projects Section -->
+                    <section v-if="activeSection === 'projects'" class="settings-section">
+                        <h3 class="settings-section-title">{{ $t('common.entities.projects') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></h3>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.sortProjectsAlphabetically.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <wa-switch
+                                :checked="sortProjectsAlphabetically"
+                                @change="onSortProjectsAlphabeticallyChange"
+                                size="small"
+                                class="setting-after-label"
+                            >{{ $t('settings.general.sortProjectsAlphabetically.switch') }}</wa-switch>
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.sortProjectsAlphabetically.hint') }}</span>
+                        </div>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.worktreeDirectory.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon><HelpIconButton help-key="worktrees" :label="$t('help.worktrees')" /></label>
+                            <div class="setting-input-apply-row setting-after-label">
+                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder preserves the worktree template syntax. -->
+                                <wa-input
+                                    :value="worktreeDirInput"
+                                    @input="onWorktreeDirInputChange"
+                                    @keydown.enter="onWorktreeDirApply"
+                                    placeholder="{git_root}/.worktrees"
+                                    size="small"
+                                ></wa-input>
+                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
+                                <wa-button
+                                    size="small"
+                                    variant="neutral"
+                                    @click="onWorktreeDirApply"
+                                    :disabled="!worktreeTemplateValidation.valid"
+                                >
+                                    <wa-icon :name="worktreeDirApplyIcon" slot="start"></wa-icon>
+                                    {{ $t('common.actions.apply') }}
+                                </wa-button>
+                            </div>
+                            <i18n-t keypath="settings.general.worktreeDirectory.hint" scope="global" tag="span" class="setting-group-hint setting-after-label">
+                                <template #relative><code>../</code></template>
+                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
+                                <template #gitRoot><code>{git_root}</code></template>
+                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
+                                <template #projectName><code>{project_name}</code></template>
+                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This is a literal worktree template placeholder. -->
+                                <template #projectBasedir><code>{project_basedir}</code></template>
+                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This example preserves the worktree template syntax. -->
+                                <template #exampleRelative><code>{git_root}/.worktrees</code></template>
+                                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- This example preserves a path and worktree template syntax. -->
+                                <template #exampleAbsolute><code>/home/me/worktrees/{project_name}</code></template>
+                            </i18n-t>
+                            <wa-callout
+                                v-if="worktreeDirInput.trim() && !worktreeTemplateValidation.valid"
+                                variant="danger"
+                                size="small"
+                                class="usage-file-validation setting-after-label"
+                            >{{ worktreeTemplateError }}</wa-callout>
+                        </div>
+                    </section>
+
                     <!-- Sessions Section -->
                     <section v-if="activeSection === 'sessions'" class="settings-section">
                         <h3 class="settings-section-title">{{ $t('common.entities.sessions') }}</h3>
+                        <h4 class="settings-group-title">{{ $t('settings.sessions.groups.conversation') }}</h4>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.sessions.displayMode.label') }}</label>
                             <wa-select
@@ -1951,7 +1911,7 @@ function onChangelogClose() {
                                 class="setting-after-label"
                             >{{ $t('settings.sessions.timestamps.showTime') }}</wa-switch>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.sessions.anchorSentMessage.label') }}</label>
                             <wa-switch
                                 :checked="anchorSentMessage"
@@ -1961,16 +1921,8 @@ function onChangelogClose() {
                             >{{ $t('common.status.enabled') }}</wa-switch>
                             <span class="setting-group-hint setting-after-label">{{ $t('settings.sessions.anchorSentMessage.hint') }}</span>
                         </div>
-                        <div class="setting-group settings-before-divider">
-                            <label class="setting-group-label">{{ $t('settings.sessions.autoUnpinOnArchive.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
-                            <wa-switch
-                                :checked="autoUnpinOnArchive"
-                                @change="onAutoUnpinOnArchiveChange"
-                                size="small"
-                                class="setting-after-label"
-                            >{{ $t('common.status.enabled') }}</wa-switch>
-                        </div>
                         <wa-divider></wa-divider>
+                        <h4 class="settings-group-title">{{ $t('settings.sessions.groups.list') }}</h4>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.sessions.compactList.label') }}</label>
                             <wa-switch
@@ -2009,6 +1961,16 @@ function onChangelogClose() {
                             <span class="setting-group-hint setting-after-label">{{ $t('session.list.activeAcrossProjects.hint') }}</span>
                         </div>
                         <wa-divider></wa-divider>
+                        <h4 class="settings-group-title">{{ $t('settings.sessions.groups.management') }}</h4>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.sessions.autoUnpinOnArchive.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <wa-switch
+                                :checked="autoUnpinOnArchive"
+                                @change="onAutoUnpinOnArchiveChange"
+                                size="small"
+                                class="setting-after-label"
+                            >{{ $t('common.status.enabled') }}</wa-switch>
+                        </div>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.sessions.cache.label', { count: maxCachedSessions }) }}</label>
                             <wa-slider
@@ -2433,6 +2395,57 @@ function onChangelogClose() {
                             <span class="setting-group-hint setting-after-label">
                                 {{ $t('settings.usage.dumpFile.helpDescription') }}
                             </span>
+                        </div>
+                    </section>
+
+                    <!-- Other Section -->
+                    <section v-if="activeSection === 'other'" class="settings-section">
+                        <h3 class="settings-section-title">{{ $t('settings.sections.other') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></h3>
+                        <div class="setting-group settings-before-divider">
+                            <label class="setting-group-label">{{ $t('settings.general.externalAddress.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <div class="setting-input-apply-row setting-after-label">
+                                <!-- eslint-disable @intlify/vue-i18n/no-raw-text -- This placeholder is an example URL. -->
+                                <wa-input
+                                    ref="publicBaseUrlInputRef"
+                                    :value="publicBaseUrlInput"
+                                    @input="onPublicBaseUrlInputChange"
+                                    @keydown.enter="onPublicBaseUrlApply"
+                                    placeholder="https://twicc.example.com"
+                                    size="small"
+                                ></wa-input>
+                                <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
+                                <wa-button
+                                    size="small"
+                                    variant="neutral"
+                                    @click="onPublicBaseUrlApply"
+                                >
+                                    <wa-icon :name="publicBaseUrlApplyIcon" slot="start"></wa-icon>
+                                    {{ $t('common.actions.apply') }}
+                                </wa-button>
+                            </div>
+                            <wa-callout v-if="publicBaseUrlError" variant="danger" size="small" class="setting-after-label">{{ publicBaseUrlError }}</wa-callout>
+                            <span class="setting-group-hint setting-after-label">
+                                {{ $t('settings.general.externalAddress.hint') }}
+                                <HelpIconButton help-key="external-url" :label="$t('help.externalAccess')" />
+                            </span>
+                        </div>
+                        <wa-divider></wa-divider>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.telemetry.label') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></label>
+                            <wa-switch
+                                :checked="telemetryEnabled"
+                                @change="onTelemetryEnabledChange"
+                                size="small"
+                                class="setting-after-label"
+                            >{{ $t('common.status.enabled') }}</wa-switch>
+                            <span class="setting-group-hint setting-after-label">
+                                {{ $t('settings.general.telemetry.hint') }}
+                                <a href="https://twicc-telemetry.twidi.com/" target="_blank" rel="noopener">{{ $t('settings.general.telemetry.collectionLink') }}</a>
+                            </span>
+                            <div v-if="telemetryEnabled" class="telemetry-actions setting-after-label">
+                                <wa-button size="small" appearance="outlined" @click="showTelemetryPayload = true">{{ $t('settings.general.telemetry.viewPayload') }}</wa-button>
+                                <wa-button size="small" appearance="outlined" @click="resetTelemetryInstanceId">{{ $t('settings.general.telemetry.resetInstanceId') }}</wa-button>
+                            </div>
                         </div>
                     </section>
 
@@ -3191,6 +3204,13 @@ wa-popover > wa-divider {
     display: flex;
     align-items: center;
     gap: var(--wa-space-xs);
+}
+
+.settings-sections .settings-group-title {
+    margin: 0;
+    color: var(--wa-color-text-normal);
+    font-size: var(--wa-font-size-l);
+    font-weight: var(--wa-font-weight-bold);
 }
 
 .settings-sections .setting-group {

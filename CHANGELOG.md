@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Peer messaging in the timeline** — Pairing requests and messages exchanged with your peers now appear in the timeline.
 - **Timeline auto TTS** — Automatic reading of the timeline now also tells you when a session waits for you (a question, an approval…), when a compaction you asked for is done, and announces the events of the messaging system between peers.
 - **Text to speech: whole audio first** — A new option in Settings → Text to Speech waits for the whole audio before playing, to avoid pauses in long readings (thanks to @dguerizec).
-- **Alphabetical project order** — Sort your projects by name in Settings → General. Thanks to @kaviskicorporation for the contribution and @tchirou for the request.
+- **Alphabetical project order** — Sort your projects by name in Settings → Projects. Thanks to @kaviskicorporation for the contribution and @tchirou for the request.
 - **Android app: share to TwiCC** — Share files or text from any app to a TwiCC session.
 - **Disable shortcuts** — Turn off any keyboard shortcut you don't want, one by one, with a checkbox in Settings → Keyboard shortcuts. The choice is kept on each device.
 - **Clear options in the message box** — The Clear button now has an arrow. It lets you clear only the text, only the attachments, or only the settings. The button itself works as before.
@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Automatic titles** — You can now have new sessions titled automatically without their titles changing later: the title setting is split in two in Settings → Titles.
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
+- **Settings** — Reorganized Display, Projects, Sessions, and Other so settings are easier to find.
 - **Codex runtime** — Update from v0.169.0 to v0.174.0.
 - **Claude Agent SDK** — Upgrade from 0.2.182 to 0.2.190 (bundled Claude Code CLI: 2.1.325 → 2.1.337)
 
@@ -61,7 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Claude Fable 5.2** — The new version of the Fable model is available for your Claude Code sessions.
 - **GPT-6.1 Terra** — support for OpenAI's new Terra model, now the latest Terra (GPT-5.6 Terra remains selectable).
-- **Languages** — The interface is now translated into French, German, Spanish and Brazilian Portuguese. Pick your language in Settings → General → Language; English stays the default. Thanks to @kaviskicorporation for the first Brazilian Portuguese translation.
+- **Languages** — The interface is now translated into French, German, Spanish and Brazilian Portuguese. Pick your language in Settings → Display → Language; English stays the default. Thanks to @kaviskicorporation for the first Brazilian Portuguese translation.
 - **Timeline** — Follow what happens in your sessions, live, in a new tab of each project and workspace. Filter it, see the same events in the chat, and query it from CLI, MCP and RPC API.
 - **Text to speech** — Have messages and selections read aloud. Pick an OpenRouter voice, or plug in any engine with your own command: local, free, or another provider.
 - **Summaries** — Ask for a short summary of a long assistant message, or of any text you select. Read it in place of the original.
@@ -163,7 +164,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **New design and logo** — TwiCC gets its own visual identity: a new style that replaces the theme choice, and a new logo. To turn off heavy effects on a slower device, use **Reduce effects** (Settings → General). — [See the presentation video](https://youtu.be/3WJ5ZF5MHtI)
+- **New design and logo** — TwiCC gets its own visual identity: a new style that replaces the theme choice, and a new logo. To turn off heavy effects on a slower device, use **Reduce effects** (Settings → Display). — [See the presentation video](https://youtu.be/3WJ5ZF5MHtI)
 - **Claude Sonnet 5.5** — support for Anthropic's new Sonnet model, now the latest Sonnet (Sonnet 5 remains selectable).
 - **GPT-6.1 Sol** — support for OpenAI's new Sol model, now the latest Sol (GPT-6 Sol remains selectable).
 - **File upload** — Upload files into any folder of the Files or Artifacts tab from its context menu, handy from a phone or another computer.
@@ -389,7 +390,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Anonymous telemetry** — TwiCC now sends anonymous usage counters — never content, messages or names — to help its author understand how the project is used. Enabled by default, disabled in one click from the settings; a [transparency page](https://twicc-telemetry.twidi.com/) details every field, and the exact data sent is viewable in the app.
+- **Anonymous telemetry** — TwiCC now sends anonymous usage counters — never content, messages or names — to help its author understand how the project is used. Enabled by default. You can turn it off in Settings → Other → Anonymous telemetry. A [transparency page](https://twicc-telemetry.twidi.com/) details every field, and the exact data sent is viewable in the app.
 - **Codex Fast mode** — Run supported Codex models up to 1.5× faster when speed matters.
 
 ### Changed

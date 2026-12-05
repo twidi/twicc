@@ -202,10 +202,10 @@ test('4. focus after a swap: the afterSwap slot (§4.4)', () => {
     assert.ok(enter.indexOf('const run = afterSwap') < clear, 'the callback is read before the clear')
 
     const go = fn('goToPublicBaseUrl')
-    assert.match(go, /const swaps = activeSection\.value !== 'general'/)
+    assert.match(go, /const swaps = activeSection\.value !== 'other'/)
     assert.match(go, /if \(swaps\) afterSwap = focusInput/)
     assert.match(go, /else nextTick\(focusInput\)/)
-    assert.ok(go.indexOf('const swaps') < go.indexOf("selectSection('general')"), 'the swap is detected before the section changes')
+    assert.ok(go.indexOf('const swaps') < go.indexOf("selectSection('other')"), 'the swap is detected before the section changes')
 
     assert.match(fn('onPopoverShow'), /\n {4}afterSwap = null\n/, 'onPopoverShow clears the slot')
 })

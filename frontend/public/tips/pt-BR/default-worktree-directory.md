@@ -1,4 +1,4 @@
-Defina **Configurações → Geral → Template de diretório de worktrees** para escolher onde criar novos worktrees.
+Defina **Configurações → Projetos → Template de diretório de worktrees** para escolher onde criar novos worktrees.
 
 Por exemplo, `{git_root}/.worktrees` mantém os worktrees dentro de cada repositório. Você pode definir outro diretório no diálogo de edição do projeto.
 

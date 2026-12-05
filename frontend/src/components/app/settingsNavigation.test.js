@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('./SettingsPopover.vue', import.meta.url), 'utf8')
 
-test('orders settings from general controls through advanced peer settings', () => {
+test('opens Display by default and orders the main sections through Other', () => {
     const expected = [
-        "id: 'general'",
+        "id: 'display'",
         "id: 'notifications'",
         "id: 'providers'",
         '...providerSections.value.filter(s => s.enabled)',
+        "id: 'projects'",
         "id: 'sessions'",
         "id: 'layouts'",
         "id: 'title'",
@@ -19,8 +20,11 @@ test('orders settings from general controls through advanced peer settings', () 
         "id: 'usage'",
         "id: 'tts'",
         "id: 'peers'",
+        "id: 'other'",
     ]
 
+    assert.match(source, /const activeSection = ref\('display'\)/)
+    assert.doesNotMatch(source, /id: 'general'/)
     let previous = -1
     for (const marker of expected) {
         const index = source.indexOf(marker)

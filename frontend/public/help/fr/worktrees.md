@@ -15,8 +15,8 @@ variables résolues par projet — `{git_root}` (sa racine git), `{project_name}
 du dossier s'il n'en a pas) et `{project_basedir}` (le nom de son dossier). Ainsi,
 `{git_root}/.worktrees` garde les worktrees dans chaque dépôt, tandis que
 `/home/me/worktrees/{project_name}` les rassemble tous au même endroit. Chaque projet peut le
-remplacer par son propre chemin absolu — définissez le modèle global dans les Paramètres, et
-celui d'un projet dans sa boîte de dialogue de modification.
+remplacer par son propre chemin absolu. Définissez le modèle global dans
+**Paramètres → Projets**. Définissez le chemin d'un projet dans sa boîte de dialogue de modification.
 
 ### En créer un
 
