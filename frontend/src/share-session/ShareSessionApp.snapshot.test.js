@@ -24,8 +24,8 @@ import { splitMarkdownBlocks } from '../utils/markdown.js'
 
 const navigationSource = readFileSync(new URL('../composables/useChatNavigation.js', import.meta.url), 'utf8')
     .replace(/^import .+ from .+\n/gm, '').replace('export function', 'function')
-const useChatNavigation = new Function('computed', ...Object.keys(chatBlocks), `${navigationSource}; return useChatNavigation`)(
-    Vue.computed, ...Object.values(chatBlocks))
+const useChatNavigation = new Function('computed', 'ref', ...Object.keys(chatBlocks), `${navigationSource}; return useChatNavigation`)(
+    Vue.computed, Vue.ref, ...Object.values(chatBlocks))
 
 const empty = { setup: () => () => null }
 const tag = id => `<twicc:inline-artifact id="${id}" src="inline-artifacts/${id}/index.html" title="${id}" height="360" />`
@@ -142,8 +142,8 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
         '../components/virtual-scroller/VirtualScroller.vue': Scroller,
         '../components/session/detail/SessionItem.vue': SessionRow,
         '../components/session/detail/GroupToggle.vue': empty,
-        '../components/session/detail/ChatNavToolbar.vue': { props: ['canGoBottom'], setup(props) {
-            return () => Vue.h('button', { 'data-last': true, disabled: !props.canGoBottom })
+        '../components/session/detail/ChatNavToolbar.vue': { props: ['navigation'], setup(props) {
+            return () => Vue.h('button', { 'data-last': true, disabled: !props.navigation.canGoBottom.value })
         } },
         '../components/session/detail/items/DaySeparator.vue': empty,
         '../components/session/detail/ChatSkeleton.vue': empty,

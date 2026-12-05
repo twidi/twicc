@@ -242,21 +242,7 @@ provide(INLINE_ARTIFACT_NAVIGATION, async (lineNum, publicationKey) => {
     revealInlinePublication(scrollerRef.value?.$el, publicationKey)
 })
 
-const {
-    hasNavigation: navHasNavigation,
-    canGoTop: navCanGoTop,
-    canGoPrev: navCanGoPrev,
-    canGoNext: navCanGoNext,
-    canGoPrevText: navCanGoPrevText,
-    canGoNextText: navCanGoNextText,
-    canGoBottom: navCanGoBottom,
-    goTop: navGoTop,
-    goPrevToolbarBlock: navGoPrevToolbarBlock,
-    goNextToolbarBlock: navGoNextToolbarBlock,
-    goPrevText: navGoPrevText,
-    goNextText: navGoNextText,
-    goBottom: navGoBottom,
-} = useChatNavigation({
+const navigation = useChatNavigation({
     scrollerRef,
     visualItems,
     textNavigation,
@@ -327,22 +313,10 @@ const {
         </Transition>
 
         <ChatNavToolbar
-            v-if="navHasNavigation && !reveal.hidden.value"
+            v-if="!reveal.hidden.value && navigation.hasNavigation.value"
             :key="sessionId"
-            :can-go-top="navCanGoTop"
-            :can-go-prev="navCanGoPrev"
-            :can-go-next="navCanGoNext"
-            :text-navigation="textNavigation"
-            :can-go-prev-text="navCanGoPrevText"
-            :can-go-next-text="navCanGoNextText"
-            :can-go-bottom="navCanGoBottom"
+            :navigation="navigation"
             :scroll-element="scrollerElement"
-            @top="navGoTop"
-            @prev="navGoPrevToolbarBlock"
-            @next="navGoNextToolbarBlock"
-            @prev-text="navGoPrevText"
-            @next-text="navGoNextText"
-            @bottom="navGoBottom"
         />
     </div>
 </template>

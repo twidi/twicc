@@ -1,7 +1,7 @@
 // frontend/src/composables/useChatNavigation.js
 
-import { computed } from 'vue'
-import { blockTargets, nextBlockTarget, prevBlockTarget, textBlockTargets, TEXT_BLOCK_REACHED_TOLERANCE_PX } from '../utils/chatBlocks'
+import { computed, ref } from 'vue'
+import { blockTargets, nextBlockTarget, prevBlockTarget, textBlockTargets, BLOCK_REACHED_TOLERANCE_PX, TEXT_BLOCK_REACHED_TOLERANCE_PX } from '../utils/chatBlocks'
 
 /**
  * Transcript navigation: jump to the extremes, or block by block.
@@ -37,24 +37,16 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
     // SessionItem.vue, which is also where the gap itself is defined, and
     // already resolved to pixels whatever the container query decided.
 
-    let cachedGap = null
-
     function readGap() {
         const el = scrollerRef.value?.$el
         if (!el) return 0
         return parseFloat(getComputedStyle(el).scrollPaddingTop) || 0
     }
 
-    /**
-     * @param {boolean} [refresh] - Re-read the stylesheet. Actions do; the
-     *   buttons' enabled state reuses the cache rather than forcing a style
-     *   recalculation on every scroll frame, where being a few pixels stale
-     *   changes nothing it decides.
-     */
-    function gapPx(refresh = false) {
-        if (refresh || cachedGap === null) cachedGap = readGap()
-        return cachedGap
-    }
+    // Button bounds share one lazy style read. A click refreshes the gap
+    // from the DOM and invalidates the bounds only when its value changes.
+    const actionGap = ref(null)
+    const scrollGap = computed(() => actionGap.value ?? readGap())
 
     /** True when the item already carries the inter-block space above itself. */
     function carriesOwnGap(item) {
@@ -102,7 +94,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
 
     // The double chevrons land at the last text start inside each assistant
     // block. Conversation mode has no text targets, so its landings stay put.
-    const toolbarLandings = computed(() => {
+    function computeToolbarLandings(lastStart = Infinity) {
         const landings = new Map()
         const text = placedTextTargets.value
         if (!text.length) return landings
@@ -111,6 +103,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
         let textIndex = 0
         for (let index = 0; index < blocks.length; index++) {
             const start = blocks[index]
+            if (start > lastStart) break
             const end = blocks[index + 1] ?? items.length
             const first = items[items[start].isDaySeparator ? start + 1 : start]
             while (textIndex < text.length && text[textIndex] < end) {
@@ -121,7 +114,8 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
             }
         }
         return landings
-    })
+    }
+    const toolbarLandings = computed(() => computeToolbarLandings())
 
     // Reactive, updated on every scroll frame. Good enough to drive the buttons'
     // enabled state. Actions read the DOM instead — see currentScrollTop.
@@ -148,31 +142,49 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
 
     const canGoTop = computed(() => !atTop.value)
     const canGoBottom = computed(() => !atBottom.value)
-    const canGoPrev = computed(() => {
-        const topOf = makeTopOf(gapPx())
-        const landings = toolbarLandings.value
-        return prevBlockTarget(placedTargets.value, index => topOf(landings.get(index) ?? index), scrollTop.value) !== null
-    })
-    // Also off at the bottom: the remaining blocks all start below a scroll
-    // position the container can no longer reach, so the button would be dead.
-    const canGoNext = computed(
-        () => !atBottom.value
-            && nextBlockTarget(placedTargets.value, makeTopOf(gapPx()), scrollTop.value) !== null,
-    )
-    const canGoPrevText = computed(
-        () => prevBlockTarget(placedTextTargets.value, makeTopOf(gapPx()), scrollTop.value,
-            TEXT_BLOCK_REACHED_TOLERANCE_PX) !== null,
-    )
-    const canGoNextText = computed(
-        () => !atBottom.value && nextBlockTarget(placedTextTargets.value, makeTopOf(gapPx()), scrollTop.value,
-            TEXT_BLOCK_REACHED_TOLERANCE_PX) !== null,
-    )
+    // isAtTop uses 4px, below both navigation tolerances. When both edges are
+    // reached, no previous action can be enabled and the bottom gates all next actions.
+    const hasNavigation = computed(() => canGoBottom.value || canGoTop.value)
 
-    // Nothing to navigate — a transcript shorter than the viewport. Hosts use
-    // this to drop the toolbar entirely.
-    const hasNavigation = computed(
-        () => canGoTop.value || canGoPrev.value || canGoNext.value || canGoBottom.value || canGoPrevText.value || canGoNextText.value,
-    )
+    function firstTop(list, toolbar = false) {
+        const first = list[0]
+        if (first === undefined) return Infinity
+        const items = visualItems.value
+        const head = items[items[first].isDaySeparator ? first + 1 : first]
+        const index = toolbar && textNavigation?.value && head?.kind !== 'user_message'
+            ? computeToolbarLandings(first).get(first) ?? first : first
+        return makeTopOf(carriesOwnGap(items[index]) ? 0 : scrollGap.value)(index)
+    }
+
+    function furthestTop(list) {
+        // Raw tops increase in display order. Subtracting the gap can put an
+        // assistant landing above its predecessor. Inspect only the tail that
+        // can still beat the best adjusted top.
+        let best = -Infinity
+        const items = visualItems.value
+        const positions = positionByKey.value
+        for (let i = list.length - 1; i >= 0; i--) {
+            const item = items[list[i]]
+            const rawTop = positions.get(item.lineNum).top
+            if (rawTop <= best) break
+            if (carriesOwnGap(item)) return rawTop
+            best = Math.max(best, 0, rawTop - scrollGap.value)
+        }
+        return best
+    }
+
+    const firstBlockTop = computed(() => firstTop(placedTargets.value, true))
+    const lastBlockTop = computed(() => furthestTop(placedTargets.value))
+    const firstTextTop = computed(() => firstTop(placedTextTargets.value))
+    const lastTextTop = computed(() => furthestTop(placedTextTargets.value))
+    const canGoPrev = computed(() => scrollTop.value > BLOCK_REACHED_TOLERANCE_PX
+        && firstBlockTop.value < scrollTop.value - BLOCK_REACHED_TOLERANCE_PX)
+    const canGoNext = computed(() => canGoBottom.value
+        && lastBlockTop.value > scrollTop.value + BLOCK_REACHED_TOLERANCE_PX)
+    const canGoPrevText = computed(() => scrollTop.value > TEXT_BLOCK_REACHED_TOLERANCE_PX
+        && firstTextTop.value < scrollTop.value - TEXT_BLOCK_REACHED_TOLERANCE_PX)
+    const canGoNextText = computed(() => canGoBottom.value
+        && lastTextTop.value > scrollTop.value + TEXT_BLOCK_REACHED_TOLERANCE_PX)
 
     // ── Serialization ────────────────────────────────────────────────────────
     // A navigation takes a few hundred ms (the scroller jumps, waits for the
@@ -221,7 +233,8 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
             await scrollToEdge(request.edge)
             return
         }
-        const gap = gapPx(true)
+        const gap = readGap()
+        actionGap.value = gap
         const index = stepBlocks(request.dir, request.count, gap, request.kind)
         if (index === null) return
         const item = visualItems.value?.[index]
@@ -260,6 +273,7 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
 
     return {
         hasNavigation,
+        textNavigation,
         canGoTop,
         canGoBottom,
         canGoPrev,

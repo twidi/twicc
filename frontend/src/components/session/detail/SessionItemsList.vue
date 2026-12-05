@@ -2510,23 +2510,7 @@ watch([
 ], updateBottomShadow, { flush: 'post', immediate: true })
 const textNavigation = computed(() => store.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.CONVERSATION)
 
-const {
-    hasNavigation: navHasNavigation,
-    canGoTop: navCanGoTop,
-    canGoPrev: navCanGoPrev,
-    canGoNext: navCanGoNext,
-    canGoPrevText: navCanGoPrevText,
-    canGoNextText: navCanGoNextText,
-    canGoBottom: navCanGoBottom,
-    goTop: navGoTop,
-    goPrevBlock: navGoPrevBlock,
-    goNextBlock: navGoNextBlock,
-    goPrevToolbarBlock: navGoPrevToolbarBlock,
-    goNextToolbarBlock: navGoNextToolbarBlock,
-    goPrevText: navGoPrevText,
-    goNextText: navGoNextText,
-    goBottom: navGoBottom,
-} = useChatNavigation({
+const navigation = useChatNavigation({
     scrollerRef,
     visualItems,
     displayItems,
@@ -2671,11 +2655,11 @@ defineExpose({
         // A getter, not the ref itself: only top-level exposed refs are
         // unwrapped, and reading `.value` through two proxies invites the kind
         // of silent `undefined` a guard would swallow.
-        hasNavigation: () => navHasNavigation.value,
-        goTop: navGoTop,
-        goPrevBlock: navGoPrevBlock,
-        goNextBlock: navGoNextBlock,
-        goBottom: navGoBottom,
+        hasNavigation: () => navigation.hasNavigation.value,
+        goTop: navigation.goTop,
+        goPrevBlock: navigation.goPrevBlock,
+        goNextBlock: navigation.goNextBlock,
+        goBottom: navigation.goBottom,
     },
     insertTextAtCursor: (text, options) => messageInputRef.value?.insertTextAtCursor(text, options),
     startSelectionCommentSend: (text, options) => messageInputRef.value?.startSelectionCommentSend(text, options),
@@ -2908,27 +2892,15 @@ defineExpose({
                      initial scroll; `.initial-scrolling` only covers the scroller itself),
                      and on a transcript that fits on one screen. -->
                 <ChatNavToolbar
-                    v-if="showVirtualScroller && navHasNavigation && !reveal.hidden.value"
+                    v-if="showVirtualScroller && !reveal.hidden.value && navigation.hasNavigation.value"
                     :key="sessionId"
-                    :can-go-top="navCanGoTop"
-                    :can-go-prev="navCanGoPrev"
-                    :can-go-next="navCanGoNext"
-                    :text-navigation="textNavigation"
-                    :can-go-prev-text="navCanGoPrevText"
-                    :can-go-next-text="navCanGoNextText"
-                    :can-go-bottom="navCanGoBottom"
+                    :navigation="navigation"
                     :scroll-element="scrollerElement"
-                    @top="navGoTop"
-                    @prev="navGoPrevToolbarBlock"
-                    @next="navGoNextToolbarBlock"
-                    @prev-text="navGoPrevText"
-                    @next-text="navGoNextText"
-                    @bottom="navGoBottom"
                 />
             </div>
 
             <div v-if="showVirtualScroller && dockedActivity" ref="activityRef" class="chat-activity"
-                :class="{ 'initial-scrolling': reveal.hidden.value, 'has-navigation': navHasNavigation }">
+                :class="{ 'initial-scrolling': reveal.hidden.value, 'has-navigation': navigation.hasNavigation.value }">
                 <SessionItem
                     :key="sessionId + ':' + dockedActivity.lineNum"
                     :content="getParsedContent(dockedActivity)"

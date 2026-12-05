@@ -15,7 +15,7 @@ function loadFunction(path, name, dependencies) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace(/export function /g, 'function ')
     return new Function(...Object.keys(dependencies), `${source}; return ${name}`)(...Object.values(dependencies))
 }
-const useChatNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', { computed: Vue.computed, ...blocks })
+const useChatNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', { computed: Vue.computed, ref: Vue.ref, ...blocks })
 test('block navigation resolves keys through retained exit rows and events; default callers still work', async () => {
     for (const withDisplay of [true, false]) {
         const visualItems = Vue.ref([{ lineNum: 1, kind: 'user_message', isBlockStart: true }, { lineNum: 'event:7', isSessionEvent: true },
@@ -79,7 +79,7 @@ test('up reaches the user bubble even when the assistant landing overlaps its bo
     })
     const jumps = []
     const createNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', {
-        computed: Vue.computed, getComputedStyle: () => ({ scrollPaddingTop: '20px' }), ...blocks,
+        computed: Vue.computed, ref: Vue.ref, getComputedStyle: () => ({ scrollPaddingTop: '20px' }), ...blocks,
     })
     const nav = createNavigation({ visualItems, scrollerRef, textNavigation: Vue.ref(true),
         scrollToItem(line, offset) {
@@ -241,4 +241,88 @@ test('event-only edge navigation uses the host edges and has no block targets', 
     const nav = useChatNavigation({ visualItems: rows, scrollerRef: Vue.ref({ positions: [], isAtBottom: () => false, isAtTop: () => false }),
         scrollToItem: () => assert.fail('event is not a conversation block'), scrollToEdge: edge => edges.push(edge) })
     await nav.goNextBlock(); await nav.goTop(); await nav.goBottom(); assert.deepEqual(edges, ['top', 'bottom'])
+})
+
+test('navigation visibility needs only the two scroller edges', () => {
+    const top = Vue.ref(0)
+    const bottom = Vue.ref(true)
+    const visualItems = Vue.computed(() => assert.fail('visibility read the transcript'))
+    const nav = useChatNavigation({
+        visualItems, scrollerRef: Vue.shallowRef({
+            isAtTop: tolerance => top.value <= tolerance, isAtBottom: () => bottom.value,
+        }),
+    })
+    for (const [offset, nearBottom, visible] of [[4, true, false], [0, false, true], [5, true, true]]) {
+        top.value = offset
+        bottom.value = nearBottom
+        assert.equal(nav.hasNavigation.value, visible)
+    }
+})
+
+test('button states reuse their bounds across scrolls, including overlapping adjusted tops', () => {
+    let reads = 0
+    const rows = Array.from({ length: 1000 }, (_, i) => ({
+        lineNum: i, kind: i % 2 ? 'assistant_message' : 'user_message', isBlockStart: true,
+    }))
+    const positions = rows.map((_, i) => ({ get top() { reads++; return i * 10 } }))
+    const top = Vue.ref(0)
+    const createNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', {
+        computed: Vue.computed, ref: Vue.ref, getComputedStyle: () => ({ scrollPaddingTop: '50px' }), ...blocks,
+    })
+    const nav = createNavigation({ visualItems: Vue.shallowRef(rows), textNavigation: Vue.ref(true),
+        scrollerRef: Vue.shallowRef({ $el: {}, positions, get scrollTop() { return top.value }, isAtBottom: () => false }) })
+    function states(offset) {
+        top.value = offset
+        return [nav.canGoNext.value, nav.canGoNextText.value, nav.canGoPrev.value, nav.canGoPrevText.value]
+    }
+    // The penultimate user row is the lowest destination at 9980. The assistant lands at 9940.
+    assert.deepEqual(states(9955), [true, true, true, true])
+    reads = 0
+    assert.deepEqual(states(9956), [false, true, true, true])
+    assert.deepEqual(states(9972), [false, false, true, true])
+    assert.equal(reads, 0, "scrolls with unchanged geometry reuse all four bounds")
+})
+
+test('the toolbar reads button state only while disclosed by hover or click', async t => {
+    const { useDisclosureToolbar } = await import('../../../composables/useDisclosureToolbar.js')
+    const toolbar = compileComponent(new URL('./ChatNavToolbar.vue', import.meta.url), {
+        '../../../composables/useDisclosureToolbar.js': { useDisclosureToolbar },
+        '../../../../public/icons/chat-navigation.svg?raw': '<svg/>',
+        '../../../../public/icons/chat-top.svg?raw': '<svg/>',
+        '../../../../public/icons/chat-bottom.svg?raw': '<svg/>',
+    })
+    const oldDocument = globalThis.document
+    globalThis.document = new EventTarget()
+    t.after(() => {
+        if (oldDocument === undefined) delete globalThis.document
+        else globalThis.document = oldDocument
+    })
+    let reads = 0
+    const available = Vue.ref(true)
+    const navigation = {}
+    for (const key of ['canGoTop', 'canGoPrev', 'canGoNext', 'canGoBottom', 'canGoPrevText', 'canGoNextText', 'textNavigation']) {
+        navigation[key] = { get value() { reads++; return available.value } }
+    }
+    const { root, renderer } = makeRenderer()
+    const app = renderer.createApp(toolbar, { navigation })
+    app.mount(root)
+    t.after(() => app.unmount())
+    const bar = root.children[0]
+    const trigger = bar.children[0]
+    const buttons = () => descendants(root, node => node.type === 'wa-button')
+    assert.equal(reads, 0)
+    bar.props.onPointerenter({ pointerType: 'mouse' })
+    await flush()
+    assert.equal(buttons().length, 7)
+    assert.equal(buttons()[1].props.disabled, false)
+    bar.props.onPointerleave({ pointerType: 'mouse' })
+    await flush()
+    reads = 0
+    available.value = false
+    await flush()
+    assert.equal(reads, 0)
+    trigger.props.onClick()
+    await flush()
+    assert.equal(buttons().length, 5)
+    assert.equal(buttons()[1].props.disabled, true)
 })

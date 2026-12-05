@@ -16,20 +16,13 @@ const bottomIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(bottom
 const navigationIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(navigationSvg)}`
 
 const props = defineProps({
-    canGoTop: { type: Boolean, default: false },
-    canGoPrev: { type: Boolean, default: false },
-    canGoNext: { type: Boolean, default: false },
-    textNavigation: { type: Boolean, default: false },
-    canGoPrevText: { type: Boolean, default: false },
-    canGoNextText: { type: Boolean, default: false },
-    canGoBottom: { type: Boolean, default: false },
+    navigation: { type: Object, required: true },
     // The scrolling element the toolbar covers. The toolbar is a sibling of the
     // scroller, not a descendant, so a wheel event over it would otherwise find
     // no scrollable ancestor and do nothing — see onWheel.
     scrollElement: { type: Object, default: null },
 })
 
-const emit = defineEmits(['top', 'prev', 'prev-text', 'next-text', 'next', 'bottom'])
 const toolbar = ref(null)
 const trigger = ref(null)
 const actions = ref(null)
@@ -67,15 +60,15 @@ function onWheel(event) {
             :aria-expanded="opened" @click="toggle">
             <wa-icon :src="navigationIcon"></wa-icon>
         </wa-button>
-        <div v-show="opened" ref="actions" class="nav-actions">
+        <div v-if="opened" ref="actions" class="nav-actions">
             <wa-button-group orientation="vertical" :label="$t('session.chatNavigation.label')">
                 <wa-button
                     size="small"
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.first')"
-                    :disabled="!canGoTop"
-                    @click="emit('top')"
+                    :disabled="!navigation.canGoTop.value"
+                    @click="navigation.goTop()"
                 >
                     <wa-icon :src="topIcon"></wa-icon>
                 </wa-button>
@@ -84,30 +77,30 @@ function onWheel(event) {
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.previous')"
-                    :disabled="!canGoPrev"
-                    @click="emit('prev')"
+                    :disabled="!navigation.canGoPrev.value"
+                    @click="navigation.goPrevToolbarBlock()"
                 >
-                    <wa-icon :name="textNavigation ? 'angles-up' : 'chevron-up'"></wa-icon>
+                    <wa-icon :name="navigation.textNavigation.value ? 'angles-up' : 'chevron-up'"></wa-icon>
                 </wa-button>
                 <wa-button
-                    v-if="textNavigation"
+                    v-if="navigation.textNavigation.value"
                     size="small"
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.previousText')"
-                    :disabled="!canGoPrevText"
-                    @click="emit('prev-text')"
+                    :disabled="!navigation.canGoPrevText.value"
+                    @click="navigation.goPrevText()"
                 >
                     <wa-icon name="chevron-up"></wa-icon>
                 </wa-button>
                 <wa-button
-                    v-if="textNavigation"
+                    v-if="navigation.textNavigation.value"
                     size="small"
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.nextText')"
-                    :disabled="!canGoNextText"
-                    @click="emit('next-text')"
+                    :disabled="!navigation.canGoNextText.value"
+                    @click="navigation.goNextText()"
                 >
                     <wa-icon name="chevron-down"></wa-icon>
                 </wa-button>
@@ -116,18 +109,18 @@ function onWheel(event) {
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.next')"
-                    :disabled="!canGoNext"
-                    @click="emit('next')"
+                    :disabled="!navigation.canGoNext.value"
+                    @click="navigation.goNextToolbarBlock()"
                 >
-                    <wa-icon :name="textNavigation ? 'angles-down' : 'chevron-down'"></wa-icon>
+                    <wa-icon :name="navigation.textNavigation.value ? 'angles-down' : 'chevron-down'"></wa-icon>
                 </wa-button>
                 <wa-button
                     size="small"
                     variant="neutral"
                     appearance="filled"
                     :title="$t('session.chatNavigation.last')"
-                    :disabled="!canGoBottom"
-                    @click="emit('bottom')"
+                    :disabled="!navigation.canGoBottom.value"
+                    @click="navigation.goBottom()"
                 >
                     <wa-icon :src="bottomIcon"></wa-icon>
                 </wa-button>
