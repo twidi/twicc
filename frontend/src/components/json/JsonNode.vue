@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 import { computed } from 'vue'
 import { childPath } from '../../utils/jsonPath.js'
+import { isLineClick } from '../../utils/isLineClick.js'
 
 const props = defineProps({
     data: { required: true },
@@ -69,8 +70,8 @@ const collapsedPreview = computed(() => {
     return t('json.node.keys', { count: keys.length }, keys.length)
 })
 
-function handleToggle() {
-    emit('toggle', props.path)
+function handleLineClick(event) {
+    if (isLineClick(event)) emit('toggle', props.path)
 }
 
 function forwardToggle(path) {
@@ -87,22 +88,20 @@ function forwardToggle(path) {
             <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
         </template>
         <template v-else>
-            <span
-                class="json-toggle"
-                @click="handleToggle"
-                :class="{ 'json-toggle--collapsed': isCollapsed }"
-            >
-                {{ isCollapsed ? '+' : '-' }}
-            </span>
-            <span v-if="keyName !== null" class="json-key">{{ keyName }}: </span>
-            <span class="json-bracket">{{ valueType === 'array' ? '[' : '{' }}</span>
-            <template v-if="isCollapsed">
-                <span class="json-preview">{{ collapsedPreview }}</span>
-                <span class="json-bracket">{{ valueType === 'array' ? ']' : '}' }}</span>
+            <!-- The whole opening line toggles the node. -->
+            <div class="json-line" @click="handleLineClick">
+                <span class="json-toggle" :class="{ 'json-toggle--collapsed': isCollapsed }">
+                    {{ isCollapsed ? '+' : '-' }}
+                </span>
+                <span v-if="keyName !== null" class="json-key">{{ keyName }}: </span>
+                <span class="json-bracket">{{ valueType === 'array' ? '[' : '{' }}</span>
+                <template v-if="isCollapsed">
+                    <span class="json-preview">{{ collapsedPreview }}</span>
+                    <span class="json-bracket">{{ valueType === 'array' ? ']' : '}' }}</span>
+                </template>
                 <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
-            </template>
-            <template v-else>
-                <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
+            </div>
+            <template v-if="!isCollapsed">
                 <div class="json-children">
                     <JsonNode
                         v-for="entry in entries"
@@ -162,18 +161,25 @@ function forwardToggle(path) {
     color: var(--wa-color-text-quiet);
 }
 
+.json-line {
+    cursor: pointer;
+}
+
+.json-line:hover {
+    background: color-mix(in oklab, var(--wa-color-text-normal) 6%, transparent);
+}
+
 .json-toggle {
     display: inline-block;
     width: 16px;
     height: 16px;
     text-align: center;
-    cursor: pointer;
     color: var(--wa-color-text-quiet);
     font-weight: bold;
     user-select: none;
 }
 
-.json-toggle:hover {
+.json-line:hover .json-toggle {
     color: var(--wa-color-brand);
 }
 
