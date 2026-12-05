@@ -3244,11 +3244,27 @@ defineExpose({
     flex: none;
     /* Align the last status line with the navigation chevrons, including when
        the status wraps or the navigation button is hidden. */
-    padding: var(--wa-space-2xs) var(--wa-space-m) var(--wa-space-s);
+    padding: 0 var(--wa-space-m) var(--wa-space-s);
+}
+
+.chat-activity::before {
+    content: '';
+    display: block;
+    /* With one status line, the dock spans the toggle plus equal gaps above
+       and below it. Further lines grow upward with the same top spacing. */
+    font-size: var(--wa-font-size-s);
+    height: max(0px, calc(2 * var(--chat-nav-inset) + var(--wa-form-control-height) * var(--chat-nav-scale)
+        - 1.5 * var(--wa-font-size-m) - var(--wa-space-s)));
 }
 
 .chat-activity.has-navigation {
     padding-right: var(--wa-form-control-height);
+}
+
+/* At large font sizes a wrapped status can exceed the whole stage. Keep its
+   last line against the composer when the message list has shrunk to zero. */
+.chat-stage:has(> .chat-activity) {
+    justify-content: flex-end;
 }
 
 /* Keep the final layout measurable while the chat takes its initial position. */

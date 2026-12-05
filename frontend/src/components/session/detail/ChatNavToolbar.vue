@@ -130,6 +130,13 @@ function onWheel(event) {
 </template>
 
 <style scoped>
+/* The docked activity uses the same dimensions even when the toggle is hidden. */
+:global(.chat-stage),
+.chat-nav-toolbar {
+    --chat-nav-inset: max(0px, calc(var(--wa-space-s) - var(--wa-focus-ring-width) - var(--wa-focus-ring-offset)));
+    --chat-nav-scale: 0.8;
+}
+
 /* Mirrors `.markdown-toolbar`, anchored to the opposite corner. It stays
    readable at rest rather than fading out completely: unlike a message's own
    toolbar, this one has no block to hover to bring it back. */
@@ -143,9 +150,7 @@ function onWheel(event) {
        the footer occasionally holds something else (a read-only banner, or
        nothing at all on a subagent) and the gap is then 4px tight. `max` keeps
        the toolbar inside the scroll area whatever a theme does to the ring. */
-    bottom: max(0px, calc(
-        var(--wa-space-s) - var(--wa-focus-ring-width) - var(--wa-focus-ring-offset)
-    ));
+    bottom: var(--chat-nav-inset);
     /* Flush right: the squared corners below only make sense against the edge. */
     right: 0;
     display: flex;
@@ -175,7 +180,7 @@ function onWheel(event) {
     flex: none;
     /* Its original scale leaves a gap above the visible button. The parent's
        hover area covers that gap all the way to the larger actions. */
-    transform: scale(0.8);
+    transform: scale(var(--chat-nav-scale));
     transform-origin: bottom right;
 }
 
