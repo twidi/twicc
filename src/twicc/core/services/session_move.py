@@ -20,6 +20,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, TimelineEvent, TimelineKind
 from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.services import trust
+from twicc.core.services.session_move_attribution import note_user_move_dispatch, settle_move_request
 from twicc.core.services.session_move_targets import (
     MoveTarget, MoveTargetError, _candidate_projects, require_move_target, require_recovery_target,
 )
@@ -416,6 +417,7 @@ async def _reconcile(reservation, target, *, repair):
     agent = reservation.agent
     location = await _locate(target, agent)
     if location == "destination":
+        await settle_move_request(target, attribute_to_user=True)
         witness = getattr(agent, "_session_move_witness", None)
         acknowledged_trust = witness.effective if witness and witness.target == target and witness.acknowledged else None
         return await _confirm_destination(reservation, target, acknowledged_trust=acknowledged_trust,
@@ -426,6 +428,7 @@ async def _reconcile(reservation, target, *, repair):
             getattr(agent, "project_id", None) == target.source_id and agent._untrusted == (not source_trusted)
         )
         if await gate.confirm_location(reservation, target.source_id, policy_confirmed=source_policy):
+            await settle_move_request(target, attribute_to_user=False)
             return _Result("changed", True, "move_changed")
     return _PENDING
 
@@ -498,14 +501,19 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
         op.control_started = True
         try:
             async with asyncio.timeout(CONTROL_SECONDS):
-                reply = await _adapter(target.provider).move_session(target, agent, effective_trust=trusted)
+                reply = await _adapter(target.provider).move_session(
+                    target, agent, effective_trust=trusted, before_dispatch=note_user_move_dispatch,
+                )
         except Exception:
             logger.warning("Missing move control result for %s", target.session_id, exc_info=True)
             reply = ProviderMoveResult("uncertain")
         if reply.kind in ("applied", "uncertain"):
             op.publish("awaiting_observation")
             witness.uncertain = reply.kind == "uncertain"
-            if witness.uncertain and await _locate(target, agent) != "destination":
+            location = await _locate(target, agent) if witness.uncertain else "destination"
+            # A confirmed source or third location cannot explain a later external move.
+            await settle_move_request(target, attribute_to_user=location in ("unknown", "destination"))
+            if witness.uncertain and location != "destination":
                 return _PENDING
             witness.acknowledged = reply.kind == "applied"
             witness.effective = trusted
@@ -514,6 +522,7 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
             return await _confirm_destination(reservation, target, acknowledged_trust=trusted if witness.acknowledged else None,
                                               action="control", witness=witness)
 
+        await settle_move_request(target, attribute_to_user=False)
         if await _row_project(target.session_id) != target.source_id:
             return _PENDING
         if reply.kind == "needs_trust" and target.provider == Provider.CLAUDE_CODE:
@@ -523,6 +532,10 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
             return _Result("needs_trust", True)
         return _Result("changed" if reply.kind == "busy" else "failed", True,
                        "move_busy" if reply.kind == "busy" else "move_failed")
+    except asyncio.CancelledError:
+        if op.control_started:
+            await settle_move_request(target, attribute_to_user=True)
+        raise
     finally:
         witness.evidence.set()
         if not (witness.moved or witness.uncertain) or witness.observed.is_set():
@@ -614,7 +627,7 @@ async def _reconcile_move(session_id, destination_id, *, source_id):
         # A confirmed operation clears its crash fence. The latest committed
         # transition retains its original source, including for hidden sessions.
         event = await TimelineEvent.objects.filter(session_id=session_id, kind=TimelineKind.SESSION_PROJECT_CHANGED
-                                                  ).order_by("-id").values_list("data", flat=True).afirst()
+                                                  ).order_by("-occurred_at", "-id").values_list("data", flat=True).afirst()
         if not event or event.get("new_project_id") != destination_id:
             return "changed" if await _row_project(session_id) != destination_id else "awaiting_observation"
         old_id = event.get("old_project_id")

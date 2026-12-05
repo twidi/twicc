@@ -593,6 +593,7 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
         for name in (
             "twicc.mcp.oauth.storage.enforce_password_requirement",
             "twicc.agent.process_run_cleanup.cleanup_stale_process_runs",
+            "twicc.core.services.session_move_attribution.recover_dispatched_moves",
             "twicc.projects.refresh_all_project_directory_states", "twicc.core.services.trust.backfill_unimported_trust",
             "twicc.project_icons.discover_all_project_icons", "twicc.heartbeat.heartbeat_loop",
             "twicc.mcp.endpoint.start_mcp_task",

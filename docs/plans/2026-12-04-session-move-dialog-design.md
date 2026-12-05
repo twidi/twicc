@@ -6,6 +6,9 @@ From a session's sidebar menu, choose **Move to another project…**, directly b
 
 The action moves a saved Claude Code or Codex session through its provider. The session keeps its identity and history. The existing [session re-home design](2026-12-04-session-rehome-design.md) governs sidebar placement, the open session, subagents, and the single move event. A spawned TwiCC session with its own provider session can move independently. Provider subagents, drafts and ephemeral sessions have no independent move action. TwiCC's existing session availability rules apply. Hybrid sessions show a disabled action with the reason, including when stopped.
 
+The timeline attributes a matching change to the user who submitted the move in the UI. It appears under “You”.
+An independent change detected by TwiCC keeps the automatic author. The event keeps the observation time even if the provider replies later.
+
 ## Choosing the destination
 
 Keep the usual project and worktree hierarchy, project badges and workspace ordering. A target must be an eligible project from the usual picker and have an existing directory. Moving to that directory through the session's provider must resolve to the selected TwiCC project. The providers can identify the same directory differently for some long paths and Unicode names. Apply these rules to individual worktrees too.

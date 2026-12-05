@@ -3,6 +3,7 @@
 import asyncio
 import os
 import tomllib
+from unittest.mock import AsyncMock
 
 import orjson
 import pytest
@@ -296,7 +297,9 @@ async def test_move_adapter_keeps_thread_and_untrusted_policy(tmp_path, codex, m
             await client.close()
         before = len(model_endpoint.calls)
         assert await session_move.locate_session(t, agent) == "source"
-        assert (await session_move.move_session(t, agent, effective_trust=False)).kind == "applied"
+        dispatch = AsyncMock()
+        assert (await session_move.move_session(t, agent, effective_trust=False, before_dispatch=dispatch)).kind == "applied"
+        dispatch.assert_awaited_once_with(t)
         async with asyncio.timeout(5):
             while await session_move.locate_session(t, agent) != "destination":
                 await asyncio.sleep(0.025)

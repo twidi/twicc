@@ -20,6 +20,7 @@ from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services import session_move, session_move_socket, session_rehome
+from twicc.core.services.timeline_filters import author_q
 from twicc.providers import db_writer, state
 from twicc.providers.claude_code import session_move as adapter, sessions_watcher, trust
 from twicc.providers.claude_code.agent import move_recovery
@@ -170,6 +171,14 @@ async def events(f):
     return await TimelineEvent.objects.filter(session_id=f.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED).acount()
 
 
+async def assert_move_author(f, author, via):
+    rows = TimelineEvent.objects.filter(session_id=f.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    event = await rows.aget()
+    assert (event.actor, event.via) == (author, via)
+    assert await rows.filter(author_q("you")).aexists() is (author == "user")
+    assert await rows.filter(author_q("automatic")).aexists() is (author == "system")
+
+
 async def observe(f):
     await f.watcher.process_path(f.destination)
     await session_rehome.wait_rehome_effects()
@@ -191,7 +200,7 @@ async def test_busy_move_releases_same_agent_after_watcher_confirmation(flow):
     assert f.turns == [(f.sid, f.dst.directory, "next turn")]
     assert f.manager.get_live_agent(f.sid) is f.agent
     assert [item.pk async for item in SessionItem.objects.filter(session_id=f.sid)] == history
-    assert await events(f) == 1
+    await assert_move_author(f, "user", "ui")
 
 
 async def test_missing_worktree_retains_input_until_explicit_source_release(flow):
@@ -316,7 +325,7 @@ async def test_external_move_has_no_mover_exemption(flow):
     f.agent.interrupt_or_kill.assert_awaited_once()
     assert f.manager.get_live_agent(f.sid) is None
     assert (await Session.objects.aget(pk=f.sid)).project_id == f.dst.pk
-    assert await events(f) == 1
+    await assert_move_author(f, "system", None)
     f.control.assert_not_awaited()
 
 

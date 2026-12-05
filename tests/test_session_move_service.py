@@ -9,7 +9,7 @@ from tests.test_session_move_targets import project
 from twicc.agent import session_move_gate as gate
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session, TimelineEvent, TimelineKind
+from twicc.core.models import Project, Session, SessionMoveIntent, TimelineEvent, TimelineKind
 from twicc.core.services import session_move as moves, session_rehome, trust
 from twicc.providers import state
 from twicc.providers.claude_code.agent import move_recovery
@@ -62,7 +62,8 @@ async def test_trust_matrix_at_execution(setup, provider, destination, source_tr
         assert op.phase == "needs_trust"
         s.adapter.move_session.assert_not_awaited()
     else:
-        s.adapter.move_session.assert_awaited_once_with(preview.target, None, effective_trust=trusted)
+        s.adapter.move_session.assert_awaited_once_with(preview.target, None, effective_trust=trusted,
+                                                      before_dispatch=moves.note_user_move_dispatch)
     await s.dst.arefresh_from_db()
     assert s.dst.trust is (None if inherited else destination)
 
@@ -89,6 +90,7 @@ async def test_watcher_first_and_timeout_after_commit(setup):
 
     async def control(target, actual, **kwargs):
         assert actual is agent
+        await kwargs["before_dispatch"](target)
         entered.set()
         await release.wait()
         return ProviderMoveResult("applied")
@@ -97,6 +99,7 @@ async def test_watcher_first_and_timeout_after_commit(setup):
     op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None)
     await asyncio.wait_for(entered.wait(), 2)
     outcome = await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    observed = (await SessionMoveIntent.objects.aget(pk=s.sid)).observed_at
     effect = asyncio.create_task(moves.observe_rehome(outcome, agent))
     await asyncio.sleep(0)
     assert not effect.done()
@@ -104,7 +107,8 @@ async def test_watcher_first_and_timeout_after_commit(setup):
     assert await effect is agent
     await op.task
     assert op.phase == "succeeded"
-    assert await TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED).acount() == 1
+    change = await TimelineEvent.objects.aget(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert (change.actor, change.via, change.occurred_at) == ("user", "ui", observed)
 
 
 async def test_reapply_inherited_does_not_make_explicit(setup, monkeypatch):
@@ -154,7 +158,8 @@ async def test_replaced_agent_is_not_the_mover(setup, replace):
     s.live[0] = original
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def control(*args, **kwargs):
+    async def control(target, agent, **kwargs):
+        await kwargs["before_dispatch"](target)
         entered.set()
         await release.wait()
         return ProviderMoveResult("applied" if replace else "failed")
@@ -173,6 +178,8 @@ async def test_replaced_agent_is_not_the_mover(setup, replace):
     await op.task
     assert op.phase == "awaiting_observation"
     assert gate.unconfirmed_destination(s.sid) == s.dst.pk
+    change = await TimelineEvent.objects.aget(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert (change.actor, change.via) == (("user", "ui") if replace else ("system", None))
 
 
 async def test_lost_event_runs_exact_watcher_path(setup, monkeypatch, provider_home):
@@ -204,7 +211,10 @@ async def test_lost_event_runs_exact_watcher_path(setup, monkeypatch, provider_h
 async def test_permanently_inconclusive_then_restart_at_destination(setup):
     s = setup
     op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
-    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    async def lose_reply(target, agent, **kwargs):
+        await kwargs["before_dispatch"](target)
+        return ProviderMoveResult("uncertain")
+    s.adapter.move_session.side_effect = lose_reply
     await op.task
     assert (op.phase, op.settled) == ("awaiting_observation", True)
     with pytest.raises(gate.GateError, match="move_location_unconfirmed"):
@@ -214,6 +224,8 @@ async def test_permanently_inconclusive_then_restart_at_destination(setup):
     uncertain = await moves.reconcile_move(s.sid, s.dst.pk)
     assert uncertain == "awaiting_observation"
     await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    event = await TimelineEvent.objects.aget(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert (event.actor, event.via) == ("user", "ui")
     s.adapter.locate_session.return_value = "destination"
     assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
     assert s.adapter.locate_session.await_args.args[0].source_id == s.src.pk
@@ -221,6 +233,56 @@ async def test_permanently_inconclusive_then_restart_at_destination(setup):
     assert await move_recovery.read_move_target(s.sid, s.dst.pk) is None
     assert s.adapter.move_session.await_count == 1
     s.adapter.reconcile_live_policy.assert_not_awaited()
+
+
+@pytest.mark.parametrize("observe_first", [False, True])
+async def test_restart_after_native_dispatch_publishes_exactly_one_observed_move(setup, observe_first):
+    from twicc.core.services.session_move_attribution import recover_dispatched_moves
+    s = setup
+    target = (await moves.preview_move(s.sid, s.dst.pk)).target
+    await moves.note_user_move_dispatch(target)
+    observe = sync_to_async(session_rehome.rehome_session_sync)
+    changes = TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    if observe_first:
+        await observe(s.sid, s.dst.pk)
+        assert not await changes.aexists()
+    await recover_dispatched_moves()
+    await observe(s.sid, s.dst.pk)
+    await recover_dispatched_moves()
+    assert await changes.values_list("actor", "via").aget() == ("user", "ui")
+    assert not await SessionMoveIntent.objects.filter(pk=s.sid).aexists()
+    await observe(s.sid, s.src.pk)
+    await observe(s.sid, s.dst.pk)
+    assert await changes.filter(actor="system").acount() == 2
+
+
+async def test_an_intervening_move_invalidates_the_requested_destination(setup):
+    s = setup
+    target = (await moves.preview_move(s.sid, s.dst.pk)).target
+    await moves.note_user_move_dispatch(target)
+    observe = sync_to_async(session_rehome.rehome_session_sync)
+    await observe(s.sid, "another-project")
+    await observe(s.sid, s.src.pk)
+    await observe(s.sid, s.dst.pk)
+    await moves.settle_move_request(target, attribute_to_user=True)
+    changes = TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert await changes.filter(actor="system").acount() == 3
+    assert not await SessionMoveIntent.objects.filter(pk=s.sid).aexists()
+
+
+async def test_uncertain_reply_verified_at_source_cannot_claim_a_later_move(setup):
+    s = setup
+    async def lose_reply(target, agent, **kwargs):
+        await kwargs["before_dispatch"](target)
+        return ProviderMoveResult("uncertain")
+    s.adapter.move_session.side_effect = lose_reply
+    s.adapter.locate_session.return_value = "source"
+    op = moves.start_move("owner", "move", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    assert not await SessionMoveIntent.objects.filter(pk=s.sid).aexists()
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    change = await TimelineEvent.objects.aget(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert (change.actor, change.via) == ("system", None)
 
 
 async def test_status_never_reasserts_codex_policy(setup):

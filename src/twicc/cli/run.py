@@ -459,6 +459,8 @@ async def run_server(port: int):
             shared_directories = []
         await start_shared_watch(shared_directories)
         from twicc.providers.claude_code.agent.move_recovery import restore as restore_move_inputs
+        from twicc.core.services.session_move_attribution import recover_dispatched_moves
+        await recover_dispatched_moves()
         await restore_move_inputs()
         await orchestrators.start_all(shutdown_event, search_index_ready)
 

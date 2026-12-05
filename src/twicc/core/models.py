@@ -809,6 +809,16 @@ class Session(models.Model):
         return self.id
 
 
+class SessionMoveIntent(models.Model):
+    """One dispatched UI move, until its provider result and observed transition meet."""
+
+    session = models.OneToOneField(Session, primary_key=True, on_delete=models.CASCADE)
+    source_id = models.CharField(max_length=255)
+    destination_id = models.CharField(max_length=255)
+    awaiting_reply = models.BooleanField(default=True)
+    observed_at = models.DateTimeField(null=True)
+
+
 class ArtifactBookmark(models.Model):
     """A user-saved pointer to one rendered artifact file, with a display name
     and a visibility scope. Scope reuses PinMode and mirrors session pinning:

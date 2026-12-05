@@ -58,11 +58,13 @@ async def locate_session(target: MoveTarget, agent: ClaudeCodeAgent | None) -> M
         return "unknown"
 
 
-async def _move(client, target: MoveTarget, agent: ClaudeCodeAgent | None) -> ProviderMoveResult:
+async def _move(client, target: MoveTarget, agent: ClaudeCodeAgent | None, before_dispatch) -> ProviderMoveResult:
     request = getattr(getattr(client, "_query", None), "_send_control_request", None)
     if not callable(request):
         return ProviderMoveResult("failed")
     destination = target.destination_directory
+    if before_dispatch:
+        await before_dispatch(target)
     if agent is not None:
         agent.expect_move_notice(destination)
     try:
@@ -93,7 +95,8 @@ async def _move(client, target: MoveTarget, agent: ClaudeCodeAgent | None) -> Pr
     return ProviderMoveResult("applied")
 
 
-async def move_session(target: MoveTarget, agent: ClaudeCodeAgent | None, *, effective_trust: bool) -> ProviderMoveResult:
+async def move_session(target: MoveTarget, agent: ClaudeCodeAgent | None, *, effective_trust: bool,
+                       before_dispatch=None) -> ProviderMoveResult:
     if not effective_trust:
         return ProviderMoveResult("needs_trust", target.destination_directory)
     if agent is not None and agent.session_id != target.session_id:
@@ -101,7 +104,7 @@ async def move_session(target: MoveTarget, agent: ClaudeCodeAgent | None, *, eff
     if await locate_session(target, None) != "source":
         return ProviderMoveResult("uncertain")
     if agent is not None:
-        return await _move(agent._client, target, agent)
+        return await _move(agent._client, target, agent, before_dispatch)
     result = ProviderMoveResult("failed")
     try:
         with ExitStack() as stack:
@@ -117,7 +120,7 @@ async def move_session(target: MoveTarget, agent: ClaudeCodeAgent | None, *, eff
             ))
             try:
                 await client.connect()
-                result = await _move(client, target, None)
+                result = await _move(client, target, None, before_dispatch)
             finally:
                 await client.disconnect()
     except Exception:

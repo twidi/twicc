@@ -12,8 +12,8 @@ from channels.layers import get_channel_layer
 from django.db import transaction
 
 from twicc.core.enums import Provider
-from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
-from twicc.core.services.session_timeline import record_event_sync, set_session_project_override
+from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineEvent
+from twicc.core.services.session_timeline import set_session_project_override
 from twicc.paths import cwd_encodes_to_project
 from twicc.projects import ensure_project_directory, register_project_db_only, update_project_metadata
 from twicc.provider_homes import claude_projects_dir
@@ -129,6 +129,7 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
                 entry["path"] = normalize_stored_path(absolute, destination.directory)
                 fields["plan_paths"] = root.plan_paths
     Session.objects.filter(pk=session_id).update(**fields)
+    root.project_id = new_project_id
     child_ids = tuple(child.pk for child in children)
     if children:
         Session.objects.filter(parent_session_id=session_id).update(project_id=new_project_id)
@@ -143,9 +144,8 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     update_project_metadata(old_project_id)
     update_project_metadata(new_project_id)
     set_session_project_override(ids, new_project_id)
-    record_event_sync(TimelineKind.SESSION_PROJECT_CHANGED, session_id=session_id, project_id=new_project_id,
-                      provider=root.provider, actor=TimelineActor.SYSTEM,
-                      data={"old_project_id": old_project_id, "new_project_id": new_project_id})
+    from twicc.core.services.session_move_attribution import record_observed_move
+    record_observed_move(root, old_project_id, new_project_id)
     from twicc.core.services.session_move import capture_witness
     witness = capture_witness(session_id, old_project_id, new_project_id)
     outcome = RehomeOutcome(session_id, root.provider, old_project_id, new_project_id, child_ids, root.hidden, witness)

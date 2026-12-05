@@ -99,7 +99,9 @@ async def test_same_server_resume_is_not_hot_move(tmp_path):
         id=t.session_id, cwd=SimpleNamespace(root=t.source_directory), status=SimpleNamespace(root=SimpleNamespace(type="idle")))
     agent = CodexAgent(t.session_id, t.source_id, t.source_directory, AgentSettings(permission_mode="auto"),
                        codex, thread, work_dirs=["/scratch"])
-    assert (await session_move.move_session(t, agent, effective_trust=True)).kind == "applied"
+    dispatch = AsyncMock()
+    assert (await session_move.move_session(t, agent, effective_trust=True, before_dispatch=dispatch)).kind == "applied"
+    dispatch.assert_awaited_once_with(t)
     codex.thread_resume_with_policy.assert_not_awaited()
     thread.update_settings_with_policy.assert_awaited_once()
     thread.turn_with_policy.assert_not_awaited()
@@ -172,7 +174,9 @@ async def test_codex_busy_before_write(tmp_path):
         status=SimpleNamespace(root=SimpleNamespace(type="active")),
     )
     agent = CodexAgent(t.session_id, t.source_id, t.source_directory, AgentSettings(), codex, thread)
-    assert (await session_move.move_session(t, agent, effective_trust=True)).kind == "busy"
+    dispatch = AsyncMock()
+    assert (await session_move.move_session(t, agent, effective_trust=True, before_dispatch=dispatch)).kind == "busy"
+    dispatch.assert_not_awaited()
     thread.update_settings_with_policy.assert_not_awaited()
 
 

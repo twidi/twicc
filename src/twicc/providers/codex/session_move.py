@@ -87,7 +87,7 @@ async def _destination_mode(mode: str | None, trusted: bool) -> str | None:
 
 
 async def _update_loaded_policy(
-    target: MoveTarget, agent: CodexAgent, trusted: bool, *, change_cwd: bool,
+    target: MoveTarget, agent: CodexAgent, trusted: bool, *, change_cwd: bool, before_dispatch=None,
 ) -> ProviderMoveResult:
     try:
         thread = await _loaded_thread(target, agent)
@@ -104,6 +104,8 @@ async def _update_loaded_policy(
         params = overrides._asdict()
         if change_cwd:
             params["cwd"] = target.destination_directory
+            if before_dispatch:
+                await before_dispatch(target)
         async with asyncio.timeout(10):
             await agent._thread.update_settings_with_policy(**params)
     except Exception:
@@ -134,9 +136,10 @@ def _saved_settings(target: MoveTarget) -> AgentSettings:
     return settings
 
 
-async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effective_trust: bool) -> ProviderMoveResult:
+async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effective_trust: bool,
+                       before_dispatch=None) -> ProviderMoveResult:
     if agent is not None:
-        return await _update_loaded_policy(target, agent, effective_trust, change_cwd=True)
+        return await _update_loaded_policy(target, agent, effective_trust, change_cwd=True, before_dispatch=before_dispatch)
     cwd = target.destination_directory
     result = ProviderMoveResult("failed")
     try:
@@ -153,6 +156,8 @@ async def move_session(target: MoveTarget, agent: CodexAgent | None, *, effectiv
                 codex, target.session_id, cwd, settings, policy.approvals_reviewer,
             )
             _apply_codex_work_dirs(thread_config, await resolve_and_create_work_dirs(target.session_id))
+            if before_dispatch:
+                await before_dispatch(target)
             # Once submitted, a missing reply cannot prove that the server left the cwd untouched.
             result = ProviderMoveResult("uncertain")
             async with asyncio.timeout(15):
