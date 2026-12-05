@@ -165,7 +165,7 @@ function placement({ anchor = { seq: 1 }, applied = false, scrolled = false, app
     }
     const deps = {
         sendAnchor, isInitialScrolling: ref(true), props: { sessionId: 's' },
-        turnEndReveal: { onLayout: () => calls.push('check turn ending') },
+        assistantTextFollow: { onLayout: () => calls.push('check assistant text') },
         store: { endSendAnchor: id => { calls.push(`end ${id}`); anchorRef.value = null } },
         scrollToBottomUntilStable: async options => calls.push(['bottom', options]),
     }
@@ -198,7 +198,7 @@ test('placeAtBottomOrAnchor: an anchor scrolled away from stays put and ends the
 test('placeAtBottomOrAnchor: an applied anchor ends the reveal', async () => {
     const v = placement({ result: true })
     await v.place()
-    assert.deepEqual(v.calls, ['apply', 'check turn ending'])
+    assert.deepEqual(v.calls, ['apply', 'check assistant text'])
     assert.equal(v.isInitialScrolling.value, false)
 })
 

@@ -1,6 +1,6 @@
 /**
  * Send anchor (docs/plans/2026-12-04-anchor-sent-message-design.md §B3-§B5): keeps a sent
- * message at the top of the chat view without any automatic scrolling.
+ * message at the top of the chat view until another scroll takes over.
  *
  * - `tailHeight`: the empty space after the content that keeps the anchored position and
  *   the resting position (where the user sits) reachable.

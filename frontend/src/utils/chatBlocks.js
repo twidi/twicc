@@ -63,13 +63,13 @@ export function isTextNavigationToolRow(item) {
 }
 
 /**
- * Starts of adjacent user or assistant text blocks. Non-text notifications do not
+ * First and last text rows of each user or assistant block. Non-text notifications do not
  * affect adjacency, but tool groups split consecutive assistant text.
  */
-export function textBlockTargets(items) {
-    const targets = []
+export function textBlockRanges(items, from = 0) {
+    const ranges = []
     let side = null
-    for (let index = 0; index < items.length; index++) {
+    for (let index = from; index < items.length; index++) {
         const item = items[index]
         if (!item || item.isSessionEvent || item.isDaySeparator) continue
         let nextSide = null
@@ -83,12 +83,17 @@ export function textBlockTargets(items) {
 
         if (side === 'assistant' && item.hasToolPrefix) side = null
         if (nextSide) {
-            if (nextSide !== side) targets.push(index)
+            if (nextSide !== side) ranges.push({ first: index, last: index })
+            else ranges.at(-1).last = index
             side = nextSide
         }
         if (side === 'assistant' && (item.hasToolSuffix || item.hasToolGroup || isTextNavigationToolRow(item))) side = null
     }
-    return targets
+    return ranges
+}
+
+export function textBlockTargets(items) {
+    return textBlockRanges(items).map(range => range.first)
 }
 
 /**

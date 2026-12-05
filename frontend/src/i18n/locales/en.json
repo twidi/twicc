@@ -3219,7 +3219,7 @@
     "settings.sections.usage": "Usage",
     "settings.sessions.autoUnpinOnArchive.label": "Auto-unpin on archive",
     "settings.sessions.anchorSentMessage.label": "Anchor my message at the top (experimental)",
-    "settings.sessions.anchorSentMessage.hint": "When you send a message, it moves to the top of the view. The answer appears below it, without automatic scrolling. You can expand and collapse long user messages.",
+    "settings.sessions.anchorSentMessage.hint": "When you send a message, it moves to the top of the view. As each assistant text block grows, the chat scrolls until its first line reaches the top. You can expand and collapse long user messages.",
     "settings.sessions.cache.hint": "Number of sessions kept in memory for instant switching.",
     "settings.sessions.cache.label": "Session cache ({count})",
     "settings.sessions.compactList.label": "Compact session list",

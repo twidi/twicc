@@ -18,7 +18,6 @@ import { apiFetch } from '../../../utils/api'
 import { captureEventScroll, planEventScrollRestore, eventStructureChanged } from '../../../utils/chatEvents/scroll.js'
 import { isSessionEvent, isTranscriptLoadCandidate } from '../../../utils/chatEvents/rows.js'
 import { authorRunKey, authorRunPosition } from '../../../utils/timeline/authorLabel.js'
-import { buildTimelineUrl } from '../../../utils/timeline/feed.js'
 import { getParsedContent, hasContent } from '../../../utils/parsedContent'
 import { isOptimisticUserLineNum } from '../../../utils/midTurnBubbles.js'
 import { pendingSessionSearch } from '../../../utils/pendingSearch'
@@ -54,7 +53,7 @@ import { useGroupReveal } from '../../../composables/useGroupReveal.js'
 import { useListExit } from '../../../composables/useListExit.js'
 import { useChatReveal } from '../../../composables/useChatReveal.js'
 import { useSendAnchor } from '../../../composables/useSendAnchor.js'
-import { useTurnEndReveal } from '../../../composables/useTurnEndReveal.js'
+import { useAssistantTextFollow } from '../../../composables/useAssistantTextFollow.js'
 import { useUserMessageClamp } from '../../../composables/useUserMessageClamp.js'
 import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'
 import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance.js'
@@ -102,7 +101,7 @@ let scrollIntent = 0
 let scrollIntentAtDeactivation = null
 function noteScrollIntent() {
     scrollIntent++
-    turnEndReveal.onManualNavigation()
+    assistantTextFollow.onManualNavigation()
 }
 let itemCountAtDeactivation = null
 let wasNearBottomAtDeactivation = false
@@ -620,22 +619,19 @@ const exits = useListExit({
     getHeight: lineNum => scrollerRef.value?.getItemHeight(lineNum) ?? 0,
 })
 const { displayItems } = exits
-const turnEndReveal = useTurnEndReveal({
+let streamSwapSavedScrollTop = null  // pre-swap scrollTop while a restore is in flight
+const assistantTextFollow = useAssistantTextFollow({
     anchor: sendAnchor.anchor,
     sessionId: toRef(props, 'sessionId'),
-    enabled: computed(() => anchorMode.value && !isEphemeral.value),
+    enabled: anchorMode,
+    ephemeral: isEphemeral,
     active: computed(() => props.viewActive && sessionActive.value),
-    viewReady: () => !reveal.hidden.value && showVirtualScroller.value && !scrollerRef.value?.suspended,
+    viewReady: () => !reveal.hidden.value && showVirtualScroller.value
+        && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null,
     rows: visualItems,
     sourceRows: items,
     scrollerRef,
     anchorIsReady: () => sendAnchor.isApplied() && !sendAnchor.isApplying(),
-    async fetchEndings(sessionId, signal) {
-        const url = buildTimelineUrl({ query: { session: sessionId, families: 'turns', include_muted: '1' }, limit: 12 })
-        const response = await apiFetch(url, { signal })
-        if (!response.ok) throw new Error(`Timeline request failed (${response.status})`)
-        return (await response.json()).events
-    },
 })
 
 // Event structural scroll transaction.
@@ -1306,7 +1302,6 @@ watch(
  * (and thus the phantom state) from ever existing; the capture/restore below
  * remains as a safety net.
  */
-let streamSwapSavedScrollTop = null  // pre-swap scrollTop while a restore is in flight
 let streamSwapSeq = 0                // only the latest swap performs the restore
 
 // Manual-scroll gestures that abort a pending restore.
@@ -1342,8 +1337,8 @@ store.$onAction(({ name, args, after }) => {
     if (!scroller) return
     const state = scroller.getScrollState()
     if (!state || state.clientHeight === 0) return
-    // Near the bottom, the follow-the-conversation logic owns the scroll. Anchor mode
-    // follows nothing: the restore applies at the bottom too (spec §B5).
+    // At the bottom, native bottom-follow owns the scroll. In anchor mode the
+    // text follow resumes after the replacement has restored the reading position.
     if (followsBottom() && scroller.isAtBottom()) return
 
     const seq = ++streamSwapSeq
@@ -1360,6 +1355,7 @@ store.$onAction(({ name, args, after }) => {
         // scrollHeight never dips, the browser never clamps, and the at-bottom
         // machinery never mistakes the reader for being at the bottom.
         if (Array.isArray(retiredPairs)) {
+            assistantTextFollow.onRowsRetired(retiredPairs)
             for (const { streamingLineNum, realLineNum } of retiredPairs) {
                 const h = scroller.getItemHeight(streamingLineNum)
                 if (!h || h <= MIN_ITEM_SIZE) continue
@@ -1411,6 +1407,7 @@ store.$onAction(({ name, args, after }) => {
             }
             streamSwapSavedScrollTop = null
         } finally {
+            assistantTextFollow.onLayout()
             for (const ev of STREAM_SWAP_USER_EVENTS) {
                 container?.removeEventListener(ev, markUserScroll)
             }
@@ -1445,7 +1442,7 @@ function resolveStability() {
 function onItemResized() {
     // Row height changes also move retained frames below the resized row.
     inlineContext.value?.runtime.geometry.schedule()
-    turnEndReveal.onLayout()
+    assistantTextFollow.onLayout()
     // If we're waiting for stability, reset the debounce timer
     if (onStabilizedCallback) {
         // Clear existing timeout
@@ -1464,7 +1461,7 @@ function onItemResized() {
 /** A gesture owns the scroll immediately, including during the stability wait. */
 function onUserScroll(event) {
     scrollIntent++
-    turnEndReveal.onGesture(event)
+    assistantTextFollow.onGesture(event)
     stopBottomFollowOperations()
 }
 
@@ -1515,8 +1512,8 @@ async function placeAtBottomOrAnchor(options = {}) {
         const result = await sendAnchor.apply()
         if (result === true) {
             isInitialScrolling.value = false
-            // A turn may already be over when a hidden chat finally applies its send anchor.
-            turnEndReveal.onLayout()
+            // Text can arrive before a hidden chat applies its send anchor.
+            assistantTextFollow.onLayout()
             return
         }
         if (result === 'hidden') {
@@ -1790,7 +1787,7 @@ onBeforeUnmount(() => { gapMounted.value = false; cancelGapTimer() })
 
 function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
     gapMeasurementRevision.value++
-    turnEndReveal.onLayout()
+    assistantTextFollow.onLayout()
     if (gapRange.value?.start === visibleStartIndex && gapRange.value?.end === visibleEndIndex) return
     gapRange.value = { start: visibleStartIndex, end: visibleEndIndex }
     scheduleGapLoad(true)
@@ -1799,7 +1796,7 @@ function onScrollerUpdate({ visibleStartIndex, visibleEndIndex }) {
 // A real scroll can retry an unchanged gap after failure without geometry churn.
 function onGapScroll() {
     sendAnchor.onScroll()
-    turnEndReveal.onScroll()
+    assistantTextFollow.onScroll()
     inlineContext.value?.runtime.geometry.schedule()
     gapMeasurementRevision.value++
     scheduleGapLoad(true)

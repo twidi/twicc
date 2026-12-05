@@ -20,7 +20,7 @@ function setup() {
         isAutoScrollingToBottom: ref(false), isInitialScrolling: ref(false),
         STABILITY_DEBOUNCE_MS: 100, MAX_STABILITY_WAIT_MS: 1000,
         requestAnimationFrame: callback => frames.push(callback),
-        turnEndReveal: { onGesture() {} }, scrollIntent: 0 }
+        assistantTextFollow: { onGesture() {} }, scrollIntent: 0 }
     const api = new Function(...Object.keys(dependencies), `
         let edgeScrollOperation = null, onStabilizedCallback = null;
         let stabilityTimeoutId = null, stabilityMaxWaitId = null;
