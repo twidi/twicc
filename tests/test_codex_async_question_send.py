@@ -579,7 +579,8 @@ def test_ws_rejects_structured_fields_on_draft_and_other_provider(harness, monke
     from twicc.asgi import WSConsumer
     from twicc import asgi
 
-    monkeypatch.setattr(asgi, "get_session_provider", AsyncMock(return_value=provider if existing else None))
+    session_row = (provider, harness.session.project_id) if existing else None
+    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", AsyncMock(return_value=session_row))
     consumer = WSConsumer()
     consumer.send_json = AsyncMock()
     asyncio.run(

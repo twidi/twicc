@@ -25,7 +25,7 @@ def test_ws_reserves_before_lookup_and_settles_failed_validation():
             assert ephemeral.pending_snapshot()[0]["draft_session_id"] == "draft"
 
         with (
-            patch("twicc.asgi.get_session_provider", side_effect=lookup),
+            patch("twicc.asgi.get_session_provider_and_project_id", side_effect=lookup),
             patch("twicc.asgi.get_project_directory", new=AsyncMock(return_value=None)),
             patch("twicc.asgi.ensure_provider_running"),
         ):
@@ -46,7 +46,7 @@ def test_ws_existing_persistent_row_is_untouched_and_unreserved():
         consumer = WSConsumer()
         consumer.send_json = AsyncMock()
         with (
-            patch("twicc.asgi.get_session_provider", new=AsyncMock(return_value="claude_code")),
+            patch("twicc.asgi.get_session_provider_and_project_id", new=AsyncMock(return_value=("claude_code", "p"))),
             patch("twicc.asgi.get_project_directory", new=AsyncMock()) as project_lookup,
         ):
             await _send_and_wait(

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
+from asgiref.sync import async_to_sync
 from django.http import Http404
 from django.test import AsyncClient
 from django.utils import timezone
@@ -238,7 +239,7 @@ def _frames(consumer):
     return [call.args[0] for call in consumer.send_json.call_args_list]
 
 
-def test_the_websocket_send_refuses_before_any_side_effect(sessions, consumer):
+def test_the_websocket_send_refuses_before_any_side_effect(sessions, consumer, django_assert_num_queries):
     async def go():
         await consumer._handle_send_message({
             "type": "send_message", "session_id": "blocked", "project_id": PROJECT_ID,
@@ -246,7 +247,9 @@ def test_the_websocket_send_refuses_before_any_side_effect(sessions, consumer):
         })
         await _drain()
 
-    asyncio.run(go())
+    # One read for the provider and project, then one for availability.
+    with django_assert_num_queries(2):
+        async_to_sync(go)()
 
     [frame] = _frames(consumer)
     assert (frame["type"], frame["code"], frame["request_id"]) == ("error", SESSION_UNAVAILABLE, "req-1")

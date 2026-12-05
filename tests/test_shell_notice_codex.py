@@ -289,7 +289,6 @@ def test_ws_send_ack_follows_the_codex_delivery_result():
         consumer.send_json = AsyncMock()
         consumer.channel_layer = SimpleNamespace(group_send=AsyncMock())
         with (
-            patch("twicc.asgi.get_session_provider", new=AsyncMock(return_value="codex")),
             patch("twicc.asgi.ensure_provider_running"),
             patch("twicc.asgi.get_provider_helpers", return_value=helpers),
             patch("twicc.asgi.get_project_directory", new=AsyncMock(return_value="/tmp")),

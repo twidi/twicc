@@ -67,7 +67,7 @@ ANSWER_TEXT = "::: Answers to your questions\n\n**Question:** Open the session?\
 
 @pytest.fixture
 def codex_ws(ws, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("twicc.asgi.get_session_provider", AsyncMock(return_value="codex"))
+    monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=("codex", "p")))
     return ws
 
 
@@ -131,7 +131,7 @@ def test_invalid_refs_next_to_valid_answers_fail_the_attachment_family_only(code
 
 @pytest.mark.django_db(transaction=True)
 def test_answers_on_a_claude_session_fail_before_planning_and_keep_the_refs(codex_ws, monkeypatch):
-    monkeypatch.setattr("twicc.asgi.get_session_provider", AsyncMock(return_value="claude_code"))
+    monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=("claude_code", "p")))
     asyncio.run(codex_ws.send(codex_ws.frame(async_questions=ANSWERS)))
 
     assert [e["code"] for e in _errors(codex_ws.frames)] == ["async_questions_invalid"]

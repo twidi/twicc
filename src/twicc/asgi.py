@@ -157,16 +157,18 @@ def get_project_directory(project_id: str) -> str | None:
 
 @sync_to_async
 def get_session_provider(session_id: str) -> str | None:
-    """Return the provider string of a session if it exists, ``None`` otherwise.
-
-    Used by the send_message handler to resolve which provider owns the
-    session: an existing session's provider is authoritative; for a brand
-    new session, the caller falls back to the ``provider`` field in the
-    incoming WebSocket payload.
-    """
+    """Return the session's provider, if the session exists."""
     from twicc.core.models import Session
 
     return Session.objects.filter(id=session_id).values_list("provider", flat=True).first()
+
+
+@sync_to_async
+def get_session_provider_and_project_id(session_id: str) -> tuple[str, str] | None:
+    """Read the session's provider and project together at send admission."""
+    from twicc.core.models import Session
+
+    return Session.objects.filter(id=session_id).values_list("provider", "project_id").first()
 
 
 def get_session_project_id(session_id: str) -> str | None:
@@ -1342,14 +1344,11 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             )
             return
 
-        # Resolve the provider that owns this session: an existing session's
-        # provider is authoritative; for a brand new session, the front must
-        # tell us via the ``provider`` field in the payload.
         switch_to_hybrid = content.get("switch_to_hybrid") is True
         ticket = session_move_gate.current_ticket(session_id)
         release_project = ticket.expected_project if ticket else None
-        existing_provider = await get_session_provider(session_id)
-        exists = existing_provider is not None
+        session_row = await get_session_provider_and_project_id(session_id)
+        exists = session_row is not None
         if switch_to_hybrid and not exists:
             await send_error(ui_message_text(f"Session {session_id} not found", "backend.websocket.session_missing",
                                              {"session_id": session_id}), code="session_not_found")
@@ -1364,13 +1363,11 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         if exists:
             if ephemeral_admission is not None:
                 ephemeral_runs.release(ephemeral_admission)
-            row_project_id = await sync_to_async(get_session_project_id)(session_id)
-            if switch_to_hybrid and release_project and row_project_id != release_project:
+            existing_provider, project_id = session_row
+            if switch_to_hybrid and release_project and project_id != release_project:
                 await send_error(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
                                  code="move_changed")
                 return
-            if row_project_id is not None:
-                project_id = row_project_id
             try:
                 await aensure_session_id_available(session_id)
             except SessionUnavailableError as e:

@@ -275,7 +275,7 @@ def ws(monkeypatch, released):
     monkeypatch.setattr(lifecycle, "release_refs", record_release)
     monkeypatch.setattr(planner, "plan_attachments", plan_attachments)
     monkeypatch.setattr("twicc.asgi.resolve_existing_session_plan_target", resolve_target)
-    monkeypatch.setattr("twicc.asgi.get_session_provider", AsyncMock(return_value="claude_code"))
+    monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=("claude_code", "p")))
     monkeypatch.setattr("twicc.asgi.ensure_provider_running", lambda provider: None)
     monkeypatch.setattr("twicc.asgi.get_provider_helpers", lambda provider: helpers)
     monkeypatch.setattr("twicc.asgi.get_project_directory", AsyncMock(return_value="/project"))
@@ -550,7 +550,7 @@ def test_new_session_passes_its_refs_to_the_trusted_service_and_releases(ws, mon
     from twicc.core.services.session_creation import SessionCreationResult
 
     ws.manager = None
-    monkeypatch.setattr("twicc.asgi.get_session_provider", AsyncMock(return_value=None))
+    monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=None))
     create = AsyncMock(return_value=SessionCreationResult(True, SESSION_ID, "claude_code", "p", None))
     monkeypatch.setattr("twicc.asgi.create_session_from_payload", create)
     asyncio.run(ws.send(ws.frame(provider="claude_code")))
@@ -566,7 +566,7 @@ def test_new_session_passes_its_refs_to_the_trusted_service_and_releases(ws, mon
 def test_new_session_errors_keep_their_code_names_and_request_id(ws, monkeypatch):
     from twicc.core.services.session_creation import SessionCreationError, SessionCreationResult
 
-    monkeypatch.setattr("twicc.asgi.get_session_provider", AsyncMock(return_value=None))
+    monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=None))
     error = SessionCreationError("attachments", "attachment_requires_artifacts", "Ephemeral sessions only accept "
                                  "native attachments: clip.mp4")
     create = AsyncMock(return_value=SessionCreationResult(False, None, None, None, [error], error_names=("clip.mp4",)))
@@ -1039,7 +1039,7 @@ def test_move_failure_reconnect_and_retry_delivers_original_refs_once(ws, monkey
     monkeypatch.setattr(gate, "_live_agent", lambda _: None)
     lookup = AsyncMock(side_effect=lambda project: f"/{project}")
     monkeypatch.setattr(asgi, "get_project_directory", lookup)
-    monkeypatch.setattr(asgi, "get_session_project_id", lambda _: "destination")
+    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", AsyncMock(return_value=("claude_code", "destination")))
 
     async def scenario():
         move = gate.reserve(SESSION_ID, "move", destination_project_id="destination")
