@@ -21,9 +21,11 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
     const active = ref(true), enabled = ref(true), ready = ref(true), sessionId = ref('s')
     const rows = shallowRef([user]), sourceRows = shallowRef([user])
     const state = { scrollTop: 500, clientHeight: 400, scrollHeight: 3000 }
+    const activityHeight = ref(0)
     const writes = [], saved = new Map()
     let time = 0, explicit = 0, input = 0
     const scroller = {
+        get viewportHeight() { return 400 - activityHeight.value },
         positions: [{ key: 1, top: 500, height: 100 }, { key: 2, top: 700, height: 100 },
             { key: 4, top: 1400, height: 100 }],
         getScrollState: () => state,
@@ -54,6 +56,7 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
         scope = effectScope()
         follow = scope.run(() => useAssistantTextFollow({ anchor, active, enabled, rows, sessionId, sourceRows, ephemeral,
             scrollerRef: shallowRef(scroller), anchorIsReady: () => true, viewReady: () => ready.value,
+            getActivityHeight: () => activityHeight.value,
             now: () => time, storage, eventTarget: null }))
     }
     mount()
@@ -74,9 +77,72 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
         await flush()
     }
     async function remount() { scope.stop(); anchor.value = null; mount(); await flush() }
+    async function resizeActivity(height) {
+        activityHeight.value = height
+        state.clientHeight = scroller.viewportHeight
+        await flush()
+    }
     return { anchor, rows, sourceRows, state, active, enabled, ready, sessionId, writes, scroller, saved,
-        grow, elapse, wheel, remount, get follow() { return follow } }
+        grow, elapse, wheel, remount, resizeActivity, get follow() { return follow } }
 }
+
+test('activity growth reveals only the overflow; shrinking and removal keep the position', async t => {
+    const v = fixture(t)
+    v.scroller.positions[1].height = 200
+    v.rows.value = [user, text(2)]
+    await flush()
+    await v.resizeActivity(24)
+    await v.resizeActivity(48)
+    await v.resizeActivity(24)
+    await v.resizeActivity(0)
+    assert.deepEqual(v.writes, [524, 548])
+    v.rows.value = [user, text(2), tool, text(4)]
+    await flush()
+    assert.deepEqual(v.writes, [524, 548, 1100])
+})
+
+test('a further activity line that would hide the first text line leaves the block still', async t => {
+    const v = fixture(t)
+    v.scroller.positions[1].height = 340
+    v.rows.value = [user, text(2)]
+    await v.resizeActivity(24)
+    await v.resizeActivity(48)
+    await v.resizeActivity(72)
+    v.follow.onLayout()
+    await flush()
+    assert.deepEqual(v.writes, [664, 688])
+    // Text growth itself still follows to the first line and stops there.
+    await v.grow(2, 400)
+    await v.grow(2, 450)
+    assert.deepEqual(v.writes, [664, 688, 700])
+})
+
+test('a timestamp that fits only after the activity shrinks does not move the block', async t => {
+    const v = fixture(t)
+    Object.assign(v.scroller.positions[1], { height: 325, timestampHeight: 50 })
+    v.rows.value = [user, text(2)]
+    await v.resizeActivity(50)
+    assert.deepEqual(v.writes, [675])
+    await v.resizeActivity(25)
+    v.follow.onLayout()
+    await flush()
+    assert.deepEqual(v.writes, [675])
+})
+
+test('activity growth respects manual reading and the history boundary', async t => {
+    const v = fixture(t)
+    v.rows.value = [user, text(2)]
+    await flush()
+    await v.wheel(490)
+    await v.resizeActivity(150)
+    assert.deepEqual(v.writes, [])
+    await v.elapse(20_000)
+    assert.deepEqual(v.writes, [550])
+    await v.wheel(40)
+    await v.resizeActivity(180)
+    await v.elapse(20_000)
+    assert.deepEqual(v.writes, [550])
+})
 
 test('follows growing text by the overflow, stops at its start and follows the next block', async t => {
     const v = fixture(t)

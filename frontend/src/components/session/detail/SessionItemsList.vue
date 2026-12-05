@@ -10,7 +10,7 @@ import { computed, watch, ref, reactive, shallowReactive, provide, nextTick, inj
 import { useRoute, useRouter } from 'vue-router'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../../../utils/scrollerLoadWindow.js'
 import { useDataStore } from '../../../stores/data'
-import { DISPLAY_MODE, PROCESS_STATE } from '../../../constants'
+import { DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants'
 import { createProjectDirectoryStatus, PROJECT_DIRECTORY_STATUS } from '../../../utils/projectDirectoryStatus.js'
 import { useSettingsStore } from '../../../stores/settings'
 import { toast } from '../../../composables/useToast'
@@ -283,7 +283,29 @@ const isProviderEnabled = computed(() => {
 const items = computed(() => store.getSessionItems(props.sessionId))
 
 // Visual items (filtered by display mode and expanded groups)
-const visualItems = computed(() => store.getSessionVisualItems(props.sessionId))
+const sessionRows = computed(() => store.getSessionVisualItems(props.sessionId))
+const activityKinds = new Set([SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.kind,
+    SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind, SYNTHETIC_ITEM.BACKGROUND_WORK_STATUS.kind])
+const dockedActivityIndex = computed(() => {
+    if (!settingsStore.isAnchorSentMessageEnabled) return -1
+    // The store appends live activity after the transcript. Only inspect the
+    // tail, including streaming rows and any interleaved timeline events.
+    const rows = sessionRows.value
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (activityKinds.has(rows[i].syntheticKind)) return i
+        if (rows[i].lineNum > 0) break
+    }
+    return -1
+})
+const dockedActivity = computed(() => sessionRows.value[dockedActivityIndex.value])
+const visualItems = computed(() => {
+    const index = dockedActivityIndex.value
+    if (index < 0) return sessionRows.value
+    const rows = sessionRows.value.slice()
+    rows.splice(index, 1)
+    return rows
+})
+const activityRef = ref(null)
 
 // Why the history cannot be shown at all (Codex rollout gone from disk, or
 // refused by Codex's own rollout migration). Takes precedence over the
@@ -571,13 +593,13 @@ function toggleHybrid() {
  * - There are items to display
  */
 const showVirtualScroller = computed(() => {
-    return !unavailableReason.value && !isComputePending.value && !hasError.value && !isLoading.value && (visualItems.value?.length > 0)
+    return !unavailableReason.value && !isComputePending.value && !hasError.value && !isLoading.value && (sessionRows.value.length > 0)
 })
 
 // The skeleton covers the load and the initial positioning (one instance per reveal
 // phase), never with a callout, the error panel or an empty session.
 const showSkeleton = computed(() => reveal.hidden.value && !unavailableReason.value && !isComputePending.value
-    && !hasError.value && (isLoading.value || visualItems.value.length > 0))
+    && !hasError.value && (isLoading.value || sessionRows.value.length > 0))
 
 // A load still running after this long gets a notice over the skeleton: the network is slow or the
 // session is big, not stuck. The load itself only fails when the connection stalls (see the store).
@@ -632,6 +654,7 @@ const assistantTextFollow = useAssistantTextFollow({
     sourceRows: items,
     scrollerRef,
     anchorIsReady: () => sendAnchor.isApplied() && !sendAnchor.isApplying(),
+    getActivityHeight: () => activityRef.value?.offsetHeight ?? 0,
 })
 
 // Event structural scroll transaction.
@@ -2710,11 +2733,11 @@ defineExpose({
             <div v-else-if="isLoading" class="chat-skeleton-area"></div>
 
             <!-- Draft session empty state -->
-            <div v-else-if="session?.draft && !visualItems.length" class="empty-state">
+            <div v-else-if="session?.draft && !sessionRows.length" class="empty-state">
             </div>
 
             <!-- Empty state (no items and not a special state above) -->
-            <div v-else-if="!visualItems.length && !eventHistoryPending && eventHistory.state.value?.status !== 'error'" class="empty-state">
+            <div v-else-if="!sessionRows.length && !eventHistoryPending && eventHistory.state.value?.status !== 'error'" class="empty-state">
                 {{ $t('session.history.empty') }}
             </div>
 
@@ -2857,6 +2880,22 @@ defineExpose({
                     @prev-text="navGoPrevText"
                     @next-text="navGoNextText"
                     @bottom="navGoBottom"
+                />
+            </div>
+
+            <div v-if="showVirtualScroller && dockedActivity" ref="activityRef" class="chat-activity"
+                :class="{ 'initial-scrolling': reveal.hidden.value }">
+                <SessionItem
+                    :key="sessionId + ':' + dockedActivity.lineNum"
+                    :content="getParsedContent(dockedActivity)"
+                    :kind="dockedActivity.kind"
+                    :synthetic-kind="dockedActivity.syntheticKind"
+                    :project-id="projectId"
+                    :session-id="sessionId"
+                    :parent-session-id="parentSessionId"
+                    :line-num="dockedActivity.lineNum"
+                    :detail-toggle-for="dockedActivity.detailToggleFor ?? null"
+                    :block-comments-count="dockedActivity.detailToggleFor != null ? blockCommentsCount(dockedActivity.detailToggleFor) : 0"
                 />
             </div>
 
@@ -3178,11 +3217,14 @@ defineExpose({
     scrollbar-gutter: stable;
 }
 
-/* Hide the scroller while the chat loads and positions itself, to prevent visible
-   jumping. Using visibility:hidden keeps the element in the layout and scrollable,
-   but invisible until we're positioned at the bottom. When the class goes,
-   visibility switches at once and the opacity fades in. */
-.session-items.initial-scrolling {
+.chat-activity {
+    flex: none;
+    padding: var(--wa-space-2xs) var(--wa-space-m);
+}
+
+/* Keep the final layout measurable while the chat takes its initial position. */
+.session-items.initial-scrolling,
+.chat-activity.initial-scrolling {
     visibility: hidden;
     opacity: 0;
 }

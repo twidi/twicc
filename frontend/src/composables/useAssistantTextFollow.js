@@ -59,7 +59,7 @@ function writePendingTurn(id, value, storage) {
 /** Follow successive assistant text blocks after a local send in this tab. */
 export function useAssistantTextFollow({
     anchor, sessionId, active, rows, sourceRows = rows, scrollerRef, anchorIsReady,
-    enabled = ref(true), ephemeral = ref(false), viewReady = () => true, storage,
+    enabled = ref(true), ephemeral = ref(false), viewReady = () => true, getActivityHeight = () => 0, storage,
     eventTarget = globalThis.window, now = () => Date.now(),
 }) {
     let job = null
@@ -208,25 +208,37 @@ export function useAssistantTextFollow({
         const limit = pinPosition(scroller, first.top)
         // Include the rendered timestamp only if it can fit without
         // scrolling past the first-line limit.
-        const bottom = last.timestampBottom != null && last.timestampBottom <= limit + state.clientHeight
+        const timestampFits = last.timestampBottom != null && last.timestampBottom <= limit + state.clientHeight
+        const bottom = timestampFits
             ? Math.max(last.bottom, last.timestampBottom)
             : last.bottom
         // Moving an unchanged block (e.g. opening a tool above it) is not new
         // text. A virtual scroll correction after our write can still need a retry.
         const seen = current.seen
+        const measured = first.measured && last.measured
+        const height = Math.max(last.bottom, last.timestampBottom ?? last.bottom) - first.top
+        const activityHeight = getActivityHeight()
         if (seen && seen.first === block.first && seen.last === block.last && seen.streamId === block.streamId
-            && Math.abs((bottom - first.top) - seen.height) < 1
-            && !current.reopened && seen.measured === (first.measured && last.measured)
-            && (seen.manualAt !== current.lastManualAt || Math.abs(state.scrollTop - seen.scrollTop) < 1)) return
+            && Math.abs(height - seen.height) < 1 && !current.reopened && seen.measured === measured) {
+            const previousHeight = seen.activityHeight ?? 0
+            // A taller activity line can hide text that was visible. Move only
+            // if the whole block still fits. Releasing space keeps the reader still.
+            if (activityHeight < previousHeight || (activityHeight > previousHeight && bottom > limit + state.clientHeight)) {
+                seen.activityHeight = activityHeight
+                seen.timestampFits = timestampFits
+                return
+            }
+            if (activityHeight === previousHeight && timestampFits === seen.timestampFits
+                && (seen.manualAt !== current.lastManualAt || Math.abs(state.scrollTop - seen.scrollTop) < 1)) return
+        }
         if (last.measured && last.bottom <= last.top) return
         const top = textFollowTop(state, limit, bottom, current.reopened && current.lastManualAt === null)
         if (Math.abs(top - state.scrollTop) > 0.5) scroller.setScrollTop(top)
         const actualTop = scroller.getScrollState().scrollTop
         // Virtual rows can initially have estimated heights. Settle again once
         // they mount instead of declaring the first line pinned on an estimate.
-        const measured = first.measured && last.measured
         if (Math.abs(actualTop - top) > 1) return
-        current.seen = { ...block, height: bottom - first.top, measured,
+        current.seen = { ...block, height, activityHeight, timestampFits, measured,
             scrollTop: actualTop, manualAt: current.lastManualAt }
         if (first.measured && last.bottom - limit >= state.clientHeight - 1 && actualTop >= limit - 1) {
             const keepTop = actualTop <= limit + 1 || current.lastManualAt === null
@@ -354,6 +366,9 @@ export function useAssistantTextFollow({
     }, { immediate: true, flush: 'post' })
 
     watch(hasText, onLayout, { flush: 'post' })
+    // Wrapping the docked activity changes the scrollport even when every
+    // transcript row and the virtual range stay identical.
+    watch(() => scrollerRef.value?.viewportHeight, onLayout, { flush: 'post' })
     watch([() => anchor.value?.rowLineNum, rows, viewReady, ephemeral], () => {
         if (!job || job.done) return
         updateBlock(job)
