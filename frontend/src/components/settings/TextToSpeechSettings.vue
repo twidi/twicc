@@ -461,7 +461,7 @@ function answerNo(id) {
 
         <div class="setting-group tts-adapt-group">
             <span class="setting-group-label">{{ $t('settings.textToSpeech.adapt') }} <wa-icon name="cloud" class="synced-icon"></wa-icon></span>
-            <div class="tts-format-row">
+            <div class="tts-format-row setting-after-label">
                 <SegmentedControl
                     fit
                     :label="$t('settings.textToSpeech.adapt')"
@@ -470,9 +470,9 @@ function answerNo(id) {
                     @update:model-value="store.setAdapt($event)"
                 />
             </div>
-            <span v-if="adaptHints.noProvider" class="setting-group-hint">{{ $t('settings.textToSpeech.noProvider') }}</span>
-            <span v-else class="setting-group-hint">{{ $t('settings.textToSpeech.adaptHint') }}</span>
-            <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" />
+            <span v-if="adaptHints.noProvider" class="setting-group-hint setting-after-label">{{ $t('settings.textToSpeech.noProvider') }}</span>
+            <span v-else class="setting-group-hint setting-after-label">{{ $t('settings.textToSpeech.adaptHint') }}</span>
+            <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" class="setting-after-label" />
         </div>
 
         <div class="setting-group">

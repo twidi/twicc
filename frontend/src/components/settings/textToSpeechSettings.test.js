@@ -164,8 +164,8 @@ test('the new-config buttons carry the icon of their kind', () => {
 test('a segmented control keeps its content width and one row of segments', () => {
     assert.match(settingsSource, /\.tts-format-row > \.segmented-control \{\s*flex: none;/)
     assert.match(settingsSource, /:deep\(wa-radio-group::part\(form-control-input\)\) \{\s*flex-wrap: nowrap;/)
-    // Every segmented control of a card sits in a format row.
-    assert.equal(settingsSource.match(/<SegmentedControl/g).length, settingsSource.match(/<div class="tts-format-row">\s*<SegmentedControl/g).length)
+    // Both the adaptation control and the controls in cards sit in format rows.
+    assert.equal(settingsSource.match(/<SegmentedControl/g).length, settingsSource.match(/<div class="tts-format-row(?: setting-after-label)?">\s*<SegmentedControl/g).length)
 })
 
 test('the section opens its help page from the top, like the other sections', () => {
@@ -188,7 +188,7 @@ test('the text adaptation choice sits after the introduction, before the test te
     assert.match(settingsSource, /@container \(max-width: 26rem\) \{\s*\.tts-format-row > \.segmented-control \{/)
     assert.match(
         flatSource,
-        /<div class="tts-format-row"> <SegmentedControl fit :label="\$t\('settings\.textToSpeech\.adapt'\)" :model-value="adaptChoice" :options="adaptChoices" @update:model-value="store\.setAdapt\(\$event\)" \/>/,
+        /<div class="tts-format-row setting-after-label"> <SegmentedControl fit :label="\$t\('settings\.textToSpeech\.adapt'\)" :model-value="adaptChoice" :options="adaptChoices" @update:model-value="store\.setAdapt\(\$event\)" \/>/,
     )
 })
 
@@ -203,10 +203,10 @@ test('the adaptation control shows what really runs, from the enabled providers 
 test('the adaptation hint or the no-provider hint instead, and a help icon for OpenRouter', () => {
     assert.match(
         flatSource,
-        /<span v-if="adaptHints\.noProvider" class="setting-group-hint">\{\{ \$t\('settings\.textToSpeech\.noProvider'\) \}\}<\/span> <span v-else class="setting-group-hint">\{\{ \$t\('settings\.textToSpeech\.adaptHint'\) \}\}<\/span>/,
+        /<span v-if="adaptHints\.noProvider" class="setting-group-hint setting-after-label">\{\{ \$t\('settings\.textToSpeech\.noProvider'\) \}\}<\/span> <span v-else class="setting-group-hint setting-after-label">\{\{ \$t\('settings\.textToSpeech\.adaptHint'\) \}\}<\/span>/,
     )
     // The help page says which model OpenRouter uses and where the text goes.
-    assert.match(flatSource, /\{\{ \$t\('settings\.textToSpeech\.adaptHint'\) \}\}<\/span> <HelpFeatureLink help-key="openrouter" :label="\$t\('help\.openrouter'\)" \/>/)
+    assert.match(flatSource, /\{\{ \$t\('settings\.textToSpeech\.adaptHint'\) \}\}<\/span> <HelpFeatureLink help-key="openrouter" :label="\$t\('help\.openrouter'\)" class="setting-after-label" \/>/)
     assert.doesNotMatch(settingsSource, /openRouterAdaptHint|OPENROUTER_MODEL_DESCRIPTION_KEY/)
     assert.doesNotMatch(settingsSource, /Qwen|Cerebras/)
     assert.doesNotMatch(settingsSource, /adaptHintKind/)

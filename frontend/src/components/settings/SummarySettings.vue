@@ -26,32 +26,34 @@ const displacedPreference = computed(() => settings.summaryModel !== 'auto' && s
 </script>
 
 <template>
-    <div class="summary-settings">
-        <h3>{{ $t('settings.sections.summaries') }}</h3>
-        <p>{{ $t('settings.summaries.hint') }}</p>
-        <label>{{ $t('settings.summaries.model') }}</label>
-        <div class="summary-model-row">
-            <SegmentedControl fit :model-value="choice" :options="choices" :label="$t('settings.summaries.model')" @update:model-value="settings.setSummaryModel($event)" />
+    <section class="settings-section">
+        <h3 class="settings-section-title">{{ $t('settings.sections.summaries') }}</h3>
+        <p class="setting-group-hint summary-intro">{{ $t('settings.summaries.hint') }}</p>
+        <div class="setting-group">
+            <span class="setting-group-label">{{ $t('settings.summaries.model') }}</span>
+            <div class="summary-model-row setting-after-label">
+                <SegmentedControl fit :model-value="choice" :options="choices" :label="$t('settings.summaries.model')" @update:model-value="settings.setSummaryModel($event)" />
+            </div>
+            <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" class="setting-after-label summary-help" />
+            <small v-if="displacedPreference" class="setting-group-hint setting-after-label">
+                {{ $t('settings.summaries.storedPreference', { preference: displacedPreference.label, reason: displacedPreference.title, engine: TITLE_SUGGESTION_MODEL_LABELS[effective] || $t('settings.summaries.unavailable') }) }}
+            </small>
+            <small v-if="hints.noProvider" class="setting-group-hint setting-after-label">{{ $t('settings.summaries.noProvider') }}</small>
+            <small v-if="!speech.keyPresent" class="setting-group-hint setting-after-label">{{ $t('settings.summaries.noKey') }}</small>
         </div>
-        <HelpFeatureLink help-key="openrouter" :label="$t('help.openrouter')" />
-        <small v-if="displacedPreference">
-            {{ $t('settings.summaries.storedPreference', { preference: displacedPreference.label, reason: displacedPreference.title, engine: TITLE_SUGGESTION_MODEL_LABELS[effective] || $t('settings.summaries.unavailable') }) }}
-        </small>
-        <small v-if="hints.noProvider">{{ $t('settings.summaries.noProvider') }}</small>
-        <small v-if="!speech.keyPresent">{{ $t('settings.summaries.noKey') }}</small>
-        <wa-switch :checked="settings.timelineSummaryEnabled" @change="settings.setTimelineSummaryEnabled($event.target.checked)">
-            {{ $t('settings.summaries.timelineSpeech') }}
-        </wa-switch>
-        <small>{{ $t('settings.summaries.timelineSpeechHint') }}</small>
-    </div>
+        <div class="setting-group">
+            <wa-switch :checked="settings.timelineSummaryEnabled" @change="settings.setTimelineSummaryEnabled($event.target.checked)">
+                {{ $t('settings.summaries.timelineSpeech') }}
+            </wa-switch>
+            <small class="setting-group-hint">{{ $t('settings.summaries.timelineSpeechHint') }}</small>
+        </div>
+    </section>
 </template>
 
 <style scoped>
-.summary-settings { display: flex; flex-direction: column; gap: var(--wa-space-s); }
 /* The segmented control keeps its content width and its one row of segments, as in the speech settings. */
-.summary-settings > .help-feature-link { align-self: flex-start; }
 .summary-model-row { display: flex; flex-wrap: wrap; align-items: center; }
 .summary-model-row > .segmented-control { flex: none; max-width: 100%; }
-p { margin: 0; }
-small { color: var(--wa-color-text-quiet); }
+.summary-help { align-self: flex-start; }
+.summary-intro { margin: 0; }
 </style>

@@ -11,7 +11,9 @@ import { parse } from '@vue/compiler-sfc'
 // subtrees on every element insertion or removal in the middle of <body> or of a
 // big container (~73 ms instead of ~20 ms per Notivue toast). So the template
 // must set it on exactly the element children of a `.setting-group` that come
-// after its <label> child and are not labels themselves, and on no other element.
+// after its label and are not labels themselves, and on no other element.
+// A segmented control can supply its accessible label internally and use a
+// .setting-group-label span for the visible label.
 //
 // The check reads every SFC template. A <template> without a slot is transparent
 // (its children are children of the group). A label that may not render (v-if,
@@ -36,6 +38,7 @@ const isSlotTemplate = node =>
 const isTransparent = node => node.tag === 'template' && !isSlotTemplate(node)
 const mayNotRender = node => ['if', 'else-if', 'else', 'for'].some(name => directive(node, name))
 const isGroup = node => staticClasses(node).includes('setting-group') || /['"]setting-group['"]/.test(boundClass(node))
+const isLabel = node => node.tag === 'label' || staticClasses(node).includes('setting-group-label')
 const isMarked = node => staticClasses(node).includes(MARK) || boundClass(node).includes(MARK)
 
 /**
@@ -68,7 +71,7 @@ function violations(source, label) {
                 let afterLabel = false
                 for (const entry of renderedChildren(child)) {
                     groupChildren.add(entry.node)
-                    if (entry.node.tag === 'label') {
+                    if (isLabel(entry.node)) {
                         if (mayNotRender(entry.node) || entry.conditional || entry.looping) {
                             found.push(`${where(entry.node)}: a label that may not render, or repeats, is an unsupported pattern, extend this guard`)
                         }
@@ -125,6 +128,7 @@ test('the analyzer handles labels, conditions and templates', () => {
         <div v-for="(row, i) in rows" class="setting-group" :class="{ x: i }"><label>R</label><span class="${MARK}"></span></div>
         <div class="other"><label>L</label><span></span></div>
         <div class="setting-group"><label>L</label><Child class="${MARK}"><template #slot><span></span></template></Child></div>
+        <div class="setting-group"><span class="setting-group-label">L</span><Child class="${MARK}" /></div>
     </section>`)
     assert.deepEqual(violations(ok, 'ok'), [])
     // A child after the label without the class.

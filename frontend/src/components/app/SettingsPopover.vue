@@ -1430,18 +1430,21 @@ function onChangelogClose() {
                     <section v-if="activeSection === 'display'" class="settings-section">
                         <h3 class="settings-section-title">{{ $t('settings.sections.display') }}</h3>
                         <div class="setting-group settings-before-divider">
+                            <label class="setting-group-label" for="settings-language">{{ $t('settings.general.language.label') }}</label>
                             <wa-select
+                                id="settings-language"
                                 :label="$t('settings.general.language.label')"
                                 :value.prop="store.locale"
                                 @change="handleLocaleChange"
                                 size="small"
+                                class="settings-language-select setting-after-label"
                             >
                                 <wa-option v-for="locale in SUPPORTED_LOCALES" :key="locale.value" :value="locale.value">
                                     {{ locale.label }}
                                 </wa-option>
                             </wa-select>
-                            <span class="setting-group-hint">{{ $t('settings.general.language.hint') }}</span>
-                            <wa-callout v-if="interfaceLocaleCompatibility" variant="warning">
+                            <span class="setting-group-hint setting-after-label">{{ $t('settings.general.language.hint') }}</span>
+                            <wa-callout v-if="interfaceLocaleCompatibility" variant="warning" class="setting-after-label">
                                 {{ resolveUiMessage(interfaceLocaleCompatibility) }}
                             </wa-callout>
                         </div>
@@ -3217,7 +3220,7 @@ wa-popover > wa-divider {
     display: flex;
     flex-direction: column;
     gap: var(--wa-space-xs);
-    /* Every non-label child that follows the group's <label>: the template sets
+    /* Every non-label child that follows the group's label: the template sets
        `.setting-after-label` on each of them (here and in the child section
        components; settingsAfterLabel.test.js checks it). Never write this as
        `> label ~ :not(label)`: a class-less compound after a `~` makes Chrome
@@ -3289,6 +3292,16 @@ wa-popover > wa-divider {
     display: flex;
     align-items: center;
     gap: var(--wa-space-xs);
+}
+
+/* Keep the select's accessible name in its shadow root. */
+.settings-sections .settings-language-select::part(form-control-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 .settings-sections .setting-group-hint {
