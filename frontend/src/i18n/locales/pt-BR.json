@@ -2232,7 +2232,7 @@
     "session.list.sections.selected": "Selecionada",
     "session.list.share": "Compartilhar…",
     "session.list.showArchived": "Mostrar sessões arquivadas",
-    "session.list.showAsTree": "Mostrar sessões orquestradas em árvore",
+    "session.list.showAsTree": "Mostrar sessões em árvore",
     "session.list.showProviderIcons": "Mostrar ícones dos provedores",
     "session.list.sidebarPlacementFailed": "Não foi possível atualizar o grupo de sessões.",
     "session.list.sidebarPlacementSaved": "Sessão agrupada.",

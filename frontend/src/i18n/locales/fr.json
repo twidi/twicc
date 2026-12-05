@@ -2232,7 +2232,7 @@
     "session.list.sections.selected": "Sélectionnées",
     "session.list.share": "Partager…",
     "session.list.showArchived": "Afficher les sessions archivées",
-    "session.list.showAsTree": "Afficher les sessions orchestrées en arborescence",
+    "session.list.showAsTree": "Afficher les sessions en arborescence",
     "session.list.showProviderIcons": "Afficher les icônes des fournisseurs",
     "session.list.sidebarPlacementFailed": "Impossible de mettre à jour le groupe de sessions.",
     "session.list.sidebarPlacementSaved": "Session regroupée.",
