@@ -319,7 +319,8 @@ class MoveSocket:
                 if phase == "awaiting_observation":
                     return await self.pending_location(session, current)
             return {"phase": "targets", "source_id": targets.source_id, "provider": targets.provider,
-                    "target_ids": list(targets.target_ids), "held_sends": gate.held_sends(session)}
+                    "target_ids": list(targets.target_ids), "worktree_parent_ids": list(targets.worktree_parent_ids),
+                    "held_sends": gate.held_sends(session)}
         if action == "preview":
             return await self.preview(session, request, _identifier(frame.get("destination_id")))
         if action == "status":

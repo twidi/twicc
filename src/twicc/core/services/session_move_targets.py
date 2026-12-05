@@ -10,6 +10,7 @@ from django.db.models import Q
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
 from twicc.core.session_availability import SESSION_UNAVAILABLE, asession_unavailable_reason
+from twicc.git import resolve_git_from_path
 from twicc.paths import project_id_for_move
 from twicc.providers.state import is_provider_enabled
 
@@ -38,6 +39,7 @@ class MoveTargets(NamedTuple):
     source_id: str
     provider: Provider
     target_ids: tuple[str, ...]
+    worktree_parent_ids: tuple[str, ...]
 
 
 class MoveTarget(NamedTuple):
@@ -73,14 +75,18 @@ async def _saved_root(session_id: str, *, allow_stale=False) -> tuple[Session, P
     return session, provider
 
 
-def _candidate_projects(source_id: str):
+def _picker_projects():
     # Match the picker scope: top-level projects and their direct worktrees.
     # A stale or missing directory on a parent still permits grouping valid
     # worktrees. An archived parent keeps its whole group out of the picker.
-    return Project.objects.filter(archived=False, stale=False).exclude(pk=source_id).filter(
+    return Project.objects.filter(archived=False, stale=False).filter(
         Q(worktree_of__isnull=True)
         | Q(worktree_of__worktree_of__isnull=True, worktree_of__archived=False)
     )
+
+
+def _candidate_projects(source_id: str):
+    return _picker_projects().exclude(pk=source_id)
 
 
 def _destination_directory(provider: Provider, project_id: str, directory: str | None) -> str | None:
@@ -95,21 +101,41 @@ def _destination_directory(provider: Provider, project_id: str, directory: str |
     return None
 
 
-def _selectable_ids(provider: Provider, candidates: list[tuple[str, str | None]]) -> tuple[str, ...]:
-    return tuple(
-        project_id for project_id, directory in candidates
-        if _destination_directory(provider, project_id, directory) is not None
-    )
+def _can_host_worktrees(directory: str | None, git_root: str | None) -> bool:
+    if not directory:
+        return False
+    try:
+        if not Path(directory).is_dir():
+            return False
+        git = resolve_git_from_path(directory, use_cache=False)
+        if git is None:
+            return False
+        # The worktree endpoint uses the stored root when set.
+        return not git_root or Path(git_root).resolve(strict=True) == Path(git[0]).resolve(strict=True)
+    except (OSError, ValueError):
+        return False
+
+
+def _selectable_projects(
+    source_id: str, provider: Provider, candidates: list[tuple[str, str | None, str | None, str | None]],
+) -> MoveTargets:
+    target_ids = []
+    worktree_parent_ids = []
+    for project_id, directory, parent_id, git_root in candidates:
+        if project_id != source_id and _destination_directory(provider, project_id, directory) is not None:
+            target_ids.append(project_id)
+        if parent_id is None and _can_host_worktrees(directory, git_root):
+            worktree_parent_ids.append(project_id)
+    return MoveTargets(source_id, provider, tuple(target_ids), tuple(worktree_parent_ids))
 
 
 async def move_targets(session_id: str) -> MoveTargets:
     """Return eligible IDs. The picker uses its own ordering and grouping."""
     session, provider = await _saved_root(session_id)
     candidates = [
-        row async for row in _candidate_projects(session.project_id).order_by("pk").values_list("pk", "directory")
+        row async for row in _picker_projects().order_by("pk").values_list("pk", "directory", "worktree_of_id", "git_root")
     ]
-    target_ids = await asyncio.to_thread(_selectable_ids, provider, candidates)
-    return MoveTargets(session.project_id, provider, target_ids)
+    return await asyncio.to_thread(_selectable_projects, session.project_id, provider, candidates)
 
 
 async def require_move_target(session_id: str, expected_source: str, target_id: str) -> MoveTarget:

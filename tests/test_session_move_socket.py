@@ -10,7 +10,7 @@ import pytest_asyncio
 from asgiref.sync import sync_to_async
 
 from tests import test_session_move_service
-from tests.test_session_move_targets import project
+from tests.test_session_move_targets import init_repo, project
 from twicc import asgi
 from twicc.agent import session_move_gate as gate
 from twicc.agent.states import AgentState
@@ -74,9 +74,11 @@ async def tabs(setup, tmp_path, monkeypatch):
 async def test_preview_owner_and_validation(setup, tabs):
     s = setup
     a, b = tabs
+    await asyncio.to_thread(init_repo, s.src.directory)
     await a.send("targets", "targets")
     targets = await a.result()
     assert (targets["phase"], targets["source_id"], targets["target_ids"]) == ("targets", s.src.pk, [s.dst.pk])
+    assert targets["worktree_parent_ids"] == [s.src.pk]
     await a.send("preview", "bad", destination_id=s.dst.directory)
     assert (await a.result())["code"] == "invalid_target"
     token = await a.preview(s.dst.pk)

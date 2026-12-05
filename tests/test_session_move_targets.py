@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 
 import pytest
 
@@ -27,6 +28,75 @@ def saved_session(source, **fields):
     return Session.objects.create(
         pk="saved", project=source, file_path="rollout.jsonl", provider=Provider.CODEX, **fields,
     )
+
+
+def init_repo(directory):
+    subprocess.run(["git", "init", "-q", directory], check=True)
+
+
+def test_source_repo_without_destinations_can_host_worktrees(tmp_path, provider_settings):
+    source = project(tmp_path / "source")
+    init_repo(source.directory)
+    session = saved_session(source)
+
+    result = asyncio.run(move_targets(session.pk))
+
+    assert result.target_ids == ()
+    assert result.worktree_parent_ids == (source.pk,)
+    with pytest.raises(MoveTargetError, match="invalid_target"):
+        asyncio.run(require_move_target(session.pk, source.pk, source.pk))
+
+
+@pytest.mark.parametrize(("kind", "is_target", "is_parent"), [
+    ("non-git", True, False),
+    ("linked", True, False),
+    ("archived", False, False),
+    ("stale", False, False),
+    ("missing-with-child", False, False),
+    ("matching-root", True, True),
+    ("outdated-root", True, False),
+    ("other-provider-id", False, True),
+])
+def test_worktree_parents_use_live_git_metadata(tmp_path, provider_settings, kind, is_target, is_parent):
+    source = project(tmp_path / "source")
+    session = saved_session(source)
+    path = tmp_path / ("🌱" if kind == "other-provider-id" else "candidate")
+    fields = {}
+    extra_targets = set()
+    if kind == "missing-with-child":
+        fields["exists"] = False
+    elif kind == "linked":
+        init_repo(source.directory)
+        subprocess.run(
+            ["git", "-C", source.directory, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "-q", "--allow-empty", "-m", "Initial commit"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", source.directory, "worktree", "add", "-q", path, "-b", "child"], check=True)
+        fields.update(exists=False, worktree_of=source)
+    else:
+        if kind != "non-git":
+            init_repo(path)
+            fields["exists"] = False
+        if kind in {"archived", "stale"}:
+            fields[kind] = True
+        if kind == "other-provider-id":
+            fields["id"] = project_id_for_move(Provider.CLAUDE_CODE, str(path))
+        if kind in {"matching-root", "outdated-root"}:
+            init_repo(source.directory)
+            fields["git_root"] = str(path) if kind == "matching-root" else source.directory
+    candidate = project(path, **fields)
+    if kind == "missing-with-child":
+        child = project(tmp_path / "child", worktree_of=candidate)
+        extra_targets.add(child.pk)
+    expected_parents = {source.pk} if kind in {"linked", "matching-root", "outdated-root"} else set()
+    if is_parent:
+        expected_parents.add(candidate.pk)
+
+    result = asyncio.run(move_targets(session.pk))
+
+    assert set(result.target_ids) == extra_targets | ({candidate.pk} if is_target else set())
+    assert set(result.worktree_parent_ids) == expected_parents
 
 
 def test_source_parent_with_valid_child(tmp_path, provider_settings):
