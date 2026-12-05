@@ -143,7 +143,7 @@ test('file and Git request fallbacks stay reactive and preserve server prose', a
     let serverError
     const dependencies = { localUiMessage, remoteUiMessage, error, diffError,
         apiFetch: async () => ({ ok: false, status: 500, json: async () => ({ error: serverError }) }),
-        isBinaryMediaFile: Vue.ref(false), switching: Vue.ref(false), loading: Vue.ref(false),
+        hasNoSource: Vue.ref(false), switching: Vue.ref(false), loading: Vue.ref(false),
         saveError: Vue.ref(null), isWritable: Vue.ref(false), isBinary: Vue.ref(false), tooLarge: Vue.ref(false),
         imageSrc: Vue.ref(null), currentContent: Vue.ref(''), resolvedApiPrefix: Vue.ref('/api'), props: {},
         diffData: Vue.ref(null), diffLoading: Vue.ref(false), diffTooLarge: Vue.ref(false),

@@ -2483,6 +2483,7 @@ async def standalone_file_content(request):
     a project. Supports an optional root parameter for server-side path restriction.
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
+    from twicc.archive_content import get_archive_content
     from twicc.table_content import get_table_content
 
     # PUT: write file content
@@ -2545,7 +2546,11 @@ async def standalone_file_content(request):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
     # table=1: the parsed rows of a table file, for the table preview.
-    reader = get_table_content if request.GET.get("table") else get_file_content
+    # archive=1: the entry list of an archive, for the archive preview.
+    if request.GET.get("archive"):
+        reader = get_archive_content
+    else:
+        reader = get_table_content if request.GET.get("table") else get_file_content
     result = await asyncio.to_thread(reader, file_path)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
@@ -3090,6 +3095,7 @@ async def file_content(request, project_id, session_id=None):
     PUT: write file content (full replacement).
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
+    from twicc.archive_content import get_archive_content
     from twicc.table_content import get_table_content
 
     # PUT: write file content
@@ -3155,7 +3161,11 @@ async def file_content(request, project_id, session_id=None):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
     # table=1: the parsed rows of a table file, for the table preview.
-    reader = get_table_content if request.GET.get("table") else get_file_content
+    # archive=1: the entry list of an archive, for the archive preview.
+    if request.GET.get("archive"):
+        reader = get_archive_content
+    else:
+        reader = get_table_content if request.GET.get("table") else get_file_content
     result = await asyncio.to_thread(reader, normalized)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)

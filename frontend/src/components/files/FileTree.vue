@@ -10,6 +10,10 @@
  * Closing a parent does NOT cascade to children — they keep their own state,
  * so reopening a parent restores the previous expanded layout.
  *
+ * In 'archive' mode the tree is the content of an archive: fully loaded, each row
+ * shows its size, and files cannot be activated. A directory renders its
+ * children by batches, an archive folder can hold thousands of them.
+ *
  * Directories with `loaded: false` are lazy-loaded: their children are fetched
  * from the backend on first open.
  *
@@ -106,7 +110,12 @@ const props = defineProps({
     },
     mode: {
         type: String,
-        default: 'files',  // 'files' | 'git'
+        default: 'files',  // 'files' | 'git' | 'archive'
+    },
+    /** Renders the `size` of a node (archive mode). */
+    formatSize: {
+        type: Function,
+        default: null,
     },
     directoriesOnly: {
         type: Boolean,
@@ -128,6 +137,9 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['select', 'focus', 'context-menu'])
+
+const ARCHIVE_BATCH = 300
+const renderLimit = ref(ARCHIVE_BATCH)
 
 // API prefix: project-level for drafts, session-level otherwise
 const apiPrefix = computed(() => {
@@ -202,6 +214,15 @@ const visibleChildren = computed(() => {
     }
     return children
 })
+
+// What is rendered: everything, except in archive mode where it comes by batches.
+const renderedChildren = computed(() =>
+    props.mode === 'archive' ? visibleChildren.value.slice(0, renderLimit.value) : visibleChildren.value)
+const hiddenCount = computed(() => visibleChildren.value.length - renderedChildren.value.length)
+
+function showMore() {
+    renderLimit.value += ARCHIVE_BATCH
+}
 
 // Directories: root and allOpen start open, others start closed.
 // In git mode, all directories start open (the tree is fully loaded and small).
@@ -320,9 +341,17 @@ const commentCount = computed(() => {
     return props.commentedPaths.has(nodePath.value) ? 1 : 0
 })
 
+// Archive mode: the size of the row; the total of the directory for a folder.
+const sizeLabel = computed(() => {
+    if (props.mode !== 'archive') return null
+    const { size } = compact.value.effectiveNode
+    return typeof size === 'number' ? props.formatSize(size) : null
+})
+
 // ─── Context menu (right-click + long press for iOS) ────────────────────────
 
 function handleContextMenu(event) {
+    if (props.mode === 'archive') return  // no action to offer: keep the native menu
     event.preventDefault()
     emitContextMenu(event.clientX, event.clientY)
 }
@@ -347,7 +376,7 @@ let longPressTimer = null
 let longPressTriggered = false
 
 function onTouchStart(event) {
-    if (event.touches.length !== 1) return
+    if (props.mode === 'archive' || event.touches.length !== 1) return
     longPressTriggered = false
     const touch = event.touches[0]
     const x = touch.clientX
@@ -380,7 +409,7 @@ function onTouchEnd(event) {
             :class="[
                 node.type === 'directory' ? 'is-directory' : 'is-file',
                 { 'is-toggle': node.type === 'directory' },
-                { 'is-clickable': node.type === 'file' },
+                { 'is-clickable': node.type === 'file' && mode !== 'archive' },
                 { 'is-focused': isFocused },
                 { 'is-selected': isSelected },
             ]"
@@ -411,6 +440,7 @@ function onTouchEnd(event) {
             <span class="node-name">{{ compact.displayName }}</span>
             <CodeCommentsIndicator :count="commentCount" :show-tooltip="false" class="comment-badge" />
             <GitStatusBadge v-if="mode === 'git' && node.type === 'file'" :node="node" class="git-meta" />
+            <span v-if="sizeLabel !== null" class="size-meta">{{ sizeLabel }}</span>
         </div>
 
         <div
@@ -429,7 +459,7 @@ function onTouchEnd(event) {
             role="group"
         >
             <FileTree
-                v-for="child in visibleChildren"
+                v-for="child in renderedChildren"
                 :key="child.name"
                 :node="child"
                 :path="childPath(child.name)"
@@ -443,6 +473,7 @@ function onTouchEnd(event) {
                 :selected-path="selectedPath"
                 :is-draft="isDraft"
                 :mode="mode"
+                :format-size="formatSize"
                 :directories-only="directoriesOnly"
                 :compact-folders="compactFolders"
                 :lazy-load-fn="lazyLoadFn"
@@ -451,6 +482,15 @@ function onTouchEnd(event) {
                 @focus="(path) => emit('focus', path)"
                 @context-menu="(data) => emit('context-menu', data)"
             />
+            <button
+                v-if="hiddenCount > 0"
+                type="button"
+                class="show-more"
+                :style="{ '--level': depth + 1 }"
+                @click="showMore"
+            >
+                {{ $t('files.archive.showMore', { count: hiddenCount }) }}
+            </button>
         </div>
     </div>
 </template>
@@ -549,6 +589,36 @@ function onTouchEnd(event) {
 .comment-badge {
     flex-shrink: 0;
     font-size: 0.7em;
+}
+
+/* ----- Next batch of children (archive mode only) ----- */
+
+.show-more {
+    align-self: flex-start;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    padding: var(--wa-space-3xs) var(--wa-space-xs) var(--wa-space-3xs) calc(var(--level) * var(--wa-space-m) + var(--wa-space-2xs));
+    color: var(--wa-color-brand-on-quiet);
+    font: inherit;
+    font-size: var(--wa-font-size-s);
+    box-shadow: none;
+    height: auto;
+}
+
+/* ----- Size (archive mode only) ----- */
+
+.size-meta {
+    position: sticky;
+    right: 0;
+    flex-shrink: 0;
+    margin-left: auto;
+    padding-inline: var(--wa-space-m) var(--wa-space-2xs);
+    background-color: var(--node-bg-color);
+    color: var(--wa-color-text-quiet);
+    font-size: var(--wa-font-size-s);
+    font-weight: normal;
+    font-variant-numeric: tabular-nums;
 }
 
 /* ----- Git status badge (git mode only) ----- */

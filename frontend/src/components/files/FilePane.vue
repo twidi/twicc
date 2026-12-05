@@ -17,6 +17,9 @@ import MermaidDiagram from '../ui/MermaidDiagram.vue'
 import TreePreview from '../json/TreePreview.vue'
 import { dataFormatOf } from '../../utils/dataTree'
 import TablePreview from '../table/TablePreview.vue'
+import ArchivePreview from './ArchivePreview.vue'
+import { isArchivePath } from '../../utils/archiveListing'
+import { formatSize } from '../../utils/formatSize'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CodeEditor from '../editor/CodeEditor.vue'
 import DiffEditor from '../editor/DiffEditor.vue'
@@ -326,6 +329,12 @@ const isPdfFile = computed(() => /\.pdf$/i.test(props.filePath || ''))
 const isAudioFile = computed(() => /\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac|weba)$/i.test(props.filePath || ''))
 const isVideoFile = computed(() => /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(props.filePath || ''))
 const isBinaryMediaFile = computed(() => isPdfFile.value || isAudioFile.value || isVideoFile.value)
+
+// --- Archives — like binary media: no source view and no file-content fetch;
+// ArchivePreview asks the backend for the entry list. Not in diff mode.
+const isArchiveFile = computed(() => !props.diffMode && isArchivePath(props.filePath))
+// The file types shown without ever reading their source.
+const hasNoSource = computed(() => isBinaryMediaFile.value || isArchiveFile.value)
 
 // Renderable artifact = any type FilePane shows rendered (no source view).
 // Images are detected after load via imageSrc (the binary-image data URI).
@@ -856,7 +865,7 @@ const showHeader = computed(() => {
     if (isBinary.value) return false
     // Binary media (PDF, audio, video) render as a player with no source view —
     // no toolbar, like a rendered image.
-    if (isBinaryMediaFile.value) return false
+    if (hasNoSource.value) return false
     // HTML previews render in an <iframe> independent of the source fetch, so
     // keep the toolbar (preview/source toggle, reload) reachable right away —
     // even if the source content hasn't loaded (or failed to load).
@@ -919,6 +928,7 @@ const hasActivePreview = computed(() =>
     || (showMermaidPreview.value && isMermaidFile.value && !props.diffMode)
     || isTreePreviewShown.value
     || isTablePreviewShown.value
+    || isArchiveFile.value
     || (isPdfFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isAudioFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isVideoFile.value && !!rawFileUrl.value && !props.diffMode),
@@ -1023,7 +1033,11 @@ async function fetchFileContent(filePath, { isSwitch = false } = {}) {
     // larger media, while the player streams from file-raw with no cap. Guarded
     // here, not only on file selection, because reload()/revert() (live artifact
     // change, tree refresh, WS reconnect) also land here.
-    if (isBinaryMediaFile.value) {
+    // Archives are the same: ArchivePreview reads their entry list by itself.
+    if (hasNoSource.value) {
+        imageSrc.value = null
+        loadedFilePath.value = filePath
+        contentRevision.value++
         currentContent.value = ''
         error.value = null
         isBinary.value = false
@@ -1450,14 +1464,6 @@ const isLoading = computed(() => loading.value || switching.value)
 // rendered HTML page on disk changes.
 defineExpose({ isDirty, isLoading, reload, scrollToLine, reloadHtmlPreview, isHtmlPreviewActive, focusContent, frameOverlayEl })
 
-function formatSize(bytes) {
-    const unit = bytes < 1024 ? 'byte' : bytes < 1024 * 1024 ? 'kilobyte' : 'megabyte'
-    const value = unit === 'byte' ? bytes : unit === 'kilobyte' ? bytes / 1024 : bytes / 1024 / 1024
-    return new Intl.NumberFormat(locale.value, {
-        style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: unit === 'byte' ? 0 : 1,
-    }).format(value)
-}
-
 // --- CodeMirror editor event handlers ---
 
 function onEditorReady({ view }) {
@@ -1780,6 +1786,15 @@ function goToNextDiff() {
                     :revision="contentRevision"
                 />
 
+                <!-- Archive content (zip, tar, 7z, rar) -->
+                <ArchivePreview
+                    v-if="isArchiveFile && loadedFilePath === filePath"
+                    :key="filePath"
+                    :url="buildFileContentUrl(filePath)"
+                    :file-name="fileName"
+                    :revision="contentRevision"
+                />
+
                 <!-- Image preview (binary images or SVG preview) -->
                 <div v-if="showImagePreview" class="image-preview-container">
                     <img
@@ -1926,7 +1941,7 @@ function goToNextDiff() {
             <!-- CodeMirror editor — mounted once, never destroyed on file switch -->
             <CodeEditor
                 v-if="!diffMode"
-                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showTreePreview && !showTablePreview && !isBinaryMediaFile"
+                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showTreePreview && !showTablePreview && !hasNoSource"
                 ref="codeEditorRef"
                 v-model="currentContent"
                 :file-path="filePath"
@@ -1956,7 +1971,7 @@ function goToNextDiff() {
                 </template>
                 <template v-else-if="isBinary">
                     <wa-icon name="file-zipper" style="font-size: 1.5rem; opacity: 0.5;"></wa-icon>
-                    <span>{{ $t('files.preview.binaryFile', { size: formatSize(fileSize) }) }}</span>
+                    <span>{{ $t('files.preview.binaryFile', { size: formatSize(fileSize, locale) }) }}</span>
                     <wa-button v-if="canDownload" size="small" @click="handleDownload">
                         <wa-icon slot="start" name="download"></wa-icon>
                         {{ $t('files.actions.download') }}
