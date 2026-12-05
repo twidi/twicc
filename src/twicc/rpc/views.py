@@ -98,7 +98,7 @@ def invocation_pool(argv: list[str]) -> WaitPool:
     options = argv[:argv.index("--")] if "--" in argv else argv
     waits_for_reply = any(token in ("wait-reply", "--wait-reply") or token.startswith("--wait-reply=")
                           for token in options)
-    return REPLY_WAITS if waits_for_reply else COMMAND_WAITS
+    return REPLY_WAITS if waits_for_reply or "--after-turn" in options else COMMAND_WAITS
 
 
 def _run_invoke(argv: list[str]):

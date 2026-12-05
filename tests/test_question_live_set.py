@@ -236,6 +236,8 @@ def record_startup_calls(monkeypatch, *, load_error: Exception | None = None) ->
     for name in (
         "twicc.mcp.oauth.storage.enforce_password_requirement",
         "twicc.agent.process_run_cleanup.cleanup_stale_process_runs",
+        "twicc.core.services.session_move_attribution.recover_dispatched_moves",
+        "twicc.providers.claude_code.agent.move_recovery.restore",
         "twicc.projects.refresh_all_project_directory_states",
         "twicc.shared_file_watch.start_shared_watch",
         "twicc.shared_file_watch.stop_shared_watch",

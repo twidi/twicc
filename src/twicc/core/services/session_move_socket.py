@@ -12,7 +12,6 @@ from typing import NamedTuple
 from weakref import WeakSet
 
 from twicc.agent import session_move_gate as gate
-from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Session
 from twicc.core.services import session_move as moves
@@ -109,11 +108,6 @@ def _receipt(request, binding=None):
         row = db.execute("SELECT session, source, destination, owner, digest FROM receipts "
                          "WHERE request=? AND created>=?", (request, cutoff)).fetchone()
         return Binding(*row) if row else None
-
-
-def _busy(session):
-    agent = gate._live_agent(session)
-    return bool(agent and agent.state != AgentState.USER_TURN)
 
 
 def _visible(session):
@@ -262,7 +256,7 @@ class MoveSocket:
                 session, request, phase = key = next(iter(self.pending))
                 body, owner = self.pending.pop(key)
                 code = body.get("code")
-                if (owner and phase == "changed" and (code == "move_busy" or (code == "move_changed" and _busy(session)))
+                if (owner and phase == "changed" and (code == "move_busy" or (code == "move_changed" and moves.session_is_busy(session)))
                         and self.selected == (session, body["destination_id"])
                         and await _visible(session).aexists()):
                     try:
@@ -288,7 +282,7 @@ class MoveSocket:
                 "destination_id": destination, "preview_id": token, "source_trust": preview.source_trust._asdict(),
                 "destination_trust": preview.destination_trust._asdict(), "inherited_trust": preview.inherited_trust._asdict(),
                 "trusted": preview.destination.trust, "propagation": preview.destination.trust_propagation,
-                "allows_edit": preview.allows_edit, "busy": _busy(session)}
+                "allows_edit": preview.allows_edit, "busy": moves.session_is_busy(session)}
 
     async def handle(self, frame):
         session = request = ""
@@ -384,7 +378,7 @@ class MoveSocket:
                 token = secrets.token_urlsafe(24)
                 self.policy_offer = PolicyOffer(token, target, time.monotonic() + CREDENTIAL_SECONDS)
                 self.expire_credentials()
-                result.update(can_reconcile=True, reconciliation_id=token, busy=_busy(session))
+                result.update(can_reconcile=True, reconciliation_id=token, busy=moves.session_is_busy(session))
         return result
 
     async def start(self, action, frame, session, request):
@@ -424,7 +418,7 @@ class MoveSocket:
                 if (not challenge or challenge.expires <= time.monotonic() or frame["challenge_id"] != challenge.token
                         or challenge.op.challenge != preview or edit is not None):
                     raise moves.MoveError("invalid_challenge")
-            if not after and _busy(session):
+            if not after and moves.session_is_busy(session):
                 return {**_error("move_busy", "changed"), "destination_id": target.destination_id, "edit_saved": False,
                         "preview": await self.preview(session, request, target.destination_id)}
         binding = Binding(session, target.source_id, target.destination_id, self.owner, digest)

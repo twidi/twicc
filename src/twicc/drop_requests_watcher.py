@@ -110,6 +110,11 @@ _KIND_HANDLERS: dict[str, tuple[str, str, str]] = {
         "answer_pending_question_from_payload",
         "updated",
     ),
+    "session:move": (
+        "twicc.core.services.session_move_command",
+        "move_session_from_payload",
+        "updated",
+    ),
     "process:stop": (
         "twicc.core.services.process_kill",
         "kill_session_process_from_payload",

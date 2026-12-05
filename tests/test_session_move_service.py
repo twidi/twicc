@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from asgiref.sync import sync_to_async
@@ -14,6 +14,7 @@ from twicc.core.services import session_move as moves, session_rehome, trust
 from twicc.providers import state
 from twicc.providers.claude_code.agent import move_recovery
 from twicc.providers.session_move import ProviderMoveResult
+from twicc.request_origin import UI_ORIGIN, mcp_external_origin
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
@@ -63,7 +64,7 @@ async def test_trust_matrix_at_execution(setup, provider, destination, source_tr
         s.adapter.move_session.assert_not_awaited()
     else:
         s.adapter.move_session.assert_awaited_once_with(preview.target, None, effective_trust=trusted,
-                                                      before_dispatch=moves.note_user_move_dispatch)
+                                                      before_dispatch=ANY)
     await s.dst.arefresh_from_db()
     assert s.dst.trust is (None if inherited else destination)
 
@@ -236,11 +237,12 @@ async def test_permanently_inconclusive_then_restart_at_destination(setup):
 
 
 @pytest.mark.parametrize("observe_first", [False, True])
-async def test_restart_after_native_dispatch_publishes_exactly_one_observed_move(setup, observe_first):
+@pytest.mark.parametrize("origin", [UI_ORIGIN, mcp_external_origin("connection", "client")])
+async def test_restart_after_native_dispatch_publishes_exactly_one_observed_move(setup, observe_first, origin):
     from twicc.core.services.session_move_attribution import recover_dispatched_moves
     s = setup
     target = (await moves.preview_move(s.sid, s.dst.pk)).target
-    await moves.note_user_move_dispatch(target)
+    await moves.note_move_dispatch(target, origin=origin)
     observe = sync_to_async(session_rehome.rehome_session_sync)
     changes = TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
     if observe_first:
@@ -249,7 +251,7 @@ async def test_restart_after_native_dispatch_publishes_exactly_one_observed_move
     await recover_dispatched_moves()
     await observe(s.sid, s.dst.pk)
     await recover_dispatched_moves()
-    assert await changes.values_list("actor", "via").aget() == ("user", "ui")
+    assert await changes.values_list("actor", "via", "actor_ref", "actor_name").aget() == origin
     assert not await SessionMoveIntent.objects.filter(pk=s.sid).aexists()
     await observe(s.sid, s.src.pk)
     await observe(s.sid, s.dst.pk)
@@ -259,12 +261,12 @@ async def test_restart_after_native_dispatch_publishes_exactly_one_observed_move
 async def test_an_intervening_move_invalidates_the_requested_destination(setup):
     s = setup
     target = (await moves.preview_move(s.sid, s.dst.pk)).target
-    await moves.note_user_move_dispatch(target)
+    await moves.note_move_dispatch(target, origin=UI_ORIGIN)
     observe = sync_to_async(session_rehome.rehome_session_sync)
     await observe(s.sid, "another-project")
     await observe(s.sid, s.src.pk)
     await observe(s.sid, s.dst.pk)
-    await moves.settle_move_request(target, attribute_to_user=True)
+    await moves.settle_move_request(target, attribute_to_caller=True)
     changes = TimelineEvent.objects.filter(session_id=s.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
     assert await changes.filter(actor="system").acount() == 3
     assert not await SessionMoveIntent.objects.filter(pk=s.sid).aexists()
@@ -565,3 +567,95 @@ async def test_later_root_decline_wins_over_subdirectory_materialization(setup, 
         release.set()
         await asyncio.gather(*trust._projection_tasks)
     assert writes == [(root.directory, True), (root.directory, False)]
+
+
+@pytest.mark.parametrize("case", ["untrusted", "unresolved", "native_root", "unregistered", "collision", "busy", "unavailable"])
+async def test_command_refuses_with_reason_and_preserves_location(setup, tmp_path, case):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    project_input = s.dst.pk
+    code = "needs_trust"
+    detail = s.dst.directory
+    if case in ("untrusted", "unresolved"):
+        await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False if case == "untrusted" else None)
+    elif case == "unavailable":
+        code, detail = "session_unavailable", "invalid_session_metadata"
+        await Session.objects.filter(pk=s.sid).aupdate(unavailable_reason=detail)
+    elif case == "native_root":
+        detail = "/wider/git/root"
+        s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, detail)
+    elif case in ("unregistered", "collision"):
+        directory = tmp_path / "new.project"
+        directory.mkdir()
+        if case == "collision":
+            # Both directories have the same provider ID. Only the sibling is registered.
+            await sync_to_async(project)(tmp_path / "new-project")
+        project_input = str(directory)
+        code, detail = "invalid_target", "existing"
+    else:
+        s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+        code, detail = "move_busy", "turn"
+    count = await Project.objects.acount()
+    response = await execute_drop_payload({"session_id": s.sid, "project": project_input}, "session:move")
+    assert response["status"] == "rejected", response
+    error, = response["errors"]
+    assert error["code"] == code
+    assert detail in error["message"]
+    assert await Session.objects.filter(pk=s.sid, project=s.src).aexists()
+    assert await Project.objects.acount() == count
+    if case != "native_root":
+        s.adapter.move_session.assert_not_awaited()
+
+
+async def test_command_codex_keeps_untrusted_destination(setup):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    await Session.objects.filter(pk=s.sid).aupdate(provider=Provider.CODEX)
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+
+    async def control(target, agent, *, effective_trust, before_dispatch):
+        assert effective_trust is False
+        await before_dispatch(target)
+        await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+        return ProviderMoveResult("applied")
+
+    s.adapter.move_session.side_effect = control
+    response = await execute_drop_payload({"session_id": s.sid, "project": s.dst.pk}, "session:move")
+    assert response["status"] == "updated", response
+    await s.dst.arefresh_from_db()
+    assert s.dst.trust is False
+
+
+async def test_command_reports_trust_revoked_while_waiting(setup):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    pending = asyncio.create_task(execute_drop_payload(
+        {"session_id": s.sid, "project": s.dst.pk, "after_turn": True}, "session:move"))
+    async with asyncio.timeout(3):
+        while not moves._operations:
+            await asyncio.sleep(.01)
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    response = await pending
+    assert response["status"] == "rejected"
+    assert response["errors"][0]["code"] == "needs_trust"
+    assert s.dst.directory in response["errors"][0]["message"]
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_command_active_agent_cannot_wait_on_own_turn(setup):
+    from twicc.drop_requests_watcher import execute_drop_payload
+    from twicc.request_origin import ORIGIN_PAYLOAD_KEY, mcp_session_origin, origin_to_payload
+
+    s = setup
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    payload = {"session_id": s.sid, "project": s.dst.pk, "after_turn": True,
+               ORIGIN_PAYLOAD_KEY: origin_to_payload(mcp_session_origin(s.sid))}
+    response = await asyncio.wait_for(execute_drop_payload(payload, "session:move"), 2)
+    assert response["errors"][0]["code"] == "move_busy"
+    assert not moves._operations

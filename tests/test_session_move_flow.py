@@ -472,3 +472,76 @@ async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, 
     await operation.task
     assert operation.phase == "succeeded"
     assert gate.unconfirmed_destination(f.sid) is None
+
+
+@pytest.mark.parametrize(("channel", "author", "ref"), [
+    ("rpc", "user", "script"), ("mcp_internal", "agent", "caller"),
+    ("mcp_external", "external", "connection"),
+])
+async def test_command_moves_to_existing_worktree_and_records_caller(flow, channel, author, ref):
+    from django.test import RequestFactory
+    from mcp import types as mcp_types
+
+    from twicc.mcp import server
+    from twicc.mcp.identity import ExternalCaller, external_caller, mint_session_token
+    from twicc.rpc.views import dispatch
+
+    f = flow
+    args = {"session_id": f.sid, "project": f.dst.pk if channel == "rpc" else f.dst.directory}
+    if channel == "rpc":
+        request = RequestFactory().post("/rpc/session/move", args, content_type="application/json")
+        request.rpc_token_id = ref
+        response = await dispatch(request, "session/move")
+        assert response.status_code == 200
+        envelope = orjson.loads(response.content)
+    else:
+        if channel == "mcp_external":
+            from twicc.core.models import McpConnection, McpOAuthClient
+            client = await McpOAuthClient.objects.acreate(id="client")
+            await McpConnection.objects.acreate(id=ref, client=client, resource="https://mcp.test/mcp")
+        token = external_caller.set(ExternalCaller(ref, "Client") if channel == "mcp_external" else None)
+        try:
+            ctx = SimpleNamespace(request=SimpleNamespace(
+                headers={"authorization": "Bearer " + mint_session_token("caller")}, scope={},
+            ))
+            response = await server._call_tool(ctx, mcp_types.CallToolRequestParams(name="session_move", arguments=args))
+        finally:
+            external_caller.reset(token)
+        assert not response.is_error, response.content
+        envelope = response.structured_content
+    assert envelope["exit_code"] == 0, envelope
+    assert envelope["result"]["project_id"] == f.dst.pk
+    assert await Session.objects.filter(pk=f.sid, project=f.dst).aexists()
+    event = await TimelineEvent.objects.aget(session_id=f.sid, kind=TimelineKind.SESSION_PROJECT_CHANGED)
+    assert (event.actor, event.via, event.actor_ref) == (author, channel, ref)
+    if channel == "mcp_external":
+        assert event.actor_name == "Client"
+
+
+async def test_local_cli_move_via_drop_file(flow, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from twicc.cli import app
+    from twicc.cli._drop_request import discovery, drop_file
+    from twicc.drop_requests_watcher import DropRequestsWatcher
+    from twicc.heartbeat import HEARTBEAT_FILENAME
+
+    f = flow
+    directory = tmp_path / "drop-requests"
+    directory.mkdir()
+    (tmp_path / HEARTBEAT_FILENAME).touch()
+    monkeypatch.setattr(discovery, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(drop_file, "get_drop_requests_dir", lambda: directory)
+    monkeypatch.setattr("twicc.drop_requests_watcher.get_drop_requests_dir", lambda: directory)
+    watcher = DropRequestsWatcher()
+    command = asyncio.create_task(asyncio.to_thread(
+        CliRunner().invoke, app, ["session", f.sid, "move", "--project", f.dst.pk, "--timeout", "15"]))
+    async with asyncio.timeout(8):
+        while not (path := next(directory.glob("*.json"), None)):
+            await asyncio.sleep(.01)
+    await watcher._process_file(path)
+    result = await command
+    assert result.exit_code == 0, result.output
+    assert orjson.loads(result.stdout)["project_id"] == f.dst.pk
+    await assert_move_author(f, "user", "cli")
+    assert not list(directory.iterdir())

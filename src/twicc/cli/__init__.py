@@ -938,6 +938,38 @@ def _session_wait_reply(
     )
 
 
+@session_app.command("move")
+def _session_move(
+    ctx: typer.Context,
+    project: str = typer.Option(..., "--project", help="Existing destination project or worktree ID or directory."),
+    after_turn: bool = typer.Option(False, "--after-turn", help="Wait for the current turn to finish before moving."),
+    timeout: int = typer.Option(
+        90, "--timeout", min=1, help="Seconds to wait for the result. An accepted move can finish after a timeout.",
+    ),
+) -> None:
+    """Move a saved session to an existing project or worktree. A required trust decision must be made in TwiCC."""
+    from twicc.cli._drop_request import transport
+    from twicc.cli._drop_request.discovery import ServerDownError
+    from twicc.cli._drop_request.output import emit_final
+
+    if not project.strip():
+        emit_error("A destination project ID or directory is required.", code=2)
+    project_id, directory = derive_project_id(project)
+    try:
+        transport.ensure_server_available()
+    except ServerDownError as exc:
+        emit_error(str(exc), code=2)
+    submission = transport.submit(
+        {"session_id": ctx.obj, "project": directory or project_id, "after_turn": after_turn}, kind="session:move",
+    )
+    try:
+        outcome = transport.wait(submission, timeout_seconds=timeout)
+    finally:
+        submission.cleanup()
+    emit_final(outcome, request_uuid=submission.request_uuid, timeout=timeout)
+    raise typer.Exit({"updated": 0, "rejected": 3, "failed": 4}.get(outcome.status, 5))
+
+
 @session_app.command("stop", help="Stop the live agent behind this session.")
 def _session_stop(
     ctx: typer.Context,

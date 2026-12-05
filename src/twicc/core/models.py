@@ -810,11 +810,12 @@ class Session(models.Model):
 
 
 class SessionMoveIntent(models.Model):
-    """One dispatched UI move, until its provider result and observed transition meet."""
+    """One dispatched session move, until its provider result and observed transition meet."""
 
     session = models.OneToOneField(Session, primary_key=True, on_delete=models.CASCADE)
     source_id = models.CharField(max_length=255)
     destination_id = models.CharField(max_length=255)
+    origin = models.JSONField(default=dict)
     awaiting_reply = models.BooleanField(default=True)
     observed_at = models.DateTimeField(null=True)
 

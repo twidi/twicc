@@ -116,7 +116,7 @@ async def _saved_root(session_id: object, *, allow_stale=False, require_visible=
 
 
 async def visible_move_source(session_id: object) -> tuple[str, Provider]:
-    """Return the source identity for a move destination creation request."""
+    """Return the provider and project of a visible, eligible move source."""
     session, provider = await _saved_root(session_id, require_visible=True)
     return session.project_id, provider
 

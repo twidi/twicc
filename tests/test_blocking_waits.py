@@ -378,6 +378,8 @@ def test_each_long_wait_runs_on_its_dedicated_pool(site, monkeypatch) -> None:
 
 @pytest.mark.parametrize(("argv", "pool"), [
     (["session", "abc", "wait-reply"], REPLY_WAITS),
+    (["session", "abc", "move", "--project=-dst", "--after-turn"], REPLY_WAITS),
+    (["session", "abc", "move", "--project=-dst"], COMMAND_WAITS),
     (["sessions", "wait-reply", "--", "a"], REPLY_WAITS),
     (["create-session", "--wait-reply", "--", "prompt"], REPLY_WAITS),
     (["send-message", "--wait-reply=true", "--", "a", "prompt"], REPLY_WAITS),

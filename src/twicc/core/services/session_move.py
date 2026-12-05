@@ -1,7 +1,7 @@
-"""Coordinate human-initiated provider moves with the authoritative watcher.
+"""Coordinate requested provider moves with the authoritative watcher.
 
 The socket owns authentication and its opaque preview/recovery credentials.
-Operations belong to the accepted connection. The control task and committed
+Operations belong to their initiating connection or command. The control task and committed
 watcher witness have independent lifetimes.
 """
 
@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
@@ -16,11 +17,12 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from twicc.agent import session_move_gate as gate
+from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, TimelineEvent, TimelineKind
 from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.services import trust
-from twicc.core.services.session_move_attribution import note_user_move_dispatch, settle_move_request
+from twicc.core.services.session_move_attribution import note_move_dispatch, settle_move_request
 from twicc.core.services.session_move_targets import (
     MoveTarget, MoveTargetError, _candidate_projects, require_move_target, require_recovery_target,
 )
@@ -28,6 +30,7 @@ from twicc.provider_homes import claude_projects_dir, codex_sessions_dir
 from twicc.providers import state
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.session_move import ProviderMoveResult
+from twicc.request_origin import RequestOrigin, capture_origin
 from twicc.thread_lanes import thread_lane_task
 from twicc.trust import ProjectTrustRow, TrustResolution, effective_trust, load_trust_rows, resolve_project
 
@@ -63,6 +66,11 @@ class MoveError(Exception):
         super().__init__(code)
 
 
+def session_is_busy(session_id):
+    agent = gate._live_agent(session_id)
+    return bool(agent and agent.state != AgentState.USER_TURN)
+
+
 def _check_runtime(provider):
     if not state.is_provider_running(provider):
         raise MoveError("provider_disabled")
@@ -94,6 +102,10 @@ def _snapshot(target, rows=None):
 async def preview_move(session_id: str, destination_id: str) -> MovePreview:
     source = await _row_project(session_id)
     target = await require_move_target(session_id, source, destination_id)
+    return await preview_target(target)
+
+
+async def preview_target(target: MoveTarget) -> MovePreview:
     _check_runtime(target.provider)
     for project_id in (target.source_id, target.destination_id):
         await trust.resolve_project_trust(project_id)
@@ -196,6 +208,7 @@ class MoveOperation:
     request_id: str
     preview: MovePreview
     reservation: gate.Reservation | None
+    origin: RequestOrigin = field(default_factory=capture_origin)
     phase: str = "waiting"
     error: str | None = None
     edit_saved: bool = False
@@ -417,7 +430,7 @@ async def _reconcile(reservation, target, *, repair):
     agent = reservation.agent
     location = await _locate(target, agent)
     if location == "destination":
-        await settle_move_request(target, attribute_to_user=True)
+        await settle_move_request(target, attribute_to_caller=True)
         witness = getattr(agent, "_session_move_witness", None)
         acknowledged_trust = witness.effective if witness and witness.target == target and witness.acknowledged else None
         return await _confirm_destination(reservation, target, acknowledged_trust=acknowledged_trust,
@@ -428,7 +441,7 @@ async def _reconcile(reservation, target, *, repair):
             getattr(agent, "project_id", None) == target.source_id and agent._untrusted == (not source_trusted)
         )
         if await gate.confirm_location(reservation, target.source_id, policy_confirmed=source_policy):
-            await settle_move_request(target, attribute_to_user=False)
+            await settle_move_request(target, attribute_to_caller=False)
             return _Result("changed", True, "move_changed")
     return _PENDING
 
@@ -502,7 +515,7 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
         try:
             async with asyncio.timeout(CONTROL_SECONDS):
                 reply = await _adapter(target.provider).move_session(
-                    target, agent, effective_trust=trusted, before_dispatch=note_user_move_dispatch,
+                    target, agent, effective_trust=trusted, before_dispatch=partial(note_move_dispatch, origin=op.origin),
                 )
         except Exception:
             logger.warning("Missing move control result for %s", target.session_id, exc_info=True)
@@ -512,7 +525,7 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
             witness.uncertain = reply.kind == "uncertain"
             location = await _locate(target, agent) if witness.uncertain else "destination"
             # A confirmed source or third location cannot explain a later external move.
-            await settle_move_request(target, attribute_to_user=location in ("unknown", "destination"))
+            await settle_move_request(target, attribute_to_caller=location in ("unknown", "destination"))
             if witness.uncertain and location != "destination":
                 return _PENDING
             witness.acknowledged = reply.kind == "applied"
@@ -522,7 +535,7 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
             return await _confirm_destination(reservation, target, acknowledged_trust=trusted if witness.acknowledged else None,
                                               action="control", witness=witness)
 
-        await settle_move_request(target, attribute_to_user=False)
+        await settle_move_request(target, attribute_to_caller=False)
         if await _row_project(target.session_id) != target.source_id:
             return _PENDING
         if reply.kind == "needs_trust" and target.provider == Provider.CLAUDE_CODE:
@@ -534,7 +547,7 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
                        "move_busy" if reply.kind == "busy" else "move_failed")
     except asyncio.CancelledError:
         if op.control_started:
-            await settle_move_request(target, attribute_to_user=True)
+            await settle_move_request(target, attribute_to_caller=True)
         raise
     finally:
         witness.evidence.set()

@@ -1,12 +1,12 @@
 ---
 name: twicc-session
-description: Inspect, wait on, unblock, or stop a single session — view metadata, read raw item content by line number, read user/assistant messages, list subagents, read its plan, list/inspect its workflows, see what it is waiting on and answer its question, or stop its live agent. Use when you or the user want to examine a session, read conversation content, explore subagent activity, block until it answers, unblock a session waiting on a human, or stop its agent.
-argument-hint: <session_id|self|parent> [--full] [content|messages|agents|plan|wait-reply|pending-requests|answer-questions|cancel-questions|stop|workflows|workflow]
+description: Inspect, move, wait on, unblock, or stop a single session — view metadata, read raw item content by line number, read user/assistant messages, list subagents, read its plan, list/inspect its workflows, see what it is waiting on and answer its question, or stop its live agent. Use when you or the user want to examine a session, read conversation content, explore subagent activity, block until it answers, unblock a session waiting on a human, or stop its agent.
+argument-hint: <session_id|self|parent> [--full] [content|messages|agents|plan|wait-reply|pending-requests|answer-questions|cancel-questions|move|stop|workflows|workflow]
 ---
 
 # TwiCC Session
 
-Inspect, wait on, unblock, or stop a single session. This file is the index; each sub-command has its own file next to it.
+Inspect, move, wait on, unblock, or stop a single session. This file is the index; each sub-command has its own file next to it.
 
 ## When to use
 
@@ -16,6 +16,7 @@ Inspect, wait on, unblock, or stop a single session. This file is the index; eac
 - You want to read the session's plan (e.g. inspect what a worker session planned).
 - You want to list a session's workflows, or inspect one.
 - A session is blocked on a human and you want to see what it asks, or answer it.
+- You want to move a saved session to an existing project or worktree.
 - You want to stop a session's live agent, your own included.
 
 ## How to invoke
@@ -48,6 +49,7 @@ Then run `$TWICC <args>` — **never quote `$TWICC`** (use `$TWICC args`, never 
 | `messages` | User/assistant text only, one shape across providers. Substring search requires a ready hot root. | `messages.md` |
 | `wait-reply` | Block until the session answers, or blocks on a human. | `wait-reply.md` |
 | `pending-requests` / `answer-questions` / `cancel-questions` | See what the session is waiting on; answer or decline its question. | `questions.md` |
+| `move` | Move the session to an existing project or worktree. | `move.md` |
 | `stop` | Stop the live agent, your own included. | `stop.md` |
 | `agents` | List the provider-internal subagents. | `agents.md` |
 | `plan` | Read the session's tracked plan documents. | `plan.md` |
