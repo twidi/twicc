@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **GPT-6.2 Astra and Sol** — support for OpenAI's new Astra and Sol models, now the latest Astra and Sol (GPT-6 Astra and GPT-6.1 Sol remain selectable).
 - **Unanswered approvals** — In Claude Code bypass permissions (and now also in Codex YOLO mode), TwiCC answers a dangerous-action approval by itself when nobody does. In Settings → Providers, choose whether, after a configurable delay, it denies the request (default) or approves it, or whether it keeps waiting for you.
+- **Move sessions between projects** — Choose “Move to another project” in a session’s sidebar menu.
 - **Session grouping** — With “Show sessions as a tree” enabled, drag one session onto another in the sidebar, even across projects.
 - **Chat scrolling** — A new experimental mode helps you follow replies as they come in. It leaves room below your message and brings each new part of the reply into view. It’s on by default. For now, you can switch back to the previous mode in Settings → Sessions.
 - **Question answers in the timeline** — When you answer an agent's question, the timeline and the chat now keep what you chose or typed for each question.
