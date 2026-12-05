@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
 
 
 @pytest.fixture
-def projects(tmp_path):
+def projects(tmp_path, request):
     src = project(tmp_path / "source", trust=True, trust_propagation=True, trust_imported=True)
     dst = project(tmp_path / "worktree", worktree_of=src, trust_imported=True)
     git = ["git", "-C", src.directory]
@@ -37,7 +37,7 @@ def projects(tmp_path):
     subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@localhost",
                     "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
     subprocess.run([*git, "worktree", "add", "-q", "--detach", dst.directory], check=True)
-    return src, dst
+    return (dst, src) if getattr(request, "param", None) == "from_worktree" else (src, dst)
 
 
 @pytest.fixture
@@ -359,6 +359,51 @@ async def test_busy_claude_move_preserves_live_mode_and_pending_model(flow, save
     assert f.agent.agent_settings.permission_mode == "plan"
 
 
+@pytest.mark.parametrize("projects", ["from_worktree"], indirect=True)
+@pytest.mark.parametrize("native_challenge", [False, True])
+async def test_trusting_parent_during_move_preserves_worktree_permission_floor(flow, native_challenge):
+    f = flow
+    await type(f.dst).objects.filter(pk=f.dst.pk).aupdate(trust=False, trust_propagation=True)
+    await Session.objects.filter(pk=f.sid).aupdate(permission_mode="bypassPermissions", selected_model="haiku")
+    f.agent.agent_settings = f.agent.agent_settings._replace(permission_mode="default")
+    f.agent._untrusted = True
+    f.client.set_permission_mode = AsyncMock()
+    model_applied = asyncio.Event()
+    f.client.set_model = AsyncMock(side_effect=lambda model: model_applied.set())
+    control = f.control.side_effect
+
+    if native_challenge:
+        async def challenge_once(request, **kwargs):
+            if request["subtype"] == "set_cwd":
+                f.control.side_effect = control
+                return {"status": "needs_trust", "directory": f.dst.directory, "trust_root": f.dst.directory}
+            return await control(request, **kwargs)
+        f.control.side_effect = challenge_once
+
+    f.agent._set_state(AgentState.ASSISTANT_TURN)
+    await f.agent._notify_state_change()
+    preview = await f.owner.preview(f.dst.pk)
+    await f.owner.send("start", "move", preview_id=preview, receipt=secrets.token_hex(32), after_turn=True,
+                       edit={"trusted": True, "propagation": True})
+    await f.owner.result("waiting")
+    f.agent._set_state(AgentState.USER_TURN)
+    await f.agent._notify_state_change()
+    if native_challenge:
+        challenge = await f.owner.result("needs_trust")
+        await asyncio.wait_for(model_applied.wait(), 2)
+        f.client.set_permission_mode.assert_not_awaited()
+        preview = await f.owner.preview(f.dst.pk)
+        await f.owner.send("start", "retry", preview_id=preview, receipt=secrets.token_hex(32),
+                           after_turn=False, challenge_id=challenge["challenge_id"])
+    await f.owner.result("awaiting_observation")
+    await observe(f)
+    await f.owner.result("succeeded")
+    await asyncio.wait_for(model_applied.wait(), 2)
+    assert f.agent.agent_settings.permission_mode == "default"
+    assert (await Session.objects.aget(pk=f.sid)).permission_mode == "bypassPermissions"
+    f.client.set_permission_mode.assert_not_awaited()
+
+
 @pytest.mark.parametrize("hot,lost_reply", [(True, False), (False, False), (True, True)])
 async def test_late_watcher_releases_confirmed_location_without_receipt(flow, monkeypatch, hot, lost_reply):
     f = flow
@@ -391,8 +436,11 @@ async def test_late_watcher_releases_confirmed_location_without_receipt(flow, mo
     assert await events(f) == 1
 
 
-async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, monkeypatch):
+@pytest.mark.parametrize("hot", [True, False])
+async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, monkeypatch, hot):
     f = flow
+    if not hot:
+        del f.manager._agents[f.sid]
     monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", .05)
     monkeypatch.setattr(session_move, "_process_verified_file", AsyncMock())
     saving, release = asyncio.Event(), asyncio.Event()
@@ -411,5 +459,7 @@ async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, 
         await observe(f)
     finally:
         release.set()
-    await next(iter(session_move._operations.values())).task
+    operation = next(iter(session_move._operations.values()))
+    await operation.task
+    assert operation.phase == "succeeded"
     assert gate.unconfirmed_destination(f.sid) is None

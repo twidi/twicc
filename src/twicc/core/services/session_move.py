@@ -203,7 +203,7 @@ class MoveOperation:
     challenge: MovePreview | None = None
     settled: bool = False
     control_started: bool = False
-    observed: asyncio.Event = field(default_factory=asyncio.Event)
+    witness: _Witness | None = None
     queued_count: int = 0
     requires_response: bool = False
     task: asyncio.Task | None = None
@@ -460,7 +460,17 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     _check_runtime(target.provider)
     if edit and edit.trusted is not None and edit.propagation is None:
         edit = edit._replace(propagation=await sync_to_async(trust._is_git)(target.destination_directory))
+    # Trusting a repository can also change the effective trust of the source worktree.
+    # Capture the mode that the current turn actually used before saving the decision.
+    suppressed_mode = None
+    if (agent is not None and target.provider == Provider.CLAUDE_CODE
+            and op.preview.source_trust.state is not True):
+        reservation.permission_mode = agent.agent_settings.permission_mode
+        suppressed_mode = await sync_to_async(_suppressed_claude_mode)(target.session_id)
     current = await run_under_db_write_lock(lambda: sync_to_async(_apply_edit)(op.preview, edit))
+    if suppressed_mode and current.source_trust.state is True:
+        # A native trust challenge can release the idle settings check in the source.
+        agent._move_suppressed_mode = suppressed_mode
     if edit:
         op.edit_saved = True
         await trust.project_saved_decision(target.destination_id, current.destination.directory)
@@ -473,10 +483,8 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     ):
         raise MoveError("move_changed")
 
-    witness = _Witness(target, agent, observed=op.observed)
-    if agent and target.provider == Provider.CLAUDE_CODE and current.source_trust.state is not True:
-        reservation.permission_mode = agent.agent_settings.permission_mode
-        witness.suppressed_claude_mode = await sync_to_async(_suppressed_claude_mode)(target.session_id)
+    # A cold move has no live agent to retain the witness while finish persists its fence.
+    witness = op.witness = _Witness(target, agent, suppressed_claude_mode=suppressed_mode)
     try:
         await gate.arm_location_change(reservation, target)
         if (await sync_to_async(_snapshot)(target) != current
@@ -555,7 +563,7 @@ async def _run(op, edit, reapply, after_turn, reconciliation_only, admit):
             logger.exception("Could not finish move for %s", op.preview.target.session_id)
             result = _Result("failed", False, "move_recovery_unavailable")
         op.settled = True
-        if result is _PENDING and op.observed.is_set():
+        if result is _PENDING and op.witness is not None and op.witness.observed.is_set():
             # The watcher can commit after the last row read, while finish persists its fence.
             target = op.preview.target
             try:
@@ -570,6 +578,7 @@ async def _run(op, edit, reapply, after_turn, reconciliation_only, admit):
         op.on_change = None
         if result.known:
             _forget_witness(op.reservation.agent, op.preview.target)
+        op.witness = None
         op.reservation = None
         asyncio.get_running_loop().call_later(RESULT_SECONDS, _operations.pop, (op.owner, op.request_id), None)
 
