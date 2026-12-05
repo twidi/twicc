@@ -270,6 +270,7 @@ test('a stabilized row still re-renders when only its parsed content changes', a
     store.recomputeVisualItems('main')
     const streamingRow = () => store.localState.sessionVisualItems.main.find(row => row.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind)
     const firstRow = streamingRow()
+    assert.equal(firstRow.streamBlockType, 'text')
     const text = computed(() => getParsedContent(streamingRow())?.message?.content?.[0]?.text)
     const seen = []
     watch(text, value => seen.push(value))

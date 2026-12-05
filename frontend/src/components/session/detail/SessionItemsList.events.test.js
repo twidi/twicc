@@ -5,7 +5,8 @@ import * as Vue from 'vue'
 import * as blocks from '../../../utils/chatBlocks.js'
 import * as visibility from '../../../utils/contentVisibility.js'
 import * as media from '../../../utils/attachmentStrip.js'
-import { DISPLAY_MODE } from '../../../constants.js'
+import { DISPLAY_MODE, SYNTHETIC_ITEM } from '../../../constants.js'
+import { setParsedContent } from '../../../utils/parsedContent.js'
 import { isTranscriptLoadCandidate } from '../../../utils/chatEvents/rows.js'
 import { projectEventSegments, setEventSegmentExpanded } from '../../../utils/chatEvents/segments.js'
 import { computeVisualItems } from '../../../utils/visualItems.js'
@@ -281,6 +282,62 @@ test('button states reuse their bounds across scrolls, including overlapping adj
     assert.deepEqual(states(9956), [false, true, true, true])
     assert.deepEqual(states(9972), [false, false, true, true])
     assert.equal(reads, 0, "scrolls with unchanged geometry reuse all four bounds")
+})
+
+test('resizing updates button bounds without revisiting the transcript or retained exit keys', async () => {
+    for (const withExit of [false, true]) {
+        let historyReads = 0
+        const rows = Array.from({ length: 1000 }, (_, i) => ({
+            get lineNum() { if (i === 500) historyReads++; return i },
+            get kind() { if (i === 500) historyReads++; return i % 2 ? 'assistant_message' : 'user_message' },
+            isBlockStart: true,
+        }))
+        const visualItems = Vue.shallowRef(rows)
+        const displayItems = Vue.shallowRef(withExit ? [{ lineNum: 'exit' }, ...rows] : rows)
+        const positions = displayItems.value.map((_, i) => ({ top: i * 100 }))
+        const lastTop = positions.at(-1).top
+        const scroller = Vue.shallowReactive({ positions, scrollTop: lastTop, isAtBottom: () => false })
+        const jumps = []
+        const nav = useChatNavigation({ visualItems, displayItems, scrollerRef: Vue.shallowRef(scroller),
+            textNavigation: Vue.ref(true), scrollToItem: line => jumps.push(line) })
+        const states = () => [nav.canGoPrev.value, nav.canGoPrevText.value, nav.canGoNext.value, nav.canGoNextText.value]
+        assert.deepEqual(states(), [true, true, false, false])
+        historyReads = 0
+        scroller.positions = [...positions.slice(0, -1), { top: lastTop + 50 }]
+        assert.deepEqual(states(), [true, true, true, true])
+        assert.equal(historyReads, 0)
+        await nav.goNextToolbarBlock()
+        assert.deepEqual(jumps, [999])
+        scroller.positions = positions.slice(0, -1)
+        assert.deepEqual(states(), [true, true, false, false])
+        await nav.goNextText()
+        assert.deepEqual(jumps, [999])
+    }
+})
+
+test('stream publications preserve text targets while content hydration can join two text ranges', () => {
+    let classifications = 0
+    const createNavigation = loadFunction('../../../composables/useChatNavigation.js', 'useChatNavigation', {
+        computed: Vue.computed, ref: Vue.ref, ...blocks,
+        textBlockTargets(items) { classifications++; return blocks.textBlockTargets(items) },
+    })
+    const visualItems = Vue.ref([
+        { lineNum: 1, kind: 'assistant_message', isBlockStart: true },
+        { lineNum: 2, kind: 'content_items' },
+        { lineNum: -1, kind: 'assistant_message', syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind, streamBlockType: 'text' },
+    ])
+    const publish = text => setParsedContent(visualItems.value[2], { message: { content: [{ type: 'text', text }] } })
+    publish('first')
+    const nav = createNavigation({ visualItems, textNavigation: Vue.ref(true),
+        scrollerRef: Vue.ref({ positions: [{ top: 0 }, { top: 100 }, { top: 200 }], scrollTop: 100, isAtBottom: () => false }) })
+    assert.equal(nav.canGoNextText.value, true)
+    assert.equal(nav.canGoPrev.value, false)
+    publish('first and second')
+    assert.equal(nav.canGoNextText.value, true)
+    assert.equal(classifications, 1)
+    setParsedContent(visualItems.value[1], { message: { content: [{ type: 'thinking' }] } })
+    assert.equal(nav.canGoNextText.value, false)
+    assert.equal(nav.canGoPrev.value, true)
 })
 
 test('the toolbar reads button state only while disclosed by hover or click', async t => {

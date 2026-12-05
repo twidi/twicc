@@ -57,40 +57,44 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
     // Vue runs through `proxyRefs` — the refs arrive already unwrapped, and
     // reading them here still registers the dependency.
 
-    /**
-     * Where the scroll must land for the block at `index` to count as reached:
-     * its own offset, less the room left above it. Null while geometry is
-     * unknown. This — not the raw item offset — is what the navigation compares
-     * against, so a block is never re-targeted just because we stopped short of
-     * it on purpose.
-     */
-    const positionByKey = computed(() => {
-        const positions = scrollerRef.value?.positions ?? []
-        return new Map(displayItems.value.map((item, index) => [item.lineNum, positions[index]]))
+    // Only retained exits shift visual indices. Their index depends on row
+    // order, so new height measurements can reuse it.
+    const displayIndexByKey = computed(() => {
+        const rows = displayItems.value
+        if (rows === visualItems.value) return null
+        const indices = new Map()
+        for (let i = 0; i < rows.length; i++) indices.set(rows[i].lineNum, i)
+        return indices
     })
 
-    function makeTopOf(gap) {
-        const positions = positionByKey.value
-        const items = visualItems.value
-        return (index) => {
-            const key = items?.[index]?.lineNum
-            const top = positions.get(key)?.top
-            if (top == null) return null
-            return Math.max(0, top - (carriesOwnGap(items?.[index]) ? 0 : gap))
-        }
+    function displayIndex(index) {
+        const indices = displayIndexByKey.value
+        return indices ? indices.get(visualItems.value[index].lineNum) : index
     }
 
-    /** Every target whose position is known, so `topOf` never returns null downstream. */
-    const placedTargets = computed(() => {
-        const positions = positionByKey.value
-        return targets.value.filter(target => positions.get(visualItems.value[target].lineNum) !== undefined)
-    })
-    const placedTextTargets = computed(() => {
-        if (!textNavigation?.value) return []
+    // The scroller publishes a dense prefix. A height change moves targets
+    // but does not change which ones have a position.
+    const positionCount = computed(() => scrollerRef.value?.positions?.length ?? 0)
+    function placed(targetList) {
+        const count = positionCount.value
+        if (!count) return []
+        const list = targetList.value
+        if (!list.length || (!displayIndexByKey.value && list.at(-1) < count)) return list
+        return list.filter(index => displayIndex(index) < count)
+    }
+    const placedTargets = computed(() => placed(targets))
+    const textTargets = computed(() => textBlockTargets(visualItems.value))
+    const placedTextTargets = computed(() => textNavigation?.value ? placed(textTargets) : [])
+
+    function makeTopOf(gap) {
+        const positions = scrollerRef.value?.positions
         const items = visualItems.value
-        const positions = positionByKey.value
-        return textBlockTargets(items).filter(index => positions.get(items[index].lineNum) !== undefined)
-    })
+        return (index) => {
+            const top = positions?.[displayIndex(index)]?.top
+            if (top == null) return null
+            return Math.max(0, top - (carriesOwnGap(items[index]) ? 0 : gap))
+        }
+    }
 
     // The double chevrons land at the last text start inside each assistant
     // block. Conversation mode has no text targets, so its landings stay put.
@@ -146,36 +150,41 @@ export function useChatNavigation({ scrollerRef, visualItems, displayItems = vis
     // reached, no previous action can be enabled and the bottom gates all next actions.
     const hasNavigation = computed(() => canGoBottom.value || canGoTop.value)
 
-    function firstTop(list, toolbar = false) {
-        const first = list[0]
-        if (first === undefined) return Infinity
+    const firstBlockLanding = computed(() => {
+        const first = placedTargets.value[0]
+        if (first === undefined || !textNavigation?.value) return first
         const items = visualItems.value
         const head = items[items[first].isDaySeparator ? first + 1 : first]
-        const index = toolbar && textNavigation?.value && head?.kind !== 'user_message'
+        return head?.kind !== 'user_message'
             ? computeToolbarLandings(first).get(first) ?? first : first
-        return makeTopOf(carriesOwnGap(items[index]) ? 0 : scrollGap.value)(index)
+    })
+
+    function firstTop(index) {
+        if (index === undefined) return Infinity
+        return makeTopOf(carriesOwnGap(visualItems.value[index]) ? 0 : scrollGap.value)(index)
     }
 
     function furthestTop(list) {
         // Raw tops increase in display order. Subtracting the gap can put an
         // assistant landing above its predecessor. Inspect only the tail that
         // can still beat the best adjusted top.
+        if (!list.length) return -Infinity
         let best = -Infinity
         const items = visualItems.value
-        const positions = positionByKey.value
+        const positions = scrollerRef.value?.positions
         for (let i = list.length - 1; i >= 0; i--) {
-            const item = items[list[i]]
-            const rawTop = positions.get(item.lineNum).top
+            const index = list[i]
+            const rawTop = positions[displayIndex(index)].top
             if (rawTop <= best) break
-            if (carriesOwnGap(item)) return rawTop
+            if (carriesOwnGap(items[index])) return rawTop
             best = Math.max(best, 0, rawTop - scrollGap.value)
         }
         return best
     }
 
-    const firstBlockTop = computed(() => firstTop(placedTargets.value, true))
+    const firstBlockTop = computed(() => firstTop(firstBlockLanding.value))
     const lastBlockTop = computed(() => furthestTop(placedTargets.value))
-    const firstTextTop = computed(() => firstTop(placedTextTargets.value))
+    const firstTextTop = computed(() => firstTop(placedTextTargets.value[0]))
     const lastTextTop = computed(() => furthestTop(placedTextTargets.value))
     const canGoPrev = computed(() => scrollTop.value > BLOCK_REACHED_TOLERANCE_PX
         && firstBlockTop.value < scrollTop.value - BLOCK_REACHED_TOLERANCE_PX)

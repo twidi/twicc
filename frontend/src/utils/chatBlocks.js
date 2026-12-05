@@ -77,7 +77,7 @@ export function textBlockRanges(items, from = 0) {
         if (item.kind === 'assistant_message') {
             const synthetic = item.syntheticKind
             const liveText = synthetic === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
-                && getParsedContent(item)?.message?.content?.[0]?.type === 'text'
+                && (item.streamBlockType ?? getParsedContent(item)?.message?.content?.[0]?.type) === 'text'
             if (!synthetic || liveText || synthetic === SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind) nextSide = 'assistant'
         }
 

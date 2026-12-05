@@ -4172,9 +4172,9 @@ export const useDataStore = defineStore('data', {
             // Inject streaming blocks as synthetic items (one per active block).
             // Streaming blocks appear BEFORE the working message in the list.
             const streaming = this.localState.streamingBlocks[sessionId]
-            const streamingItems = []
+            const streamingByLine = streaming?.blocks.length ? new Map() : null
             let hasActiveTextStreaming = false
-            if (streaming?.blocks.length) {
+            if (streamingByLine) {
                 const { baseLineNum, kind: streamingSyntheticKind } = SYNTHETIC_ITEM.STREAMING_BLOCK
                 // Last displayable item before streaming (used for group inheritance
                 // decisions on streaming thinking blocks). Scans backward past
@@ -4211,7 +4211,7 @@ export const useDataStore = defineStore('data', {
                         syntheticKind: streamingSyntheticKind,
                         message: { role: 'assistant', content: [contentBlock] },
                     })
-                    streamingItems.push(streamItem)
+                    streamingByLine.set(lineNum, block)
                     allItems = allItems === items ? [...items, streamItem] : [...allItems, streamItem]
                 }
             }
@@ -4345,9 +4345,6 @@ export const useDataStore = defineStore('data', {
 
             // Propagate syntheticKind to visual items for synthetic messages.
             // computeVisualItems doesn't know about syntheticKind, so we add it here.
-            const streamingLineNums = streamingItems.length
-                ? new Map(streaming.blocks.map(block => [SYNTHETIC_ITEM.STREAMING_BLOCK.baseLineNum - block.blockIndex, block.publicationIdentity]))
-                : null
             for (let i = visualItems.length - 1; i >= 0; i--) {
                 const vi = visualItems[i]
                 if (vi.lineNum === SYNTHETIC_ITEM.EPHEMERAL_RESULT.lineNum) {
@@ -4366,9 +4363,11 @@ export const useDataStore = defineStore('data', {
                     // Carry the status signature onto the visual item so the
                     // stabilizer detects label changes (see above).
                     vi.workingStatusKey = workingMessage.workingStatusKey
-                } else if (streamingLineNums?.has(vi.lineNum)) {
+                } else if (streamingByLine?.has(vi.lineNum)) {
+                    const block = streamingByLine.get(vi.lineNum)
                     vi.syntheticKind = SYNTHETIC_ITEM.STREAMING_BLOCK.kind
-                    vi.publicationIdentity = streamingLineNums.get(vi.lineNum)
+                    vi.publicationIdentity = block.publicationIdentity
+                    vi.streamBlockType = block.blockType
                 }
                 // Synthetic items are always at the end, stop as soon as we hit a real item
                 if (vi.lineNum >= 0) break
