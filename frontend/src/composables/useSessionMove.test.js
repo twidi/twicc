@@ -7,7 +7,7 @@ const storage = () => {
     const data = new Map()
     return { getItem: key => data.get(key) || null, setItem: (key, value) => data.set(key, value) }
 }
-function setup(saved = storage()) {
+function setup(saved = storage(), overrides = {}) {
     const sent = [], successes = [], held = []
     const move = useSessionMove({
         storage: saved,
@@ -21,6 +21,7 @@ function setup(saved = storage()) {
         },
         onSuccess: id => successes.push(id),
         onHeld: (id, entries) => held.push([id, entries]),
+        ...overrides,
     })
     function reply(body, request = sent.at(-1)) {
         move.receiveMoveResult({ type: 'session_move_result', session_id: request.session_id, request_id: request.request_id, ...body })
@@ -608,3 +609,325 @@ test('fresh tab confirms the current policy with its own operation receipt', () 
     assert.equal(frame.confirm_policy, true)
     assert.match(frame.receipt, /^[0-9a-f]{64}$/)
 })
+
+test('creation from empty targets validates the exact ID before preview and trust confirmation', () => {
+    const { move, sent, reply, saved } = setup()
+    move.open(session)
+    assert.equal(move.canCreateDestination, false)
+    reply({ phase: 'targets', source_id: 'src', target_ids: [], worktree_parent_ids: ['src'] })
+    assert.deepEqual(move.state.worktreeParentIds, ['src'])
+    const token = move.beginCreation()
+    assert.ok(token)
+    assert.equal(move.state.creationToken, token)
+    move.resolveCreation(token, 'created')
+    assert.equal(move.state.creationToken, null)
+    assert.equal(move.state.pendingCreatedId, 'created')
+    assert.equal(move.canSubmit, false)
+    assert.equal(saved.getItem('twicc.sessionMoves'), null)
+    const validation = sent.at(-1)
+    assert.equal(validation.type, 'session_move_targets')
+    move.resolveCreation(token, 'duplicate')
+    assert.equal(sent.at(-1), validation)
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['a', 'created'] }, validation)
+    const request = sent.at(-1)
+    assert.equal(request.type, 'session_move_preview')
+    assert.equal(request.destination_id, 'created')
+    assert.equal(move.canSubmit, false)
+    reply(previewFrame({ destination_id: 'created', provider: 'claude_code', trusted: false,
+        destination_trust: { state: false }, allows_edit: true }), request)
+    assert.equal(move.state.pendingCreatedId, null)
+    assert.equal(move.canSubmit, false)
+    move.state.choice = 'trusted'
+    assert.equal(move.canSubmit, true)
+    assert.deepEqual(sent.map(frame => frame.type), ['session_move_targets', 'session_move_targets', 'session_move_preview'])
+})
+
+for (const failure of ['refresh', 'absent', 'ineligible', 'preview']) {
+    test(`created destination retries after ${failure} failure`, () => {
+        let eligible = failure !== 'ineligible'
+        const { move, sent, reply, targets } = setup(storage(), { isEligible: id => id !== 'created' || eligible })
+        targets()
+        move.resolveCreation(move.beginCreation(), 'created')
+        const validation = sent.at(-1)
+        if (failure === 'refresh') reply({ phase: 'failed', code: 'move_recovery_unavailable' }, validation)
+        else reply({ phase: 'targets', source_id: 'src', target_ids: failure === 'absent' ? ['b'] : ['created', 'b'] }, validation)
+        if (failure === 'preview') {
+            assert.equal(sent.at(-1).type, 'session_move_preview')
+            reply({ phase: 'failed', code: 'invalid_target' })
+            assert.equal(sent.length, 3)
+        } else assert.equal(sent.length, 2)
+        assert.equal(move.state.retryableCreatedId, 'created')
+        assert.equal(move.canRetryCreatedDestination, true)
+        assert.equal(move.state.destination, '')
+        assert.ok(move.state.error)
+        assert.equal(move.canSubmit, false)
+        eligible = true
+        move.retryCreatedDestination()
+        const retry = sent.at(-1)
+        assert.equal(retry.type, 'session_move_targets')
+        assert.notEqual(retry.request_id, validation.request_id)
+        reply({ phase: 'targets', source_id: 'src', target_ids: ['created'] }, retry)
+        assert.equal(sent.at(-1).destination_id, 'created')
+        reply(previewFrame({ destination_id: 'created' }))
+        assert.equal(move.canSubmit, true)
+        assert.ok(sent.every(frame => frame.type !== 'session_move_start'))
+    })
+}
+
+for (const phase of ['targets', 'preview']) {
+    test(`a manual choice supersedes delayed creation ${phase}`, () => {
+        const { move, sent, reply, targets } = setup()
+        targets()
+        move.resolveCreation(move.beginCreation(), 'created')
+        const validation = sent.at(-1)
+        const found = { phase: 'targets', source_id: 'src', target_ids: ['created', 'b'] }
+        if (phase === 'preview') reply(found, validation)
+        const stale = sent.at(-1)
+        move.selectDestination('b')
+        reply(previewFrame({ destination_id: 'b', preview_id: 'b', allows_edit: true }))
+        move.state.choice = 'untrusted'
+        reply(phase === 'targets' ? found : previewFrame({ destination_id: 'created' }), stale)
+        if (phase === 'targets') reply({ phase: 'awaiting_observation', destination_id: 'src' }, stale)
+        assert.equal(move.state.destination, 'b')
+        assert.equal(move.state.preview.preview_id, 'b')
+        assert.equal(move.state.choice, 'untrusted')
+        assert.equal(move.state.pendingCreatedId, null)
+        assert.equal(sent.length, phase === 'targets' ? 3 : 4)
+    })
+}
+
+test('cancelled child preserves an ordinary preview and trust draft', () => {
+    const { move, sent, reply, targets } = setup()
+    targets()
+    move.selectDestination('a')
+    const lookup = sent.at(-1)
+    const token = move.beginCreation()
+    reply(previewFrame({ allows_edit: true }), lookup)
+    move.state.choice = 'untrusted'
+    move.state.propagation = true
+    move.cancelCreation(token)
+    move.resolveCreation(token, 'late')
+    assert.equal(move.state.destination, 'a')
+    assert.equal(move.state.preview.preview_id, 'p')
+    assert.equal(move.state.choice, 'untrusted')
+    assert.equal(move.state.propagation, true)
+    assert.equal(sent.length, 2)
+})
+
+for (const transition of ['same session', 'another session', 'row change', 'targets source change', 'eligibility loss', 'server ineligibility']) {
+    test(`creation ownership expires on ${transition}`, () => {
+        const { move, sent, reply, targets } = setup()
+        targets()
+        const invocation = move.state.invocationId
+        const token = move.beginCreation()
+        if (transition.endsWith('session')) {
+            move.cancel()
+            move.open(transition === 'same session' ? session : { ...session, id: 'other' })
+            assert.notEqual(move.state.invocationId, invocation)
+        } else if (transition === 'row change') move.rowChanged('other')
+        else if (transition === 'eligibility loss') move.invalidateCreation()
+        else {
+            move.refresh()
+            reply(transition === 'targets source change'
+                ? { phase: 'targets', source_id: 'other', target_ids: ['b'] }
+                : { phase: 'failed', code: 'session_hybrid' })
+        }
+        const count = sent.length
+        move.resolveCreation(token, 'late')
+        assert.equal(move.state.creationToken, null)
+        assert.equal(move.state.pendingCreatedId, null)
+        assert.equal(move.state.destination, '')
+        assert.equal(sent.length, count)
+        if (transition.includes('change')) assert.equal(move.state.source, 'other')
+    })
+}
+
+for (const transition of ['targets source change', 'eligibility loss', 'recovery']) {
+    test(`pending creation is discarded on ${transition}`, () => {
+        const { move, sent, reply, targets } = setup()
+        targets()
+        move.resolveCreation(move.beginCreation(), 'created')
+        const lookup = sent.at(-1)
+        if (transition === 'eligibility loss') move.invalidateCreation()
+        if (transition === 'recovery') {
+            reply({ phase: 'awaiting_observation', destination_id: 'src', can_reconcile: true }, lookup)
+            assert.equal(move.state.phase, 'awaiting_observation')
+            assert.equal(move.canSubmit, true)
+        }
+        reply({ phase: 'targets', source_id: transition === 'targets source change' ? 'other' : 'src',
+            target_ids: ['created'] }, lookup)
+        if (transition === 'targets source change') assert.equal(move.state.source, 'other')
+        assert.equal(move.state.pendingCreatedId, null)
+        assert.equal(move.state.retryableCreatedId, null)
+        assert.equal(move.canRetryCreatedDestination, false)
+        assert.equal(sent.length, 2)
+    })
+}
+
+for (const dismiss of [false, true]) {
+    test(`child POST resolves offline with dismissal set to ${dismiss}`, () => {
+        const { move, sent, reply, targets } = setup()
+        targets()
+        const token = move.beginCreation()
+        move.disconnect()
+        assert.equal(move.state.creationToken, token)
+        assert.equal(move.canCreateDestination, false)
+        if (dismiss) move.dismiss()
+        move.resolveCreation(token, 'created')
+        assert.equal(move.state.pendingCreatedId, dismiss ? null : 'created')
+        assert.equal(sent.length, 1)
+        move.reconnect()
+        if (dismiss) {
+            assert.equal(sent.length, 1)
+            assert.equal(move.state.destination, '')
+        } else {
+            const validation = sent.at(-1)
+            assert.equal(validation.type, 'session_move_targets')
+            assert.equal(sent.length, 2)
+            reply({ phase: 'targets', source_id: 'src', target_ids: ['created'] }, validation)
+            assert.equal(sent.length, 3)
+            assert.equal(sent.at(-1).type, 'session_move_preview')
+            assert.equal(sent.at(-1).destination_id, 'created')
+        }
+    })
+}
+
+test('reconnect discards the old created preview and discovers targets again', () => {
+    const { move, sent, targets, reply } = setup()
+    targets()
+    move.resolveCreation(move.beginCreation(), 'created')
+    const found = { phase: 'targets', source_id: 'src', target_ids: ['created'] }
+    reply(found)
+    const stale = sent.at(-1)
+    move.disconnect()
+    move.reconnect()
+    assert.equal(sent.at(-1).type, 'session_move_targets')
+    reply(previewFrame({ destination_id: 'created' }), stale)
+    assert.equal(move.canSubmit, false)
+    reply(found)
+    assert.equal(sent.length, 5)
+    assert.equal(sent.at(-1).type, 'session_move_preview')
+    assert.equal(sent.at(-1).destination_id, 'created')
+})
+
+test('a newer child supersedes unresolved creation without reusing its token or lookup', () => {
+    const { move, sent, reply, targets } = setup()
+    targets()
+    const first = move.beginCreation()
+    move.resolveCreation(first, 'first')
+    const stale = sent.at(-1)
+    const second = move.beginCreation()
+    assert.ok(second)
+    assert.notEqual(second, first)
+    move.cancelCreation(first)
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['first'] }, stale)
+    assert.equal(move.state.creationToken, second)
+    assert.equal(move.state.destination, '')
+    assert.equal(sent.length, 2)
+    move.resolveCreation(second, 'second')
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['first', 'second'] })
+    assert.equal(sent.length, 4)
+    assert.equal(sent.at(-1).type, 'session_move_preview')
+    assert.equal(sent.at(-1).destination_id, 'second')
+})
+
+test('held sends remain available during creation validation and keep their request ownership', () => {
+    const { move, sent, reply, held } = setup()
+    move.open(session)
+    const ticket = { ticket_id: 'held', request_id: 'original', origin: 'browser' }
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['b'], held_sends: [ticket] })
+    move.resolveCreation(move.beginCreation(), 'created')
+    const validation = sent.at(-1)
+    assert.deepEqual(move.state.held, [ticket])
+    move.releaseSend('held', 'src')
+    const release = sent.at(-1)
+    assert.equal(release.type, 'session_move_release_send')
+    assert.equal(move.beginCreation(), null)
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['created'], held_sends: [ticket] }, validation)
+    const preview = sent.at(-1)
+    assert.equal(preview.type, 'session_move_preview')
+    reply(previewFrame({ destination_id: 'created' }), preview)
+    assert.equal(move.canSubmit, false)
+    reply({ phase: 'released', held_sends: [] }, release)
+    assert.deepEqual(move.state.held, [])
+    assert.deepEqual(held.at(-1), ['s', []])
+    assert.equal(move.canSubmit, true)
+    assert.equal(sent.length, 4)
+})
+
+test('cancelled child keeps a ready trust draft while a held send release settles', () => {
+    const { move, sent, reply, preview } = setup()
+    const ticket = { ticket_id: 'held', request_id: 'original', origin: 'browser' }
+    move.open(session)
+    reply({ phase: 'targets', source_id: 'src', target_ids: ['a'], held_sends: [ticket] })
+    preview({ allows_edit: true })
+    move.state.choice = 'untrusted'
+    move.state.propagation = true
+    const token = move.beginCreation()
+    assert.ok(token)
+    move.releaseSend('held', 'src')
+    const release = sent.at(-1)
+    move.cancelCreation(token)
+    reply({ phase: 'released', held_sends: [] }, release)
+    move.resolveCreation(token, 'late')
+    assert.equal(move.state.destination, 'a')
+    assert.equal(move.state.preview.preview_id, 'p')
+    assert.equal(move.state.choice, 'untrusted')
+    assert.equal(move.state.propagation, true)
+    assert.equal(move.canSubmit, true)
+    assert.equal(sent.length, 3)
+})
+
+test('superseded creation targets can recover a move after an alternative preview was requested', () => {
+    const { move, sent, reply, targets } = setup()
+    targets()
+    move.resolveCreation(move.beginCreation(), 'created')
+    const superseded = sent.at(-1)
+    move.selectDestination('b')
+    const alternative = sent.at(-1)
+    const awaiting = { phase: 'awaiting_observation', destination_id: 'src', can_reconcile: true,
+        reconciliation_id: 'superseded-offer' }
+    reply(awaiting, superseded)
+    const recovery = sent.at(-1)
+    assert.equal(recovery.type, 'session_move_targets')
+    assert.notEqual(recovery.request_id, superseded.request_id)
+    assert.equal(move.state.phase, 'checking')
+    assert.equal(move.canSubmit, false)
+    move.selectDestination('a')
+    reply(previewFrame({ destination_id: 'b' }), alternative)
+    reply(awaiting, superseded)
+    assert.equal(move.state.destination, '')
+    assert.equal(move.state.preview, null)
+    assert.equal(move.canSubmit, false)
+    assert.equal(sent.length, 4)
+    reply({ ...awaiting, reconciliation_id: 'fresh-offer' }, recovery)
+    assert.equal(move.state.phase, 'awaiting_observation')
+    assert.equal(move.state.progress.reconciliation_id, 'fresh-offer')
+    assert.equal(move.canSubmit, true)
+    assert.equal(sent.length, 4)
+})
+
+for (const transition of ['row source change', 'targets source change', 'dismissal', 'disconnect']) {
+    test(`superseded creation recovery cannot outlive ${transition}`, () => {
+        const { move, sent, reply, targets } = setup()
+        targets()
+        move.resolveCreation(move.beginCreation(), 'created')
+        const superseded = sent.at(-1)
+        move.selectDestination('b')
+        if (transition === 'row source change') move.rowChanged('other')
+        if (transition === 'targets source change') {
+            move.refresh()
+            reply({ phase: 'targets', source_id: 'other', target_ids: ['b'] })
+        }
+        if (transition === 'dismissal') {
+            move.dismiss()
+            move.open(session)
+        }
+        if (transition === 'disconnect') move.reconnect()
+        const current = sent.at(-1)
+        reply({ phase: 'awaiting_observation', destination_id: 'src', can_reconcile: true }, superseded)
+        assert.equal(sent.length, 4)
+        assert.equal(move.state.phase, transition === 'targets source change' ? 'choosing' : 'loading')
+        assert.equal(sent.at(-1), current)
+    })
+}

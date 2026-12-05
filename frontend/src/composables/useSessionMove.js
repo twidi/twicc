@@ -1,22 +1,31 @@
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { generateUUID } from '../utils/crypto.js'
 
 const storageKey = 'twicc.sessionMoves'
+const maxCreatedTargetsRequests = 16
 const recoveryError = { ui_message: { key: 'backend.sessionMove.recovery' } }
 const changedError = { ui_message: { key: 'backend.sessionMove.changed' } }
 const offlineError = { ui_message: { key: 'session.move.offline' } }
+const invalidTargetError = { ui_message: { key: 'backend.sessionMove.target' } }
+const unavailableSessionCodes = new Set([
+    'session_not_found', 'session_subagent', 'session_unavailable', 'session_stale',
+    'session_hybrid', 'provider_unsupported', 'provider_disabled',
+])
 
 function initialState() {
     return {
         session: null, visible: false, phase: '', source: '', destination: '', targets: [],
         preview: null, progress: null, challenge: null, error: null, choice: 'inherit',
         propagation: false, held: [], releasing: '', owner: false, cancelling: false,
+        invocationId: null, creationToken: null, pendingCreatedId: null, retryableCreatedId: null,
+        hasTargetDiscovery: false, worktreeParentIds: [],
     }
 }
 
 /** One controller per tab. Lookups are connection-bound. Operation receipts survive a reload. */
 export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onReleased, isEligible = () => true }) {
     const state = reactive(initialState())
+    const connected = ref(true)
     let receipts = []
     try {
         const saved = JSON.parse(storage.getItem(storageKey))
@@ -24,6 +33,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     } catch { /* An unavailable store also prevents submission below. */ }
     const owned = new Set()
     const releases = new Map()
+    // Superseded creation lookups can still report a move that needs recovery.
+    const createdTargetsRequests = new Set()
     let lookup = ''
     const current = (sessionId = state.session?.id) => receipts.findLast(record => record.session_id === sessionId)
 
@@ -39,31 +50,121 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     }
     function transmit(action, fields, requestId = generateUUID(), sessionId = state.session.id) {
         const sent = send({ type: 'session_move_' + action, session_id: sessionId, request_id: requestId, ...fields })
-        if (!sent && state.visible && state.session.id === sessionId) state.error = offlineError
+        if (!sent && state.visible && state.session.id === sessionId) {
+            retireDiscovery()
+            state.error = offlineError
+        }
         return sent
     }
-    function fetchTargets() {
-        state.phase = 'loading'
+    function fetchTargets(phase = 'loading') {
+        state.phase = phase
         state.preview = null
         state.progress = null
-        state.held = []
+        if (state.pendingCreatedId) state.retryableCreatedId = null
+        else state.held = []
         if (state.challenge?.challenge_id) state.challenge = null
-        lookup = generateUUID()
-        if (!transmit('targets', {}, lookup)) state.phase = 'unavailable'
+        const requestId = lookup = generateUUID()
+        if (state.pendingCreatedId) {
+            createdTargetsRequests.add(requestId)
+            if (createdTargetsRequests.size > maxCreatedTargetsRequests) {
+                createdTargetsRequests.delete(createdTargetsRequests.values().next().value)
+            }
+        }
+        if (!transmit('targets', {}, requestId)) {
+            createdTargetsRequests.delete(requestId)
+            if (state.pendingCreatedId) failCreatedDestination(state.error)
+            else state.phase = 'unavailable'
+        }
     }
     function fetchPreview() {
         state.phase = 'previewing'
         state.preview = null
         lookup = generateUUID()
-        if (!transmit('preview', { destination_id: state.destination }, lookup)) state.phase = 'unavailable'
+        if (!transmit('preview', { destination_id: state.destination }, lookup)) {
+            if (state.pendingCreatedId) failCreatedDestination(state.error)
+            else state.phase = 'unavailable'
+        }
+    }
+    function retireDiscovery() {
+        state.hasTargetDiscovery = false
+        state.worktreeParentIds = []
+    }
+    function clearCreationIntent() {
+        state.creationToken = null
+        if (state.pendingCreatedId) {
+            lookup = ''
+            state.destination = ''
+            state.preview = null
+            if (['loading', 'previewing'].includes(state.phase)) state.phase = 'choosing'
+        }
+        state.pendingCreatedId = state.retryableCreatedId = null
+    }
+    function invalidateCreation() {
+        createdTargetsRequests.clear()
+        clearCreationIntent()
+        retireDiscovery()
+        if (state.phase === 'loading') {
+            lookup = ''
+            state.phase = 'unavailable'
+        }
+    }
+    function handleUnavailableSession(code) {
+        if (!unavailableSessionCodes.has(code) && code !== 'source_changed') return false
+        invalidateCreation()
+        lookup = ''
+        state.destination = ''
+        state.challenge = state.preview = null
+        state.phase = 'unavailable'
+        return true
+    }
+    const canCreateDestination = computed(() => state.visible && connected.value && state.hasTargetDiscovery &&
+        !state.releasing && !current() && ['choosing', 'previewing', 'ready', 'loading', 'unavailable'].includes(state.phase))
+    const canRetryCreatedDestination = computed(() => state.visible && connected.value && !!state.retryableCreatedId &&
+        !state.creationToken && !state.releasing && !current())
+    function beginCreation() {
+        if (!canCreateDestination.value) return null
+        if (state.pendingCreatedId) state.error = null
+        clearCreationIntent()
+        state.creationToken = generateUUID()
+        return state.creationToken
+    }
+    function cancelCreation(token) {
+        if (token && token === state.creationToken) state.creationToken = null
+    }
+    function failCreatedDestination(error) {
+        lookup = ''
+        state.destination = ''
+        state.preview = null
+        state.error = error
+        state.retryableCreatedId = state.pendingCreatedId
+        state.phase = 'unavailable'
+    }
+    function validateCreatedDestination() {
+        state.destination = lookup = ''
+        state.challenge = state.preview = null
+        state.error = connected.value ? null : offlineError
+        if (connected.value) fetchTargets()
+    }
+    function resolveCreation(token, projectId) {
+        if (!token || token !== state.creationToken) return
+        state.creationToken = null
+        if (!projectId) return
+        state.pendingCreatedId = projectId
+        validateCreatedDestination()
+    }
+    function retryCreatedDestination() {
+        if (canRetryCreatedDestination.value) validateCreatedDestination()
     }
     function chooseAnother() {
+        clearCreationIntent()
         state.destination = ''
         state.challenge = state.error = null
         fetchTargets()
     }
     function selectDestination(id) {
-        if (current() || state.releasing || !state.targets.includes(id) || !isEligible(id)) return
+        if (current() || state.releasing || ['checking', 'awaiting_observation'].includes(state.phase) ||
+            !state.targets.includes(id) || !isEligible(id)) return
+        clearCreationIntent()
         state.destination = id
         state.challenge = null
         state.error = null
@@ -75,6 +176,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             return
         }
         if (state.visible && state.session.id === record.session_id) {
+            invalidateCreation()
+            lookup = ''
             state.phase = 'checking'
             state.preview = state.progress = null
             state.destination = record.destination_id
@@ -87,13 +190,18 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         // A status lookup can restore this socket's native trust challenge.
         // Its fresh preview needs the previous picker options to offer alternatives.
         const targets = state.session?.id === session.id && current(session.id) ? state.targets : []
-        Object.assign(state, initialState(), { visible: true, session, source: session.project_id, targets })
+        Object.assign(state, initialState(), {
+            visible: true, invocationId: generateUUID(), session, source: session.project_id, targets,
+        })
         lookup = ''
         if (current()) checkStatus()
         else fetchTargets()
     }
     function disconnect() {
         // A new connection can subscribe to progress, but cannot cancel another connection's wait.
+        connected.value = false
+        createdTargetsRequests.clear()
+        retireDiscovery()
         owned.clear()
         releases.clear()
         state.owner = state.cancelling = false
@@ -106,6 +214,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     }
     function reconnect() {
         disconnect()
+        connected.value = true
         for (const id of new Set(receipts.map(record => record.session_id))) {
             if (!state.visible || id !== state.session.id) checkStatus(current(id))
         }
@@ -113,11 +222,13 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             state.error = null
             // The socket stores one policy offer. Request the visible session last.
             if (current()) checkStatus()
+            else if (state.pendingCreatedId) validateCreatedDestination()
             else fetchTargets()
         }
     }
     function rowChanged(projectId) {
         if (!projectId || !state.visible || projectId === state.source) return
+        invalidateCreation()
         if (current()) {
             state.source = projectId
             if (state.phase === 'awaiting_observation' && state.progress?.settled) checkStatus()
@@ -127,7 +238,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state.destination = ''
         state.challenge = null
         state.error = changedError
-        fetchTargets()
+        if (connected.value) fetchTargets()
     }
     function destinationChanged() {
         if (!state.visible || !['ready', 'previewing'].includes(state.phase)) return
@@ -159,7 +270,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         return preview.provider === 'claude_code' ? 'requiresTrust' : 'leaveTrusted'
     })
     const canSubmit = computed(() => {
-        if (!state.visible || state.releasing || state.cancelling) return false
+        if (!state.visible || state.releasing || state.cancelling || state.creationToken) return false
         if (state.phase === 'awaiting_observation') return !!state.progress?.can_reconcile
         const preview = state.preview
         if (state.phase !== 'ready' || !preview || !isEligible(state.destination)) return false
@@ -193,6 +304,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             return
         }
         owned.add(record.request_id)
+        invalidateCreation()
         state.owner = true
         state.phase = 'starting'
         state.error = state.challenge = state.progress = null
@@ -200,7 +312,9 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         lookup = ''
     }
     function dismiss() {
+        invalidateCreation()
         state.visible = false
+        state.invocationId = null
         state.phase = ''
         state.progress = null
         state.challenge = null
@@ -247,32 +361,63 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             if (frame.phase === 'released') applyHeld(frame)
             else {
                 state.error = frame
-                fetchTargets()
+                if (!handleUnavailableSession(frame.code)) fetchTargets()
             }
+            return
+        }
+        const createdTargets = active && createdTargetsRequests.delete(frame.request_id)
+        if (createdTargets && frame.request_id !== lookup && frame.phase === 'awaiting_observation') {
+            invalidateCreation()
+            state.destination = ''
+            state.error = state.challenge = null
+            // A superseding preview can clear the first socket policy offer.
+            fetchTargets('checking')
             return
         }
         if (active && frame.request_id === lookup) {
             if (frame.phase === 'targets') {
+                lookup = ''
                 applyHeld(frame)
                 if (state.source !== frame.source_id) {
+                    invalidateCreation()
                     state.destination = ''
                     state.error = changedError
                 }
                 state.source = frame.source_id
                 onSource?.(frame.session_id, frame.source_id)
                 state.targets = frame.target_ids
+                state.worktreeParentIds = frame.worktree_parent_ids ?? []
+                state.hasTargetDiscovery = true
                 state.phase = 'choosing'
-                if (state.targets.includes(state.destination) && isEligible(state.destination)) fetchPreview()
+                if (state.pendingCreatedId) {
+                    const id = state.pendingCreatedId
+                    if (state.targets.includes(id) && isEligible(id)) {
+                        state.destination = id
+                        fetchPreview()
+                    } else failCreatedDestination(invalidTargetError)
+                } else if (state.targets.includes(state.destination) && isEligible(state.destination)) fetchPreview()
                 else state.destination = ''
             } else if (frame.phase === 'awaiting_observation') {
+                invalidateCreation()
+                lookup = ''
+                applyHeld(frame)
                 state.phase = frame.phase
                 state.source = state.destination = frame.destination_id
                 state.progress = frame
                 onSource?.(frame.session_id, frame.destination_id)
-            } else if (frame.phase === 'preview') setPreview(frame)
-            else if (frame.phase === 'failed') {
+            } else if (frame.phase === 'preview' && state.phase === 'previewing') {
+                if (state.pendingCreatedId && frame.source_id === state.source &&
+                    frame.destination_id === state.pendingCreatedId && !isEligible(frame.destination_id)) {
+                    failCreatedDestination(invalidTargetError)
+                } else {
+                    setPreview(frame)
+                    if (state.phase === 'ready') state.pendingCreatedId = state.retryableCreatedId = null
+                }
+            } else if (frame.phase === 'failed') {
                 state.error = frame
-                if (frame.code === 'invalid_target') {
+                if (handleUnavailableSession(frame.code)) return
+                if (state.pendingCreatedId) failCreatedDestination(frame)
+                else if (frame.code === 'invalid_target') {
                     state.destination = ''
                     fetchTargets()
                 } else state.phase = 'unavailable'
@@ -282,6 +427,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         const record = current(frame.session_id)
         if (!record || frame.request_id !== record.request_id || (frame.destination_id && frame.destination_id !== record.destination_id)) return
         applyHeld(frame)
+        if (active) invalidateCreation()
         if (frame.phase === 'succeeded') {
             persist(receipts.filter(item => item.session_id !== frame.session_id))
             owned.delete(record.request_id)
@@ -336,6 +482,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         } else fetchTargets()
     }
 
-    return reactive({ state, showTrustFields, trustNotice, canSubmit, open, selectDestination, submit, cancel, receiveMoveResult,
-        dismiss, checkStatus, disconnect, reconnect, rowChanged, destinationChanged, releaseSend, chooseAnother, refresh: fetchTargets })
+    return reactive({
+        state, showTrustFields, trustNotice, canSubmit, canCreateDestination, canRetryCreatedDestination,
+        open, selectDestination, submit, cancel, receiveMoveResult, dismiss, checkStatus, disconnect, reconnect,
+        rowChanged, destinationChanged, releaseSend, chooseAnother, refresh: () => fetchTargets(),
+        beginCreation, cancelCreation, resolveCreation, retryCreatedDestination, invalidateCreation,
+    })
 }
