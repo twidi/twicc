@@ -86,7 +86,8 @@ test('worktree validation and backend failures preserve their different display 
     const composer = createAppI18n().global
     const state = {
         errorMessage: ref(''), isCreating: ref(false), trimmedBranch: ref(''), localPath: ref('/worktree'),
-        branchIsNew: ref(false), parentProject: ref({ id: 'project' }),
+        branchIsNew: ref(false), parentProject: ref({ id: 'project' }), isMove: ref(false),
+        currentMoveOpening: () => () => true,
         apiFetch: async () => ({ ok: false, json: async () => ({ error: 'Provider error: create_goal' }) }),
     }
     const create = handler(path, 'handleCreate', state)

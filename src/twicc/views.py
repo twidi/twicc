@@ -613,7 +613,7 @@ _WORKTREE_ERROR_STATUS: dict[str, int] = {
 }
 
 
-def _serialize_worktrees(repo_root: str) -> list[dict]:
+def _serialize_worktrees(repo_root: str, targets=None) -> list[dict]:
     """Build the enriched worktree list for ``GET .../worktrees/``.
 
     Lists every linked worktree of ``repo_root`` (the main checkout itself
@@ -624,11 +624,15 @@ def _serialize_worktrees(repo_root: str) -> list[dict]:
     shown disabled in the UI), ``committed_at`` (timestamp of the worktree's
     HEAD commit, 0 if unknown), and the TwiCC project link if one already
     exists (``project_id`` / ``sessions_count`` / ``archived``). Sorted
-    usable-first, then most recently committed first, then by path. Sync (subprocess + filesystem
-    + DB reads) — call via ``sync_to_async``.
+    usable-first, then most recently committed first, then by path. With move
+    targets, keep Git's order and include only available destinations. Sync
+    (subprocess + filesystem + DB reads) — call via ``sync_to_async``.
     """
     from twicc.git import get_commit_timestamp, list_worktrees, resolve_worktree_main_repo
 
+    from twicc.core.services.worktree_creation import MoveTargetError, MoveWorktreeRegistrations
+
+    registrations = MoveWorktreeRegistrations(targets) if targets else None
     main_root = resolve_worktree_main_repo(repo_root) or repo_root
     main_root_real = os.path.realpath(main_root)
 
@@ -643,12 +647,28 @@ def _serialize_worktrees(repo_root: str) -> list[dict]:
             relative = wt.path
         exists = os.path.isdir(wt_real)
         usable = exists and not wt.is_prunable and not wt.is_bare
-        proj = (
-            Project.objects.filter(id=path_to_project_id(wt_real))
-            .only("id", "sessions_count", "archived")
-            .first()
-        )
+        move_fields = {}
+        if registrations is not None:
+            if not usable:
+                continue
+            try:
+                registration_id, proj = registrations.destination(wt_real)
+            except MoveTargetError:
+                continue
+            ordinary_id = path_to_project_id(wt_real)
+            ordinary_project = registrations.by_id.get(ordinary_id)
+            move_fields = {
+                "canonical_path": wt_real,
+                "registration_id": registration_id,
+                "ordinary_registration_id": ordinary_id,
+                "ordinary_registered_directory": ordinary_project.directory if ordinary_project else None,
+                "destination_id": proj.id if proj else None,
+                "registered_directory": proj.directory if proj else None,
+            }
+        else:
+            proj = Project.objects.filter(id=path_to_project_id(wt_real)).only("id", "sessions_count", "archived").first()
         out.append({
+            **move_fields,
             "path": wt.path,
             "relative_path": relative,
             "branch": wt.branch,
@@ -664,7 +684,8 @@ def _serialize_worktrees(repo_root: str) -> list[dict]:
             "archived": bool(proj.archived) if proj else False,
         })
 
-    out.sort(key=lambda w: (not w["usable"], -w["committed_at"], w["path"]))
+    if registrations is None:
+        out.sort(key=lambda w: (not w["usable"], -w["committed_at"], w["path"]))
     return out
 
 
@@ -678,6 +699,20 @@ async def _resolve_repo_root(project) -> str | None:
         git = await sync_to_async(resolve_git_from_path)(project.directory, use_cache=False)
         repo_root = git[0] if git else None
     return repo_root
+
+
+async def _worktree_move_request(data, project_id):
+    from twicc.core.services.worktree_creation import MoveTargetError, move_worktree_targets
+
+    if "move_session_id" not in data:
+        return None, None
+    try:
+        session_id = data["move_session_id"]
+        targets = await move_worktree_targets(session_id, project_id)
+        return targets, None
+    except MoveTargetError:
+        return None, JsonResponse(ui_error("This worktree is no longer an available move destination.",
+                                           "backend.worktrees.move_conflict"), status=409)
 
 
 async def project_worktrees(request, project_id):
@@ -698,6 +733,9 @@ async def project_worktrees(request, project_id):
     flow uses — and serialises the new worktree project (201).
     """
     if request.method == "GET":
+        targets, error = await _worktree_move_request(request.GET, project_id)
+        if error is not None:
+            return error
         try:
             project = await Project.objects.aget(id=project_id)
         except Project.DoesNotExist:
@@ -705,20 +743,24 @@ async def project_worktrees(request, project_id):
         repo_root = await _resolve_repo_root(project)
         if not repo_root:
             return JsonResponse(ui_error("Project is not a Git repository", 'backend.projects.not_git_repository'), status=400)
-        worktrees = await sync_to_async(_serialize_worktrees)(repo_root)
+        worktrees = await sync_to_async(_serialize_worktrees)(repo_root, targets)
         return JsonResponse({"worktrees": worktrees})
 
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
 
-    from twicc.core.services.worktree_creation import create_worktree_from_source
+    from twicc.core.services.worktree_creation import MoveWorktreeContext, create_worktree_from_source
 
     try:
         data = orjson.loads(request.body)
     except orjson.JSONDecodeError:
         return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
 
+    targets, error = await _worktree_move_request(data, project_id)
+    if error is not None:
+        return error
     result = await create_worktree_from_source(
+        move_context=MoveWorktreeContext(data["move_session_id"], targets.source_id, targets.provider) if targets else None,
         source_project_id=project_id,
         path=data.get("path") or "",
         branch=data.get("branch") or "",
@@ -744,7 +786,7 @@ async def project_worktree_adopt(request, project_id):
     serialises the project (201). Idempotent: an already-registered worktree
     is returned as-is.
     """
-    from twicc.core.services.worktree_creation import adopt_existing_worktree
+    from twicc.core.services.worktree_creation import MoveWorktreeContext, adopt_existing_worktree
 
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
@@ -753,7 +795,11 @@ async def project_worktree_adopt(request, project_id):
     except orjson.JSONDecodeError:
         return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
 
+    targets, error = await _worktree_move_request(data, project_id)
+    if error is not None:
+        return error
     result = await adopt_existing_worktree(
+        move_context=MoveWorktreeContext(data["move_session_id"], targets.source_id, targets.provider) if targets else None,
         source_project_id=project_id,
         path=data.get("path") or "",
     )

@@ -9,7 +9,7 @@ const { t } = useI18n()
 // A single mounted instance serves every project row: the parent project is
 // passed to open(project), not as a prop. Emits `resolved` with the worktree's
 // project (created, adopted, or already-known) — the caller opens the session.
-import { ref, computed, watch, nextTick, useId } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount, useId } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useHelpStore } from '../../stores/help'
@@ -19,6 +19,19 @@ import DirectoryPickerPopup from '../files/DirectoryPickerPopup.vue'
 import ProjectBadge from './ProjectBadge.vue'
 import TabBar from '../ui/TabBar.vue'
 import FilterableSelect from '../ui/FilterableSelect.vue'
+
+const props = defineProps({
+    moveSessionId: { type: String, default: null },
+    canUseDiskWorktree: { type: Function, default: null },
+})
+const isMove = computed(() => !!props.moveSessionId)
+let moveOpening = 0
+
+function currentMoveOpening() {
+    const opening = moveOpening
+    const sessionId = props.moveSessionId
+    return () => !sessionId || (moveOpening === opening && props.moveSessionId === sessionId)
+}
 
 const emit = defineEmits(['resolved'])
 
@@ -49,7 +62,11 @@ const worktrees = ref([]) // enriched entries from GET .../worktrees/
 const worktreesLoaded = ref(false) // fetched once per open (lazy, on first show)
 const loadingWorktrees = ref(false)
 const existingError = ref('')
-const selectedWorktree = ref(null)
+const selectedPath = ref('')
+const visibleWorktrees = computed(() => isMove.value
+    ? worktrees.value.map(resolveMoveWorktree).filter(Boolean)
+    : worktrees.value)
+const selectedWorktree = computed(() => visibleWorktrees.value.find(wt => wt.path === selectedPath.value))
 const isOpening = ref(false)
 
 // --- Path auto-fill -----------------------------------------------------------
@@ -154,6 +171,12 @@ function handleDialogShow(e) {
     syncFormState()
 }
 
+function invalidateMoveOpening() {
+    if (isMove.value) moveOpening++
+}
+
+onBeforeUnmount(invalidateMoveOpening)
+
 function handleDialogAfterShow(e) {
     if (e.target !== dialogRef.value) return
     if (activeTab.value === 'new') branchInputRef.value?.focus()
@@ -194,33 +217,40 @@ async function fetchBranches() {
     branches.value = Array.isArray(data.branches) ? data.branches : []
 }
 
-async function fetchWorktrees() {
+async function fetchWorktrees({ preserveError = false } = {}) {
     const projectId = parentProject.value?.id
     if (!projectId) return
+    const moveSessionId = props.moveSessionId
+    const search = moveSessionId ? `?${new URLSearchParams({ move_session_id: moveSessionId })}` : ''
+    const isCurrentMoveOpening = currentMoveOpening()
+    const isCurrent = () => isCurrentMoveOpening() && parentProject.value?.id === projectId
     loadingWorktrees.value = true
-    existingError.value = ''
+    if (!preserveError) existingError.value = ''
     worktrees.value = []
-    selectedWorktree.value = null
+    selectedPath.value = ''
     let response
     try {
-        response = await apiFetch(`/api/projects/${projectId}/worktrees/`)
+        response = await apiFetch(`/api/projects/${projectId}/worktrees/${search}`)
     } catch (error) {
-        if (parentProject.value?.id === projectId) {
-            existingError.value = localUiMessage('project.worktrees.loadFailed')
+        if (isCurrent()) {
+            if (!preserveError) existingError.value = localUiMessage('project.worktrees.loadFailed')
             loadingWorktrees.value = false
         }
         return
     }
     // Drop a stale response (dialog reopened for another project mid-flight).
-    if (parentProject.value?.id !== projectId) return
+    if (!isCurrent()) return
     if (!response.ok) {
         const data = await response.json().catch(() => ({}))
-        existingError.value = remoteUiMessage(data, data.error || localUiMessage('project.worktrees.loadFailed'))
+        if (!isCurrent()) return
+        if (!preserveError) {
+            existingError.value = remoteUiMessage(data, data.error || localUiMessage('project.worktrees.loadFailed'))
+        }
         loadingWorktrees.value = false
         return
     }
     const data = await response.json()
-    if (parentProject.value?.id !== projectId) return
+    if (!isCurrent()) return
     worktrees.value = Array.isArray(data.worktrees) ? data.worktrees : []
     loadingWorktrees.value = false
 }
@@ -242,14 +272,17 @@ function resolveInitialWorktreePath(project) {
  * of, or whose existing worktrees to pick from). Always lands on the New tab.
  */
 function open(project) {
+    moveOpening++
     parentProject.value = project
     // First time the user opens the worktree dialog, surface the worktree
     // help (with the dismiss switch) over it. No-ops once seen.
-    helpStore.maybeAutoShow('worktrees', {
-        platform: settingsStore._isTouchDevice ? 'mobile' : 'desktop',
-        os: settingsStore.os,
-        enabledProviders: settingsStore.enabledProviders,
-    })
+    if (!isMove.value) {
+        helpStore.maybeAutoShow('worktrees', {
+            platform: settingsStore._isTouchDevice ? 'mobile' : 'desktop',
+            os: settingsStore.os,
+            enabledProviders: settingsStore.enabledProviders,
+        })
+    }
     activeTab.value = 'new'
     // New tab
     localBranch.value = ''
@@ -267,7 +300,7 @@ function open(project) {
     worktreesLoaded.value = false
     loadingWorktrees.value = false
     existingError.value = ''
-    selectedWorktree.value = null
+    selectedPath.value = ''
     isOpening.value = false
     syncFormState()
     fetchBranches()
@@ -277,6 +310,7 @@ function open(project) {
 }
 
 function close() {
+    invalidateMoveOpening()
     if (dialogRef.value) {
         dialogRef.value.open = false
     }
@@ -323,16 +357,13 @@ const startFromOptions = computed(() => [
 
 // Options of the "Existing worktree" picker, in the backend order.
 const worktreeOptions = computed(() =>
-    worktrees.value.map(wt => ({
+    visibleWorktrees.value.map(wt => ({
         value: wt.path,
         label: wt.branch || worktreeLeaf(wt),
         tag: optionTag(wt),
         disabled: !wt.usable,
     })),
 )
-
-// Display value bound to the select; empty when nothing is picked.
-const selectedPath = computed(() => selectedWorktree.value?.path || '')
 
 // Last path segment — the display name for a detached worktree (no branch).
 function worktreeLeaf(wt) {
@@ -349,8 +380,32 @@ function optionTag(wt) {
     return ''
 }
 
+function resolveMoveWorktree(wt) {
+    const sourceId = store.getSession(props.moveSessionId)?.project_id
+    if (!wt.usable || wt.archived || !sourceId) return null
+
+    const paths = [wt.path, wt.canonical_path, wt.registered_directory, wt.ordinary_registered_directory]
+        .filter(Boolean)
+    if (paths.includes(store.getProject(sourceId)?.directory)) return null
+
+    const id = wt.destination_id || wt.registration_id
+    const registered = store.getProject(id)
+    const ordinary = wt.ordinary_registration_id && store.getProject(wt.ordinary_registration_id)
+    if (id === sourceId || ordinary?.id === sourceId || registered?.archived) return null
+    if (ordinary && !paths.includes(ordinary.directory)) return null
+    if (registered && !paths.includes(registered.directory)) return null
+    if (!registered && (wt.destination_id || wt.project_id)) return null
+
+    if (!registered && Object.values(store.projects).some(project => paths.includes(project.directory))) {
+        return null
+    }
+
+    const row = { ...wt, destination_id: registered ? id : null }
+    return props.canUseDiskWorktree?.(row) ? row : null
+}
+
 function onSelectWorktree(path) {
-    selectedWorktree.value = worktrees.value.find(w => w.path === path) || null
+    selectedPath.value = visibleWorktrees.value.some(wt => wt.path === path) ? path : ''
 }
 
 async function handleCreate() {
@@ -367,10 +422,12 @@ async function handleCreate() {
         return
     }
 
+    const isCurrent = currentMoveOpening()
     isCreating.value = true
     errorMessage.value = ''
 
     const body = {
+        ...(isMove.value ? { move_session_id: props.moveSessionId } : {}),
         path,
         branch,
         // Never leak a previously selected start-from into an existing-branch
@@ -386,6 +443,7 @@ async function handleCreate() {
             body: JSON.stringify(body),
         })
     } catch (error) {
+        if (!isCurrent()) return
         errorMessage.value = localUiMessage('project.worktrees.networkError')
         isCreating.value = false
         return
@@ -393,6 +451,7 @@ async function handleCreate() {
 
     if (!response.ok) {
         const data = await response.json()
+        if (!isCurrent()) return
         errorMessage.value = remoteUiMessage(data, data.error || localUiMessage('project.worktrees.createFailed'))
         isCreating.value = false
         return
@@ -402,19 +461,24 @@ async function handleCreate() {
     // Required before emitting: the follow-up flow (trust gate, draft session
     // settings resolution) reads the project from the store; the later WS
     // broadcast is an idempotent upsert.
-    store.addProject(createdProject)
-    emit('resolved', createdProject)
+    if (isCurrent() || !store.getProject(createdProject.id)) store.addProject(createdProject)
+    if (!isCurrent()) return
     isCreating.value = false
-    close()
+    emit('resolved', createdProject)
+    if (isCurrent()) close()
 }
 
-// Open a session in the selected existing worktree. Adoption is idempotent on
-// the backend: whether the worktree is already a TwiCC project or brand new,
-// the endpoint returns its project (registering + linking it when needed), so
-// one path covers both. The caller then opens the session.
+// Move can use a project already registered and eligible. Ordinary session
+// creation adopts it so the backend can link it to the repo and unarchive it.
 async function handleOpenExisting() {
     const wt = selectedWorktree.value
     if (!wt || isOpening.value) return
+    const isCurrent = currentMoveOpening()
+    if (isMove.value && wt.destination_id) {
+        emit('resolved', store.getProject(wt.destination_id))
+        if (isCurrent()) close()
+        return
+    }
 
     isOpening.value = true
     existingError.value = ''
@@ -424,9 +488,13 @@ async function handleOpenExisting() {
         response = await apiFetch(`/api/projects/${parentProject.value.id}/worktrees/adopt/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: wt.path }),
+            body: JSON.stringify({
+                path: wt.path,
+                ...(isMove.value ? { move_session_id: props.moveSessionId } : {}),
+            }),
         })
     } catch (error) {
+        if (!isCurrent()) return
         existingError.value = localUiMessage('project.worktrees.networkError')
         isOpening.value = false
         return
@@ -434,16 +502,19 @@ async function handleOpenExisting() {
 
     if (!response.ok) {
         const data = await response.json().catch(() => ({}))
+        if (!isCurrent()) return
         existingError.value = remoteUiMessage(data, data.error || localUiMessage('project.worktrees.openFailed'))
-        isOpening.value = false
+        if (isMove.value && response.status === 409) await fetchWorktrees({ preserveError: true })
+        if (isCurrent()) isOpening.value = false
         return
     }
 
     const project = await response.json()
-    store.addProject(project)
-    emit('resolved', project)
+    if (isCurrent() || !store.getProject(project.id)) store.addProject(project)
+    if (!isCurrent()) return
     isOpening.value = false
-    close()
+    emit('resolved', project)
+    if (isCurrent()) close()
 }
 
 defineExpose({
@@ -453,7 +524,7 @@ defineExpose({
 </script>
 
 <template>
-    <wa-dialog ref="dialogRef" :label="$t('project.worktrees.title')" class="worktree-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow">
+    <wa-dialog ref="dialogRef" :label="$t('project.worktrees.title')" class="worktree-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow" @wa-hide.self="invalidateMoveOpening">
         <!-- Header: title with the parent project's badge pinned to the right,
              then the action description as a larger subtitle underneath. The
              badge gives the project context at a glance (same treatment as
@@ -467,7 +538,7 @@ defineExpose({
                     class="dialog-title-badge"
                 />
             </div>
-            <span class="dialog-title-subtitle">{{ $t('project.worktrees.description') }}</span>
+            <span class="dialog-title-subtitle">{{ $t(isMove ? 'project.worktrees.moveDescription' : 'project.worktrees.description') }}</span>
         </div>
 
         <TabBar :active="activeTab" @wa-tab-show="onTabShow" class="worktree-tabs">
@@ -567,10 +638,11 @@ defineExpose({
                     </div>
 
                     <template v-else>
-                        <div v-if="worktrees.length" class="form-group">
-                            <div class="form-hint">{{ $t('project.worktrees.existingHint') }}</div>
+                        <div v-if="visibleWorktrees.length" class="form-group">
+                            <div class="form-hint">{{ $t(isMove ? 'project.worktrees.moveExistingHint' : 'project.worktrees.existingHint') }}</div>
                             <FilterableSelect
-                                :model-value="selectedPath"
+                                :model-value="selectedWorktree?.path || ''"
+                                :label="$t('project.worktrees.selectPlaceholder')"
                                 :options="worktreeOptions"
                                 :placeholder="$t('project.worktrees.selectPlaceholder')"
                                 @update:model-value="onSelectWorktree"
@@ -578,7 +650,7 @@ defineExpose({
                             <div v-if="selectedWorktree" class="form-hint worktree-path-hint">{{ selectedWorktree.path }}</div>
                         </div>
                         <div v-else-if="!existingError" class="existing-empty">
-                            {{ $t('project.worktrees.noExisting') }}
+                            {{ $t(isMove ? 'project.worktrees.moveEmpty' : 'project.worktrees.noExisting') }}
                         </div>
                     </template>
 
@@ -601,7 +673,7 @@ defineExpose({
                 :loading="isCreating"
                 :disabled="isCreating"
             >
-                {{ $t('project.worktrees.create') }}
+                {{ $t(isMove ? 'project.worktrees.moveCreate' : 'project.worktrees.create') }}
             </wa-button>
             <wa-button
                 v-else
@@ -610,7 +682,7 @@ defineExpose({
                 :disabled="!selectedWorktree || isOpening"
                 @click="handleOpenExisting"
             >
-                {{ $t('project.worktrees.openSession') }}
+                {{ $t(isMove ? 'project.worktrees.moveSelect' : 'project.worktrees.openSession') }}
             </wa-button>
         </div>
     </wa-dialog>
