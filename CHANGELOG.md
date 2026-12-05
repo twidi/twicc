@@ -4,13 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). As a small deviation, each release opens with a one-line **Summary** recapping its highlights, and some entries include illustrative screenshots in nested sub-lists.
 
-## [Unreleased]
+## [1.98.0] - 2026-12-05
+
+### Summary
+
+- **v1.98.0: Speed & GPT-6.2** — a much faster and less resource-hungry TwiCC, OpenAI's new Astra and Sol models, a new chat scrolling, session grouping, moving sessions between projects, and approvals that no longer wait forever.
 
 ### Added
 
 - **GPT-6.2 Astra and Sol** — support for OpenAI's new Astra and Sol models, now the latest Astra and Sol (GPT-6 Astra and GPT-6.1 Sol remain selectable).
 - **Unanswered approvals** — In Claude Code bypass permissions (and now also in Codex YOLO mode), TwiCC answers a dangerous-action approval by itself when nobody does. In Settings → Providers, choose whether, after a configurable delay, it denies the request (default) or approves it, or whether it keeps waiting for you.
-- **Move sessions between projects** — Choose “Move to another project” in a session’s sidebar menu.
+- **Move sessions between projects** — Choose “Move to another project” in a session’s sidebar menu (also available from the CLI, MCP and RPC API).
 - **Session grouping** — With “Show sessions as a tree” enabled, drag one session onto another in the sidebar, even across projects.
 - **Chat scrolling** — A new experimental mode helps you follow replies as they come in. It leaves room below your message and brings each new part of the reply into view. It’s on by default. For now, you can switch back to the previous mode in Settings → Sessions.
 - **Question answers in the timeline** — When you answer an agent's question, the timeline and the chat now keep what you chose or typed for each question.
@@ -26,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Performance** — TwiCC is much faster and lighter: pages load quicker, the chat no longer stutters while agents work, and the server uses far less CPU (work started in v1.97.0).
+- **Performance** — TwiCC is much faster and less resource-hungry: pages load quicker, the chat no longer stutters while agents work, and the server uses far less CPU (work started in v1.97.0).
 - **Automatic titles** — You can now have new sessions titled automatically without their titles changing later: the title setting is split in two in Settings → Titles.
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
