@@ -15,6 +15,7 @@ import { useFocusRetry } from '../../composables/useFocusRetry'
 import MarkdownContent from '../ui/MarkdownContent.vue'
 import MermaidDiagram from '../ui/MermaidDiagram.vue'
 import JsonViewer from '../json/JsonViewer.vue'
+import TablePreview from '../table/TablePreview.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CodeEditor from '../editor/CodeEditor.vue'
 import DiffEditor from '../editor/DiffEditor.vue'
@@ -127,6 +128,7 @@ const responsiveButtonId = useId()
 const selectButtonId = useId()
 const mermaidPreviewButtonId = useId()
 const jsonPreviewButtonId = useId()
+const tablePreviewButtonId = useId()
 const viewInFilesButtonId = useId()
 const searchButtonId = useId()
 const editSwitchId = useId()
@@ -312,13 +314,24 @@ const jsonPreview = computed(() => {
     }
 })
 
+// --- Table preview state (.csv / .tsv / .tab / .psv) ---
+// The backend parses the file as saved on disk, so no diff mode, and a legacy
+// encoding the source editor rejects as binary still shows as a table.
+const isTableFile = computed(() => /\.(?:csv|tsv|tab|psv)$/i.test(props.filePath || ''))
+const showTablePreview = ref(false)
+// Which file the source fetch last completed for, and how many times: the table
+// mounts after it and reloads each time the file is read again.
+const loadedFilePath = ref(null)
+const contentRevision = ref(0)
+const isTablePreviewShown = computed(() => showTablePreview.value && isTableFile.value && !props.diffMode)
+
 // Whether any preview overlay (Markdown / SVG / HTML / Mermaid / JSON) is active.
 // A preview is a read-only rendering, so the editing affordances (Search,
 // Edit toggle, Save/Revert) are irrelevant and hidden while it's on; only the
 // preview "eye" stays reachable to toggle back to the source.
 const isPreviewing = computed(() =>
     showMarkdownPreview.value || showSvgPreview.value || showHtmlPreview.value || showMermaidPreview.value
-    || showJsonPreview.value
+    || showJsonPreview.value || showTablePreview.value
 )
 
 // --- Binary media (PDF / audio / video) — rendered straight from the raw
@@ -853,6 +866,8 @@ const showImagePreview = computed(() => {
 // Hidden for binary images (no useful controls for them).
 const showHeader = computed(() => {
     if (props.diffMode) return !!props.filePath
+    // Keep the table/source toggle even when the source cannot be displayed.
+    if (isTableFile.value) return true
     if (isBinary.value) return false
     // Binary media (PDF, audio, video) render as a player with no source view —
     // no toolbar, like a rendered image.
@@ -879,6 +894,8 @@ const showOverlay = computed(() => {
     // The HTML preview <iframe> loads independently of the source fetch; never
     // cover it with the source loading spinner / fetch error placeholder.
     if (showHtmlPreview.value && isHtmlFile.value) return false
+    // Same for the table preview, which loads and reports errors itself.
+    if (isTablePreviewShown.value) return false
     if (loading.value) return true
     if (error.value) return true
     if (isBinary.value && !imageSrc.value) return true  // non-image binary
@@ -916,6 +933,7 @@ const hasActivePreview = computed(() =>
     || (showHtmlPreview.value && isHtmlFile.value && !!htmlPreviewSrc.value && !props.diffMode)
     || (showMermaidPreview.value && isMermaidFile.value && !props.diffMode)
     || (showJsonPreview.value && isJsonFile.value)
+    || isTablePreviewShown.value
     || (isPdfFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isAudioFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isVideoFile.value && !!rawFileUrl.value && !props.diffMode),
@@ -928,6 +946,8 @@ function togglePreviewFullscreen() {
 // Escape exits full-window. Capture phase + stopPropagation so it unwraps the
 // overlay first, before any ancestor Escape handler (e.g. a dialog) reacts.
 function onPreviewFullscreenKeydown(event) {
+    // An open dialog (table row) takes Escape first.
+    if (event.composedPath().some((el) => el.tagName === 'WA-DIALOG')) return
     if (event.key === 'Escape') {
         event.stopPropagation()
         isPreviewFullscreen.value = false
@@ -982,15 +1002,19 @@ function scrollMarkdownToTop() {
     markdownScrollRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+function buildFileContentUrl(filePath) {
+    let url = `${resolvedApiPrefix.value}/file-content/?path=${encodeURIComponent(filePath)}`
+    if (props.rootRestriction) url += `&root=${encodeURIComponent(props.rootRestriction)}`
+    return url
+}
+
 /**
  * Check if a file is writable without fetching its content.
  * Used in diff mode where content comes from props....
  */
 async function checkWritable(filePath) {
     try {
-        let url = `${resolvedApiPrefix.value}/file-content/?path=${encodeURIComponent(filePath)}`
-        if (props.rootRestriction) url += `&root=${encodeURIComponent(props.rootRestriction)}`
-        const res = await apiFetch(url)
+        const res = await apiFetch(buildFileContentUrl(filePath))
         if (res.ok) {
             const data = await res.json()
             isWritable.value = !!data.writable
@@ -1036,9 +1060,7 @@ async function fetchFileContent(filePath, { isSwitch = false } = {}) {
     imageSrc.value = null
 
     try {
-        let url = `${resolvedApiPrefix.value}/file-content/?path=${encodeURIComponent(filePath)}`
-        if (props.rootRestriction) url += `&root=${encodeURIComponent(props.rootRestriction)}`
-        const res = await apiFetch(url)
+        const res = await apiFetch(buildFileContentUrl(filePath))
         const data = await res.json()
 
         if (!res.ok) {
@@ -1076,6 +1098,10 @@ async function fetchFileContent(filePath, { isSwitch = false } = {}) {
     } finally {
         loading.value = false
         switching.value = false
+        if (filePath === props.filePath) {
+            loadedFilePath.value = filePath
+            contentRevision.value++
+        }
     }
 }
 
@@ -1102,6 +1128,8 @@ watch(() => props.filePath, async (newPath) => {
     showHtmlPreview.value = previewOn && isHtmlFile.value
     showMermaidPreview.value = previewOn && isMermaidFile.value
     showJsonPreview.value = previewOn && isJsonFile.value
+    showTablePreview.value = previewOn && isTableFile.value && !props.diffMode
+    loadedFilePath.value = null
     jsonCollapsedPaths.value = new Set()
 
     // In diff mode, content is passed via props — don't fetch.
@@ -1145,6 +1173,7 @@ function setEditing(enabled) {
         showHtmlPreview.value = false      // exit HTML preview when entering edit mode
         showMermaidPreview.value = false   // exit Mermaid preview when entering edit mode
         showJsonPreview.value = false      // exit JSON preview when entering edit mode
+        showTablePreview.value = false     // exit table preview when entering edit mode
         saveError.value = null
     } else {
         // Revert silently when leaving edit mode
@@ -1289,6 +1318,11 @@ function toggleMermaidPreview() {
 function toggleJsonPreview() {
     showJsonPreview.value = !showJsonPreview.value
     if (showJsonPreview.value) isEditing.value = false
+}
+
+function toggleTablePreview() {
+    showTablePreview.value = !showTablePreview.value
+    if (showTablePreview.value) isEditing.value = false
 }
 
 async function save() {
@@ -1698,6 +1732,21 @@ function goToNextDiff() {
                     <wa-icon name="eye"></wa-icon>
                 </wa-button>
                 <AppTooltip :for="jsonPreviewButtonId">{{ $t('files.preview.toggleJson') }}</AppTooltip>
+                <!-- Table preview toggle: shown for CSV/TSV files, including while
+                     editing (disabled until saved). Excluded in diff mode. -->
+                <wa-button
+                    v-if="isTableFile && !diffMode && !renderOnly"
+                    size="small"
+                    variant="neutral"
+                    :appearance="showTablePreview ? 'filled' : 'outlined'"
+                    :disabled="isEditing && isDirty"
+                    :id="tablePreviewButtonId"
+                    class="reduced-height"
+                    @click="toggleTablePreview"
+                >
+                    <wa-icon name="eye"></wa-icon>
+                </wa-button>
+                <AppTooltip :for="tablePreviewButtonId">{{ $t('files.preview.toggleTable') }}</AppTooltip>
             </div>
         </div>
 
@@ -1748,6 +1797,14 @@ function goToNextDiff() {
                         </wa-callout>
                     </template>
                 </div>
+
+                <!-- Table preview (when toggled on for CSV/TSV files) -->
+                <TablePreview
+                    v-if="isTablePreviewShown && loadedFilePath === filePath"
+                    :key="filePath"
+                    :url="buildFileContentUrl(filePath)"
+                    :revision="contentRevision"
+                />
 
                 <!-- Image preview (binary images or SVG preview) -->
                 <div v-if="showImagePreview" class="image-preview-container">
@@ -1895,7 +1952,7 @@ function goToNextDiff() {
             <!-- CodeMirror editor — mounted once, never destroyed on file switch -->
             <CodeEditor
                 v-if="!diffMode"
-                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showJsonPreview && !isBinaryMediaFile"
+                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showJsonPreview && !showTablePreview && !isBinaryMediaFile"
                 ref="codeEditorRef"
                 v-model="currentContent"
                 :file-path="filePath"

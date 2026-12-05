@@ -2483,6 +2483,7 @@ async def standalone_file_content(request):
     a project. Supports an optional root parameter for server-side path restriction.
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
+    from twicc.table_content import get_table_content
 
     # PUT: write file content
     if request.method == "PUT":
@@ -2543,7 +2544,9 @@ async def standalone_file_content(request):
     if not os.path.isfile(file_path):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    result = await asyncio.to_thread(get_file_content, file_path)
+    # table=1: the parsed rows of a CSV/TSV file, for the table preview.
+    reader = get_table_content if request.GET.get("table") else get_file_content
+    result = await asyncio.to_thread(reader, file_path)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
 
@@ -3087,6 +3090,7 @@ async def file_content(request, project_id, session_id=None):
     PUT: write file content (full replacement).
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
+    from twicc.table_content import get_table_content
 
     # PUT: write file content
     if request.method == "PUT":
@@ -3150,7 +3154,9 @@ async def file_content(request, project_id, session_id=None):
     if not os.path.isfile(normalized):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    result = await asyncio.to_thread(get_file_content, normalized)
+    # table=1: the parsed rows of a CSV/TSV file, for the table preview.
+    reader = get_table_content if request.GET.get("table") else get_file_content
+    result = await asyncio.to_thread(reader, normalized)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
 
