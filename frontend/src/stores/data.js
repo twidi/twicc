@@ -121,7 +121,7 @@ import { createStreamPublicationIdentity } from '../utils/streamPublicationRegis
 import { initBuffer, feedDelta, flushBuffer, destroySessionBuffers, destroyAllBuffers, isBufferActive } from '../utils/streamingBuffer'
 import { visualItemsViews } from '../utils/visualItemsViews.js'
 import { failedSendHealsWith, matchMidTurnBubbles, MID_TURN_NOT_TAKEN_CODE, MID_TURN_ORPHAN_GRACE_MS, midTurnLineNum, showsMidTurnBubble } from '../utils/midTurnBubbles.js'
-import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
+import { createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
 
 /**
  * The local preview URLs the optimistic bubbles show (`attachmentItems[].src`,
@@ -4479,7 +4479,7 @@ export const useDataStore = defineStore('data', {
             // ends, whatever removed the row (spec §B3). The actions that replace
             // a row carry the anchor over before they recompute.
             const anchor = this.localState.sendAnchors?.[sessionId]
-            if (anchor && anchorRowMissing(anchor, stableItems)) delete this.localState.sendAnchors[sessionId]
+            if (anchor && !newCache.has(anchor.rowLineNum)) delete this.localState.sendAnchors[sessionId]
         },
 
         /**

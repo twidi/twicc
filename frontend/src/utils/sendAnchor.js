@@ -37,21 +37,6 @@ export function moveSessionKeyed(map, fromId, toId) {
 }
 
 /**
- * True when an anchor exists and no visual item shows its row.
- * @param {SendAnchor|null|undefined} anchor
- * @param {Array<{ lineNum: number }>} visualItems
- * @returns {boolean}
- */
-export function anchorRowMissing(anchor, visualItems) {
-    if (!anchor) return false
-    // From the end: the anchored row is near the end of the list.
-    for (let index = visualItems.length - 1; index >= 0; index -= 1) {
-        if (visualItems[index].lineNum === anchor.rowLineNum) return false
-    }
-    return true
-}
-
-/**
  * Carry an anchor from a removed row to the row that replaces it.
  * @param {SendAnchor|null|undefined} anchor
  * @param {number|null|undefined} fromLineNum - The removed row's line number

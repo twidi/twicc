@@ -3,7 +3,7 @@
 // (docs/plans/2026-12-04-anchor-sent-message-design.md §B2, §B3).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from './sendAnchor.js'
+import { createSendAnchor, followSendAnchor, moveSessionKeyed } from './sendAnchor.js'
 
 test('createSendAnchor starts clamped and not expanded', () => {
     assert.deepEqual(createSendAnchor(1, -2000, 'r1'),
@@ -20,14 +20,6 @@ test('moveSessionKeyed moves an entry and ignores a missing one', () => {
     assert.deepEqual(map, { real: value, other: 1 })
     assert.equal('elsewhere' in map, false)
     moveSessionKeyed(undefined, 'draft', 'real')
-})
-
-test('anchorRowMissing is true only when the anchored row is absent', () => {
-    const anchor = createSendAnchor(1, -2001, 'r1')
-    assert.equal(anchorRowMissing(anchor, [{ lineNum: 3 }, { lineNum: -2001 }]), false)
-    assert.equal(anchorRowMissing(anchor, [{ lineNum: 3 }, { lineNum: -2002 }]), true)
-    assert.equal(anchorRowMissing(anchor, []), true)
-    assert.equal(anchorRowMissing(null, []), false)
 })
 
 test('followSendAnchor ignores another row', () => {
@@ -63,11 +55,4 @@ test('following a failed send keeps the normal reading-position restore', () => 
 
 test('followSendAnchor to null ends the anchor', () => {
     assert.equal(followSendAnchor(createSendAnchor(1, -2000, 'r1'), -2000, null), null)
-})
-
-test('anchorRowMissing scans from the end: a row near the end never reads the older rows', () => {
-    const anchor = createSendAnchor(1, -2001, 'r1')
-    const untouchable = { get lineNum() { throw new Error('read an older row') } }
-    const items = [...Array.from({ length: 50 }, () => untouchable), { lineNum: 40 }, { lineNum: -2001 }, { lineNum: 41 }]
-    assert.equal(anchorRowMissing(anchor, items), false)
 })

@@ -16,7 +16,7 @@ import { carriesAsyncQuestionAnswers, retainsAsyncQuestionSend } from '../utils/
 import { createSendFailureActions } from '../utils/ephemeralSessions.js'
 import { failedSendHealsWith } from '../utils/midTurnBubbles.js'
 import { hasContent } from '../utils/parsedContent.js'
-import { anchorRowMissing, createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
+import { createSendAnchor, followSendAnchor, moveSessionKeyed } from '../utils/sendAnchor.js'
 import { normalizeChatTimestamp, placeSessionEvents, orderCompactItems } from '../utils/chatEvents/placement.js'
 import { projectEventSegments } from '../utils/chatEvents/segments.js'
 import { createVisualItemsViews } from '../utils/visualItemsViews.js'
@@ -77,7 +77,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             if (record && canDiscard() && record.sentAt === sentAt && !record.moveSend) records.delete(id)
             return records.get(id)
         },
-        followSendAnchor, createSendAnchor, anchorRowMissing, moveSessionKeyed,
+        followSendAnchor, createSendAnchor, moveSessionKeyed,
         hasContent, debugAppendSafeSessions: new Set(), failedSendHealsWith, retainsAsyncQuestionSend,
         inflightSendMatchKey: entry => entry?.text ? 't:' + entry.text : null,
         deleteInflightSend: async id => { records.delete(id) },
@@ -92,13 +92,13 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         recomputeVisualItems() {
             calls.recompute++
             const { optimisticMessages, midTurnMessages, failedSends, sendAnchors } = this.localState
-            const rows = [
-                ...this.sessionItems.s.map(item => ({ lineNum: item.line_num })),
-                ...Object.values(failedSends.s ?? {}).map(failedSend => ({ lineNum: failedSend.item.line_num })),
-                ...(optimisticMessages.s ? [{ lineNum: SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum }] : []),
-                ...(midTurnMessages.s ?? []).map(item => ({ lineNum: item.line_num })),
+            const lineNums = [
+                ...this.sessionItems.s.map(item => item.line_num),
+                ...Object.values(failedSends.s ?? {}).map(failedSend => failedSend.item.line_num),
+                ...(optimisticMessages.s ? [SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum] : []),
+                ...(midTurnMessages.s ?? []).map(item => item.line_num),
             ]
-            if (sendAnchors.s && anchorRowMissing(sendAnchors.s, rows)) delete sendAnchors.s
+            if (sendAnchors.s && !lineNums.includes(sendAnchors.s.rowLineNum)) delete sendAnchors.s
         },
         _materializeFailedSendItem() { return { line_num: -3000 } },
         _dropInflightSend(id) { inflightSends.delete(id) },
@@ -535,7 +535,7 @@ function recomputeFixture({ bubble }) {
         jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
         computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor,
         getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
-        getProviderHelpers: () => ({}), toRaw, normalizeChatTimestamp, anchorRowMissing,
+        getProviderHelpers: () => ({}), toRaw, normalizeChatTimestamp,
         debugAppendSafeSessions: new Set(), visualItemsViews: createVisualItemsViews({ document: null }) }
     const helpers = section('function computeLastToolVisible(', '\n/**') + section('function getStreamingItemMetadata(', '\n/**')
     const actions = new Function(...Object.keys(deps),
@@ -566,6 +566,9 @@ test('an anchored row missing after a recompute ends the anchor', () => {
     present.recomputeVisualItems('s')
     assert.ok(present.localState.sessionVisualItems.s.some(row => row.lineNum === -2001))
     assert.deepEqual(present.localState.sendAnchors.s, createSendAnchor(1, -2001, 'r1'))
+    present.localState.midTurnMessages.s = []
+    present.recomputeVisualItems('s')
+    assert.equal(present.localState.sendAnchors.s, undefined, 'a row only in the previous cache is gone')
     const empty = recomputeFixture({ bubble: false })
     empty.sessionItems.s = []
     empty.recomputeVisualItems('s')
