@@ -3233,7 +3233,7 @@ defineExpose({
     font-weight: 500;
 }
 
-/* Leave the chat stage as the toolbar's positioning context. */
+/* The chat stage positions both the toolbar and the bottom shadow. */
 .chat-scroll-area {
     display: flex;
     flex-direction: column;
@@ -3241,9 +3241,12 @@ defineExpose({
     min-height: 0;
 }
 
-/* The shared edge layer overlaps the list from outside its scrollable content. */
+/* Keep the shadow against the footer even when the activity line wraps. */
 .chat-bottom-shadow {
-    position: relative;
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    margin: 0;
 }
 
 .session-items {

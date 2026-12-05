@@ -1103,7 +1103,7 @@ html:not(.wa-dark) .session-items .session-item[data-kind="user_message"] .markd
     clip-path: inset(0 0 calc(100% - var(--anchored-clamp-cut)) 0);
     mask-image: linear-gradient(
         to bottom,
-        #000 max(var(--anchored-clamp-fade-start, calc(100% - 1lh)), var(--anchored-clamp-floor, 0px)),
+        #000 var(--anchored-clamp-fade-start, calc(100% - 1lh)),
         transparent var(--anchored-clamp-cut)
     );
 }

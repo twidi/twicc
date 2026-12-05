@@ -65,7 +65,7 @@ test('the clamp height never hides the first line of text', () => {
     // Re-measured by the existing observers (images load, the text renders), reset without clamp.
     assert.match(script, /textFloorPx\.value = firstLineBottom/)
     assert.match(script, /textFloorPx\.value = null/)
-    // The fade never starts above the floor.
+    // The height floor reserves the full first line.
     assert.ok(style[1].includes("'--anchored-clamp-floor': textFloorPx.value === null ? null : `${textFloorPx.value}px`"), style[1])
 })
 
@@ -174,8 +174,8 @@ test('the clamp clips and fades only when it cuts the message', () => {
     assert.ok(fade, 'the overflowing rule')
     // clip, not hidden: not a scroll container, so focus / find-in-page cannot scroll it.
     assert.match(fade[1], /overflow: clip;/)
-    // The fade never starts above the guaranteed first line of text.
-    assert.match(fade[1], /#000 max\(var\(--anchored-clamp-fade-start, calc\(100% - 1lh\)\), var\(--anchored-clamp-floor, 0px\)\)/)
+    // Start at the last visible line's top, even when it is also the first line.
+    assert.match(fade[1], /#000 var\(--anchored-clamp-fade-start, calc\(100% - 1lh\)\),/)
     assert.match(fade[1], /transparent var\(--anchored-clamp-cut\)/)
     assert.match(n, /margin-bottom: calc\(var\(--anchored-clamp-gap\) - var\(--anchored-clamp-trailing-space, 0px\)\)/)
 })
