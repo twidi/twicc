@@ -384,9 +384,13 @@ async def _create_project(request):
         "directory": "/absolute/path",
         "name": "optional",
         "color": "optional",
-        "workspace_ids": ["optional", "list", "of", "workspace", "ids"]
+        "workspace_ids": ["optional", "list", "of", "workspace", "ids"],
+        "move_session_id": "optional saved session ID"
     }
     """
+    from twicc.core.services.project_mutation import register_move_destination
+    from twicc.core.services.session_move_targets import MoveTargetError, visible_move_source
+
     try:
         data = orjson.loads(request.body)
     except orjson.JSONDecodeError:
@@ -396,6 +400,13 @@ async def _create_project(request):
     directory = data.get("directory")
     if not directory or not isinstance(directory, str):
         return JsonResponse(ui_error("directory is required", 'backend.projects.directory_required'), status=400)
+
+    move_source = None
+    if "move_session_id" in data:
+        try:
+            move_source = await visible_move_source(data["move_session_id"])
+        except MoveTargetError:
+            return JsonResponse(ui_error("Select an available destination project.", 'backend.sessionMove.target'), status=409)
 
     resolved = os.path.realpath(directory)
     if not os.path.isabs(resolved):
@@ -420,7 +431,7 @@ async def _create_project(request):
     project_id = path_to_project_id(resolved)
 
     # 3. Check project doesn't already exist
-    if await Project.objects.filter(id=project_id).aexists():
+    if move_source is None and await Project.objects.filter(id=project_id).aexists():
         return JsonResponse(ui_error("A project already exists for this directory", 'backend.projects.directory_exists'), status=409)
 
     # 4. Validate optional name
@@ -439,24 +450,19 @@ async def _create_project(request):
     if color is not None and not isinstance(color, str):
         color = None
 
-    # 6. Create project — single entry point handles ``project_added``
-    # broadcast and workspace auto-add. IntegrityError can still fire on a
-    # ``name`` collision (the ``id`` collision path goes through the early
-    # exists-check at step 3 and the get_or_create race window below).
-    # ``register_project`` itself does the DB write, plus the channel-layer
-    # broadcast and the workspace auto-add (which can also broadcast). The
-    # whole call runs under the DB write lock; the broadcasts inside cost
-    # nothing (in-process Channels) and keeping them under the lock
-    # preserves the single-acquire shape of the existing helper.
-    try:
-        project, created = await run_under_db_write_lock(
-            lambda: register_project(
-                project_id,
-                directory=resolved,
-                name=name,
-                color=color or None,
+    # Check move registration conflicts and announce the new project under the
+    # same write lock used by the ordinary creation path.
+    async def register():
+        if move_source is not None:
+            return await register_move_destination(
+                data["move_session_id"], move_source, resolved, name, color or None,
             )
-        )
+        return await register_project(project_id, directory=resolved, name=name, color=color or None)
+
+    try:
+        project, created = await run_under_db_write_lock(register)
+    except MoveTargetError:
+        return JsonResponse(ui_error("Select an available destination project.", 'backend.sessionMove.target'), status=409)
     except IntegrityError:
         return JsonResponse(ui_error("A project already exists for this directory", 'backend.projects.directory_exists'), status=409)
     if not created:
@@ -630,9 +636,11 @@ def _serialize_worktrees(repo_root: str, targets=None) -> list[dict]:
     """
     from twicc.git import get_commit_timestamp, list_worktrees, resolve_worktree_main_repo
 
-    from twicc.core.services.worktree_creation import MoveTargetError, MoveWorktreeRegistrations
+    from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError
 
-    registrations = MoveWorktreeRegistrations(targets) if targets else None
+    registrations = (
+        MoveProjectRegistrations(targets.source_id, targets.provider, eligible=targets.target_ids) if targets else None
+    )
     main_root = resolve_worktree_main_repo(repo_root) or repo_root
     main_root_real = os.path.realpath(main_root)
 

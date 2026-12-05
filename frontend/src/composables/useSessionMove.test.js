@@ -479,7 +479,9 @@ test('dialog badge and held-send action use the confirmed source while the row r
         '../../i18n/uiMessages.js': await import('../i18n/uiMessages.js'),
         '../../utils/sessionTitle': { getSessionDisplayName: row => row.title },
         '../project/ProjectBadge.vue': { props: ['projectId'], render() { return h('badge', this.projectId) } },
-        '../project/ProjectTargetSelect.vue': stub, '../project/ProjectTrustFields.vue': stub,
+        '../../utils/sessionMoveEligibility.js': await import('../utils/sessionMoveEligibility.js'),
+        '../project/NewSessionProjectPicker.vue': stub, '../project/ProjectTrustFields.vue': stub,
+        '../project/ProjectEditDialog.vue': stub, '../project/WorktreeDialog.vue': stub,
         '../project/sessionMoveOptions.js': await import('../components/project/sessionMoveOptions.js'),
     })
     const { renderer, root } = makeRenderer(140, el => { el.setAttribute = (key, value) => { el.props[key] = value } })

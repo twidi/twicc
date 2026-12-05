@@ -37,14 +37,19 @@ import logging
 import os
 
 from twicc.core.ui_messages import ui_message_text
-from django.db import IntegrityError
+from asgiref.sync import async_to_sync, sync_to_async
+from django.db import IntegrityError, transaction
 
+from twicc.core.enums import Provider
 from twicc.core.models import Project
+from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError, visible_move_source
 from twicc.paths import path_to_project_id
 from twicc.projects import (
     ProjectMutationError,
     ProjectMutationResult,
+    announce_registered_project,
     register_project,
+    register_project_db_only,
     update_project_atomic,
     validate_project_name_format,
 )
@@ -52,6 +57,31 @@ from twicc.workspaces import clean_browser_url_ops, validate_color
 
 
 logger = logging.getLogger(__name__)
+
+
+@transaction.atomic
+def _register_move_destination(
+    session_id: object, source: tuple[str, Provider], directory: str, name: str | None, color: str | None,
+) -> Project:
+    if async_to_sync(visible_move_source)(session_id) != source:
+        raise MoveTargetError("source_changed")
+    if os.path.realpath(directory) != directory or not os.path.isdir(directory):
+        raise MoveTargetError("invalid_target")
+    project_id, _ = MoveProjectRegistrations(*source).destination(directory)
+    project, created, _ = register_project_db_only(project_id, directory=directory, name=name, color=color)
+    if not created:
+        # Roll back any directory adoption if another writer claimed the ID.
+        raise MoveTargetError("invalid_target")
+    return project
+
+
+async def register_move_destination(
+    session_id: object, source: tuple[str, Provider], directory: str, name: str | None, color: str | None,
+) -> tuple[Project, bool]:
+    """Register a new destination while the caller holds the DB write lock."""
+    project = await sync_to_async(_register_move_destination)(session_id, source, directory, name, color)
+    await announce_registered_project(project, True, False)
+    return project, True
 
 
 def _invalid_payload_result(field: str, message: str) -> ProjectMutationResult:

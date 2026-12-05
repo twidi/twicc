@@ -33,7 +33,7 @@ function currentMoveOpening() {
     return () => !sessionId || (moveOpening === opening && props.moveSessionId === sessionId)
 }
 
-const emit = defineEmits(['resolved'])
+const emit = defineEmits(['resolved', 'hide', 'after-hide'])
 
 const store = useDataStore()
 const settingsStore = useSettingsStore()
@@ -176,6 +176,11 @@ function invalidateMoveOpening() {
 }
 
 onBeforeUnmount(invalidateMoveOpening)
+
+function handleDialogHide(event) {
+    invalidateMoveOpening()
+    emit('hide', event)
+}
 
 function handleDialogAfterShow(e) {
     if (e.target !== dialogRef.value) return
@@ -401,7 +406,7 @@ function resolveMoveWorktree(wt) {
     }
 
     const row = { ...wt, destination_id: registered ? id : null }
-    return props.canUseDiskWorktree?.(row) ? row : null
+    return props.canUseDiskWorktree?.(row, wt.destination_id) ? row : null
 }
 
 function onSelectWorktree(path) {
@@ -524,7 +529,7 @@ defineExpose({
 </script>
 
 <template>
-    <wa-dialog ref="dialogRef" :label="$t('project.worktrees.title')" class="worktree-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow" @wa-hide.self="invalidateMoveOpening">
+    <wa-dialog ref="dialogRef" :label="$t('project.worktrees.title')" class="worktree-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow" @wa-hide.self="handleDialogHide" @wa-after-hide.self="emit('after-hide', $event)">
         <!-- Header: title with the parent project's badge pinned to the right,
              then the action description as a larger subtitle underneath. The
              badge gives the project context at a glance (same treatment as

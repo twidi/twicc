@@ -1,4 +1,5 @@
 <script setup>
+import { canOfferSessionMove } from '../../../utils/sessionMoveEligibility.js'
 import { useI18n } from 'vue-i18n'
 const { t, n, locale } = useI18n()
 /**
@@ -719,12 +720,7 @@ const showTreeDetachEntry = computed(() =>
 const showRemoveSidebarParentEntry = computed(() =>
     props.linkSource && isGroupingSession.value
     && (props.session.sidebar_parent_id != null || !!props.session.sidebar_tree_root))
-const showMoveEntry = computed(() => {
-    const s = props.session
-    return s.type === 'session' && !s.parent_session_id && !s.draft && !s.ephemeral
-        && !s.stale && !s.unavailable_reason && ['claude_code', 'codex'].includes(s.provider)
-        && store.isProviderAvailable(s.provider)
-})
+const showMoveEntry = computed(() => canOfferSessionMove(props.session, store))
 
 /**
  * Handle dropdown menu selection for a session.

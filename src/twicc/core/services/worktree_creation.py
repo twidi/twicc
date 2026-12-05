@@ -28,15 +28,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections import defaultdict
 from typing import NamedTuple
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.db import IntegrityError, transaction
 
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session
-from twicc.core.services.session_move_targets import MoveTargetError, MoveTargets, move_targets
+from twicc.core.models import Project
+from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError, MoveTargets, move_targets
 from twicc.core.ui_messages import ui_message_text
 from twicc.paths import path_to_project_id, project_id_for_move
 from twicc.projects import (
@@ -100,43 +99,10 @@ async def _resolve_source_repo_root(
 
 async def move_worktree_targets(session_id: object, host_id: str) -> MoveTargets:
     """Apply the move socket's visibility gate and require a current host."""
-    if not isinstance(session_id, str) or not await Session.objects.filter(
-        pk=session_id, hidden=False, parent_session_id__isnull=True,
-    ).aexists():
-        raise MoveTargetError("session_not_found")
-    targets = await move_targets(session_id)
+    targets = await move_targets(session_id, require_visible=True)
     if host_id not in targets.worktree_parent_ids:
         raise MoveTargetError("invalid_target")
     return targets
-
-
-class MoveWorktreeRegistrations:
-    """Resolve both provider IDs and directory aliases from one project snapshot."""
-
-    def __init__(self, targets: MoveTargets):
-        self.targets = targets
-        self.eligible = set(targets.target_ids)
-        self.by_id = {}
-        self.by_directory = defaultdict(list)
-        for project in Project.objects.only("id", "directory", "sessions_count", "archived"):
-            self.by_id[project.id] = project
-            if project.directory:
-                self.by_directory[os.path.realpath(project.directory)].append(project)
-
-    def destination(self, directory: str) -> tuple[str, Project | None]:
-        provider_id = project_id_for_move(self.targets.provider, directory)
-        projects = self.by_directory.get(directory, [])
-        ids = {provider_id, path_to_project_id(directory)}
-        if self.targets.source_id in ids or any(p.id == self.targets.source_id for p in projects):
-            raise MoveTargetError("invalid_target")
-        if any(pid in self.by_id and self.by_id[pid] not in projects for pid in ids):
-            raise MoveTargetError("invalid_target")
-        if not projects:
-            return provider_id, None
-        project = self.by_id.get(provider_id)
-        if project not in projects or provider_id not in self.eligible:
-            raise MoveTargetError("invalid_target")
-        return provider_id, project
 
 
 @transaction.atomic
@@ -150,7 +116,8 @@ def _register_move_worktree(
     current_root = _project_repo_root(host)
     if not current_root or os.path.realpath(current_root) != repo_root:
         raise MoveTargetError("invalid_target")
-    project_id, existing = MoveWorktreeRegistrations(targets).destination(resolved)
+    registrations = MoveProjectRegistrations(targets.source_id, targets.provider, eligible=targets.target_ids)
+    project_id, existing = registrations.destination(resolved)
     if existing is not None:
         return Project.objects.get(pk=existing.pk), False, False
     return register_project_db_only(project_id, directory=resolved, worktree_of_id=host_id)

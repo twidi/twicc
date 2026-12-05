@@ -2,9 +2,10 @@ import asyncio
 
 import pytest
 
+from twicc import views
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
-from twicc.core.services.session_move_targets import require_move_target
+from twicc.core.services.session_move_targets import move_targets, require_move_target
 from twicc.git import WorktreeInfo
 from twicc.paths import path_to_project_id, project_id_for_move
 
@@ -152,3 +153,57 @@ def test_move_create_rejects_provider_id_collision_before_git(client, disk, monk
     }, content_type="application/json")
     assert response.status_code == 409
     assert not Project.objects.filter(directory=target).exists()
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_create_project_uses_move_provider_id_only_in_move_context(client, disk, move):
+    paths, _, _, _ = disk
+    directory = str(paths["new🌲"])
+    ordinary_id = path_to_project_id(directory)
+    provider_id = project_id_for_move(Provider.CLAUDE_CODE, directory)
+    assert provider_id != ordinary_id
+    body = {"directory": directory, "name": "New destination"}
+    if move:
+        body["move_session_id"] = "saved"
+    response = client.post("/api/projects/", body, content_type="application/json")
+    assert response.status_code == 201
+    assert response.json()["id"] == (provider_id if move else ordinary_id)
+    assert (response.json()["id"] in asyncio.run(move_targets("saved")).target_ids) is move
+
+
+@pytest.mark.parametrize("conflict", ["source_alias", "directory_alias", "ordinary_id", "provider_id", "hidden"])
+def test_create_project_in_move_context_rechecks_conflicts_under_lock(client, disk, monkeypatch, conflict):
+    paths, _, source, _ = disk
+    directory = str(paths["new🌲"])
+    original_lock = views.run_under_db_write_lock
+
+    async def lock_with_conflict(register):
+        async def apply():
+            if conflict == "hidden":
+                await Session.objects.filter(pk="saved").aupdate(hidden=True)
+            elif conflict != "source_alias":
+                project_id = {
+                    "directory_alias": "third-id",
+                    "ordinary_id": path_to_project_id(directory),
+                    "provider_id": project_id_for_move(Provider.CLAUDE_CODE, directory),
+                }[conflict]
+                await Project.objects.acreate(
+                    pk=project_id, directory=directory if conflict == "directory_alias" else None,
+                    name="Existing project",
+                )
+            return await register()
+        return await original_lock(apply)
+
+    monkeypatch.setattr("twicc.views.run_under_db_write_lock", lock_with_conflict)
+    response = client.post("/api/projects/", {
+        "directory": str(paths["alias"]) if conflict == "source_alias" else directory,
+        "move_session_id": "saved",
+    }, content_type="application/json")
+    assert response.status_code == 409
+    if conflict in {"directory_alias", "ordinary_id", "provider_id"}:
+        existing = Project.objects.get(name="Existing project")
+        assert existing.directory == (directory if conflict == "directory_alias" else None)
+    if conflict != "provider_id":
+        assert not Project.objects.filter(pk=project_id_for_move(Provider.CLAUDE_CODE, directory)).exists()
+    source.refresh_from_db()
+    assert source.directory == str(paths["source🌲"])

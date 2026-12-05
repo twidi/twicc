@@ -2192,6 +2192,7 @@
     "session.move.hybrid": "Sitzungen im Hybrid-Modus können das Projekt nicht wechseln.",
     "session.move.current": "Aktuelles Projekt",
     "session.move.destination": "Zielprojekt",
+    "session.move.chooseDestination": "Ziel auswählen",
     "session.move.submit": "Verschieben",
     "session.move.afterTurn": "Nach diesem Durchgang verschieben",
     "session.move.enterTrusted": "Die Sitzung wechselt in ein vertrauenswürdiges Projekt.",

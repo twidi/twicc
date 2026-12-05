@@ -3,7 +3,7 @@ import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { useI18n } from 'vue-i18n'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 // ProjectEditDialog.vue - Dialog for editing/creating projects
-import { ref, computed, watch, nextTick, useId } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount, useId } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { useSettingsStore } from '../../stores/settings'
@@ -30,13 +30,17 @@ import ProjectTrustFields from './ProjectTrustFields.vue'
 const { t } = useI18n()
 
 const props = defineProps({
+    showIntroHelp: { type: Boolean, default: true },
+    moveSessionId: { type: String, default: null },
     project: {
         type: Object,
         default: null,
     },
 })
 
-const emit = defineEmits(['saved'])
+const emit = defineEmits(['saved', 'hide', 'after-hide'])
+let opening = 0
+onBeforeUnmount(() => { opening++ })
 
 const store = useDataStore()
 const workspacesStore = useWorkspacesStore()
@@ -324,6 +328,7 @@ function handleDialogAfterShow(e) {
  * Open the dialog.
  */
 function open() {
+    opening++
     mountBody()
     errorMessage.value = ''
     directoryNotFound.value = false
@@ -336,12 +341,13 @@ function open() {
     scanError.value = ''
     resetRecheck()
     if (isCreateMode.value) {
+        isSaving.value = false
         localDirectory.value = ''
         localName.value = ''
         localColor.value = ''
         // First time the user opens the create-project dialog, surface the
         // projects help with the dismiss switch. No-ops once seen.
-        helpStore.maybeAutoShow('projects', {
+        if (props.showIntroHelp) helpStore.maybeAutoShow('projects', {
             platform: settingsStore._isTouchDevice ? 'mobile' : 'desktop',
             os: settingsStore.os,
             enabledProviders: settingsStore.enabledProviders,
@@ -370,9 +376,15 @@ function open() {
  * Close the dialog.
  */
 function close() {
+    opening++
     if (dialogRef.value) {
         dialogRef.value.open = false
     }
+}
+
+function handleDialogHide(event) {
+    opening++
+    emit('hide', event)
 }
 
 /**
@@ -590,6 +602,8 @@ watch(() => props.project, () => {
  * Submit the create-project request, optionally asking the backend to create the directory.
  */
 async function submitCreate({ createDirectory = false } = {}) {
+    const requestOpening = opening
+    const isCurrent = () => opening === requestOpening
     const trimmedDirectory = localDirectory.value.trim()
     const trimmedName = localName.value.trim()
 
@@ -604,6 +618,7 @@ async function submitCreate({ createDirectory = false } = {}) {
         name: trimmedName || null,
         color: localColor.value || null,
     }
+    if (props.moveSessionId) body.move_session_id = props.moveSessionId
     if (selectedWorkspaceIds.value.length > 0) {
         // Backend adds these under _workspaces_lock alongside the pattern-based
         // auto-add, so the two never race / clobber each other.
@@ -621,6 +636,7 @@ async function submitCreate({ createDirectory = false } = {}) {
             body: JSON.stringify(body),
         })
     } catch (error) {
+        if (!isCurrent()) return
         errorMessage.value = localUiMessage('project.edit.errors.network')
         directoryNotFound.value = false
         isSaving.value = false
@@ -629,6 +645,7 @@ async function submitCreate({ createDirectory = false } = {}) {
 
     if (!response.ok) {
         const data = await response.json()
+        if (!isCurrent()) return
         if (data.code === 'directory_not_found') {
             directoryNotFound.value = true
             errorMessage.value = ''
@@ -641,11 +658,12 @@ async function submitCreate({ createDirectory = false } = {}) {
     }
 
     const createdProject = await response.json()
-    store.addProject(createdProject)
+    if (isCurrent() || !store.getProject(createdProject.id)) store.addProject(createdProject)
+    if (!isCurrent()) return
     emit('saved', createdProject)
     directoryNotFound.value = false
     isSaving.value = false
-    close()
+    if (isCurrent()) close()
 }
 
 /**
@@ -814,7 +832,7 @@ defineExpose({
 </script>
 
 <template>
-    <wa-dialog ref="dialogRef" :label="isCreateMode ? $t('project.actions.create') : $t('project.edit.dialogTitle')" class="project-edit-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow">
+    <wa-dialog ref="dialogRef" :label="isCreateMode ? $t('project.actions.create') : $t('project.edit.dialogTitle')" class="project-edit-dialog" @wa-show="handleDialogShow" @wa-after-show="handleDialogAfterShow" @wa-hide.self="handleDialogHide" @wa-after-hide.self="emit('after-hide', $event)">
         <!-- Custom header: title + a live badge preview (edit mode), then the
              project path small underneath. The badge reflects the unsaved
              name/color being edited. -->

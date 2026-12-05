@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections import defaultdict
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -11,7 +12,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
 from twicc.core.session_availability import SESSION_UNAVAILABLE, asession_unavailable_reason
 from twicc.git import resolve_git_from_path
-from twicc.paths import project_id_for_move
+from twicc.paths import path_to_project_id, project_id_for_move
 from twicc.providers.state import is_provider_enabled
 
 type MoveTargetErrorCode = Literal[
@@ -51,11 +52,50 @@ class MoveTarget(NamedTuple):
     destination_directory: str
 
 
-async def _saved_root(session_id: str, *, allow_stale=False) -> tuple[Session, Provider]:
-    session = await Session.objects.select_related("project").only(
+class MoveProjectRegistrations:
+    """Resolve both provider IDs and directory aliases from one project snapshot.
+
+    Existing destinations are permitted only when their provider IDs are in
+    the caller's eligible set. New project creation leaves that set empty.
+    """
+
+    def __init__(self, source_id: str, provider: Provider, *, eligible: tuple[str, ...] = ()):
+        self.source_id = source_id
+        self.provider = provider
+        self.eligible = set(eligible)
+        self.by_id = {}
+        self.by_directory = defaultdict(list)
+        for project in Project.objects.only("id", "directory", "sessions_count", "archived"):
+            self.by_id[project.id] = project
+            if project.directory:
+                self.by_directory[os.path.realpath(project.directory)].append(project)
+
+    def destination(self, directory: str) -> tuple[str, Project | None]:
+        provider_id = project_id_for_move(self.provider, directory)
+        projects = self.by_directory.get(directory, [])
+        ids = {provider_id, path_to_project_id(directory)}
+        if self.source_id in ids or any(p.id == self.source_id for p in projects):
+            raise MoveTargetError("invalid_target")
+        if any(pid in self.by_id and self.by_id[pid] not in projects for pid in ids):
+            raise MoveTargetError("invalid_target")
+        if not projects:
+            return provider_id, None
+        project = self.by_id.get(provider_id)
+        if project not in projects or provider_id not in self.eligible:
+            raise MoveTargetError("invalid_target")
+        return provider_id, project
+
+
+async def _saved_root(session_id: object, *, allow_stale=False, require_visible=False) -> tuple[Session, Provider]:
+    if not isinstance(session_id, str):
+        raise MoveTargetError("session_not_found")
+    sessions = Session.objects.filter(pk=session_id)
+    if require_visible:
+        sessions = sessions.filter(hidden=False, parent_session_id__isnull=True)
+    session = await sessions.select_related("project").only(
         "project__directory", "provider", "file_path", "type", "parent_session_id",
         "unavailable_reason", "stale", "hybrid",
-    ).filter(pk=session_id).afirst()
+    ).afirst()
     if session is None or not session.file_path:
         raise MoveTargetError("session_not_found")
     if session.type != SessionType.SESSION or session.parent_session_id is not None:
@@ -73,6 +113,12 @@ async def _saved_root(session_id: str, *, allow_stale=False) -> tuple[Session, P
     if not is_provider_enabled(provider):
         raise MoveTargetError("provider_disabled")
     return session, provider
+
+
+async def visible_move_source(session_id: object) -> tuple[str, Provider]:
+    """Return the source identity for a move destination creation request."""
+    session, provider = await _saved_root(session_id, require_visible=True)
+    return session.project_id, provider
 
 
 def _picker_projects():
@@ -129,9 +175,9 @@ def _selectable_projects(
     return MoveTargets(source_id, provider, tuple(target_ids), tuple(worktree_parent_ids))
 
 
-async def move_targets(session_id: str) -> MoveTargets:
+async def move_targets(session_id: object, *, require_visible=False) -> MoveTargets:
     """Return eligible IDs. The picker uses its own ordering and grouping."""
-    session, provider = await _saved_root(session_id)
+    session, provider = await _saved_root(session_id, require_visible=require_visible)
     candidates = [
         row async for row in _picker_projects().order_by("pk").values_list("pk", "directory", "worktree_of_id", "git_root")
     ]

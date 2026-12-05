@@ -280,3 +280,35 @@ test('editing trust never saves implicitly', async context => {
     assert.equal(calls[0][0], '/api/projects/destination/trust/decide/')
     assert.deepEqual(JSON.parse(calls[0][1].body), { trusted: null })
 })
+
+test('the project editor includes the move session only on a move create request', async () => {
+    const source = read('./ProjectEditDialog.vue')
+    const start = source.indexOf('async function submitCreate(')
+    const end = source.indexOf('/**', start)
+    const requests = []
+    const submit = new Function('props', 'apiFetch', `
+        let opening = 1
+        const localDirectory = { value: '/target🌲' }
+        const localName = { value: '' }
+        const localColor = { value: '' }
+        const isSaving = { value: false }
+        const directoryNotFound = { value: false }
+        const errorMessage = { value: '' }
+        const selectedWorkspaceIds = { value: [] }
+        const store = { addProject() {} }
+        const emit = () => {}
+        const close = () => {}
+        ${source.slice(start, end)}
+        return submitCreate
+    `)
+    const apiFetch = async (url, request) => {
+        assert.equal(url, '/api/projects/')
+        assert.equal(request.method, 'POST')
+        requests.push(JSON.parse(request.body))
+        return { ok: true, json: async () => ({ id: 'target' }) }
+    }
+    await submit({}, apiFetch)()
+    await submit({ moveSessionId: 'saved' }, apiFetch)()
+    const ordinary = { directory: '/target🌲', name: null, color: null }
+    assert.deepEqual(requests, [ordinary, { ...ordinary, move_session_id: 'saved' }])
+})

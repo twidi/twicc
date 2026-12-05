@@ -121,6 +121,12 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         !state.releasing && !current() && ['choosing', 'previewing', 'ready', 'loading', 'unavailable'].includes(state.phase))
     const canRetryCreatedDestination = computed(() => state.visible && connected.value && !!state.retryableCreatedId &&
         !state.creationToken && !state.releasing && !current())
+    function resumeTargetDiscovery() {
+        if (!state.visible || !connected.value || state.hasTargetDiscovery || state.releasing || current() ||
+            !['choosing', 'previewing', 'ready', 'unavailable'].includes(state.phase)) return
+        state.error = null
+        fetchTargets()
+    }
     function beginCreation() {
         if (!canCreateDestination.value) return null
         if (state.pendingCreatedId) state.error = null
@@ -486,6 +492,6 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state, showTrustFields, trustNotice, canSubmit, canCreateDestination, canRetryCreatedDestination,
         open, selectDestination, submit, cancel, receiveMoveResult, dismiss, checkStatus, disconnect, reconnect,
         rowChanged, destinationChanged, releaseSend, chooseAnother, refresh: () => fetchTargets(),
-        beginCreation, cancelCreation, resolveCreation, retryCreatedDestination, invalidateCreation,
+        beginCreation, cancelCreation, resolveCreation, retryCreatedDestination, invalidateCreation, resumeTargetDiscovery,
     })
 }

@@ -2192,6 +2192,7 @@
     "session.move.hybrid": "Hybrid sessions cannot move to another project.",
     "session.move.current": "Current project",
     "session.move.destination": "Destination project",
+    "session.move.chooseDestination": "Choose a destination",
     "session.move.submit": "Move",
     "session.move.afterTurn": "Move after this turn",
     "session.move.enterTrusted": "This session will enter a trusted project.",

@@ -1,12 +1,15 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
+import { canOfferSessionMove } from '../../utils/sessionMoveEligibility.js'
 import { getSessionDisplayName } from '../../utils/sessionTitle'
 import { usePickerScope } from '../../composables/usePickerScope'
 import ProjectBadge from '../project/ProjectBadge.vue'
-import ProjectTargetSelect from '../project/ProjectTargetSelect.vue'
+import NewSessionProjectPicker from '../project/NewSessionProjectPicker.vue'
+import ProjectEditDialog from '../project/ProjectEditDialog.vue'
+import WorktreeDialog from '../project/WorktreeDialog.vue'
 import ProjectTrustFields from '../project/ProjectTrustFields.vue'
 import { moveProjectOptions, resolveMoveTrust } from '../project/sessionMoveOptions.js'
 
@@ -16,13 +19,20 @@ const store = useDataStore()
 const { activeWorkspace } = usePickerScope()
 const mounted = ref(false)
 onMounted(() => nextTick(() => { mounted.value = true }))
-const selector = ref(null)
+const destinationTrigger = ref(null)
+const returnTarget = ref(null)
+const child = shallowRef(null)
+let interaction = 0
 const cancelButton = ref(null)
 const formId = 'session-move-form'
-const session = computed(() => store.getSession(s.session.id) || s.session)
+const liveSession = computed(() => store.getSession(s.session?.id))
+const session = computed(() => liveSession.value || s.session)
+const eligible = computed(() => canOfferSessionMove(liveSession.value, store) && !liveSession.value.hybrid)
 const destination = computed(() => store.getProject(s.destination))
 const currentProject = computed(() => s.source)
-const options = computed(() => moveProjectOptions(store.projects, s.targets, store.projectListComparator))
+const options = computed(() => moveProjectOptions(store.projects, s.targets, store.projectListComparator, s.worktreeParentIds))
+const canPick = computed(() => eligible.value && liveSession.value.project_id === s.source && props.move.canCreateDestination &&
+    (s.phase !== 'loading' || !!s.pendingCreatedId))
 watch([() => s.destination, () => destination.value?.directory, () => destination.value?.archived,
     () => destination.value?.stale, () => store.getProject(destination.value?.worktree_of)?.archived],
 ([id], [previousId]) => {
@@ -34,6 +44,21 @@ const resolvedTrust = computed(() => {
     return s.choice === 'inherit' && inherited
         ? { state: inherited.state, sourceId: inherited.source_id, via: inherited.via } : draft
 })
+// A queued action from a retired menu cannot act on the next source or invocation.
+const picker = computed(() => {
+    const key = Symbol([s.invocationId, s.source, liveSession.value?.project_id, eligible.value].join('/'))
+    const guard = action => value => {
+        if (picker.value.key === key) action(value)
+    }
+    return {
+        key,
+        events: {
+            'select-project': guard(selectDestination),
+            'create-project': guard(() => openChild()),
+            'create-worktree': guard(openChild),
+        },
+    }
+})
 const choosing = computed(() => ['choosing', 'previewing', 'ready', 'loading', 'unavailable'].includes(s.phase))
 const checking = computed(() => s.phase === 'checking' || s.phase === 'awaiting_observation')
 const repair = computed(() => !!s.progress?.can_reconcile)
@@ -44,42 +69,162 @@ const submitLabel = computed(() => {
     return s.preview?.busy ? 'session.move.afterTurn' : 'session.move.submit'
 })
 function focusForm() {
-    const select = selector.value?.$el
-    if (select && !select.disabled) select.focus()
-    else cancelButton.value?.focus()
+    const trigger = destinationTrigger.value
+    if (trigger && !trigger.disabled) trigger.focus({ preventScroll: true })
+    else cancelButton.value?.focus({ preventScroll: true })
 }
+
+function selectDestination(id) {
+    if (!canPick.value || child.value) return
+    interaction++
+    props.move.selectDestination(id)
+}
+
+async function openChild(project = null) {
+    if (!canPick.value || child.value) return
+    if (project && !options.value.worktreeParentIds.has(project.id)) return
+    const token = props.move.beginCreation()
+    if (!token) return
+
+    const opening = {
+        token, interaction: ++interaction, invocationId: s.invocationId,
+        source: s.source, component: null, targetSnapshot: s.targets,
+    }
+    const hide = () => {
+        opening.closing = true
+        props.move.cancelCreation(token)
+    }
+    const resolve = result => {
+        if (!ownsChild(opening) || !eligible.value || s.creationToken !== token) return
+        opening.resolved = true
+        props.move.resolveCreation(token, result?.id)
+    }
+    opening.events = {
+        hide, 'after-hide': event => finishChild(opening, event),
+        ...(project ? { resolved: resolve } : { saved: resolve }),
+    }
+    opening.bindings = project ? {
+        moveSessionId: liveSession.value.id,
+        canUseDiskWorktree: ({ destination_id: id }, reportedDestinationId) => {
+            if (!eligible.value || !ownsChild(opening) || s.creationToken !== token || s.releasing ||
+                (s.hasTargetDiscovery && !options.value.worktreeParentIds.has(project.id))) return false
+            const host = store.getProject(project.id)
+            if (!host || host.archived || host.stale || host.worktree_of) return false
+            if (id === null) return true
+            // A fresh disk GET can authorize an exact ID beyond the cached targets.
+            // A newer target snapshot supersedes that answer.
+            if (!s.targets.includes(id) && !(reportedDestinationId === id && s.targets === opening.targetSnapshot)) return false
+            const target = store.getProject(id)
+            const parent = target?.worktree_of && store.getProject(target.worktree_of)
+            return id !== s.source && !!target && !target.archived && !target.stale &&
+                (!target.worktree_of || (!!parent && !parent.archived && !parent.worktree_of))
+        },
+    } : { showIntroHelp: false, moveSessionId: liveSession.value.id }
+    opening.kind = project ? WorktreeDialog : ProjectEditDialog
+    opening.setRef = component => { opening.component = component }
+    child.value = opening
+    await nextTick()
+    if (child.value !== opening) return
+    if (!ownsChild(opening) || !eligible.value || s.creationToken !== token) {
+        closeChild()
+        return
+    }
+    returnTarget.value?.focus({ preventScroll: true })
+    opening.opened = true
+    opening.component?.open(project)
+}
+
+function ownsChild(opening) {
+    return child.value === opening && s.visible && s.invocationId === opening.invocationId &&
+        s.source === opening.source && liveSession.value?.project_id === opening.source
+}
+
+async function finishChild(opening, event) {
+    if (child.value !== opening) return
+    const target = returnTarget.value
+    const document = target?.ownerDocument
+    const focused = document?.activeElement
+    const returnFocus = !document || focused === target || focused === document.body ||
+        focused === event?.target || event?.target?.contains(focused)
+
+    // Removing this opening's target prevents Web Awesome's scheduled return
+    // from taking focus after the move dialog or its chooser has changed.
+    child.value = null
+    await nextTick()
+    if (returnFocus && interaction === opening.interaction && !child.value && eligible.value &&
+        s.visible && s.invocationId === opening.invocationId && choosing.value) focusForm()
+}
+
+function closeChild() {
+    const opening = child.value
+    if (!opening || opening.closing) return
+    if (opening.opened) opening.closing = true
+    props.move.cancelCreation(opening.token)
+    if (opening.opened) opening.component?.close()
+    else child.value = null
+}
+
+watch([eligible, () => liveSession.value?.project_id, () => s.source, () => s.invocationId,
+    () => s.releasing, () => s.visible, () => s.creationToken],
+    ([allowed], [wasAllowed, rowSource, source, invocation, release]) => {
+        const sourceChanged = liveSession.value?.project_id !== rowSource || s.source !== source
+        const hasCreation = !!s.creationToken || !!s.pendingCreatedId
+        if (s.visible && s.invocationId === invocation && ((!allowed && wasAllowed) || (sourceChanged && hasCreation))) {
+            props.move.invalidateCreation()
+        }
+        if (allowed && liveSession.value.project_id === s.source && s.visible && s.invocationId === invocation &&
+            (!wasAllowed || (release && !s.releasing))) props.move.resumeTargetDiscovery()
+        if (child.value && (!allowed || !ownsChild(child.value) ||
+            (!child.value.closing && !child.value.resolved && s.creationToken !== child.value.token))) {
+            interaction++
+            closeChild()
+        }
+    })
+
 function onHide(event) {
     if (!s.visible) return
     props.move.cancel()
     if (s.visible) event.preventDefault()
 }
-</script>
 
+function submit() {
+    if (!child.value && (!choosing.value || eligible.value)) props.move.submit()
+}
+</script>
 <template>
     <wa-dialog
         :open="mounted && s.visible" :label="$t('session.move.title')" class="move-dialog"
         @wa-after-show.self="focusForm" @wa-hide.self="onHide"
     >
-        <form :id="formId" @submit.prevent="move.submit()">
+        <form :id="formId" @submit.prevent="submit">
             <strong>{{ getSessionDisplayName(session) }}</strong>
             <div class="project-line">
                 {{ $t('session.move.current') }}
                 <ProjectBadge :project-id="currentProject" />
             </div>
-            <ProjectTargetSelect
-                v-if="choosing" ref="selector" :model-value="s.destination" v-bind="options"
-                :active-workspace="activeWorkspace" :label="$t('session.move.destination')"
-                :disabled="!options.projects.length || s.phase === 'loading' || !!s.releasing"
-                @update:model-value="move.selectDestination"
-            />
-            <div v-else-if="s.destination" class="project-line">
+            <div v-if="choosing || s.destination" class="project-line">
                 {{ $t('session.move.destination') }}
-                <ProjectBadge :project-id="s.destination" />
+                <NewSessionProjectPicker
+                    v-if="choosing" :key="picker.key" class="move-destination-picker"
+                    :move-options="options" :move-workspace="activeWorkspace" v-on="picker.events"
+                >
+                    <template #trigger>
+                        <wa-button
+                            slot="trigger" ref="destinationTrigger" class="move-destination-trigger" type="button" with-caret
+                            :disabled="!canPick || !!child"
+                        >
+                            <ProjectBadge v-if="s.destination" :project-id="s.destination" />
+                            <template v-else>{{ $t('session.move.chooseDestination') }}</template>
+                        </wa-button>
+                    </template>
+                </NewSessionProjectPicker>
+                <ProjectBadge v-else :project-id="s.destination" />
+                <span v-if="child" :key="child.token" ref="returnTarget" class="move-child-return" tabindex="-1"></span>
             </div>
             <code v-if="destination?.directory">{{ destination.directory }}</code>
             <div role="status" aria-live="polite">
                 <template v-if="['loading', 'previewing', 'checking'].includes(s.phase)">{{ $t('common.status.loading') }}</template>
-                <template v-else-if="s.phase === 'choosing' && !options.projects.length">{{ $t('session.move.empty') }}</template>
+                <template v-else-if="s.phase === 'choosing' && !s.targets.length">{{ $t('session.move.empty') }}</template>
                 <template v-else-if="s.phase === 'waiting'">
                     <p>{{ $t('session.move.waiting') }}</p>
                     <p v-if="s.progress.queued_count">{{ $t('session.move.queued', { count: s.progress.queued_count }) }}</p>
@@ -104,7 +249,7 @@ function onHide(event) {
                 <code>{{ s.challenge.directory }}</code>
                 <p v-if="s.challenge.trust_root">{{ $t('session.move.root') }} <code>{{ s.challenge.trust_root }}</code></p>
                 <p v-if="!s.challenge.challenge_id">{{ $t('session.move.manageTrust') }}</p>
-                <wa-button v-if="!options.projects.length" size="small" @click="move.chooseAnother()">
+                <wa-button v-if="!canPick && !s.releasing && !child" size="small" type="button" @click="move.chooseAnother()">
                     {{ $t('project.sessions.chooseAnotherProject') }}
                 </wa-button>
             </wa-callout>
@@ -116,7 +261,7 @@ function onHide(event) {
                 <div v-for="entry in s.held" :key="entry.ticket_id" class="held-send">
                     <span>{{ store.getFailedSend(session.id, entry.request_id)?.text || entry.request_id || entry.ticket_id }}</span>
                     <small v-if="entry.delivery_state === 'uncertain'">{{ $t('session.move.uncertainSend') }}</small>
-                    <wa-button size="small" :disabled="!!s.releasing" @click="move.releaseSend(entry.ticket_id, currentProject)">
+                    <wa-button size="small" type="button" :disabled="!!s.releasing" @click="move.releaseSend(entry.ticket_id, currentProject)">
                         {{ $t('session.move.sendHere', { project: store.getProjectDisplayName(currentProject) }) }}
                     </wa-button>
                 </div>
@@ -128,18 +273,23 @@ function onHide(event) {
         <wa-button v-if="checking && (s.progress?.settled || s.error)" slot="footer" @click="move.checkStatus()">
             {{ $t('session.move.check') }}
         </wa-button>
-        <wa-button v-if="s.phase === 'unavailable'" slot="footer" @click="move.refresh()">{{ $t('common.actions.retry') }}</wa-button>
+        <wa-button v-if="eligible && move.canRetryCreatedDestination" slot="footer" @click="move.retryCreatedDestination()">{{ $t('common.actions.retry') }}</wa-button>
+        <wa-button v-else-if="s.phase === 'unavailable' && !s.pendingCreatedId && !s.releasing && !child" slot="footer" @click="move.refresh()">{{ $t('common.actions.retry') }}</wa-button>
         <wa-button
             v-if="choosing || repair" slot="footer" variant="brand" type="submit"
-            :ref="button => button?.setAttribute('form', formId)" :disabled="!move.canSubmit"
+            :ref="button => button?.setAttribute('form', formId)" :disabled="!move.canSubmit || !!child || (choosing && !eligible)"
         >{{ $t(submitLabel) }}</wa-button>
     </wa-dialog>
+    <Teleport v-if="child" to="body">
+        <component :is="child.kind" :key="child.token" :ref="child.setRef" v-bind="child.bindings" v-on="child.events" />
+    </Teleport>
 </template>
 
 <style scoped>
 .move-dialog { --width: min(520px, calc(100vw - 2rem)); }
 form, .held, .held-send { display: grid; gap: var(--wa-space-s); }
 form { overflow-wrap: anywhere; }
+.move-child-return { position: absolute; }
 .project-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wa-space-s); }
 code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 p { margin: var(--wa-space-xs) 0 0; }

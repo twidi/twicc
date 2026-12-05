@@ -2192,6 +2192,7 @@
     "session.move.hybrid": "Sessões no modo híbrido não podem mudar de projeto.",
     "session.move.current": "Projeto atual",
     "session.move.destination": "Projeto de destino",
+    "session.move.chooseDestination": "Escolher um destino",
     "session.move.submit": "Mover",
     "session.move.afterTurn": "Mover após este turno",
     "session.move.enterTrusted": "A sessão passará para um projeto confiável.",
