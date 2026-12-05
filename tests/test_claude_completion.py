@@ -293,6 +293,52 @@ def test_monitor_text_without_matching_successful_tool_result_keeps_shell(case):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("requesting", [False, True])
+def test_stop_interrupts_only_an_open_sdk_turn_after_background_shell_started(requesting):
+    async def scenario():
+        agent = make_agent()
+        messages = [
+            answer(),
+            SystemMessage(subtype="task_started", data={
+                "task_id": "shell", "task_type": "local_bash", "is_backgrounded": True,
+            }),
+            result(),
+        ]
+        if requesting:
+            messages.append(SystemMessage(subtype="status", data={"status": "requesting"}))
+
+        calls = []
+
+        class Client:
+            async def receive_messages(self):
+                for message in messages:
+                    yield message
+
+            async def interrupt(self):
+                calls.append("interrupt")
+                if requesting:
+                    messages[:] = [result(error=True)]
+                    await agent._run_message_loop()
+
+            async def disconnect(self):
+                calls.append("disconnect")
+
+        agent._client = Client()
+        try:
+            await agent._run_message_loop()
+            assert agent.state == AgentState.ASSISTANT_TURN
+            assert agent.current_background_work()["shells"] == 1
+            agent.mark_stopping()
+            await asyncio.wait_for(agent.interrupt_or_kill("manual"), timeout=1)
+            assert calls == (["interrupt", "disconnect"] if requesting else ["disconnect"])
+            assert agent.state == AgentState.DEAD
+            assert agent.kill_reason == "manual"
+            assert agent.error is None
+        finally:
+            agent._cancel_completion_timer()
+    asyncio.run(scenario())
+
+
 def test_soft_interrupt_records_ended_without_confirmation():
     async def scenario():
         agent = make_agent()

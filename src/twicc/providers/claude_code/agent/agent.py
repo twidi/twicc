@@ -1680,9 +1680,9 @@ class ClaudeCodeAgent(BaseAgent):
     async def interrupt_or_kill(self, reason: str) -> None:
         """Try to interrupt the process gracefully, fall back to kill.
 
-        When the process is actively working (ASSISTANT_TURN, STARTING), sends
-        an interrupt signal so the CLI can finalize JSONL writes. When idle
-        (USER_TURN), kills directly since there's nothing to interrupt.
+        During startup or an open SDK turn, sends an interrupt so the CLI
+        can finalize JSONL writes. Once the SDK turn ends, closes the client
+        directly, even if background work still keeps ASSISTANT_TURN visible.
 
         Args:
             reason: Reason for stopping (e.g., "manual", "apply-settings")
@@ -1690,7 +1690,7 @@ class ClaudeCodeAgent(BaseAgent):
         # Hard kill: skip the polite interrupt + grace window entirely.
         if (
             not self._force_kill.is_set()
-            and self.state in (AgentState.ASSISTANT_TURN, AgentState.STARTING)
+            and (self.state == AgentState.STARTING or self._main_turn_open)
         ):
             try:
                 self.kill_reason = reason
@@ -1956,7 +1956,7 @@ class ClaudeCodeAgent(BaseAgent):
 
     def _note_shell_notice_stream(self, msg: object) -> None:
         """Main turn openings, tool_use parents and output paths (spec §5.2)."""
-        if (isinstance(msg, SystemMessage) and msg.subtype == "init") or (
+        if (isinstance(msg, SystemMessage) and (msg.subtype == "init" or self._is_turn_activity(msg))) or (
             isinstance(msg, (AssistantMessage, StreamEvent)) and msg.parent_tool_use_id is None
         ):
             self._open_main_turn()
@@ -2688,8 +2688,6 @@ class ClaudeCodeAgent(BaseAgent):
                     self._note_rate_limit(msg.rate_limit_info)
 
                 root_state_changed = self._completion_observe_message(msg)
-                if root_state_changed:
-                    await self._notify_state_change()
 
                 # Bookkeeping only: a malformed message must never end the
                 # loop (and with it the agent).
@@ -2699,6 +2697,8 @@ class ClaudeCodeAgent(BaseAgent):
                     self._logger.warning(
                         "Session %s: background shell notice bookkeeping failed", self.session_id, exc_info=True,
                     )
+                if root_state_changed:
+                    await self._notify_state_change()
 
                 # Keep the live background agents, Workflow runs and Monitors
                 # current on every task lifecycle event — consumed by the
