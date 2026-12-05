@@ -13,6 +13,7 @@ import { compareNewestFirst } from '../utils/timeline/eventTime.js'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent, clearParsedContent } from '../utils/parsedContent.js'
 import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
 import { isBufferActive, flushBuffer, destroySessionBuffers } from '../utils/streamingBuffer.js'
@@ -48,7 +49,7 @@ function fixture(t, provider = 'codex', items = tools(provider)) {
     const history = createSessionEventHistoryActions({ eventTarget: () => null, fetchPage: params => new Promise((resolve, reject) => requests.push({ ...params, resolve, reject })) })
     const dependencies = { placeSessionEvents, orderCompactItems, projectEventSegments, setEventSegmentExpanded, mergeSessionEventRows,
         insertEventDaySeparators, jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
-        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor,
+        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex,
         getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
         getProviderHelpers: provider => ({ matchesStreamingBlock: provider === 'codex' ? codexMatch : claudeMatch }),
         flushBuffer, destroySessionBuffers, clearBlockInactivityTimer: () => {}, toRaw, normalizeChatTimestamp,

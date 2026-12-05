@@ -23,6 +23,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../../../../uti
 import { jsonValuesEqual } from '../../../../utils/jsonValuesEqual.js'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../../../../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../../../../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent } from '../../../../utils/parsedContent.js'
 import { buildBackgroundWorkStatusLines } from '../../../../utils/backgroundWork.js'
 import { isBufferActive } from '../../../../utils/streamingBuffer.js'
@@ -78,7 +79,7 @@ function setup(t, { mode = DISPLAY_MODE.NORMAL, items = [user(1), text(2)], sess
     const settings = { getDisplayMode: mode, areMessageTimestampsShown: false }
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
-        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, orderCompactItems, getParsedContent, setParsedContent,
+        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
         buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: ephemeralSessions.isLaunchedEphemeral, toRaw: Vue.toRaw,
         normalizeChatTimestamp, debugAppendSafeSessions: new Set(), visualItemsViews: views }
     const built = new Function(...Object.keys(deps), `${helperSource}\nreturn { actions: { ${recomputeSource}\n${viewActionsSource} }, getters: { ${gettersSource} } }`)(...Object.values(deps))

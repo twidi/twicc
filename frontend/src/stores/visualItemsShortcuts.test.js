@@ -14,6 +14,7 @@ import { createPinia, defineStore } from 'pinia'
 import { computed, watch, nextTick, toRaw } from 'vue'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent, hasContent } from '../utils/parsedContent.js'
 import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
 import { isBufferActive } from '../utils/streamingBuffer.js'
@@ -53,7 +54,7 @@ function makeStore(body, { items, events = [], mode = DISPLAY_MODE.NORMAL, proce
     const settings = { getDisplayMode: mode, areMessageTimestampsShown: true }
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
-        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, orderCompactItems, getParsedContent, setParsedContent,
+        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
         hasContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false, toRaw, normalizeChatTimestamp,
         visualItemsViews: createVisualItemsViews({ document: null }),
         getProviderHelpers: () => ({ matchesStreamingBlock: () => false }) }

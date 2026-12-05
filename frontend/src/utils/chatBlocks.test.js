@@ -4,12 +4,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DISPLAY_LEVEL, DISPLAY_MODE } from '../constants.js'
+import { DISPLAY_LEVEL, DISPLAY_MODE, SYNTHETIC_ITEM } from '../constants.js'
 import { computeVisualItems } from './visualItems.js'
 import { setParsedContent } from './parsedContent.js'
 import {
     BLOCK_REACHED_TOLERANCE_PX,
     blockTargets,
+    lastAssistantTextBlock,
+    markMessageBlocks,
     nextBlockTarget,
     prevBlockTarget,
     textBlockTargets,
@@ -117,4 +119,33 @@ test('tool-only turns do not add a destination between consecutive user messages
     assert.deepEqual(textBlockTargets([
         { kind: 'user_message' }, { kind: 'tool_use' }, { kind: 'user_message' }, { kind: 'assistant_message' },
     ]), [0, 3])
+})
+
+test('the last assistant block keeps visible text across events and stops on the correct side of tools', () => {
+    const user = { kind: 'user_message', lineNum: 1 }
+    const text = { kind: 'assistant_message' }
+    const live = { ...text, syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind }
+    setParsedContent(live, { message: { content: [{ type: 'text', text: 'live' }] } })
+    const status = { ...text, syntheticKind: SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind }
+    const tail = [{ isSessionEvent: true, hasToolGroup: true }, live, status, { kind: 'tool_use' }]
+    for (const [middle, first] of [
+        [{ ...text, hasToolPrefix: true }, 2], [{ ...text, hasToolSuffix: true }, 4],
+        [{ kind: 'reasoning' }, 1], [{ kind: 'content_items' }, 4],
+    ]) {
+        const rows = [user, text, middle, ...tail]
+        const block = lastAssistantTextBlock(rows, markMessageBlocks(rows))
+        assert.deepEqual([block.first, block.last], [first, 4])
+        assert.equal(textBlockTargets(rows).at(-1), first)
+    }
+    const rows = [text, user, status]
+    assert.equal(lastAssistantTextBlock(rows, markMessageBlocks(rows)), null)
+})
+
+test('extending past a cached text with a collapsed tool suffix starts a new block', () => {
+    const rows = [{ kind: 'user_message', lineNum: 1 }, { kind: 'assistant_message', hasToolSuffix: true }]
+    const known = lastAssistantTextBlock(rows, markMessageBlocks(rows))
+    rows.push({ isSessionEvent: true }, { kind: 'assistant_message' })
+    const turn = markMessageBlocks(rows)
+    turn.block = known
+    assert.deepEqual(lastAssistantTextBlock(rows, turn), { boundary: 1, first: 3, last: 3 })
 })

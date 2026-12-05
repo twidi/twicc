@@ -660,6 +660,7 @@ const assistantTextFollow = useAssistantTextFollow({
     viewReady: () => !reveal.hidden.value && showVirtualScroller.value
         && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null && !keyboardScroll.isRestoring(),
     rows: visualItems,
+    transcriptRows: sessionRows,
     sourceRows: items,
     scrollerRef,
     anchorIsReady: () => sendAnchor.isApplied() && !sendAnchor.isApplying(),

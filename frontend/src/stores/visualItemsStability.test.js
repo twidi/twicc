@@ -11,6 +11,7 @@ import { createPinia, defineStore } from 'pinia'
 import { computed, watch, nextTick, toRaw } from 'vue'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { lastAssistantTextBlock, markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent } from '../utils/parsedContent.js'
 import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
 import { isBufferActive } from '../utils/streamingBuffer.js'
@@ -22,14 +23,14 @@ function section(startText, endText) {
     assert.ok(start >= 0 && end > start)
     return source.slice(start, end)
 }
-const helperSource = section('function computeLastToolVisible(', '\n/**')
+const helperSource = section('function computeLastToolVisible(', '\n/**') + section('function getStreamingItemMetadata(', '\n/**')
 const actionSource = section('        recomputeVisualItems(sessionId)', '\n        /**')
 const toggleSource = section('        toggleSessionDebug(sessionId)', '\n        /**')
 let id = 0
 function fixture({ working = false, items = [message(1)], sessions = {}, extraItems = {} } = {}) {
     const settings = { getDisplayMode: DISPLAY_MODE.NORMAL, areMessageTimestampsShown: false }
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
-        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, orderCompactItems,
+        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems,
         getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive,
         isLaunchedEphemeral: () => false, toRaw, normalizeChatTimestamp, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }) }
@@ -175,6 +176,10 @@ test('events preserve logical flags and the retained conversation response acros
         const event = f.rows().find(r => r.isSessionEvent)
         assert.equal(event.isBlockStart, undefined); assert.equal(event.detailToggleFor, undefined)
         if (mode === 'conversation') assert.deepEqual(f.rows().filter(r => !r.isSessionEvent).map(r => r.lineNum), [1, 3])
+        const items = toRaw(f.rows())
+        const turn = visualTurnIndex.get(items)
+        const block = lastAssistantTextBlock(items, turn)
+        assert.deepEqual([turn.userLine, items[block.first].lineNum, items[block.last].lineNum], [1, mode === 'conversation' ? 3 : 2, 3])
         const old = f.rows(); f.store.recomputeVisualItems('main'); assert.strictEqual(f.rows(), old)
     }
 })
@@ -192,4 +197,87 @@ test('working status follows the displayed event segment containing its last too
     assert.equal(f.store.localState.workingToolVisibility.main('tool-4'), true)
     // tool-2 sits in the collapsed segment.
     assert.equal(f.store.localState.workingToolVisibility.main('tool-2'), false)
+})
+
+test('tool appends retain the followed text block until its grouping or owner changes', () => {
+    const tool = line => message(line, { kind: 'tool_use' })
+    const user = line => message(line, { kind: 'user_message' })
+    const f = fixture({ items: [user(1), message(2), tool(3), message(4), message(5)] })
+    const turn = () => visualTurnIndex.get(toRaw(f.rows()))
+    const block = () => lastAssistantTextBlock(toRaw(f.rows()), turn())
+    const original = block()
+    assert.deepEqual(original, { boundary: 2, first: 3, last: 4 })
+
+    f.store.sessionItems.main.push(tool(6))
+    f.store.recomputeVisualItems('main')
+    assert.strictEqual(turn().block, original)
+    f.store.sessionItems.main.push(...Array.from({ length: 1000 }, (_, i) => tool(i + 7)))
+    f.store.recomputeVisualItems('main')
+    assert.equal(turn().userLine, 1)
+    assert.strictEqual(turn().block, original)
+
+    f.store.sessionItems.main[2] = message(3)
+    f.store.recomputeVisualItems('main')
+    assert.equal(block().first, 1)
+    f.store.sessionItems.main.push(user(1007), tool(1008))
+    f.store.recomputeVisualItems('main')
+    assert.equal(turn().userLine, 1007)
+    assert.equal(block(), null)
+})
+
+test('hydrating a retained content row can split a followed block', () => {
+    const content = types => ({ message: { content: types.map(type => ({ type })) } })
+    const middle = message(3, { kind: 'content_items', content: null })
+    setParsedContent(middle, content(['thinking']))
+    const f = fixture({ items: [message(1, { kind: 'user_message' }), message(2), middle, message(4)] })
+    const before = toRaw(f.rows())
+    assert.equal(lastAssistantTextBlock(before, visualTurnIndex.get(before)).first, 1)
+    setParsedContent(f.store.sessionItems.main[2], content(['thinking', 'tool_use']))
+    f.store.recomputeVisualItems('main')
+    const after = toRaw(f.rows())
+    assert.notStrictEqual(after, before)
+    assert.strictEqual(after[2], before[2])
+    assert.equal(lastAssistantTextBlock(after, visualTurnIndex.get(after)).first, 3)
+})
+
+test('extending a followed block reads only the new text and the previous endpoint', () => {
+    const f = fixture({ items: [message(1, { kind: 'user_message' }),
+        ...Array.from({ length: 1000 }, (_, i) => message(i + 2))] })
+    const before = toRaw(f.rows())
+    assert.equal(lastAssistantTextBlock(before, visualTurnIndex.get(before)).first, 1)
+    f.store.sessionItems.main.push(message(1002))
+    f.store.recomputeVisualItems('main')
+    const after = toRaw(f.rows())
+    const reads = []
+    const counted = new Proxy(after, { get(items, key) {
+        if (/^\d+$/.test(key)) reads.push(Number(key))
+        return items[key]
+    } })
+    const block = lastAssistantTextBlock(counted, visualTurnIndex.get(after))
+    assert.deepEqual(block, { boundary: 0, first: 1, last: 1001 })
+    assert.deepEqual(reads, [1001, 1000])
+
+    f.store.sessionItems.main.push(message(1003, { kind: 'tool_use' }), message(1004))
+    f.store.recomputeVisualItems('main')
+    const split = toRaw(f.rows())
+    assert.deepEqual(lastAssistantTextBlock(split, visualTurnIndex.get(split)), { boundary: 1002, first: 1003, last: 1003 })
+})
+
+test('confirming the last streaming text keeps its known block when the endpoint stays in place', () => {
+    const f = fixture({ items: [message(1, { kind: 'user_message' }), message(2)] })
+    f.store.localState.streamingBlocks.main = {
+        messageId: 'live', blocks: [{ blockType: 'text', blockIndex: 0, text: 'Reply' }],
+    }
+    f.store.recomputeVisualItems('main')
+    const live = toRaw(f.rows())
+    assert.equal(live.at(-1).syntheticKind, SYNTHETIC_ITEM.STREAMING_BLOCK.kind)
+    const block = lastAssistantTextBlock(live, visualTurnIndex.get(live))
+    assert.deepEqual(block, { boundary: 0, first: 1, last: 2 })
+
+    delete f.store.localState.streamingBlocks.main
+    f.store.sessionItems.main.push(message(3))
+    f.store.recomputeVisualItems('main')
+    const confirmed = toRaw(f.rows())
+    assert.equal(confirmed.at(-1).lineNum, 3)
+    assert.strictEqual(lastAssistantTextBlock(confirmed, visualTurnIndex.get(confirmed)), block)
 })

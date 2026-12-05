@@ -1,6 +1,7 @@
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, watch } from 'vue'
 import { SYNTHETIC_ITEM } from '../constants.js'
-import { latestAssistantBlock, textFollowTop } from '../utils/assistantTextFollow.js'
+import { textFollowTop } from '../utils/assistantTextFollow.js'
+import { lastAssistantTextBlock, visualTurnIndex } from '../utils/chatBlocks.js'
 import { getParsedContent } from '../utils/parsedContent.js'
 
 export const READING_DELAY_MS = 20_000
@@ -58,7 +59,7 @@ function writePendingTurn(id, value, storage) {
 
 /** Follow successive assistant text blocks after a local send in this tab. */
 export function useAssistantTextFollow({
-    anchor, sessionId, active, rows, sourceRows = rows, scrollerRef, anchorIsReady,
+    anchor, sessionId, active, rows, transcriptRows = rows, sourceRows = rows, scrollerRef, anchorIsReady,
     enabled = ref(true), ephemeral = ref(false), viewReady = () => true, getActivityHeight = () => 0, onTextPlaced, storage,
     eventTarget = globalThis.window, now = () => Date.now(),
 }) {
@@ -91,6 +92,7 @@ export function useAssistantTextFollow({
     function finish(current) {
         current.done = true
         release(current)
+        liveTail.value = null
         writePendingTurn(current.id, null, storage)
         finishedSeq = current.seq
     }
@@ -116,15 +118,26 @@ export function useAssistantTextFollow({
             }
         }
         if (!current.userLine || !active.value) return
-        const latestUser = rows.value.findLast(row => row.kind === 'user_message')
-        if (latestUser?.lineNum > current.userLine) {
+        const items = transcriptRows.value
+        // Inspect a snapshot. Only the live tail needs a reactive row for hasText.
+        const snapshot = toRaw(items)
+        const turn = visualTurnIndex.get(snapshot)
+        const latestUserLine = turn?.userLine
+        if (latestUserLine != null && latestUserLine > current.userLine) {
             finish(current)
             return
         }
-        const range = latestAssistantBlock(rows.value, current.userLine)
-        liveTail.value = range?.last.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind ? range.last : null
-        current.block = range && { first: range.first.lineNum, last: range.last.lineNum,
-            streamId: range.first.publicationIdentity?.messageId ?? null }
+        const range = latestUserLine === current.userLine ? lastAssistantTextBlock(snapshot, turn) : null
+        if (!range) {
+            liveTail.value = null
+            current.block = null
+            return
+        }
+        const first = snapshot[range.first]
+        const last = snapshot[range.last]
+        liveTail.value = last.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind ? items[range.last] : null
+        current.block = { first: first.lineNum, last: last.lineNum,
+            streamId: first.publicationIdentity?.messageId ?? null }
     }
 
     // Keep a long block pinned when its live row is replaced by the transcript
@@ -382,7 +395,7 @@ export function useAssistantTextFollow({
     // Wrapping the docked activity changes the scrollport even when every
     // transcript row and the virtual range stay identical.
     watch(() => scrollerRef.value?.viewportHeight, onLayout, { flush: 'post' })
-    watch([() => anchor.value?.rowLineNum, rows, viewReady, ephemeral], () => {
+    watch([() => anchor.value?.rowLineNum, transcriptRows, viewReady, ephemeral], () => {
         if (!job || job.done) return
         updateBlock(job)
         onLayout()

@@ -24,6 +24,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../utils/chatEv
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { DISPLAY_MODE } from '../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
 import { isBufferActive } from '../utils/streamingBuffer.js'
 
@@ -533,7 +534,7 @@ function recomputeFixture({ bubble }) {
     const settings = { getDisplayMode: DISPLAY_MODE.SIMPLIFIED, areMessageTimestampsShown: false }
     const deps = { placeSessionEvents, orderCompactItems, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators,
         jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
-        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor,
+        computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex,
         getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
         getProviderHelpers: () => ({}), toRaw, normalizeChatTimestamp,
         debugAppendSafeSessions: new Set(), visualItemsViews: createVisualItemsViews({ document: null }) }

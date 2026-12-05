@@ -15,6 +15,7 @@ import { toRaw, watch, nextTick } from 'vue'
 import { i18n, loadLocaleMessages } from '../i18n/index.js'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent, hasContent } from '../utils/parsedContent.js'
 import { getPrefixSuffixBoundaries } from '../utils/contentVisibility.js'
 import { buildBackgroundWorkStatusLines } from '../utils/backgroundWork.js'
@@ -86,7 +87,7 @@ function makeStore({ body = actionSource, document = null, onSkip = null } = {})
     }
     const deps = { placeSessionEvents, projectEventSegments, setEventSegmentExpanded, mergeSessionEventRows, insertEventDaySeparators,
         jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems,
-        visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, orderCompactItems, getParsedContent,
+        visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent,
         setParsedContent, hasContent, getPrefixSuffixBoundaries, buildBackgroundWorkStatusLines, toRaw, normalizeChatTimestamp,
         isLaunchedEphemeral: () => false, getProviderHelpers: () => ({ matchesStreamingBlock }), createStreamPublicationIdentity,
         // Each streamed row drains its text at once (an active buffer that keeps up): the row shows the whole text.

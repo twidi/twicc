@@ -15,6 +15,7 @@ import { mergeSessionEventRows, insertEventDaySeparators } from '../../../utils/
 import { jsonValuesEqual } from '../../../utils/jsonValuesEqual.js'
 import { DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../../../utils/visualItems.js'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../../../utils/chatBlocks.js'
 import { getParsedContent, setParsedContent, hasContent } from '../../../utils/parsedContent.js'
 import { buildBackgroundWorkStatusLines } from '../../../utils/backgroundWork.js'
 import { createVisualItemsViews } from '../../../utils/visualItemsViews.js'
@@ -61,7 +62,7 @@ function makeStore(page, { defers = true } = {}) {
     const settings = { getDisplayMode: DISPLAY_MODE.NORMAL, areMessageTimestampsShown: false }
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
-        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, orderCompactItems, getParsedContent, setParsedContent,
+        insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
         hasContent, buildBackgroundWorkStatusLines, isBufferActive: () => false, isLaunchedEphemeral: () => false, toRaw: Vue.toRaw,
         normalizeChatTimestamp, getProviderHelpers: () => ({ matchesStreamingBlock: () => false }),
         // `defers: false`: the store before deferral, the reference a deferring store must match.

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { effectScope, nextTick, reactive, ref, shallowRef } from 'vue'
+import { effectScope, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 import { useAssistantTextFollow } from './useAssistantTextFollow.js'
 import { SYNTHETIC_ITEM } from '../constants.js'
 import { setParsedContent } from '../utils/parsedContent.js'
+import { markMessageBlocks, visualTurnIndex } from '../utils/chatBlocks.js'
 
 const user = { lineNum: 1, kind: 'user_message' }
 const text = lineNum => ({ lineNum, kind: 'assistant_message' })
@@ -20,6 +21,10 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
     const anchor = ref({ seq: 1, rowLineNum: 1, requestId: 'send' })
     const active = ref(true), enabled = ref(true), ready = ref(true), sessionId = ref('s')
     const rows = shallowRef([user]), sourceRows = shallowRef([user])
+    t.after(watch(rows, value => {
+        const items = toRaw(value)
+        visualTurnIndex.set(items, markMessageBlocks(items))
+    }, { immediate: true, flush: 'sync' }))
     const state = { scrollTop: 500, clientHeight: 400, scrollHeight: 3000 }
     const activityHeight = ref(0)
     const writes = [], saved = new Map()
@@ -336,7 +341,8 @@ test('restores a manual history position on remount before deciding what to show
 test('a newer user message or disabling the experiment cancels pending work', async t => {
     const v = fixture(t)
     await v.wheel(630)
-    v.rows.value = [user, tool, text(4), { ...user, lineNum: 5 }, text(6)]
+    const otherTool = { kind: 'content_items', get content() { assert.fail('inspected a different turn') } }
+    v.rows.value = [user, tool, text(4), { ...user, lineNum: 5 }, otherTool, text(7)]
     await v.elapse(20_000)
     assert.deepEqual(v.writes, [])
     assert.equal(v.saved.size, 0)
@@ -348,6 +354,20 @@ test('a newer user message or disabling the experiment cancels pending work', as
     await flush()
     assert.deepEqual(v.writes, [])
     assert.equal(v.saved.size, 0)
+})
+
+test('the follow skips rows before the final tool boundary', async t => {
+    const v = fixture(t)
+    let reads = 0
+    const earlier = {
+        get kind() { reads++; return 'content_items' },
+        get content() { assert.fail('classified a row from an earlier text block') },
+    }
+    v.rows.value = [user, text(2), earlier, tool, text(4)]
+    reads = 0 // The store has published the rows.
+    await flush()
+    assert.deepEqual(v.writes, [1100])
+    assert.equal(reads, 0)
 })
 
 test('draft promotion and background confirmation preserve the send across eviction', async t => {
@@ -444,11 +464,11 @@ test('a send in B leaves the pending reading delay in A intact', async t => {
 test('an offscreen empty stream waits for its first text without needing a row resize', async t => {
     const v = fixture(t)
     v.scroller.$el.querySelector = () => null
-    const row = reactive({ ...text(-1000), syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind })
-    const publish = text => setParsedContent(row, { message: { content: [{ type: 'text', text }] } })
+    const row = { ...text(-1000), syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind, streamBlockType: 'text' }
+    v.rows.value = reactive([user, tool, row])
+    const publish = text => setParsedContent(v.rows.value.at(-1), { message: { content: [{ type: 'text', text }] } })
     publish('')
     v.scroller.positions.push({ key: -1000, top: 1800, height: 24 })
-    v.rows.value = [user, tool, row]
     await flush()
     assert.deepEqual(v.writes, [])
     publish('Here is the result.')

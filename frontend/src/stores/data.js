@@ -34,6 +34,7 @@ import { toRaw, watch } from 'vue'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
 import { getProjectActivityIndex } from '../utils/projectProcessActivity.js'
 import { getPrefixSuffixBoundaries } from '../utils/contentVisibility'
+import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems'
 import { backgroundWorkStatusKey, buildBackgroundWorkStatusLines } from '../utils/backgroundWork'
 import { ALL_PROJECTS_ID, DISPLAY_LEVEL, DISPLAY_MODE, INITIAL_ITEMS_COUNT, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants'
@@ -4386,20 +4387,8 @@ export const useDataStore = defineStore('data', {
                 if (vi.lineNum >= 0) break
             }
 
-            // Mark each visual item as start/end of its run (block of consecutive
-            // user_message items vs block of consecutive non-user items). The CSS
-            // uses these flags (.is-block-start / .is-block-end) to render the
-            // top/bottom borders of the visual card without depending on
-            // adjacent-sibling selectors over `.virtual-scroller-item`. Stable
-            // class assignment avoids layout shifts when the scroller loads/unloads
-            // items at the rendered range edges.
-            for (let i = 0; i < visualItems.length; i++) {
-                const isUser = visualItems[i].kind === 'user_message'
-                const prevIsUser = i > 0 ? visualItems[i - 1].kind === 'user_message' : null
-                const nextIsUser = i < visualItems.length - 1 ? visualItems[i + 1].kind === 'user_message' : null
-                visualItems[i].isBlockStart = i === 0 || isUser !== prevIsUser
-                visualItems[i].isBlockEnd = i === visualItems.length - 1 || isUser !== nextIsUser
-            }
+            const turn = markMessageBlocks(visualItems)
+            const lastTextRow = visualItems[turn.lastText]
 
             // While the agent works, the block-end is a live placeholder with no
             // time: the last real message of the block shows its own instead.
@@ -4439,13 +4428,27 @@ export const useDataStore = defineStore('data', {
             const cache = toRaw(cacheProxy) || new Map()
             const newCache = new Map()
 
-            const stableItems = renderItems.map(vi => {
-                const cached = cache.get(vi.lineNum)
+            const previousItems = toRaw(this.localState.sessionVisualItems[sessionId])
+            const previousTurn = visualTurnIndex.get(previousItems)
+            let block = previousTurn?.userLine === turn.userLine ? previousTurn?.block : null
+            const stableItems = renderItems.map((vi, index) => {
+                // Events and day separators can shift the text in the published list.
+                if (vi === lastTextRow) turn.lastText = index
+                // In the known block, the positional lookup also supplies the cached row.
+                const previous = block && index >= block.boundary && index <= block.last ? previousItems[index] : null
+                const cached = previous && previous.lineNum === vi.lineNum ? previous : cache.get(vi.lineNum)
                 // Reuse equal projected control maps; source hydration can recreate their envelopes.
                 for (const key of ['segmentRange', 'prefixSegmentRange', 'suffixSegmentRange', 'eventInternalControls']) {
                     if (cached?.[key] && vi[key] && jsonValuesEqual(cached[key], vi[key])) vi[key] = cached[key]
                 }
-                if (visualItemEqual(cached, vi)) {
+                const reused = visualItemEqual(cached, vi)
+                if (previous && (previous !== cached || !reused)) {
+                    // A confirmed text may replace the stream at the same endpoint.
+                    // Only a tool before that text can change where its block starts.
+                    const sameEnd = index === block.last && vi === lastTextRow && !!previous.hasToolPrefix === !!vi.hasToolPrefix
+                    if (!sameEnd && (previous !== cached || !sameTextBlockRole(previous, vi))) block = null
+                }
+                if (reused) {
                     // Properties identical — reuse old reference.
                     // Forward the parsed content from the new computation to the
                     // cached object in case items were re-parsed (e.g. content loaded).
@@ -4455,6 +4458,7 @@ export const useDataStore = defineStore('data', {
                     if (!unchangedWorking) {
                         const parsed = getParsedContent(vi)
                         if (parsed !== null && getParsedContent(cached) !== parsed) {
+                            if (block && previous && !sameTextBlockRole(cached, vi)) block = null
                             setParsedContent(cacheProxy.get(vi.lineNum), parsed)
                         }
                     }
@@ -4470,10 +4474,16 @@ export const useDataStore = defineStore('data', {
             })
 
             this.localState.visualItemCache[sessionId] = newCache
-            const previousItems = toRaw(this.localState.sessionVisualItems[sessionId])
-            if (!previousItems || previousItems.length !== stableItems.length
+            // A later text can extend this block. Resolve the new suffix only on demand.
+            if (block && block.last <= turn.lastText) turn.block = block
+            // A hydrated content row can become a tool boundary while keeping its reference.
+            if (!previousItems || previousItems.length !== stableItems.length || (previousTurn?.block && !turn.block)
+                || (previousTurn && previousTurn.lastText !== turn.lastText)
                 || stableItems.some((item, index) => item !== previousItems[index])) {
+                visualTurnIndex.set(stableItems, turn)
                 this.localState.sessionVisualItems[sessionId] = stableItems
+            } else {
+                visualTurnIndex.set(previousItems, turn)
             }
             // Safety net: a send anchor whose row disappeared with no replacement
             // ends, whatever removed the row (spec §B3). The actions that replace

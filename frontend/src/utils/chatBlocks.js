@@ -62,38 +62,104 @@ export function isTextNavigationToolRow(item) {
     return Array.isArray(content) && content.some(block => /(?:^|_)tool_(?:use|result)$/.test(block?.type))
 }
 
+function isAssistantTextRow(item, kind = item.kind) {
+    if (kind !== 'assistant_message') return false
+    const synthetic = item.syntheticKind
+    if (!synthetic || synthetic === SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind) return true
+    return synthetic === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
+        && (item.streamBlockType ?? getParsedContent(item)?.message?.content?.[0]?.type) === 'text'
+}
+
+function endsAssistantTextBlock(item) {
+    return item.hasToolSuffix || item.hasToolGroup || isTextNavigationToolRow(item)
+}
+
 /**
- * First and last text rows of each user or assistant block. Non-text notifications do not
+ * Starts of adjacent user or assistant text blocks. Non-text notifications do not
  * affect adjacency, but tool groups split consecutive assistant text.
  */
-export function textBlockRanges(items, from = 0) {
-    const ranges = []
+export function textBlockTargets(items) {
+    const targets = []
     let side = null
-    for (let index = from; index < items.length; index++) {
+    for (let index = 0; index < items.length; index++) {
         const item = items[index]
         if (!item || item.isSessionEvent || item.isDaySeparator) continue
         let nextSide = null
         if (item.kind === 'user_message') nextSide = 'user'
-        if (item.kind === 'assistant_message') {
-            const synthetic = item.syntheticKind
-            const liveText = synthetic === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
-                && (item.streamBlockType ?? getParsedContent(item)?.message?.content?.[0]?.type) === 'text'
-            if (!synthetic || liveText || synthetic === SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind) nextSide = 'assistant'
-        }
+        else if (isAssistantTextRow(item)) nextSide = 'assistant'
 
         if (side === 'assistant' && item.hasToolPrefix) side = null
         if (nextSide) {
-            if (nextSide !== side) ranges.push({ first: index, last: index })
-            else ranges.at(-1).last = index
+            if (nextSide !== side) targets.push(index)
             side = nextSide
         }
-        if (side === 'assistant' && (item.hasToolSuffix || item.hasToolGroup || isTextNavigationToolRow(item))) side = null
+        if (side === 'assistant' && endsAssistantTextBlock(item)) side = null
     }
-    return ranges
+    return targets
 }
 
-export function textBlockTargets(items) {
-    return textBlockRanges(items).map(range => range.first)
+// Key by the published raw list. Unloading or replacing it also releases its index.
+export const visualTurnIndex = new WeakMap()
+
+/** Mark the bubble edges and locate the latest user and reply in the same pass. */
+export function markMessageBlocks(items) {
+    let userLine = null
+    let lastText = -1
+    let next = null
+    let nextIsUser = false
+    for (let i = items.length - 1; i >= 0; i--) {
+        const row = items[i]
+        const kind = row.kind
+        const isUser = kind === 'user_message'
+        row.isBlockEnd = !next || nextIsUser !== isUser
+        if (next) next.isBlockStart = row.isBlockEnd
+        next = row
+        nextIsUser = isUser
+
+        if (userLine === null) {
+            if (isUser) userLine = row.lineNum
+            else if (lastText === -1 && isAssistantTextRow(row, kind)) lastText = i
+        }
+    }
+    if (items.length) items[0].isBlockStart = true
+    return { userLine, lastText, block: null }
+}
+
+/** Changes to bubble edges or timestamps leave the cached text bounds intact. */
+export function sameTextBlockRole(previous, row) {
+    if (previous.kind !== row.kind) return false
+    if (row.isSessionEvent || row.isDaySeparator) return true
+    return !!previous.hasToolPrefix === !!row.hasToolPrefix
+        && !!endsAssistantTextBlock(previous) === !!endsAssistantTextBlock(row)
+        && isAssistantTextRow(previous) === isAssistantTextRow(row)
+}
+
+/** Resolve the block on demand, starting at its last text even after a long run of tools. */
+export function lastAssistantTextBlock(items, turn) {
+    if (turn.lastText === -1) return null
+    const known = turn.block
+    if (known?.last === turn.lastText) return known
+    let first = turn.lastText
+    let boundary = first
+    if (!items[first].hasToolPrefix) {
+        for (let i = first - 1; i >= 0; i--) {
+            const row = items[i]
+            boundary = i
+            if (row.isSessionEvent || row.isDaySeparator) continue
+            if (row.kind === 'user_message' || endsAssistantTextBlock(row)) break
+            // The previous endpoint still joins this text. Its start is already known.
+            if (i === known?.last) {
+                first = known.first
+                boundary = known.boundary
+                break
+            }
+            if (isAssistantTextRow(row)) first = i
+            if (row.hasToolPrefix) break
+        }
+    }
+    // A later projection may reuse these bounds if the inspected rows still match.
+    turn.block = { boundary, first, last: turn.lastText }
+    return turn.block
 }
 
 /**
