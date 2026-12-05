@@ -43,15 +43,3 @@ export function classifyScroll({ previousTop, top, currentMax, revisionChanged, 
     if (!(previousTop <= currentMax + 1)) return 'rest'
     return 'clamp'
 }
-
-/**
- * Keep the anchored row at its screen offset after a rows change, on its new key.
- * `anchorKeyBefore` is only used by the caller to measure `anchorOffset`.
- * @returns {{ action: 'top', top: number } | { action: 'none' }}
- */
-export function planAnchoredRowRestore({ anchorKeyBefore, anchorOffset, rowLineNum, positions }) {
-    // From the end: the anchored row is recent.
-    const row = positions?.findLast(position => position.key === rowLineNum)
-    if (!row) return { action: 'none' }
-    return { action: 'top', top: row.top - anchorOffset }
-}

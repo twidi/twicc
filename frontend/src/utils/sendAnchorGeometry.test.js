@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { anchoredClampPx, classifyScroll, contentBelowReadingPosition, planAnchoredRowRestore } from './sendAnchorGeometry.js'
+import { anchoredClampPx, classifyScroll, contentBelowReadingPosition } from './sendAnchorGeometry.js'
 
 test('content below the reading position starts at the lower of the anchor and the resting position', () => {
     assert.equal(contentBelowReadingPosition({ contentHeight: 1000, anchorTop: 900, restingTop: 0 }), 100)
@@ -35,23 +35,3 @@ test('classifyScroll treats a downward move as rest', () =>
     assert.equal(classifyScroll({ ...shrink, top: 950 }), 'rest'))
 test('classifyScroll treats an upward stop above the transient max as rest', () =>
     assert.equal(classifyScroll({ ...shrink, top: 880 }), 'rest'))
-
-test('planAnchoredRowRestore keeps the anchored row at its offset on its new key', () => {
-    const positions = [{ key: 10, top: 0, height: 960 }, { key: 12, top: 960, height: 80 }]
-    assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: -2001, anchorOffset: 0, rowLineNum: 12, positions }),
-        { action: 'top', top: 960 })
-    assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: -2001, anchorOffset: 20, rowLineNum: 12, positions }),
-        { action: 'top', top: 940 })
-})
-test('planAnchoredRowRestore does nothing when the row is not rendered', () => {
-    const positions = [{ key: 10, top: 0, height: 960 }]
-    assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: -2001, anchorOffset: 0, rowLineNum: 12, positions }),
-        { action: 'none' })
-})
-
-test('planAnchoredRowRestore scans the positions from the end', () => {
-    const untouchable = { get key() { throw new Error('read an older position') } }
-    const positions = [...Array.from({ length: 50 }, () => untouchable), { key: 11, top: 5000 }, { key: 12, top: 5100 }]
-    assert.deepEqual(planAnchoredRowRestore({ anchorKeyBefore: 12, anchorOffset: 100, rowLineNum: 12, positions }),
-        { action: 'top', top: 5000 })
-})

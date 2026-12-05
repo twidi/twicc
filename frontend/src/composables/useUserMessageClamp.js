@@ -36,6 +36,8 @@ export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemRe
         const container = scroller?.$el
         if (!enabled.value || !container || !container.contains(body)) return
 
+        // The toggle preserves the reader's position even when activated by keyboard.
+        sendAnchor.releasePlacement()
         const revision = ++toggleRevision
         let scrollRevision = scroller.getScrollRevision()
         const viewportTop = () => container.getBoundingClientRect().top + container.clientTop

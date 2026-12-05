@@ -245,8 +245,7 @@ const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const settingsStore = useSettingsStore()
 
 // Anchor mode (docs/plans/2026-12-04-anchor-sent-message-design.md §B): the setting replaces
-// follow-the-bottom on a main session. A sent message moves to the top of the view, and nothing
-// follows the bottom any more. A subagent's list is never affected.
+// follow-the-bottom on a main session. The sent bubble ends halfway down the visible chat.
 const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)
 const followsBottom = () => !anchorMode.value
 const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
@@ -655,6 +654,7 @@ const assistantTextFollow = useAssistantTextFollow({
     scrollerRef,
     anchorIsReady: () => sendAnchor.isApplied() && !sendAnchor.isApplying(),
     getActivityHeight: () => activityRef.value?.offsetHeight ?? 0,
+    onTextPlaced: sendAnchor.rememberAssistantPosition,
 })
 
 // Event structural scroll transaction.
@@ -692,7 +692,7 @@ function sameRowKeys(previous, next) {
 }
 
 // Anchor mode: any rows change (events included, the transaction above stands aside) keeps
-// the view still: the anchored row at the top while the user has not scrolled, else the
+// the view still: the sent bubble at the midpoint while the anchor owns the scroll, else the
 // rows on screen (useSendAnchor captureRows / restoreRows, spec §B3).
 watch(displayItems, (next, previous) => {
     if (!anchorMode.value || sameRowKeys(previous, next)) return

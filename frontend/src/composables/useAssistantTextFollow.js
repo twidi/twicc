@@ -59,7 +59,7 @@ function writePendingTurn(id, value, storage) {
 /** Follow successive assistant text blocks after a local send in this tab. */
 export function useAssistantTextFollow({
     anchor, sessionId, active, rows, sourceRows = rows, scrollerRef, anchorIsReady,
-    enabled = ref(true), ephemeral = ref(false), viewReady = () => true, getActivityHeight = () => 0, storage,
+    enabled = ref(true), ephemeral = ref(false), viewReady = () => true, getActivityHeight = () => 0, onTextPlaced, storage,
     eventTarget = globalThis.window, now = () => Date.now(),
 }) {
     let job = null
@@ -240,6 +240,7 @@ export function useAssistantTextFollow({
         if (Math.abs(actualTop - top) > 1) return
         current.seen = { ...block, height, activityHeight, timestampFits, measured,
             scrollTop: actualTop, manualAt: current.lastManualAt }
+        if (measured) onTextPlaced?.()
         if (first.measured && last.bottom - limit >= state.clientHeight - 1 && actualTop >= limit - 1) {
             const keepTop = actualTop <= limit + 1 || current.lastManualAt === null
             current.pinned = { first: block.first, streamId: block.streamId, keepTop }

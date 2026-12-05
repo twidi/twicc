@@ -55,7 +55,7 @@ function makeScroller(init, log) {
             if (!row) return false
             s.revision++
             // Merely visible, not exactly at the top (like the real scrollToKey's success test).
-            s.scrollTop = clampTop(row.top - 40)
+            s.scrollTop = clampTop(row.top - (options.offset ?? 0) - 40)
             return true
         },
         scrollToAnchor(anchor) {
@@ -100,11 +100,11 @@ async function appliedEnv(extra = {}) {
     return env
 }
 
-test('apply scrolls to the row and then writes the exact top', async () => {
+test('apply aligns the bottom of the sent message with the middle of the visible chat', async () => {
     const env = await appliedEnv()
-    assert.deepEqual(env.log, [['scrollToKey', -2001, 'start'], ['setScrollTop', 1000]])
-    assert.equal(env.s.scrollTop, 1000)
-    assert.equal(env.sa.tailHeight.value, 500) // 1000 + 600 - 1100
+    assert.deepEqual(env.log, [['scrollToKey', -2001, 'start'], ['setScrollTop', 800]])
+    assert.equal(env.s.scrollTop, 800)
+    assert.equal(env.sa.tailHeight.value, 300) // 800 + 600 - 1100
     assert.equal(env.sa.isApplied(), true)
     assert.equal(env.sa.scrolledSinceApply(), false)
 })
@@ -115,8 +115,62 @@ test('the anchored tail tracks a keyboard resize with unchanged rows', async () 
     assert.equal(env.sa.tailHeight.value, 0)
     env.s.clientHeight = 470
     env.s.viewportHeight = 470
-    assert.equal(env.sa.tailContentBelow.value, 100)
-    assert.equal(env.sa.tailHeight.value, 370)
+    await nextTick()
+    assert.equal(env.s.scrollTop, 865)
+    assert.equal(env.sa.tailHeight.value, 235)
+})
+
+test('placement measures the bubble border inside the virtual row', async () => {
+    const env = setup({ anchor: anchorAt(2), scroller: { total: 1150, positions: layout([[1, 1000], [2, 150]]) } })
+    env.scroller.$el = { querySelector: () => ({
+        closest: () => ({ getBoundingClientRect: () => ({ top: 40 }) }),
+        getBoundingClientRect: () => ({ top: 52, bottom: 166 }),
+    }) }
+    await env.sa.apply()
+    assert.equal(env.s.scrollTop, 826) // bubble bottom at 1126, viewport midpoint at 300
+    env.s.clientHeight = env.s.viewportHeight = 120
+    await nextTick()
+    assert.equal(env.s.scrollTop, 1012) // oversized bubble: its first line stays visible
+})
+
+test('a short first message stays visible when there is no history above it', async () => {
+    const env = await appliedEnv({ total: 100, positions: layout([[-2001, 100]]), scrollTop: 0 })
+    assert.equal(env.s.scrollTop, 0)
+    assert.deepEqual(env.log, [])
+})
+
+test('a few lines of history leave an already visible bubble in place', async () => {
+    for (const scrollTop of [0, 20]) {
+        const env = await appliedEnv({ total: 180, positions: layout([[1, 100], [-2001, 80]]), scrollTop })
+        assert.equal(env.s.scrollTop, scrollTop)
+        assert.deepEqual(env.log, [])
+    }
+})
+
+test('expanding a message hands placement to the reader across later measurements', async () => {
+    const env = await appliedEnv()
+    env.sa.releasePlacement()
+    env.s.positions = layout([[1, 1000], [-2001, 700]])
+    env.s.total = 1700
+    await nextTick()
+    assert.equal(env.s.scrollTop, 800)
+})
+
+test('a visible response stays still through activity resizes and follows keyboard closure', async () => {
+    const env = await appliedEnv()
+    const stage = { clientHeight: 600 }
+    env.scroller.$el = { closest: () => stage, querySelector: () => null }
+    env.sa.rememberAssistantPosition()
+    env.s.clientHeight = env.s.viewportHeight = 560 // 40px of activity
+    await nextTick()
+    assert.equal(env.s.scrollTop, 800)
+    stage.clientHeight = 900 // keyboard closes with the activity still visible
+    env.s.clientHeight = env.s.viewportHeight = 860
+    await nextTick()
+    assert.equal(env.s.scrollTop, 670)
+    env.s.clientHeight = env.s.viewportHeight = 900 // activity disappears
+    await nextTick()
+    assert.equal(env.s.scrollTop, 670)
 })
 
 test('apply returns missing when the row is missing, hidden when the scroller is hidden, and always clears isApplying', async () => {
@@ -162,27 +216,25 @@ test('captureRows returns null while applying or before apply', async () => {
 test('captureRows still captures with no anchor (first-visible branch only)', () => {
     const env = setup({ scroller: { positions: layout([[1, 500], [2, 1000]]), scrollTop: 600, atBottom: true } })
     const snapshot = env.sa.captureRows(rowsOf(env.s.positions))
-    assert.equal(snapshot.anchorOffset, null)
-    assert.equal(snapshot.eventSnapshot.atBottom, false) // follow: false
-    assert.deepEqual(snapshot.eventSnapshot.anchor, { key: 2, index: 1, offset: 100 })
+    assert.equal(snapshot.atBottom, false) // follow: false
+    assert.deepEqual(snapshot.anchor, { key: 2, index: 1, offset: 100 })
     const hidden = setup({ scroller: { positions: layout([[1, 500]]), clientHeight: 0 } })
     assert.equal(hidden.sa.captureRows(rowsOf(hidden.s.positions)), null)
 })
 
-test('restoreRows keeps the anchored row offset when not scrolled, on the followed key', async () => {
+test('restoreRows aligns the new key even when the confirmed bubble is taller', async () => {
     const env = await appliedEnv()
     await nextTick()
     // The store follows the anchor (bubble -> real line 12) in the action that changes the rows.
     env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: 12 }
     const snapshot = env.sa.captureRows(rowsOf(env.s.positions))
-    assert.equal(snapshot.anchorOffset, 0) // measured on the rendered key -2001
     env.log.length = 0
-    env.s.positions = layout([[1, 1000], [11, 200], [12, 100]]) // a merged line landed higher
-    env.s.total = 1300
+    env.s.positions = layout([[1, 1000], [11, 200], [12, 150]]) // a merged line landed higher
+    env.s.total = 1350
     await nextTick()
     env.sa.restoreRows(snapshot, rowsOf(env.s.positions))
-    assert.deepEqual(env.log, [['setScrollTop', 1200]])
-    assert.equal(env.s.scrollTop, 1200)
+    assert.deepEqual(env.log, [['setScrollTop', 1050]])
+    assert.equal(env.s.scrollTop, 1050)
     assert.equal(env.sa.scrolledSinceApply(), false) // its own write keeps the "not scrolled" state
 })
 
@@ -203,8 +255,8 @@ test('a restore after a user scroll keeps scrolledSinceApply true', async () => 
 })
 
 test('restoreRows keeps the view when the anchor followed to a failed bubble', async () => {
-    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1300,
-        positions: layout([[1, 1000], [-2001, 100], [7, 200]]) } })
+    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1500,
+        positions: layout([[1, 1000], [-2001, 300], [7, 200]]) } })
     await env.sa.apply()
     await nextTick()
     env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: -3001, preservePosition: false }
@@ -214,13 +266,13 @@ test('restoreRows keeps the view when the anchor followed to a failed bubble', a
     env.log.length = 0
     env.sa.restoreRows(snapshot, rowsOf(env.s.positions))
     // No jump to the failed bubble (1200): the first visible rows stay in place.
-    assert.deepEqual(env.log, [['scrollToAnchor', { key: 7, index: 1, offset: -100 }]])
-    assert.equal(env.s.scrollTop, 900)
+    assert.deepEqual(env.log, [['scrollToAnchor', { key: 7, index: 1, offset: -300 }]])
+    assert.equal(env.s.scrollTop, 700)
 })
 
 test('restoreRows keeps the first visible rows when the anchored row vanished', async () => {
-    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1300,
-        positions: layout([[1, 1000], [-2001, 100], [7, 200]]) } })
+    const env = setup({ anchor: anchorAt(-2001), scroller: { total: 1500,
+        positions: layout([[1, 1000], [-2001, 300], [7, 200]]) } })
     await env.sa.apply()
     await nextTick()
     env.store.endSendAnchor(SID) // the anchor ends in the action that removes its row
@@ -231,7 +283,7 @@ test('restoreRows keeps the first visible rows when the anchored row vanished', 
     await nextTick()
     env.log.length = 0
     env.sa.restoreRows(snapshot, rowsOf(env.s.positions))
-    assert.deepEqual(env.log, [['scrollToAnchor', { key: 7, index: 1, offset: -100 }]])
+    assert.deepEqual(env.log, [['scrollToAnchor', { key: 7, index: 1, offset: -300 }]])
 })
 
 test('onResume keeps a non-null restingTop and seeds a null one from the reactive scrollTop', async () => {
@@ -293,20 +345,20 @@ function growViewportAndHistory(env) {
     env.sa.onScroll()
 }
 
-test('viewport growth keeps the sent message at the top when an older row grows too', async () => {
+test('viewport growth keeps the bottom of the sent message at the midpoint when an older row grows too', async () => {
     const env = await appliedEnv()
     growViewportAndHistory(env)
     await nextTick()
-    assert.equal(env.s.scrollTop, 1090)
+    assert.equal(env.s.scrollTop, 805)
     assert.equal(env.sa.scrolledSinceApply(), false)
 })
 
 test('viewport growth does not restore an anchor that a newer scroll displaced', async () => {
     const reading = await appliedEnv()
-    userScroll(reading, 650)
+    userScroll(reading, 450)
     growViewportAndHistory(reading)
     await nextTick()
-    assert.equal(reading.s.scrollTop, 740)
+    assert.equal(reading.s.scrollTop, 540)
 
     const interrupted = await appliedEnv()
     growViewportAndHistory(interrupted)
@@ -336,12 +388,12 @@ test('onScroll ignores events while suspended or hidden', async () => {
 test('a rest at the DOM max does not raise restingTop beyond the kept positions', async () => {
     const env = await appliedEnv({ pad: 20 })
     await nextTick()
-    assert.equal(env.sa.tailHeight.value, 500)
-    userScroll(env, env.domMax()) // "Bottom": 1020, one bottom padding below the anchored position
-    assert.equal(env.s.scrollTop, 1020)
-    assert.equal(env.sa.tailHeight.value, 500)
+    assert.equal(env.sa.tailHeight.value, 300)
+    userScroll(env, env.domMax()) // "Bottom": 820, one bottom padding below the anchored position
+    assert.equal(env.s.scrollTop, 820)
+    assert.equal(env.sa.tailHeight.value, 300)
     env.store.endSendAnchor(SID)
-    assert.equal(env.sa.tailHeight.value, 500) // restingTop stayed 1000, not 1020
+    assert.equal(env.sa.tailHeight.value, 300) // restingTop stayed 800, not 820
 })
 
 test('repeated scrolls to the bottom keep the tail constant', async () => {
@@ -349,9 +401,9 @@ test('repeated scrolls to the bottom keep the tail constant', async () => {
     await nextTick()
     for (let i = 0; i < 5; i++) {
         userScroll(env, env.domMax())
-        assert.equal(env.sa.tailHeight.value, 500)
+        assert.equal(env.sa.tailHeight.value, 300)
         env.sa.onScroll() // a scroll event without a new revision, at the same place
-        assert.equal(env.sa.tailHeight.value, 500)
+        assert.equal(env.sa.tailHeight.value, 300)
     }
 })
 
@@ -466,15 +518,15 @@ test('apply never undoes a user scroll made while scrollToKey settles', async ()
     assert.equal(env.sa.scrolledSinceApply(), true)
 })
 
-test('apply writes the exact top of the row the anchor followed to during the settle', async () => {
+test('apply aligns the bubble the anchor followed to during the settle', async () => {
     const env = settleEnv(env => {
         env.store.localState.sendAnchors[SID] = { ...env.store.localState.sendAnchors[SID], rowLineNum: 12 }
         env.s.positions = layout([[1, 1000], [11, 100], [12, 100]])
         env.s.total = 1200
     })
     assert.equal(await env.sa.apply(), true)
-    assert.deepEqual(env.log.at(-1), ['setScrollTop', 1100])
-    assert.equal(env.s.scrollTop, 1100)
+    assert.deepEqual(env.log.at(-1), ['setScrollTop', 900])
+    assert.equal(env.s.scrollTop, 900)
     assert.equal(env.sa.scrolledSinceApply(), false)
 })
 
@@ -519,8 +571,8 @@ test('a hide during the settle reports hidden, keeps the anchor live and not app
 
 test('writeKeepingApplied: a list write keeps the applied state, and never creates it', async () => {
     const env = await appliedEnv()
-    env.sa.writeKeepingApplied(() => env.scroller.setScrollTop(900))
-    assert.equal(env.s.scrollTop, 900)
+    env.sa.writeKeepingApplied(() => env.scroller.setScrollTop(750))
+    assert.equal(env.s.scrollTop, 750)
     assert.equal(env.sa.scrolledSinceApply(), false, 'not a user scroll')
     // The same write without it counts as scrolled.
     env.scroller.setScrollTop(800)
@@ -542,7 +594,7 @@ test('late measurements above a pinned send keep its row aligned after scrollTop
     env.s.positions = layout([[1, 1305.375], [-2001, 100]])
     env.s.total = 1405.375
     await nextTick()
-    assert.ok(Math.abs(env.s.scrollTop - 1305.375) <= 0.5)
+    assert.ok(Math.abs(env.s.scrollTop - 1105.375) <= 0.5)
     assert.equal(env.sa.scrolledSinceApply(), false)
     userScroll(env, 710)
     env.s.positions = layout([[1, 1450], [-2001, 100]])
@@ -558,7 +610,7 @@ test('confirmation during an unsuccessful jump to the optimistic row still place
         return false
     }
     assert.equal(await env.sa.apply(), true)
-    assert.equal(env.s.scrollTop, 1000)
+    assert.equal(env.s.scrollTop, 800)
 })
 
 test('a new send can take over while the preceding placement settles', async () => {
@@ -576,5 +628,5 @@ test('a new send can take over while the preceding placement settles', async () 
     assert.equal(env.sa.isApplying(), true)
     pending.get(-2002)(true)
     assert.equal(await second, true)
-    assert.equal(env.s.scrollTop, 1100)
+    assert.equal(env.s.scrollTop, 1000)
 })

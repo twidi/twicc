@@ -1,6 +1,6 @@
 // frontend/src/utils/sendAnchor.js
 // Pure helpers for the per-session send anchor: the message the user sent from
-// this tab, which the chat view keeps at the top of the visible area. The anchor
+// this tab, which the chat view places in its upper half. The anchor
 // follows the message's row (bubble → real line, → failed bubble) and ends when
 // that row disappears with no replacement
 // (docs/plans/2026-12-04-anchor-sent-message-design.md §B2, §B3).

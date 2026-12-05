@@ -26,7 +26,7 @@ function setup() {
         setScrollTop(top) { writes.push(top); scrollTop = top },
     }
     const clamp = useUserMessageClamp({
-        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { writeKeepingApplied: write => write() },
+        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { releasePlacement() {}, writeKeepingApplied: write => write() },
         onItemResized() {},
     })
     const payload = {
