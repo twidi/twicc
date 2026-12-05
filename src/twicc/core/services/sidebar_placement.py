@@ -33,7 +33,7 @@ def configured_parent_id(session: Session) -> str | None:
 
 
 def _creates_cycle(
-    session_id: str, parent_id: str | None, *, parent_overrides: dict[str, str | None] | None = None,
+    session_id: str, parent_id: str | None, *, known_parents: dict[str, str | None] | None = None,
 ) -> bool:
     seen = {session_id}
     ancestors = Session.objects.only("sidebar_parent", "sidebar_tree_root", "tree_detached", "spawned_by")
@@ -41,13 +41,14 @@ def _creates_cycle(
         if parent_id in seen:
             return True
         seen.add(parent_id)
-        if parent_overrides is not None and parent_id in parent_overrides:
-            parent_id = parent_overrides[parent_id]
+        if known_parents is not None and parent_id in known_parents:
+            parent_id = known_parents[parent_id]
             continue
         parent = ancestors.filter(pk=parent_id).first()
-        if parent is None:
-            break
-        parent_id = configured_parent_id(parent)
+        next_id = configured_parent_id(parent) if parent is not None else None
+        if known_parents is not None:
+            known_parents[parent_id] = next_id
+        parent_id = next_id
     return False
 
 
@@ -59,19 +60,20 @@ def recover_deleted_sidebar_parents(session_ids: Iterable[str]) -> list[str]:
         .order_by("id")
     )
     # Start with every affected row at the root. Each accepted edge becomes
-    # part of the graph for the next row's cycle check.
+    # part of the graph for the next row's cycle check. Cache other ancestors
+    # in the same map for the duration of this repair.
     parents: dict[str, str | None] = dict.fromkeys(session.id for session in sessions)
     for session in sessions:
         session.sidebar_tree_root = False
         parent_id = configured_parent_id(session)
-        if _creates_cycle(session.id, parent_id, parent_overrides=parents):
+        if _creates_cycle(session.id, parent_id, known_parents=parents):
             session.sidebar_tree_root = True
         else:
             parents[session.id] = parent_id
         session.tree_placement_revision += 1
 
     Session.objects.bulk_update(sessions, ["sidebar_tree_root", "tree_placement_revision"])
-    return list(parents)
+    return [session.id for session in sessions]
 
 
 @transaction.atomic

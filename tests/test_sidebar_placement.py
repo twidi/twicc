@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import orjson
 import pytest
+from django.db import transaction
 from django.test import AsyncClient
 
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
@@ -14,7 +15,7 @@ from twicc.cli.topology import build_topology
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, TimelineEvent
 from twicc.core.services import session_update, session_visibility
-from twicc.core.services.sidebar_placement import configured_parent_id
+from twicc.core.services.sidebar_placement import configured_parent_id, recover_deleted_sidebar_parents
 from twicc.providers.db_writer import (
     DeleteSessionsPayload, _apply_delete_sessions_payload, _initial_sync_failures, _process_thread_message,
 )
@@ -268,6 +269,17 @@ def test_deleted_manual_parent_restores_normal_placement(make_session):
     assert _saved_placement(detached) == (None, False, True, 2)
     assert configured_parent_id(detached) is None
     assert not TimelineEvent.objects.filter(kind__startswith="tree_detached.").exists()
+
+
+def test_repair_reads_shared_ancestors_once(make_session, django_assert_num_queries):
+    root = make_session("root")
+    spawner = make_session("spawner", spawned_by=root)
+    # After the manual parent is deleted, its surviving children have a null sidebar_parent.
+    children = [make_session(f"child-{i:02}", spawned_by=spawner).id for i in range(50)]
+    with transaction.atomic():
+        # One read for the children, one per ancestor, and one bulk update.
+        with django_assert_num_queries(4):
+            assert recover_deleted_sidebar_parents(children) == children
 
 
 def test_deleted_manual_parent_uses_visual_root_for_cycle(make_session):
