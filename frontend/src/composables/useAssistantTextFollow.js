@@ -225,7 +225,9 @@ export function useAssistantTextFollow({
             && !lastRow.hasToolSuffix && block.last === scroller.positions.at(-1)?.key
             && scroller.scrollableHeight === scroller.totalHeight
             && state.scrollHeight - state.clientHeight <= limit
-        const endSpacing = revealEnd ? Math.max(0, state.scrollHeight - bottom) : 0
+        // The dock will give its height back to the chat. Consume only the
+        // end spacing that will still fit then, while always revealing text.
+        const endSpacing = revealEnd ? Math.max(0, state.scrollHeight - bottom - activityHeight) : 0
         if (seen && seen.first === block.first && seen.last === block.last && seen.streamId === block.streamId
             && Math.abs(height - seen.height) < 1 && !current.reopened && seen.measured === measured) {
             const previousHeight = seen.activityHeight ?? 0

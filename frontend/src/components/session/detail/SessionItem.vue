@@ -1349,17 +1349,10 @@ wa-details.item-details {
     + .virtual-scroller-item > .session-item[data-kind="assistant_message"]:has(> .working-assistant-message:nth-child(2)) {
         --assistant-card-top-spacing: var(--wa-space-xl);
     }
-    /* The USER_TURN background-work status line, or a live placeholder while
-       the agent works (see markLiveTimestampAnchor), under a timestamped
-       message: the time keeps its own line (see MessageTimestamp), the next
-       row starts below it. The same for the footer line of a clamped message. */
+    /* Leave room under a timestamp or a clamped footer. Use the same gap
+       for live and confirmed assistant text so the first line stays put. */
     .virtual-scroller-item:has( > .session-item > :is(.message-timestamp, .anchored-clamp-footer):last-child)
-    + .virtual-scroller-item > .session-item:is(
-        [data-synthetic-kind="background-work-status"],
-        [data-synthetic-kind="starting-assistant-message"],
-        [data-synthetic-kind="working-assistant-message"],
-        [data-synthetic-kind="streaming-block"]
-    ) > .text-content:nth-child(2) {
+    + .virtual-scroller-item > .session-item[data-kind="assistant_message"] > .text-content:nth-child(2) {
         padding-top: var(--wa-space-s);
     }
 }

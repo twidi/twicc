@@ -204,6 +204,25 @@ test('confirmation includes the bottom padding even when the stream keeps the sa
     assert.deepEqual(v.writes, [520, 561])
 })
 
+test('a confirmed reply stays in place when the activity below it disappears at the end of the chat', async t => {
+    const v = fixture(t)
+    v.scroller.positions.pop()
+    Object.assign(v.scroller.positions[1], { height: 190, timestampHeight: 25 })
+    v.scroller.totalHeight = v.scroller.scrollableHeight = 915
+    v.state.scrollHeight = 956
+    await v.resizeActivity(32)
+    v.rows.value = [user, text(2)]
+    await flush()
+    // Both text and timestamp fit here while the activity is visible. This
+    // is also the real scroll limit once the scrollport regains those 32px.
+    assert.deepEqual(v.writes, [556])
+    await v.resizeActivity(0)
+    v.follow.onLayout()
+    await flush()
+    assert.deepEqual(v.writes, [556])
+    assert.equal(v.state.scrollTop + v.state.clientHeight, v.state.scrollHeight)
+})
+
 test('bottom padding cannot displace the first line or consume the send anchor tail', async t => {
     const v = fixture(t)
     v.scroller.positions.pop()
