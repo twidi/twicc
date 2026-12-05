@@ -11,6 +11,8 @@ An independent change detected by TwiCC keeps the automatic author. The event ke
 
 ## Choosing the destination
 
+The [destination creation design](2026-12-05-session-move-destination-picker-design.md) extends the rules below. A usable source repository can also appear to create its first worktree, and an empty destination list still offers project creation.
+
 Keep the usual project and worktree hierarchy, project badges and workspace ordering. A target must be an eligible project from the usual picker and have an existing directory. Moving to that directory through the session's provider must resolve to the selected TwiCC project. The providers can identify the same directory differently for some long paths and Unicode names. Apply these rules to individual worktrees too.
 
 - **From a main repository:** keep the source visible as a non-selectable parent when it has eligible worktrees. Each eligible worktree remains selectable. Omit the source when it has no eligible worktrees.
