@@ -2020,6 +2020,7 @@
     "session.goal.updatedDate": "Aktualisiert {date}",
     "session.goal.updateHint": "Das Ziel aktualisieren (sendet /goal …)",
     "session.goal.updatePlaceholder": "Das Ziel aktualisieren…",
+    "session.header.parentSession": "Übergeordnete Sitzung",
     "session.header.toggleDetails": "Details umschalten",
     "session.history.cannotContinue": "Der Verlauf dieser Sitzung ist nicht verfügbar. Sie kann daher nicht über TwiCC fortgesetzt werden.",
     "session.history.cleanedUp": "Die Sitzungsdateien wurden von {provider} bereinigt. Der Unterhaltungsverlauf wurde zur Ansicht beibehalten.",

@@ -2020,6 +2020,7 @@
     "session.goal.updatedDate": "Updated {date}",
     "session.goal.updateHint": "Update the goal (sends /goal …)",
     "session.goal.updatePlaceholder": "Update the goal…",
+    "session.header.parentSession": "Parent session",
     "session.header.toggleDetails": "Toggle details",
     "session.history.cannotContinue": "This session's history is not available, so it cannot be continued from TwiCC.",
     "session.history.cleanedUp": "The session files were cleaned up by {provider}. The conversation history has been preserved for reference.",

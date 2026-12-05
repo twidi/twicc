@@ -1,6 +1,6 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ref, computed, watch, inject } from 'vue'
 import { onClickOutside } from '@vueuse/core'
 import { ALL_PROJECTS_ID, useDataStore } from '../../../stores/data'
@@ -23,6 +23,8 @@ import { stopSubagent, interruptSession } from '../../../composables/useWebSocke
 import { stopSessionProcess, hardKillSessionProcess } from '../../../composables/useStopSessionProcess'
 import ScrollableText from '../../ui/ScrollableText.vue'
 import ProjectBadge from '../../project/ProjectBadge.vue'
+import ProjectMark from '../../project/ProjectMark.vue'
+import { useProjectMark } from '../../../composables/useProjectMark'
 import OrchestrationAnnotations from '../../orchestration/OrchestrationAnnotations.vue'
 import ProcessIndicator from '../../ui/ProcessIndicator.vue'
 import CodeCommentsIndicator from '../../ui/CodeCommentsIndicator.vue'
@@ -35,6 +37,9 @@ import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useActionsRowLabels } from '../../../composables/useActionsRowLabels'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
+import { sessionRouteLocation } from '../../../utils/sessionRoute.js'
+import { getSessionDisplayName } from '../../../utils/sessionTitle.js'
+import { isBlocking, treeParentId } from '../../../utils/sessionTree.js'
 import { SHORTCUT } from '../../../utils/shortcutRegistry.js'
 import { isShortcutEnabled } from '../../../utils/shortcutGate.js'
 
@@ -53,6 +58,7 @@ const props = defineProps({
 })
 
 const store = useDataStore()
+const route = useRoute()
 const router = useRouter()
 const timelineFiltersStore = useTimelineFiltersStore()
 // Same navigation as the rail's Timeline button (it skips the scope memory and clears the workspace). No sidebar to open here.
@@ -83,6 +89,33 @@ const showCosts = computed(() => settingsStore.areCostsShown)
 
 // Session data from store
 const session = computed(() => store.getSession(props.sessionId))
+
+const parentSessionId = computed(() => {
+    if (props.mode !== 'session' || !session.value || isBlocking(session.value)) return null
+    const id = treeParentId(session.value)
+    return id !== props.sessionId ? id : null
+})
+const parentSession = computed(() => {
+    const parent = parentSessionId.value ? store.getSession(parentSessionId.value) : null
+    return parent?.project_id && !isBlocking(parent) ? parent : null
+})
+watch(parentSessionId, id => {
+    if (id && !store.getSession(id)) {
+        store.loadSessionById(id).catch(() => {
+            // The store reports the load error. Show the link only once the row is available.
+        })
+    }
+}, { immediate: true })
+
+const parentSessionLocation = computed(() =>
+    parentSession.value ? sessionRouteLocation(parentSession.value, route) : null
+)
+const parentSessionTitle = computed(() =>
+    parentSession.value ? getSessionDisplayName(parentSession.value) : ''
+)
+const {
+    project: parentProject, iconUrl: parentProjectIcon, dotColor: parentProjectColor,
+} = useProjectMark(computed(() => parentSession.value?.project_id))
 
 // Annotations block (main session only): same tags as the orchestration cards, shown only when there are some.
 const hasAnnotations = computed(() => {
@@ -776,7 +809,20 @@ defineExpose({
                 <AppTooltip v-if="session.git_branch" :for="`session-header-${sessionId}-git-branch`">{{ $t('session.git.copyBranchTooltip') }}</AppTooltip>
             </div>
 
-            <!-- Action buttons (main session), right under the identity row: part of the compact panel, and
+            <router-link
+                v-if="parentSession"
+                :id="`session-header-${sessionId}-parent-link`"
+                :to="parentSessionLocation"
+                class="session-parent-link"
+            >
+                <span class="session-parent-label">{{ $t('session.header.parentSession') }}</span>
+                <ProjectMark :icon-url="parentProjectIcon" :color="parentProjectColor" aria-hidden="true" />
+                <wa-icon v-if="parentProject?.worktree_of" name="code-branch" auto-width class="worktree-title-icon" aria-hidden="true"></wa-icon>
+                <ScrollableText :text="parentSessionTitle" />
+            </router-link>
+            <AppTooltip v-if="parentSession" :for="`session-header-${sessionId}-parent-link`">{{ parentSessionTitle }}</AppTooltip>
+
+            <!-- Action buttons (main session): part of the compact panel, and
                  always visible at full height. -->
             <div v-if="mode === 'session'" ref="actionsRef" class="session-actions">
                 <!-- In-session search trigger: clickable equivalent of Ctrl+F (not for drafts) -->
@@ -1312,6 +1358,32 @@ defineExpose({
 }
 .session-project:hover {
     color: var(--wa-color-text);
+}
+
+.session-parent-link {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: var(--wa-space-xs);
+    color: var(--wa-color-text-normal);
+    font-size: var(--wa-font-size-s);
+    text-decoration: none;
+}
+
+.session-parent-label {
+    flex-shrink: 0;
+    margin-inline-end: var(--wa-space-2xs);
+    color: var(--wa-color-text-quiet);
+}
+
+.session-parent-link:hover,
+.session-parent-link:focus-visible {
+    color: var(--wa-color-brand-text);
+    text-decoration: underline;
 }
 
 /* Zone 1 — identity: directory (left-truncated, last folder emphasised) + branch pill. */

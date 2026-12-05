@@ -2020,6 +2020,7 @@
     "session.goal.updatedDate": "Atualizado em {date}",
     "session.goal.updateHint": "Atualizar o objetivo (envia /goal …)",
     "session.goal.updatePlaceholder": "Atualize o objetivo…",
+    "session.header.parentSession": "Sessão pai",
     "session.header.toggleDetails": "Mostrar ou ocultar detalhes",
     "session.history.cannotContinue": "O histórico desta sessão não está disponível, por isso ela não pode ser continuada pelo TwiCC.",
     "session.history.cleanedUp": "Os arquivos da sessão foram removidos por {provider}. O histórico da conversa foi preservado para consulta.",
