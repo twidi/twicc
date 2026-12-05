@@ -68,6 +68,8 @@ function forwardToggle(path) {
 .json-viewer {
     position: relative;
     white-space: pre;
+    /* Set here, whatever the surrounding text size. */
+    font-size: var(--wa-font-size-m);
 }
 
 .json-viewer--wrap {

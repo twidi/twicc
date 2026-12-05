@@ -131,6 +131,11 @@ function forwardToggle(path) {
     font-weight: 500;
 }
 
+/* Light theme only: the brand color is too pale for small text on white. */
+:root:not(.wa-dark) .json-key {
+    color: var(--wa-color-text-link);
+}
+
 .json-value--string {
     color: #22863a;
 }
