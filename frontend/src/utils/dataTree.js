@@ -1,11 +1,13 @@
 // Parse a data document (JSON, JSONC, JSON5, YAML, TOML) into the data shown by
 // JsonViewer and the comments of its nodes. Parsers are loaded on demand.
+// XML is not turned into data: it keeps its own tree, see utils/xmlTree.js.
 //
 // Comments are attached by position. Each parser lists the "anchors" of the
 // document (one per node: its path and source range) and its comments; the
 // placement rules are then the same for every format.
 
 import { childPath, ROOT_PATH } from './jsonPath.js'
+import { parseXml, XmlTooComplexError } from './xmlTree.js'
 
 // Bounds for YAML, whose aliases can expand a tiny file into an enormous tree.
 const MAX_NODES = 500_000
@@ -13,7 +15,8 @@ const MAX_DEPTH = 100
 
 export class TooComplexError extends Error {}
 
-const FORMATS = { json: 'json', jsonc: 'jsonc', json5: 'json5', yaml: 'yaml', yml: 'yaml', toml: 'toml' }
+const FORMATS = { json: 'json', jsonc: 'jsonc', json5: 'json5', yaml: 'yaml', yml: 'yaml', toml: 'toml',
+    xml: 'xml', xsd: 'xml', xsl: 'xml', xslt: 'xml', rss: 'xml', atom: 'xml', plist: 'xml', csproj: 'xml' }
 
 export function dataFormatOf(filePath) {
     return FORMATS[filePath?.split('.').pop().toLowerCase()] ?? null
@@ -336,5 +339,15 @@ export function parseDataDocument(text, format) {
     const source = text.replace(/^﻿/, '')
     if (format === 'yaml') return parseYaml(source)
     if (format === 'toml') return parseToml(source)
+    if (format === 'xml') return parseXmlDocument(source)
     return parseJson(source, format)
+}
+
+async function parseXmlDocument(source) {
+    try {
+        return { xml: parseXml(source) }
+    } catch (error) {
+        if (error instanceof XmlTooComplexError) throw new TooComplexError()
+        throw error
+    }
 }
