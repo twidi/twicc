@@ -46,7 +46,8 @@ export function describeColumns(header, rows) {
         let numeric = true
         for (const row of rows) {
             const value = row[index]
-            if (!value || !value.trim()) continue
+            // "null" is how JSON Lines and database exports write an empty value.
+            if (!value || !value.trim() || value === 'null') continue
             seen = true
             if (toNumber(value) === null) {
                 numeric = false
@@ -86,7 +87,7 @@ export function fitColumnWidths(natural, available) {
 
 /**
  * Filter then sort row ids.
- * @param {string[][]} rows
+ * @param {Array<Array<string|null>>} rows - null is an absent cell
  * @param {object} options
  * @param {string} [options.search] - matched against the cells of `searchColumns`
  * @param {number[]} [options.searchColumns] - the visible columns

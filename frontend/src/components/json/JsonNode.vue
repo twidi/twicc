@@ -2,12 +2,15 @@
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 import { computed } from 'vue'
+import { childPath } from '../../utils/jsonPath.js'
 
 const props = defineProps({
     data: { required: true },
     path: { type: String, required: true },
     keyName: { type: String, default: null },
-    collapsedPaths: { type: Set, required: true }
+    collapsedPaths: { type: Set, required: true },
+    /** Node path → { before, inline, after } comment lists, see utils/dataTree.js. */
+    comments: { type: Map, default: null }
 })
 
 const emit = defineEmits(['toggle'])
@@ -25,6 +28,8 @@ const valueType = computed(() => {
 const isPrimitive = computed(() => {
     return props.data === null || typeof props.data !== 'object'
 })
+
+const nodeComments = computed(() => props.comments?.get(props.path) ?? null)
 
 const isCollapsed = computed(() => {
     return props.collapsedPaths.has(props.path)
@@ -75,9 +80,11 @@ function forwardToggle(path) {
 
 <template>
     <div class="json-node">
+        <div v-for="(comment, i) in nodeComments?.before" :key="i" class="json-comment">{{ comment }}</div>
         <template v-if="isPrimitive">
             <span v-if="keyName !== null" class="json-key">{{ keyName }}: </span>
             <span :class="['json-value', 'json-value--' + valueType]">{{ displayValue }}</span>
+            <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
         </template>
         <template v-else>
             <span
@@ -92,18 +99,22 @@ function forwardToggle(path) {
             <template v-if="isCollapsed">
                 <span class="json-preview">{{ collapsedPreview }}</span>
                 <span class="json-bracket">{{ valueType === 'array' ? ']' : '}' }}</span>
+                <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
             </template>
             <template v-else>
+                <span v-if="nodeComments?.inline.length" class="json-comment json-comment--inline">{{ nodeComments.inline.join(' ') }}</span>
                 <div class="json-children">
                     <JsonNode
                         v-for="entry in entries"
                         :key="entry.key"
                         :data="entry.value"
-                        :path="path + '.' + entry.key"
+                        :path="childPath(path, entry.key)"
                         :key-name="entry.key"
                         :collapsed-paths="collapsedPaths"
+                        :comments="comments"
                         @toggle="forwardToggle"
                     />
+                    <div v-for="(comment, i) in nodeComments?.after" :key="i" class="json-comment">{{ comment }}</div>
                 </div>
                 <span class="json-bracket">{{ valueType === 'array' ? ']' : '}' }}</span>
             </template>
@@ -136,6 +147,15 @@ function forwardToggle(path) {
 .json-value--null {
     color: #6a737d;
     font-style: italic;
+}
+
+.json-comment {
+    color: var(--wa-color-text-quiet);
+    font-style: italic;
+}
+
+.json-comment--inline {
+    margin-left: 2ch;
 }
 
 .json-bracket {

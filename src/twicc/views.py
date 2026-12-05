@@ -2544,7 +2544,7 @@ async def standalone_file_content(request):
     if not os.path.isfile(file_path):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    # table=1: the parsed rows of a CSV/TSV file, for the table preview.
+    # table=1: the parsed rows of a table file, for the table preview.
     reader = get_table_content if request.GET.get("table") else get_file_content
     result = await asyncio.to_thread(reader, file_path)
     if result.get("error"):
@@ -3154,7 +3154,7 @@ async def file_content(request, project_id, session_id=None):
     if not os.path.isfile(normalized):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    # table=1: the parsed rows of a CSV/TSV file, for the table preview.
+    # table=1: the parsed rows of a table file, for the table preview.
     reader = get_table_content if request.GET.get("table") else get_file_content
     result = await asyncio.to_thread(reader, normalized)
     if result.get("error"):

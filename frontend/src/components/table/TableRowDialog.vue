@@ -14,16 +14,19 @@ const props = defineProps({
     line: { type: Number, default: null },
     position: { type: Number, default: 0 },
     total: { type: Number, default: 0 },
-    wrongColumnCount: Boolean,
+    /** Why the row is faulty, or null. */
+    warning: { type: String, default: null },
 })
 const emit = defineEmits(['close', 'previous', 'next'])
 
 const fields = computed(() => props.columns.map((column) => {
-    const value = props.cells[column.index] ?? ''
+    const cell = props.cells[column.index]
+    const value = cell ?? ''
     return {
         ...column,
         value,
-        missing: column.index >= props.cells.length,
+        // Past the end of a short CSV row, or a key a JSON line does not have.
+        missing: cell === undefined || cell === null,
         url: isUrl(value),
         json: parseCellJson(value),
     }
@@ -58,8 +61,8 @@ function onHide(event) {
         light-dismiss
         @wa-hide="onHide"
     >
-        <wa-callout v-if="wrongColumnCount" variant="warning" size="small">
-            {{ $t('files.table.wrongColumnCount') }}
+        <wa-callout v-if="warning" variant="warning" size="small">
+            {{ warning }}
         </wa-callout>
         <div v-if="open" class="fields-container">
             <dl class="fields">

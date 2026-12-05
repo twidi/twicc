@@ -1,12 +1,15 @@
 <script setup>
 /**
- * TablePreview - read-only table of a CSV/TSV file, parsed by the backend.
+ * TablePreview - read-only table of a CSV/TSV or JSON Lines file, parsed by the
+ * backend. JSON Lines whose records differ too much come back as a list of lines
+ * and are shown by JsonLinesList instead.
  *
  * One scroll container: rows are virtualized vertically, the table scrolls
  * natively in both directions, the header and the row numbers stay in place.
  * Sort, filters, hidden columns and widths are never persisted.
  */
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { apiFetch } from '../../utils/api'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
@@ -14,6 +17,7 @@ import { describeColumns, fitColumnWidths, isUrl, naturalColumnWidths, selectRow
 import VirtualScroller from '../virtual-scroller/VirtualScroller.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import TableRowDialog from './TableRowDialog.vue'
+import JsonLinesList from './JsonLinesList.vue'
 
 const props = defineProps({
     /** file-content URL of the file, without the `table` parameter. */
@@ -29,7 +33,9 @@ const RESIZE_MIN_WIDTH = 60
 const CELL_TEXT_LIMIT = 300
 
 // --- Loading ----------------------------------------------------------------
-const table = shallowRef(null)
+const payload = shallowRef(null)
+const lineList = computed(() => payload.value?.mode === 'list' ? payload.value : null)
+const table = computed(() => lineList.value ? null : payload.value)
 const error = ref(null)
 let requestSequence = 0
 
@@ -41,16 +47,16 @@ async function load() {
         if (sequence !== requestSequence) return
         if (!res.ok || data.error) {
             error.value = remoteUiMessage(data, data.error || localUiMessage('files.errors.load'))
-            table.value = null
+            payload.value = null
             return
         }
         error.value = null
-        table.value = data
+        payload.value = data
         openedId.value = null
     } catch {
         if (sequence !== requestSequence) return
         error.value = localUiMessage('files.errors.loadNetwork')
-        table.value = null
+        payload.value = null
     }
 }
 
@@ -58,7 +64,16 @@ watch(() => [props.url, props.revision], load, { immediate: true })
 onBeforeUnmount(() => { requestSequence++ })
 
 // --- Columns ----------------------------------------------------------------
-const columns = computed(() => table.value ? describeColumns(table.value.header, table.value.rows) : [])
+const { t } = useI18n()
+const isJsonLines = computed(() => table.value?.format === 'jsonl')
+const columns = computed(() => {
+    if (!table.value) return []
+    const described = describeColumns(table.value.header, table.value.rows)
+    // The JSON Lines column holding the lines that are not objects has no key.
+    const raw = table.value.raw_column
+    if (raw !== null && raw !== undefined) described[raw] = { ...described[raw], name: t('files.table.rawLine') }
+    return described
+})
 const hidden = ref(new Set())
 const visibleColumns = computed(() => columns.value.filter(column => !hidden.value.has(column.index)))
 
@@ -165,14 +180,20 @@ const rowIds = computed(() => selectRows(table.value?.rows ?? [], {
 const scrollerRef = ref(null)
 watch([search, filters, sort], () => scrollerRef.value?.setScrollTop(0))
 
-const wrongRowCount = computed(() => {
-    if (!table.value) return 0
+// Faulty rows: unparsable lines in JSON Lines, wrong number of cells elsewhere.
+const wrongRows = computed(() => {
+    if (!table.value) return new Set()
+    if (isJsonLines.value) return new Set(table.value.invalid_rows)
     const expected = table.value.header.length
-    return table.value.rows.reduce((count, row) => count + (row.length !== expected), 0)
+    const wrong = new Set()
+    table.value.rows.forEach((row, id) => { if (row.length !== expected) wrong.add(id) })
+    return wrong
 })
 
+const wrongRowLabel = computed(() => isJsonLines.value ? t('files.table.invalidLine') : t('files.table.wrongColumnCount'))
+
 function isWrong(id) {
-    return table.value.rows[id].length !== table.value.header.length
+    return wrongRows.value.has(id)
 }
 
 function cellText(id, index) {
@@ -214,7 +235,9 @@ const filtersButtonId = useId()
         <div v-if="error" class="table-state">
             <wa-callout variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
         </div>
-        <div v-else-if="!table" class="table-state"><wa-spinner></wa-spinner></div>
+        <div v-else-if="!payload" class="table-state"><wa-spinner></wa-spinner></div>
+        <div v-else-if="lineList && !lineList.entries.length" class="table-state">{{ $t('files.table.emptyFile') }}</div>
+        <JsonLinesList v-else-if="lineList" :data="lineList" />
         <div v-else-if="!columns.length" class="table-state">{{ $t('files.table.emptyFile') }}</div>
 
         <template v-else>
@@ -264,9 +287,9 @@ const filtersButtonId = useId()
                         ? $t('files.table.rowCount', { count: table.rows.length }, table.rows.length)
                         : $t('files.table.filteredRowCount', { shown: rowIds.length, total: table.rows.length }) }}
                 </span>
-                <span v-if="wrongRowCount" class="table-warning">
+                <span v-if="wrongRows.size" class="table-warning">
                     <wa-icon name="triangle-exclamation"></wa-icon>
-                    {{ $t('files.table.wrongRows', { count: wrongRowCount }, wrongRowCount) }}
+                    {{ $t(isJsonLines ? 'files.table.invalidLines' : 'files.table.wrongRows', { count: wrongRows.size }, wrongRows.size) }}
                 </span>
                 <span v-if="table.unterminated_quote" class="table-warning">
                     <wa-icon name="triangle-exclamation"></wa-icon>
@@ -338,8 +361,8 @@ const filtersButtonId = useId()
                             @click="openRow(id)"
                             @keydown.enter.self="openedId = id"
                         >
-                            <div class="table-cell number-cell" :title="isWrong(id) ? $t('files.table.wrongColumnCount') : null">
-                                <wa-icon v-if="isWrong(id)" name="triangle-exclamation" :label="$t('files.table.wrongColumnCount')"></wa-icon>
+                            <div class="table-cell number-cell" :title="isWrong(id) ? wrongRowLabel : null">
+                                <wa-icon v-if="isWrong(id)" name="triangle-exclamation" :label="wrongRowLabel"></wa-icon>
                                 {{ id + 1 }}
                             </div>
                             <div
@@ -370,7 +393,7 @@ const filtersButtonId = useId()
                 :line="openedId === null ? null : table.lines[openedId]"
                 :position="openedPosition"
                 :total="rowIds.length"
-                :wrong-column-count="openedId !== null && isWrong(openedId)"
+                :warning="openedId !== null && isWrong(openedId) ? wrongRowLabel : null"
                 @close="openedId = null"
                 @previous="step(-1)"
                 @next="step(1)"

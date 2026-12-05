@@ -1,12 +1,14 @@
 <script setup>
-import { ref, useId } from 'vue'
+import { computed, ref, useId } from 'vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import JsonNode from './JsonNode.vue'
+import { ROOT_PATH } from '../../utils/jsonPath.js'
 
-defineProps({
+const props = defineProps({
     data: { required: true },
-    path: { type: String, default: 'root' },
-    collapsedPaths: { type: Set, required: true }
+    path: { type: String, default: ROOT_PATH },
+    collapsedPaths: { type: Set, required: true },
+    comments: { type: Map, default: null }
 })
 
 const emit = defineEmits(['toggle'])
@@ -16,6 +18,11 @@ const wrapToggleId = useId()
 
 // Wrap state (default: no wrap, scrollable)
 const wrap = ref(false)
+
+// Comments are shown by default.
+const showComments = ref(true)
+const commentsToggleId = useId()
+const hasComments = computed(() => !!props.comments?.size)
 
 function forwardToggle(path) {
     emit('toggle', path)
@@ -34,10 +41,24 @@ function forwardToggle(path) {
             <wa-icon :name="wrap ? 'align-justify' : 'align-left'"></wa-icon>
         </wa-button>
         <AppTooltip :for="wrapToggleId">{{ wrap ? $t('json.viewer.disableWrap') : $t('json.viewer.enableWrap') }}</AppTooltip>
+        <template v-if="hasComments">
+            <wa-button
+                :id="commentsToggleId"
+                class="json-viewer-wrap-toggle json-viewer-comments-toggle"
+                variant="neutral"
+                size="small"
+                :appearance="showComments ? 'accent' : 'outlined'"
+                @click="showComments = !showComments"
+            >
+                <wa-icon name="comment" :label="$t('json.viewer.toggleComments')"></wa-icon>
+            </wa-button>
+            <AppTooltip :for="commentsToggleId">{{ showComments ? $t('json.viewer.hideComments') : $t('json.viewer.showComments') }}</AppTooltip>
+        </template>
         <JsonNode
             :data="data"
             :path="path"
             :collapsed-paths="collapsedPaths"
+            :comments="showComments ? comments : null"
             @toggle="forwardToggle"
         />
     </div>
@@ -66,6 +87,10 @@ function forwardToggle(path) {
     &::part(label) {
         scale: 1.5;
     }
+}
+
+.json-viewer-comments-toggle {
+    right: 2.5rem;
 }
 
 .json-viewer-wrap-toggle:hover {
