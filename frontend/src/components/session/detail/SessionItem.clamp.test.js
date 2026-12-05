@@ -53,15 +53,8 @@ test('the clamp height never hides the first line of text', () => {
     const style = script.match(/const clampStyle = computed\(\(\) => \(\{([\s\S]*?)\}\)\)/)
     assert.ok(style, 'the clampStyle computed')
     assert.ok(style[1].includes("'--anchored-clamp-budget': `${props.clampMaxHeight}px`"), style[1])
-    // The measure: the first rendered text node of the message text, its line height.
-    const measure = script.match(/function measureClampLines\(el, overflowing\) \{([\s\S]*?)\n\}/)
-    assert.ok(measure, 'measureClampLines')
-    // Every text block in order, until one yields a rendered line.
-    assert.match(measure[1], /for \(const text of el\.querySelectorAll\('\.text-content'\)\)/)
-    assert.match(measure[1], /createTreeWalker\(/)
-    assert.match(measure[1], /getClientRects\(\)/)
-    assert.match(measure[1], /lineHeight/)
-    assert.match(measure[1], /center = rect\.top \+ rect\.height \/ 2 - bounds\.top/)
+    assert.match(script, /import \{ measureClampLines \} from '\.\/measureClampLines\.js'/)
+    assert.match(script, /const \{ firstLineBottom, lastLine \} = measureClampLines\(el, clipped\)/)
     // Re-measured by the existing observers (images load, the text renders), reset without clamp.
     assert.match(script, /textFloorPx\.value = firstLineBottom/)
     assert.match(script, /textFloorPx\.value = null/)

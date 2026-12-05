@@ -8,6 +8,7 @@ import { useStreamingPublication } from '../../../composables/useStreamingPublic
 import { PROVIDER, SYNTHETIC_ITEM, DISPLAY_MODE } from '../../../constants'
 import { useDataStore } from '../../../stores/data'
 import { useSettingsStore } from '../../../stores/settings'
+import { measureClampLines } from './measureClampLines.js'
 import JsonViewer from '../../json/JsonViewer.vue'
 import ClaudeCodeMessage from './items/claude_code/Message.vue'
 import ApiError from './items/ApiError.vue'
@@ -147,58 +148,6 @@ const clampStyle = computed(() => ({
 let clampResizeObserver = null
 let clampChildObserver = null
 let clampMeasureFrame = null
-
-// Measure the first line even if attachments push it past the budget. When
-// clipped, also find the last full line so the fade lands on text, not on
-// paragraph spacing or the top of a partially visible line.
-function measureClampLines(el, overflowing) {
-    const bounds = el.getBoundingClientRect()
-    let firstLineBottom = null
-    let lastLine = null
-    let line = null
-    function recordLine() {
-        firstLineBottom ??= line.bottom
-        if (line.bottom <= bounds.height && (!lastLine || line.bottom > lastLine.bottom)) {
-            lastLine = { ...line, trailingSpace: bounds.height - line.bottom }
-        }
-    }
-
-    const range = document.createRange()
-    for (const text of el.querySelectorAll('.text-content')) {
-        if (line && text.getBoundingClientRect().top >= bounds.bottom) break
-        const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, {
-            acceptNode: node => (node.data.trim() && !node.parentElement?.closest('.markdown-toolbar, .markdown-toc')
-                ? NodeFilter.FILTER_ACCEPT
-                : NodeFilter.FILTER_SKIP),
-        })
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            range.selectNodeContents(node)
-            const rects = range.getClientRects()
-            if (!rects.length) continue
-            const computedStyle = getComputedStyle(node.parentElement)
-            const lineHeight = parseFloat(computedStyle.lineHeight) || parseFloat(computedStyle.fontSize) * 1.2
-            for (const rect of rects) {
-                if (!rect.width || !rect.height) continue
-                const center = rect.top + rect.height / 2 - bounds.top
-                const top = Math.floor(center - lineHeight / 2)
-                const bottom = Math.ceil(center + lineHeight / 2)
-                // Inline formatting can give several fragments different bounds on one line.
-                if (line && center > line.top && center < line.bottom) {
-                    line.top = Math.min(line.top, top)
-                    line.bottom = Math.max(line.bottom, bottom)
-                    continue
-                }
-                if (line) {
-                    recordLine()
-                    if (!overflowing) return { firstLineBottom, lastLine: null }
-                }
-                line = { top, bottom }
-            }
-        }
-    }
-    if (line) recordLine()
-    return { firstLineBottom, lastLine }
-}
 
 function stopClampObserver() {
     if (clampMeasureFrame !== null) cancelAnimationFrame(clampMeasureFrame)

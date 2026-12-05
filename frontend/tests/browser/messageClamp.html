@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>User message clamp geometry</title>
+<style>
+    #message { width: 240px; height: 100px; overflow: clip; font: 16px/20px sans-serif; }
+    .markdown-block { display: contents; }
+    p, pre { margin: 0; }
+    td { vertical-align: top; }
+</style>
+<div id="message"><div class="text-content"><div class="markdown-content-wrapper"><div class="markdown-body"></div></div></div></div>
+<output id="result">Running</output>
+<script type="module">
+    import { measureClampLines } from '../../src/components/session/detail/measureClampLines.js'
+
+    const message = document.querySelector('#message')
+    const body = message.querySelector('.markdown-body')
+    function measure(html) {
+        body.innerHTML = html
+        return measureClampLines(message, true)
+    }
+    function block(html) { return '<div class="markdown-block">' + html + '</div>' }
+    function check(ok, description) { if (!ok) throw Error(description) }
+
+    const readRects = Range.prototype.getClientRects
+    let calls = 0, boxes = 0
+    Range.prototype.getClientRects = function () {
+        const rects = readRects.call(this)
+        calls++
+        boxes += rects.length
+        return rects
+    }
+    try {
+        const paragraphs = block('<p>Line</p>')
+        const expected = measure(paragraphs.repeat(10))
+        calls = 0
+        const long = measure(paragraphs.repeat(1000))
+        check(JSON.stringify(long) === JSON.stringify(expected) && long.lastLine, 'Paragraph fade')
+        check(calls < 10, 'Hidden paragraphs measured')
+
+        boxes = 0
+        measure(block('<p>' + 'word '.repeat(20000) + '</p>'))
+        check(boxes < 40, 'Hidden wrapped lines measured')
+
+        // The second cell starts beside the first. Its shorter lines fit one
+        // more complete line before the cutoff than the first cell does.
+        const cell = (height, count) => '<td style="line-height:' + height + 'px">' + 'line<br>'.repeat(count) + '</td>'
+        const table = cells => block('<table style="border-spacing:0"><tr>' + cells + '</tr></table>')
+        const first = measure(table(cell(30, 30)))
+        const second = measure(table(cell(19, 30)))
+        const both = measure(table(cell(30, 30) + cell(19, 30)))
+        check(second.lastLine.bottom > first.lastLine.bottom, 'Table fixture geometry')
+        check(both.lastLine.bottom === second.lastLine.bottom, 'Visible text in the second cell missed')
+
+        const pre = text => block('<pre style="height:40px;overflow:auto">' + text + '</pre>')
+        const afterCode = measure(pre('code') + paragraphs.repeat(3))
+        const longCode = measure(pre('code\n'.repeat(500)) + paragraphs.repeat(3))
+        check(JSON.stringify(longCode) === JSON.stringify(afterCode), 'Visible paragraph after scrolling code missed')
+        document.querySelector('#result').textContent = 'Passed'
+    } catch (error) {
+        document.querySelector('#result').textContent = String(error)
+        throw error
+    } finally {
+        Range.prototype.getClientRects = readRects
+    }
+</script>
