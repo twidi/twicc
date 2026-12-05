@@ -197,21 +197,19 @@ const stoppedTurnEnd = (fields = {}) => make('turn.ended', { actor: 'system', re
 test('a stopped turn on a rail: the error wording with its duration and the category tag', async (t) => {
     const events = [stoppedTurnEnd({ occurred_at: at(40) }), make('assistant_message.sent', { occurred_at: at(30) }), make('turn.started', { occurred_at: at(10) })]
     const end = await render(t, events, { turnRail: true, index: 0 })
-    const [line] = byClass(end, 'timeline-turn-line--end')
-    assert.match(classesOf(line), /timeline-turn-line--stopped/)
     assert.equal(textOf(byClass(end, 'timeline-turn-text')[0]).startsWith('session.timeline.turnStoppedAfter:30s'), true)
-    assert.deepEqual(byClass(end, 'timeline-turn-tag').map(textOf), ['Login required'])
+    const [tag] = byClass(end, 'timeline-tag')
+    assert.deepEqual([textOf(tag), tag.props.variant], ['Login required', 'danger'])
     assert.match(classesOf(byClass(end, 'timeline-row')[0]), /timeline-row--danger/)
     const plain = await render(t, turnEvents(), { turnRail: true, index: 0 })
-    assert.equal(byClass(plain, 'timeline-turn-tag').length, 0)
+    assert.equal(byClass(plain, 'timeline-tag').length, 0)
 })
 
 test('a stopped turn on a rail with no duration: the error wording alone and the category tag', async (t) => {
     // Its start is not on the page and the server gave no start time: no duration.
     const end = await render(t, [stoppedTurnEnd({ occurred_at: at(40), data: { stop_error: 'limit' } })], { turnRail: true, index: 0 })
-    assert.match(classesOf(byClass(end, 'timeline-turn-line--end')[0]), /timeline-turn-line--stopped/)
     assert.equal(textOf(byClass(end, 'timeline-turn-text')[0]), 'session.timeline.turnStopped Usage limit')
-    assert.deepEqual(byClass(end, 'timeline-turn-tag').map(textOf), ['Usage limit'])
+    assert.deepEqual(byClass(end, 'timeline-tag').map(textOf), ['Usage limit'])
 })
 
 test('a running turn: its synthetic top row says how long the turn runs', async (t) => {
@@ -522,7 +520,9 @@ test('the source tag, the background-work badge and the estimated time', async (
 
 test('an error shows its first line, with the rest behind an expand control', async (t) => {
     const root = await render(t, [make('process.ended', { reason: 'error', data: { error: 'Boom\nat file.js:1' } })])
-    assert.equal(textOf(byClass(root, 'timeline-error-line')[0]), 'Boom')
+    const [firstLine] = byClass(root, 'timeline-error-line')
+    assert.equal(firstLine.type, 'span')
+    assert.equal(textOf(firstLine), 'Boom')
     assert.equal(byClass(root, 'timeline-error-rest').length, 0)
     const [toggle] = byClass(root, 'timeline-row__expand')
     assert.equal(textOf(toggle), 'Show more')
@@ -747,12 +747,12 @@ test('the wording CSS: a value is set apart from the prose, the arrow sits on th
     assert.ok(!arrowText.has('position'))
     // Web Awesome sets `user-select: none` on the tag and badge hosts; the page rule wins over `:host`, so a copy
     // keeps the source and the background work.
-    for (const selector of ['.timeline-tag', '.timeline-badge']) {
-        const rule = declarationsOf(style, selector)
-        assert.deepEqual([rule.get('-webkit-user-select'), rule.get('user-select')], ['text', 'text'], selector)
+    const tagStyle = readFileSync(new URL('./timelineTag.css', import.meta.url), 'utf8')
+    const tag = declarationsOf(tagStyle, '.timeline-tag')
+    for (const rule of [tag, declarationsOf(style, '.timeline-badge')]) {
+        assert.deepEqual([rule.get('-webkit-user-select'), rule.get('user-select')], ['text', 'text'])
     }
     assert.match(row, /<TimelineWordingPart v-for="\(part, index\) in wording\.last \?\? \[\]" :key="`last-\$\{index\}`" :part="part" \/><template v-for="tag in vm\.tags" :key="tag">\{\{ ' ' \}\}<wa-tag /)
-    const tag = declarationsOf(style, '.timeline-tag')
     assert.equal(tag.get('vertical-align'), 'baseline')
     assert.equal(tag.get('font-weight'), 'var(--wa-font-weight-normal)', 'not the semibold of an instance wording')
     assert.ok(!tag.has('display') && !tag.has('flex-basis'), 'never forced onto a line of its own')

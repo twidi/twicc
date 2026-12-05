@@ -108,7 +108,7 @@ function onWordingClick() {
                 </template>
             </span></template>
             <template v-if="vm.detail">{{ ' ' }}<span class="timeline-error">
-                <code class="timeline-error-line">{{ vm.detail.first }}</code>
+                <span class="timeline-error-line">{{ vm.detail.first }}</span>
                 <template v-if="vm.detail.rest">{{ ' ' }}</template><button
                     v-if="vm.detail.rest"
                     type="button"
@@ -277,24 +277,6 @@ function onWordingClick() {
     display: inline-block;
 }
 
-/* A fact of the event ("v1.97.0") or its source ("automatic", "from Codex"): a small tag right after the last word
-   of the wording (a real space before it, in the template). */
-.timeline-tag {
-    vertical-align: baseline;
-    /* Not the semibold of an instance row's wording. */
-    font-weight: var(--wa-font-weight-normal);
-    /* Tighter than the form-control height Web Awesome gives a tag: it sits inside a line of text. */
-    height: auto;
-    line-height: 1.2;
-    padding-block: 0.1em;
-    padding-inline: 0.5em;
-    /* A little more room than the real space before it. */
-    margin-inline-start: 0.25em;
-    /* Web Awesome makes the tag host unselectable: a copied row would lose its source. The page rule wins over :host. */
-    -webkit-user-select: text;
-    user-select: text;
-}
-
 /* A line of its own under the wording, never wrapped: the session title shrinks (TimelineSessionMention `ellipsis`),
    "by" and the source keep their size. A flex line: the spaces at the edges of its texts render nothing, the gap
    draws them; a copy still gets them. */
@@ -368,18 +350,16 @@ function onWordingClick() {
 
 .timeline-error-line,
 .timeline-error-rest {
-    font-family: var(--wa-font-family-code);
     font-size: var(--wa-font-size-xs);
-    /* The theme-aware danger text color: danger-60 is unreadable on the light card. */
     color: var(--wa-color-danger-on-quiet);
-    /* Drop the inline-code chip (Web Awesome's native.css): red on its tinted background reads badly in light. */
-    background: none;
-    padding: 0;
 }
 
 /* The old 8px gap under the first line (the error is a block, it has no flex gap). */
 .timeline-error-rest {
     margin: var(--wa-space-xs) 0 0;
+    font-family: var(--wa-font-family-code);
+    background: none;
+    padding: 0;
     white-space: pre-wrap;
 }
 
@@ -408,3 +388,5 @@ function onWordingClick() {
     opacity: 0.6;
 }
 </style>
+
+<style scoped src="./timelineTag.css"></style>

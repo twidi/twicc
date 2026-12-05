@@ -411,7 +411,7 @@ function describeTime(event, context) {
  *   the error category. False for every other row.
  * @property {string|null} stopTag - The error category of a stopped turn, alone: the rail shows it, not `tags` (a
  *   stopped turn is an automatic row, so `tags` also holds the automatic tag). Null for every other row.
- * @property {{first: string, rest: string}|null} detail - Monospace first line of an error, with the rest behind an expand control.
+ * @property {{first: string, rest: string}|null} detail - First line of a process error, with the rest behind an expand control.
  * @property {Array<import('./questionAnswers.js').RecordView>|null} answers - The answers block of an ended question and
  *   of an async user message (questionAnswers.js); null when the row has no valid answer record.
  * @property {{type: 'peers-manager', peerId: string|null}|{type: 'peer-message', messageId: number|null}|null} action - What a

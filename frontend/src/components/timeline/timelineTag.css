@@ -1,0 +1,12 @@
+/* Keep tags compact enough to sit inline with the wording. */
+.timeline-tag {
+    vertical-align: baseline;
+    font-weight: var(--wa-font-weight-normal);
+    height: auto;
+    line-height: 1.2;
+    padding-block: 0.1em;
+    padding-inline: 0.5em;
+    margin-inline-start: 0.25em;
+    -webkit-user-select: text;
+    user-select: text;
+}

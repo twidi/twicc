@@ -3,8 +3,7 @@
 //   end   (the `turn.ended` row, the top of the turn):  ╭ "Turn ended in 48 s"
 //   start (the `turn.started` row, the bottom):         ╰── (a short stub that fades out, no text)
 // A running turn has no `turn.ended` row: its end row is a synthetic one (rows.js) that says "Turn running for 2m 30s".
-// A turn stopped by an error (`vm.stopped`) says so in the danger color, with its error category (`vm.stopTag`) as a
-// tag: the category alone, never the other tags of the row (the automatic tag of the plain row).
+// A turn stopped by an error (`vm.stopped`) shows its error category (`vm.stopTag`) in a danger tag.
 // The rail itself (the vertical line through the icons of the turn) is drawn by TimelineEventRow; this component
 // draws the curve where the line turns to the right, and the words.
 
@@ -43,9 +42,9 @@ const showsText = computed(() => sentence.value !== '')
 </script>
 
 <template>
-    <div class="timeline-turn-line" :class="[`timeline-turn-line--${role}`, { 'timeline-turn-line--text': showsText, 'timeline-turn-line--stopped': stopped }]">
+    <div class="timeline-turn-line" :class="[`timeline-turn-line--${role}`, { 'timeline-turn-line--text': showsText }]">
         <span class="timeline-turn-corner" aria-hidden="true"></span>
-        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="stopped && vm.stopTag">{{ ' ' }}<wa-tag size="small" variant="danger" class="timeline-turn-tag">{{ vm.stopTag }}</wa-tag></template><template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
+        <span v-if="showsText" class="timeline-turn-text">{{ sentence }}<template v-if="stopped && vm.stopTag">{{ ' ' }}<wa-tag size="small" variant="danger" class="timeline-tag">{{ vm.stopTag }}</wa-tag></template><template v-if="vm.badge">{{ ' ' }}<wa-badge variant="warning" appearance="outlined" class="timeline-turn-badge" :title="vm.badge.title">{{ vm.badge.text }}</wa-badge></template></span>
         <span v-else class="timeline-turn-hidden-label">{{ label }}</span>
     </div>
 </template>
@@ -63,11 +62,6 @@ const showsText = computed(() => sentence.value !== '')
     color: var(--wa-color-text-quiet);
 }
 
-/* A turn stopped by an error: the color of the danger row icon (TimelineEventLine.vue). */
-.timeline-turn-line--stopped {
-    color: var(--wa-color-danger-60);
-}
-
 /* A fixed line height, so the curve (at the middle of the first line) does not move when the text wraps. */
 .timeline-turn-line--text {
     min-height: 1.3rem;
@@ -83,12 +77,6 @@ const showsText = computed(() => sentence.value !== '')
     vertical-align: baseline;
     margin-inline-start: var(--wa-space-xs);
     padding-block: 0.1em;
-}
-
-/* The error category of a stopped turn: the same inline spacing as the badge. */
-.timeline-turn-tag {
-    vertical-align: baseline;
-    margin-inline-start: var(--wa-space-xs);
 }
 
 .timeline-turn-hidden-label {
@@ -137,3 +125,5 @@ const showsText = computed(() => sentence.value !== '')
     background: linear-gradient(to right, var(--timeline-rail-color), transparent);
 }
 </style>
+
+<style scoped src="./timelineTag.css"></style>
