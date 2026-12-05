@@ -301,6 +301,7 @@ async def session_rows(request):
     Body: ``{"ids": [...]}``, 1 to ``SESSION_ROWS_MAX_IDS`` session ids. Returns
     ``{"sessions": [...]}``: the visible root rows among them (hidden rows,
     subagents and unknown ids are left out), in no particular order.
+    With ``projects_only: true``, return just the id and project_id.
 
     After a WebSocket outage, or a ``resync_required`` that keeps the page, the
     frontend reads again the root rows the reconciliation did not read (no
@@ -324,8 +325,11 @@ async def session_rows(request):
 
     def read():
         # Serializing hundreds of rows takes milliseconds: off the event loop, like a session list page.
+        visible = Session.objects.filter(pk__in=ids, type=SessionType.SESSION, hidden=False).order_by()
+        if data.get("projects_only") is True:
+            return list(visible.values("id", "project_id"))
         with transaction.atomic():
-            sessions = list(Session.objects.filter(pk__in=ids, type=SessionType.SESSION, hidden=False).order_by())
+            sessions = list(visible)
         return serialize_sessions(sessions)
 
     return JsonResponse({"sessions": await sync_to_async(read)()})

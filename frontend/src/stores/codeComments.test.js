@@ -12,8 +12,9 @@ import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 
 import { createPinia } from 'pinia'
-import { buildKeyArray, buildCommentKey, commentedSessionIds, rekeyedComments, useCodeCommentsStore, formatComment, formatAllComments } from './codeComments.js'
+import { buildKeyArray, buildCommentKey, useCodeCommentsStore, formatComment, formatAllComments } from './codeComments.js'
 import { installColonBlocks } from '../utils/markdownColonBlocks.js'
+import { noteRowRemoval } from '../utils/rootRowsReread.js'
 
 const md = MarkdownIt({ html: false, breaks: true })
 installColonBlocks(md)
@@ -150,44 +151,36 @@ test('inserted after existing text, it still opens its own block', () => {
 
 const comment = { projectId: 'a', sessionId: 's', filePath: 'x.py', source: 'file', sourceRef: '', lineNumber: 3, content: 'hi' }
 
-test('comments of a re-homed session move to its new project', () => {
+test('a live move updates the project counts and preserves unrelated comments', async t => {
     const other = { ...comment, sessionId: 't' }
-    const before = { [buildCommentKey(comment)]: comment, [buildCommentKey(other)]: other }
-    const { comments, moved } = rekeyedComments(before, 's', 'b')
-    const expected = { ...comment, projectId: 'b' }
-    assert.deepEqual(comments, { [buildCommentKey(expected)]: expected, [buildCommentKey(other)]: other })
-    assert.deepEqual(moved, [{ oldKey: ['a', 's', 'x.py', 'file', '', 3], comment: expected }])
-})
-
-test('a session already in its project moves nothing', () => {
-    const before = { [buildCommentKey(comment)]: comment }
-    const { comments, moved } = rekeyedComments(before, 's', 'a')
-    assert.equal(comments, before)
-    assert.deepEqual(moved, [])
-})
-
-test('the commented sessions are listed once each', () => {
-    const second = { ...comment, lineNumber: 4 }
-    const other = { ...comment, sessionId: 't' }
-    const all = { [buildCommentKey(comment)]: comment, [buildCommentKey(second)]: second, [buildCommentKey(other)]: other }
-    assert.deepEqual(commentedSessionIds(all), ['s', 't'])
+    const db = commentDatabase(t, [comment, other])
+    const store = commentsFixture([comment, other])
+    const untouched = store.comments[buildCommentKey(other)]
+    await store.rekeySessionComments('s', 'b')
+    assert.deepEqual(db.all(), [other, { ...comment, projectId: 'b' }])
+    assert.equal(store.comments[buildCommentKey(other)], untouched)
+    assert.equal(store.countByProject('a'), 1)
+    assert.equal(store.countByProject('b'), 1)
+    await store.rekeySessionComments('s', 'b')
+    await store.rekeySessionComments('absent', 'b')
+    assert.deepEqual(db.transactions, ['readwrite'])
 })
 
 function commentsFixture(comments = [comment]) {
     const store = useCodeCommentsStore(createPinia())
-    store.comments = Object.fromEntries(comments.map(c => [buildCommentKey(c), structuredClone(c)]))
+    store._loadComments(structuredClone(comments))
     return store
 }
 
-test('reconciliation applies each visible row and leaves hidden sessions alone', async () => {
-    const store = commentsFixture([comment, { ...comment, sessionId: 'hidden' }])
-    const rekeys = []
-    store.rekeySessionComments = (...args) => rekeys.push(args)
+test('reconciliation applies each visible row and leaves hidden sessions alone', async t => {
+    const hidden = { ...comment, sessionId: 'hidden' }
+    const db = commentDatabase(t, [comment, hidden])
+    const store = commentsFixture([comment, hidden])
     await store.reconcileCommentProjects(async ids => {
-        assert.deepEqual(ids, ['hidden', 's'])
+        assert.deepEqual(ids.sort(), ['hidden', 's'])
         return [{ id: 's', project_id: 'b' }]
     })
-    assert.deepEqual(rekeys, [['s', 'b', true]])
+    assert.deepEqual(db.all(), [hidden, { ...comment, projectId: 'b' }])
 })
 
 test('reconciliation skips the read when there are no comments', async t => {
@@ -215,6 +208,18 @@ test('a live move supersedes an older row read even when the frame already match
     assert.deepEqual(Object.values(store.comments), [comment])
 })
 
+test('a session hidden during the project lookup keeps its local comments', async t => {
+    const row = { ...comment, sessionId: 'removed-during-lookup' }
+    const db = commentDatabase(t, [row])
+    const store = commentsFixture([row])
+    await store.reconcileCommentProjects(async () => {
+        noteRowRemoval(row.sessionId)
+        return [{ id: row.sessionId, project_id: 'b' }]
+    })
+    assert.deepEqual(Object.values(store.comments), [row])
+    assert.deepEqual(db.transactions, [])
+})
+
 // IndexedDB serializes read/write transactions. Each fake transaction takes a
 // snapshot when it starts and publishes it only when the transaction commits.
 function commentDatabase(t, initial) {
@@ -222,9 +227,11 @@ function commentDatabase(t, initial) {
     let queue = Promise.resolve()
     let abortNext = false
     let gate
+    const transactions = []
     const db = {
         close() {},
-        transaction() {
+        transaction(name, mode) {
+            transactions.push(mode)
             const jobs = []
             const tx = { objectStore: () => store }
             const request = run => {
@@ -269,6 +276,7 @@ function commentDatabase(t, initial) {
         else delete globalThis.indexedDB
     })
     return {
+        transactions,
         all: () => [...rows.values()],
         failNext: () => { abortNext = true },
         pause() {
@@ -279,6 +287,70 @@ function commentDatabase(t, initial) {
         settle: async () => { await new Promise(resolve => setImmediate(resolve)); await queue },
     }
 }
+
+test('one readonly transaction checks 100 sessions without replacing rows or rebuilding counts', async t => {
+    const comments = Array.from({ length: 1000 }, (_, i) => ({
+        ...comment, sessionId: String(i % 100), lineNumber: i,
+    }))
+    const db = commentDatabase(t, comments)
+    const store = commentsFixture(comments)
+    const original = Object.values(store.comments)
+    const counts = store.counts.byProject
+    await store.reconcileCommentProjects(async ids => ids.map(id => ({ id, project_id: 'a' })))
+    assert.deepEqual(db.transactions, ['readonly'])
+    assert.equal(store.counts.byProject, counts)
+    assert.ok(original.every(row => store.comments[buildCommentKey(row)] === row))
+})
+
+test('startup reuses hydration when the visible projects are already known', async t => {
+    const db = commentDatabase(t, [comment, { ...comment, sessionId: 'empty', content: '' }])
+    const store = commentsFixture([])
+    await store.hydrateComments({ readRows: ids => ids.map(id => ({ id, project_id: 'a' })) })
+    assert.deepEqual(db.transactions, ['readonly'])
+    assert.equal(store.countByProject('a'), 1)
+    assert.equal(store.keysBySession.size, 2)
+})
+
+test('one readonly snapshot applies remote edits and deletions to counts', async t => {
+    const blank = { ...comment, content: '', updatedAt: 20 }
+    const deleted = { ...comment, lineNumber: 4 }
+    const db = commentDatabase(t, [blank])
+    const store = commentsFixture([comment, deleted])
+    await store.reconcileCommentProjects(async () => [{ id: 's', project_id: 'a' }])
+    assert.deepEqual(db.transactions, ['readonly'])
+    assert.deepEqual(Object.values(store.comments), [blank])
+    assert.equal(store.countByProject('a'), 0)
+    assert.equal(store.keysBySession.get('s').size, 1)
+})
+
+test('a live move during the readonly check wins over the older project and snapshot', async t => {
+    const db = commentDatabase(t, [comment])
+    const store = commentsFixture()
+    const release = db.pause()
+    const pass = store.reconcileCommentProjects(async () => [{ id: 's', project_id: 'a' }])
+    await new Promise(resolve => setImmediate(resolve))
+    const move = store.rekeySessionComments('s', 'c')
+    release()
+    await Promise.all([pass, move])
+    assert.deepEqual(db.all(), [{ ...comment, projectId: 'c' }])
+    assert.deepEqual(Object.values(store.comments), db.all())
+})
+
+test('a local edit during the readonly check survives a missing destination and an expired debounce', async t => {
+    const intermediate = { ...comment, projectId: 'b' }
+    const db = commentDatabase(t, [intermediate])
+    const store = commentsFixture()
+    const release = db.pause()
+    const pass = store.reconcileCommentProjects(async () => [{ id: 's', project_id: 'a' }])
+    await new Promise(resolve => setImmediate(resolve))
+    store.updateComment(comment, 3, 'local')
+    await new Promise(resolve => setTimeout(resolve, 550))
+    release()
+    await pass
+    await db.settle()
+    assert.deepEqual(db.all().map(c => [c.projectId, c.content]), [['a', 'local']])
+    assert.deepEqual(Object.values(store.comments), db.all())
+})
 
 test('reconciliation retries a failed move even after the visible comments moved', async t => {
     const db = commentDatabase(t, [comment])

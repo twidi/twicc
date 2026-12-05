@@ -51,6 +51,11 @@ def test_returns_the_visible_root_rows_of_the_given_ids(rows):
     assert by_id["root-b"]["project_id"] == "rows-other"
 
 
+def test_project_lookup_only_returns_ids_and_projects_of_visible_roots(rows):
+    response = _post({"ids": ["root-a", "hidden", "child", "unknown"], "projects_only": True})
+    assert orjson.loads(response.content) == {"sessions": [{"id": "root-a", "project_id": rows.id}]}
+
+
 @pytest.mark.parametrize("body", [
     {},
     {"ids": []},

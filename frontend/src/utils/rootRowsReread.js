@@ -66,6 +66,13 @@ export function rowReadPredatesRemoval(sessionId, requestStartedAt) {
     return requestStartedAt != null && requestStartedAt <= removedAt.get(sessionId)
 }
 
+/** Reuse only a visible root read during this pass and after its last removal. */
+export function hasFreshRootProject(row, since) {
+    if (!row?.project_id || row.type !== 'session' || row.hidden || row.draft || row.ephemeral) return false
+    const started = readStartedAt.get(row.id)
+    return started >= since && !rowReadPredatesRemoval(row.id, started)
+}
+
 /** Forget every noted read, frame and removal (tests). */
 export function resetRowReads() {
     readStartedAt.clear()

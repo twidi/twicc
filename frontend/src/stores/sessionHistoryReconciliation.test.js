@@ -593,9 +593,9 @@ test('a burst of onResyncKept calls runs one pass in flight and one trailing pas
 
 test('reconnect and kept resync repair comments before their session opens', async () => {
     const { store, comments, reconciliation } = fixture()
-    comments.comments = { key: { sessionId: 'unopened', projectId: 'a' } }
+    comments._loadComments([{ sessionId: 'unopened', projectId: 'a' }])
     const reads = []
-    store.readSessionRowsById = async ids => {
+    store.readCommentSessionProjects = async ids => {
         reads.push(ids)
         return []
     }

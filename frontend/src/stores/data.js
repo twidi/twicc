@@ -111,7 +111,7 @@ import { generateUUID } from '../utils/crypto'
 import { debounce } from '../utils/debounce'
 import { apiFetch } from '../utils/api'
 import { useCodeCommentsStore } from './codeComments.js'
-import { noteRowRead, noteRowRemoval, rereadRootRows, ROOT_ROWS_PER_READ, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
+import { hasFreshRootProject, noteRowRead, noteRowRemoval, rereadRootRows, ROOT_ROWS_PER_READ, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
 import { applyNewerSidebarPlacement, mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { applySessionMuteOnUserTurn } from '../utils/sessionMute'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../utils/workspaceIds'
@@ -3705,14 +3705,27 @@ export const useDataStore = defineStore('data', {
             useCodeCommentsStore().rekeySessionComments(session_id, new_project_id)
         },
 
+        /** A synchronous result lets startup use its just-hydrated IndexedDB snapshot. */
+        readCommentSessionProjects(ids, since) {
+            const fresh = []
+            const missing = []
+            for (const id of ids) {
+                const row = this.sessions[id]
+                if (hasFreshRootProject(row, since)) fresh.push(row)
+                else missing.push(id)
+            }
+            if (!missing.length) return fresh
+            return this.readSessionRowsById(missing, true).then(rows => fresh.concat(rows))
+        },
+
         /** Read visible session rows without adding them to the store. */
-        async readSessionRowsById(ids) {
+        async readSessionRowsById(ids, projectsOnly = false) {
             const rows = []
             for (let start = 0; start < ids.length; start += ROOT_ROWS_PER_READ) {
                 const response = await apiFetch('/api/sessions/rows/', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ids: ids.slice(start, start + ROOT_ROWS_PER_READ) }),
+                    body: JSON.stringify({ ids: ids.slice(start, start + ROOT_ROWS_PER_READ), projects_only: projectsOnly }),
                 })
                 if (!response.ok) throw new Error(`HTTP ${response.status}`)
                 const data = await response.json()

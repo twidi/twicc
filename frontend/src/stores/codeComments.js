@@ -4,6 +4,8 @@
 import { markRaw, toRaw } from 'vue'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { buildKeyArray, getAllCodeComments, saveCodeComment, deleteCodeComment, moveCodeComments } from '../utils/codeCommentsStorage.js'
+import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
+import { rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
 import { getLanguageFromPath } from '../utils/languages.js'
 import { makeContainerMarker } from '../utils/containerMarker.js'
 
@@ -19,27 +21,6 @@ export function buildCommentKey({ projectId, sessionId, filePath, source, source
 
 export { buildKeyArray }
 
-/** Return the updated map and the IndexedDB keys that need replacement. */
-export function rekeyedComments(comments, sessionId, projectId) {
-    const moved = []
-    let updated = comments
-    for (const [key, original] of Object.entries(comments)) {
-        if (original.sessionId !== sessionId || original.projectId === projectId) continue
-        if (updated === comments) updated = { ...comments }
-        const comment = { ...original, projectId }
-        delete updated[key]
-        const targetId = buildCommentKey(comment)
-        const existing = updated[targetId]
-        if (!existing || (comment.updatedAt ?? 0) > (existing.updatedAt ?? 0)) updated[targetId] = comment
-        moved.push({ oldKey: buildKeyArray(original), comment })
-    }
-    return { comments: updated, moved }
-}
-
-export function commentedSessionIds(comments) {
-    return [...new Set(Object.values(comments).map(comment => comment.sessionId))].sort()
-}
-
 // ─── Count cache key builders ───────────────────────────────────────────────
 
 function projectKey(c) { return c.projectId }
@@ -48,7 +29,30 @@ function sourceKey(c) { return `${c.projectId}\0${c.sessionId}\0${c.source}` }
 function sourceRefKey(c) { return `${c.projectId}\0${c.sessionId}\0${c.source}\0${c.sourceRef}` }
 function fileKey(c) { return `${c.projectId}\0${c.sessionId}\0${c.source}\0${c.sourceRef}\0${c.filePath}` }
 
-const COUNT_KEY_BUILDERS = [projectKey, sessionKey, sourceKey, sourceRefKey, fileKey]
+const COUNT_GROUPS = Object.entries({
+    byProject: projectKey, bySession: sessionKey, bySource: sourceKey, bySourceRef: sourceRefKey, byFile: fileKey,
+})
+
+function emptyCounts() {
+    return { byProject: {}, bySession: {}, bySource: {}, bySourceRef: {}, byFile: {} }
+}
+
+function incrementCounts(counts, comment) {
+    if (!comment.content?.trim()) return
+    for (const [group, keyOf] of COUNT_GROUPS) {
+        const key = keyOf(comment)
+        counts[group][key] = (counts[group][key] || 0) + 1
+    }
+}
+
+function indexComment(index, id, sessionId) {
+    let keys = index.get(sessionId)
+    if (!keys) {
+        keys = new Set()
+        index.set(sessionId, keys)
+    }
+    keys.add(id)
+}
 
 // ─── Debounce timers (module-level, not reactive) ───────────────────────────
 
@@ -65,22 +69,19 @@ export const useCodeCommentsStore = defineStore('codeComments', {
          */
         comments: {},
 
+        // Includes empty comments, which do not contribute to the badge counts.
+        keysBySession: markRaw(new Map()),
+
         // Destination key → original keys until IndexedDB commits the move.
         pendingMoves: markRaw(new Map()),
 
         /**
          * Cached counts at each hierarchical level.
-         * Keyed by the level's composite key (built by COUNT_KEY_BUILDERS).
+         * Keyed by the level's composite key (built by COUNT_GROUPS).
          * Updated incrementally on add/remove — never recomputed by iteration.
          * @type {{ byProject: Object<string,number>, bySession: Object<string,number>, bySource: Object<string,number>, bySourceRef: Object<string,number>, byFile: Object<string,number> }}
          */
-        counts: {
-            byProject: {},
-            bySession: {},
-            bySource: {},
-            bySourceRef: {},
-            byFile: {},
-        },
+        counts: emptyCounts(),
     }),
 
     getters: {
@@ -150,46 +151,49 @@ export const useCodeCommentsStore = defineStore('codeComments', {
     actions: {
         // ─── Count cache management ─────────────────────────────────────
 
-        /** Rebuild all count caches from scratch (called once at hydration).
-         *  Only counts comments with non-empty trimmed content (indicators
-         *  should only signal "you have content to send", not empty textareas). */
-        _rebuildCounts() {
-            const caches = [
-                this.counts.byProject = {},
-                this.counts.bySession = {},
-                this.counts.bySource = {},
-                this.counts.bySourceRef = {},
-                this.counts.byFile = {},
-            ]
-            for (const comment of Object.values(this.comments)) {
-                if (!comment.content?.trim()) continue
-                COUNT_KEY_BUILDERS.forEach((fn, i) => {
-                    const k = fn(comment)
-                    caches[i][k] = (caches[i][k] || 0) + 1
-                })
+        /** Build all in-memory indices in the same pass over the hydration snapshot. */
+        _loadComments(rows) {
+            const comments = {}
+            const counts = emptyCounts()
+            const keys = new Map()
+            for (const comment of rows) {
+                const id = buildCommentKey(comment)
+                comments[id] = comment
+                indexComment(keys, id, comment.sessionId)
+                incrementCounts(counts, comment)
             }
+            this.keysBySession = markRaw(keys)
+            this.counts = counts
+            this.comments = comments
         },
 
-        /** Increment counts for a comment (only if it has content). */
-        _incrementCounts(comment) {
-            if (!comment.content?.trim()) return
-            const caches = [this.counts.byProject, this.counts.bySession, this.counts.bySource, this.counts.bySourceRef, this.counts.byFile]
-            COUNT_KEY_BUILDERS.forEach((fn, i) => {
-                const k = fn(comment)
-                caches[i][k] = (caches[i][k] || 0) + 1
-            })
+        /** Replace one entry. The key fixes all five count groups. */
+        _setComment(id, next) {
+            const previous = this.comments[id]
+            if (previous && !next) {
+                this._decrementCounts(previous)
+                const keys = this.keysBySession.get(previous.sessionId)
+                keys.delete(id)
+                if (!keys.size) this.keysBySession.delete(previous.sessionId)
+                delete this.comments[id]
+            } else if (next) {
+                if (!previous) indexComment(this.keysBySession, id, next.sessionId)
+                if (!previous?.content?.trim()) incrementCounts(this.counts, next)
+                else if (!next.content?.trim()) this._decrementCounts(previous)
+                this.comments[id] = next
+            }
         },
 
         /** Decrement counts for a comment (only if it had content). */
         _decrementCounts(comment) {
             if (!comment.content?.trim()) return
-            const caches = [this.counts.byProject, this.counts.bySession, this.counts.bySource, this.counts.bySourceRef, this.counts.byFile]
-            COUNT_KEY_BUILDERS.forEach((fn, i) => {
-                const k = fn(comment)
-                const newVal = (caches[i][k] || 0) - 1
-                if (newVal <= 0) delete caches[i][k]
-                else caches[i][k] = newVal
-            })
+            for (const [group, keyOf] of COUNT_GROUPS) {
+                const counts = this.counts[group]
+                const key = keyOf(comment)
+                const next = counts[key] - 1
+                if (next > 0) counts[key] = next
+                else delete counts[key]
+            }
         },
 
         // ─── CRUD actions ───────────────────────────────────────────────
@@ -199,26 +203,40 @@ export const useCodeCommentsStore = defineStore('codeComments', {
          */
         async hydrateComments({ readRows } = {}) {
             try {
-                const all = await getAllCodeComments()
-                const comments = {}
-                for (const comment of all) {
-                    const key = buildCommentKey(comment)
-                    comments[key] = comment
-                }
-                this.comments = comments
-                this._rebuildCounts()
+                this._loadComments(await getAllCodeComments())
+                if (readRows) await this.reconcileCommentProjects(readRows, true)
             } catch (err) {
                 console.error('[codeComments] Failed to hydrate from IndexedDB:', err)
             }
-            if (readRows) this.reconcileCommentProjects(readRows)
         },
 
         /** Move comments and their counts when their session changes project. */
-        rekeySessionComments(sessionId, projectId, verifyStoredKeys = false) {
-            const { comments, moved } = rekeyedComments(this.comments, sessionId, projectId)
-            for (const { oldKey, comment } of moved) {
-                const oldId = oldKey.join('\0')
+        rekeySessionComments(sessionId, projectId) {
+            if (!this.keysBySession.has(sessionId)) return
+            this._prepareSessionComments(sessionId, projectId)
+            return this._persistCommentMoves(new Set([sessionId]))
+        },
+
+        _prepareSessionComments(sessionId, projectId, checking = null) {
+            for (const oldId of this.keysBySession.get(sessionId) ?? []) {
+                const original = this.comments[oldId]
+                if (original.projectId === projectId) {
+                    if (checking && !this.pendingMoves.has(oldId)) {
+                        if (_debouncers[oldId]) this._pendingComment(oldId, sessionId)
+                        else checking.set(oldId, { comment: original, stored: null })
+                    }
+                    continue
+                }
+                const oldKey = buildKeyArray(original)
+                const comment = { ...original, projectId }
                 const targetId = buildCommentKey(comment)
+                // A destination visited earlier now belongs to the atomic move.
+                checking?.delete(targetId)
+                const existing = this.comments[targetId]
+                this._setComment(oldId, null)
+                if (!existing || (comment.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
+                    this._setComment(targetId, comment)
+                }
                 const previous = this.pendingMoves.get(oldId)
                 const target = this.pendingMoves.get(targetId)
                 const edited = previous?.edited || target?.edited || !!_debouncers[oldId] || !!_debouncers[targetId]
@@ -231,27 +249,13 @@ export const useCodeCommentsStore = defineStore('codeComments', {
                 sources.delete(targetId)
                 this.pendingMoves.set(targetId, { sources, edited, sessionId })
             }
-            if (moved.length) {
-                this.comments = comments
-                this._rebuildCounts()
-            }
-            if (verifyStoredKeys) {
-                // Another tab can have persisted an intermediate project, even
-                // when this tab already shows the server's final project.
-                for (const [id, comment] of Object.entries(this.comments)) {
-                    if (comment.sessionId === sessionId && !this.pendingMoves.has(id)) {
-                        this.pendingMoves.set(id, { sources: new Map(), edited: !!_debouncers[id], sessionId })
-                    }
-                }
-            }
-            return this._persistCommentMoves(sessionId)
         },
 
         /** Retry pending keys even when memory already shows the destination. */
-        async _persistCommentMoves(sessionId) {
+        async _persistCommentMoves(sessionIds) {
             const writes = []
             for (const [id, pending] of this.pendingMoves) {
-                if (pending.sessionId !== sessionId || pending.writing) continue
+                if (!sessionIds.has(pending.sessionId) || pending.writing) continue
                 clearTimeout(_debouncers[id])
                 delete _debouncers[id]
                 const comment = { ...this.comments[id] }
@@ -275,40 +279,107 @@ export const useCodeCommentsStore = defineStore('codeComments', {
                         continue
                     }
                     this.pendingMoves.delete(id)
-                    if (persisted) this.comments[id] = persisted
-                    else delete this.comments[id]
+                    if (!jsonValuesEqual(toRaw(current), persisted)) this._setComment(id, persisted)
                 }
-                this._rebuildCounts()
             } catch (error) {
                 console.error('[codeComments] Failed to move comments:', error)
             } finally {
                 for (const { pending } of writes) pending.writing = false
             }
-            if (editedDuringWrite) return this._persistCommentMoves(sessionId)
+            if (editedDuringWrite) return this._persistCommentMoves(sessionIds)
+        },
+
+        /** Protect the local edit until the old and new storage keys have been checked. */
+        _pendingComment(id, sessionId) {
+            let move = this.pendingMoves.get(id)
+            if (!move) {
+                move = { sources: new Map(), edited: false, sessionId }
+                this.pendingMoves.set(id, move)
+            }
+            if (_debouncers[id]) {
+                move.edited = true
+                clearTimeout(_debouncers[id])
+                delete _debouncers[id]
+            }
+            return move
+        },
+
+        /** Compare only the known comments of visible sessions against one readonly snapshot. */
+        async _verifyStoredComments(checking, projects, isCurrent) {
+            // Route an edit during the read through the atomic write path, even if its debounce
+            // expires before the snapshot arrives. Add/remove replaces the object itself.
+            const unsubscribe = this.$onAction(({ name, args }) => {
+                if (name !== 'updateComment') return
+                const [context, lineNumber] = args
+                const id = buildCommentKey({ ...context, sourceRef: context.sourceRef ?? '', lineNumber })
+                const entry = checking.get(id)
+                if (entry && isCurrent(context.sessionId) && entry.comment === this.comments[id]) {
+                    entry.edited = true
+                    this._pendingComment(id, context.sessionId)
+                }
+            }, true)
+            let stored
+            try {
+                stored = await getAllCodeComments()
+            } finally {
+                unsubscribe()
+            }
+            for (const comment of stored) {
+                const projectId = projects.get(comment.sessionId)
+                if (!projectId) continue
+                const atDestination = projectId === comment.projectId
+                const id = buildCommentKey(atDestination ? comment : { ...comment, projectId })
+                const entry = checking.get(id)
+                if (!entry) continue
+                if (atDestination) entry.stored = comment
+                else {
+                    entry.sources ??= []
+                    entry.sources.push(buildKeyArray(comment))
+                }
+            }
+            for (const [id, entry] of checking) {
+                const { comment, sources } = entry
+                if (!isCurrent(comment.sessionId) || this.comments[id] !== comment) continue
+                if (sources) {
+                    const move = this._pendingComment(id, comment.sessionId)
+                    for (const key of sources) move.sources.set(key.join('\0'), key)
+                } else if (!entry.edited && !jsonValuesEqual(toRaw(comment), entry.stored)) {
+                    this._setComment(id, entry.stored)
+                }
+            }
         },
 
         /** Repair comments after the browser missed a session move. */
-        async reconcileCommentProjects(readRows) {
-            const ids = commentedSessionIds(this.comments)
-            if (!ids.length) return
-            // A newer read or live move can arrive while these requests are in flight.
-            const pending = new Set(ids)
+        async reconcileCommentProjects(readRows, justHydrated = false) {
+            const pending = new Set(this.keysBySession.keys())
+            if (!pending.size) return
+            const startedAt = performance.now()
+            const isCurrent = id => pending.has(id) && !rowReadPredatesRemoval(id, startedAt)
+            // A newer reconciliation or live move wins, including during IndexedDB reads.
             const unsubscribe = this.$onAction(({ name, args }) => {
                 if (name === 'rekeySessionComments') pending.delete(args[0])
                 if (name === 'reconcileCommentProjects') pending.clear()
             }, true)
-            let rows
+            const projects = new Map()
             try {
-                rows = await readRows(ids)
+                const read = readRows([...pending])
+                const synchronous = Array.isArray(read)
+                const rows = synchronous ? read : await read
+                // With a synchronous result the just-hydrated map already is our storage snapshot.
+                const checking = justHydrated && synchronous ? null : new Map()
+                for (const row of rows) {
+                    if (!isCurrent(row.id)) continue
+                    projects.set(row.id, row.project_id)
+                    this._prepareSessionComments(row.id, row.project_id, checking)
+                }
+                if (checking?.size) await this._verifyStoredComments(checking, projects, isCurrent)
             } catch (error) {
-                console.warn('[codeComments] Failed to read session projects:', error)
-                return
+                console.warn('[codeComments] Failed to reconcile session projects:', error)
             } finally {
                 unsubscribe()
+                // Known moves and local edits still need to commit if the readonly check failed.
+                if (this.pendingMoves.size) await this._persistCommentMoves(projects)
             }
-            await Promise.all(rows.filter(row => pending.has(row.id)).map(row =>
-                this.rekeySessionComments(row.id, row.project_id, true)
-            ))
         },
 
         /**
@@ -338,8 +409,7 @@ export const useCodeCommentsStore = defineStore('codeComments', {
             const key = buildCommentKey(commentData)
             if (this.comments[key]) return // already exists
 
-            this.comments[key] = commentData
-            this._incrementCounts(commentData)
+            this._setComment(key, commentData)
             // Save the plain object (before Vue wraps it in a reactive proxy)
             // — IndexedDB's structured clone cannot handle Proxy objects.
             saveCodeComment({ ...commentData }).catch(err =>
@@ -371,7 +441,7 @@ export const useCodeCommentsStore = defineStore('codeComments', {
             comment.content = content
             comment.updatedAt = Date.now()
 
-            if (!hadContent && hasContent) this._incrementCounts(comment)
+            if (!hadContent && hasContent) incrementCounts(this.counts, comment)
 
             // Debounce IndexedDB write — use toRaw() to unwrap the reactive
             // proxy before saving; IndexedDB's structured clone cannot handle Proxies.
@@ -379,7 +449,7 @@ export const useCodeCommentsStore = defineStore('codeComments', {
             _debouncers[key] = setTimeout(() => {
                 const raw = toRaw(this.comments[key])
                 if (this.pendingMoves.has(key)) {
-                    this._persistCommentMoves(comment.sessionId)
+                    this._persistCommentMoves(new Set([comment.sessionId]))
                 } else if (raw) {
                     saveCodeComment({ ...raw }).catch(err =>
                         console.error('[codeComments] Failed to save:', err)
@@ -401,9 +471,7 @@ export const useCodeCommentsStore = defineStore('codeComments', {
             clearTimeout(_debouncers[key])
             delete _debouncers[key]
 
-            const comment = this.comments[key]
-            if (comment) this._decrementCounts(comment)
-            delete this.comments[key]
+            this._setComment(key, null)
             const previousKeys = this.pendingMoves.get(key)?.sources.values()
             this.pendingMoves.delete(key)
             deleteCodeComment(buildKeyArray(fields), previousKeys).catch(err =>
