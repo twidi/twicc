@@ -186,6 +186,43 @@ test('uses the text alone when including the timestamp would exceed the viewport
     assert.deepEqual(v.writes, [690])
 })
 
+test('confirmation includes the bottom padding even when the stream keeps the same height', async t => {
+    const v = fixture(t)
+    const live = { ...text(-1000), syntheticKind: SYNTHETIC_ITEM.STREAMING_BLOCK.kind }
+    setParsedContent(live, { message: { content: [{ type: 'text', text: 'Reply' }] } })
+    v.scroller.positions = [v.scroller.positions[0], { key: live.lineNum, top: 700, height: 220 }]
+    v.scroller.totalHeight = v.scroller.scrollableHeight = 920
+    v.state.scrollHeight = 961
+    v.rows.value = [user, live]
+    await flush()
+    assert.deepEqual(v.writes, [520])
+
+    v.follow.onRowsRetired([{ streamingLineNum: live.lineNum, realLineNum: 2 }])
+    v.scroller.positions[1].key = 2
+    v.rows.value = [user, text(2)]
+    await flush()
+    assert.deepEqual(v.writes, [520, 561])
+})
+
+test('bottom padding cannot displace the first line or consume the send anchor tail', async t => {
+    const v = fixture(t)
+    v.scroller.positions.pop()
+    Object.assign(v.scroller.positions[1], { height: 350, timestampHeight: 25 })
+    v.scroller.totalHeight = v.scroller.scrollableHeight = 1075
+    v.state.scrollHeight = 1116
+    v.rows.value = [user, text(2)]
+    await flush()
+    assert.deepEqual(v.writes, [675])
+
+    v.scroller.positions[1].height = 200
+    v.scroller.totalHeight = 925
+    v.scroller.scrollableHeight = 1050
+    v.state.scrollHeight = 1091
+    v.follow.onLayout()
+    await flush()
+    assert.deepEqual(v.writes, [675])
+})
+
 test('manual scrolling postpones the latest block for 20 seconds after the last movement', async t => {
     const v = fixture(t)
     await v.wheel(650, true)

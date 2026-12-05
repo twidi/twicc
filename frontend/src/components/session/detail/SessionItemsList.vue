@@ -8,8 +8,9 @@ import { MARKDOWN_RENDER_VIEW_CONTEXT, STREAMING_VIEW_CONTEXT } from '../../../c
 import { createMessageSummaryVisit, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
 import { computed, watch, ref, reactive, shallowReactive, provide, nextTick, inject, onMounted, onBeforeUnmount, onActivated, onDeactivated, toRef, unref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useResizeObserver } from '@vueuse/core'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../../../utils/scrollerLoadWindow.js'
-import { edgeState } from '../../../utils/scrollEdges.js'
+import { EDGE_TOLERANCE } from '../../../utils/scrollEdges.js'
 import { useDataStore } from '../../../stores/data'
 import { DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants'
 import { createProjectDirectoryStatus, PROJECT_DIRECTORY_STATUS } from '../../../utils/projectDirectoryStatus.js'
@@ -2475,16 +2476,37 @@ function handleSearchNavigate(lineNum) {
 // events instead of swallowing them.
 const scrollerElement = computed(() => scrollerRef.value?.$el ?? null)
 const hasMoreBelow = ref(false)
-// Measure after the virtual rows and tail render. The navigation toolbar's
-// "near bottom" threshold is wider than the dialog shadow's edge tolerance.
+const lastContent = ref(null)
+function updateBottomShadow() {
+    const el = scrollerElement.value
+    const key = displayItems.value.at(-1)?.lineNum
+    if (!el?.clientHeight || key == null || !showVirtualScroller.value || reveal.hidden.value) {
+        lastContent.value = null
+        hasMoreBelow.value = false
+        return
+    }
+    // Measure the card inside the row. The row can keep a stream's old height,
+    // and the scroller adds padding and an empty tail after all rows.
+    const card = el.querySelector(`:scope > [data-item-key="${key}"] > :last-child`)
+    lastContent.value = card
+    if (!card) {
+        // The last row is outside the virtual window.
+        hasMoreBelow.value = scrollerRef.value.totalHeight > el.scrollTop + el.clientHeight + EDGE_TOLERANCE
+        return
+    }
+    const band = card.matches('.session-event-notice') ? card.firstElementChild : card
+    // A timestamp's negative margin can place it outside the card's box.
+    const footer = card.querySelector(':scope > .message-timestamp')
+    const bottom = Math.max(band.getBoundingClientRect().bottom, footer?.getBoundingClientRect().bottom ?? -Infinity)
+    hasMoreBelow.value = bottom > el.getBoundingClientRect().top + el.clientTop + el.clientHeight + EDGE_TOLERANCE
+}
+useResizeObserver(lastContent, updateBottomShadow)
 watch([
     scrollerElement, showVirtualScroller, () => reveal.hidden.value,
-    () => scrollerRef.value?.scrollTop, () => scrollerRef.value?.scrollableHeight,
+    displayItems, () => settingsStore.areMessageTimestampsShown,
+    () => scrollerRef.value?.scrollTop, () => scrollerRef.value?.totalHeight,
     () => scrollerRef.value?.observedClientHeight,
-], () => {
-    const el = scrollerElement.value
-    hasMoreBelow.value = !!el?.clientHeight && edgeState(el).bottom
-}, { flush: 'post', immediate: true })
+], updateBottomShadow, { flush: 'post', immediate: true })
 const textNavigation = computed(() => store.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.CONVERSATION)
 
 const {

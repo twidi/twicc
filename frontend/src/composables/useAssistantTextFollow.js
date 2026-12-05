@@ -218,6 +218,14 @@ export function useAssistantTextFollow({
         const measured = first.measured && last.measured
         const height = Math.max(last.bottom, last.timestampBottom ?? last.bottom) - first.top
         const activityHeight = getActivityHeight()
+        // Include the normal end spacing once the last text row is confirmed.
+        // Leave the send/keyboard tail alone and keep the first line visible.
+        const lastRow = rows.value.at(-1)
+        const revealEnd = measured && !liveTail.value && lastRow?.lineNum === block.last
+            && !lastRow.hasToolSuffix && block.last === scroller.positions.at(-1)?.key
+            && scroller.scrollableHeight === scroller.totalHeight
+            && state.scrollHeight - state.clientHeight <= limit
+        const endSpacing = revealEnd ? Math.max(0, state.scrollHeight - bottom) : 0
         if (seen && seen.first === block.first && seen.last === block.last && seen.streamId === block.streamId
             && Math.abs(height - seen.height) < 1 && !current.reopened && seen.measured === measured) {
             const previousHeight = seen.activityHeight ?? 0
@@ -226,19 +234,21 @@ export function useAssistantTextFollow({
             if (activityHeight < previousHeight || (activityHeight > previousHeight && bottom > limit + state.clientHeight)) {
                 seen.activityHeight = activityHeight
                 seen.timestampFits = timestampFits
+                seen.endSpacing = endSpacing
                 return
             }
+            const settled = Math.abs(endSpacing - (seen.endSpacing ?? 0)) < 1 && Math.abs(state.scrollTop - seen.scrollTop) < 1
             if (activityHeight === previousHeight && timestampFits === seen.timestampFits
-                && (seen.manualAt !== current.lastManualAt || Math.abs(state.scrollTop - seen.scrollTop) < 1)) return
+                && (seen.manualAt !== current.lastManualAt || settled)) return
         }
         if (last.measured && last.bottom <= last.top) return
-        const top = textFollowTop(state, limit, bottom, current.reopened && current.lastManualAt === null)
+        const top = textFollowTop(state, limit, bottom + endSpacing, current.reopened && current.lastManualAt === null)
         if (Math.abs(top - state.scrollTop) > 0.5) scroller.setScrollTop(top)
         const actualTop = scroller.getScrollState().scrollTop
         // Virtual rows can initially have estimated heights. Settle again once
         // they mount instead of declaring the first line pinned on an estimate.
         if (Math.abs(actualTop - top) > 1) return
-        current.seen = { ...block, height, activityHeight, timestampFits, measured,
+        current.seen = { ...block, height, activityHeight, timestampFits, endSpacing, measured,
             scrollTop: actualTop, manualAt: current.lastManualAt }
         if (measured) onTextPlaced?.()
         if (first.measured && last.bottom - limit >= state.clientHeight - 1 && actualTop >= limit - 1) {
