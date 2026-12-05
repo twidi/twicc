@@ -2712,7 +2712,7 @@ defineExpose({
         <!-- The chat's stage: the states below and the scroll area, with the skeleton
              laid over them while the chat loads and positions itself. The notice and
              the search bar above, and the footer below, stay outside. -->
-        <div class="chat-stage" :aria-busy="showSkeleton ? 'true' : null">
+        <div class="chat-stage" :class="{ 'has-activity': showVirtualScroller && dockedActivity }" :aria-busy="showSkeleton ? 'true' : null">
             <!-- Unavailable history (Codex rollout gone or refused by Codex's migration) -->
             <div v-if="unavailableReason" class="compute-pending-state">
                 <wa-callout variant="danger">
@@ -3263,7 +3263,7 @@ defineExpose({
 
 /* At large font sizes a wrapped status can exceed the whole stage. Keep its
    last line against the composer when the message list has shrunk to zero. */
-.chat-stage:has(> .chat-activity) {
+.chat-stage.has-activity {
     justify-content: flex-end;
 }
 
