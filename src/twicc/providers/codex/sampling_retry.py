@@ -24,6 +24,7 @@ import math
 import re
 import sqlite3
 from datetime import datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import NamedTuple
 
@@ -144,6 +145,11 @@ def retry_label(retry: SamplingRetry, now: float) -> tuple[str, dict] | None:
             return None
         clock = datetime.fromtimestamp(retry.retry_at).strftime("%H:%M")
         params = {"time": clock, "retry_at_ms": round(retry.retry_at * 1000)}
+        if retry.status == HTTPStatus.TOO_MANY_REQUESTS:
+            return (
+                f"waiting after reaching a request limit, retrying around {clock}",
+                ui_message("backend.codex.retryAfterRequestLimit", params),
+            )
         if retry.status is not None:
             return (
                 f"waiting after an HTTP {retry.status} error, retrying at about {clock}",

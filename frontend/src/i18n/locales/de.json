@@ -4089,6 +4089,7 @@
     "backend.codex.reconnectingAttempt": "verbindet sich erneut (Versuch {attempt} von {max})",
     "backend.codex.retryAfterDelay": "wartet, neuer Versuch gegen {time}",
     "backend.codex.retryAfterHttpError": "wartet nach einem HTTP-Fehler {status}, neuer Versuch gegen {time}",
+    "backend.codex.retryAfterRequestLimit": "Codex meldet ein Anfragelimit. Neuer Versuch gegen {time}",
     "backend.codex.runtimeIntegrityFailed": "sha256 stimmt nicht überein für {name}: erwartet {expected}, erhalten {actual}",
     "backend.codex.runtimeUnsupportedPlatform": "Keine Codex-Binärdatei für system={system} machine={machine}. Unterstützt: {supported}.",
     "backend.codex.scriptFailed": "Skript fehlgeschlagen",

@@ -76,15 +76,23 @@ def test_label_gives_the_time_of_the_next_attempt():
     retry = parse_retry_warning(WARNING_429, 1000.0)
 
     label, message = retry_label(retry, 1000.0)
-    assert label == f"waiting after an HTTP 429 error, retrying at about {_clock(retry.retry_at)}"
-    assert message == {"key": "backend.codex.retryAfterHttpError", "params": {
-        "status": 429, "time": _clock(retry.retry_at), "retry_at_ms": 1450000}}
+    assert label == f"waiting after reaching a request limit, retrying around {_clock(retry.retry_at)}"
+    assert message == {"key": "backend.codex.retryAfterRequestLimit", "params": {
+        "time": _clock(retry.retry_at), "retry_at_ms": 1450000}}
     # The time does not move while the wait goes on: nothing to refresh.
     assert retry_label(retry, 1440.0) == (label, message)
 
 
 def test_label_disappears_once_the_delay_is_over():
     assert retry_label(parse_retry_warning(WARNING_429, 1000.0), 1450.0) is None
+
+
+def test_other_http_errors_keep_the_status_code():
+    assert retry_label(SamplingRetry(0.0, 120.0, 503, 1, 5), 0.0) == (
+        f"waiting after an HTTP 503 error, retrying at about {_clock(120.0)}",
+        {"key": "backend.codex.retryAfterHttpError", "params": {
+            "status": 503, "time": _clock(120.0), "retry_at_ms": 120000}},
+    )
 
 
 def test_label_without_status_or_delay():
@@ -286,7 +294,7 @@ def test_silent_first_retry_is_read_after_a_minute_then_rechecked_at_its_time(mo
         assert clock.waits[:2] == [60.0, pytest.approx(405.999771347)]
         assert clock.reads == [1000.0, 1000.0]
         labels = [call.args[0] for call in agent._broadcast_process_label.await_args_list]
-        assert labels == [f"waiting after an HTTP 429 error, retrying at about {_clock(1450.0)}", ""]
+        assert labels == [f"waiting after reaching a request limit, retrying around {_clock(1450.0)}", ""]
         # No new failure at the retry time: the attempt is in flight.
         assert agent._sampling_retry is None
 

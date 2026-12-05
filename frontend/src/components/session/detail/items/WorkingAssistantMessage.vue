@@ -95,9 +95,12 @@ const plainPhrase = computed(() => {
     // user, not thinking or running a tool.
     if (pendingPhrase.value) return pendingPhrase.value
     if (props.label === 'starting') return t('session.working.starting', { provider: providerLabel.value })
-    if (props.label) return t('session.working.providerLabel', { provider: providerLabel.value,
-        label: resolveUiMessage(withBrowserTime(
-            remoteUiMessage({ ui_message: props.labelUiMessage }, props.label), locale.value)) })
+    if (props.label) {
+        const message = remoteUiMessage({ ui_message: props.labelUiMessage }, props.label)
+        const label = resolveUiMessage(withBrowserTime(message, locale.value))
+        if (message?.key === 'backend.codex.retryAfterRequestLimit') return label
+        return t('session.working.providerLabel', { provider: providerLabel.value, label })
+    }
     if (settledTools.value.length === 0) return t('session.working.thinking', { provider: providerLabel.value })
     return null
 })

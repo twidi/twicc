@@ -4089,6 +4089,7 @@
     "backend.codex.reconnectingAttempt": "reconnecting (attempt {attempt} of {max})",
     "backend.codex.retryAfterDelay": "waiting, retrying at about {time}",
     "backend.codex.retryAfterHttpError": "waiting after an HTTP {status} error, retrying at about {time}",
+    "backend.codex.retryAfterRequestLimit": "Codex reports a request limit. Retrying around {time}",
     "backend.codex.runtimeIntegrityFailed": "sha256 mismatch for {name}: expected {expected}, got {actual}",
     "backend.codex.runtimeUnsupportedPlatform": "No Codex binary for system={system} machine={machine}. Supported: {supported}.",
     "backend.codex.scriptFailed": "Script failed",

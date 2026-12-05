@@ -4089,6 +4089,7 @@
     "backend.codex.reconnectingAttempt": "reconectando (intento {attempt} de {max})",
     "backend.codex.retryAfterDelay": "esperando, nuevo intento hacia las {time}",
     "backend.codex.retryAfterHttpError": "esperando tras un error HTTP {status}, nuevo intento hacia las {time}",
+    "backend.codex.retryAfterRequestLimit": "Codex informa de un límite de solicitudes. Nuevo intento hacia las {time}",
     "backend.codex.runtimeIntegrityFailed": "El sha256 de {name} no coincide: se esperaba {expected}, se obtuvo {actual}",
     "backend.codex.runtimeUnsupportedPlatform": "No hay binario de Codex para system={system} machine={machine}. Compatibles: {supported}.",
     "backend.codex.scriptFailed": "El script falló",

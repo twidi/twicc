@@ -124,6 +124,14 @@ function setup(t, { mode = DISPLAY_MODE.NORMAL, items = [user(1), text(2)], sess
     return { store, settings, props, sendTools, line, elapse, rows, recomputes: () => recomputes, hide, show, hidePage, showPage }
 }
 
+test('the Codex request limit label is a complete sentence', async t => {
+    const v = setup(t)
+    v.props.label = 'waiting after reaching a request limit, retrying around 09:23'
+    v.props.labelUiMessage = { key: 'backend.codex.retryAfterRequestLimit', params: { time: '09:23' } }
+    await v.elapse(0)
+    assert.equal(v.line(), 'Codex reports a request limit. Retrying around 09:23')
+})
+
 test('a process_tools message updates the line without rebuilding the visual item list', async t => {
     const v = setup(t)
     const rows = v.rows(), working = rows.at(-1), recomputes = v.recomputes()
