@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Performance** — TwiCC is much faster and lighter: pages load quicker, the chat no longer stutters while agents work, and the server uses far less CPU (work started in v1.97.0).
+- **Chat scrolling** — A new experimental mode helps you follow replies as they come in. It leaves room below your message and brings each new part of the reply into view. It’s on by default. For now, you can switch back to the previous mode in Settings → Sessions.
 - **Automatic titles** — You can now have new sessions titled automatically without their titles changing later: the title setting is split in two in Settings → Titles.
 - **Text to speech** — It is now easier to activate a voice: confirm it and activate it in one click after a test, and a warning tells you when none is active.
 - **Android app: media resumes after speech** — Audio from other apps resumes when a reading ends, and a notification sound no longer stops a reading. Thanks to @dguerizec.
