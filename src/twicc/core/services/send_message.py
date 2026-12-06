@@ -124,7 +124,8 @@ async def send_message_to_session_from_payload(
     - ``session_stale``: ``Session.stale=True`` (file gone from disk).
     - ``session_unavailable``: the session's history is unavailable
       (:mod:`twicc.core.session_availability`).
-    - ``project_no_directory``: the owning project has no directory set.
+    - ``project_no_directory``: the session has no directory: its project has none,
+      or, for a projectless session, it has no session folder.
     - ``provider_disabled``: the owning provider was disabled in settings.
     - ``awaiting_user_input``: a live ProcessRun for this session is blocked
       on a user click (tool approval, ``AskUserQuestion``, Codex approval).
@@ -204,8 +205,10 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
             "session_id", SESSION_UNAVAILABLE, unavailable_message(session_id, unavailable),
         ), False
 
-    project = session.project
-    if project is None or not project.directory:
+    from twicc.core.services.projectless_folders import session_directory
+
+    directory = session_directory(session) if session.project is not None else None
+    if not directory:
         return _rejected(
             "session_id", "project_no_directory", f"Session {session_id!r} has no project directory",
         ), False
@@ -277,7 +280,7 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
                 session_id=session_id,
                 provider=provider.value,
                 effective_settings=effective,
-                directory=project.directory,
+                directory=directory,
                 ephemeral=False,
                 live_agent=manager.get_live_agent(session_id),
             )
@@ -300,7 +303,7 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
     try:
         session_move_gate.before_provider_admission(session_id)
         delivered = await manager.send_to_session(
-            session_id, session.project_id, project.directory, text,
+            session_id, session.project_id, directory, text,
             settings=effective,
             completion_token=completion_token,
             **({"completion_admission": completion_admission} if isinstance(manager, BaseAgentManager) else {}),

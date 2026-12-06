@@ -49,6 +49,7 @@ from twicc.auth.local_access import scope_remote_access_blocked
 from twicc.auth.session_auth import SESSION_AUTH_KEY, SESSION_FINGERPRINT_KEY
 from twicc.core.session_availability import aunavailable_reason_by_id, unavailable_message
 from twicc.paths import ENV_SECRET_KEYS, tmux_socket_suffix
+from twicc.projectless import is_projectless
 from twicc.provider_homes import provider_env_overlay
 from twicc.providers.helpers import get_provider_helpers_registry
 from twicc.server_env import DJANGO_SETTINGS_ENV
@@ -114,6 +115,7 @@ def get_terminal_cwd(session_id: str | None = None, project_id: str | None = Non
 
     When session_id is provided, the priority order is:
     - Session.git_directory → Project.directory → Project.git_root → ~
+    - for a projectless session: Session.git_directory → Session.projectless_folder → ~
     When only project_id is provided:
     - Project.directory → Project.git_root → ~
     When neither is provided:
@@ -149,7 +151,10 @@ def get_terminal_cwd(session_id: str | None = None, project_id: str | None = Non
                 pass
         return home, False
 
-    if session.git_directory:
+    if is_projectless(session.project_id):
+        # The projectless project has no directory: the session runs in its folder.
+        candidates = [session.git_directory, session.projectless_folder]
+    elif session.git_directory:
         candidates = [
             session.git_directory,
             session.project.directory if session.project else None,

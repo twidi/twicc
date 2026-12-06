@@ -75,6 +75,7 @@ from twicc.core.models import TimelineKind
 from twicc.core.services.session_timeline import (
     EventSpec, project_id_of, record_event_sync, record_events_bulk_sync,
 )
+from twicc.core.services.projectless_folders import session_directory
 from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_session_tree_detached_change
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
@@ -170,7 +171,7 @@ async def _lookup_session_for_update(
                                 "Target the parent session instead."),
         ])
     project = session.project
-    if project is None or not project.directory:
+    if project is None or not session_directory(session):
         return None, None, None, UpdateSessionResult(False, None, None, None, [
             UpdateSessionError("session_id", "project_no_directory",
                                 f"Session {session_id!r} has no project directory"),
@@ -409,7 +410,7 @@ async def update_session_settings_from_payload(payload: dict) -> UpdateSessionRe
 
     try:
         await manager.send_to_session(
-            session_id, session.project_id, project.directory, "",
+            session_id, session.project_id, session_directory(session), "",
             settings=effective, images=None, documents=None,
         )
     except RuntimeError as e:

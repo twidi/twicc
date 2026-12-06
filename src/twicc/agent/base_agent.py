@@ -2190,6 +2190,7 @@ class BaseAgent(StopOriginMixin):
         rather than allowed to abort agent startup.
         """
         from twicc.agent.system_prompt import seed_environment_baseline
+        from twicc.projectless import is_projectless, session_folder_of
 
         def seed() -> None:
             hidden, annotations = read_baseline_attributes(self.session_id, pending_id)
@@ -2200,6 +2201,7 @@ class BaseAgent(StopOriginMixin):
                 agent_settings=self.agent_settings,
                 hidden=hidden,
                 annotations=annotations,
+                projectless_folder=session_folder_of(self.cwd) if is_projectless(self.project_id) else None,
             )
 
         try:

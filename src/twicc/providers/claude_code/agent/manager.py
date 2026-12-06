@@ -500,8 +500,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         )
 
     async def _send_saved_content(self, session_id, kwargs, token):
-        """Resolve the current project and settings for already committed content."""
+        """Resolve the current project, directory and settings for already committed content."""
         from twicc.core.models import Session
+        from twicc.core.services.projectless_folders import session_directory
         from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
         session = await Session.objects.select_related("project").aget(pk=session_id)
@@ -519,7 +520,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             if live is not None:
                 settings = live.agent_settings
         return await self.send_to_session(
-            session_id, session.project_id, session.project.directory, kwargs["text"], settings=settings,
+            session_id, session.project_id, session_directory(session), kwargs["text"], settings=settings,
             images=kwargs.get("images"), documents=kwargs.get("documents"), saved_content=kwargs.get("content"),
             completion_token=token, completion_cursor=kwargs.get("completion_cursor"), cancel_cron_restart=False,
         )
@@ -1025,13 +1026,15 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         of a still-pending prompt reaches its adopted agent.
 
         For each surviving tmux session: live pane + a ``hybrid=True``
-        Session row with a project directory → adopt (register + attach,
+        Session row with a session directory (its session folder when
+        projectless, else its project directory) → adopt (register + attach,
         no relaunch, no paste). A dead pane or a row that is missing /
         not hybrid → the orphan tmux session is killed. A live claude
-        whose project lost its directory is left untouched (never kill a
+        whose session lost its directory is left untouched (never kill a
         live claude we merely cannot adopt).
         """
         from twicc.core.models import Session
+        from twicc.core.services.projectless_folders import session_directory
         from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
         from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
         from twicc.providers.helpers import AgentSettings, get_provider_helpers
@@ -1065,7 +1068,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         return None
                     return (
                         session.project_id,
-                        session.project.directory,
+                        session_directory(session),
                         AgentSettings.from_session(session),
                     )
 

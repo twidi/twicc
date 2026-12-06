@@ -38,6 +38,7 @@ from twicc.core.enums import Provider
 from twicc.pending_agent_settings import set_pending_agent_settings
 from twicc.pending_session_attributes import set_pending_session_attributes
 from twicc.pending_titles import set_pending_title
+from twicc.projectless import is_projectless, session_folder_of
 from twicc.projects import register_project
 from twicc.request_origin import capture_origin
 from twicc.providers.db_writer import run_under_db_write_lock
@@ -493,6 +494,7 @@ async def _create_session_from_payload(
             spawned_by_project_id=spawned_by_project_id,
             hidden=hidden,
             annotations=annotations,
+            projectless_folder=session_folder_of(cwd) if is_projectless(project_id) else None,
             **({"ephemeral": True} if ephemeral else {}),
         )
 

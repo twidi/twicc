@@ -173,6 +173,14 @@ def get_session_provider_and_project_id(session_id: str) -> tuple[str, str] | No
     return Session.objects.filter(id=session_id).values_list("provider", "project_id").first()
 
 
+@sync_to_async
+def get_session_projectless_folder(session_id: str) -> str | None:
+    """Return the session folder of a projectless session (``None`` when it has none)."""
+    from twicc.core.models import Session
+
+    return Session.objects.filter(id=session_id).values_list("projectless_folder", flat=True).first()
+
+
 def get_session_project_id(session_id: str) -> str | None:
     """Return the project that owns the session, if the session exists."""
     from twicc.core.models import Session
@@ -1444,8 +1452,12 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 return
             title = title_result.title
 
-        # Get project directory from database
-        cwd = await get_project_directory(project_id)
+        # The session directory: the session folder of an existing projectless
+        # session (one more query, for this project only), else the project directory.
+        if exists and is_projectless(project_id):
+            cwd = await get_session_projectless_folder(session_id)
+        else:
+            cwd = await get_project_directory(project_id)
         if not cwd:
             logger.warning(
                 "send_message: project %s not found or has no directory", project_id

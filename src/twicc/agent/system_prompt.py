@@ -40,6 +40,7 @@ import orjson
 from asgiref.sync import sync_to_async
 
 from twicc.core.enums import Provider
+from twicc.projectless import PROJECTLESS_DISPLAY_NAME, is_projectless
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
 
@@ -242,15 +243,25 @@ def _format_workspaces(pairs: list[tuple[str, str]]) -> str:
     return ", ".join(parts)
 
 
-def _project_descriptor(project_id: str) -> str:
+def _project_descriptor(project_id: str, *, directory: str | None = None) -> str:
     """Return the ``project`` line value: ``<id> (name: X) — <dir>`` (parts present).
 
     Shared by :func:`build_dynamic_block` (start-time addendum) and
     :func:`mutable_context_fields_from_resolved` (mid-session reconciliation) so
     the project name — the one mutable piece — is formatted identically in both.
+
+    The projectless project has no directory and a fixed name: ``directory`` is
+    the session folder of the projectless session, and the value is
+    ``projectless (name: Projectless) — <folder>``. ``directory`` is ignored for
+    any other project, which states its own directory.
     """
     from twicc.core.models import Project
 
+    if is_projectless(project_id):
+        descriptor = f"{project_id} (name: {PROJECTLESS_DISPLAY_NAME})"
+        if directory:
+            descriptor += f" — {directory}"
+        return descriptor
     descriptor = project_id
     project = Project.objects.filter(id=project_id).only("name", "directory").first()
     if project is not None:
@@ -345,6 +356,7 @@ def build_dynamic_block(
     hidden: bool = False,
     annotations: dict | None = None,
     ephemeral: bool = False,
+    projectless_folder: str | None = None,
 ) -> str:
     """Compose the per-session context block from primitives.
 
@@ -356,6 +368,9 @@ def build_dynamic_block(
     session attributes for new sessions (see
     :mod:`twicc.pending_session_attributes`) or from the ``Session`` row
     on resume. The caller decides where to read them.
+
+    ``projectless_folder`` is the session folder of a projectless session: the
+    ``project`` line states it as the working directory.
     """
     from twicc.paths import get_artifacts_dir, get_scratch_dir
 
@@ -382,7 +397,7 @@ def build_dynamic_block(
     else:
         lines.append("- ephemeral: true")
 
-    lines.append(f"- project: {_project_descriptor(project_id)}")
+    lines.append(f"- project: {_project_descriptor(project_id, directory=projectless_folder)}")
 
     workspaces = _workspaces_containing(project_id)
     if workspaces:
@@ -448,6 +463,7 @@ def compose_addendum(
     hidden: bool = False,
     annotations: dict | None = None,
     ephemeral: bool = False,
+    projectless_folder: str | None = None,
 ) -> str:
     """Concatenate the static and dynamic blocks.
 
@@ -467,6 +483,7 @@ def compose_addendum(
         hidden=hidden,
         annotations=annotations,
         ephemeral=ephemeral,
+        projectless_folder=projectless_folder,
     )
     if ephemeral:
         return (
@@ -499,6 +516,7 @@ def mutable_context_fields_from_resolved(
     resolved_settings: AgentSettings,
     hidden: bool,
     annotations: dict | None,
+    projectless_folder: str | None = None,
 ) -> dict[str, str]:
     """Flat ``{label: value}`` of the MUTABLE part of the dynamic ``### Context`` block.
 
@@ -530,7 +548,7 @@ def mutable_context_fields_from_resolved(
     workspaces = _workspaces_containing(project_id)
     fields: dict[str, str] = {
         "providers": _providers_descriptor(),
-        "project": _project_descriptor(project_id),
+        "project": _project_descriptor(project_id, directory=projectless_folder),
         "workspaces": _format_workspaces(workspaces) if workspaces else "(none)",
         "hidden": "true" if hidden else "false",
         "interaction mode": _interaction_mode_value(
@@ -575,7 +593,7 @@ async def mutable_context_fields_for_session(session_id: str) -> dict[str, str] 
             Session.objects
             .filter(id=session_id)
             .only(
-                "provider", "project_id", "hidden", "annotations",
+                "provider", "project_id", "projectless_folder", "hidden", "annotations",
                 "permission_mode", "selected_model", "effort",
                 "thinking_enabled", "claude_in_chrome", "fast_mode",
                 "context_max", "question_widget",
@@ -599,6 +617,7 @@ async def mutable_context_fields_for_session(session_id: str) -> dict[str, str] 
             resolved_settings=resolved,
             hidden=row.hidden,
             annotations=row.annotations,
+            projectless_folder=row.projectless_folder,
         )
         # Live gauges — read from the row, so out of the addendum / fresh-start
         # seed. They climb every turn, so the diff re-injects them on (almost)
@@ -626,6 +645,7 @@ def seed_environment_baseline(
     agent_settings: AgentSettings,
     hidden: bool,
     annotations: dict | None,
+    projectless_folder: str | None = None,
 ) -> None:
     """Compute the mutable Context snapshot from primitives and seed the baseline.
 
@@ -652,5 +672,6 @@ def seed_environment_baseline(
         resolved_settings=resolved,
         hidden=hidden,
         annotations=annotations,
+        projectless_folder=projectless_folder,
     )
     seed_baseline(baseline_session_id, fields)

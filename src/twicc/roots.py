@@ -22,7 +22,8 @@ def allowed_base_dirs(project, session=None, parent=None):
 
     Order (worktree first, main repo last):
       1. ``project.git_root`` (else ``project.directory``)
-      2. ``session.cwd``, ``session.git_directory`` (when a session is given)
+      2. ``session.projectless_folder`` (when set), ``session.cwd``,
+         ``session.git_directory`` (when a session is given)
       3. ``parent.git_root``, ``parent.directory`` (when the project is a worktree)
     """
     bases = []
@@ -37,6 +38,7 @@ def allowed_base_dirs(project, session=None, parent=None):
     elif project.directory:
         add(project.directory)
     if session:
+        add(session.projectless_folder)
         add(session.cwd)
         add(session.git_directory)
     if parent:

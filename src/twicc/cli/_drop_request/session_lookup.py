@@ -39,6 +39,7 @@ class ResolvedSession(NamedTuple):
     provider: str  # value (e.g. "claude_code"); validated against the Provider enum
     project_id: str
     directory: str
+    """Where the session runs: its session folder when projectless, else its project directory."""
     hidden: bool
     stale: bool
     """The session's JSONL file no longer exists on disk (``Session.stale``)."""
@@ -83,6 +84,7 @@ def lookup_session(session_id: str) -> ResolvedSession:
     """
     from twicc.core.enums import Provider
     from twicc.core.models import Session, SessionType
+    from twicc.core.services.projectless_folders import session_directory
     from twicc.providers.helpers import AgentSettings
 
     session = (
@@ -99,8 +101,8 @@ def lookup_session(session_id: str) -> ResolvedSession:
             f"Session {session_id!r} is a subagent; subagents cannot be "
             "messaged or updated directly. Target the parent session instead.",
         )
-    project = session.project
-    if project is None or not project.directory:
+    directory = session_directory(session) if session.project is not None else None
+    if not directory:
         raise SessionLookupError(
             "project_no_directory",
             f"Session {session_id!r} has no project directory configured",
@@ -116,7 +118,7 @@ def lookup_session(session_id: str) -> ResolvedSession:
         session_id=session.id,
         provider=session.provider,
         project_id=session.project_id,
-        directory=project.directory,
+        directory=directory,
         hidden=bool(session.hidden),
         stale=bool(session.stale),
         spawned_by_id=session.spawned_by_id,

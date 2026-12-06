@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from twicc.core.ui_messages import ui_message_text
+from twicc.projectless import is_projectless
 
 if TYPE_CHECKING:
     from django.http import JsonResponse
@@ -138,17 +139,22 @@ def ensure_session_id_available(session_id: str) -> None:
 
 
 def writable_session_location(session_id: str) -> tuple[str, str | None] | None:
-    """Check availability and read the launch project in the same query."""
+    """Check availability and read the launch project and directory in the same query.
+
+    The directory is the session directory: the session folder of a
+    projectless session, else the project directory.
+    """
     from twicc.core.models import Session
 
     row = Session.objects.filter(pk=session_id).values_list(
-        "project_id", "project__directory", "unavailable_reason", "parent_session__unavailable_reason",
+        "project_id", "project__directory", "projectless_folder",
+        "unavailable_reason", "parent_session__unavailable_reason",
     ).first()
     if row is None:
         return None
-    project, directory, own_reason, parent_reason = row
+    project, directory, folder, own_reason, parent_reason = row
     _require_available(session_id, own_reason if own_reason is not None else parent_reason)
-    return project, directory
+    return project, folder if is_projectless(project) else directory
 
 
 def _require_available(session_id: str, reason: str | None) -> None:

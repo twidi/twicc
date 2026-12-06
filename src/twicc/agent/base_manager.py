@@ -23,6 +23,7 @@ from asgiref.sync import sync_to_async
 from twicc.core.session_availability import writable_session_location
 from twicc.core.ui_messages import ui_message
 from twicc.logging_context import provider_log_context
+from twicc.projectless import is_projectless, session_folder_of
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.request_origin import system_marker
 from twicc.thread_lanes import await_like_direct, register_test_reset, thread_lane_task
@@ -640,6 +641,8 @@ class BaseAgentManager:
         ids = [session_id]
         succeeded = False
         try:
+            if is_projectless(project_id) and (folder := session_folder_of(cwd)) is not None:
+                await self._prepare_session_folder(folder)
             await self._check_launch_directory(session_id, cwd, ephemeral=ephemeral)
             canonical_id = await self._start_agent_with_admission(
                 session_id, project_id, cwd, text, resume, settings=settings,
@@ -652,6 +655,29 @@ class BaseAgentManager:
             if ephemeral:
                 ephemeral_runs.drain_buffers(*ids)
             await ephemeral_runs.finish(ephemeral_admission, failed=not succeeded)
+
+    async def _prepare_session_folder(self, folder: str) -> None:
+        """Create a missing projectless session folder and project its trust for this provider.
+
+        Only the session folder is created, never the subdirectory a cron
+        restart can use as cwd: :meth:`_check_launch_directory` refuses that
+        one. A creation failure is left to that check, which reports the
+        usual start error. After the first projection, the cost is one row
+        read (see :func:`ensure_folder_projected`, which never raises).
+
+        The caller must not hold the DB write lock. ``set_folder_trust`` holds
+        the folder's projection lock and then waits for the DB write lock, so a
+        start that held the DB write lock while it waits for the projection
+        lock would deadlock with it.
+        """
+        from twicc.core.services.projectless_folders import ensure_folder_projected
+
+        try:
+            await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
+        except OSError:
+            logger.warning("Cannot create the session folder %s", folder, exc_info=True)
+            return
+        await ensure_folder_projected(folder, self.provider)
 
     async def _check_launch_directory(self, session_id: str, directory: str, *, ephemeral: bool) -> None:
         """Refuse a launch whose directory is unusable, before any provider work."""
