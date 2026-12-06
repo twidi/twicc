@@ -109,4 +109,9 @@ async function saveAgentDefaults() {
     display: flex;
     justify-content: flex-end;
 }
+
+/* Scoped styles of the parent popover do not reach this component. */
+.synced-icon {
+    color: var(--wa-color-brand);
+}
 </style>

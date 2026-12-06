@@ -869,6 +869,9 @@ const saveLevels = computed(() => {
     return levels
 })
 const canSave = computed(() => !!currentUrl.value && saveLevels.value.length > 0)
+// Spec §4.6: saved browser URLs are hidden for the projectless project (it has
+// no level of its own and belongs to no workspace), not merely disabled.
+const showSaveControl = computed(() => !isProjectlessProjectId(props.projectId))
 
 async function putProjectBrowserUrls(projectId, entries) {
     const response = await apiFetch(`/api/projects/${projectId}/`, {
@@ -1167,6 +1170,7 @@ async function makeDefaultSavedUrl(opt) {
                 <!-- Save current URL into a level's saved-URLs list — opens a
                      mini dialog (target level, optional label, default flag). -->
                 <wa-button
+                    v-if="showSaveControl"
                     :id="`browser-save-${instanceId}`"
                     appearance="plain"
                     size="small"
@@ -1177,7 +1181,7 @@ async function makeDefaultSavedUrl(opt) {
                 >
                     <wa-icon name="bookmark"></wa-icon>
                 </wa-button>
-                <AppTooltip :for="`browser-save-${instanceId}`">
+                <AppTooltip v-if="showSaveControl" :for="`browser-save-${instanceId}`">
                     {{ isCurrentUrlSaved ? $t('browser.savedUrls.editSaved') : $t('browser.savedUrls.saveMenu') }}
                 </AppTooltip>
 

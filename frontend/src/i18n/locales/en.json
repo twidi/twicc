@@ -2290,7 +2290,7 @@
     "session.move.copy.selectAll": "Select all",
     "session.move.copy.deselectAll": "Deselect all",
     "session.move.copy.overwrite": "Overwrite",
-    "session.move.copy.excluded.symlink": "Symbolic link — not copied",
+    "session.move.copy.excluded.symlink": "Symbolic link in the session folder or at the destination — not copied",
     "session.move.copy.excluded.vcs": "Version control data — not copied",
     "session.move.copy.excluded.type_clash": "File/folder type differs at the destination — not copied",
     "session.move.copy.truncated": "{count} more new file is not listed. It is copied too. | {count} more new files are not listed. They are copied too.",
