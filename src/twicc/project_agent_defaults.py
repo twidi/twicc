@@ -18,12 +18,18 @@ Unlike trust (``twicc/trust.py``) there is NO propagation gate: every ancestor
 is visited and, for each field, the first non-null value wins. The chain is
 also UNFILTERED — an ancestor with no own defaults is still a step up, because
 a different field may be set higher.
+
+The projectless project has no agent defaults: a new projectless session
+resolves the general defaults, and any value stored on that project (an older
+version accepted them) is ignored.
 """
 
 from __future__ import annotations
 
 import os
 from typing import NamedTuple
+
+from twicc.projectless import is_projectless
 
 
 class ProjectDefaultsRow(NamedTuple):
@@ -105,6 +111,20 @@ def ancestor_chain(
     return chain
 
 
+def _defaults_chain(
+    target: ProjectDefaultsRow, rows: list[ProjectDefaultsRow]
+) -> list[ProjectDefaultsRow]:
+    """The chain the agent defaults resolve on: empty for the projectless project.
+
+    The projectless project gives no defaults and inherits none (a synthetic row
+    with a session-folder directory included), and it never gives defaults as an
+    ancestor either. Mirror of ``agentDefaultsChain`` in the frontend resolver.
+    """
+    if is_projectless(target.id):
+        return []
+    return [node for node in ancestor_chain(target, rows) if not is_projectless(node.id)]
+
+
 def resolve_agent_defaults(
     target: ProjectDefaultsRow, provider: str, rows: list[ProjectDefaultsRow]
 ) -> dict:
@@ -116,7 +136,7 @@ def resolve_agent_defaults(
     including the default-shaping ``permission_mode_if_untrusted``.
     """
     resolved: dict = {}
-    for node in ancestor_chain(target, rows):
+    for node in _defaults_chain(target, rows):
         bundle = (node.default_agent_settings or {}).get(provider) or {}
         for field, value in bundle.items():
             # First non-null wins (nearest ancestor); an explicit null means
@@ -134,7 +154,7 @@ def resolve_default_provider(
     Returns a provider value, or ``None`` when nothing in the chain sets one
     (the caller falls back to the global default provider).
     """
-    for node in ancestor_chain(target, rows):
+    for node in _defaults_chain(target, rows):
         if node.default_provider:
             return node.default_provider
     return None

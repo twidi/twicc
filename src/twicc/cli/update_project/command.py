@@ -285,15 +285,15 @@ def update_project_main(
     ctx.obj = project_id
 
     # Refused here, for the flat patch and every sub-command: the projectless
-    # project has no name, color, trust or defaults the CLI can edit.
+    # project has no name, color, trust or defaults to edit.
     if is_projectless(project_id):
         from twicc.cli._drop_request.output import emit_validation_errors
         from twicc.cli._drop_request.validation import ValidationError
 
         emit_validation_errors([ValidationError(
             "PROJECT", "projectless_project",
-            "The projectless project cannot be changed from the command line. "
-            "Edit its agent defaults in the TwiCC settings.",
+            "The projectless project cannot be changed. "
+            "New projectless sessions use the general agent defaults.",
         )])
         raise typer.Exit(1)
 

@@ -847,10 +847,10 @@ async def project_detail(request, project_id):
         except orjson.JSONDecodeError:
             return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
 
-        # The projectless project has a name from the catalogs, no directory and
-        # no archive state: only its agent defaults are editable.
-        projectless = is_projectless(project_id)
-        if projectless and not set(data) <= _PROJECTLESS_EDITABLE_FIELDS:
+        # The projectless project has a name from the catalogs, no directory, no
+        # archive state and no agent defaults (new projectless sessions use the
+        # general defaults): it is never edited.
+        if is_projectless(project_id):
             return _projectless_read_only()
 
         # Update allowed fields only
@@ -874,7 +874,7 @@ async def project_detail(request, project_id):
                 return JsonResponse(ui_error("archived must be a boolean", 'backend.request.boolean_required', {'field': 'archived'}), status=400)
             project.archived = archived
 
-        update_fields = [] if projectless else ["name", "color", "archived"]
+        update_fields = ["name", "color", "archived"]
         if "worktree_directory" in data:
             worktree_directory = data["worktree_directory"]
             if worktree_directory is not None:
@@ -994,15 +994,12 @@ def _decode_image_data_uri(spec) -> tuple[str, bytes] | None:
     return (mime, raw) if raw else None
 
 
-# The fields ``PUT /api/projects/projectless/`` accepts.
-_PROJECTLESS_EDITABLE_FIELDS = frozenset({"default_provider", "default_agent_settings"})
-
-
 def _projectless_read_only() -> JsonResponse:
     """400 for a project-level action the projectless project does not have.
 
-    Its trust is per session folder, it has no directory to hold an icon, and
-    its name and archive state are fixed: only its agent defaults change.
+    Its trust is per session folder, it has no directory to hold an icon, its
+    name and archive state are fixed, and it has no agent defaults: it is never
+    edited.
     """
     return JsonResponse(
         ui_error("Not available for the projectless project", 'backend.projects.projectless_read_only'),

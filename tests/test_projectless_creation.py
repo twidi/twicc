@@ -252,12 +252,17 @@ def test_directory_hint_inside_root_refused(manager, inside):
     manager.create_session.assert_not_awaited()
 
 
-def test_uses_projectless_defaults(fresh_data_dir):
+def test_ignores_projectless_defaults(fresh_data_dir):
+    """A new projectless session resolves the general defaults.
+
+    Defaults stored on the projectless project (an older version accepted them)
+    are ignored, and a project at the data dir, a path ancestor of every session
+    folder, gives nothing either.
+    """
     project = ensure_projectless_project_sync()
     project.default_provider = Provider.CLAUDE_CODE.value
     project.default_agent_settings = {"codex": {"selected_model": "projectless-model"}}
     project.save(update_fields=["default_provider", "default_agent_settings"])
-    # A project at the data dir is a path ancestor of every session folder: it gives nothing.
     Project.objects.create(
         id=path_to_project_id(str(fresh_data_dir)), directory=str(fresh_data_dir),
         default_provider=Provider.CODEX.value,
@@ -266,7 +271,19 @@ def test_uses_projectless_defaults(fresh_data_dir):
     folder = make_folder()
 
     for directory in (None, folder):
-        assert resolve_project_default_provider(PROJECTLESS_PROJECT_ID, directory=directory) == "claude_code"
-        assert resolve_project_agent_defaults(PROJECTLESS_PROJECT_ID, "codex", directory=directory) == {
-            "selected_model": "projectless-model",
-        }
+        assert resolve_project_default_provider(PROJECTLESS_PROJECT_ID, directory=directory) is None
+        assert resolve_project_agent_defaults(PROJECTLESS_PROJECT_ID, "codex", directory=directory) == {}
+
+
+def test_ignores_projectless_defaults_without_a_row(fresh_data_dir):
+    """Before the projectless row exists, a session folder still inherits nothing by path."""
+    Project.objects.create(
+        id=path_to_project_id(str(fresh_data_dir)), directory=str(fresh_data_dir),
+        default_provider=Provider.CODEX.value,
+        default_agent_settings={"codex": {"selected_model": "ancestor-model"}},
+    )
+    folder = make_folder()
+
+    assert not Project.objects.filter(pk=PROJECTLESS_PROJECT_ID).exists()
+    assert resolve_project_default_provider(PROJECTLESS_PROJECT_ID, directory=folder) is None
+    assert resolve_project_agent_defaults(PROJECTLESS_PROJECT_ID, "codex", directory=folder) == {}

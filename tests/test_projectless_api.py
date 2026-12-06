@@ -201,36 +201,27 @@ def test_move_registration_refused(root, kind):
         registrations.destination(directory)
 
 
-# --- the projectless project accepts its agent defaults only -------------------
+# --- the projectless project is never edited -----------------------------------
 
 
-@pytest.mark.parametrize("field,value", [
-    ("name", "Mine"), ("color", "#ff0000"), ("archived", True), ("worktree_directory", "/tmp/x"),
-    ("default_layout_id", "single-pane"), ("browser_urls", []),
+@pytest.mark.parametrize("payload", [
+    {"name": "Mine"}, {"color": "#ff0000"}, {"archived": True}, {"worktree_directory": "/tmp/x"},
+    {"default_layout_id": "single-pane"}, {"browser_urls": []},
+    {"default_provider": "codex"}, {"default_agent_settings": {"codex": {"selected_model": "gpt-5"}}},
+    {"default_provider": "codex", "default_agent_settings": {"codex": {"selected_model": "gpt-5"}}},
+    {},
 ])
-def test_put_refuses_other_fields(field, value):
+def test_put_refuses_every_field(payload):
     ensure_projectless_project_sync()
 
-    response = async_to_sync(views.project_detail)(put({field: value}), PROJECTLESS_PROJECT_ID)
+    response = async_to_sync(views.project_detail)(put(payload), PROJECTLESS_PROJECT_ID)
 
     assert response.status_code == 400
     assert ui_key(response) == "backend.projects.projectless_read_only"
     project = Project.objects.get(pk=PROJECTLESS_PROJECT_ID)
     assert (project.name, project.color, project.archived, project.worktree_directory,
             project.default_layout_id, project.browser_urls) == (None, None, False, None, None, [])
-
-
-def test_put_accepts_agent_defaults():
-    ensure_projectless_project_sync()
-    defaults = {"codex": {"selected_model": "gpt-5"}}
-
-    response = async_to_sync(views.project_detail)(
-        put({"default_provider": "codex", "default_agent_settings": defaults}), PROJECTLESS_PROJECT_ID,
-    )
-
-    assert response.status_code == 200, response.content
-    project = Project.objects.get(pk=PROJECTLESS_PROJECT_ID)
-    assert (project.default_provider, project.default_agent_settings) == ("codex", defaults)
+    assert (project.default_provider, project.default_agent_settings) == (None, None)
 
 
 def test_patch_archive_refused():

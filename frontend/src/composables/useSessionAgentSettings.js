@@ -5,7 +5,7 @@ import { useSettingsStore } from '../stores/settings'
 import { useAgentSettingsPresetsStore } from '../stores/agentSettingsPresets'
 import { useBenchmarksStore } from '../stores/benchmarks'
 import { getProviderHelpers, getProviderStore, getProviderOptions, getProviderIcon, getProviderLabel } from '../providers'
-import { resolveProjectAgentDefaults, ancestorChain } from '../utils/projectAgentDefaults'
+import { resolveProjectAgentDefaults, agentDefaultsChain } from '../utils/projectAgentDefaults'
 import { buildEffortColumns, buildMatrixBlocks } from '../utils/agentMatrix'
 import { resolvePresetBundle } from '../utils/presetFormat'
 
@@ -191,7 +191,7 @@ export function useSessionAgentSettings(sessionIdSource) {
     function resetTargetsForProvider(provider) {
         const g = providerGlobalDefaults(provider)
         const projectId = session.value?.project_id
-        const chain = (provider && projectId) ? ancestorChain(projectId, store.projects) : []
+        const chain = (provider && projectId) ? agentDefaultsChain(projectId, store.projects) : []
         const self = chain[0]
         const selfIsWorktree = !!self?.worktree_of
         const ancestorSources = []

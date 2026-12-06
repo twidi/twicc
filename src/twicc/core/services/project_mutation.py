@@ -90,8 +90,8 @@ def _projectless_project_result(project_id: str) -> ProjectMutationResult | None
     """Refuse a change of the projectless project, as the CLI does.
 
     A forged or version-skewed caller must not rename, recolor, archive or
-    otherwise change it. A human edits its agent defaults in the TwiCC
-    settings (HTTP ``PUT``), never through a drop request.
+    otherwise change it. Nothing edits it: ``PUT /api/projects/projectless/``
+    refuses every field too.
     """
     if not is_projectless(project_id):
         return None

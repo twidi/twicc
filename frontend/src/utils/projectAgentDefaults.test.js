@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveDraftProvider, resolveProjectAgentDefaults } from './projectAgentDefaults.js'
+import { agentDefaultsChain, resolveDraftProvider, resolveProjectAgentDefaults, resolveProjectDefaultProvider } from './projectAgentDefaults.js'
 
 test('can resolve inherited project defaults without the current project values', () => {
     const projects = {
@@ -54,4 +54,20 @@ test('an explicit draft provider wins over the inherited default provider', () =
     )
     assert.equal(resolveDraftProvider('worktree', projects, 'claude_code'), 'codex')
     assert.equal(resolveDraftProvider('missing', projects, 'claude_code'), 'claude_code')
+})
+
+test('the projectless project resolves the general defaults: its stored defaults are ignored', () => {
+    const projects = {
+        projectless: {
+            id: 'projectless',
+            directory: null,
+            default_provider: 'codex',
+            default_agent_settings: { codex: { selected_model: 'projectless-model', effort: 'low' } },
+        },
+    }
+
+    assert.equal(Object.keys(resolveProjectAgentDefaults('projectless', 'codex', projects)).length, 0)
+    assert.equal(resolveProjectDefaultProvider('projectless', projects), null)
+    assert.equal(resolveDraftProvider('projectless', projects, 'claude_code'), 'claude_code')
+    assert.equal(agentDefaultsChain('projectless', projects).length, 0)
 })

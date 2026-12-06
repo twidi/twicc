@@ -18,11 +18,17 @@
 // UNFILTERED — an ancestor with no own defaults is still a step up, because a
 // different field may be set higher.
 //
+// The projectless project has no agent defaults: a new projectless session
+// resolves the general defaults, and any value stored on that project (an older
+// version accepted them) is ignored (`agentDefaultsChain`).
+//
 // Each project carries: { id, directory, worktree_of, default_provider,
 // default_agent_settings }. `default_agent_settings` is
 // { <provider>: { <AgentSettings field>: value|null } } or null; field names
 // are the canonical wire names (selected_model, thinking_enabled, effort,
 // permission_mode, context_max, claude_in_chrome, fast_mode).
+
+import { isProjectlessProjectId } from './projectless.js'
 
 function segments(path) {
     return path.split('/').filter(Boolean)
@@ -83,6 +89,16 @@ export function ancestorChain(projectId, projectsById) {
 }
 
 /**
+ * The chain the agent defaults resolve on: `ancestorChain` without the
+ * projectless project, and empty when the target is the projectless project.
+ * Mirror of `_defaults_chain` in the backend resolver.
+ */
+export function agentDefaultsChain(projectId, projectsById) {
+    if (isProjectlessProjectId(projectId)) return []
+    return ancestorChain(projectId, projectsById).filter(node => !isProjectlessProjectId(node.id))
+}
+
+/**
  * Resolve the inherited per-project agent-settings defaults for a provider.
  * ``options.includeSelf`` defaults to true. Set it to false when resolving the
  * inheritance baseline for a project whose own sparse values are being edited.
@@ -94,7 +110,7 @@ export function ancestorChain(projectId, projectsById) {
 export function resolveProjectAgentDefaults(projectId, provider, projectsById, { includeSelf = true } = {}) {
     const resolved = {}
     if (!projectId || !provider) return resolved
-    const chain = ancestorChain(projectId, projectsById)
+    const chain = agentDefaultsChain(projectId, projectsById)
     for (const node of includeSelf ? chain : chain.slice(1)) {
         const bundle = (node.default_agent_settings && node.default_agent_settings[provider]) || {}
         for (const field in bundle) {
@@ -116,7 +132,7 @@ export function resolveProjectAgentDefaults(projectId, provider, projectsById, {
  */
 export function resolveProjectDefaultProvider(projectId, projectsById) {
     if (!projectId) return null
-    for (const node of ancestorChain(projectId, projectsById)) {
+    for (const node of agentDefaultsChain(projectId, projectsById)) {
         if (node.default_provider) return node.default_provider
     }
     return null
