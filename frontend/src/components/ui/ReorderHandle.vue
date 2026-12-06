@@ -64,7 +64,10 @@ onBeforeUnmount(() => cancel())
 </template>
 
 <style scoped>
-.reorder-control { display: inline-flex; flex: none; }
+/* Positioned: the containing block of the absolute announcement. Without it, the announcement takes the nearest
+   positioned ancestor, which may be outside a scroll container (a dialog panel): that container does not clip it,
+   and it gives the ancestor a scroll range. */
+.reorder-control { display: inline-flex; flex: none; position: relative; }
 .reorder-handle {
     display: inline-flex;
     align-items: center;

@@ -1106,6 +1106,17 @@ wa-dialog::part(footer) {
     padding-block-start: var(--spacing, var(--wa-space-m));
 }
 
+/* The body is the containing block of its absolute content. Otherwise an absolute element
+   with no positioned ancestor (a visually hidden live region, for example) takes the
+   panel itself, which is fixed: the body does not clip it, so it gives the panel a scroll
+   range. The panel is a modal <dialog>, `overflow: auto` in the browser's styles: a drag on
+   the header or footer then scrolls the whole panel, content and glass layer, inside its
+   frame. No z-index: the body creates no stacking context. */
+wa-dialog::part(body),
+wa-drawer::part(body) {
+    position: relative;
+}
+
 /* Web Awesome's footer part already wraps, but nearly every dialog slots a single
    flex wrapper into it, so there is nothing for that wrap to act on: the wrapper's
    automatic min-width is the sum of its buttons and it overflows the dialog on a

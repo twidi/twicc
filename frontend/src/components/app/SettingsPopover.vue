@@ -2731,7 +2731,11 @@ function onChangelogClose() {
 
 /* Detail panel (section content) */
 
+/* Positioned: the containing block of its absolute content (the visually hidden label of the language
+   select). Otherwise that content takes .settings-layout, beyond this scroller: it is not clipped here and
+   gives .settings-layout (overflow: hidden, still scrollable from code) a scroll range. */
 .settings-detail {
+    position: relative;
     flex: 1;
     min-width: 0;
     overflow-y: auto;
