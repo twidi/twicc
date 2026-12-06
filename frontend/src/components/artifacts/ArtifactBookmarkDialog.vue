@@ -8,6 +8,7 @@ const { t } = useI18n()
 import { ref, computed, reactive, nextTick, useId, onMounted, onBeforeUnmount } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
+import { useWorkspacesStore } from '../../stores/workspaces'
 import { getSessionGrantsForBookmark } from '../../artifact-broker/host'
 import { apiFetch } from '../../utils/api'
 import { isHtmlArtifactPath, suggestArtifactBookmarkName } from '../../utils/artifactBookmark'
@@ -221,6 +222,19 @@ const localName = ref('')
 // suggestion so an async title extraction never overwrites their edit.
 const nameUserEdited = ref(false)
 const localScope = ref('project')
+// Scope of the bookmark when the dialog opened (null in create mode).
+const openedScope = ref(null)
+const workspacesStore = useWorkspacesStore()
+// The workspace scope only shows a bookmark in the workspaces of its project
+// (or of the main repo of a worktree). Offer it only when such a workspace
+// exists, and always to a bookmark that already has it, so the select shows
+// its value.
+const offersWorkspaceScope = computed(() => {
+    if (openedScope.value === 'workspace') return true
+    const projectId = liveBookmark.value?.project_id || store.sessions[props.sessionId]?.project_id
+    if (!projectId) return false
+    return workspacesStore.workspaces.some(ws => !ws.archived && workspacesStore.workspaceContainsProject(ws.id, projectId))
+})
 const isSaving = ref(false)
 const errorMessage = ref('')
 
@@ -295,6 +309,7 @@ function open(existing = null) {
         existingId.value = existing.id
         localName.value = existing.name || ''
         localScope.value = existing.scope || 'project'
+        openedScope.value = localScope.value
         existingAllowedHosts.value = existing.allowed_hosts || {}
         // Only HTML artifacts have a network surface; skip the denials fetch otherwise
         // (the section is hidden anyway).
@@ -305,6 +320,7 @@ function open(existing = null) {
         // then an HTML <title>/<h1> replaces it if found and untouched.
         localName.value = suggestArtifactBookmarkName({ relativePath: props.relativePath })
         localScope.value = 'project'
+        openedScope.value = null
         maybeUpgradeNameFromHtml()
     }
     syncFormState()
@@ -389,7 +405,7 @@ defineExpose({ open, close })
                     size="small"
                 >
                     <wa-option value="project">{{ $t('artifacts.bookmarks.scopeProject') }}</wa-option>
-                    <wa-option value="workspace">{{ $t('artifacts.bookmarks.scopeWorkspace') }}</wa-option>
+                    <wa-option v-if="offersWorkspaceScope" value="workspace">{{ $t('artifacts.bookmarks.scopeWorkspace') }}</wa-option>
                     <wa-option value="all">{{ $t('artifacts.bookmarks.scopeAll') }}</wa-option>
                 </wa-select>
                 <div class="form-hint">{{ $t('artifacts.bookmarks.scopeHint') }}</div>
