@@ -488,10 +488,12 @@ const iconPreviewUrl = computed(() => {
     return props.project ? (store.resolvedProjectIcons[props.project.id] || null) : null
 })
 
-// Scanning needs a git tree: available when the project resolves to a git root
-// (own git_root, or an icon_anchor for a worktree / umbrella project).
-const repoAnchorAvailable = computed(
-    () => !isCreateMode.value && !!(props.project?.icon_anchor || props.project?.git_root)
+// Scanning is available when the project has something to scan: its git root
+// (own git_root, or an icon_anchor for a worktree / umbrella project), else
+// its own directory (a project outside Git — manual scan only).
+const scanInGitRepo = computed(() => !!(props.project?.icon_anchor || props.project?.git_root))
+const scanAvailable = computed(
+    () => !isCreateMode.value && (scanInGitRepo.value || !!props.project?.directory)
 )
 const iconIsOverridden = computed(() => stagedIcon.value !== 'inherit')
 const iconShowsColor = computed(() => stagedIcon.value === 'none')
@@ -957,7 +959,7 @@ defineExpose({
                                     </wa-button>
                                 </div>
                                 <div class="icon-editor-links" :class="{ 'is-busy': scanBusy }">
-                                    <a v-if="repoAnchorAvailable" href="#" class="icon-link" @click.prevent="scanIcons">{{ $t('project.edit.icon.scanRepository') }}</a>
+                                    <a v-if="scanAvailable" href="#" class="icon-link" @click.prevent="scanIcons">{{ $t(scanInGitRepo ? 'project.edit.icon.scanRepository' : 'project.edit.icon.scanDirectory') }}</a>
                                     <a v-if="iconIsOverridden" href="#" class="icon-link" @click.prevent="stageIcon('inherit')">{{ $t('project.edit.icon.inherit') }}</a>
                                     <a v-if="!iconShowsColor" href="#" class="icon-link" @click.prevent="stageIcon('none')">{{ $t('project.edit.icon.useColor') }}</a>
                                     <wa-icon
@@ -988,7 +990,7 @@ defineExpose({
                                             </button>
                                         </div>
                                     </template>
-                                    <div v-else class="icon-scan-empty">{{ $t('project.edit.icon.scanEmpty') }}</div>
+                                    <div v-else class="icon-scan-empty">{{ $t(scanInGitRepo ? 'project.edit.icon.scanEmpty' : 'project.edit.icon.scanEmptyDirectory') }}</div>
                                 </div>
                                 <wa-callout v-if="scanError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(scanError) }}</wa-callout>
                                 <wa-callout v-if="iconError" variant="danger" size="small" class="icon-error">{{ resolveUiMessage(iconError) }}</wa-callout>

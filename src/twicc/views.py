@@ -1022,7 +1022,7 @@ async def project_icon_manage(request, project_id):
     - ``{"action":"none"}`` / ``{"action":"inherit"}`` — this project shows the
       color dot / follows the inherited icon again;
     - ``{"action":"scan"}`` — read-only: return the icon candidates found in the
-      repo (each a normalized data-URI preview) for the user to pick from.
+      repo — or, for a project outside Git, in its directory (each a normalized data-URI preview) for the user to pick from.
     """
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
@@ -1042,10 +1042,12 @@ async def project_icon_manage(request, project_id):
     action = data.get("action")
 
     if action == "scan":
-        anchor = project.icon_anchor or project.git_root
-        if not anchor:
-            return JsonResponse(ui_error("Project is not in a Git repository", 'backend.projects.not_in_git_repository'), status=400)
-        candidates = await sync_to_async(pi.scan_repo_icons)(anchor)
+        # The repo root when the project is under Git; else the project's own
+        # directory (manual scan only — the auto layer stays Git-keyed).
+        root = project.icon_anchor or project.git_root or project.directory
+        if not root:
+            return JsonResponse(ui_error("Project has no directory to scan", 'backend.projects.no_directory'), status=400)
+        candidates = await sync_to_async(pi.scan_repo_icons)(root)
         return JsonResponse({"candidates": candidates})
 
     if action == "set":

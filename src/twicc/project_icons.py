@@ -62,32 +62,42 @@ DISCOVERY_MAX_DIRS = 2000
 SCAN_MAX_CANDIDATES = 40
 SCAN_MAX_PREVIEWS = 16
 
-# Icon file names (case-insensitive): apple-touch-icon / favicon / icon / logo,
-# with optional -<variant> suffixes (e.g. favicon-32x32, logo-dark), in a
-# servable raster/vector format.
-_ICON_NAME_RE = re.compile(
-    r"^(apple-touch-icon|favicon|icon|logo)(?:[-_][0-9a-z]+)*\.(svg|png|ico|jpe?g|webp|gif)$",
-    re.IGNORECASE,
+# Icon file names (case-insensitive): the stem must contain one of the keywords
+# apple-touch-icon / favicon / icon / logo as a WORD — anywhere in the name, not
+# only at the start — and the extension must be a servable raster/vector format.
+# A word is delimited by a non-alphanumeric character (``-``, ``_``, ``.``, ...)
+# or by the name boundary: ``logo.png``, ``my-logo-dark.svg``,
+# ``fou.bar.logo.png`` and ``logo-les-forums.com.png`` match; ``logo2.png`` and
+# ``logos.png`` do not.
+_ICON_EXT_RE = re.compile(r"\.(svg|png|ico|jpe?g|webp|gif)$", re.IGNORECASE)
+_ICON_KEYWORD_RE = re.compile(
+    r"(?<![0-9a-z])(apple-touch-icon|favicon|icon|logo)(?![0-9a-z])", re.IGNORECASE
 )
-# Within one depth level: role dominates, then format, then larger declared
-# size. A square-optimized favicon/app-icon beats a (possibly wide) brand logo;
+# Within one depth level: role dominates, then a keyword that starts the name,
+# then format, then larger declared size. A square-optimized favicon/app-icon
+# beats a (possibly wide) brand logo; ``logo.png`` beats ``company-logo.png``;
 # svg beats png beats ico.
 _ROLE_RANK = {"apple-touch-icon": 0, "favicon": 1, "icon": 2, "logo": 3}
 _FORMAT_RANK = {"svg": 0, "png": 1, "ico": 2, "webp": 3, "jpg": 4, "jpeg": 4, "gif": 5}
 
 
-def _icon_score(name: str) -> tuple[int, int, int] | None:
+def _icon_score(name: str) -> tuple[int, int, int, int] | None:
     """Rank of an icon filename within its depth level (lower = better), or
-    ``None`` when *name* is not a recognized icon. Key: (role, format,
-    -declared_size)."""
-    m = _ICON_NAME_RE.match(name)
-    if not m:
+    ``None`` when *name* is not a recognized icon. Key: (role, keyword_not_first,
+    format, -declared_size). With several keywords in one name, the best role
+    wins."""
+    ext_match = _ICON_EXT_RE.search(name)
+    if not ext_match:
         return None
-    role = m.group(1).lower()
-    ext = m.group(2).lower()
-    size_match = re.search(r"[-_](\d+)x\d+", name.lower())
+    stem = name[: ext_match.start()]
+    keywords = list(_ICON_KEYWORD_RE.finditer(stem))
+    if not keywords:
+        return None
+    role_rank, start = min((_ROLE_RANK[m.group(1).lower()], m.start()) for m in keywords)
+    ext = ext_match.group(1).lower()
+    size_match = re.search(r"[-_.](\d+)x\d+", stem.lower())
     size = int(size_match.group(1)) if size_match else 0
-    return (_ROLE_RANK[role], _FORMAT_RANK.get(ext, 9), -size)
+    return (role_rank, 0 if start == 0 else 1, _FORMAT_RANK.get(ext, 9), -size)
 
 # --- Normalization ---------------------------------------------------------
 ICON_MAX_DIM = 256  # px; the badge is tiny, so a small square-ish source suffices
@@ -256,7 +266,7 @@ def _discover_source(git_root: str) -> str | None:
     or vendored repo belongs to another project). A repo whose icon is shallow
     stops early; only an icon-less repo walks deep, capped by the dir budget."""
     best_path: str | None = None
-    best_score: tuple[int, int, int] | None = None
+    best_score: tuple[int, int, int, int] | None = None
     visited = 0
     current = [git_root]
     depth = 0
@@ -291,12 +301,12 @@ def _discover_source(git_root: str) -> str | None:
     return best_path
 
 
-def _collect_icon_candidates(git_root: str) -> list[tuple[int, tuple[int, int, int], str]]:
+def _collect_icon_candidates(git_root: str) -> list[tuple[int, tuple[int, int, int, int], str]]:
     """Every icon file under *git_root* as ``(depth, score, path)``, ranked
     best-first (shallowest, then :func:`_icon_score`). Unlike
     :func:`_discover_source` it does NOT stop at the first depth — it gathers
     across depths for the user to choose. Same bounds/exclusions."""
-    out: list[tuple[int, tuple[int, int, int], str]] = []
+    out: list[tuple[int, tuple[int, int, int, int], str]] = []
     visited = 0
     current = [git_root]
     depth = 0

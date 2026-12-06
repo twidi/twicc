@@ -445,3 +445,46 @@ def test_project_override_and_state_transitions(tmp_path, icons_dir):
     ser = serialize_project(p)
     assert ser["icon_override_url"] is None
     assert ser["repo_icon_url"].startswith(f"/project-icons/{pi._repo_bucket(str(repo))}/")
+
+
+# ---------------------------------------------------------------------------
+# Icon file name matching (keyword as a word, anywhere in the name)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", [
+    "logo.png", "Logo.PNG", "logo-dark.svg", "logo_512.png", "favicon-32x32.png",
+    "icon-192.png", "apple-touch-icon.png",
+    "logo-les-forums.com.png",   # dots inside the name
+    "my-logo.png", "company_logo.svg", "fou-logo-bar.svg", "fou.bar.logo.png",
+    "site.favicon.ico", "app-icon.webp",
+])
+def test_icon_score_accepts(name):
+    assert pi._icon_score(name) is not None
+
+
+@pytest.mark.parametrize("name", [
+    "logo2.png", "logos.png", "mylogo.png", "iconic.png", "logo.bmp",
+    "logo", "logo.png.bak", "readme.png", "banner-image.jpg",
+])
+def test_icon_score_rejects(name):
+    assert pi._icon_score(name) is None
+
+
+def test_icon_score_keyword_first_beats_keyword_elsewhere():
+    assert pi._icon_score("logo.png") < pi._icon_score("company-logo.png")
+
+
+def test_icon_score_role_dominates_position():
+    # a favicon keyword mid-name still beats a logo keyword at the start
+    assert pi._icon_score("site-favicon.png") < pi._icon_score("logo.png")
+
+
+def test_icon_score_best_role_wins_with_several_keywords():
+    assert pi._icon_score("logo-icon.png")[0] == pi._ROLE_RANK["icon"]
+
+
+def test_discover_finds_dotted_name_in_nested_dir(tmp_path):
+    public = tmp_path / "sites" / "i" / "public"
+    public.mkdir(parents=True)
+    (public / "logo-les-forums.com.png").write_bytes(_png_bytes())
+    assert pi._discover_source(str(tmp_path)) == str(public / "logo-les-forums.com.png")
