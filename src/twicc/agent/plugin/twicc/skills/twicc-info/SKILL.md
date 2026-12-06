@@ -66,7 +66,7 @@ Always-present keys (a call with no section returns only these):
 ```
 
 - `twicc_version` — the installed TwiCC version.
-- `twicc_executable` — shell command that re-invokes the same TwiCC distribution (e.g. `uvx twicc`, `twicc`, `uv run --directory <dir> run.py`, an absolute path, …). Suffix it with sub-command args to reach this TwiCC instance from anywhere.
+- `twicc_executable` — shell command that re-invokes the same TwiCC distribution (e.g. `uvx twicc`, `twicc`, `uv run --project <dir> <dir>/run.py`, an absolute path, …). Suffix it with sub-command args to reach this TwiCC instance from anywhere.
 - `providers` — dict keyed by provider identifier; each entry:
   - `identifier` — same as the dict key. `name` — human-readable label.
   - `disabled` — `true` when the user disabled the provider; `create-session` and similar calls refuse it.

@@ -35,10 +35,11 @@ def _resolve_twicc_launch_prefix() -> str:
        ``~/.cache/uv/archive-v0/<hash>/``).
     2. Bare ``twicc`` when launched from a ``uv tool install`` venv
        (``~/.local/share/uv/tools/<name>/``) AND its shim is on PATH.
-    3. ``uv run --directory <dir> <script>`` when launched via ``uv run``
-       in dev mode (e.g. ``uv run ./run.py`` via ``devctl``). The
-       ``--directory`` makes the command work regardless of the
-       terminal's current working directory.
+    3. ``uv run --project <dir> <dir>/<script>`` when launched via
+       ``uv run`` in dev mode (e.g. ``uv run ./run.py`` via ``devctl``).
+       ``--project`` and the absolute script path make the command work
+       from any directory, and keep the caller's working directory: the
+       CLI reads it (``create-session`` without ``--project`` uses it).
     4. Quoted absolute path of the ``twicc`` script when ``sys.argv[0]``
        points at one (covers the ``uv tool install`` shim-not-on-PATH
        case, and any other installed-package layout).
@@ -74,16 +75,16 @@ def _resolve_twicc_launch_prefix() -> str:
     else:
         argv0_path = None
 
-    # uv run <script> in dev mode: re-invoke the same script through uv,
-    # forcing the project dir via ``--directory`` so the prefix stays a
-    # single shell command (no ``&&``). The script is named bare (no ``./``)
-    # so uv resolves it against the ``--directory`` target, not the caller's
-    # cwd at invocation time.
+    # uv run <script> in dev mode: re-invoke the same script through uv, as
+    # a single shell command (no ``&&``). ``--project`` selects the checkout's
+    # environment without changing the working directory (``--directory``
+    # would): the CLI resolves its default project from the caller's cwd.
+    # The script path is absolute, so it does not depend on that cwd.
     is_uv_run = "UV_RUN_RECURSION_DEPTH" in os.environ
     if is_uv_run and DEV_MODE and argv0_path and argv0_path.is_file():
         return (
-            f"uv run --directory {shlex.quote(str(argv0_path.parent))} "
-            f"{argv0_path.name}"
+            f"uv run --project {shlex.quote(str(argv0_path.parent))} "
+            f"{shlex.quote(str(argv0_path))}"
         )
 
     # Installed ``twicc`` script.

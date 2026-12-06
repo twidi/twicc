@@ -96,4 +96,4 @@ def test_login_launch_prefix_keeps_source_checkout_directory(monkeypatch, tmp_pa
     monkeypatch.setattr(settings, "DEV_MODE", True)
     monkeypatch.setattr(settings.sys, "argv", [str(script)])
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
-    assert settings._resolve_twicc_launch_prefix() == f"uv run --directory {tmp_path} run.py"
+    assert settings._resolve_twicc_launch_prefix() == f"uv run --project {tmp_path} {script}"
