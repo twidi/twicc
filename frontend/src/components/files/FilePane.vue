@@ -18,6 +18,7 @@ import TreePreview from '../json/TreePreview.vue'
 import { dataFormatOf } from '../../utils/dataTree'
 import TablePreview from '../table/TablePreview.vue'
 import ArchivePreview from './ArchivePreview.vue'
+import DocumentPreview from './DocumentPreview.vue'
 import { isArchivePath } from '../../utils/archiveListing'
 import { formatSize } from '../../utils/formatSize'
 import AppTooltip from '../ui/AppTooltip.vue'
@@ -337,8 +338,15 @@ const isBinaryMediaFile = computed(() => isPdfFile.value || isAudioFile.value ||
 // --- Archives — like binary media: no source view and no file-content fetch;
 // ArchivePreview asks the backend for the entry list. Not in diff mode.
 const isArchiveFile = computed(() => !props.diffMode && isArchivePath(props.filePath))
+// --- Documents (word processing, presentations, e-books): same again, with
+// DocumentPreview asking the backend for a Markdown conversion. No `.pot`:
+// gettext owns it. Mirrors DOCUMENT_EXTENSIONS in document_content.py.
+const isDocumentFile = computed(() => !props.diffMode
+    && /\.(?:docx|docm|doc|odt|rtf|pptx|pptm|ppsx|ppsm|ppt|pps|odp|epub)$/i.test(props.filePath || ''))
 // The file types shown without ever reading their source.
-const hasNoSource = computed(() => isBinaryMediaFile.value || isArchiveFile.value || isSpreadsheetFile.value)
+const hasNoSource = computed(() =>
+    isBinaryMediaFile.value || isArchiveFile.value || isSpreadsheetFile.value || isDocumentFile.value
+)
 
 // Renderable artifact = any type FilePane shows rendered (no source view).
 // Images are detected after load via imageSrc (the binary-image data URI).
@@ -933,6 +941,7 @@ const hasActivePreview = computed(() =>
     || isTreePreviewShown.value
     || isTablePreviewShown.value
     || isArchiveFile.value
+    || isDocumentFile.value
     || (isPdfFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isAudioFile.value && !!rawFileUrl.value && !props.diffMode)
     || (isVideoFile.value && !!rawFileUrl.value && !props.diffMode),
@@ -1037,7 +1046,7 @@ async function fetchFileContent(filePath, { isSwitch = false } = {}) {
     // larger media, while the player streams from file-raw with no cap. Guarded
     // here, not only on file selection, because reload()/revert() (live artifact
     // change, tree refresh, WS reconnect) also land here.
-    // Archives and spreadsheets are the same: their preview reads them by itself.
+    // Archives, spreadsheets and documents are the same: their preview reads them by itself.
     if (hasNoSource.value) {
         imageSrc.value = null
         loadedFilePath.value = filePath
@@ -1796,6 +1805,14 @@ function goToNextDiff() {
                     :key="filePath"
                     :url="buildFileContentUrl(filePath)"
                     :file-name="fileName"
+                    :revision="contentRevision"
+                />
+
+                <!-- Document content (word processing, presentations, e-books) -->
+                <DocumentPreview
+                    v-if="isDocumentFile && loadedFilePath === filePath"
+                    :key="filePath"
+                    :url="buildFileContentUrl(filePath)"
                     :revision="contentRevision"
                 />
 

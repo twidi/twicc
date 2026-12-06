@@ -2485,6 +2485,7 @@ async def standalone_file_content(request):
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
     from twicc.archive_content import get_archive_content
+    from twicc.document_content import get_document_content
     from twicc.table_content import get_table_content
 
     # PUT: write file content
@@ -2548,8 +2549,11 @@ async def standalone_file_content(request):
 
     # table=1: the parsed rows of a table file, for the table preview (sheet=N for
     # a spreadsheet). archive=1: the entry list of an archive, for its preview.
+    # document=1: a document converted to Markdown, for its preview.
     if request.GET.get("archive"):
         reader = get_archive_content
+    elif request.GET.get("document"):
+        reader = get_document_content
     elif request.GET.get("table"):
         reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
@@ -3099,6 +3103,7 @@ async def file_content(request, project_id, session_id=None):
     """
     from twicc.file_content import get_file_content, get_file_meta, write_file_content
     from twicc.archive_content import get_archive_content
+    from twicc.document_content import get_document_content
     from twicc.table_content import get_table_content
 
     # PUT: write file content
@@ -3165,8 +3170,11 @@ async def file_content(request, project_id, session_id=None):
 
     # table=1: the parsed rows of a table file, for the table preview (sheet=N for
     # a spreadsheet). archive=1: the entry list of an archive, for its preview.
+    # document=1: a document converted to Markdown, for its preview.
     if request.GET.get("archive"):
         reader = get_archive_content
+    elif request.GET.get("document"):
+        reader = get_document_content
     elif request.GET.get("table"):
         reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
