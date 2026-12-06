@@ -33,6 +33,12 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
     cwd = home / "project"
     cwd.mkdir()
     output_path = home / "approved.txt"
+    # The SDK copies os.environ for the CLI. An inherited CLAUDE_CODE_CHILD_SESSION alone stops
+    # the CLI from writing transcripts, so the "no transcript" check below would pass for the
+    # wrong reason.
+    for key in list(os.environ):
+        if key.startswith(("CLAUDE", "ANTHROPIC", "AI_AGENT")):
+            monkeypatch.delenv(key)
     requests = []
     release = threading.Event()
 
