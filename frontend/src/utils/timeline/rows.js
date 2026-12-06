@@ -39,16 +39,19 @@ export const ROW_HEIGHT_ESTIMATES = { day: 40, event: 34, head: 79, blockEnd: 17
  * @property {'event'} type
  * @property {Object} event
  * @property {boolean} instance - An instance event (no session, no project: `backend.*`, a peer relation row).
- * @property {boolean} projectRow - A project event (a project, no session: a peer message row).
- * @property {boolean} inBlock - A session event: the only rows that join or open a session block. An instance row
- *   and a project row are never indented, never a head, and break the surrounding group.
+ * @property {boolean} projectRow - A project event (a project, no session: a peer message row). It joins or opens a
+ *   project block: a card like a session block, whose header is the project.
+ * @property {boolean} inBlock - A card row: a session event (a session block) or a project event (a project block).
+ *   An instance row is never indented, never a head, and breaks the surrounding group. Two consecutive rows share a
+ *   block only when they have the same session, or both are project rows of the same project.
  * @property {{projectId: string, showProject: boolean}|null} project - For a project row: its project, and whether
- *   the row names it (`showsProject`, the rule of a block head: global and workspace pages, a worktree on a project
- *   page). Else null.
- * @property {boolean} head - First event row of its group: it carries the session identity (the block header).
+ *   the scope names it (`showsProject`: global and workspace pages, a worktree on a project page). Else null. The
+ *   header of a project block always names its project.
+ * @property {boolean} head - First event row of its group: it carries the identity (the block header).
  * @property {boolean} indented - A following row of a group.
- * @property {boolean} last - Last event row of its group: it closes the session block (never outside a block).
- * @property {Object|null} identity - `groupHeadIdentity` for a head, else null.
+ * @property {boolean} last - Last event row of its group: it closes the block (never outside a block).
+ * @property {Object|null} identity - `groupHeadIdentity` for the head of a session block; `{projectBlock: true,
+ *   projectId}` for the head of a project block; else null.
  * @property {TurnRail|null} rail - The place of the row in a turn drawn as a rail (`turnRail` option), else null.
  * @property {null|'single'|'first'|'middle'|'last'} authorRun - Place in its author run inside the session block
  *   (`authorRunPosition`): the "by ..." label shows once, under the run's last row. Outside a block, `single` when
@@ -104,10 +107,11 @@ export function buildTimelineRows(events, { sessions, scope, isSubagent, dayKeyO
         }
         const instance = !event.session_id && !event.project_id
         const projectRow = !event.session_id && !!event.project_id
-        const inBlock = !!event.session_id
-        const sameGroup = inBlock && event.session_id === groupSession
+        const inBlock = !instance
+        const groupKey = event.session_id ? `session:${event.session_id}` : projectRow ? `project:${event.project_id}` : null
+        const sameGroup = inBlock && groupKey === groupSession
         const head = inBlock && !sameGroup
-        groupSession = inBlock ? event.session_id : null
+        groupSession = groupKey
         rows.push({
             key: `event-${event.id}`,
             type: 'event',
@@ -120,7 +124,7 @@ export function buildTimelineRows(events, { sessions, scope, isSubagent, dayKeyO
             indented: sameGroup,
             // Known once the next row is: set below.
             last: false,
-            identity: head ? groupHeadIdentity(event, sessions, scope, { isSubagent }) : null,
+            identity: !head ? null : projectRow ? { projectBlock: true, projectId: event.project_id } : groupHeadIdentity(event, sessions, scope, { isSubagent }),
             // Known once the block is: set below.
             authorRun: null,
             rail: null,
@@ -235,7 +239,7 @@ function annotateTurns(rows, turnsBelow) {
     const bySession = new Map() // session id -> its oldest turn row kind, to know the state at the bottom of the page
     for (let index = rows.length - 1; index >= 0; index -= 1) {
         const row = rows[index]
-        if (row.type !== 'event' || !row.inBlock || bySession.has(row.event.session_id)) continue
+        if (row.type !== 'event' || !row.event.session_id || bySession.has(row.event.session_id)) continue
         if (row.event.kind === TURN_STARTED || row.event.kind === TURN_ENDED) bySession.set(row.event.session_id, row.event.kind)
     }
     const newTurn = (cutAbove) => ({ startRow: null, endRow: null, cutAbove, indexes: [] })
@@ -247,7 +251,7 @@ function annotateTurns(rows, turnsBelow) {
 
     for (let index = rows.length - 1; index >= 0; index -= 1) {
         const row = rows[index]
-        if (row.type !== 'event' || !row.inBlock) continue
+        if (row.type !== 'event' || !row.event.session_id) continue
         const sessionId = row.event.session_id
         let role = null
         let turn = turns.get(sessionId) ?? null

@@ -17,7 +17,7 @@ const { t } = useI18n()
 // row draws its part of the card: the head row its top, every row its sides, the last row its bottom. The gap
 // between two blocks is split, outside the card: half above the head row, half below the last row. An instance
 // row is no card: it is a plain line between the blocks. A project row (a project, no session: a peer message row) is
-// no card either. When the scope shows projects, its project shows above its line.
+// a card too: a project block, whose header is the project.
 //
 // All the decisions (wording, icon, severity, links, time) are made by the pure modules of
 // utils/timeline/; this component only shows them. Every string from data is rendered as TEXT with
@@ -95,9 +95,9 @@ async function focusMessageLabel() {
 }
 // A project the store does not know (deleted) is shown as plain text, never as a broken link.
 const knownProject = computed(() => (identity.value?.projectId ? !!dataStore.getProject(identity.value.projectId) : false))
-// The project of a project row, when the scope shows it (rows.js `project`): the same link as a head row's.
-const rowProjectId = computed(() => (props.row.project?.showProject ? props.row.project.projectId : null))
-const knownRowProject = computed(() => (rowProjectId.value ? !!dataStore.getProject(rowProjectId.value) : false))
+// The header of a project block names its project (rows.js `identity.projectBlock`): the same link as a session head's.
+const projectBlock = computed(() => !!identity.value?.projectBlock)
+const knownBlockProject = computed(() => (projectBlock.value ? !!dataStore.getProject(identity.value.projectId) : false))
 
 // "Only this session" (filters design section 3.4), on the head row of a session block. Pressed when the timeline is
 // restricted to this session: pressed again, it shows every session.
@@ -129,7 +129,15 @@ function toggleSession() {
         :data-kind="vm.kind"
     >
         <div class="timeline-row-card">
-        <div v-if="identity" class="timeline-row-header">
+        <div v-if="projectBlock" class="timeline-row-header timeline-row-header--project"><RouterLink
+                v-if="knownBlockProject"
+                :to="{ name: 'project', params: { projectId: identity.projectId } }"
+                class="timeline-project"
+            ><ProjectBadge :project-id="identity.projectId" /></RouterLink><span
+                v-else
+                class="timeline-project timeline-project--plain"
+            >{{ identity.projectId }}</span></div>
+        <div v-else-if="identity" class="timeline-row-header">
             <!-- Real spaces between the pieces of the row. Inside the main column (an inline flow) they are rendered and
                  a copy gets them. Between flex or grid items (the title and the project, the header and the event line,
                  the main column and the time) they render nothing and a copy puts a line break there anyway: they only
@@ -154,14 +162,7 @@ function toggleSession() {
                 ><ProjectBadge :project-id="identity.projectId" /></RouterLink>
                 <span v-else class="timeline-project timeline-project--plain">{{ identity.projectId }}</span>
             </template>
-        </div><template v-if="identity">{{ ' ' }}</template><div v-if="rowProjectId" class="timeline-row-project"><RouterLink
-                v-if="knownRowProject"
-                :to="{ name: 'project', params: { projectId: rowProjectId } }"
-                class="timeline-project"
-            ><ProjectBadge :project-id="rowProjectId" /></RouterLink><span
-                v-else
-                class="timeline-project timeline-project--plain"
-            >{{ rowProjectId }}</span></div><template v-if="rowProjectId">{{ ' ' }}</template><div
+        </div><template v-if="identity">{{ ' ' }}</template><div
             class="timeline-row-body"
             :class="rail ? [`timeline-row-body--${rail.role}`, { 'timeline-row-body--before-start': rail.beforeStart }] : null"
             :data-rail-up="rail?.up ?? null"
@@ -480,16 +481,6 @@ a.timeline-project {
 .timeline-project--plain {
     white-space: nowrap;
     text-overflow: ellipsis;
-}
-
-/* The project line of a project row, above its event line: the project at the start, where the event text starts
-   (the project row has no session title to sit after). */
-.timeline-row-project {
-    display: flex;
-    align-items: center;
-    min-height: 1.5rem;
-    min-width: 0;
-    padding-inline-start: calc(var(--timeline-icon-width, 1.25rem) + var(--wa-space-s));
 }
 
 </style>

@@ -123,6 +123,16 @@ function onWordingClick() {
     </div>
 </template>
 
+<style>
+/* A registered length: `1lh` computes where it is set (the row), so the icon and the time, with other font sizes,
+   inherit the line height of the text. */
+@property --timeline-first-line {
+    syntax: '<length>';
+    inherits: true;
+    initial-value: 0px;
+}
+</style>
+
 <style scoped>
 /* Three columns: event icon | text (wraps under its own start) | time (never wraps, never pushed). */
 .timeline-event-line {
@@ -135,7 +145,12 @@ function onWordingClick() {
     display: grid;
     grid-template-columns: var(--timeline-icon-width) minmax(0, 1fr) auto;
     column-gap: var(--wa-space-s);
-    align-items: baseline;
+    /* Start, not baseline: a wording that is a <button> (message label, answers toggle, action) is an inline-block
+       whose baseline is its LAST line, so a baseline alignment moved the icon and the time down to it. The icon and
+       the time are placed on the first line by --timeline-first-line instead. */
+    align-items: start;
+    /* The height of one text line of the row, inherited by the icon and the time (they have their own font size). */
+    --timeline-first-line: 1lh;
     min-height: 2rem;
     padding-block: var(--wa-space-2xs);
 }
@@ -208,12 +223,10 @@ function onWordingClick() {
     margin-inline-start: calc(var(--timeline-run-elbow-width) + 0.6rem);
 }
 
-/* Baseline-aligned with the first line of the text (the grid default), so whatever makes that line taller (a badge)
-   the icon stays on it. Its baseline is its bottom edge: it is lowered by 0.125em, as Font Awesome does inline. */
+/* Centered on the first line of the text, whatever the number of lines of the wording. */
 .timeline-row-icon {
     justify-self: center;
-    position: relative;
-    inset-block-start: 0.125em;
+    margin-block-start: calc((var(--timeline-first-line) - 1em) / 2);
     color: var(--wa-color-text-quiet);
 }
 
@@ -365,6 +378,8 @@ function onWordingClick() {
 
 .timeline-time {
     justify-self: end;
+    /* Centered on the first line of the text, like the icon. */
+    margin-block-start: calc((var(--timeline-first-line) - 1lh) / 2);
     text-align: end;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;

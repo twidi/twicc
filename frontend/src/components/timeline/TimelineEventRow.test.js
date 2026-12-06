@@ -566,7 +566,7 @@ test('the layout CSS: a fixed time column that never wraps, a wrapping text colu
     const line = declarationsOf(row, '.timeline-event-line')
     assert.equal(line.get('display'), 'grid')
     assert.equal(line.get('grid-template-columns'), 'var(--timeline-icon-width) minmax(0, 1fr) auto')
-    assert.equal(line.get('align-items'), 'baseline')
+    assert.equal(line.get('align-items'), 'start')
     const time = declarationsOf(row, '.timeline-time')
     assert.equal(time.get('white-space'), 'nowrap')
     assert.equal(time.get('font-variant-numeric'), 'tabular-nums')
@@ -584,13 +584,14 @@ test('the layout CSS: a fixed time column that never wraps, a wrapping text colu
     assert.deepEqual([title.get('display'), title.get('min-width')], ['block', '0'])
 })
 
-test('the event icon and the badge follow the text baseline, so a badge never moves the icon off the first line', () => {
+test('the event icon and the time sit on the first text line, whatever the lines of a button wording', () => {
     const row = readFileSync(new URL('./TimelineEventLine.vue', import.meta.url), 'utf8')
     const icon = declarationsOf(row, '.timeline-row-icon')
-    // Baseline-aligned like the text (the grid default), never pinned to the top of its cell.
-    assert.ok(!icon.has('align-self') || icon.get('align-self') === 'baseline', icon.get('align-self'))
+    // Not baseline-aligned: a <button> wording is an inline-block, its baseline is its LAST line.
+    assert.ok(!icon.has('align-self') || icon.get('align-self') === 'start', icon.get('align-self'))
     assert.ok(!icon.has('height'))
-    assert.equal(icon.get('inset-block-start'), '0.125em')
+    assert.equal(icon.get('margin-block-start'), 'calc((var(--timeline-first-line) - 1em) / 2)')
+    assert.equal(declarationsOf(row, '.timeline-time').get('margin-block-start'), 'calc((var(--timeline-first-line) - 1lh) / 2)')
     // The main column is an inline flow: the badge sits on the text baseline (Web Awesome puts it on `middle`).
     assert.equal(declarationsOf(row, '.timeline-badge').get('vertical-align'), 'baseline')
 })
@@ -1183,38 +1184,39 @@ const peerMessage = (fields = {}) => make('peer_message.received', {
     ...fields,
 })
 
-test('renders a project badge on a project row in the global scope, without block card or indent', async (t) => {
+test('a project row is a project block: a card whose header names the project, then the indented line', async (t) => {
     const root = await render(t, [peerMessage()])
     const [row] = byClass(root, 'timeline-row')
-    assert.doesNotMatch(classesOf(row), /timeline-row--block/)
-    assert.match(classesOf(row), /timeline-row--instance/)
-    assert.equal(byClass(root, 'timeline-row-header').length, 0, 'no session header')
-    const [line] = byClass(root, 'timeline-event-line')
-    assert.doesNotMatch(classesOf(line), /timeline-event-line--indented/)
-    assert.match(classesOf(line), /timeline-event-line--instance/)
-    const [project] = byClass(root, 'timeline-row-project')
-    assert.ok(project, 'the project line')
-    const [link] = descendants(project, (n) => n.type === 'a')
+    assert.match(classesOf(row), /timeline-row--block/)
+    assert.match(classesOf(row), /timeline-row--head/)
+    assert.doesNotMatch(classesOf(row), /timeline-row--instance/)
+    const [header] = byClass(root, 'timeline-row-header--project')
+    assert.ok(header, 'the project header')
+    assert.equal(byClass(root, 'timeline-row-only').length, 0, 'no "only this session" button')
+    const [link] = descendants(header, (n) => n.type === 'a')
     assert.deepEqual(JSON.parse(link.props['data-to']), { name: 'project', params: { projectId: 'p1' } })
     assert.equal(textOf(link), 'p1')
-    // The project line comes before the event line, in the card.
+    const [line] = byClass(root, 'timeline-event-line')
+    assert.match(classesOf(line), /timeline-event-line--indented/)
+    assert.doesNotMatch(classesOf(line), /timeline-event-line--instance/)
+    // The header comes before the event line, in the card.
     const [card] = byClass(root, 'timeline-row-card')
-    const order = descendants(card, (n) => ['timeline-row-project', 'timeline-event-line'].some((name) => classesOf(n).split(' ').includes(name)))
-    assert.deepEqual(order.map((n) => classesOf(n).split(' ')[0]), ['timeline-row-project', 'timeline-event-line'])
+    const order = descendants(card, (n) => ['timeline-row-header', 'timeline-event-line'].some((name) => classesOf(n).split(' ').includes(name)))
+    assert.deepEqual(order.map((n) => classesOf(n).split(' ')[0]), ['timeline-row-header', 'timeline-event-line'])
     // The Peer author label shows on a project row.
     assert.match(textOf(line), /by Alice/)
 })
 
-test('a project row in its own project shows no badge; an unknown project is plain text', async (t) => {
+test('the header of a project block shows even in its own project; an unknown project is plain text', async (t) => {
     const own = await render(t, [peerMessage()], { scope: { kind: 'project', projectId: 'p1' } })
-    assert.equal(byClass(own, 'timeline-row-project').length, 0)
+    assert.equal(byClass(own, 'timeline-row-header--project').length, 1)
     const unknown = await render(t, [peerMessage({ project_id: 'gone' })])
-    const [project] = byClass(unknown, 'timeline-row-project')
-    assert.equal(descendants(project, (n) => n.type === 'a').length, 0)
-    assert.equal(textOf(byClass(project, 'timeline-project--plain')[0]), 'gone')
-    // An instance row has no project line.
+    const [header] = byClass(unknown, 'timeline-row-header--project')
+    assert.equal(descendants(header, (n) => n.type === 'a').length, 0)
+    assert.equal(textOf(byClass(header, 'timeline-project--plain')[0]), 'gone')
+    // An instance row has no header.
     const instance = await render(t, [make('peer.revoked', { session_id: null, project_id: null, provider: null, actor: 'user', data: { peer_id: 'pe1', label: 'Alice', claimed: false } })])
-    assert.equal(byClass(instance, 'timeline-row-project').length, 0)
+    assert.equal(byClass(instance, 'timeline-row-header--project').length, 0)
 })
 
 test('clicking a peer row wording dispatches the action', async (t) => {

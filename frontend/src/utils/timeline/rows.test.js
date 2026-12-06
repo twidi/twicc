@@ -65,7 +65,7 @@ test('a session row is in a block, neither an instance nor a project row', () =>
     assert.deepEqual([rows[1].instance, rows[1].projectRow, rows[1].inBlock, rows[1].project], [false, false, true, null])
 })
 
-test('keeps a project row out of blocks and names its project by scope', () => {
+test('a project row opens a project block of its own and splits the session blocks around it', () => {
     const peerRow = { kind: 'peer.message_sent', actor: 'user', via: 'ui' }
     const events = [
         ev('2026-10-14T12:00:03.000000Z', 's1'),
@@ -76,13 +76,14 @@ test('keeps a project row out of blocks and names its project by scope', () => {
     const project = rows.find((row) => row.event?.project_id === '-p2' && !row.event.session_id)
     assert.equal(project.projectRow, true)
     assert.equal(project.instance, false)
-    assert.equal(project.inBlock, false)
+    assert.equal(project.inBlock, true)
     assert.deepEqual(project.project, { projectId: '-p2', showProject: true })
-    assert.deepEqual([project.head, project.indented, project.last, project.identity, project.rail], [false, false, false, null, null])
-    // The project row splits the s1 block: two heads, and the row above it ends its block.
-    assert.equal(rows.filter((row) => row.head).length, 2)
-    assert.deepEqual(shape(rows), ['day:2026-10-14', 'H:s1', '-:none', 'H:s1'])
-    assert.deepEqual(rows.map((row) => row.last ?? null), [null, true, false, true])
+    assert.deepEqual([project.head, project.indented, project.last, project.rail], [true, false, true, null])
+    assert.deepEqual(project.identity, { projectBlock: true, projectId: '-p2' })
+    // The project block splits the s1 block: three heads, each row ends its block.
+    assert.equal(rows.filter((row) => row.head).length, 3)
+    assert.deepEqual(shape(rows), ['day:2026-10-14', 'H:s1', 'H:none', 'H:s1'])
+    assert.deepEqual(rows.map((row) => row.last ?? null), [null, true, true, true])
 })
 
 test('a project row names its project on global and workspace pages, and on a project page only for a worktree', () => {
@@ -102,10 +103,20 @@ test('shows the author once on a peer instance row', () => {
     assert.ok(rows.slice(1).every((row) => row.instance))
 })
 
-test('shows the author once on a peer project row', () => {
+test('consecutive project rows of one project share a block, another project opens its own', () => {
+    const peer = { kind: 'peer.message_received', precision: 'exact', actor: 'external', via: 'peer', actor_name: 'Alice' }
+    const rows = build([
+        ev('2026-10-14T12:00:03.000000Z', null, { ...peer, project_id: '-p2' }),
+        ev('2026-10-14T12:00:02.000000Z', null, { ...peer, project_id: '-p2' }),
+        ev('2026-10-14T12:00:01.000000Z', null, { ...peer, project_id: '-p3' }),
+    ])
+    assert.deepEqual(rows.slice(1).map((row) => [row.head, row.indented, row.last]), [[true, false, false], [false, true, true], [true, false, true]])
+})
+
+test('shows the author once, under the last row of a run of peer project rows', () => {
     const peer = { kind: 'peer.message_received', precision: 'exact', actor: 'external', via: 'peer', actor_name: 'Alice', project_id: '-p2' }
     const rows = build([ev('2026-10-14T12:00:02.000000Z', null, peer), ev('2026-10-14T12:00:01.000000Z', null, peer)])
-    assert.deepEqual(rows.slice(1).map((row) => row.authorRun), ['single', 'single'])
+    assert.deepEqual(rows.slice(1).map((row) => row.authorRun), ['first', 'last'])
     assert.ok(rows.slice(1).every((row) => row.projectRow))
 })
 
