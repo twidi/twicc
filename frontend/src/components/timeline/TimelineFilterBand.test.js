@@ -643,6 +643,37 @@ test('the popover handlers are wired to the controller and ignore events of nest
     assertSame(Vue.toRaw(controllerCalls[2][1].button), filtersButtonOf(root))
 })
 
+test('the panel height follows the room under the button each time the popup is placed again', async (t) => {
+    const { root } = await mount(t)
+    setGlobal(t, 'getComputedStyle', () => ({ fontSize: '16px' }))
+    setGlobal(t, 'innerHeight', 800)
+    setGlobal(t, 'visualViewport', undefined)
+    const anchor = { bottom: 100 }
+    filtersButtonOf(root).getBoundingClientRect = () => ({ ...anchor })
+    const popover = popoverOf(root)
+    const [panel] = byClass(root, 'timeline-filter-panel')
+    const event = (target) => ({ target, currentTarget: popover })
+    const room = (bottom) => panelMaxHeight({ anchorBottom: bottom, viewportHeight: 800, remPx: 16 })
+
+    popover.props.onWaShow(event(popover))
+    await flush()
+    assert.equal(panel.props.style?.maxHeight, `${room(100)}px`, 'measured when the panel opens')
+
+    // The navigation list comes back above the sticky band: the button moves down, the popup follows it.
+    anchor.bottom = 300
+    popover.props.onWaReposition(event({ name: 'a nested wa-checkbox' }))
+    await flush()
+    assert.equal(panel.props.style?.maxHeight, `${room(100)}px`, 'a nested element is ignored')
+    popover.props.onWaReposition(event(popover))
+    await flush()
+    assert.equal(panel.props.style?.maxHeight, `${room(300)}px`, 'measured again: the panel fits under the moved button')
+    assert.ok(room(300) < room(100))
+})
+
+test('a scroll that reaches the end of the panel does not move the page', () => {
+    assert.equal(declarationsOf(STYLE, '.timeline-filter-panel').get('overscroll-behavior'), 'contain')
+})
+
 /** The capture `click` listeners added on a node. */
 const captureClicks = (node) => node.listeners.filter(([type, , capture]) => type === 'click' && capture === true)
 

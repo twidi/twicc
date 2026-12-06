@@ -122,12 +122,19 @@ function onPopoverShow(event) {
     if (event.target !== event.currentTarget) return
     controller.onShow()
     measurePanelRoom()
-    globalThis.addEventListener?.('resize', measurePanelRoom)
 }
 
-// The room under the button, measured when the panel opens and on each resize while it is open: the panel scrolls
-// inside it instead of running past the viewport.
+// The room under the button, measured when the panel opens and each time the popup is placed again while it is
+// open: the panel scrolls inside it instead of running past the viewport. The popup places itself again (and fires
+// `wa-reposition`, which crosses its shadow root) whenever the button moves or the window resizes: a timeline
+// scroll that brings the navigation list back pushes the sticky band, and its button, down. A room measured once
+// would then be too tall, and the panel would run past the viewport: the popup sits in the top layer with an
+// absolute position, so it would grow the page, and a scroll inside the panel would move the whole app.
 const panelRoom = ref(null)
+function onPopoverReposition(event) {
+    if (event.target !== event.currentTarget) return
+    measurePanelRoom()
+}
 function measurePanelRoom() {
     const anchor = buttonRef.value?.getBoundingClientRect?.()
     const remPx = parseFloat(globalThis.getComputedStyle?.(document.documentElement)?.fontSize)
@@ -137,7 +144,6 @@ function measurePanelRoom() {
         remPx,
     })
 }
-onBeforeUnmount(() => globalThis.removeEventListener?.('resize', measurePanelRoom))
 
 function onPopoverHide(event) {
     if (event.target !== event.currentTarget) return
@@ -146,7 +152,6 @@ function onPopoverHide(event) {
 
 function onPopoverAfterHide(event) {
     if (event.target !== event.currentTarget) return
-    globalThis.removeEventListener?.('resize', measurePanelRoom)
     controller.onAfterHide({ button: buttonRef.value })
 }
 
@@ -366,6 +371,7 @@ const viewOptions = computed(() => VIEWS.map((view) => (layout.value === 'compac
                     placement="bottom-end"
                     class="timeline-filter-popover"
                     @wa-show="onPopoverShow"
+                    @wa-reposition="onPopoverReposition"
                     @wa-hide="onPopoverHide"
                     @wa-after-hide="onPopoverAfterHide"
                 >
@@ -636,6 +642,8 @@ const viewOptions = computed(() => VIEWS.map((view) => (layout.value === 'compac
     gap: var(--wa-space-m);
     max-height: calc(100dvh - 8rem);
     overflow-y: auto;
+    /* A scroll that reaches the end of the panel stays in it: it never moves the timeline or the page. */
+    overscroll-behavior: contain;
     font-size: var(--wa-font-size-s);
 }
 
