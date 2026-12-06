@@ -423,7 +423,7 @@ test('confirmed success identifies the exact row for a missed watcher update', (
     reply(previewFrame())
     move.submit()
     reply({ phase: 'succeeded', settled: true, destination_id: 'a' })
-    assert.deepEqual(confirm, [['a', 's']])
+    assert.deepEqual(confirm, [['a', 's', null]])
 })
 
 test('same socket: a hidden trust challenge preserves the choice of another destination', () => {
@@ -482,6 +482,7 @@ test('dialog badge and held-send action use the confirmed source while the row r
         '../../utils/sessionMoveEligibility.js': await import('../utils/sessionMoveEligibility.js'),
         '../project/NewSessionProjectPicker.vue': stub, '../project/ProjectTrustFields.vue': stub,
         '../project/ProjectEditDialog.vue': stub, '../project/WorktreeDialog.vue': stub,
+        './SessionMoveCopySection.vue': stub,
         '../project/sessionMoveOptions.js': await import('../components/project/sessionMoveOptions.js'),
     })
     const { renderer, root } = makeRenderer(140, el => { el.setAttribute = (key, value) => { el.props[key] = value } })
@@ -933,3 +934,269 @@ for (const transition of ['row source change', 'targets source change', 'dismiss
         assert.equal(sent.at(-1), current)
     })
 }
+
+// --- File copy of a projectless session ---
+
+const copyEntries = [
+    { path: 'README.md', kind: 'file', status: 'conflict', reason: null },
+    { path: 'notes.md', kind: 'file', status: 'new', reason: null },
+    { path: 'src', kind: 'directory', status: 'new', reason: null },
+    { path: 'src/app.js', kind: 'file', status: 'conflict', reason: null },
+    { path: '.git', kind: 'directory', status: 'excluded', reason: 'vcs' },
+]
+function copyAnswer(overrides = {}) {
+    return { phase: 'copy_preview', destination_id: 'a', target: null, entries: copyEntries,
+        new_count: 1, truncated: false, ...overrides }
+}
+const copyFailure = { phase: 'failed', settled: true, code: 'copy_target_outside',
+    ui_message: { key: 'backend.sessionMove.outside' } }
+function copySetup(overrides) {
+    const fixture = setup(storage(), overrides)
+    fixture.targets()
+    fixture.preview({ copy: { available: true } })
+    return fixture
+}
+
+test('copy availability comes from the preview, and an unavailable copy never blocks the move', () => {
+    const { move, sent, reply, targets, preview } = setup()
+    targets()
+    preview()
+    assert.equal(move.state.copy.available, false)
+    move.setCopyEnabled(true)
+    assert.equal(move.state.copy.enabled, false)
+    assert.equal(sent.at(-1).type, 'session_move_preview')
+
+    move.selectDestination('b')
+    reply(previewFrame({ destination_id: 'b', copy: { available: true } }))
+    assert.equal(move.state.copy.available, true)
+    move.setCopyEnabled(true)
+    const request = sent.at(-1)
+    assert.equal(request.type, 'session_move_copy_preview')
+    assert.equal(move.canSubmit, false)
+
+    // The source changes while the dialog is open: a hidden checkbox never blocks the move.
+    move.selectDestination('b')
+    reply(previewFrame({ destination_id: 'b', copy: { available: false } }))
+    assert.equal(move.state.copy.available, false)
+    assert.equal(move.state.copy.enabled, false)
+    assert.equal(move.state.copy.loading, false)
+    assert.equal(move.state.copy.error, null)
+    assert.equal(sent.at(-1).type, 'session_move_preview')
+    assert.equal(move.canSubmit, true)
+    reply(copyAnswer({ destination_id: 'b' }), request)
+    assert.deepEqual(move.state.copy.entries, [])
+})
+
+test('the copy preview has its own request id and its answer fills the entries', () => {
+    const { move, sent, reply } = copySetup()
+    const lookup = sent.at(-1)
+    move.setCopyEnabled(true)
+    const request = sent.at(-1)
+    assert.notEqual(request.request_id, lookup.request_id)
+    assert.deepEqual(request, { type: 'session_move_copy_preview', session_id: 's', request_id: request.request_id,
+        destination_id: 'a', target: null })
+    assert.equal(move.state.copy.loading, true)
+    assert.equal(move.state.phase, 'ready')
+    reply(copyAnswer({ new_count: 2500, truncated: true }))
+    assert.equal(move.state.copy.loading, false)
+    assert.deepEqual(move.state.copy.entries, copyEntries)
+    assert.equal(move.state.copy.newCount, 2500)
+    assert.equal(move.state.copy.truncated, true)
+    assert.equal(move.state.phase, 'ready')
+    assert.equal(move.canSubmit, true)
+})
+
+test('a failed copy preview sets the copy error and leaves the move phase unchanged', () => {
+    const { move, reply } = copySetup()
+    move.setCopyEnabled(true)
+    reply(copyAnswer())
+    move.setCopyTarget('../outside')
+    reply(copyFailure)
+    assert.equal(move.state.copy.error.code, 'copy_target_outside')
+    assert.deepEqual(move.state.copy.entries, [])
+    assert.equal(move.state.copy.loading, false)
+    assert.equal(move.state.phase, 'ready')
+    assert.equal(move.state.error, null)
+    assert.equal(move.state.destination, 'a')
+    assert.equal(move.canSubmit, false)
+    // A failed copy preview for a session that went away still never closes the dialog flow.
+    move.setCopyTarget('docs')
+    reply({ ...copyFailure, code: 'session_not_found', ui_message: { key: 'backend.sessionMove.unavailable' } })
+    assert.equal(move.state.phase, 'ready')
+    assert.equal(move.state.error, null)
+})
+
+test('a stale copy answer is dropped', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    const first = sent.at(-1)
+    move.setCopyTarget('docs')
+    const second = sent.at(-1)
+    assert.equal(second.target, 'docs')
+    assert.notEqual(second.request_id, first.request_id)
+    reply(copyAnswer(), first)
+    assert.deepEqual(move.state.copy.entries, [])
+    assert.equal(move.state.copy.loading, true)
+    reply(copyFailure, first)
+    assert.equal(move.state.copy.error, null)
+    reply(copyAnswer({ target: 'docs' }), second)
+    assert.deepEqual(move.state.copy.entries, copyEntries)
+    assert.equal(move.state.copy.loading, false)
+    // The same target again sends nothing.
+    move.setCopyTarget('docs')
+    assert.equal(sent.at(-1), second)
+})
+
+test('overwrite toggles and select-all, and a new answer clears the choices', () => {
+    const { move, reply } = copySetup()
+    move.setCopyEnabled(true)
+    reply(copyAnswer())
+    move.toggleOverwrite('src/app.js')
+    move.toggleOverwrite('notes.md')
+    assert.deepEqual(move.state.copy.overwrite, ['src/app.js'])
+    move.toggleOverwrite('src/app.js')
+    assert.deepEqual(move.state.copy.overwrite, [])
+    move.selectAllOverwrite()
+    assert.deepEqual(move.state.copy.overwrite, ['README.md', 'src/app.js'])
+    move.clearOverwrite()
+    assert.deepEqual(move.state.copy.overwrite, [])
+    move.selectAllOverwrite()
+    move.setCopyTarget('docs')
+    reply(copyAnswer({ target: 'docs' }))
+    assert.deepEqual(move.state.copy.overwrite, [])
+})
+
+test('a destination change resets the copy target and requests a new copy preview', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    move.setCopyTarget('docs')
+    reply(copyAnswer({ target: 'docs' }))
+    move.selectDestination('b')
+    assert.equal(sent.at(-1).type, 'session_move_preview')
+    reply(previewFrame({ destination_id: 'b', copy: { available: true } }))
+    const request = sent.at(-1)
+    assert.deepEqual(request, { type: 'session_move_copy_preview', session_id: 's', request_id: request.request_id,
+        destination_id: 'b', target: null })
+    assert.equal(move.state.copy.target, '')
+    assert.equal(move.state.copy.enabled, true)
+    assert.deepEqual(move.state.copy.entries, [])
+})
+
+test('start carries the copy request and reconcile never does', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    move.setCopyTarget('docs')
+    reply(copyAnswer({ target: 'docs' }))
+    move.toggleOverwrite('README.md')
+    move.submit()
+    const start = sent.at(-1)
+    assert.equal(start.type, 'session_move_start')
+    assert.deepEqual(start.copy, { target: 'docs', overwrite: ['README.md'] })
+    reply({ phase: 'awaiting_observation', settled: true, destination_id: 'a', can_reconcile: true,
+        reconciliation_id: 'offer', busy: false })
+    move.submit()
+    const reconcile = sent.at(-1)
+    assert.equal(reconcile.type, 'session_move_reconcile')
+    assert.equal('copy' in reconcile, false)
+
+    const root = copySetup()
+    root.move.setCopyEnabled(true)
+    root.reply(copyAnswer())
+    root.move.submit()
+    assert.deepEqual(root.sent.at(-1).copy, { target: null, overwrite: [] })
+
+    const none = copySetup()
+    none.move.submit()
+    assert.equal('copy' in none.sent.at(-1), false)
+})
+
+test('the move waits for the copy preview, and unchecking the copy releases it', () => {
+    const { move, reply } = copySetup()
+    assert.equal(move.canSubmit, true)
+    move.setCopyEnabled(true)
+    assert.equal(move.canSubmit, false)
+    reply(copyAnswer())
+    assert.equal(move.canSubmit, true)
+    move.setCopyTarget('../outside')
+    assert.equal(move.canSubmit, false)
+    reply(copyFailure)
+    assert.equal(move.canSubmit, false)
+    move.setCopyEnabled(false)
+    assert.equal(move.canSubmit, true)
+    move.setCopyEnabled(true)
+    assert.equal(move.canSubmit, false)
+    move.setCopyEnabled(false)
+    assert.equal(move.state.copy.loading, false)
+    assert.equal(move.canSubmit, true)
+})
+
+test('disconnect clears the copy lookup and drops its late answer', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    const request = sent.at(-1)
+    move.disconnect()
+    assert.equal(move.state.copy.loading, false)
+    reply(copyAnswer(), request)
+    assert.deepEqual(move.state.copy.entries, [])
+    assert.equal(move.state.copy.enabled, true)
+})
+
+test('every return to ready with the copy enabled requests a new copy preview', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    reply(copyAnswer())
+    move.toggleOverwrite('README.md')
+    move.submit()
+    const start = sent.at(-1)
+    reply({ phase: 'changed', settled: true, code: 'move_busy', destination_id: 'a',
+        preview: previewFrame({ busy: true, preview_id: 'p2', copy: { available: true } }) }, start)
+    assert.equal(move.state.phase, 'ready')
+    const request = sent.at(-1)
+    assert.equal(request.type, 'session_move_copy_preview')
+    assert.equal(request.destination_id, 'a')
+    assert.equal(move.state.copy.loading, true)
+    // The same destination keeps the chosen target.
+    move.setCopyTarget('docs')
+    move.selectDestination('a')
+    reply(previewFrame({ copy: { available: true } }))
+    assert.equal(sent.at(-1).type, 'session_move_copy_preview')
+    assert.equal(sent.at(-1).target, 'docs')
+})
+
+test('the copy report of a failed move reaches the state', () => {
+    const { move, sent, reply } = copySetup()
+    move.setCopyEnabled(true)
+    reply(copyAnswer())
+    move.submit()
+    const start = sent.at(-1)
+    reply({ phase: 'moving', destination_id: 'a' }, start)
+    assert.equal(move.state.copy.report, null)
+    const report = { copied: ['notes.md'], copied_count: 250, overwritten: [], overwritten_count: 0,
+        skipped: ['README.md'], skipped_count: 1, excluded: ['.git'], excluded_count: 1 }
+    reply({ phase: 'failed', settled: true, destination_id: 'a', code: 'copy_failed',
+        ui_message: { key: 'backend.sessionMove.copy' }, copy_report: report }, start)
+    assert.deepEqual(move.state.copy.report, report)
+    assert.equal(move.state.error.code, 'copy_failed')
+})
+
+test('onSuccess receives the copy report after the dialog is dismissed', () => {
+    const calls = []
+    let fixture = null
+    fixture = copySetup({ onSuccess: (...args) => calls.push([...args, fixture.move.state.visible]) })
+    const { move, sent, reply } = fixture
+    move.setCopyEnabled(true)
+    reply(copyAnswer())
+    move.submit()
+    const report = { copied: ['notes.md'], copied_count: 1, overwritten: [], overwritten_count: 0,
+        skipped: [], skipped_count: 0, excluded: [], excluded_count: 0 }
+    reply({ phase: 'succeeded', settled: true, destination_id: 'a', copy_report: report }, sent.at(-1))
+    assert.deepEqual(calls, [['a', 's', report, false]])
+
+    const plain = []
+    const other = setup(storage(), { onSuccess: (...args) => plain.push(args) })
+    other.targets()
+    other.preview()
+    other.move.submit()
+    other.reply({ phase: 'succeeded', settled: true, destination_id: 'a' })
+    assert.deepEqual(plain, [['a', 's', null]])
+})

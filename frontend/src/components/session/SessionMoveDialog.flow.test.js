@@ -72,6 +72,10 @@ async function mount(t, { autoSubmit = true, targetIds = ['branch'], hostIds = [
         '../project/ProjectTrustFields.vue': { render: () => null },
         vue: { ...await import('vue'), Teleport: 'teleport-body' },
         '../project/sessionMoveOptions.js': options,
+        './SessionMoveCopySection.vue': {
+            props: ['move', 'sourcePath', 'destination'],
+            render() { return h('copy-section', { sourcePath: this.sourcePath, destinationId: this.destination?.id }) },
+        },
     })
     move.open(row)
     const { renderer, root } = makeRenderer(140, el => {
@@ -125,7 +129,7 @@ test('the rendered form keeps the dialog open until the watcher confirms the wor
         await reply(operation, { phase: 'succeeded', destination_id: 'branch', settled: true })
     }
     assert.equal(find('wa-dialog').props.open, false)
-    assert.deepEqual(successes, [['branch', row.id]])
+    assert.deepEqual(successes, [['branch', row.id, null]])
     assert.equal(sent.filter(frame => frame.type === 'session_move_start').length, 1)
 })
 
@@ -384,3 +388,46 @@ for (const change of ['invocation', 'source', 'eligibility']) {
         assert.equal(children.length, 1)
     })
 }
+
+test('the copy section follows the preview and a failed move lists what it copied', async t => {
+    const { find, submit, sent, reply, move, sourceRow } = await mount(t, { autoSubmit: false })
+    sourceRow.projectless_folder = '/data/projectless/abc123'
+    find('picker').props.onChange('branch')
+    const previewFrame = { phase: 'preview', provider: 'codex', preview_id: 'preview', destination_id: 'branch',
+        source_id: 'main', source_trust: { state: true }, destination_trust: { state: true },
+        inherited_trust: { state: null }, trusted: true, propagation: false, allows_edit: false, busy: false }
+    await reply(sent.at(-1), { ...previewFrame, copy: { available: false } })
+    assert.equal(!!find('copy-section'), false)
+    move.selectDestination('branch')
+    await reply(sent.at(-1), { ...previewFrame, copy: { available: true } })
+    const section = find('copy-section')
+    assert.equal(section.props.sourcePath, '/data/projectless/abc123')
+    assert.equal(section.props.destinationId, 'branch')
+
+    move.setCopyEnabled(true)
+    await flush()
+    assert.equal(sent.at(-1).type, 'session_move_copy_preview')
+    assert.equal(submit().props.disabled, true)
+    await reply(sent.at(-1), { phase: 'copy_preview', destination_id: 'branch', target: null, entries: [],
+        new_count: 0, truncated: false })
+    assert.equal(submit().props.disabled, false)
+    find('form').props.onSubmit({ preventDefault() {} })
+    const start = sent.at(-1)
+    assert.deepEqual(start.copy, { target: null, overwrite: [] })
+    await flush()
+    // Never compare a rendered node: a failure would print the whole tree.
+    assert.equal(!!find('copy-section'), false)
+
+    await reply(start, { phase: 'failed', settled: true, destination_id: 'branch', code: 'move_failed',
+        ui_message: { key: 'backend.sessionMove.failed' },
+        copy_report: { copied: ['a.txt', 'b.txt'], copied_count: 250, overwritten: [], overwritten_count: 0,
+            skipped: [], skipped_count: 0, excluded: [], excluded_count: 0 } })
+    const report = find('div', el => el.props.class === 'copy-report')
+    assert.equal(!!report, true)
+    // An element keeps its own text only: gather the text of the whole block.
+    const text = descendants(report, () => true).map(el => el.text).join('|')
+    assert.equal(text.includes('Copied files (250):'), true)
+    assert.equal(text.includes('a.txt\nb.txt'), true)
+    assert.equal(text.includes('and 248 more'), true)
+    assert.equal(text.includes('Overwritten'), false)
+})

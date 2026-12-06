@@ -677,9 +677,20 @@ const sessionMove = useSessionMove({
         const parent = dataStore.getProject(project.worktree_of)
         return !!parent && !parent.archived && !parent.worktree_of
     },
-    onSuccess: (destinationId, sessionId) => {
+    // The dialog can be dismissed already: the copy report comes as an argument, never from the move state.
+    onSuccess: (destinationId, sessionId, copyReport) => {
         reconcileMoveProject(sessionId, destinationId)
-        toast.success(localUiMessage('session.move.success', { project: dataStore.getProjectDisplayName(destinationId) }))
+        const moved = localUiMessage('session.move.success', { project: dataStore.getProjectDisplayName(destinationId) })
+        if (!copyReport) {
+            toast.success(moved)
+            return
+        }
+        // The lists are capped; the counts are exact.
+        toast.success(localUiMessage('session.move.copy.done', {
+            copied: copyReport.copied_count ?? 0,
+            overwritten: copyReport.overwritten_count ?? 0,
+            skipped: copyReport.skipped_count ?? 0,
+        }), { title: moved })
     },
     onSource: reconcileMoveProject,
     onReleased: (sessionId, requestId) => dataStore.acknowledgeInflightSend(sessionId, requestId)

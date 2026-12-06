@@ -12,6 +12,7 @@ import ProjectEditDialog from '../project/ProjectEditDialog.vue'
 import WorktreeDialog from '../project/WorktreeDialog.vue'
 import ProjectTrustFields from '../project/ProjectTrustFields.vue'
 import { moveProjectOptions, resolveMoveTrust } from '../project/sessionMoveOptions.js'
+import SessionMoveCopySection from './SessionMoveCopySection.vue'
 
 const props = defineProps({ move: { type: Object, required: true } })
 const s = props.move.state
@@ -63,6 +64,19 @@ const choosing = computed(() => ['choosing', 'previewing', 'ready', 'loading', '
 const checking = computed(() => s.phase === 'checking' || s.phase === 'awaiting_observation')
 const repair = computed(() => !!s.progress?.can_reconcile)
 const closeOnly = computed(() => !choosing.value && (!s.owner || !['starting', 'waiting', 'checking'].includes(s.phase)))
+const showCopy = computed(() => s.phase === 'ready' && s.copy.available && !!destination.value)
+// What a failed move copied before it stopped. The counts are exact; the lists are capped.
+const copyReportParts = computed(() => {
+    const report = s.copy.report
+    if (!report) return []
+    return [['copied', 'session.move.copy.failedCopied'], ['overwritten', 'session.move.copy.failedOverwritten']]
+        .map(([name, label]) => {
+            const paths = report[name] ?? []
+            const count = report[`${name}_count`] ?? paths.length
+            return { name, label, paths, count, more: Math.max(count - paths.length, 0) }
+        })
+        .filter(part => part.count > 0)
+})
 const submitLabel = computed(() => {
     if (repair.value) return s.progress.busy ? 'session.move.repairAfterTurn' : 'session.move.repair'
     if (s.challenge?.challenge_id) return s.preview?.busy ? 'session.move.reapplyAfterTurn' : 'session.move.reapply'
@@ -193,7 +207,7 @@ function submit() {
 </script>
 <template>
     <wa-dialog
-        :open="mounted && s.visible" :label="$t('session.move.title')" class="move-dialog"
+        :open="mounted && s.visible" :label="$t('session.move.title')" class="move-dialog" :class="{ 'with-copy': showCopy }"
         @wa-after-show.self="focusForm" @wa-hide.self="onHide"
     >
         <form :id="formId" @submit.prevent="submit">
@@ -253,9 +267,19 @@ function submit() {
                     {{ $t('project.sessions.chooseAnotherProject') }}
                 </wa-button>
             </wa-callout>
+            <SessionMoveCopySection
+                v-if="showCopy" :move="move" :source-path="liveSession?.projectless_folder || ''" :destination="destination"
+            />
             <wa-callout v-if="s.error && s.error !== s.challenge" variant="danger">
                 {{ resolveUiMessage(remoteUiMessage(s.error, localUiMessage('backend.sessionMove.failed'))) }}
             </wa-callout>
+            <div v-if="s.error && copyReportParts.length" class="copy-report">
+                <div v-for="part in copyReportParts" :key="part.name">
+                    <strong>{{ $t(part.label, { count: part.count }) }}</strong>
+                    <code>{{ part.paths.join('\n') }}</code>
+                    <p v-if="part.more">{{ $t('session.move.copy.andMore', { count: part.more }, part.more) }}</p>
+                </div>
+            </div>
             <section v-if="s.held.length && choosing" class="held">
                 <strong>{{ $t('session.move.held') }}</strong>
                 <div v-for="entry in s.held" :key="entry.ticket_id" class="held-send">
@@ -287,6 +311,9 @@ function submit() {
 
 <style scoped>
 .move-dialog { --width: min(520px, calc(100vw - 2rem)); }
+.move-dialog.with-copy { --width: min(680px, calc(100vw - 2rem)); }
+.copy-report { display: grid; gap: var(--wa-space-xs); font-size: var(--wa-font-size-s); }
+.copy-report code { max-height: 10rem; overflow: auto; }
 form, .held, .held-send { display: grid; gap: var(--wa-space-s); }
 form { overflow-wrap: anywhere; }
 .move-child-return { position: absolute; }

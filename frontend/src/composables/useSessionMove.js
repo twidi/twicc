@@ -1,5 +1,6 @@
 import { computed, reactive, ref } from 'vue'
 import { generateUUID } from '../utils/crypto.js'
+import { conflictPaths } from '../utils/copyPreviewTree.js'
 
 const storageKey = 'twicc.sessionMoves'
 const maxCreatedTargetsRequests = 16
@@ -19,7 +20,16 @@ function initialState() {
         propagation: false, held: [], releasing: '', owner: false, cancelling: false,
         invocationId: null, creationToken: null, pendingCreatedId: null, retryableCreatedId: null,
         hasTargetDiscovery: false, worktreeParentIds: [],
+        // File copy of a projectless session. `target` is relative to the destination directory ('' = its root).
+        copy: {
+            available: false, enabled: false, target: '', entries: [], newCount: 0, truncated: false,
+            overwrite: [], loading: false, error: null, report: null,
+        },
     }
+}
+
+function normalizeCopyTarget(path) {
+    return String(path ?? '').trim().replace(/\/+/g, '/').replace(/^\/|\/$/g, '')
 }
 
 /** One controller per tab. Lookups are connection-bound. Operation receipts survive a reload. */
@@ -36,6 +46,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     // Superseded creation lookups can still report a move that needs recovery.
     const createdTargetsRequests = new Set()
     let lookup = ''
+    // The copy preview has its own lookup. Its frames never change the move phase or error.
+    let copyLookup = ''
+    // The destination of the copy target: another destination starts again at its root.
+    let copyDestination = ''
     const current = (sessionId = state.session?.id) => receipts.findLast(record => record.session_id === sessionId)
 
     function persist(records) {
@@ -56,6 +70,72 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         }
         return sent
     }
+    function clearCopyLookup() {
+        copyLookup = ''
+        state.copy.loading = false
+    }
+    function clearLookup() {
+        lookup = ''
+        clearCopyLookup()
+    }
+    function fetchCopyPreview() {
+        const copy = state.copy
+        if (!copy.enabled || !copy.available || state.phase !== 'ready' || !state.destination) return
+        copy.loading = true
+        copy.error = null
+        const requestId = copyLookup = generateUUID()
+        if (!transmit('copy_preview', { destination_id: state.destination, target: copy.target || null }, requestId)) {
+            clearCopyLookup()
+            copy.error = offlineError
+        }
+    }
+    function setCopyEnabled(enabled) {
+        const copy = state.copy
+        if (enabled && !copy.available) return
+        if (copy.enabled === !!enabled) return
+        copy.enabled = !!enabled
+        if (copy.enabled) fetchCopyPreview()
+        else {
+            clearCopyLookup()
+            copy.error = null
+        }
+    }
+    function setCopyTarget(path) {
+        const target = normalizeCopyTarget(path)
+        if (target === state.copy.target) return
+        state.copy.target = target
+        fetchCopyPreview()
+    }
+    function toggleOverwrite(path) {
+        const copy = state.copy
+        if (copy.overwrite.includes(path)) copy.overwrite = copy.overwrite.filter(item => item !== path)
+        else if (copy.entries.some(entry => entry.path === path && entry.status === 'conflict')) {
+            copy.overwrite = [...copy.overwrite, path]
+        }
+    }
+    function selectAllOverwrite() {
+        state.copy.overwrite = conflictPaths(state.copy.entries)
+    }
+    function clearOverwrite() {
+        state.copy.overwrite = []
+    }
+    function receiveCopyPreview(frame) {
+        const copy = state.copy
+        clearCopyLookup()
+        // Each answer recomputes the conflicts: earlier overwrite choices no longer apply.
+        copy.overwrite = []
+        if (frame.phase === 'copy_preview') {
+            copy.entries = Array.isArray(frame.entries) ? frame.entries : []
+            copy.newCount = frame.new_count ?? 0
+            copy.truncated = !!frame.truncated
+            copy.error = null
+        } else {
+            copy.entries = []
+            copy.newCount = 0
+            copy.truncated = false
+            copy.error = frame
+        }
+    }
     function fetchTargets(phase = 'loading') {
         state.phase = phase
         state.preview = null
@@ -63,6 +143,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         if (state.pendingCreatedId) state.retryableCreatedId = null
         else state.held = []
         if (state.challenge?.challenge_id) state.challenge = null
+        clearCopyLookup()
         const requestId = lookup = generateUUID()
         if (state.pendingCreatedId) {
             createdTargetsRequests.add(requestId)
@@ -79,6 +160,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     function fetchPreview() {
         state.phase = 'previewing'
         state.preview = null
+        clearCopyLookup()
         lookup = generateUUID()
         if (!transmit('preview', { destination_id: state.destination }, lookup)) {
             if (state.pendingCreatedId) failCreatedDestination(state.error)
@@ -92,7 +174,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
     function clearCreationIntent() {
         state.creationToken = null
         if (state.pendingCreatedId) {
-            lookup = ''
+            clearLookup()
             state.destination = ''
             state.preview = null
             if (['loading', 'previewing'].includes(state.phase)) state.phase = 'choosing'
@@ -104,14 +186,14 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         clearCreationIntent()
         retireDiscovery()
         if (state.phase === 'loading') {
-            lookup = ''
+            clearLookup()
             state.phase = 'unavailable'
         }
     }
     function handleUnavailableSession(code) {
         if (!unavailableSessionCodes.has(code) && code !== 'source_changed') return false
         invalidateCreation()
-        lookup = ''
+        clearLookup()
         state.destination = ''
         state.challenge = state.preview = null
         state.phase = 'unavailable'
@@ -138,7 +220,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         if (token && token === state.creationToken) state.creationToken = null
     }
     function failCreatedDestination(error) {
-        lookup = ''
+        clearLookup()
         state.destination = ''
         state.preview = null
         state.error = error
@@ -146,7 +228,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state.phase = 'unavailable'
     }
     function validateCreatedDestination() {
-        state.destination = lookup = ''
+        state.destination = ''
+        clearLookup()
         state.challenge = state.preview = null
         state.error = connected.value ? null : offlineError
         if (connected.value) fetchTargets()
@@ -183,7 +266,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         }
         if (state.visible && state.session.id === record.session_id) {
             invalidateCreation()
-            lookup = ''
+            clearLookup()
             state.phase = 'checking'
             state.preview = state.progress = null
             state.destination = record.destination_id
@@ -199,7 +282,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         Object.assign(state, initialState(), {
             visible: true, invocationId: generateUUID(), session, source: session.project_id, targets,
         })
-        lookup = ''
+        clearLookup()
+        copyDestination = ''
         if (current()) checkStatus()
         else fetchTargets()
     }
@@ -212,7 +296,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         releases.clear()
         state.owner = state.cancelling = false
         state.challenge = state.preview = state.progress = null
-        state.releasing = lookup = ''
+        state.releasing = ''
+        clearLookup()
         if (state.visible) {
             state.phase = current() ? 'checking' : 'unavailable'
             state.error = offlineError
@@ -266,6 +351,26 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state.preview = preview
         state.choice = preview.trusted == null ? 'inherit' : preview.trusted ? 'trusted' : 'untrusted'
         state.propagation = preview.propagation ?? false
+        const copy = state.copy
+        // The source can change while the dialog is open. A hidden checkbox never blocks the move.
+        copy.available = !!preview.copy?.available
+        if (!copy.available) {
+            copy.enabled = false
+            copy.error = null
+            clearCopyLookup()
+        }
+        if (copyDestination !== preview.destination_id) {
+            copyDestination = preview.destination_id
+            copy.target = ''
+            copy.entries = []
+            copy.overwrite = []
+            copy.newCount = 0
+            copy.truncated = false
+            copy.error = null
+        }
+        // Every way back to `ready` (destination change, `changed`, `needs_trust`,
+        // a failed start, a reconnect) recomputes the conflicts.
+        fetchCopyPreview()
     }
     const showTrustFields = computed(() => !!state.preview?.allows_edit && !state.challenge?.challenge_id)
     const trustNotice = computed(() => {
@@ -280,6 +385,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         if (state.phase === 'awaiting_observation') return !!state.progress?.can_reconcile
         const preview = state.preview
         if (state.phase !== 'ready' || !preview || !isEligible(state.destination)) return false
+        if (state.copy.enabled && (state.copy.loading || state.copy.error)) return false
         if (preview.provider !== 'claude_code') return true
         if (!showTrustFields.value) return preview.destination_trust.state === true
         return state.choice === 'inherit' ? preview.inherited_trust.state === true : state.choice === 'trusted'
@@ -299,6 +405,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
                 fields.edit = trusted === null ? { trusted } : { trusted, propagation: state.propagation }
             }
         }
+        // A reapply ignores it: the server keeps the report of the move it answers.
+        if (state.copy.enabled && !repair) {
+            fields.copy = { target: state.copy.target || null, overwrite: [...state.copy.overwrite] }
+        }
         const bytes = crypto.getRandomValues(new Uint8Array(32))
         const receipt = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
         const record = { session_id: state.session.id, destination_id: state.destination, request_id: generateUUID(), receipt }
@@ -315,7 +425,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state.phase = 'starting'
         state.error = state.challenge = state.progress = null
         state.preview = null
-        lookup = ''
+        state.copy.report = null
+        clearLookup()
     }
     function dismiss() {
         invalidateCreation()
@@ -325,7 +436,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state.progress = null
         state.challenge = null
         state.preview = null
-        lookup = ''
+        clearLookup()
     }
     function cancel() {
         if (!state.visible || state.cancelling) return
@@ -371,6 +482,10 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             }
             return
         }
+        if (active && copyLookup && frame.request_id === copyLookup) {
+            if (['copy_preview', 'failed'].includes(frame.phase)) receiveCopyPreview(frame)
+            return
+        }
         const createdTargets = active && createdTargetsRequests.delete(frame.request_id)
         if (createdTargets && frame.request_id !== lookup && frame.phase === 'awaiting_observation') {
             invalidateCreation()
@@ -382,7 +497,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         }
         if (active && frame.request_id === lookup) {
             if (frame.phase === 'targets') {
-                lookup = ''
+                clearLookup()
                 applyHeld(frame)
                 if (state.source !== frame.source_id) {
                     invalidateCreation()
@@ -405,7 +520,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
                 else state.destination = ''
             } else if (frame.phase === 'awaiting_observation') {
                 invalidateCreation()
-                lookup = ''
+                clearLookup()
                 applyHeld(frame)
                 state.phase = frame.phase
                 state.source = state.destination = frame.destination_id
@@ -438,7 +553,8 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             persist(receipts.filter(item => item.session_id !== frame.session_id))
             owned.delete(record.request_id)
             if (active) dismiss()
-            onSuccess(record.destination_id, record.session_id)
+            // The dialog can be gone: the caller reads the report from here, never from the state.
+            onSuccess(record.destination_id, record.session_id, frame.copy_report ?? null)
             return
         }
         if (['waiting', 'moving', 'awaiting_observation'].includes(frame.phase)) {
@@ -446,6 +562,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
             if (active) {
                 state.phase = frame.phase
                 state.progress = frame
+                state.copy.report = frame.copy_report ?? null
                 state.owner = owned.has(record.request_id)
                 if (frame.can_reconcile) {
                     state.source = record.destination_id
@@ -472,6 +589,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         const cancelledHere = state.cancelling && frame.phase === 'cancelled'
         state.owner = state.cancelling = false
         state.progress = null
+        state.copy.report = frame.copy_report ?? null
         if (cancelledHere && !current()) {
             dismiss()
             return
@@ -492,6 +610,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         state, showTrustFields, trustNotice, canSubmit, canCreateDestination, canRetryCreatedDestination,
         open, selectDestination, submit, cancel, receiveMoveResult, dismiss, checkStatus, disconnect, reconnect,
         rowChanged, destinationChanged, releaseSend, chooseAnother, refresh: () => fetchTargets(),
+        setCopyEnabled, setCopyTarget, toggleOverwrite, selectAllOverwrite, clearOverwrite,
         beginCreation, cancelCreation, resolveCreation, retryCreatedDestination, invalidateCreation, resumeTargetDiscovery,
     })
 }
