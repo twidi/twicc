@@ -327,7 +327,8 @@
     "settings.general.language.label": {},
     "peer.toast.unnamedInstance": {},
     "common.labels.unknown": {},
-    "android.push.projectWithParent": {}
+    "android.push.projectWithParent": {},
+    "project.projectless.name": {}
   },
   "bootstrapResources": {
     "tts_channel": {

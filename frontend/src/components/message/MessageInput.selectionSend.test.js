@@ -35,7 +35,7 @@ function fixture({ collapsed = false, text = 'draft ', connected = true, overrid
         deleteDraftSession: () => {}, getDraftMessage: () => null,
         getPendingAsyncQuestionIds: () => [], reserveAsyncQuestionSend: () => true,
     }
-    for (const name of ['isStarting', 'isDraft', 'isHybridStaged', 'isContextMaxForced', 'isComposerCommand']) values[name] = ref(false)
+    for (const name of ['isStarting', 'isDraft', 'isProjectless', 'isHybridStaged', 'isContextMaxForced', 'isComposerCommand']) values[name] = ref(false)
     for (const name of ['selectedModel', 'selectedPermissionMode', 'selectedEffort', 'selectedThinking', 'selectedClaudeInChrome', 'selectedFastMode', 'selectedContextMax',
         'activeModel', 'activePermissionMode', 'activeEffort', 'activeThinking', 'activeClaudeInChrome', 'activeFastMode', 'activeContextMax', 'asyncQuestionSnapshot', 'asyncQuestionDraft']) values[name] = ref(null)
     const inner = { selectionStart: 6, selectionEnd: 6, value: text, setSelectionRange() {} }
@@ -123,6 +123,29 @@ test('normal send guard prevents concurrent dispatch while async trust gate wait
         await f.handleSend()
         assert.equal(f.frames.length, 0)
         assert.equal(f.messageText.value, 'draft ')
+    } finally { f.cleanup() }
+})
+
+test('a projectless draft sends without the project trust gate', async () => {
+    const gates = []
+    const f = fixture({ overrides: {
+        resolveProjectTrust: () => ({ state: null }),
+        ensureProjectTrust: async id => { gates.push(id); return false },
+    } })
+    try {
+        f.values.isDraft.value = true
+        f.values.isProjectless.value = true
+        f.props.projectId = 'projectless'
+        await f.handleSend()
+        assert.deepEqual(gates, [])
+        assert.equal(f.frames.length, 1)
+        // The same unresolved ordinary draft still asks the gate, which can abort.
+        f.values.isProjectless.value = false
+        f.props.projectId = 'p1'
+        f.messageText.value = 'again'
+        await f.handleSend()
+        assert.deepEqual(gates, ['p1'])
+        assert.equal(f.frames.length, 1)
     } finally { f.cleanup() }
 })
 

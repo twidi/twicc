@@ -5,6 +5,7 @@
 // CSS var `--project-mark-size` (default `--wa-space-m`), overridable per call
 // site. See docs/archives/plans/2026-07-17-project-icons-design.md.
 import { computed, reactive } from 'vue'
+import { PROJECTLESS_ICON_SRC } from '../../utils/projectlessIcon'
 
 const props = defineProps({
     // Resolved icon URL (server-side, inheritance included) or null → color dot.
@@ -23,6 +24,8 @@ const props = defineProps({
 const brokenIconUrls = reactive(new Set())
 
 const showIcon = computed(() => !!props.iconUrl && !brokenIconUrls.has(props.iconUrl))
+// The projectless symbol is an inline icon: it follows the text color.
+const isProjectlessSymbol = computed(() => props.iconUrl === PROJECTLESS_ICON_SRC)
 
 function onIconError() {
     if (props.iconUrl) brokenIconUrls.add(props.iconUrl)
@@ -31,8 +34,13 @@ function onIconError() {
 
 <template>
     <span class="project-mark">
+        <wa-icon
+            v-if="isProjectlessSymbol"
+            class="project-mark-symbol"
+            :src="iconUrl"
+        ></wa-icon>
         <img
-            v-if="showIcon"
+            v-else-if="showIcon"
             class="project-mark-icon"
             :src="iconUrl"
             alt=""
@@ -67,6 +75,10 @@ function onIconError() {
     border: 1px solid;
     background-color: var(--dot-color, transparent);
     border-color: var(--dot-color, var(--wa-color-border-quiet));
+}
+
+.project-mark-symbol {
+    font-size: var(--project-mark-icon-size, var(--project-mark-size, var(--wa-space-m)));
 }
 
 .project-mark-icon {

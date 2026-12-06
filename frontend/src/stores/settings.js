@@ -115,6 +115,8 @@ export const SETTINGS_SCHEMA = {
     timelineSpeechFinalOnly: null,
     titleSystemPrompt: null,
     autoUnpinOnArchive: null,
+    // Initial trust decision of a new projectless session folder (human-only).
+    projectlessTrustByDefault: null,
     approvalTimeoutAction: null,
     approvalTimeoutSeconds: null,
     worktreeDirectoryTemplate: null,
@@ -191,6 +193,7 @@ const SETTINGS_VALIDATORS = {
     allowAgentArtifactShares: (v) => typeof v === 'boolean',
     maxCachedSessions: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 50,
     autoUnpinOnArchive: (v) => typeof v === 'boolean',
+    projectlessTrustByDefault: (v) => typeof v === 'boolean',
     approvalTimeoutAction: isApprovalTimeoutAction,
     approvalTimeoutSeconds: isApprovalTimeoutSeconds,
     claudeHybridExplainerSeen: (v) => typeof v === 'boolean',
@@ -412,6 +415,7 @@ export const useSettingsStore = defineStore('settings', {
         isFiveHourUsageHidden: (state) => state.hideFiveHourUsage === true,
         getMaxCachedSessions: (state) => state.maxCachedSessions,
         isAutoUnpinOnArchive: (state) => state.autoUnpinOnArchive,
+        isProjectlessTrustByDefault: (state) => state.projectlessTrustByDefault,
         getApprovalTimeoutAction: (state) => state.approvalTimeoutAction,
         getApprovalTimeoutSeconds: (state) => state.approvalTimeoutSeconds,
         isAllowAgentSessionShares: (state) => state.allowAgentSessionShares === true,
@@ -705,6 +709,17 @@ export const useSettingsStore = defineStore('settings', {
         setAutoUnpinOnArchive(enabled) {
             if (SETTINGS_VALIDATORS.autoUnpinOnArchive(enabled)) {
                 this.autoUnpinOnArchive = enabled
+            }
+        },
+
+        /**
+         * Set whether a new projectless session folder starts trusted. Existing
+         * folders keep their own decision.
+         * @param {boolean} trusted
+         */
+        setProjectlessTrustByDefault(trusted) {
+            if (SETTINGS_VALIDATORS.projectlessTrustByDefault(trusted)) {
+                this.projectlessTrustByDefault = trusted
             }
         },
 
@@ -1422,6 +1437,7 @@ export function initSettings() {
             extraUsageOnlyWhenNeeded: store.extraUsageOnlyWhenNeeded,
             maxCachedSessions: store.maxCachedSessions,
             autoUnpinOnArchive: store.autoUnpinOnArchive,
+            projectlessTrustByDefault: store.projectlessTrustByDefault,
             approvalTimeoutAction: store.approvalTimeoutAction,
             approvalTimeoutSeconds: store.approvalTimeoutSeconds,
             claudeHybridExplainerSeen: store.claudeHybridExplainerSeen,

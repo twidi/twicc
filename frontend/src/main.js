@@ -113,6 +113,7 @@ import { installSessionSwitchTransition } from './utils/sessionSwitchTransition'
 import { setUpdateInstructions } from './utils/updateInstructions.js'
 import { applyDefaultSettings, initSettings } from './stores/settings'
 import { setTwiccLaunchPrefix } from './utils/twiccLaunch'
+import { setProjectlessRoot } from './providers/utils/path'
 import { useAuthStore } from './stores/auth'
 import { initDataStore, useDataStore } from './stores/data'
 import { useCodeCommentsStore } from './stores/codeComments'
@@ -275,10 +276,14 @@ async function initializeApp() {
                 // synchronously via ``getTwiccLaunchPrefix()`` (see
                 // ``frontend/src/utils/twiccLaunch.js``).
                 setTwiccLaunchPrefix(twicc_launch_prefix)
+                // The projectless root, fixed for the page life: tool summaries
+                // show `projectless/<folder>/…` for the paths inside it.
+                setProjectlessRoot(bootstrapData.projectless_root)
                 setUpdateInstructions(bootstrapData.update_instructions)
                 applyDefaultSettings(default_settings, settings, dev_mode, uvx_mode, settings_version, disabledProvidersPresent, disabledProviders, claudeHybridEnabled)
                 // Seed the data store's provider lifecycle map.
                 useDataStore().applyProviderStates(providerStates ?? {})
+                useDataStore().setProjectlessRoot(bootstrapData.projectless_root)
                 // Seed each provider's bootstrap-driven state (agent-setting categories
                 // for ``classifyAgentSettingsChanges``, model registry for capability
                 // and retired-model lookups, agent-setting presets). Optional chaining:

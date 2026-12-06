@@ -23,6 +23,8 @@
 import { apiFetch } from '../utils/api'
 import { resolveProjectTrust } from '../utils/trust'
 import { useDataStore } from '../stores/data'
+import { useSettingsStore } from '../stores/settings'
+import { isProjectlessProjectId } from '../utils/projectless.js'
 
 // Module-level singleton, set by App.vue once the dialog is mounted.
 let trustDialog = null
@@ -41,6 +43,16 @@ export function registerTrustDialog(instance) {
 export async function ensureProjectTrust(projectId) {
     if (!projectId) return { state: null }
     const store = useDataStore()
+
+    // 0. The ordinary project of the projectless root is read-only: abort at
+    // once (no request, no dialog, no draft). Checked before any resolve, so an
+    // explicit decision on that project never lets a session start there.
+    if (store.projects[projectId]?.projectless_root === true) return false
+    // A projectless session gets the trust of its session folder. A new folder
+    // takes the global initial decision: no request, no dialog.
+    if (isProjectlessProjectId(projectId)) {
+        return { state: useSettingsStore().isProjectlessTrustByDefault === true }
+    }
 
     // 1. Resolve locally from the projects we already have.
     const local = resolveProjectTrust(projectId, store.projects)

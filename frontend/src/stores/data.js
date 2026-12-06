@@ -37,7 +37,7 @@ import { getPrefixSuffixBoundaries } from '../utils/contentVisibility'
 import { markMessageBlocks, sameTextBlockRole, visualTurnIndex } from '../utils/chatBlocks.js'
 import { computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor } from '../utils/visualItems'
 import { backgroundWorkStatusKey, buildBackgroundWorkStatusLines } from '../utils/backgroundWork'
-import { ALL_PROJECTS_ID, DISPLAY_LEVEL, DISPLAY_MODE, INITIAL_ITEMS_COUNT, PROCESS_STATE, SYNTHETIC_ITEM } from '../constants'
+import { ALL_PROJECTS_ID, DISPLAY_LEVEL, DISPLAY_MODE, INITIAL_ITEMS_COUNT, PROCESS_STATE, PROJECTLESS_PROJECT_ID, SYNTHETIC_ITEM } from '../constants'
 import { hasActiveStartupPhase } from '../utils/startupPhase.js'
 import { getProviderHelpers, getProviderStore } from '../providers'
 import { getSessionCutoffMs, isSessionUnread } from '../utils/sessions'
@@ -52,6 +52,7 @@ import {
 import { resolveProjectLayoutId } from '../utils/layoutDefaults'
 import { resolveProjectIconUrl } from '../utils/projectIcon'
 import { resolveProjectTrust } from '../utils/trust'
+import { isProjectlessProjectId, isProjectlessSession } from '../utils/projectless.js'
 import { useSettingsStore } from './settings'
 import { useLayoutsStore } from './layouts'
 import {
@@ -688,6 +689,11 @@ export const useDataStore = defineStore('data', {
         // worktree to its main repository are in. The artifacts list's arrival waits for it.
         projectsLoaded: false,
         sessions: {},       // { id: { id, project_id, provider, last_line, mtime, stale } }
+        // Projectless sessions (docs/plans/2026-12-05-projectless-sessions-design.md).
+        // `root`: the projectless root from `/api/bootstrap/`, fixed for the page life.
+        // `trustedFolders`: the session folders whose trust decision is "trusted",
+        // from `/api/home/`, then kept current by `projectless_folder_updated` frames.
+        projectless: { root: null, trustedFolders: new Set() },
         artifactBookmarks: {},      // { id: { id, name, scope, session_id, project_id, relative_path, root, file_ext, available? } } — artifact bookmarks
         artifactBookmarksLoaded: false,
         // Session items indexed by session ID.
@@ -1170,12 +1176,33 @@ export const useDataStore = defineStore('data', {
         // (`trust`/`trust_propagation`/`worktree_of`/`directory`) of some project
         // changes value or a project is added/removed — never on a plain `mtime`
         // bump (the resolver reads none of those churny fields).
+        // The projectless project never appears here: its own `trust` is always null,
+        // and each of its session folders carries its own decision (see `isSessionUntrusted`).
         untrustedProjectIds: (state) => {
             const ids = new Set()
             for (const id in state.projects) {
+                if (isProjectlessProjectId(id)) continue
                 if (resolveProjectTrust(id, state.projects).state !== true) ids.add(id)
             }
             return ids
+        },
+        // The special project of projectless sessions, or null before the home read.
+        projectlessProject: (state) => state.projects[PROJECTLESS_PROJECT_ID] ?? null,
+        // Whether a new session can start in `project`. False only for the ordinary
+        // project whose directory is the projectless root (read-only). The archived
+        // and stale rules of each picker stay their own.
+        isSessionTargetProject: () => (project) => !!project && project.projectless_root !== true,
+        // Whether `session` runs untrusted. A projectless session reads the decision
+        // of its session folder; one with no folder yet (a draft, or a row that has
+        // not arrived) reads the global initial decision. Any other session reads its
+        // project's effective trust (a project absent from the store stays untrusted).
+        isSessionUntrusted: (state) => (session) => {
+            if (isProjectlessSession(session)) {
+                const folder = session.projectless_folder
+                if (folder) return !state.projectless.trustedFolders.has(folder)
+                return useSettingsStore().isProjectlessTrustByDefault !== true
+            }
+            return resolveProjectTrust(session?.project_id, state.projects).state !== true
         },
         // Resolve a project id to its main repository's project id: if the
         // project is a git worktree (`worktree_of` set), return the parent's id,
@@ -1735,6 +1762,9 @@ export const useDataStore = defineStore('data', {
 
         // Get display name for a project (uses cache, computes if missing)
         getProjectDisplayName: (state) => (projectId) => {
+            // Localized and never cached: the cache is not cleared on a locale change.
+            if (isProjectlessProjectId(projectId)) return i18n.global.t('project.projectless.name')
+
             // Return from cache if available
             if (state.localState.projectDisplayNames[projectId]) {
                 return state.localState.projectDisplayNames[projectId]
@@ -1925,6 +1955,34 @@ export const useDataStore = defineStore('data', {
             if (!existing || existing.name !== previousName || existing.directory !== previousDirectory) {
                 delete this.localState.projectDisplayNames[project.id]
             }
+        },
+        /**
+         * Projectless sessions: the root (from `/api/bootstrap/`, set once by
+         * `main.js`) and the trusted session folders (from `/api/home/`, then
+         * `projectless_folder_updated` frames). A frame missed during a socket gap
+         * is repaired by the next home read only.
+         */
+        setProjectlessRoot(root) {
+            this.projectless.root = root || null
+        },
+        setProjectlessTrustedFolders(paths) {
+            this.projectless.trustedFolders = new Set(paths || [])
+        },
+        updateProjectlessFolder(path, trusted) {
+            if (!path) return
+            if (trusted) this.projectless.trustedFolders.add(path)
+            else this.projectless.trustedFolders.delete(path)
+        },
+        /**
+         * Set the session folder of a projectless draft, just before its first send,
+         * so the promoted row reads the folder decision until the server row arrives.
+         * Not persisted: `serializeDraftSession` keeps a fixed field list. No-op for a
+         * session that is not a projectless draft.
+         */
+        setDraftProjectlessFolder(sessionId, folder) {
+            const session = this.sessions[sessionId]
+            if (!session?.draft || !isProjectlessSession(session)) return
+            session.projectless_folder = folder || null
         },
         /**
          * Set the archived state of a project.
@@ -2140,9 +2198,12 @@ export const useDataStore = defineStore('data', {
          * unsupported anyway.
          * @param {string} projectId
          * @param {string} provider - Wire key of the session's provider
+         * @param {boolean|null} [trustState] - authoritative trust from the gate
+         * @param {Object|null} [session] - the draft, when it exists: a projectless
+         *   draft with a session folder reads that folder's decision
          * @returns {Object} the 7 agent-settings fields, all concrete or null
          */
-        _resolveDraftAgentSettings(projectId, provider, trustState = undefined) {
+        _resolveDraftAgentSettings(projectId, provider, trustState = undefined, session = null) {
             const chain = resolveProjectAgentDefaults(projectId, provider, this.projects)
             const pStore = getProviderStore(provider)
             // Trust-dependent permission seed (trust design §13.3): a project
@@ -2151,11 +2212,11 @@ export const useDataStore = defineStore('data', {
             // different field — falling back to the global untrusted default.
             // `trustState` (from the trust gate) is AUTHORITATIVE when provided:
             // the store may not have caught up with a backend seed yet (the
-            // project_updated broadcast races this call).
-            const state = trustState !== undefined
-                ? trustState
-                : resolveProjectTrust(projectId, this.projects).state
-            const untrusted = state !== true
+            // project_updated broadcast races this call). Without it, a projectless
+            // draft reads its folder decision, else the global initial decision.
+            const untrusted = trustState !== undefined
+                ? trustState !== true
+                : this.isSessionUntrusted(session ?? { project_id: projectId })
             const permissionMode = untrusted
                 ? (chain.permission_mode_if_untrusted ?? pStore?.defaultUntrustedPermissionMode ?? null)
                 : (chain.permission_mode ?? pStore?.defaultPermissionMode ?? null)
@@ -2371,7 +2432,7 @@ export const useDataStore = defineStore('data', {
             session.provider = provider
             // Re-snapshot the agent settings for the NEW provider (the previous
             // bundle held the old provider's resolved defaults).
-            const settings = this._resolveDraftAgentSettings(session.project_id, provider)
+            const settings = this._resolveDraftAgentSettings(session.project_id, provider, undefined, session)
             Object.assign(session, settings)
             // Re-resolve the hybrid flag for the new provider: it is Claude Code
             // only, so switching to another provider clears it; switching to
@@ -2876,6 +2937,10 @@ export const useDataStore = defineStore('data', {
                     return
                 }
                 const data = await res.json()
+
+                // Trusted projectless session folders (replaces the whole set, which
+                // also repairs a `projectless_folder_updated` frame missed in a gap).
+                if (data.projectless) this.setProjectlessTrustedFolders(data.projectless.trusted_folders)
 
                 // Update projects and weekly activity (strip weekly_activity
                 // from project objects, compare before updating to avoid

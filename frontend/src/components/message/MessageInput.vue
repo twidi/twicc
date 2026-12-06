@@ -19,6 +19,7 @@ import { useAttachFile } from '../../composables/useAttachFile'
 import { ensureProjectTrust } from '../../composables/useTrustGate'
 import { useFooterBlockMotion } from '../../composables/useFooterMotion.js'
 import { resolveProjectTrust } from '../../utils/trust'
+import { isProjectlessSession } from '../../utils/projectless.js'
 import { vPopoverFocusFix } from '../../directives/vPopoverFocusFix'
 import {
     attachmentBadge,
@@ -156,6 +157,8 @@ const emit = defineEmits(['needs-title', 'request-expand', 'request-collapse', '
 // Get session data to check if it's a draft
 const session = computed(() => store.getSession(props.sessionId))
 const isDraft = computed(() => session.value?.draft === true)
+// A projectless session runs in its own folder: no ephemeral mode, folder trust.
+const isProjectless = computed(() => isProjectlessSession(session.value))
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const providerIcon = computed(() => getProviderIcon(session.value?.provider))
 const asyncQuestionSnapshot = computed(() => session.value?.provider === 'codex'
@@ -1652,7 +1655,9 @@ async function handleSend() {
         // automatic untrusted permission seed, re-seed it to the now-resolved
         // default (an explicit identical user pick is indistinguishable — rare and
         // visible in the popover, so acceptable).
-        if (isDraft.value && props.projectId
+        // A projectless draft skips it: its trust is its folder's, or the global
+        // initial decision for a new folder, both already settled locally.
+        if (isDraft.value && props.projectId && !isProjectless.value
             && resolveProjectTrust(props.projectId, store.projects).state == null) {
             const gate = await ensureProjectTrust(props.projectId)
             if (!gate) return // user cancelled the trust dialog → don't send
@@ -2380,7 +2385,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                 />
 
                 <wa-button
-                    v-if="isDraft"
+                    v-if="isDraft && !isProjectless"
                     :id="ephemeralButtonId"
                     appearance="plain"
                     size="small"
@@ -2390,7 +2395,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                 >
                     <wa-icon name="ghost" :label="$t('session.status.ephemeral')" class="ephemeral-icon" :class="{ 'session-state-icon--ephemeral': session?.ephemeral }"></wa-icon>
                 </wa-button>
-                <AppTooltip v-if="isDraft" :for="ephemeralButtonId">
+                <AppTooltip v-if="isDraft && !isProjectless" :for="ephemeralButtonId">
                     {{ session?.ephemeral ? $t('composer.ephemeral.enabledTooltip') : $t('composer.ephemeral.startTooltip') }}
                 </AppTooltip>
 

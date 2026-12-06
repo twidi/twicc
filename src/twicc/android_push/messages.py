@@ -7,6 +7,7 @@ from decimal import Decimal
 import orjson
 
 from twicc.core.ui_messages import ui_message
+from twicc.projectless import is_projectless
 from twicc.providers.helpers import get_provider_helpers
 
 # These producer schemas deliberately contain no translations. Tests compare every
@@ -30,6 +31,7 @@ _PARAMETERS = {
     'session.notifications.peerRequestFrom': ('peer',),
     'session.notifications.instance': (),
     'common.labels.unknown': (),
+    'project.projectless.name': (),
     'android.push.genericTitle': (),
     'android.push.genericBody': (),
     'android.push.finishedWithShells': ('finished', 'shells'),
@@ -74,7 +76,10 @@ def _name(value):
     return value or ui_message('common.labels.unknown')
 
 
-def _project(name, parent):
+def _project(name, parent, project_id=None):
+    # The projectless project has no stored name: the device localizes it.
+    if is_projectless(project_id):
+        return ui_message('project.projectless.name')
     if parent:
         return ui_message('android.push.projectWithParent', {'parent': parent, 'project': _name(name)})
     return _name(name)
@@ -95,7 +100,7 @@ def agent_messages(event: str, info, session_title, project_name, project_parent
             'shells': ui_message('session.notifications.shells', {'count': shells}, count=shells),
         })
     return title, ui_message('session.notifications.body', {
-        'project': _project(project_name, project_parent_name), 'session': _name(session_title),
+        'project': _project(project_name, project_parent_name, info.project_id), 'session': _name(session_title),
     })
 
 
@@ -144,9 +149,9 @@ def peer_message_messages(message, routing):
     title = ui_message('session.notifications.peerReply' if message.reply_to_message_id else 'session.notifications.peerMessage', {'peer': label})
     body = ui_message('android.push.peerBody', {'title': message.title or '', 'preview': (message.payload or {}).get('text') or ''})
     if routing is not None:
-        if routing.project_name:
+        if routing.project_name or is_projectless(routing.project_id):
             body = ui_message('android.push.peerBodyWithProject', {
-                'message': body, 'project': _project(routing.project_name, routing.project_parent_name),
+                'message': body, 'project': _project(routing.project_name, routing.project_parent_name, routing.project_id),
             })
         if routing.session_id:
             body = ui_message('android.push.peerBodyWithSession', {'message': body, 'session': _name(routing.session_title)})

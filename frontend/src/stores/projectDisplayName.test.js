@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { createPinia, defineStore } from 'pinia'
 import { computed, nextTick, watch } from 'vue'
 import { computeProjectDisplayName } from '../utils/projectActivity.js'
+import { isProjectlessProjectId } from '../utils/projectless.js'
+import { createAppI18n } from '../i18n/index.js'
 
 // Execute production getters/actions with Pinia. The full store requires the browser.
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -13,10 +15,13 @@ const actionStart = source.indexOf('        updateProject(project)')
 const actionEnd = source.indexOf('        /**', actionStart)
 assert.ok(getterStart >= 0 && getterEnd > getterStart)
 assert.ok(actionStart >= 0 && actionEnd > actionStart)
+// A private i18n instance: the getter reads `i18n.global.t` like the store does.
+const i18n = createAppI18n('en')
+i18n.global.setLocaleMessage('fr', { 'project.projectless.name': 'Hors projet' })
 const useProjects = defineStore('project-display-name-test', {
     state: () => ({ projects: {}, localState: { projectDisplayNames: {} } }),
-    getters: new Function('computeProjectDisplayName', `return { ${source.slice(getterStart, getterEnd)} }`)(
-        computeProjectDisplayName,
+    getters: new Function('computeProjectDisplayName', 'isProjectlessProjectId', 'i18n', `return { ${source.slice(getterStart, getterEnd)} }`)(
+        computeProjectDisplayName, isProjectlessProjectId, i18n,
     ),
     actions: new Function(`return { ${source.slice(actionStart, actionEnd)} }`)(),
 })
@@ -85,4 +90,24 @@ test('metadata updates replace nested settings and preserve client fields', () =
     assert.strictEqual(store.projects[project.id], before)
     assert.deepEqual(store.projects[project.id].default_agent_settings, { effort: 'low' })
     assert.equal(store.projects[project.id].clientOnly, true)
+})
+
+test('the projectless name comes from the catalog, follows the locale and is never cached', async () => {
+    const store = useProjects(createPinia())
+    store.updateProject({ id: 'projectless', name: null, directory: null, mtime: 1 })
+    const name = computed(() => store.getProjectDisplayName('projectless'))
+    try {
+        assert.equal(name.value, 'Projectless')
+        assert.equal(store.localState.projectDisplayNames.projectless, undefined)
+        i18n.global.locale.value = 'fr'
+        await nextTick()
+        assert.equal(name.value, 'Hors projet')
+        assert.equal(store.getProjectDisplayName('projectless'), 'Hors projet')
+        assert.equal(store.localState.projectDisplayNames.projectless, undefined)
+        // A stale cache entry is never read for the projectless id.
+        store.localState.projectDisplayNames.projectless = 'Stale'
+        assert.equal(store.getProjectDisplayName('projectless'), 'Hors projet')
+    } finally {
+        i18n.global.locale.value = 'en'
+    }
 })

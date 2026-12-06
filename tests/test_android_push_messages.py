@@ -86,6 +86,22 @@ def test_background_shells_use_nested_plural_descriptors(shells):
     assert_catalog_messages(pair)
 
 
+def test_projectless_project_name_is_localized_on_the_device():
+    from twicc.android_push.messages import agent_messages, peer_message_messages
+    from twicc.external_notifications import PeerRouting
+
+    projectless = ui_message('project.projectless.name')
+    pair = agent_messages('user_turn', info(project_id='projectless'), 'S', 'Projectless', None)
+    assert pair[1]['params']['project'] == projectless
+    assert_catalog_messages(pair)
+    # Even without a backend name, the routing of a projectless session names it.
+    pair = peer_message_messages(message(), PeerRouting('s', 'S', 'projectless', None, None))
+    assert pair[1]['params']['message']['params']['project'] == projectless
+    assert_catalog_messages(pair)
+    # An ordinary project keeps its plain-text name.
+    assert agent_messages('user_turn', info(), 'S', 'Projectless', None)[1]['params']['project'] == 'Projectless'
+
+
 @pytest.mark.parametrize('data,key,params,count', [
     ({'extra_usage_utilization': 10, 'extra_usage_used_credits': 4419, 'extra_usage_monthly_limit': 8000, 'extra_usage_currency': 'USD', 'extra_usage_decimal_places': 2},
      'moneyUsedOf', {'used': '44.19', 'limit': '80', 'currency': 'USD'}, None),

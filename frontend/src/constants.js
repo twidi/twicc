@@ -27,6 +27,14 @@ export const INITIAL_ITEMS_COUNT = 100
 /** Special project ID for "All Projects" mode. */
 export const ALL_PROJECTS_ID = '__all__'
 
+/**
+ * Id of the special project of projectless sessions (each one runs in its own
+ * folder under `<data_dir>/projectless/`). A real project row, never a path:
+ * ordinary project ids start with `-`. Mirrors `PROJECTLESS_PROJECT_ID` in
+ * `src/twicc/projectless.py`.
+ */
+export const PROJECTLESS_PROJECT_ID = 'projectless'
+
 // Mobile breakpoint in pixels (must match CSS media query)
 export const MOBILE_BREAKPOINT = 640
 
@@ -192,6 +200,8 @@ export const SYNCED_SETTINGS_KEYS = new Set([
     // Anonymous telemetry opt-in/out, and whether the user has seen the
     // telemetry notice (gates a one-time explainer). Shown in the General section.
     'telemetryEnabled', 'telemetryNoticeSeen',
+    // Initial trust decision of a new projectless session folder (human-only).
+    'projectlessTrustByDefault',
 ])
 
 export const TITLE_SUGGESTION_MODEL = Object.freeze({

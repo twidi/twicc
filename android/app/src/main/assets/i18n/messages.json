@@ -5093,6 +5093,21 @@
           "project"
         ],
         "numberFormats": {}
+      },
+      "project.projectless.name": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Projectless"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
       }
     },
     "de": {
@@ -10174,6 +10189,21 @@
           "parent",
           "project"
         ],
+        "numberFormats": {}
+      },
+      "project.projectless.name": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Ohne Projekt"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
         "numberFormats": {}
       }
     },
@@ -15297,6 +15327,21 @@
           "project"
         ],
         "numberFormats": {}
+      },
+      "project.projectless.name": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Sin proyecto"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
       }
     },
     "fr": {
@@ -20386,6 +20431,21 @@
           "parent",
           "project"
         ],
+        "numberFormats": {}
+      },
+      "project.projectless.name": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Hors projet"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
         "numberFormats": {}
       }
     },
@@ -25484,6 +25544,21 @@
           "parent",
           "project"
         ],
+        "numberFormats": {}
+      },
+      "project.projectless.name": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Sem projeto"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
         "numberFormats": {}
       }
     }

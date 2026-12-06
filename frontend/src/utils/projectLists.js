@@ -1,5 +1,6 @@
 import { computed } from 'vue'
 import { retainList } from './retain.js'
+import { isProjectlessProjectId } from './projectless.js'
 
 // Identity-stable ordered project lists behind the data store getters
 // `getProjects`, `getListableProjects` and `getWorktreesOf`.
@@ -40,8 +41,11 @@ function retainListsByKey(previous, next) {
  */
 export function createProjectLists(getProjects, getComparator) {
     const all = computed(previous => retainList(previous, Object.values(getProjects()).sort(getComparator())))
-    // Top-level projects: every project that is not a git worktree.
-    const listable = computed(previous => retainList(previous, all.value.filter(project => !project.worktree_of)))
+    // Top-level projects: every project that is not a git worktree. The projectless
+    // project is not listed: the views that show it add an explicit entry.
+    const listable = computed(previous => retainList(previous, all.value.filter(
+        project => !project.worktree_of && !isProjectlessProjectId(project.id),
+    )))
     // Parent project id -> its worktrees, in the order of `all` (the comparator is a
     // total order, so a subset of the sorted list is sorted). One computed for every
     // parent: no per-id cache to clean, and a parent whose worktrees keep their order

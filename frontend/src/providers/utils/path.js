@@ -7,19 +7,32 @@
  * moved out here.
  */
 
-import { getIconUrl, getFileIconId } from '../../utils/fileIcons'
+import { getIconUrl, getFileIconId } from '../../utils/fileIcons.js'
+import { projectlessDisplayPath } from '../../utils/projectless.js'
+
+// The projectless root (`/api/bootstrap/` `projectless_root`), set once by
+// `main.js` before the app mounts. It never changes during a page life, so
+// summaries cached in computeds stay right. Null in the share viewer (no
+// bootstrap): paths there stay absolute.
+let projectlessRoot = null
+
+/** Set the projectless root read by :func:`formatRelativePath`. */
+export function setProjectlessRoot(root) {
+    projectlessRoot = root || null
+}
 
 /**
  * Return ``path`` made relative to ``baseDir`` when it lives under it,
  * else return ``path`` unchanged. Used to keep summaries readable when
- * the agent works inside a known cwd / git root.
+ * the agent works inside a known cwd / git root. A path still absolute
+ * and inside the projectless root reads ``projectless/<folder>/…``.
  */
 export function formatRelativePath(path, baseDir) {
     if (!path) return path
     if (baseDir && path.startsWith(baseDir + '/')) {
         return path.slice(baseDir.length + 1)
     }
-    return path
+    return projectlessDisplayPath(path, projectlessRoot) ?? path
 }
 
 /**

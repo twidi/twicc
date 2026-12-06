@@ -5096,6 +5096,21 @@
           ],
           "numberFormats": {}
         },
+        "project.projectless.name": {
+          "forms": [
+            {
+              "tokens": [
+                {
+                  "type": "text",
+                  "value": "Projectless"
+                }
+              ],
+              "parameters": []
+            }
+          ],
+          "parameters": [],
+          "numberFormats": {}
+        },
         "fixture.literal": {
           "forms": [
             {
@@ -10423,6 +10438,21 @@
             "parent",
             "project"
           ],
+          "numberFormats": {}
+        },
+        "project.projectless.name": {
+          "forms": [
+            {
+              "tokens": [
+                {
+                  "type": "text",
+                  "value": "Ohne Projekt"
+                }
+              ],
+              "parameters": []
+            }
+          ],
+          "parameters": [],
           "numberFormats": {}
         },
         "fixture.literal": {
@@ -15794,6 +15824,21 @@
           ],
           "numberFormats": {}
         },
+        "project.projectless.name": {
+          "forms": [
+            {
+              "tokens": [
+                {
+                  "type": "text",
+                  "value": "Sin proyecto"
+                }
+              ],
+              "parameters": []
+            }
+          ],
+          "parameters": [],
+          "numberFormats": {}
+        },
         "fixture.literal": {
           "forms": [
             {
@@ -21129,6 +21174,21 @@
             "parent",
             "project"
           ],
+          "numberFormats": {}
+        },
+        "project.projectless.name": {
+          "forms": [
+            {
+              "tokens": [
+                {
+                  "type": "text",
+                  "value": "Hors projet"
+                }
+              ],
+              "parameters": []
+            }
+          ],
+          "parameters": [],
           "numberFormats": {}
         },
         "fixture.literal": {
@@ -26476,6 +26536,21 @@
           ],
           "numberFormats": {}
         },
+        "project.projectless.name": {
+          "forms": [
+            {
+              "tokens": [
+                {
+                  "type": "text",
+                  "value": "Sem projeto"
+                }
+              ],
+              "parameters": []
+            }
+          ],
+          "parameters": [],
+          "numberFormats": {}
+        },
         "fixture.literal": {
           "forms": [
             {
@@ -29369,6 +29444,14 @@
     {
       "locale": "en",
       "message": {
+        "key": "project.projectless.name",
+        "params": {}
+      },
+      "expected": "Projectless"
+    },
+    {
+      "locale": "en",
+      "message": {
         "key": "fixture.literal",
         "params": {
           "provider": "Codex"
@@ -32187,6 +32270,14 @@
     {
       "locale": "de",
       "message": {
+        "key": "project.projectless.name",
+        "params": {}
+      },
+      "expected": "Ohne Projekt"
+    },
+    {
+      "locale": "de",
+      "message": {
         "key": "fixture.literal",
         "params": {
           "provider": "Codex"
@@ -35001,6 +35092,14 @@
         }
       },
       "expected": "parent: café 😀 \"quote\" {'|'} @ › project: café 😀 \"quote\" {'|'} @"
+    },
+    {
+      "locale": "es",
+      "message": {
+        "key": "project.projectless.name",
+        "params": {}
+      },
+      "expected": "Sin proyecto"
     },
     {
       "locale": "es",
@@ -38135,6 +38234,14 @@
     {
       "locale": "fr",
       "message": {
+        "key": "project.projectless.name",
+        "params": {}
+      },
+      "expected": "Hors projet"
+    },
+    {
+      "locale": "fr",
+      "message": {
         "key": "fixture.literal",
         "params": {
           "provider": "Codex"
@@ -41085,6 +41192,14 @@
         }
       },
       "expected": "parent: café 😀 \"quote\" {'|'} @ › project: café 😀 \"quote\" {'|'} @"
+    },
+    {
+      "locale": "pt-BR",
+      "message": {
+        "key": "project.projectless.name",
+        "params": {}
+      },
+      "expected": "Sem projeto"
     },
     {
       "locale": "pt-BR",

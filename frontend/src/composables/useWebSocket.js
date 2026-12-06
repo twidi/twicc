@@ -34,6 +34,7 @@ import { createUpdateReminder, UPDATE_REMINDER_KEY } from '../utils/updateRemind
 import { getProcessStateNotificationEffects, getUserTurnNotificationText } from '../utils/processStateNotifications.js'
 import { buildTitleSuggestionRequest } from '../utils/titleSuggestion.js'
 import { autoResumeMutesNotifications } from '../utils/autoResume.js'
+import { isProjectlessProjectId } from '../utils/projectless.js'
 
 // Lazy (async) toast body for peer events — toast.custom detects a component
 // via its `setup` key, which an async wrapper has (see useToast.js precedent
@@ -792,9 +793,15 @@ export function requestTelemetryInstanceIdReset() {
  */
 function buildNotificationBody(msg) {
     const sessionTitle = truncateTitle(msg.session_title, 50)
-    const projectName = msg.project_parent_name
-        ? `${truncateTitle(msg.project_parent_name, 40)} › ${truncateTitle(msg.project_name, 40)}`
-        : truncateTitle(msg.project_name, 50)
+    let projectName
+    if (isProjectlessProjectId(msg.project_id)) {
+        // Localized here: the backend's `project_name` is the English name.
+        projectName = truncateTitle(useDataStore().getProjectDisplayName(msg.project_id), 50)
+    } else {
+        projectName = msg.project_parent_name
+            ? `${truncateTitle(msg.project_parent_name, 40)} › ${truncateTitle(msg.project_name, 40)}`
+            : truncateTitle(msg.project_name, 50)
+    }
     return i18n.global.t('session.notifications.body', { project: projectName, session: sessionTitle })
 }
 
@@ -1254,6 +1261,9 @@ export function useWebSocket() {
                 break
             case 'project_updated':
                 store.updateProject(msg.project)
+                break
+            case 'projectless_folder_updated':
+                store.updateProjectlessFolder(msg.path, msg.trusted)
                 break
             case 'ephemeral_result':
                 store.receiveEphemeralResult(msg)

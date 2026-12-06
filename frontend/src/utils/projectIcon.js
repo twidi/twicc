@@ -12,6 +12,8 @@
 //   - repo_icon_url     : the auto-discovered repo icon for its anchor, or null
 // The chain walk (which needs sibling/ancestor rows) is done here, client-side.
 import { ancestorChain } from './projectAgentDefaults'
+import { isProjectlessProjectId } from './projectless.js'
+import { PROJECTLESS_ICON_SRC } from './projectlessIcon'
 
 /**
  * @param {string} projectId
@@ -19,6 +21,8 @@ import { ancestorChain } from './projectAgentDefaults'
  * @returns {string|null} the effective icon URL, or null (render the color dot)
  */
 export function resolveProjectIconUrl(projectId, projectsById) {
+    // The projectless project has no icon of its own: it always shows its symbol.
+    if (isProjectlessProjectId(projectId)) return PROJECTLESS_ICON_SRC
     const chain = ancestorChain(projectId, projectsById)
     for (const node of chain) {
         const state = node.icon || 'inherit'

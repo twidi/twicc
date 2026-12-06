@@ -1,6 +1,7 @@
 /** Browser-owned one-shot entries. This module never reads server session rows. */
 import { retainsAsyncQuestionSend } from './asyncQuestions.js'
 import { isUntakenMidTurnFailure } from './midTurnBubbles.js'
+import { isProjectlessSession } from './projectless.js'
 
 export const isLaunchedEphemeral = session => session?.ephemeral === true && !session.draft
 
@@ -155,7 +156,8 @@ export function createEphemeralActions({ saveControl, deleteControl, deleteSessi
         },
         setDraftEphemeral(id, value) {
             const session = this.sessions[id]
-            if (!session?.draft) return
+            // A projectless session keeps a folder; an ephemeral one leaves nothing.
+            if (!session?.draft || isProjectlessSession(session)) return
             session.ephemeral = !!value
             if (value) session.hybrid = false
             this._saveDraftToIndexedDB(id)

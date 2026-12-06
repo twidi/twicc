@@ -1,3 +1,6 @@
+import { i18n } from '../i18n/index.js'
+import { isProjectlessProjectId } from './projectless.js'
+
 /**
  * Index effective activity without changing project objects or raw mtimes.
  * Only top-level projects inherit activity from their direct worktrees.
@@ -39,9 +42,11 @@ export function createProjectActivityComparator(activityById) {
 /**
  * Display name of a project, the single rule shared by the UI and the
  * alphabetical order: user-defined name, else last directory segment, else
- * the last dash-separated part of the id.
+ * the last dash-separated part of the id. The projectless project always
+ * takes its localized name.
  */
 export function computeProjectDisplayName(project) {
+    if (isProjectlessProjectId(project.id)) return i18n.global.t('project.projectless.name')
     if (project.name) return project.name
     if (project.directory) {
         const parts = project.directory.split('/')
@@ -58,6 +63,8 @@ const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 
 export function createProjectNameComparator() {
     const names = new Map()
     const nameOf = project => {
+        // Localized: never kept across a locale change.
+        if (isProjectlessProjectId(project.id)) return computeProjectDisplayName(project)
         let name = names.get(project)
         if (name === undefined) {
             name = computeProjectDisplayName(project)

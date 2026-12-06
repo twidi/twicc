@@ -6,7 +6,6 @@ import { useAgentSettingsPresetsStore } from '../stores/agentSettingsPresets'
 import { useBenchmarksStore } from '../stores/benchmarks'
 import { getProviderHelpers, getProviderStore, getProviderOptions, getProviderIcon, getProviderLabel } from '../providers'
 import { resolveProjectAgentDefaults, ancestorChain } from '../utils/projectAgentDefaults'
-import { resolveProjectTrust } from '../utils/trust'
 import { buildEffortColumns, buildMatrixBlocks } from '../utils/agentMatrix'
 import { resolvePresetBundle } from '../utils/presetFormat'
 
@@ -48,14 +47,14 @@ export function useSessionAgentSettings(sessionIdSource) {
     const providerHelpers = computed(() => getProviderHelpers(session.value?.provider))
     const providerStore = computed(() => getProviderStore(session.value?.provider))
 
-    // Effective trust of the session's project. NOT trusted (untrusted or
+    // Effective trust of the session: its project's, or its session folder's for
+    // a projectless session (`isSessionUntrusted`). NOT trusted (untrusted or
     // unknown) flips every permission-mode default source to the
     // `permission_mode_if_untrusted` layer and clamps the offered choices
     // (trust design §13.3). The backend independently enforces the same floor.
     const sessionIsUntrusted = computed(() => {
-        const projectId = session.value?.project_id
-        if (!projectId) return false
-        return resolveProjectTrust(projectId, store.projects).state !== true
+        if (!session.value?.project_id) return false
+        return store.isSessionUntrusted(session.value)
     })
 
     // ─── Selected (per-session override) and active (currently applied) refs ──

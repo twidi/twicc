@@ -117,6 +117,16 @@ test('mode toggling leaves ordinary draft settings available', () => {
 })
 
 
+test('a projectless draft never becomes ephemeral', () => {
+    const { store } = fixture()
+    store.sessions.projectless = { id: 'projectless', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false }
+    store.setDraftEphemeral('projectless', true)
+    assert.equal(store.sessions.projectless.ephemeral, false)
+    store.sessions.draft.ephemeral = false
+    store.setDraftEphemeral('draft', true)
+    assert.equal(store.sessions.draft.ephemeral, true)
+})
+
 test('failure recovery creates a fresh ephemeral draft and leaves sent ids readonly', () => {
     const { store } = fixture()
     store.sessions.draft.title = 'Original title'

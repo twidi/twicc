@@ -39,6 +39,7 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | assistant | The agent side of a conversation (assistant message) | assistant | asistente | Assistent | assistente | Do not use for "agent". |
 | turn | One cycle of agent work after a user message | tour | turno | Durchgang | turno | de compound: Nachrichtendurchgang. Avoid de "Runde" and "Turn". fr: zero and one take the singular. |
 | project | A registered directory with its own defaults | projet | proyecto | Projekt | projeto | - |
+| projectless | The special project of sessions that run in their own folder, outside any project | Hors projet | Sin proyecto | Ohne Projekt | Sem projeto | Sidebar entry (plural): Projectless sessions = Sessions hors projet, Sesiones sin proyecto, Sitzungen ohne Projekt, Sessões sem projeto. The directory name and the path prefix `projectless/` stay in English. |
 | workspace | A named group of projects | espace de travail | espacio de trabajo | Arbeitsbereich | espaço de trabalho | Do not keep "workspace" in prose. Avoid pt-BR "área de trabalho". |
 | worktree | A Git worktree that TwiCC creates for a project | worktree | worktree | Worktree | worktree | Keep the English word in all languages. Plural: worktrees. Do not translate. |
 | provider | An AI backend that TwiCC drives (Claude Code, Codex) | fournisseur | proveedor | Anbieter | provedor | Keep `provider` only as a literal API field name. Avoid pt-BR "fornecedor". |
