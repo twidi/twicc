@@ -722,8 +722,11 @@ const showRemoveSidebarParentEntry = computed(() =>
     props.linkSource && isGroupingSession.value
     && (props.session.sidebar_parent_id != null || !!props.session.sidebar_tree_root))
 const showMoveEntry = computed(() => canOfferSessionMove(props.session, store))
-// A projectless session has no project to edit (its folder trust lives elsewhere).
+// A projectless session has no project to edit: its menu offers the trust of its
+// session folder instead, once the folder exists (not for a draft).
 const isProjectless = computed(() => isProjectlessSession(props.session))
+const showFolderTrustEntry = computed(() =>
+    isProjectless.value && !props.session.draft && !!props.session.projectless_folder)
 
 /**
  * Handle dropdown menu selection for a session.
@@ -744,6 +747,13 @@ function handleMenuSelect(event) {
         window.dispatchEvent(new CustomEvent('twicc:open-edit-project-dialog', {
             detail: { projectId: session.project_id },
         }))
+        return
+    }
+    if (action === 'folder-trust') {
+        // Opens the globally-mounted ProjectlessFolderTrustDialog (App.vue).
+        if (showFolderTrustEntry.value) {
+            window.dispatchEvent(new CustomEvent('twicc:open-folder-trust-dialog', { detail: { sessionId: session.id } }))
+        }
         return
     }
     if (action === 'move-session') {
@@ -1132,8 +1142,12 @@ function handleMenuSelect(event) {
                 </wa-dropdown-item>
             </template>
             <!-- Edit project is available even for a draft or an ephemeral session, never for a
-                 projectless one (no project to edit). -->
-            <wa-divider v-if="!isProjectless || showMoveEntry"></wa-divider>
+                 projectless one (no project to edit): Folder trust takes its place. -->
+            <wa-divider v-if="!isProjectless || showFolderTrustEntry || showMoveEntry"></wa-divider>
+            <wa-dropdown-item v-if="showFolderTrustEntry" value="folder-trust">
+                <wa-icon slot="icon" name="shield-halved"></wa-icon>
+                {{ $t('session.projectless.folderTrust') }}
+            </wa-dropdown-item>
             <wa-dropdown-item v-if="!isProjectless" value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 <!-- The project is named with the same badge as everywhere else

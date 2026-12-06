@@ -43,6 +43,7 @@ import TipsSettings from '../settings/TipsSettings.vue'
 import HelpSettings from '../settings/HelpSettings.vue'
 import TextToSpeechSettings from '../settings/TextToSpeechSettings.vue'
 import SummarySettings from '../settings/SummarySettings.vue'
+import ProjectlessSettings from '../settings/ProjectlessSettings.vue'
 import HelpIconButton from '../help/HelpIconButton.vue'
 import PeerHelpLink from '../peer/PeerHelpLink.vue'
 import PeerInboxBadge from '../peer/PeerInboxBadge.vue'
@@ -131,6 +132,7 @@ const sections = computed(() => [
     { id: 'providers',     label: t('settings.sections.providers'), synced: true },
     ...providerSections.value.filter(s => s.enabled),
     { id: 'projects',      label: t('common.entities.projects'), synced: true },
+    { id: 'projectless',   label: t('settings.sections.projectless'), synced: true },
     { id: 'sessions',      label: t('common.entities.sessions') },
     { id: 'layouts',       label: t('settings.sections.layouts'), synced: true },
     { id: 'title',         label: t('settings.sections.titleSuggestion'), navLabel: t('settings.sections.titles'), synced: true },
@@ -1863,6 +1865,9 @@ function onChangelogClose() {
                             >{{ worktreeTemplateError }}</wa-callout>
                         </div>
                     </section>
+
+                    <!-- Projectless Section -->
+                    <ProjectlessSettings v-if="activeSection === 'projectless'" />
 
                     <!-- Sessions Section -->
                     <section v-if="activeSection === 'sessions'" class="settings-section">
