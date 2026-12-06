@@ -92,7 +92,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
 **Files:**
 - Create: `src/twicc/core/services/temporary_folders.py`
 - Modify: `src/twicc/paths.py` (new getter), `src/twicc/core/services/projectless_folders.py` (`ensure_folder_sync`, `reserve_session_folder`)
-- Create: `tests/temporary_folders_fixtures.py` (the `reset_temporary_folders` autouse fixture)
+- Modify: `tests/conftest.py` (`clear_caches()` in `_load_process_state()`: the module reset)
 - Test: `tests/test_projectless_temporary_folders.py` (fixtures `fresh_data_dir`, `provider_home`, the `db_writer_lock` and `draw_names` patterns of `tests/test_projectless_folders.py`)
 
 **Interfaces:**
@@ -105,7 +105,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
   - `async create_temporary_folder(folder: str, *, run_id: str) -> None` — `await asyncio.to_thread(list_folder, ...)` (the list write and `os.mkdir` never run on the event loop; `create_session_folder` uses `asyncio.to_thread` today); when it returns `False`, raise `FileExistsError` and touch nothing (the entry belongs to another creation). Then `os.mkdir` (root created with `exist_ok`); on `FileExistsError` or any `OSError`, drop **its own** entry and re-raise. Writes no row and no provider entry.
   - `drop(folder: str) -> None` (writes the list file: async callers use `asyncio.to_thread(drop, ...)`), `note_used(folder: str) -> None`, `entries() -> list[TemporaryFolder]`, `get_by_run(run_id: str) -> TemporaryFolder | None` (a `None` or empty `run_id` never matches, so `previous` entries, whose `run_id` is `None`, are never returned), `mark_ended(run_id: str) -> TemporaryFolder | None` (sets `live=False`; returns `None` when no entry has this `run_id` **or** the entry is already ended, so a start failure seen by two hooks schedules one decision).
   - `startup_pass_done: bool` module state, set by task 3.
-  - `_reset_for_tests() -> None` — empties the in-memory list and sets `startup_pass_done = False`. An autouse fixture `reset_temporary_folders` calls it (and task 3's `temporary_folder_cleanup._reset_for_tests()`, and task 5's `ephemeral_results._reset_for_tests()`) before and after each test; "a fresh module state" below means this reset. Define it in a new helper module `tests/temporary_folders_fixtures.py` and import it in every test file that lists folders, schedules decisions or records results: `tests/test_projectless_temporary_folders.py`, `tests/test_projectless_ephemeral_creation.py`, `tests/test_ephemeral_agent_runs.py`, `tests/test_ephemeral_immediate_requests.py`. Each later task adds its own reset to this fixture.
+  - `_reset_for_tests() -> None` — empties the in-memory list and sets `startup_pass_done = False`. Call it from `clear_caches()` in `_load_process_state()` (`tests/conftest.py`): the autouse fixture `isolated_process_state` runs `clear_caches()` before and after **every test of the suite**; "a fresh module state" below means this reset. A per-file fixture is not enough: `ensure_folder_sync` (step 3) runs in many test files and would leak list entries into later tests. Do not add a new autouse fixture: `isolated_process_state` is the single process-state fixture, because each autouse fixture costs every test its setup. Import the module inside `_load_process_state()`, as the other entries do. Task 3 adds `temporary_folder_cleanup._reset_for_tests()` and task 5 adds `ephemeral_results._reset_for_tests()` to the same `clear_caches()`.
 - Produces in `paths.py`: `get_projectless_temporary_path() -> Path` (`<data_dir>/projectless-temporary.json`). Do not add it to `data_backups.COVERED_FILENAMES`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -130,7 +130,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
 
 **Files:**
 - Create: `src/twicc/core/services/temporary_folder_cleanup.py`
-- Modify: `src/twicc/providers/claude_code/trust.py` (entry removal), `src/twicc/cli/run.py` (startup wiring), `tests/test_thread_lanes_process_roots.py` (`RUN_SERVER_LANES`), `src/twicc/paths.py` (the docstring of `get_projectless_root` says "TwiCC never deletes it nor its children": change it to "TwiCC deletes only the temporary children listed in `projectless-temporary.json`; see `temporary_folder_cleanup`")
+- Modify: `src/twicc/providers/claude_code/trust.py` (entry removal), `src/twicc/cli/run.py` (startup wiring), `tests/test_thread_lanes_process_roots.py` (`RUN_SERVER_LANES`), `tests/conftest.py` (module reset), `src/twicc/paths.py` (the docstring of `get_projectless_root` says "TwiCC never deletes it nor its children": change it to "TwiCC deletes only the temporary children listed in `projectless-temporary.json`; see `temporary_folder_cleanup`")
 - Test: `tests/test_projectless_temporary_folders.py` (same file as task 2)
 
 **Interfaces:**
@@ -147,7 +147,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
   - `async startup_pass() -> None`
   - `async drain() -> None` — awaits the tracked tasks (tests); `async cancel_all() -> None` — sets a "closed" flag, sets the module `threading.Event` `_stop_scans` (a scan already running in a worker thread stops at its next check and returns `None`), cancels the tracked tasks and awaits them, at backend shutdown (the entries stay listed; the next startup decides).
   - `async temporary_folders_startup_pass(orchestrators, shutdown_event: asyncio.Event) -> None` — the startup wiring of step 4.
-  - `_reset_for_tests() -> None` — clears the tracked tasks, the "closed" flag, `_rerun_requested` and `_stop_scans`, and recreates the module decision `asyncio.Lock` (each test runs its own event loop).
+  - `_reset_for_tests() -> None` — clears the tracked tasks, the "closed" flag, `_rerun_requested` and `_stop_scans`, and recreates the module decision `asyncio.Lock` (each test runs its own event loop). Register it in `clear_caches()` of `tests/conftest.py` (task 2).
 - Produces in `claude_code/trust.py`: `remove_project_entries_under(folder: str) -> list[str]` — removes the whole `projects[key]` entries whose key equals `folder` or starts with `folder + "/"`, under the same lock and atomic write as `_mutate_trust`; returns the removed keys.
 
 **The decision (one function, used by the run end, the retries and the startup pass):**
@@ -236,7 +236,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
 
 **Files:**
 - Modify: `src/twicc/core/services/session_creation.py`, `src/twicc/agent/base_manager.py`, `src/twicc/agent/system_prompt.py`
-- Test: `tests/test_projectless_ephemeral_creation.py` (import the fixtures `provider_writes`, `clean_stashes`, `manager` and the helper `run` with `from tests.test_projectless_creation import ...`, as `tests/migration_templates.py` imports from a test module; the two autouse fixtures then apply to the new file too; the new file also declares `pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("fresh_data_dir", "provider_home")]` and imports `reset_temporary_folders` from `tests/temporary_folders_fixtures.py`), `tests/test_ephemeral_providers.py` (addendum)
+- Test: `tests/test_projectless_ephemeral_creation.py` (import the fixtures `provider_writes`, `clean_stashes`, `manager` and the helper `run` with `from tests.test_projectless_creation import ...`, as `tests/migration_templates.py` imports from a test module; the two autouse fixtures then apply to the new file too; the new file also declares `pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("fresh_data_dir", "provider_home")]`; the module resets of tasks 2–3 come from `isolated_process_state` in `tests/conftest.py`), `tests/test_ephemeral_providers.py` (addendum)
 
 **Interfaces:**
 - Consumes: tasks 2–3.
@@ -275,14 +275,14 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
     - otherwise: "This run works in a directory that belongs to other sessions or to the project. Files you write there stay after the run. Deliver the result in your final answer or through requested changes in that directory."
     - and, in both cases, after "There is no TwiCC session id, … or TwiCC tool access.": "The TwiCC CLI refuses commands from this run."
   - Update the docstring of `_create_session_from_payload` ("No worktree, no ephemeral session" → the new rule).
-- [ ] **Step 4: Run.** `uv run pytest tests/test_projectless_ephemeral_creation.py tests/test_projectless_creation.py tests/test_ephemeral_creation.py tests/test_ephemeral_lifecycle.py tests/test_ephemeral_providers.py tests/test_projectless_launch.py -v` → PASS. Then `cd frontend && node --test src/i18n/index.test.js` → PASS (catalog coverage after the key changes). Update `tests/test_projectless_creation.py`'s ephemeral case (it asserted `invalid_project`) to the new behavior; that file now lists a folder, so it also imports `reset_temporary_folders`.
+- [ ] **Step 4: Run.** `uv run pytest tests/test_projectless_ephemeral_creation.py tests/test_projectless_creation.py tests/test_ephemeral_creation.py tests/test_ephemeral_lifecycle.py tests/test_ephemeral_providers.py tests/test_projectless_launch.py -v` → PASS. Then `cd frontend && node --test src/i18n/index.test.js` → PASS (catalog coverage after the key changes). Update `tests/test_projectless_creation.py`'s ephemeral case (it asserted `invalid_project`) to the new behavior; that file now lists a folder: the reset of `isolated_process_state` (task 2) covers it, with no import.
 - [ ] **Step 5: Commit.** `feat(projectless): allow ephemeral projectless sessions in a temporary folder`.
 
 ### Task 5: Agent-created runs — server rules, flag, hidden frames, result store, wait, stop
 
 **Files:**
 - Create: `src/twicc/agent/ephemeral_results.py`, `src/twicc/core/services/ephemeral_wait.py`
-- Modify: `src/twicc/core/services/session_creation.py`, `src/twicc/cli/_drop_request/validation.py` (`flag` keyword), `src/twicc/agent/ephemeral.py`, `src/twicc/agent/base_manager.py`, `src/twicc/agent/base_agent.py`, both provider managers (`create_session` / `_create_agent` keyword), `src/twicc/asgi.py`, `src/twicc/drop_requests_watcher.py`, `src/twicc/core/services/process_kill.py`, the five catalogs (new backend keys)
+- Modify: `src/twicc/core/services/session_creation.py`, `src/twicc/cli/_drop_request/validation.py` (`flag` keyword), `src/twicc/agent/ephemeral.py`, `src/twicc/agent/base_manager.py`, `src/twicc/agent/base_agent.py`, both provider managers (`create_session` / `_create_agent` keyword), `src/twicc/asgi.py`, `src/twicc/drop_requests_watcher.py`, `src/twicc/core/services/process_kill.py`, the five catalogs (new backend keys), `tests/conftest.py` (module reset)
 - Test: `tests/test_ephemeral_agent_runs.py` (fakes of `tests/test_ephemeral_lifecycle.py`), `tests/test_projectless_ephemeral_creation.py`
 
 **Interfaces:**
@@ -290,7 +290,7 @@ The spec (§3, §4.2 "Provider leftovers", §4.3) requires the implementation to
 - Produces:
   - `ephemeral_results`: `RESULT_TTL_SECONDS = 3600.0`, `RESULT_LIMIT = 100` (counts only ended results; live `begin()` entries are never dropped by the limit or the TTL);
     `class EphemeralResult(NamedTuple): outcome: str; text: str; error: str | None`;
-    `begin(draft_id: str, *, provider: str, project_id: str) -> None`, `run_info(session_id: str) -> tuple[str, str] | None`, `bind(draft_id: str, canonical_id: str) -> None`, `record(draft_id: str, status: str, text: str, error: str | None) -> None` (maps the status with the Global constraints table), `forget(draft_id: str) -> None`, `forget_provider(provider: str) -> None`, `state(session_id: str) -> Literal["live", "ended"] | None`, `result(session_id: str) -> EphemeralResult | None`, `async wait(session_ids: list[str], max_wait: float) -> dict[str, str | None]`, `_reset_for_tests() -> None` (added to the `reset_temporary_folders` fixture). A clock function is injectable for the tests.
+    `begin(draft_id: str, *, provider: str, project_id: str) -> None`, `run_info(session_id: str) -> tuple[str, str] | None`, `bind(draft_id: str, canonical_id: str) -> None`, `record(draft_id: str, status: str, text: str, error: str | None) -> None` (maps the status with the Global constraints table), `forget(draft_id: str) -> None`, `forget_provider(provider: str) -> None`, `state(session_id: str) -> Literal["live", "ended"] | None`, `result(session_id: str) -> EphemeralResult | None`, `async wait(session_ids: list[str], max_wait: float) -> dict[str, str | None]`, `_reset_for_tests() -> None` (registered in `clear_caches()` of `tests/conftest.py`, task 2). A clock function is injectable for the tests.
   - Drop kind `"ephemeral:wait"` → `ephemeral_wait.wait_ephemeral_results_from_payload`, success status `"fetched"`. Payload `{"session_ids": [str], "max_wait": float, "want_text": bool}`. Status extra `{"results": {id: {"state": "live"} | {"state": "unknown"} | {"state": "ended", "outcome": str, "text"?: str, "error"?: str}}}`. `max_wait` is clamped to `[0, 5.0]`. The handler returns as soon as one of the ids is not `live`, or when `max_wait` has passed (`ephemeral_results.wait` has the same rule). A malformed payload (`session_ids` not a non-empty list of strings, at most 100; `max_wait` not a number; `want_text` not a bool) gives `success=False` with one error `UpdateSessionError(<field name>, "invalid_payload", <English message>)` (a NamedTuple: the watcher calls `error._asdict()`) → status `rejected`. Test `test_ephemeral_wait_rejects_a_malformed_payload[session_ids,max_wait,want_text]`.
   - `ephemeral.reserve(..., agent_created: bool = False)`; `Admission.agent_created: bool = False`.
   - `BaseAgent.__init__(..., agent_created: bool = False)` → `self.agent_created`; `get_info().extra["agent_created"] = True` when set. Forward it like `ephemeral` at every hop: managers' `create_session(..., agent_created: bool = False)` → `_start_agent` → `_start_agent_with_admission` (`factory_kwargs`, `src/twicc/agent/base_manager.py`) → each manager's `_create_agent` → the `ClaudeCodeAgent` and `CodexAgent` constructors, which pass it to `super().__init__`.
@@ -385,7 +385,7 @@ Spec §4.4 "Permission requests": approve only what the approval-timeout rule wo
 Spec §4.4 "An ephemeral run cannot use the TwiCC CLI", scenarios 10 and 49. The marker is an environment variable on the agent process: every process the run starts, at any depth, inherits it, including a provider session started from its shell. A run that clears it is the accepted limitation of spec §6.
 
 **Files:**
-- Modify: `src/twicc/providers/claude_code/agent/agent.py` (`env_option`), `src/twicc/providers/codex/agent/manager.py` (`_create_agent`: `config.env` and config overrides), `src/twicc/cli/__init__.py` (`main`)
+- Modify: `src/twicc/providers/claude_code/agent/agent.py` (`env_option`), `src/twicc/providers/codex/agent/manager.py` (`_create_agent`: `config.env` and config overrides), `src/twicc/cli/__init__.py` (`main`; the console script `twicc = "twicc:main"` reaches it through the lazy `__getattr__` of `src/twicc/__init__.py`, so `import twicc` alone never runs the refusal)
 - Create: `src/twicc/ephemeral_marker.py` (`EPHEMERAL_RUN_ENV = "TWICC_EPHEMERAL_RUN"`)
 - Test: `tests/test_ephemeral_caller_refusal.py`; extend the two integration files of task 1
 
