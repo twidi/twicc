@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **File previews** — The Files tab can now preview many more kinds of files: structured data, tables and spreadsheets, archives and documents.
 
+### Fixed
+
+- **Claude Code compaction status** — After an automatic compaction, the chat no longer keeps showing “compacting” until the end of Claude's work.
+
 ## [1.98.0] - 2026-12-05
 
 ### Summary

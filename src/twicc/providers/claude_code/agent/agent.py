@@ -279,6 +279,15 @@ class ClaudeCodeAgent(BaseAgent):
     # allows again. The auto-resume hint (design 2026-12-02 §4.5).
     _rate_limit_reset_at: float | None = None
 
+    # True while the CLI compacts the context: between its ``status:
+    # "compacting"`` system message and the next one with another status (it
+    # sends ``status: null`` when the compaction ends, success or failure).
+    # An auto-compaction runs inside a turn, so no state transition comes to
+    # drop the "compacting" label: this flag is what clears it. The CLI also
+    # repeats ``"compacting"`` every 30 seconds while it runs; the flag makes
+    # those repeats no-ops. See _set_compacting.
+    _compacting_label_active: bool = False
+
     def _note_rate_limit(self, info: object) -> None:
         """Keep the reset time of a rejected rate limit window (any window, per-model ones too)."""
         status = getattr(info, "status", None)
@@ -1789,18 +1798,6 @@ class ClaudeCodeAgent(BaseAgent):
         )
 
     @staticmethod
-    def _is_compacting_status(msg: object) -> bool:
-        """Check if a message signals that the CLI is compacting the conversation context.
-
-        The CLI emits: SystemMessage(subtype="status", data={..., "status": "compacting"})
-        """
-        return (
-            isinstance(msg, SystemMessage)
-            and msg.subtype == "status"
-            and msg.data.get("status") == "compacting"
-        )
-
-    @staticmethod
     def _is_settings_change_ack(msg: object) -> bool:
         """Check if a message is an ack from a settings control request (not real assistant activity)."""
         return ClaudeCodeAgent._is_permission_mode_change_ack(msg) or ClaudeCodeAgent._is_model_change_ack(msg)
@@ -2013,6 +2010,9 @@ class ClaudeCodeAgent(BaseAgent):
 
     def _set_state(self, new_state: AgentState) -> None:
         super()._set_state(new_state)
+        # Every process_state drops the label override in the frontend: the
+        # flag follows, so a later snapshot does not announce it again.
+        self._compacting_label_active = False
         if new_state == AgentState.USER_TURN:
             self._first_user_turn_reached = True
             self._first_turn_done_event.set()
@@ -2359,6 +2359,8 @@ class ClaudeCodeAgent(BaseAgent):
         return None
 
     def current_status_label(self) -> str | None:
+        if self._compacting_label_active:
+            return "compacting"
         # Only while a turn is actually held: the moment the agent works
         # again, its own activity is the truth and the label must not
         # override it (``_clear_waiting_label`` drops the flag there).
@@ -2367,6 +2369,8 @@ class ClaudeCodeAgent(BaseAgent):
         return self._waiting_label_text()
 
     def current_status_label_ui_message(self) -> dict | None:
+        if self._compacting_label_active:
+            return ui_message("backend.claude.compacting")
         if not self._waiting_label_active:
             return None
         count = len(self._live_background_tasks)
@@ -2402,6 +2406,21 @@ class ClaudeCodeAgent(BaseAgent):
             return
         self._waiting_label_active = False
         await self._broadcast_process_label("")
+
+    async def _set_compacting(self, compacting: bool) -> None:
+        """Show or drop the "compacting" label. The caller checks that the flag changes.
+
+        A compaction is the agent working again, so it replaces a "waiting"
+        label for good: the next turn end recomputes that one if the turn is
+        still held. The end of the compaction clears the line; the activity
+        that follows repaints the real status.
+        """
+        self._compacting_label_active = compacting
+        if compacting:
+            self._waiting_label_active = False
+            await self._broadcast_process_label("compacting", ui_message("backend.claude.compacting"))
+        else:
+            await self._broadcast_process_label("")
 
     def _note_schedule_wakeup(self, tool_use_result: dict) -> None:
         """Track the deadline of the latest ScheduleWakeup from its tool_result.
@@ -2818,6 +2837,11 @@ class ClaudeCodeAgent(BaseAgent):
                 # ResultMessage branch below to hold ASSISTANT_TURN while any
                 # of them still runs.
                 if isinstance(msg, SystemMessage):
+                    # Await only when the compaction starts or ends: the 30 s
+                    # "compacting" repeats and the other statuses cost a compare.
+                    if (msg.subtype == "status"
+                            and (msg.data.get("status") == "compacting") != self._compacting_label_active):
+                        await self._set_compacting(not self._compacting_label_active)
                     await self._update_live_tasks(msg)
                     self._completion_holds_changed(self._completion_assistant_holds())
 
@@ -3122,6 +3146,10 @@ class ClaudeCodeAgent(BaseAgent):
                     if self._active_tools:
                         self._active_tools.clear()
                         await self._broadcast_process_tools()
+                    # A compaction cut short by the turn end never sends its
+                    # closing status: the label must not outlive the turn.
+                    if self._compacting_label_active:
+                        await self._set_compacting(False)
 
                     if was_soft_interrupt:
                         snapshot = self.completion_controller.terminate("ended", asyncio.get_running_loop().time())
@@ -3137,10 +3165,6 @@ class ClaudeCodeAgent(BaseAgent):
                         await self._refresh_waiting_label()
                     else:
                         self._waiting_label_active = False
-
-                elif self._is_compacting_status(msg):
-                    # CLI is compacting context — notify frontend to show "compacting" label
-                    await self._broadcast_process_label("compacting", ui_message("backend.claude.compacting"))
 
                 elif self.state != AgentState.ASSISTANT_TURN and self._is_turn_activity(msg):
                     # Enforce assistant state if real conversation traffic came
