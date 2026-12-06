@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import ContextMenu from '../ui/ContextMenu.vue'
 import { formatAttachmentSize } from '../../utils/composerAttachments'
 import { formatFullDateTime } from '../../utils/date'
+import { projectIconMimeFromName } from '../../utils/projectIconFile'
 
 const props = defineProps({
     visible: { type: Boolean, default: false },
@@ -21,6 +22,8 @@ const props = defineProps({
     createOnly: { type: Boolean, default: false },
     // Whether "Upload files…" is offered (the owning panel has an upload origin)
     canUpload: { type: Boolean, default: false },
+    // Whether "Use as project icon" is offered (single-project Files tab only)
+    canSetProjectIcon: { type: Boolean, default: false },
     // 'files' = Files tab (full file ops), 'git-index' = uncommitted changes, 'git-commit' = committed
     mode: { type: String, default: 'files' },
     // Git status of the node (only relevant in git-index mode)
@@ -35,7 +38,7 @@ const emit = defineEmits([
     'create-file', 'create-folder', 'upload-files', 'rename', 'move', 'delete',
     'copy-name', 'copy-relative-path', 'copy-full-path',
     'git-stage', 'git-unstage', 'git-discard',
-    'download', 'download-diff',
+    'download', 'download-diff', 'set-project-icon',
 ])
 
 const metaLabel = computed(() => {
@@ -93,6 +96,14 @@ const canDownloadDiff = computed(() => {
     if (props.mode === 'git-commit') return props.status === 'modified'
     return false
 })
+
+const canUseAsProjectIcon = computed(() =>
+    props.canSetProjectIcon
+    && isFilesMode.value
+    && !props.createOnly
+    && props.nodeType === 'file'
+    && !!projectIconMimeFromName(props.nodeName)
+)
 
 function handleSelect(value) {
     emit(value)
@@ -187,6 +198,15 @@ function handleSelect(value) {
             >
                 <wa-icon slot="icon" name="trash"></wa-icon>
                 {{ $t('common.actions.delete') }}
+            </wa-dropdown-item>
+            <wa-divider></wa-divider>
+        </template>
+
+        <!-- ═══ Project icon (image files, single-project Files tab) ═══ -->
+        <template v-if="canUseAsProjectIcon">
+            <wa-dropdown-item value="set-project-icon">
+                <wa-icon slot="icon" name="image"></wa-icon>
+                {{ $t('files.actions.useAsProjectIcon') }}
             </wa-dropdown-item>
             <wa-divider></wa-divider>
         </template>

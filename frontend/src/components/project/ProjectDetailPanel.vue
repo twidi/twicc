@@ -517,6 +517,7 @@ onBeforeUnmount(() => {
                     :route-file-path="activeTab === 'files' ? filesRouteFilePath : undefined"
                     :active="isActive && activeTab === 'files'"
                     :upload-origin="filesUploadOrigin"
+                    :can-set-project-icon="isSingleProjectMode"
                     @navigate="onFilesNavigate"
                 />
             </wa-tab-panel>

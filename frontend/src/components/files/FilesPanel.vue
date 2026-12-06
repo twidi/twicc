@@ -1,4 +1,5 @@
 <script setup>
+import { isProjectlessProjectId } from '../../utils/projectless.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { changeAffectsHtmlPage } from '../../inline-artifacts/fileRelevance.js'
 import { ref, computed, watch, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
@@ -77,6 +78,13 @@ const props = defineProps({
     externalRoots: {
         type: Array,
         default: null,
+    },
+    // Offer "Use as project icon" on image files. Only the single-project Files
+    // tab sets it (never a workspace or all-projects tab): the icon goes to
+    // `projectId`, the project owning the tab (a worktree, not its main repo).
+    canSetProjectIcon: {
+        type: Boolean,
+        default: false,
     },
     // Hide the "Root:" section of the options menu — for a single fixed root
     // (e.g. the Artifacts tab) the selector is pure noise.
@@ -1141,6 +1149,7 @@ defineExpose({ revealFile, setRootByPath, onArtifactFilesChanged, reloadAll })
                 :search-placeholder="artifactBookmarks.length ? $t('files.search.artifactsPlaceholder') : $t('files.search.placeholder')"
                 :commented-paths="commentedPaths"
                 enable-context-menu
+                :can-set-project-icon="canSetProjectIcon && !!projectId && !isProjectlessProjectId(projectId)"
                 :lazy-root="lazyRoot"
                 mode="files"
                 @file-select="handleFileSelect"

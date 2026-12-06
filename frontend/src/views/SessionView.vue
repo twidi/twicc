@@ -2651,6 +2651,7 @@ onBeforeUnmount(() => {
                         :is-draft="session?.draft === true"
                         :frame-elevated="filesFrameElevated"
                         :upload-origin="filesUploadOrigin"
+                        :can-set-project-icon="!isProjectlessSession(session)"
                         @navigate="onFilesNavigate"
                     />
                 </div>

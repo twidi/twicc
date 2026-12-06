@@ -47,6 +47,10 @@ import AppTooltip from '../ui/AppTooltip.vue'
 import GitStatusBadge from '../ui/GitStatusBadge.vue'
 import ArtifactBookmarkButton from '../artifacts/ArtifactBookmarkButton.vue'
 import { useDataStore } from '../../stores/data'
+import { toast } from '../../composables/useToast'
+import { localUiMessage } from '../../i18n/uiMessages.js'
+import { remoteUiMessage } from '../../i18n/remoteMessages.js'
+import { projectIconMimeFromName, PROJECT_ICON_MAX_BYTES } from '../../utils/projectIconFile'
 import { isRenderableArtifactPath } from '../../utils/artifactBookmark'
 import { useFocusRetry } from '../../composables/useFocusRetry'
 import { useUploadsStore } from '../../stores/uploads'
@@ -143,6 +147,11 @@ const props = defineProps({
         default: () => new Set(),
     },
     enableContextMenu: {
+        type: Boolean,
+        default: false,
+    },
+    // Offer "Use as project icon" on image files (see FilesPanel).
+    canSetProjectIcon: {
         type: Boolean,
         default: false,
     },
@@ -1183,6 +1192,54 @@ function handleDownload() {
     }))
 }
 
+/**
+ * Set the right-clicked image as the icon of the project owning this tab.
+ * The bytes come from the same authorized file endpoint as a download, then go
+ * through the project icon API like an upload from the edit dialog (the server
+ * normalizes and stores them). The target is always `projectId`: in a worktree's
+ * tab that is the worktree, even when the file sits in a main-repository root.
+ */
+async function handleSetProjectIcon() {
+    const { path, name } = contextMenu.value
+    const mime = projectIconMimeFromName(name)
+    const url = buildFileDownloadUrl({
+        filePath: path,
+        projectId: props.projectId,
+        apiPrefix: apiPrefix.value,
+        root: props.rootRestriction || props.rootPath,
+    })
+    if (!mime || !url || !props.projectId) return
+    try {
+        const fileResponse = await apiFetch(url)
+        if (!fileResponse.ok) throw new Error('read failed')
+        const blob = await fileResponse.blob()
+        if (blob.size > PROJECT_ICON_MAX_BYTES) {
+            toast.error(localUiMessage('files.projectIcon.tooLarge'))
+            return
+        }
+        const image = await new Promise((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result)
+            reader.onerror = () => reject(reader.error)
+            reader.readAsDataURL(new Blob([blob], { type: mime }))
+        })
+        const response = await apiFetch(`/api/projects/${props.projectId}/icon/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'set', image }),
+        })
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}))
+            toast.error(remoteUiMessage(data, data.error || localUiMessage('files.projectIcon.failed')))
+            return
+        }
+        dataStore.updateProject(await response.json())
+        toast.success(localUiMessage('files.projectIcon.success'))
+    } catch {
+        toast.error(localUiMessage('files.projectIcon.failed'))
+    }
+}
+
 /** Download the unified patch. Offered in git modes only (see the menu). */
 function handleDownloadDiff() {
     emit('download-diff', { path: computeRelativePath(contextMenu.value.path) })
@@ -1515,6 +1572,7 @@ defineExpose({
                 :size="contextMenu.size"
                 :mtime="contextMenu.mtime"
                 :can-upload="!!uploadOrigin"
+                :can-set-project-icon="canSetProjectIcon"
                 :mode="contextMenuMode"
                 :staged-status="contextMenu.stagedStatus"
                 :unstaged-status="contextMenu.unstagedStatus"
@@ -1534,6 +1592,7 @@ defineExpose({
                 @git-discard="handleGitDiscard"
                 @download="handleDownload"
                 @download-diff="handleDownloadDiff"
+                @set-project-icon="handleSetProjectIcon"
             />
             <input
                 ref="uploadInputRef"
