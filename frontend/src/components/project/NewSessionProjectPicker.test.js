@@ -27,7 +27,7 @@ function setup({ workspace = null, moveWorkspace = null, moveOptions = null, pro
         finishMoveAction, guardPendingMoveClick, focusWorktreeAction, canSelectParent, canCreateWorktree, isMove, sections, activeWorkspace,
         PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
     })`, {
-        useI18n: () => createAppI18n().global, computed, ref, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
+        useI18n: () => createAppI18n().global, computed, ref, onBeforeUnmount: () => {}, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
         PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
         defineOptions: () => {}, defineProps: () => ({ moveWorkspace, moveOptions }), defineEmits: () => (...args) => emitted.push(args),
         useDataStore: () => ({ getListableProjects: projects, getProject: id => worktrees.find(p => p.id === id), getWorktreesOf: id => worktrees.filter(p => !p.worktree_of || p.worktree_of === id),
