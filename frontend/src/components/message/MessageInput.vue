@@ -159,6 +159,9 @@ const session = computed(() => store.getSession(props.sessionId))
 const isDraft = computed(() => session.value?.draft === true)
 // A projectless session runs in its own folder: no ephemeral mode, folder trust.
 const isProjectless = computed(() => isProjectlessSession(session.value))
+// A projectless draft has no files yet (its folder is created at the first
+// send): no @ button, no @ trigger, no @ hint in the placeholder.
+const filePathsAvailable = computed(() => !(isProjectless.value && isDraft.value && !session.value?.projectless_folder))
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const providerIcon = computed(() => getProviderIcon(session.value?.provider))
 const asyncQuestionSnapshot = computed(() => session.value?.provider === 'codex'
@@ -587,7 +590,7 @@ const placeholderText = computed(() => {
         commandChars: (helpers?.getCommandActivationChars() ?? [])
             .filter(c => isShortcutEnabled(commandActivationShortcutId(c))),
         sendEnabled: isShortcutEnabled(SHORTCUT.SEND),
-        atEnabled: isShortcutEnabled(SHORTCUT.INSERT_FILE),
+        atEnabled: filePathsAvailable.value && isShortcutEnabled(SHORTCUT.INSERT_FILE),
         historyHintEnabled: isShortcutEnabled(SHORTCUT.HISTORY_START),
         isDraft: isDraft.value,
         isTouchDevice: settingsStore.isTouchDevice,
@@ -933,7 +936,7 @@ function onInput(event) {
         const cursorPos = inner?.selectionStart
 
         // Detect '@' to trigger file picker (only at start of text or after whitespace)
-        if (!filePickerRef.value?.isOpen && cursorPos > 0 && newText[cursorPos - 1] === '@' && isShortcutEnabled(SHORTCUT.INSERT_FILE)
+        if (!filePickerRef.value?.isOpen && cursorPos > 0 && newText[cursorPos - 1] === '@' && filePathsAvailable.value && isShortcutEnabled(SHORTCUT.INSERT_FILE)
             && (cursorPos === 1 || /\s/.test(newText[cursorPos - 2]))) {
             atCursorPosition.value = cursorPos  // right after the '@'
             fileMirroredLength.value = 0
@@ -2264,6 +2267,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             :show-history-button="!isDraft"
             :activation-chars="commandActivationChars"
             :can-open-command="messageText.length === 0"
+            :show-at-button="filePathsAvailable"
             @snippet-press="handleSnippetPress"
             @snippet-long-press="handleSnippetLongPress"
             @snippet-disabled-press="handleSnippetDisabledPress"

@@ -36,6 +36,11 @@ defineProps({
         type: Boolean,
         default: true,
     },
+    /** Whether to show the file-path (@) button (hidden when the session has no files yet). */
+    showAtButton: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const emit = defineEmits([
@@ -161,6 +166,7 @@ onBeforeUnmount(() => clearTimeout(longPressTimer))
             </template>
         </template>
         <button
+            v-if="showAtButton"
             class="snippet-btn at-btn"
             :title="$t('composer.files.insertPath')"
             @click="emit('open-at')"
