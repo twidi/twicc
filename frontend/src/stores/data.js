@@ -4387,7 +4387,7 @@ export const useDataStore = defineStore('data', {
                 if (vi.lineNum >= 0) break
             }
 
-            const turn = markMessageBlocks(visualItems)
+            const turn = markMessageBlocks(visualItems, { dockedActivity: settingsStore.isAnchorSentMessageEnabled })
             const lastTextRow = visualItems[turn.lastText]
 
             // While the agent works, the block-end is a live placeholder with no

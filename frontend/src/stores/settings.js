@@ -1604,13 +1604,15 @@ export function initSettings() {
     )
 
     // Turning the anchor-sent-message setting off ends every send anchor
-    // (docs/plans/2026-12-04-anchor-sent-message-design.md §B3).
+    // (docs/plans/2026-12-04-anchor-sent-message-design.md §B3). Both directions
+    // rebuild the visual items: the block flags depend on the docked live row.
     watch(
         () => store.anchoredChatScroll,
         async (enabled) => {
-            if (enabled) return
             const { useDataStore } = await import('./data')
-            useDataStore().clearAllSendAnchors()
+            const dataStore = useDataStore()
+            if (!enabled) dataStore.clearAllSendAnchors()
+            dataStore.recomputeAllVisualItems()
         }
     )
 }
