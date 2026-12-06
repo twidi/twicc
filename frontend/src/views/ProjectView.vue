@@ -2773,6 +2773,13 @@ function openPeerInbox() {
     background-color: var(--sidebar-row-selected-fill);
 }
 
+/* Dark: the selected-row fill above is too close to the menu surface. Use the lit
+   fill of the open sidebar row instead (same gradient as .sidebar-row--active in
+   styles/sidebar-rows.css). */
+html.wa-dark .project-selector :deep(.selector-row-current) {
+    background-image: linear-gradient(100deg, oklch(from var(--wa-color-brand-60) 0.46 0.1 h), oklch(from var(--wa-color-brand-60) 0.34 0.07 h / 0.7));
+}
+
 /* Archived workspace rows: dimmed so they read as de-emphasized vs active ones
    when "show archived workspaces" surfaces them (matches ProjectSelectorRow's
    archived project rows). */
