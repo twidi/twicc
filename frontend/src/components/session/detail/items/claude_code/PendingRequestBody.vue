@@ -26,6 +26,8 @@ import AppTooltip from '../../../../ui/AppTooltip.vue'
 import ElicitationFormBody from '../shared/ElicitationFormBody.vue'
 import ElicitationUrlBody from '../shared/ElicitationUrlBody.vue'
 import { getLanguageFromPath } from '../../../../../utils/languages'
+import { isProjectlessSession } from '../../../../../utils/projectless'
+import { useDataStore } from '../../../../../stores/data'
 import { canStealFocus } from '../../../../../utils/focusGuard'
 import { SHORTCUT } from '../../../../../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../../../../../utils/shortcutGate'
@@ -115,10 +117,6 @@ function formatModeLabel(mode) {
     return MODE_LABEL_KEYS[mode] ? t(MODE_LABEL_KEYS[mode]) : mode
 }
 
-// Per-option help text shown on a mode the trust floor makes unavailable
-// (untrusted project). Mirrors the agent-settings popover wording.
-const disabledModeReason = computed(() => t('session.approval.untrustedMode'))
-
 const props = defineProps({
     pendingRequest: {
         type: Object,
@@ -128,8 +126,8 @@ const props = defineProps({
         type: Boolean,
         default: false,
     },
-    // Declared even though unused locally: the shell passes session-id to every body,
-    // and our fragment-root template can't absorb it as a fallthrough attribute (Vue would warn).
+    // The shell passes session-id to every body. Used here for the trust wording
+    // of the disabled permission modes.
     sessionId: {
         type: String,
         required: true,
@@ -137,6 +135,14 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['submit'])
+
+// Per-option help text shown on a mode the trust floor makes unavailable
+// (untrusted project, or untrusted projectless session). Mirrors the
+// agent-settings popover wording.
+const dataStore = useDataStore()
+const disabledModeReason = computed(() => (isProjectlessSession(dataStore.getSession(props.sessionId))
+    ? t('agentSettings.summary.untrustedSessionUnavailable')
+    : t('session.approval.untrustedMode')))
 
 // ============================================================================
 // Button IDs (for tooltip anchoring)

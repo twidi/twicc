@@ -807,7 +807,10 @@ export class BaseProviderHelpers {
         if (field === 'permission_mode' && context?.untrusted) {
             const allowed = this.getUntrustedPermissionModes()
             if (allowed.length && !allowed.includes(choiceValue)) {
-                return i18n.global.t('agentSettings.summary.untrustedUnavailable')
+                // A projectless session carries its own trust: say "session", not "project".
+                return i18n.global.t(context.projectless
+                    ? 'agentSettings.summary.untrustedSessionUnavailable'
+                    : 'agentSettings.summary.untrustedUnavailable')
             }
         }
         return null
@@ -848,7 +851,9 @@ export class BaseProviderHelpers {
             && context?.clampedPermissionMode != null) {
             const label = this.getChoiceLabel('permission_mode', context.clampedPermissionMode)
                 ?? String(context.clampedPermissionMode)
-            return i18n.global.t('agentSettings.permission.clamped', { label })
+            return i18n.global.t(context.projectless
+                ? 'agentSettings.permission.clampedSession'
+                : 'agentSettings.permission.clamped', { label })
         }
         return null
     }

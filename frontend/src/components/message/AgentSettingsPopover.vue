@@ -15,6 +15,7 @@ import { presetSummaryParts, bundleSummaryParts } from '../../utils/presetFormat
 import { DEFAULT_SENTINEL } from '../../composables/useSessionAgentSettings'
 import { getProviderHelpers } from '../../providers'
 import { useDataStore } from '../../stores/data'
+import { isProjectlessSession } from '../../utils/projectless'
 import { useBenchmarkTaskStore } from '../../stores/benchmarkTask'
 import AgentSettingsPresetsDialog from '../app/AgentSettingsPresetsDialog.vue'
 import AgentSettingsSummaryView from './AgentSettingsSummaryView.vue'
@@ -194,6 +195,8 @@ const baseContext = computed(() => ({
     // the backend actually applies (base ``getDisplayedSelectValue`` +
     // ``getFieldHelpText``), mirroring the isContextMaxForced machinery.
     untrusted: sessionIsUntrusted.value,
+    // A projectless session's trust is its own: the trust texts say "session".
+    projectless: isProjectlessSession(props.session),
     permissionModeForced: isPermissionModeForced.value,
     clampedPermissionMode: clampedPermissionMode.value,
 }))
