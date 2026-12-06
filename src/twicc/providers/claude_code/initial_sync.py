@@ -29,7 +29,7 @@ import orjson
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType, Workflow
-from twicc.core.services.session_rehome import recorded_sidecar_exists
+from twicc.core.services.session_rehome import out_of_root_projectless_rows, recorded_sidecar_exists
 from twicc.providers.claude_code.move_checkpoint import restored_prefix_matches
 from twicc.providers.db_writer import (
     CreateSessionPayload,
@@ -41,7 +41,7 @@ from twicc.providers.db_writer import (
     UpdateSubagentPathPayload,
     UpsertWorkflowPayload,
 )
-from twicc.paths import claude_transcript_folder
+from twicc.paths import claude_transcript_folder, select_project_directory
 from twicc.projectless import (
     PROJECTLESS_PROJECT_ID,
     TranscriptMembership,
@@ -120,6 +120,8 @@ class FolderMoves(NamedTuple):
     moved_out: dict[str, frozenset[str]]
     foreign: dict[str, frozenset[str]]
     stale_without_folder: tuple[str, ...]
+    # Out-of-root projectless rows that stay in their transcript folder: re-homed there in place.
+    rehomed_in_place: tuple[str, ...] = ()
 
 
 def _continues_recorded_history(
@@ -149,7 +151,21 @@ def _continues_recorded_history(
     return eligible
 
 
-def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threading.Event | None = None) -> FolderMoves:
+def find_moved_sessions(
+    inventory: dict[str, dict[str, Path]],
+    stop_event: threading.Event | None = None,
+    rehomed: dict[str, str] | None = None,
+) -> FolderMoves:
+    """Find the root rows whose transcript moved to another folder while TwiCC was stopped.
+
+    ``rehomed`` maps each projectless row whose session folder is outside the
+    current root (:func:`out_of_root_projectless_rows`) to its transcript
+    folder. Such a row counts as a row of that folder: it moves like any
+    other row, else it is re-homed there in place (``rehomed_in_place``).
+    Until the DB writer applies the re-home, the row is still in the
+    projectless project, so it is also in ``moved_out`` of that project.
+    """
+    rehomed = rehomed or {}
     locations = defaultdict(list)
     for folder, files in inventory.items():
         for session_id in files:
@@ -161,10 +177,15 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threa
     moved_out = defaultdict(set)
     stale_without_folder = []
     foreign = defaultdict(set)
+    rehomed_in_place = []
     roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
     for session_id, recorded_path, old_folder, offset, last_line, stale in roots.values_list(
         "id", "file_path", "project_id", "last_offset", "last_line", "stale",
     ).iterator():
+        recorded_folder = rehomed.get(session_id)
+        if recorded_folder is not None:
+            moved_out[PROJECTLESS_PROJECT_ID].add(session_id)
+            old_folder = recorded_folder
         folders = locations.get(session_id, ())
         if len(folders) == 1 and folders[0] != old_folder and not (projects_dir / recorded_path).exists():
             folder = folders[0]
@@ -175,6 +196,9 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threa
                 moved_in[folder].add(session_id)
                 moved_out[old_folder].add(session_id)
                 continue
+        if recorded_folder is not None:
+            rehomed_in_place.append(session_id)
+            moved_in[recorded_folder].add(session_id)
         # A missing source folder has no per-project stale pass.
         if not stale and old_folder not in inventory and not (projects_dir / recorded_path).exists():
             stale_without_folder.append(session_id)
@@ -188,6 +212,7 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threa
         {folder: frozenset(ids) for folder, ids in moved_out.items()},
         {folder: frozenset(ids) for folder, ids in foreign.items()},
         tuple(stale_without_folder),
+        tuple(rehomed_in_place),
     )
 
 
@@ -211,15 +236,22 @@ class _RecordedRoot(NamedTuple):
 _ROOT_QUERY_CHUNK = 500
 
 
-def _recorded_roots(session_ids: set[str]) -> dict[str, _RecordedRoot]:
-    """Load the Claude Code root rows of ``session_ids``, whatever their project."""
+def _recorded_roots(session_ids: set[str], rehomed: dict[str, str]) -> dict[str, _RecordedRoot]:
+    """Load the Claude Code root rows of ``session_ids``, whatever their project.
+
+    A row of ``rehomed`` (see :func:`find_moved_sessions`) reads as a row of its
+    transcript folder, with no session folder.
+    """
     roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
     recorded = {}
     for chunk in itertools.batched(sorted(session_ids), _ROOT_QUERY_CHUNK):
         for session_id, *fields in roots.filter(id__in=chunk).values_list(
             "id", "project_id", "file_path", "projectless_folder", "last_offset", "last_line",
         ):
-            recorded[session_id] = _RecordedRoot(*fields)
+            row = _RecordedRoot(*fields)
+            if session_id in rehomed:
+                row = row._replace(project_id=rehomed[session_id], projectless_folder=None)
+            recorded[session_id] = row
     return recorded
 
 
@@ -235,6 +267,7 @@ def _membership(transcript: Path) -> TranscriptMembership:
 def remap_projectless_inventory(
     inventory: dict[str, dict[str, Path]],
     stop_event: threading.Event | None = None,
+    rehomed: dict[str, str] | None = None,
 ) -> ProjectlessRemap:
     """Group the transcripts of session folders under the projectless key.
 
@@ -247,8 +280,14 @@ def remap_projectless_inventory(
     - not known yet (no cwd line, or unreadable) and no row: the file leaves
       the inventory, so boot creates no row for it (the live watcher creates
       the row at the first event with a cwd);
-    - not known yet and a row: the file stays (the move and foreign rules of
-      :func:`find_moved_sessions` decide).
+    - not known yet and a projectless row: the file leaves the inventory too,
+      so the row never leaves projectless on an unknown membership (the live
+      watcher moves it at the first event with a cwd);
+    - not known yet and another row: the file stays (the move and foreign
+      rules of :func:`find_moved_sessions` decide).
+
+    ``rehomed`` is the map of :func:`find_moved_sessions`: these rows read as
+    rows of their transcript folder.
 
     A file whose row has its recorded file elsewhere in the inventory is a copy:
     it stays under its folder key with no read, where the foreign rule skips
@@ -270,7 +309,7 @@ def remap_projectless_inventory(
         return ProjectlessRemap(inventory, {}, ())
 
     projects_dir = claude_projects_dir()
-    rows = _recorded_roots({session_id for name in candidates for session_id in inventory[name]})
+    rows = _recorded_roots({session_id for name in candidates for session_id in inventory[name]}, rehomed or {})
     remapped = dict(inventory)
     for name in candidates:
         remapped[name] = dict(inventory[name])
@@ -304,7 +343,7 @@ def remap_projectless_inventory(
             membership = _membership(path)
             if membership.folder is not None:
                 claims[session_id].append((relative_path, name, path, membership.folder))
-            elif not membership.known and row is None:
+            elif not membership.known and (row is None or is_projectless(row.project_id)):
                 del remapped[name][session_id]
 
     path_updates = []
@@ -851,9 +890,19 @@ def sync_all(
             stats["inventory_complete"] = 0
             return stats
         inventory[folder] = scan_sessions(folder)
+    # A projectless row whose session folder is outside the current root (the
+    # data dir moved, or a worktree copied the main database) goes back to the
+    # project of its transcript folder.
+    out_of_root = out_of_root_projectless_rows(Provider.CLAUDE_CODE)
+    rehomed = {row.session_id: claude_transcript_folder(row.file_path) for row in out_of_root}
+    # TwiCC launches a projectless session at its folder: the folder usually names the transcript folder.
+    directories = {
+        row.session_id: select_project_directory(rehomed[row.session_id], row.cwd, row.projectless_folder)
+        for row in out_of_root
+    }
     # The transcripts of session folders go under the projectless key, which
     # is then synced like a folder.
-    remap = remap_projectless_inventory(inventory, stop_event)
+    remap = remap_projectless_inventory(inventory, stop_event, rehomed)
     if stop_event is not None and stop_event.is_set():
         stats["inventory_complete"] = 0
         return stats
@@ -864,7 +913,11 @@ def sync_all(
         ))
     # The sidecars of a session that changed session folder follow its re-home.
     followed = frozenset(session_id for session_id, _, _ in remap.path_updates)
-    moves = find_moved_sessions(inventory, stop_event)
+    moves = find_moved_sessions(inventory, stop_event, rehomed)
+    for session_id in moves.rehomed_in_place:
+        sync_queue.put(RehomeSessionPayload(
+            Provider.CLAUDE_CODE, session_id, rehomed[session_id], None, directory=directories[session_id],
+        ))
     for move in moves.moved:
         sync_queue.put(RehomeSessionPayload(
             Provider.CLAUDE_CODE, move.session_id, move.new_project_id, move.new_file_path,

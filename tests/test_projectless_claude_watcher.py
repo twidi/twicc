@@ -8,6 +8,7 @@ the same name): the stated cwd decides. Design:
 docs/plans/2026-12-05-projectless-sessions-design.md. No test starts Codex: the
 autouse fixture replaces the Codex wrappers of ``twicc.core.services.trust``.
 """
+import os
 import queue
 from unittest.mock import AsyncMock, Mock
 
@@ -401,6 +402,55 @@ async def test_rename_before_relocated_line(watcher):
     assert (session.project_id, session.projectless_folder, session.file_path) == (
         PL, folder("def456"), f"{transcript_folder(folder('def456'))}/s.jsonl")
     assert await ProjectlessFolder.objects.filter(path=folder("def456")).aexists()
+    assert await moves() == 0
+
+
+async def test_rename_into_lookalike_before_relocated_line(watcher):
+    """A move into ``<data_dir>/projectless-x`` seen before its ``relocated`` line leaves projectless after it."""
+    lookalike = f"{os.path.dirname(projectless_root())}/projectless-x"
+    name = transcript_folder(lookalike)
+    assert projectless.claude_folder_may_be_projectless(name)
+    source = await projectless_root_row(watcher, folder("abc123"))
+    destination = transcript(watcher, lookalike)
+    rename(source, destination)
+    await event(watcher, destination, Change.added)
+
+    # The transcript still states the session folder.
+    session = await row()
+    assert (session.project_id, session.projectless_folder, session.file_path) == (
+        PL, folder("abc123"), f"{name}/s.jsonl")
+
+    relocate(destination, lookalike)
+    await event(watcher, destination)
+
+    session = await row()
+    assert (session.project_id, session.projectless_folder, session.file_path) == (name, None, f"{name}/s.jsonl")
+    assert (await Project.objects.aget(pk=name)).directory == lookalike
+    assert await moves() == 1
+
+
+async def test_unknown_membership_keeps_a_projectless_row(watcher):
+    """A projectless row never leaves projectless on a moved transcript that states no cwd."""
+    source = await projectless_root_row(watcher, folder("abc123"))
+    destination = transcript(watcher, folder("def456"))
+    source.unlink()
+    # Long enough to continue the recorded history.
+    for _ in range(3):
+        header(destination)
+    assert destination.stat().st_size >= (await row()).last_offset
+    await event(watcher, destination, Change.added)
+
+    session = await row()
+    assert (session.project_id, session.projectless_folder, session.file_path) == (
+        PL, folder("abc123"), f"{transcript_folder(folder('abc123'))}/s.jsonl")
+    assert not await Project.objects.filter(pk=transcript_folder(folder("def456"))).aexists()
+
+    user(destination, folder("def456"))
+    await event(watcher, destination)
+
+    session = await row()
+    assert (session.project_id, session.projectless_folder, session.file_path) == (
+        PL, folder("def456"), f"{transcript_folder(folder('def456'))}/s.jsonl")
     assert await moves() == 0
 
 

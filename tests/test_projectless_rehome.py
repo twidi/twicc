@@ -199,6 +199,22 @@ def test_ordinary_same_project_is_a_no_op(setup):
     assert take_pending_rehomes() == []
 
 
+def test_rehome_into_projectless_without_folder_is_refused(setup, monkeypatch):
+    """No path heals a projectless row with no session folder: the re-home is refused."""
+    # A mock logger: an earlier test of the suite can stop log propagation, which empties caplog.
+    logger = Mock()
+    monkeypatch.setattr(session_rehome, "logger", logger)
+    assert rehome_session_sync("s", PL, new_file_path="other/s.jsonl") is None
+
+    root = row("s")
+    assert (root.project_id, root.projectless_folder, root.file_path) == ("a", None, "a/s.jsonl")
+    assert row("sub").project_id == "a"
+    assert moves() == 0
+    assert take_pending_rehomes() == []
+    logger.error.assert_called_once()
+    assert "no session folder" in logger.error.call_args.args[0]
+
+
 def test_writer_payload_carries_folder(setup):
     path = folder("abc123")
     transcript = transcript_folder(path)
@@ -256,6 +272,8 @@ def test_effects_between_folders(effects):
     run(PL, PL)
     effects.update.assert_called_once_with("s", PL, folder("abc123"))
     assert effects.calls == ["update", "session_updated"]
+    # The subagent rows changed path and folder too: their open views refresh.
+    subagents_signal.note_subagent_changed.assert_called_once_with("sub")
     effects.state.assert_awaited_once_with("s")
     effects.stop.assert_not_awaited()
     effects.reindex.assert_not_awaited()

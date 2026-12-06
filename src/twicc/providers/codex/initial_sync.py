@@ -26,12 +26,13 @@ import orjson
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
-from twicc.projectless import is_projectless, project_id_for_cwd, session_folder_of
+from twicc.projectless import folder_outside_root, is_projectless, project_id_for_cwd, session_folder_of
 from twicc.projects import compute_project_stale
 from twicc.provider_homes import codex_sessions_dir
 from twicc.providers.db_writer import (
     CreateSessionPayload,
     DeleteSessionsPayload,
+    RehomeSessionPayload,
     UpdateProjectMetadataPayload,
     UpdateSessionPayload,
 )
@@ -652,6 +653,33 @@ def sync_project(
     return stats
 
 
+def _rehome_out_of_root_rows(db_sessions_by_id: dict[str, Session], sync_queue: BackpressureSyncQueue) -> None:
+    """Give each projectless row whose session folder is outside the current root its project back.
+
+    The data dir moved, or a development worktree copied the main database
+    (spec §6.1, §6.2). The row follows its cwd, as its next line would do
+    (``CodexSessionCompute.detect_project_change``). The rows are already
+    loaded: no query. The in-memory row takes the new project at once, so this
+    run syncs it with that project while the DB writer applies the queued
+    re-home first.
+    """
+    for session in db_sessions_by_id.values():
+        if (session.type != SessionType.SESSION or not is_projectless(session.project_id)
+                or not folder_outside_root(session.projectless_folder)):
+            continue
+        cwd = session.cwd or session.projectless_folder
+        project_id = project_id_for_cwd(cwd)
+        if is_projectless(project_id):
+            # The cwd is in a session folder of the current root: the row only changes folder.
+            sync_queue.put(RehomeSessionPayload(
+                Provider.CODEX, session.id, project_id, None, projectless_folder=session_folder_of(cwd),
+            ))
+            continue
+        sync_queue.put(RehomeSessionPayload(Provider.CODEX, session.id, project_id, None, directory=cwd))
+        session.project_id = project_id
+        session.projectless_folder = None
+
+
 def sync_all(
     sync_queue: queue.Queue,
     on_project_start: Callable[[str, int, int], None] | None = None,
@@ -748,6 +776,7 @@ def sync_all(
         str(logical_rollout_path(Path(path))): session for path, session in db_sessions_by_path.items()
     }
     db_sessions_by_id = {session.id: session for session in db_sessions_by_path.values()}
+    _rehome_out_of_root_rows(db_sessions_by_id, sync_queue)
     new_by_project: dict[str, list[_NewEntry]] = {}
     existing_by_project: dict[str, list[_ExistingEntry]] = {}
 

@@ -35,7 +35,7 @@ from twicc.core.models import (
     SessionType,
     ToolResultLink,
 )
-from twicc.paths import claude_transcript_folder, get_artifacts_dir
+from twicc.paths import claude_transcript_folder, cwd_encodes_to_project, get_artifacts_dir
 from twicc.projectless import (
     PROJECTLESS_PROJECT_ID,
     claude_folder_may_be_projectless,
@@ -2596,21 +2596,32 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         return formatted
 
     def detect_stated_cwd_change(self, session: Session, stated_cwd: str | None) -> str | None:
-        """Follow a stated cwd into a session folder: the project of a ``relocated`` line.
+        """Follow a stated cwd into or out of a session folder: the project of a ``relocated`` line.
 
         Only for a root row that is projectless or whose transcript folder can hold
         projectless transcripts. It repairs what the watcher cannot see: a rename processed
-        before its ``relocated`` line, and a ``relocated`` line with no rename. One-way: a
-        stated cwd outside the projectless root moves nothing (the project follows the
-        transcript folder). A projectless row that changes session folder stays in its
-        project: the re-home records no move and this returns None.
+        before its ``relocated`` line, and a ``relocated`` line with no rename. A stated cwd
+        outside the projectless root moves a projectless row to the project of its
+        transcript folder, only when that folder is the one of the stated cwd (a move into a
+        lookalike directory such as ``<data_dir>/projectless-x``). Otherwise it moves
+        nothing: the project follows the transcript folder. A projectless row that changes
+        session folder stays in its project: the re-home records no move and this returns
+        None.
         """
         if session.type != SessionType.SESSION:
             return None
         in_projectless = is_projectless(session.project_id)
-        if not (in_projectless or claude_folder_may_be_projectless(claude_transcript_folder(session.file_path))):
+        transcript_folder = claude_transcript_folder(session.file_path)
+        if not (in_projectless or claude_folder_may_be_projectless(transcript_folder)):
             return None
         folder = session_folder_of(stated_cwd)
+        if folder is None and in_projectless and stated_cwd and cwd_encodes_to_project(stated_cwd, transcript_folder):
+            from twicc.core.services.session_rehome import rehome_session_sync
+
+            if rehome_session_sync(session.id, transcript_folder, directory=stated_cwd) is None:
+                return None
+            session.projectless_folder = None
+            return transcript_folder
         if folder is None or (in_projectless and folder == session.projectless_folder):
             return None
         from twicc.core.services.session_rehome import rehome_session_sync

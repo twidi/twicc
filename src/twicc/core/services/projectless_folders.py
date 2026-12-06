@@ -34,7 +34,13 @@ from twicc.core.models import ProjectlessFolder, Session, SessionType
 from twicc.core.services import trust
 from twicc.core.ui_messages import ui_message_text
 from twicc.paths import project_id_for_move
-from twicc.projectless import is_projectless, new_folder_name, projectless_root, session_folder_of
+from twicc.projectless import (
+    PROJECTLESS_PROJECT_ID,
+    is_projectless,
+    new_folder_name,
+    projectless_root,
+    session_folder_of,
+)
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.db_writer import run_under_db_write_lock
 
@@ -95,8 +101,10 @@ def folder_trusted(path: str | None) -> bool:
 
 def folder_session_count(path: str) -> int:
     """Return the number of root sessions (no subagents) that run in a session folder."""
+    # The project filter lets the query use the project index: the folder column has none.
     return Session.objects.filter(
-        projectless_folder=path, type=SessionType.SESSION, parent_session__isnull=True,
+        project_id=PROJECTLESS_PROJECT_ID, projectless_folder=path,
+        type=SessionType.SESSION, parent_session__isnull=True,
     ).count()
 
 

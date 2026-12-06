@@ -12,6 +12,8 @@ fetch is synchronous in some call sites and asynchronous in others.
 
 import os
 
+from twicc.projectless import is_projectless
+
 
 def _norm(path):
     return os.path.normpath(path) if path else None
@@ -22,7 +24,7 @@ def allowed_base_dirs(project, session=None, parent=None):
 
     Order (worktree first, main repo last):
       1. ``project.git_root`` (else ``project.directory``)
-      2. ``session.projectless_folder`` (when set), ``session.cwd``,
+      2. ``session.projectless_folder`` (projectless project only), ``session.cwd``,
          ``session.git_directory`` (when a session is given)
       3. ``parent.git_root``, ``parent.directory`` (when the project is a worktree)
     """
@@ -38,7 +40,8 @@ def allowed_base_dirs(project, session=None, parent=None):
     elif project.directory:
         add(project.directory)
     if session:
-        add(session.projectless_folder)
+        if is_projectless(project.id):
+            add(session.projectless_folder)
         add(session.cwd)
         add(session.git_directory)
     if parent:

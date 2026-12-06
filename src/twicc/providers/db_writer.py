@@ -155,8 +155,9 @@ class RehomeSessionPayload(NamedTuple):
     provider: Provider
     session_id: str
     new_project_id: str
-    new_file_path: str
+    new_file_path: str | None  # None: the transcript path does not change
     projectless_folder: str | None = None  # the session folder, for the projectless destination
+    directory: str | None = None  # the destination project directory, when the producer knows it
 
 
 class UpdateSubagentPathPayload(NamedTuple):
@@ -3271,7 +3272,7 @@ def _apply_rehome_session_payload(msg: RehomeSessionPayload) -> None:
     from twicc.core.services.session_rehome import rehome_session_sync
 
     rehome_session_sync(msg.session_id, msg.new_project_id, new_file_path=msg.new_file_path,
-                        projectless_folder=msg.projectless_folder)
+                        directory=msg.directory, projectless_folder=msg.projectless_folder)
 
 
 def _apply_update_subagent_path_payload(msg: UpdateSubagentPathPayload) -> None:

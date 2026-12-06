@@ -33,6 +33,7 @@ from twicc.projects import ensure_projectless_project_sync
 from twicc.providers import db_writer
 from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
 from twicc.providers.helpers import AgentSettings
+from twicc.roots import allowed_base_dirs
 from twicc.terminal import get_terminal_cwd
 
 # The sessions are dated 2026-12-05: freeze the clock one day later so the content storage sees hot sessions.
@@ -412,6 +413,16 @@ def test_file_tree_allows_folder(session, folder, tmp_path):
     Session.objects.create(id="other", project_id="-other", provider=Provider.CLAUDE_CODE, file_path="o.jsonl")
     _, _, error = validate_path("-other", inside, "other")
     assert error is not None and error.status_code == 403
+
+
+def test_base_dirs_take_the_folder_of_a_projectless_row_only(session, folder):
+    """Only a row of the projectless project gives its session folder as a file root."""
+    projectless_row = Session.objects.get(pk=SESSION_ID)
+    assert folder in allowed_base_dirs(projectless_row.project, projectless_row)
+
+    other = Project(id="-srv-a", directory="/srv/a")
+    stray = Session(id="stray", project=other, projectless_folder=folder, cwd="/srv/a")
+    assert allowed_base_dirs(other, stray) == ["/srv/a"]
 
 
 def test_context_block_names_folder(session, folder):

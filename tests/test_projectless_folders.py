@@ -336,6 +336,24 @@ def test_frozen_at_creation():
     assert folders.folder_trusted(path) is False
 
 
+def test_folder_session_count_reads_the_projectless_project(django_assert_num_queries):
+    """Root sessions of the projectless project only, through the project filter (no folder index)."""
+    path = f"{projectless_root()}/abc123"
+    project = ensure_projectless_project_sync()
+    Project.objects.create(id="-srv-a", directory="/srv/a")
+    Session.objects.create(id="s1", project=project, provider=Provider.CODEX, file_path="1.jsonl",
+                           projectless_folder=path)
+    Session.objects.create(id="s2", project=project, provider=Provider.CODEX, file_path="2.jsonl",
+                           projectless_folder=path, type=SessionType.SUBAGENT, parent_session_id="s1")
+    # A row of another project never keeps a folder; the count ignores one anyway.
+    Session.objects.create(id="s3", project_id="-srv-a", provider=Provider.CODEX, file_path="3.jsonl",
+                           projectless_folder=path)
+
+    with django_assert_num_queries(1) as queries:
+        assert folders.folder_session_count(path) == 1
+    assert '"project_id" = ' in queries.captured_queries[0]["sql"]
+
+
 def test_unknown_folder_uses_setting():
     path = f"{projectless_root()}/abc123"
     assert folders.folder_trusted(path) is False

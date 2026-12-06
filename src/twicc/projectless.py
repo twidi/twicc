@@ -116,6 +116,16 @@ def session_folder_of(path: str | None) -> str | None:
     return prefix + first_segment
 
 
+def folder_outside_root(folder: str | None) -> bool:
+    """Return whether a recorded session folder is no longer under the current root.
+
+    True for the folder of a row written with another data dir: the data dir
+    moved, or a development worktree copied the main database (spec §6.1,
+    §6.2). False for no folder. No file system call.
+    """
+    return folder is not None and session_folder_of(folder) is None
+
+
 def project_id_for_cwd(cwd: str) -> str:
     """Return the project id of a working directory, projectless included."""
     if session_folder_of(cwd) is not None:

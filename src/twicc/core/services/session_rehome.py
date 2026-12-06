@@ -15,7 +15,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineEvent
 from twicc.core.services.session_timeline import set_session_project_override
 from twicc.paths import cwd_encodes_to_project
-from twicc.projectless import is_projectless
+from twicc.projectless import PROJECTLESS_PROJECT_ID, folder_outside_root, is_projectless
 from twicc.projects import ensure_project_directory, register_project_db_only, update_project_metadata
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
@@ -36,6 +36,31 @@ class RehomeOutcome(NamedTuple):
 
 
 _pending_rehomes: deque[RehomeOutcome] = deque()
+
+
+class OutOfRootRow(NamedTuple):
+    """A root row of the projectless project whose session folder is outside the current root."""
+
+    session_id: str
+    file_path: str
+    cwd: str | None  # the last cwd of the transcript
+    projectless_folder: str
+
+
+def out_of_root_projectless_rows(provider: str) -> list[OutOfRootRow]:
+    """Return the root rows of the projectless project whose session folder is outside the current root.
+
+    They come from another data directory: the data directory moved, or a
+    development worktree copied the main database (spec §6.1, §6.2). Their
+    folder no longer matches the membership rule, so the boot sync gives each
+    one back to an ordinary project. One query on the projectless project.
+    """
+    rows = Session.objects.filter(project_id=PROJECTLESS_PROJECT_ID, provider=provider, type=SessionType.SESSION)
+    return [
+        OutOfRootRow(*row)
+        for row in rows.values_list("id", "file_path", "cwd", "projectless_folder")
+        if folder_outside_root(row[3])
+    ]
 
 
 def has_pending_rehome() -> bool:
@@ -138,7 +163,8 @@ def rehome_session_sync(session_id: str, new_project_id: str, *, new_file_path: 
     ``directory`` is ignored. Any other destination clears the folder. A
     projectless session that changes session folder stays in its project:
     see :func:`_move_between_folders`; it returns None like every other
-    same-project call.
+    same-project call. A projectless destination with no session folder is
+    refused (logged, returns None).
     """
     from twicc.providers.compute_base import BaseSessionCompute
 
@@ -151,6 +177,10 @@ def rehome_session_sync(session_id: str, new_project_id: str, *, new_file_path: 
         return None
 
     into_projectless = is_projectless(new_project_id)
+    if into_projectless and projectless_folder is None:
+        # No path heals a projectless row with no session folder, and it cannot receive a message.
+        logger.error("Refusing to re-home session %s into the projectless project with no session folder", session_id)
+        return None
     if not into_projectless:
         projectless_folder = None
     old_project_id = root.project_id
@@ -308,6 +338,9 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
             result = registry.update_rehomed_agent(sid, new_id, agent_cwd)
         with _effect(sid, "broadcast session"):
             await broadcast_session_row(sid)
+        for child in outcome.subagent_ids:
+            with _effect(sid, "announce subagent"):
+                note_subagent_changed(child)
         await _settle_rehomed_agent(registry, outcome, result, agent_cwd)
         return
 

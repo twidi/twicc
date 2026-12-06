@@ -94,9 +94,12 @@ def boot_sync():
         db_writer.CreateSessionPayload: db_writer._apply_create_session_payload,
         db_writer.UpdateSessionPayload: db_writer._apply_update_session_payload,
         db_writer.UpdateProjectMetadataPayload: db_writer._apply_update_project_metadata_payload,
+        db_writer.RehomeSessionPayload: db_writer._apply_rehome_session_payload,
     }
-    for payload in messages.queue:
+    payloads = list(messages.queue)
+    for payload in payloads:
         handlers[type(payload)](payload)
+    return payloads
 
 
 # --- watcher -----------------------------------------------------------------
@@ -193,6 +196,34 @@ def test_subagent_shares_folder(provider_home):
     child = Session.objects.get(pk=CHILD_ID)
     assert (child.type, child.parent_session_id) == (SessionType.SUBAGENT, ROOT_ID)
     assert (child.project_id, child.projectless_folder) == (PL, folder("abc123"))
+
+
+@pytest.mark.django_db
+def test_boot_gives_rows_of_another_root_back_to_their_project(provider_home):
+    """Spec §6.1/§6.2: a session folder outside the current root becomes an ordinary project."""
+    old_folder = "/srv/old-data/projectless/abc123"
+    ordinary = path_to_project_id(old_folder)
+    path = rollout(provider_home, ROOT_ID, old_folder)
+    boot_sync()
+    # The database of another data dir: the row is projectless, its folder under that dir's root.
+    Session.objects.filter(pk=ROOT_ID).update(
+        project=ensure_projectless_project_sync(), projectless_folder=old_folder, cwd=old_folder,
+    )
+    Project.objects.filter(pk=ordinary).delete()
+    with path.open("ab") as stream:
+        stream.write(orjson.dumps(user_line(ROOT_ID, "Again")) + b"\n")
+
+    payloads = boot_sync()
+
+    session = Session.objects.get(pk=ROOT_ID)
+    assert (session.project_id, session.projectless_folder, session.last_line) == (ordinary, None, 3)
+    assert Project.objects.get(pk=ordinary).directory == old_folder
+    rehomes = [p for p in payloads if isinstance(p, db_writer.RehomeSessionPayload)]
+    assert [(p.session_id, p.new_project_id, p.new_file_path) for p in rehomes] == [(ROOT_ID, ordinary, None)]
+
+    # The next boot has nothing to re-home.
+    payloads = boot_sync()
+    assert not any(isinstance(p, db_writer.RehomeSessionPayload) for p in payloads)
 
 
 # --- re-home detection -------------------------------------------------------

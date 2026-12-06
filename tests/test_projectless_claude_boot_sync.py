@@ -33,6 +33,7 @@ from twicc.core.services import projectless_folders, trust
 from twicc.core.services.session_rehome import take_pending_rehomes
 from twicc.paths import project_id_for_move
 from twicc.projectless import PROJECTLESS_PROJECT_ID, claude_folder_may_be_projectless, projectless_root
+from twicc.projects import ensure_projectless_project_sync
 from twicc.providers import db_writer
 from twicc.providers.claude_code import initial_sync
 
@@ -433,3 +434,95 @@ def test_boot_stale_when_file_gone(projects, both):
     sync()
     assert Session.objects.get(pk="s1").stale
     assert Session.objects.get(pk="s2").stale is both
+
+
+# --- rows of another data dir --------------------------------------------------------
+
+
+OLD_FOLDER = "/srv/old-data/projectless/abc123"
+
+
+def copied_projectless_row(slot):
+    """Make the ordinary row ``s`` look like a row of a database copied from another data dir.
+
+    The row and its subagent take the projectless project and a session folder
+    under the other data dir's projectless root; the ordinary project row is
+    gone, as in a database that never saw it.
+    """
+    project = ensure_projectless_project_sync()
+    Session.objects.filter(pk__in=["s", "a1"]).update(project=project, projectless_folder=OLD_FOLDER)
+    Project.objects.filter(pk=slot).delete()
+
+
+def test_boot_gives_rows_of_another_root_back_to_their_folder(projects):
+    """Spec §6.1/§6.2: a session folder outside the current root becomes an ordinary project."""
+    path = transcript(projects, OLD_FOLDER)
+    user(path, OLD_FOLDER)
+    write(path.parent / "s" / "subagents" / "agent-a1.jsonl", {"type": "user", "message": {"role": "user", "content": "x"}})
+    slot = transcript_folder(OLD_FOLDER)
+    assert not claude_folder_may_be_projectless(slot)
+    sync()
+    copied_projectless_row(slot)
+    # A line written while TwiCC was stopped.
+    user(path, OLD_FOLDER)
+
+    stats, payloads = sync()
+
+    assert rows() == {
+        "s": (slot, relative(projects, path), None, False),
+        "a1": (slot, f"{slot}/s/subagents/agent-a1.jsonl", None, False),
+    }
+    assert stats["items_added"] == 1
+    assert Session.objects.get(pk="s").last_line == 2
+    assert Project.objects.get(pk=slot).directory == OLD_FOLDER
+    assert moves() == 1
+    rehomes = [p for p in payloads if isinstance(p, db_writer.RehomeSessionPayload)]
+    assert [(p.session_id, p.new_project_id, p.new_file_path) for p in rehomes] == [("s", slot, None)]
+
+    # The next boot has nothing to re-home.
+    _, payloads = sync()
+    assert not any(isinstance(p, db_writer.RehomeSessionPayload) for p in payloads)
+    assert rows()["s"] == (slot, relative(projects, path), None, False)
+
+
+def test_boot_row_of_another_root_moved_while_stopped(projects):
+    """A row of another data dir whose transcript moved to a project goes there directly."""
+    path = transcript(projects, OLD_FOLDER)
+    user(path, OLD_FOLDER)
+    slot = transcript_folder(OLD_FOLDER)
+    sync()
+    copied_projectless_row(slot)
+
+    (projects / "b").mkdir()
+    new = projects / "b" / "s.jsonl"
+    path.rename(new)
+    relocate(new, "/srv/b")
+    _, payloads = sync()
+
+    assert rows()["s"] == ("b", "b/s.jsonl", None, False)
+    rehomes = [p for p in payloads if isinstance(p, db_writer.RehomeSessionPayload)]
+    assert [(p.session_id, p.new_project_id) for p in rehomes] == [("s", "b")]
+    assert not Project.objects.filter(pk=slot).exists()
+
+
+# --- unknown membership ----------------------------------------------------------
+
+
+def test_boot_unknown_membership_keeps_a_projectless_row(projects):
+    """A projectless row never leaves projectless on a moved transcript that states no cwd."""
+    old = transcript(projects, folder("abc123"))
+    user(old, folder("abc123"))
+    sync()
+
+    new = transcript(projects, folder("def456"))
+    old.unlink()
+    # Long enough to continue the recorded history.
+    for _ in range(3):
+        header(new)
+    assert new.stat().st_size >= Session.objects.get(pk="s").last_offset
+    _, payloads = sync()
+
+    session = Session.objects.get(pk="s")
+    assert (session.project_id, session.projectless_folder) == (PL, folder("abc123"))
+    assert not Project.objects.filter(pk=transcript_folder(folder("def456"))).exists()
+    assert not any(isinstance(p, db_writer.RehomeSessionPayload) for p in payloads)

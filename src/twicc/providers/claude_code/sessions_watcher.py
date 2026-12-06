@@ -494,17 +494,19 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             ):
                 self._relocations[path] = "copy"
             elif relocated:
-                self._relocations[path] = await self._move_membership(path, parsed)
+                self._relocations[path] = await self._move_membership(path, parsed, project_id)
                 if self._relocations[path] == "move":
                     self._replaced_paths.discard(path)
         return session
 
-    async def _move_membership(self, path: Path, parsed: ParsedSessionFile) -> str:
+    async def _move_membership(self, path: Path, parsed: ParsedSessionFile, project_id: str) -> str:
         """Resolve the projectless membership of a transcript accepted as moved to ``path``.
 
-        Returns the relocation to apply: ``"move"``, or ``"copy"`` (skip this event) when the
-        transcript cannot be read, so an I/O error never re-homes the session. A transcript
-        that states no cwd is not projectless.
+        ``project_id`` is the row's project. Returns the relocation to apply: ``"move"``, or
+        ``"copy"`` (skip this event) when the transcript cannot be read, so an I/O error never
+        re-homes the session. A transcript that states no cwd is not projectless, but a
+        projectless row never leaves projectless on it: the event is skipped, and the first
+        event with a cwd line moves the row.
         """
         if not claude_folder_may_be_projectless(parsed.project_id):
             return "move"
@@ -512,6 +514,8 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             membership = await asyncio.to_thread(claude_transcript_membership, path)
         except OSError:
             logger.warning("Cannot read %s to resolve its projectless membership", path, exc_info=True)
+            return "copy"
+        if not membership.known and is_projectless(project_id):
             return "copy"
         parsed.projectless_folder = membership.folder
         return "move"
