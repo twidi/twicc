@@ -9,13 +9,19 @@
  *
  * A wa-divider is rendered between the named and unnamed sections when both
  * are present. The consumer is responsible for any leading divider.
+ *
+ * With `includeProjectless`, the projectless project is the first option,
+ * followed by a divider when other options come after it.
  */
 
 import { computed } from 'vue'
 import { useDataStore } from '../../stores/data'
+import { PROJECTLESS_PROJECT_ID } from '../../constants'
+import { PROJECTLESS_ICON_SRC } from '../../utils/projectlessIcon'
 import { splitProjectsByPriority } from '../../utils/projectSort'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
 import ProjectBadge from './ProjectBadge.vue'
+import ProjectMark from './ProjectMark.vue'
 import WorktreeSelectOptions from './WorktreeSelectOptions.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
@@ -65,6 +71,12 @@ const props = defineProps({
         type: Set,
         default: null,
     },
+    /** Offer the projectless project as the first option. `projects` never
+     *  holds it (the listable projects exclude it). */
+    includeProjectless: {
+        type: Boolean,
+        default: false,
+    },
 })
 
 const store = useDataStore()
@@ -97,9 +109,31 @@ const namedProjects = computed(() => {
     const treeProjectIds = new Set(flatTree.value.filter(item => !item.isFolder).map(item => item.project.id))
     return projects.filter(p => !treeProjectIds.has(p.id))
 })
+
+// Whether any project option follows the projectless option (for its divider).
+const hasProjectOptions = computed(() => props.projects.length > 0)
 </script>
 
 <template>
+    <!-- The projectless project, first, when the consumer offers it -->
+    <template v-if="includeProjectless">
+        <wa-option
+            :value="PROJECTLESS_PROJECT_ID"
+            :label="store.getProjectDisplayName(PROJECTLESS_PROJECT_ID)"
+        >
+            <span class="project-option">
+                <span class="projectless-option-name">
+                    <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                    {{ store.getProjectDisplayName(PROJECTLESS_PROJECT_ID) }}
+                </span>
+                <span class="project-option-indicators">
+                    <AggregatedProcessIndicator v-if="showProcessIndicator" :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />
+                </span>
+            </span>
+        </wa-option>
+        <wa-divider v-if="hasProjectOptions"></wa-divider>
+    </template>
+
     <!-- Priority projects (workspace) — shown first when priorityProjectIds is provided -->
     <template v-if="hasPriority">
         <wa-option v-if="priorityLabel && prioritySplit.prioritized.length" disabled class="section-header-option">
@@ -188,6 +222,12 @@ const namedProjects = computed(() => {
     gap: var(--wa-space-xs);
     width: 100%;
     justify-content: space-between;
+}
+.projectless-option-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    min-width: 0;
 }
 .project-option-indicators {
     display: flex;

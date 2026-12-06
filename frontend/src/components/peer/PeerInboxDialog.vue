@@ -16,6 +16,8 @@ import { useProjectMark } from '../../composables/useProjectMark'
 import { useDeferredBody } from '../../composables/useDeferredBody'
 import { apiFetch } from '../../utils/api'
 import { debounce } from '../../utils/debounce'
+import { isProjectlessProjectId } from '../../utils/projectless.js'
+import { PROJECTLESS_PROJECT_ID } from '../../constants'
 import {
     buildPeerInboxSearchUrl,
     peerInboxFiltersActive,
@@ -72,6 +74,10 @@ const selectableProjects = computed(() =>
     )
 )
 
+// The projectless project is never in the listable projects: the select offers
+// it apart, only while it owns messages.
+const includeProjectless = computed(() => projectIdsWithMessages.value.has(PROJECTLESS_PROJECT_ID))
+
 async function loadProjectIdsWithMessages() {
     try {
         const response = await apiFetch('/api/peer-messages/projects/')
@@ -89,6 +95,10 @@ async function loadProjectIdsWithMessages() {
 watch([selectableProjects, projectIdsWithMessages], () => {
     const id = selectedProjectId.value
     if (!id) return
+    if (isProjectlessProjectId(id)) {
+        if (!includeProjectless.value) selectedProjectId.value = ''
+        return
+    }
     const project = dataStore.getProject(id)
     const parentId = project?.worktree_of || null
     const offered = parentId
@@ -249,6 +259,7 @@ function onHide(event) {
                     <ProjectSelectOptions
                         :projects="selectableProjects" include-worktrees
                         :only-worktree-ids="projectIdsWithMessages"
+                        :include-projectless="includeProjectless"
                     />
                 </wa-select>
                 <wa-input

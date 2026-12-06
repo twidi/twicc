@@ -24,6 +24,8 @@ import { isSessionUnread } from '../utils/sessions'
 import { userTurnBackgroundShellCount } from '../utils/backgroundWork'
 import { worktreeLabel } from '../utils/worktree'
 import { resolveProjectIconUrl } from '../utils/projectIcon'
+import { paletteProjects, sessionTargetProjects } from '../utils/projectLists.js'
+import { isProjectlessProjectId } from '../utils/projectless.js'
 import { toWorkspaceProjectId } from '../utils/workspaceIds'
 import { ARTIFACT_ICON } from '../utils/artifactBookmark'
 import { AGENT_SETTING_ICONS } from '../utils/agentSettingIcons'
@@ -41,6 +43,7 @@ import { PROJECT_DETAIL_ROUTES, TERMINAL_ROUTES, WORKFLOW_ROUTES } from '../util
 import {
     DISPLAY_MODE,
     COLOR_SCHEME,
+    PROJECTLESS_PROJECT_ID,
 } from '../constants'
 
 // Top-level command glyph for a boolean flag, aligned with the shared flag
@@ -433,9 +436,19 @@ export function initStaticCommands(router) {
 
     /** Projects + worktrees for palette pickers, mixed and sorted by effective activity
      *  (getProjects returns raw objects, worktrees included). Archived entries are
-     *  dropped unless the "show archived projects" setting is enabled. */
+     *  dropped unless the "show archived projects" setting is enabled. The
+     *  projectless project is never listed: the pickers that offer it add
+     *  `projectlessPickerEntry` first. */
     function pickerEntries() {
-        return data.getProjects.filter(p => settings.isShowArchivedProjects || !p.archived)
+        return paletteProjects(data.getProjects).filter(p => settings.isShowArchivedProjects || !p.archived)
+    }
+
+    /** The explicit projectless row of a palette picker, with its symbol and
+     *  aggregated activity. The store row may still be missing before the home
+     *  data loads: the id alone is enough to build the row. */
+    function projectlessPickerEntry(action, activityMap) {
+        const project = data.projectlessProject ?? { id: PROJECTLESS_PROJECT_ID }
+        return toProjectItem(project, action, aggregateProjectActivity(activityMap, data, PROJECTLESS_PROJECT_ID))
     }
 
     /** Action-time verifier for the "New Session in New Worktree" command. The
@@ -553,10 +566,16 @@ export function initStaticCommands(router) {
             category: 'navigation',
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                return pickerEntries().map(p => toPickerItem(p,
-                    () => router.push({ name: 'project', params: { projectId: p.id } }),
-                    aggregateProjectActivity(activityMap, data, p.id),
-                ))
+                return [
+                    projectlessPickerEntry(
+                        () => router.push({ name: 'project', params: { projectId: PROJECTLESS_PROJECT_ID } }),
+                        activityMap,
+                    ),
+                    ...pickerEntries().map(p => toPickerItem(p,
+                        () => router.push({ name: 'project', params: { projectId: p.id } }),
+                        aggregateProjectActivity(activityMap, data, p.id),
+                    )),
+                ]
             },
         },
         {
@@ -980,7 +999,8 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.projectFilesTab',
             icon: 'file-code',
             category: 'navigation',
-            when: () => isOnProjectDetail(),
+            // The projectless project has no directory of its own.
+            when: () => isOnProjectDetail() && !isProjectlessProjectId(routeProjectId()),
             action: () => {
                 const name = isAllProjectsMode() ? 'projects-files' : 'project-files'
                 router.push({
@@ -998,8 +1018,9 @@ export function initStaticCommands(router) {
             when: () => {
                 if (!isOnProjectDetail()) return false
                 // Git tab only available in single-project mode with a git root
+                // (never on the projectless project, which has no directory).
                 const projectId = routeProjectId()
-                if (!projectId) return false
+                if (!projectId || isProjectlessProjectId(projectId)) return false
                 return !!data.getProject(projectId)?.git_root
             },
             action: () => {
@@ -1016,7 +1037,7 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.projectTerminalTab',
             icon: 'terminal',
             category: 'navigation',
-            when: () => isOnProjectDetail(),
+            when: () => isOnProjectDetail() && !isProjectlessProjectId(routeProjectId()),
             action: () => {
                 const name = isAllProjectsMode() ? 'projects-terminal' : 'project-terminal'
                 router.push({
@@ -1034,7 +1055,8 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.newCurrentSession',
             icon: 'plus',
             category: 'creation',
-            when: () => !!routeProjectId(),
+            // Hidden on the read-only project at the projectless root.
+            when: () => !!routeProjectId() && data.isSessionTargetProject(data.getProject(routeProjectId())),
             // Render the current project as a project/worktree badge (colored dot +
             // name, or parent + code-branch + folder) with its directory as
             // helptext — the same display as the "New Session in…" picker rows.
@@ -1076,16 +1098,22 @@ export function initStaticCommands(router) {
             category: 'creation',
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                return pickerEntries().map(p => toPickerItem(p, async () => {
-                const gate = await ensureProjectTrust(p.id)
-                if (!gate) return
-                const sessionId = data.createDraftSession(p.id, gate.state)
-                // Preserve the current frame: the draft lives in project p.id
-                // (data), but the URL keeps the current project filter and
-                // workspace so the sidebar does not switch. The SessionView
-                // derives the draft's real project from session.project_id.
-                router.push(sessionRouteLocation({ id: sessionId, project_id: p.id }, route))
-            }, aggregateProjectActivity(activityMap, data, p.id)))
+                const createIn = projectId => async () => {
+                    const gate = await ensureProjectTrust(projectId)
+                    if (!gate) return
+                    const sessionId = data.createDraftSession(projectId, gate.state)
+                    // Preserve the current frame: the draft lives in project
+                    // `projectId` (data), but the URL keeps the current project
+                    // filter and workspace so the sidebar does not switch. The
+                    // SessionView derives the draft's real project from
+                    // session.project_id.
+                    router.push(sessionRouteLocation({ id: sessionId, project_id: projectId }, route))
+                }
+                return [
+                    projectlessPickerEntry(createIn(PROJECTLESS_PROJECT_ID), activityMap),
+                    ...sessionTargetProjects(pickerEntries()).map(p => toPickerItem(p, createIn(p.id),
+                        aggregateProjectActivity(activityMap, data, p.id))),
+                ]
             },
         },
         {
@@ -1099,10 +1127,10 @@ export function initStaticCommands(router) {
             // project was created, so gating the entry point on it would hide it
             // exactly when it's needed. openWorktreeForProject re-checks live and
             // either opens the WorktreeDialog (App.vue) or says there's no repo.
-            when: () => pickerEntries().some(p => !p.worktree_of),
+            when: () => sessionTargetProjects(pickerEntries()).some(p => !p.worktree_of),
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                return pickerEntries()
+                return sessionTargetProjects(pickerEntries())
                     .filter(p => !p.worktree_of)
                     .map(p => toProjectItem(p,
                         () => openWorktreeForProject(p.id),
@@ -1405,7 +1433,8 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.editCurrentProject',
             icon: 'pencil',
             category: 'ui',
-            when: () => !!routeProjectId(),
+            // The projectless project has nothing to edit.
+            when: () => !!routeProjectId() && !isProjectlessProjectId(routeProjectId()),
             // Opens the globally-mounted ProjectEditDialog (App.vue) for the
             // route's project — works for a worktree project too.
             action: () => {
@@ -1418,6 +1447,7 @@ export function initStaticCommands(router) {
             icon: 'box-archive',
             category: 'ui',
             when: () => {
+                if (isProjectlessProjectId(routeProjectId())) return false
                 const p = data.getProject(routeProjectId())
                 return !!p && !p.archived
             },
@@ -1429,6 +1459,7 @@ export function initStaticCommands(router) {
             icon: 'box-open',
             category: 'ui',
             when: () => {
+                if (isProjectlessProjectId(routeProjectId())) return false
                 const p = data.getProject(routeProjectId())
                 return !!p && !!p.archived
             },
@@ -1484,10 +1515,10 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.archiveProject',
             icon: 'box-archive',
             category: 'ui',
-            when: () => data.getProjects.some(p => !p.archived),
+            when: () => paletteProjects(data.getProjects).some(p => !p.archived),
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                return data.getProjects.filter(p => !p.archived).map(p => toPickerItem(p,
+                return paletteProjects(data.getProjects).filter(p => !p.archived).map(p => toPickerItem(p,
                     () => data.setProjectArchived(p.id, true),
                     aggregateProjectActivity(activityMap, data, p.id),
                 ))
@@ -1501,10 +1532,10 @@ export function initStaticCommands(router) {
             // Lists every archived project regardless of the "show archived
             // projects" display toggle, so an archived project is always
             // reachable to restore.
-            when: () => data.getProjects.some(p => p.archived),
+            when: () => paletteProjects(data.getProjects).some(p => p.archived),
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                return data.getProjects.filter(p => p.archived).map(p => toPickerItem(p,
+                return paletteProjects(data.getProjects).filter(p => p.archived).map(p => toPickerItem(p,
                     () => data.setProjectArchived(p.id, false),
                     aggregateProjectActivity(activityMap, data, p.id),
                 ))

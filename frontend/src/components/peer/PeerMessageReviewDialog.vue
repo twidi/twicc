@@ -54,6 +54,7 @@ import {
 } from '../../utils/peerReplyTarget'
 import { activeProviderForProject, activeProviderTargets } from '../../utils/activeProvider'
 import { selectedRowSession } from '../../utils/sessionPickerRows'
+import { isProjectlessProjectId } from '../../utils/projectless.js'
 import {
     peerDefaultDeliveryProjectId,
     peerMessageRouting,
@@ -361,7 +362,13 @@ const attachmentStripItems = computed(() => {
 // other new-session flows use (badges, named/tree split, workspace priority),
 // non-stale and non-archived — a worktree is a delivery target of its own.
 // The current sidebar frame is derived from the route (the dialog is global).
-const { selectableProjects, isSelectableProject, activeWorkspaceId, activeWorkspace } = usePickerScope()
+// A new session goes to the projectless project (each new-session select
+// offers it first) or to a listed project, never to the read-only project at
+// the projectless root (`newSessionProjects`, `isNewSessionProject`).
+const {
+    selectableProjects, isSelectableProject, newSessionProjects, isNewSessionProject,
+    activeWorkspaceId, activeWorkspace,
+} = usePickerScope()
 
 // Both delivery modes open on the project the message already counts under —
 // its own, the one the owner attached by hand, or its conversation's (the
@@ -374,10 +381,18 @@ const defaultDeliveryProjectId = computed(() => peerDefaultDeliveryProjectId(
     isSelectableProject,
 ))
 
+/** The project the 'new' mode select opens on: the default delivery project
+ *  when that select offers it. */
+const defaultPickedProjectId = computed(() =>
+    isNewSessionProject(defaultDeliveryProjectId.value) ? defaultDeliveryProjectId.value : '',
+)
+
 /** The scope the session picker opens on. Without a founded project, all of
- *  them — the scope's own way of proposing nothing. */
+ *  them — the scope's own way of proposing nothing. The picker's scope select
+ *  does not offer the projectless project: all of them too. */
 function defaultScopeId() {
-    return defaultDeliveryProjectId.value || ALL_PROJECTS_ID
+    const projectId = defaultDeliveryProjectId.value
+    return projectId && !isProjectlessProjectId(projectId) ? projectId : ALL_PROJECTS_ID
 }
 
 // The last values the dialog filled in on its own. Anything else in a picker
@@ -387,7 +402,7 @@ let autoProjectId = ''
 let autoScopeId = ALL_PROJECTS_ID
 watch(defaultDeliveryProjectId, () => {
     if (pickedProjectId.value === autoProjectId) {
-        pickedProjectId.value = defaultDeliveryProjectId.value
+        pickedProjectId.value = defaultPickedProjectId.value
         autoProjectId = pickedProjectId.value
     }
     if (scopeId.value === autoScopeId) {
@@ -703,7 +718,7 @@ watch(() => [props.open, props.messageId], async ([open, messageId]) => {
     // pickers paint their suggestion at once. Read here rather than left to
     // the watcher, which stays silent when two messages in a row share a
     // project.
-    pickedProjectId.value = defaultDeliveryProjectId.value
+    pickedProjectId.value = defaultPickedProjectId.value
     autoProjectId = pickedProjectId.value
     sessionFilter.value = ''
     scopeId.value = defaultScopeId()
@@ -1275,7 +1290,7 @@ function onHide(event) {
                         :color="attachedDotColor"
                     />
                     <wa-option value="">{{ $t('peer.review.noProject') }}</wa-option>
-                    <ProjectSelectOptions :projects="selectableProjects" include-worktrees />
+                    <ProjectSelectOptions :projects="selectableProjects" include-worktrees include-projectless />
                 </wa-select>
             </div>
             <wa-callout v-if="attachmentsLost" variant="warning" size="small">
@@ -1434,8 +1449,9 @@ function onHide(event) {
                     <div ref="newPanelRef" class="pr-new-session">
                         <ProjectTargetSelect
                             v-model="pickedProjectId"
-                            :projects="selectableProjects"
+                            :projects="newSessionProjects"
                             :active-workspace="activeWorkspace"
+                            include-projectless
                         />
                         <wa-button
                             size="small" variant="brand"

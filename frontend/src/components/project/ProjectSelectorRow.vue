@@ -40,6 +40,8 @@ const isArchived = computed(() => !!project.value?.archived)
 // there, so the "New session" entry stays disabled-looking but live, and
 // explains itself through the missing-directory dialog.
 const isStale = computed(() => !!project.value?.stale)
+// The project at the projectless root is read-only: no "New session" entry.
+const canCreateSession = computed(() => store.isSessionTargetProject(project.value))
 
 // Row "…" menu actions. In the template the child dropdown's wa-select is
 // `.stop`ped, so it never bubbles to the selector's own selection handler (which
@@ -91,11 +93,13 @@ function onRowMenuSelect(event) {
                          still live (see `.fake-disabled`): removing it made users
                          hunt for an entry that had simply vanished. Selecting it
                          explains the reason instead. -->
-                    <wa-dropdown-item value="new-session" :class="{ 'fake-disabled': isStale }">
-                        <wa-icon slot="icon" name="plus"></wa-icon>
-                        {{ $t('session.actions.create') }}
-                    </wa-dropdown-item>
-                    <wa-divider></wa-divider>
+                    <template v-if="canCreateSession">
+                        <wa-dropdown-item value="new-session" :class="{ 'fake-disabled': isStale }">
+                            <wa-icon slot="icon" name="plus"></wa-icon>
+                            {{ $t('session.actions.create') }}
+                        </wa-dropdown-item>
+                        <wa-divider></wa-divider>
+                    </template>
                     <wa-dropdown-item value="edit">
                         <wa-icon slot="icon" name="pencil"></wa-icon>
                         {{ $t('common.actions.edit') }}

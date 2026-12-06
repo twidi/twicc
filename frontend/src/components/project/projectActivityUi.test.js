@@ -16,7 +16,7 @@ import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds.js'
 import { getArchivedProjectIds, getWorktreeIdsByParent } from '../../utils/projectScopes.js'
-import { getProjectLists } from '../../utils/projectLists.js'
+import { getProjectLists, paletteProjects } from '../../utils/projectLists.js'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 // Execute production getters with real Pinia reactivity. The full store imports browser dependencies.
@@ -37,6 +37,8 @@ function fixture() {
         project('z-tree', { name: null, mtime: 60 * MINUTE }), project('a-tree', { name: null, mtime: 5 * MINUTE })]
     data.projects = Object.fromEntries(projects.map(p => [p.id, p]))
     data.getProject = id => data.projects[id]
+    // Outside the getter slice above: the same rule as the store getter.
+    data.isSessionTargetProject = p => !!p && p.projectless_root !== true
     const settings = Vue.reactive({ isShowArchivedProjects: false })
     const workspaces = { getSelectableWorkspaces: [{ id: 'ws-z', name: 'Z' }, { id: 'ws-a', name: 'A' }],
         getVisibleProjectIds: () => ['other', 'parent', 'child'],
@@ -47,7 +49,7 @@ function setup(file, fixture, bindings, props = {}, extras = {}) {
     const { descriptor } = parse(read(file))
     return runInNewContext(`${descriptor.scriptSetup.content.replace(/^import .*$/gm, '')}; ({ ${bindings} })`, {
         useI18n: () => createAppI18n().global, ...Vue, buildProjectTree, flattenProjectTree, splitProjectsByPriority, isWorkspaceProjectId, extractWorkspaceId,
-        ALL_PROJECTS_ID: '__all__', defineProps: () => props, defineEmits: () => () => {}, defineOptions: () => {},
+        ALL_PROJECTS_ID: '__all__', PROJECTLESS_PROJECT_ID: 'projectless', defineProps: () => props, defineEmits: () => () => {}, defineOptions: () => {},
         useDataStore: () => fixture.data, useSettingsStore: () => fixture.settings,
         useWorkspacesStore: () => fixture.workspaces, useRoute: () => ({ query: {} }),
         useDeferredBody: () => ({ bodyMounted: Vue.ref(true), mountBody: () => {} }), ...extras,
@@ -61,9 +63,12 @@ test('global detail navigation inherits parent activity and preserves groups and
     const f = fixture()
     const { items } = setup('./ProjectDetailNavList.vue', f, 'items', { projectId: '__all__' })
     assert.deepEqual(ids(items.value.filter(p => p.type === 'workspace')), ['ws-z', 'ws-a'])
-    assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['parent', 'other', 'z-tree', 'a-tree'])
+    // The projectless entry is explicit and always first.
+    assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['projectless', 'parent', 'other', 'z-tree', 'a-tree'])
+    assert.equal(items.value[0].id, 'projectless')
+    assert.deepEqual(Array.from(items.value.slice(0, 5), p => p.type), ['project', 'divider', 'workspace', 'workspace', 'divider'])
     f.data.projects.child.mtime = 15 * MINUTE
-    assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['other', 'parent', 'z-tree', 'a-tree'])
+    assert.deepEqual(ids(items.value.filter(p => p.type === 'project')), ['projectless', 'other', 'parent', 'z-tree', 'a-tree'])
 })
 
 test('workspace detail navigation retains member manual order despite newer parent worktree', () => {
@@ -107,9 +112,13 @@ test('palette project entries promote parents while retaining mixed worktrees an
     const source = read('../../commands/staticCommands.js')
     const start = source.indexOf('    function pickerEntries()')
     const end = source.indexOf('\n    }', start) + 6
-    const entries = runInNewContext(`${source.slice(start, end)}; pickerEntries`, { data: f.data, settings: f.settings })
+    const entries = runInNewContext(`${source.slice(start, end)}; pickerEntries`, { data: f.data, settings: f.settings, paletteProjects })
     assert.deepEqual(ids(entries()), ['z-tree', 'parent', 'other', 'a-tree'])
     f.settings.isShowArchivedProjects = true
+    assert.deepEqual(ids(entries()), ['z-tree', 'child', 'parent', 'other', 'a-tree'])
+    // The projectless project never rides the palette lists: pickers add an explicit row.
+    f.data.projects.projectless = project('projectless', { name: null, directory: null, mtime: 90 * MINUTE })
+    assert.equal(ids(f.data.getProjects).includes('projectless'), true)
     assert.deepEqual(ids(entries()), ['z-tree', 'child', 'parent', 'other', 'a-tree'])
 })
 

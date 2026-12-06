@@ -4,7 +4,7 @@ const { t } = useI18n()
 // ProjectDetailNavList.vue - Horizontal navigation list of workspaces and/or projects.
 //
 // Quick navigation displayed in header panels:
-// - "All Projects" mode: workspaces (getSelectableWorkspaces order) + all projects (named first, then unnamed, effective activity desc)
+// - "All Projects" mode: the projectless project + workspaces (getSelectableWorkspaces order) + all projects (named first, then unnamed, effective activity desc)
 // - Workspace mode: ↑ All Projects + projects in the workspace's custom order
 // - Single project mode: ↑ All Projects + ↑ workspaces the project belongs to + ↑ the main repository this project is a worktree of (if any) + this project's own worktrees (if any, shown like workspace members), store order, respecting archived setting
 //
@@ -17,6 +17,7 @@ import { useDataStore, ALL_PROJECTS_ID } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds'
+import { PROJECTLESS_PROJECT_ID } from '../../constants'
 import ProjectBadge from './ProjectBadge.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
@@ -40,7 +41,18 @@ const items = computed(() => {
     const result = []
 
     if (isAllProjectsMode.value) {
-        // 1. Workspaces in getSelectableWorkspaces order
+        // 1. The projectless project: an explicit entry, as the listable
+        //    projects below never include it.
+        result.push({
+            type: 'project',
+            id: PROJECTLESS_PROJECT_ID,
+            projectIds: [PROJECTLESS_PROJECT_ID],
+            to: { name: 'project', params: { projectId: PROJECTLESS_PROJECT_ID } },
+        })
+        result.push({ type: 'divider' })
+
+        // 2. Workspaces in getSelectableWorkspaces order
+        const workspaceCount = workspacesStore.getSelectableWorkspaces.length
         for (const ws of workspacesStore.getSelectableWorkspaces) {
             result.push({
                 type: 'workspace',
@@ -53,11 +65,11 @@ const items = computed(() => {
         }
 
         // Divider between workspaces and projects (only if there are workspaces)
-        if (result.length > 0) {
+        if (workspaceCount > 0) {
             result.push({ type: 'divider' })
         }
 
-        // 2. All visible projects: named first, then unnamed (both in effective activity desc from store).
+        // 3. All visible projects: named first, then unnamed (both in effective activity desc from store).
         //    Worktrees are excluded from the project links (getListableProjects).
         const showArchived = settingsStore.isShowArchivedProjects
         const projects = dataStore.getListableProjects.filter(p => showArchived || !p.archived)
@@ -84,6 +96,8 @@ const items = computed(() => {
                 to: { name: 'project', params: { projectId: p.id } },
             })
         }
+        // No trailing divider when nothing follows the projectless entry or the workspaces.
+        if (result.at(-1).type === 'divider') result.pop()
     } else if (isWorkspaceMode.value) {
         // Go-up item: All Projects
         result.push({

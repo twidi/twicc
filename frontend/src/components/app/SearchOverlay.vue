@@ -624,7 +624,7 @@ defineExpose({ open })
                             <wa-option v-if="!activeWsProjectIds" disabled class="section-header-option">{{ $t('common.entities.projects') }}</wa-option>
                         </template>
                         <!-- Projects -->
-                        <ProjectSelectOptions :projects="projects" :priority-project-ids="activeWsProjectIds" :priority-label="activeWsLabel" :priority-color="activeWsColor" />
+                        <ProjectSelectOptions :projects="projects" :priority-project-ids="activeWsProjectIds" :priority-label="activeWsLabel" :priority-color="activeWsColor" include-projectless />
                     </wa-select>
 
                     <wa-select

@@ -23,6 +23,8 @@ const props = defineProps({
     disabledProjectIds: { type: Set, default: null },
     /** Worktree IDs to offer. Null lists all selectable worktrees. */
     onlyWorktreeIds: { type: Set, default: null },
+    /** Offer the projectless project as the first option. */
+    includeProjectless: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -53,6 +55,7 @@ const { iconUrl, dotColor } = useProjectMark(toRef(props, 'modelValue'))
             :projects="projects"
             :disabled-project-ids="disabledProjectIds"
             :only-worktree-ids="onlyWorktreeIds"
+            :include-projectless="includeProjectless"
             :priority-project-ids="activeWorkspace?.projectIds || null"
             :priority-label="activeWorkspace ? $t('session.picker.workspaceProjects', { workspace: activeWorkspace.name }) : null"
             :priority-color="activeWorkspace?.color || null"

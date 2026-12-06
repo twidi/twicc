@@ -69,6 +69,31 @@ export function createProjectLists(getProjects, getComparator) {
 }
 
 /**
+ * The projects a command palette list offers: every given project except the
+ * projectless one. The palette lists that need it add an explicit entry. The
+ * order is kept and the input is never mutated.
+ *
+ * @param {Object[]} projects
+ * @returns {Object[]}
+ */
+export function paletteProjects(projects) {
+    return projects.filter(project => !isProjectlessProjectId(project.id))
+}
+
+/**
+ * The projects that can receive a new session: `paletteProjects`, minus the
+ * project whose directory is the projectless root (read-only, flagged
+ * `projectless_root` by the server). The same rule as the data store getter
+ * `isSessionTargetProject`.
+ *
+ * @param {Object[]} projects
+ * @returns {Object[]}
+ */
+export function sessionTargetProjects(projects) {
+    return paletteProjects(projects).filter(project => project.projectless_root !== true)
+}
+
+/**
  * The retained lists of a data store, created on first use: its `projects`
  * map, ordered by its `projectListComparator` getter.
  *

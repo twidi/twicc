@@ -86,6 +86,7 @@ function picker(projectsById, props) {
         useDataStore, splitProjectsByPriority, buildProjectTree, flattenProjectTree, ProjectBadge,
         WorktreeSelectOptions: component('./WorktreeSelectOptions.vue', { useDataStore, worktreeLabel, ProjectBadge }),
         AggregatedProcessIndicator: { render: () => null }, CodeCommentsIndicator: { render: () => null },
+        ProjectMark: { render: () => null }, PROJECTLESS_PROJECT_ID: 'projectless', PROJECTLESS_ICON_SRC: 'test:projectless-icon',
     })
     const ProjectTargetSelect = component('./ProjectTargetSelect.vue', {
         ProjectSelectOptions, useProjectMark: () => ({}), ProjectMark: { render: () => null },

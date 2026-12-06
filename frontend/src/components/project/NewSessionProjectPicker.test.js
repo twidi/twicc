@@ -7,6 +7,9 @@ import { computed, ref, reactive } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js'
+import { PROJECTLESS_PROJECT_ID } from '../../constants.js'
+// projectlessIcon.js resolves a public asset URL through a Vite-only import: inject a stand-in.
+const PROJECTLESS_ICON_SRC = 'test:projectless-icon'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const source = read('./NewSessionProjectPicker.vue')
@@ -22,10 +25,13 @@ function setup({ workspace = null, moveWorkspace = null, moveOptions = null, pro
         openWorktreeDialog, dropdownRef, createProjectDialogRef, worktreeDialogRef,
         menuMounted, mountMenu,
         finishMoveAction, guardPendingMoveClick, focusWorktreeAction, canSelectParent, canCreateWorktree, isMove, sections, activeWorkspace,
+        PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
     })`, {
         useI18n: () => createAppI18n().global, computed, ref, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
+        PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
         defineOptions: () => {}, defineProps: () => ({ moveWorkspace, moveOptions }), defineEmits: () => (...args) => emitted.push(args),
-        useDataStore: () => ({ getListableProjects: projects, getProject: id => worktrees.find(p => p.id === id), getWorktreesOf: id => worktrees.filter(p => !p.worktree_of || p.worktree_of === id) }),
+        useDataStore: () => ({ getListableProjects: projects, getProject: id => worktrees.find(p => p.id === id), getWorktreesOf: id => worktrees.filter(p => !p.worktree_of || p.worktree_of === id),
+            isSessionTargetProject: p => !!p && p.projectless_root !== true }),
         useSettingsStore: () => settings,
         // The menu rows render as soon as the picker mounts (the deferred mount is tested in
         // composables/useDeferredBody.test.js).
@@ -294,6 +300,7 @@ async function renderPicker(options) {
     for (const name of ['ProjectEditDialog', 'WorktreeDialog']) app.component(name, dialog)
     const badge = { props: ['projectId'], render() { return Vue.h('span', this.projectId) } }
     app.component('ProjectBadge', badge)
+    app.component('ProjectMark', { props: ['iconUrl'], render() { return Vue.h('span', { iconUrl: this.iconUrl }) } })
     app.component('WorktreeButton', {
         props: ['projectId', 'moveContext'],
         render() { return Vue.h('wa-button', { slot: 'details', projectId: this.projectId, moveContext: this.moveContext }) },
@@ -405,4 +412,41 @@ test('move menu adds one leading divider with only a tree section and none with 
         assert.equal(elements.filter(row => row.tagName === 'WA-DIVIDER').length, projects.length)
         if (projects.length) assert.equal(elements[1].tagName, 'WA-DIVIDER')
     }
+})
+
+test('new-session mode offers a projectless row right after New project', async context => {
+    const { app, group } = await renderPicker({ projects: [project('plain')] })
+    context.after(() => app.unmount())
+    const menu = group.querySelector('wa-dropdown')
+    const elements = menu.children.filter(element => element.kind === 'element').slice(1)
+    assert.deepEqual(elements.slice(0, 2).map(row => row.props.value), ['__new_project__', PROJECTLESS_PROJECT_ID])
+    assert.equal(elements.filter(row => row.props.value === PROJECTLESS_PROJECT_ID).length, 1)
+    const label = elements[1].children.find(child => child.kind === 'element')
+    const mark = label.children.find(child => child.kind === 'element')
+    assert.equal(mark.props.iconUrl, PROJECTLESS_ICON_SRC)
+    assert.ok(label.children.some(child => child.kind === 'text' && child.text.trim() === 'Projectless'))
+})
+
+test('move mode never offers the projectless row', async context => {
+    const { app, group } = await renderPicker({
+        moveOptions: { projects: [project('plain')], disabledProjectIds: new Set(), worktreeParentIds: new Set(), onlyWorktreeIds: new Set() },
+    })
+    context.after(() => app.unmount())
+    const menu = group.querySelector('wa-dropdown')
+    const elements = menu.children.filter(element => element.kind === 'element')
+    assert.equal(elements.some(row => row.props.value === PROJECTLESS_PROJECT_ID), false)
+})
+
+test('selecting the projectless row emits select-project with its id', () => {
+    const { state, emitted } = setup({ projects: [project('plain')] })
+    state.handleNewSessionSelect({ detail: { item: { value: PROJECTLESS_PROJECT_ID } } })
+    assert.deepEqual(emitted, [['select-project', PROJECTLESS_PROJECT_ID]])
+})
+
+test('new-session mode never lists the project at the projectless root', () => {
+    const { state, settings } = setup({ projects: [project('plain'), project('root', { projectless_root: true }),
+        project('archived', { archived: true })] })
+    assert.deepEqual(ids(state.splitNamedProjects.value.others), ['plain'])
+    settings.isShowArchivedProjects = true
+    assert.deepEqual(ids(state.splitNamedProjects.value.others), ['plain', 'archived'])
 })

@@ -8,7 +8,10 @@ import { useWorkspacesStore } from '../../stores/workspaces'
 import { splitProjectsByPriority } from '../../utils/projectSort'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
 import { useDeferredBody } from '../../composables/useDeferredBody'
+import { PROJECTLESS_PROJECT_ID } from '../../constants'
+import { PROJECTLESS_ICON_SRC } from '../../utils/projectlessIcon'
 import ProjectBadge from './ProjectBadge.vue'
+import ProjectMark from './ProjectMark.vue'
 import WorktreePickerRows from './WorktreePickerRows.vue'
 import WorktreeButton from './WorktreeButton.vue'
 import WorktreeDialog from './WorktreeDialog.vue'
@@ -53,7 +56,8 @@ function pickableWorktreesOf(id) {
     )
 }
 const visibleProjects = computed(() => {
-    if (!isMove.value) return store.getListableProjects.filter(isLiveDestination)
+    // The project at the projectless root is read-only: never a new-session target.
+    if (!isMove.value) return store.getListableProjects.filter(project => isLiveDestination(project) && store.isSessionTargetProject(project))
     return props.moveOptions.projects.filter(project => isLiveDestination(project) || pickableWorktreesOf(project.id).length)
 })
 const workspaceSplit = computed(() => {
@@ -184,6 +188,14 @@ function focusWorktreeAction(event) {
                 <wa-icon slot="icon" name="plus"></wa-icon>
                 {{ $t('project.actions.create') }}
             </wa-dropdown-item>
+            <!-- Projectless: the first project row. Each pick creates a new
+                 session folder. Never a move destination. -->
+            <wa-dropdown-item v-if="!isMove" :value="PROJECTLESS_PROJECT_ID" class="project-picker-row">
+                <span class="projectless-picker-label">
+                    <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                    {{ $t('project.projectless.name') }}
+                </span>
+            </wa-dropdown-item>
 
             <template v-for="section in sections" :key="section.key">
                 <wa-divider></wa-divider>
@@ -249,6 +261,12 @@ function focusWorktreeAction(event) {
 /* Reserve space for the worktree control on every project row. */
 .project-picker-row {
     padding-inline-end: calc(2.25rem + 0.5em + var(--wa-space-2xs));
+}
+/* Same layout as a ProjectBadge: mark, then name. */
+.projectless-picker-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
 }
 wa-dropdown::part(menu) {
     --auto-size-available-height: 50dvh;

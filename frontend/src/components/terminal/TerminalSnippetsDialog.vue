@@ -14,6 +14,7 @@ import ProjectMark from '../project/ProjectMark.vue'
 import TerminalSnippetTextEditor from './TerminalSnippetTextEditor.vue'
 import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
 import { splitProjectsByPriority } from '../../utils/projectSort'
+import { isProjectlessProjectId } from '../../utils/projectless.js'
 import { extractPlaceholders } from '../../utils/snippetPlaceholders'
 import { useDeferredBody } from '../../composables/useDeferredBody'
 
@@ -194,6 +195,13 @@ function openGroupForm() {
 }
 
 // ── Form helpers ─────────────────────────────────────────────────────
+/** The scope of a new snippet: the current project, else global. A projectless
+ *  session has no project scope (the projectless project is not offered). */
+function defaultScope() {
+    const projectId = props.currentProjectId
+    return projectId && !isProjectlessProjectId(projectId) ? `project:${projectId}` : 'global'
+}
+
 function openAddForm(scope = null, groupId = null) {
     groupMode.value = false
     editSourceGroupId.value = null
@@ -206,7 +214,7 @@ function openAddForm(scope = null, groupId = null) {
         snippet: '',
         appendEnter: true,
         openInNewTab: false,
-        scope: scope || (props.currentProjectId ? `project:${props.currentProjectId}` : 'global'),
+        scope: scope || defaultScope(),
         groupId,
     }
     errorMessage.value = ''

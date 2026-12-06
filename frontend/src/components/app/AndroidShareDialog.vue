@@ -77,7 +77,13 @@ const inputRef = ref(null)
 const { bodyMounted } = useDeferredBody(open)
 
 // Pickers. The session list builds and loads only while it is shown.
-const { selectableProjects, isSelectableProject, activeWorkspaceId, activeWorkspace } = usePickerScope()
+// A new session goes to the projectless project (each new-session select
+// offers it first) or to a listed project, never to the read-only project at
+// the projectless root (`newSessionProjects`, `isNewSessionProject`).
+const {
+    selectableProjects, newSessionProjects, isNewSessionProject,
+    activeWorkspaceId, activeWorkspace,
+} = usePickerScope()
 const scopeId = ref(ALL_PROJECTS_ID)
 const sessionFilter = ref('')
 const {
@@ -108,7 +114,7 @@ function applyPickerDefaults() {
     scopeId.value = ALL_PROJECTS_ID
     sessionFilter.value = ''
     const routeProjectId = route.params.projectId
-    if (typeof routeProjectId === 'string' && isSelectableProject(routeProjectId)) {
+    if (typeof routeProjectId === 'string' && isNewSessionProject(routeProjectId)) {
         target.projectId = routeProjectId
     }
 }
@@ -192,8 +198,9 @@ onMounted(() => flow.bindInput(inputRef.value))
                 <div v-else class="asd-new">
                     <ProjectTargetSelect
                         :model-value="target.projectId || ''"
-                        :projects="selectableProjects"
+                        :projects="newSessionProjects"
                         :active-workspace="activeWorkspace"
+                        include-projectless
                         @update:model-value="onProjectChange"
                     />
                 </div>

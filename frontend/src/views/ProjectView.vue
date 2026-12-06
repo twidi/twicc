@@ -14,7 +14,9 @@ import { usePeersStore } from '../stores/peers'
 import { useTextToSpeechStore } from '../stores/textToSpeech'
 import { useHelpStore } from '../stores/help'
 import { useWorkspacesStore } from '../stores/workspaces'
-import { MOBILE_BREAKPOINT, SESSION_TIME_FORMAT } from '../constants'
+import { MOBILE_BREAKPOINT, PROJECTLESS_PROJECT_ID, SESSION_TIME_FORMAT } from '../constants'
+import { isProjectlessProjectId } from '../utils/projectless.js'
+import { PROJECTLESS_ICON_SRC } from '../utils/projectlessIcon'
 import { formatDate } from '../utils/date'
 import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
@@ -665,6 +667,18 @@ const otherFlatTree = computed(() => {
     const unnamed = otherProjectsOutsideWorkspace.value.filter(p => p.name === null)
     if (!unnamed.length) return []
     return flattenProjectTree(buildProjectTree(unnamed))
+})
+
+// Whether the sidebar shows the projectless project (single-project mode).
+const isProjectlessSelected = computed(() => !isAllProjectsMode.value && isProjectlessProjectId(projectId.value))
+
+// Whether the current project (single-project mode) can receive a new session:
+// false only for the read-only project at the projectless root. An unknown
+// project (data still loading) keeps the button.
+const isCurrentProjectSessionTarget = computed(() => {
+    if (isAllProjectsMode.value) return false
+    const project = store.getProject(projectId.value)
+    return !project || store.isSessionTargetProject(project)
 })
 
 // Whether the current project (single-project mode) is stale
@@ -1855,7 +1869,7 @@ function openPeerInbox() {
                             />
                             <span v-if="isWorkspaceMode" class="project-selector-label"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWorkspace?.name }}</span>
                             <span v-else-if="isAllProjectsMode" class="project-selector-label">{{ $t('project.selector.allProjects') }}</span>
-                            <span v-else class="project-selector-label"><ProjectBadge :project-id="projectId" :dot="false" gap="var(--wa-space-2xs)" /></span>
+                            <span v-else class="project-selector-label"><ProjectBadge :project-id="projectId" :dot="false" gap="var(--wa-space-2xs)" :label="isProjectlessSelected ? $t('project.projectless.sessions') : null" /></span>
 
                             <wa-icon slot="end" name="chevron-down" class="project-selector-caret"></wa-icon>
                         </wa-button>
@@ -1866,6 +1880,18 @@ function openPeerInbox() {
                                 <wa-dropdown-item :value="ALL_PROJECTS_ID">
                                     <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
                                     {{ $t('project.selector.allProjects') }}
+                                </wa-dropdown-item>
+                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID">
+                                    <wa-icon slot="icon" name="check" :style="{ visibility: isProjectlessSelected ? 'visible' : 'hidden' }"></wa-icon>
+                                    <span class="selector-item-content">
+                                        <span class="projectless-selector-label">
+                                            <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                                            {{ $t('project.projectless.sessions') }}
+                                        </span>
+                                        <span class="selector-item-indicators">
+                                            <AggregatedProcessIndicator :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />
+                                        </span>
+                                    </span>
                                 </wa-dropdown-item>
 
                                 <wa-divider></wa-divider>
@@ -1960,6 +1986,18 @@ function openPeerInbox() {
                                 <wa-dropdown-item :value="ALL_PROJECTS_ID">
                                     <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                     {{ $t('project.selector.allProjects') }}
+                                </wa-dropdown-item>
+                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID">
+                                    <wa-icon slot="icon" name="check" :style="{ visibility: isProjectlessSelected ? 'visible' : 'hidden' }"></wa-icon>
+                                    <span class="selector-item-content">
+                                        <span class="projectless-selector-label">
+                                            <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                                            {{ $t('project.projectless.sessions') }}
+                                        </span>
+                                        <span class="selector-item-indicators">
+                                            <AggregatedProcessIndicator :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />
+                                        </span>
+                                    </span>
                                 </wa-dropdown-item>
 
                                 <wa-divider></wa-divider>
@@ -2171,7 +2209,7 @@ function openPeerInbox() {
                 <!-- Floating "New session" button (Sessions mode only) -->
                 <!-- In single project mode: split button (main action + dropdown for other projects) -->
                 <wa-button-group
-                    v-if="!isArtifactsMode && !isAllProjectsMode"
+                    v-if="!isArtifactsMode && isCurrentProjectSessionTarget"
                     class="new-session-split-button button-group--accent"
                     :label="$t('project.sessions.actions')"
                 >
@@ -2211,14 +2249,16 @@ function openPeerInbox() {
                     </NewSessionProjectPicker>
                 </wa-button-group>
 
-                <template v-if="!isAllProjectsMode">
+                <template v-if="isCurrentProjectSessionTarget">
                     <AppTooltip for="new-session-button">{{ isCurrentProjectStale ? $t('project.sessions.missingDirectory') : $t('project.sessions.createInProject') }}</AppTooltip>
                     <AppTooltip for="new-session-project-picker">{{ $t('project.sessions.chooseDifferentProject') }}</AppTooltip>
                 </template>
 
-                <!-- In all projects mode: dropdown to choose project (Sessions mode only) -->
+                <!-- In all projects mode, or on a project that takes no new session
+                     (the read-only project at the projectless root): dropdown to
+                     choose project (Sessions mode only) -->
                 <NewSessionProjectPicker
-                    v-if="!isArtifactsMode && isAllProjectsMode"
+                    v-if="!isArtifactsMode && !isCurrentProjectSessionTarget"
                     id="new-session-dropdown"
                     class="new-session-dropdown"
                     placement="top-end"
@@ -2239,7 +2279,7 @@ function openPeerInbox() {
                         </wa-button>
                     </template>
                 </NewSessionProjectPicker>
-                <AppTooltip v-if="isAllProjectsMode" for="new-session-all-projects-button">{{ $t('project.sessions.create') }}</AppTooltip>
+                <AppTooltip v-if="!isCurrentProjectSessionTarget" for="new-session-all-projects-button">{{ $t('project.sessions.create') }}</AppTooltip>
             </div>
 
             <wa-divider v-if="hasSidebarFooter" :class="{ 'sidebar-footer-divider--usage': quotaHasUsage && quotaComputed }"></wa-divider>
@@ -2746,6 +2786,13 @@ function openPeerInbox() {
        gap) so the indicators stay put and aligned with the worktree-header
        spacer. */
     padding-inline-end: calc(var(--selector-row-action-size, 1.5rem) + var(--wa-space-xs));
+}
+
+.projectless-selector-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    min-width: 0;
 }
 
 .selector-item-indicators {

@@ -18,11 +18,11 @@ import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages'
  */
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { useDataStore } from '../../stores/data'
 import { usePeersStore } from '../../stores/peers'
 import { apiFetch } from '../../utils/api'
 import { PEER_MESSAGE_TITLE_MAX_CHARS, replySubject } from '../../utils/peerReplyTarget'
 import { useProjectMark } from '../../composables/useProjectMark'
+import { usePickerScope } from '../../composables/usePickerScope'
 import { useDeferredBody } from '../../composables/useDeferredBody'
 import ProjectMark from '../project/ProjectMark.vue'
 import ProjectSelectOptions from '../project/ProjectSelectOptions.vue'
@@ -40,7 +40,6 @@ const props = defineProps({
 })
 const emit = defineEmits(['close'])
 
-const dataStore = useDataStore()
 const peersStore = usePeersStore()
 const route = useRoute()
 const dialogRef = ref(null)
@@ -65,18 +64,13 @@ const isReply = computed(() => !!props.replyTo)
 
 // The project a direct message is filed under, attached by hand: no session
 // sends from here, and a reply inherits its thread's instead of asking. The
-// same picker as the review dialog's delivery pickers (non-stale,
-// non-archived, worktrees nested), preset to the project the user is looking
-// at when the select offers it. Optional: "None" is a normal answer.
+// same picker as the review dialog's delivery pickers (projectless first,
+// non-stale, non-archived, worktrees nested), preset to the project the user
+// is looking at when the select offers it. Optional: "None" is a normal answer.
 const selectedProjectId = ref('')
-const selectableProjects = computed(() =>
-    dataStore.getListableProjects.filter(p => !p.archived && !p.stale)
-)
+const { selectableProjects, isSelectableProject } = usePickerScope()
 function offeredProjectId(projectId) {
-    const project = projectId ? dataStore.getProject(projectId) : null
-    if (!project || project.archived || project.stale) return ''
-    const listedId = project.worktree_of || project.id
-    return selectableProjects.value.some(p => p.id === listedId) ? project.id : ''
+    return projectId && isSelectableProject(projectId) ? projectId : ''
 }
 const { iconUrl: projectIconUrl, dotColor: projectDotColor } = useProjectMark(selectedProjectId)
 // What becomes of the answered message once the reply is out (design of
@@ -275,7 +269,7 @@ function onAfterShow(event) {
                     :color="projectDotColor"
                 />
                 <wa-option value="">{{ $t('peer.compose.noProject') }}</wa-option>
-                <ProjectSelectOptions :projects="selectableProjects" include-worktrees />
+                <ProjectSelectOptions :projects="selectableProjects" include-worktrees include-projectless />
             </wa-select>
 
             <wa-input
