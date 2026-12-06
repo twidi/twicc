@@ -18,7 +18,7 @@ Ordner wie diese Sitzung.
 
 Wenn du einer Sitzung vertraust, laden Claude Code und Codex die Konfiguration aus ihren Dateien
 (Einstellungen, Hooks, MCP-Server…), und alle Berechtigungsmodi sind erlaubt. Wenn nicht, wird diese
-Konfiguration ignoriert und die Modi ohne Schutzmechanismen (**Berechtigungen umgehen**, YOLO) werden
+Konfiguration ignoriert und die Modi ohne Schutzmechanismen (**Berechtigungen umgehen**, **YOLO**) werden
 blockiert.
 
 - **Einstellungen → Sitzungen ohne Projekt → Neuen Sitzungen ohne Projekt vertrauen** legt das Vertrauen

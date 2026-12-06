@@ -23,7 +23,7 @@ works in the same folder as that session.
 
 When you trust a session, Claude Code and Codex load the configuration found in its
 files (settings, hooks, MCP servers…) and every permission mode is allowed. If not, this
-configuration is ignored and the modes without guardrails (**Bypass permissions**, YOLO)
+configuration is ignored and the modes without guardrails (**Bypass permissions**, **YOLO**)
 are blocked.
 
 - **Settings → Projectless sessions → Trust new projectless sessions** gives the

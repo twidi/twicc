@@ -19,7 +19,7 @@ session qu'un agent crée depuis une session hors projet travaille dans le même
 Quand vous faites confiance à une session, Claude Code et Codex chargent la configuration présente
 dans ses fichiers (paramètres, hooks, serveurs MCP…) et tous les modes d'autorisation sont permis.
 Sinon, cette configuration est ignorée et les modes sans garde-fou (**Contourner les autorisations**,
-YOLO) sont bloqués.
+**YOLO**) sont bloqués.
 
 - **Paramètres → Sessions hors projet → Faire confiance aux nouvelles sessions hors projet** donne
   la confiance de chaque nouvelle session hors projet. Un changement s'applique uniquement aux nouvelles sessions.

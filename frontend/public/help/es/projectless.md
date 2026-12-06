@@ -17,7 +17,7 @@ un agente crea desde una sesión sin proyecto trabaja en la misma carpeta que es
 
 Cuando confías en una sesión, Claude Code y Codex cargan la configuración presente en sus archivos
 (opciones, hooks, servidores MCP…) y se permiten todos los modos de permisos. Si no, esa configuración
-se ignora y los modos sin salvaguardas (**Omitir permisos**, YOLO) se bloquean.
+se ignora y los modos sin salvaguardas (**Omitir permisos**, **YOLO**) se bloquean.
 
 - **Configuración → Sesiones sin proyecto → Confiar en las nuevas sesiones sin proyecto** da la confianza
   de cada nueva sesión sin proyecto. Un cambio se aplica solo a las sesiones nuevas.

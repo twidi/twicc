@@ -17,7 +17,7 @@ cria a partir de uma sessão sem projeto trabalha na mesma pasta dessa sessão.
 
 Quando você confia em uma sessão, o Claude Code e o Codex carregam a configuração presente nos
 arquivos dela (opções, hooks, servidores MCP…) e todos os modos de permissão são permitidos. Caso
-contrário, essa configuração é ignorada e os modos sem salvaguardas (**Ignorar permissões**, YOLO)
+contrário, essa configuração é ignorada e os modos sem salvaguardas (**Ignorar permissões**, **YOLO**)
 são bloqueados.
 
 - **Configurações → Sessões sem projeto → Confiar nas novas sessões sem projeto** define a confiança de
