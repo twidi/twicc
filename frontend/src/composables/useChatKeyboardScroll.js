@@ -2,7 +2,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 
 // A mobile viewport resize can clamp the DOM scrollTop before ResizeObserver
 // runs. Keep the last reading position from the previous viewport.
-export function useChatKeyboardScroll({ scrollerRef, active, sessionId, sendAnchor, onSettled }) {
+export function useChatKeyboardScroll({ scrollerRef, active, sessionId, sendAnchor, followsBottom, onSettled }) {
     const retainedTop = ref(null)
     const readingRow = shallowRef(null)
     let restoring = false
@@ -134,8 +134,9 @@ export function useChatKeyboardScroll({ scrollerRef, active, sessionId, sendAnch
                     finish()
                     return
                 }
-                if (!pending && reading.seq === seq() && (reading.bottom || reading.anchor)) {
-                    pending = { ...reading, revision: scroller.getScrollRevision() }
+                const bottom = reading.bottom && followsBottom()
+                if (!pending && reading.seq === seq() && (bottom || reading.anchor)) {
+                    pending = { ...reading, bottom, revision: scroller.getScrollRevision() }
                     restoring = true
                     if (pending.bottom) {
                         readingRow.value = null

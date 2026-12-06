@@ -3,7 +3,7 @@ import test from 'node:test'
 import { effectScope, nextTick, ref, shallowRef } from 'vue'
 import { useChatKeyboardScroll } from './useChatKeyboardScroll.js'
 
-function setup(t, top) {
+function setup(t, top, followsBottom = () => true) {
     const frames = new Map()
     let id = 0
     const win = Object.assign(new EventTarget(), {
@@ -41,7 +41,7 @@ function setup(t, top) {
     const scope = effectScope()
     t.after(() => scope.stop())
     scroll = scope.run(() => useChatKeyboardScroll({ scrollerRef: shallowRef(scroller), sessionId: ref('a'),
-        active: ref(true), sendAnchor, onSettled() {} }))
+        active: ref(true), sendAnchor, followsBottom, onSettled() {} }))
     function resize(height) {
         win.innerHeight += height - el.clientHeight
         viewport.height = win.innerHeight
@@ -68,7 +68,7 @@ function setup(t, top) {
     return { el, scroll, viewport, resize, readAt, settle, markSend() { released = false; sendAnchor.anchor.value = { seq: 1 } } }
 }
 
-test('the exact bottom follows the keyboard in both directions', async t => {
+test('the exact bottom follows the keyboard in normal mode', async t => {
     const f = setup(t, 1520)
     f.resize(250)
     await f.settle()
@@ -76,6 +76,23 @@ test('the exact bottom follows the keyboard in both directions', async t => {
     f.resize(500)
     await f.settle()
     assert.equal(f.el.scrollTop, 1520)
+})
+
+test('anchor mode preserves the first visible line even at the exact bottom', async t => {
+    const f = setup(t, 1520, () => false)
+    f.resize(250)
+    await f.settle()
+    assert.equal(f.el.scrollTop, 1520)
+    f.resize(500)
+    await f.settle()
+    assert.equal(f.el.scrollTop, 1520)
+
+    f.resize(250)
+    await f.settle()
+    f.readAt(1770) // The reader reaches the bottom with the keyboard open.
+    f.resize(500)
+    await f.settle()
+    assert.equal(f.el.scrollTop, 1770)
 })
 
 test('closing preserves the latest reading position even just above the bottom', async t => {

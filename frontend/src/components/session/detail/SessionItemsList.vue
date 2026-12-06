@@ -253,7 +253,7 @@ const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !p
 const followsBottom = () => !anchorMode.value
 const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
 const keyboardScroll = useChatKeyboardScroll({
-    scrollerRef, sendAnchor, sessionId: toRef(props, 'sessionId'),
+    scrollerRef, sendAnchor, followsBottom, sessionId: toRef(props, 'sessionId'),
     active: computed(() => props.viewActive && sessionActive.value),
     onSettled: () => assistantTextFollow.onViewportRestored(),
 })
