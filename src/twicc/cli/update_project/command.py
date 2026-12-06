@@ -276,12 +276,26 @@ def update_project_main(
     """Update an existing project's name, color, archived state, default provider, worktree directory, or saved browser URLs."""
     from twicc.cli._drop_request.project import derive_project_id
     from twicc.cli._output import emit_error
+    from twicc.projectless import is_projectless
 
     # Accept a path or an id — derive the canonical project_id once,
     # before any DB lookup or validation downstream. Stashed in ``ctx.obj``
     # for the ``settings`` sub-command.
     project_id = derive_project_id(project_id)[0]
     ctx.obj = project_id
+
+    # Refused here, for the flat patch and every sub-command: the projectless
+    # project has no name, color, trust or defaults the CLI can edit.
+    if is_projectless(project_id):
+        from twicc.cli._drop_request.output import emit_validation_errors
+        from twicc.cli._drop_request.validation import ValidationError
+
+        emit_validation_errors([ValidationError(
+            "PROJECT", "projectless_project",
+            "The projectless project cannot be changed from the command line. "
+            "Edit its agent defaults in the TwiCC settings.",
+        )])
+        raise typer.Exit(1)
 
     # All flags above belong to the flat patch — they don't combine with a
     # sub-command (which has its own options). Reject loudly rather than

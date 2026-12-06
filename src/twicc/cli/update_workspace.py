@@ -199,6 +199,8 @@ def update_workspace_cmd(
     from twicc.cli._drop_request.validation import ValidationError
     from twicc.cli._output import emit_error
     from twicc.core.models import Project
+    from twicc.core.ui_messages import ui_message_text
+    from twicc.projectless import is_projectless
     from twicc.workspaces import (
         MAX_BROWSER_URL_LABEL_LENGTH,
         read_workspaces,
@@ -258,6 +260,12 @@ def update_workspace_cmd(
         or archive
         or unarchive
     )
+    # The projectless project stays outside every workspace.
+    for field, values in (("--add-project", add_projects), ("--remove-project", remove_projects)):
+        if any(is_projectless(pid) for pid in values):
+            errors.append(ValidationError(field, "projectless_project", ui_message_text(
+                "The projectless project cannot belong to a workspace.", 'backend.workspaces.projectless_project',
+            )))
     if not has_patch:
         errors.append(ValidationError("update-workspace", "no_op",
                                        "Nothing to update — pass at least one --name / --color / "

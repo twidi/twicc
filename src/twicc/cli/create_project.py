@@ -77,7 +77,9 @@ def create_project_cmd(
     from twicc.cli._drop_request.validation import ValidationError
     from twicc.cli._output import emit_error, in_api_mode
     from twicc.core.models import Project
+    from twicc.core.services.projectless_folders import projectless_directory_message
     from twicc.paths import path_to_project_id
+    from twicc.projectless import is_at_or_inside_root
     from twicc.projects import validate_project_name_format
     from twicc.workspaces import validate_color
 
@@ -103,6 +105,8 @@ def create_project_cmd(
     if not os.path.isabs(resolved):
         errors.append(ValidationError("DIRECTORY", "invalid_directory",
                                        f"Directory must be an absolute path (got {directory!r})."))
+    elif is_at_or_inside_root(resolved):
+        errors.append(ValidationError("DIRECTORY", "projectless_directory", projectless_directory_message()))
     elif os.path.exists(resolved):
         if not os.path.isdir(resolved):
             errors.append(ValidationError("DIRECTORY", "invalid_directory",

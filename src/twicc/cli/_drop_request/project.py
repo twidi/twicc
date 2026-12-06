@@ -12,6 +12,9 @@ Heuristic:
   dash, as a small ergonomic fallback for the common case where the dash
   was stripped by the shell.
 - empty/None → fall back to ``os.getcwd()``.
+- projectless (checked first): the exact value ``projectless``, or a
+  directory at or inside the projectless root after the cwd default and
+  ``realpath``, gives the projectless project id with no directory.
 
 Two entry points:
 - :func:`derive_project_id` is pure (no Django, no DB). Use it from Typer
@@ -28,6 +31,13 @@ from typing import NamedTuple
 
 from twicc.cli._output import emit_error, in_api_mode
 from twicc.paths import path_to_project_id
+from twicc.projectless import (
+    PROJECTLESS_PROJECT_ID,
+    is_at_or_inside_root,
+    is_projectless,
+    is_projectless_root,
+    session_folder_of,
+)
 
 
 class ResolvedProject(NamedTuple):
@@ -40,6 +50,12 @@ class ResolvedProject(NamedTuple):
     # time. False means either the path is a fresh directory not yet
     # registered, or the input was an id that doesn't match any row.
     exists: bool
+
+
+class ProjectlessTarget(NamedTuple):
+    """A projectless ``create-session`` target (design §4.4)."""
+
+    folder: str | None  # the session folder to join; None = allocate a new folder
 
 
 def _normalize_id(value: str) -> str:
@@ -82,12 +98,16 @@ def derive_project_id(value: str | None) -> tuple[str, str | None]:
     No Django, no DB. ``directory`` is the realpath when ``value`` points
     to an existing directory, ``None`` otherwise (id input).
     """
+    if is_projectless(value):
+        return PROJECTLESS_PROJECT_ID, None
     _reject_relative_over_api(value)
     if value is None or value == "":
         value = os.getcwd()
 
     if os.path.isdir(value):
         resolved_dir = os.path.realpath(value)
+        if is_at_or_inside_root(resolved_dir):
+            return PROJECTLESS_PROJECT_ID, None
         return path_to_project_id(resolved_dir), resolved_dir
 
     return _normalize_id(value), None
@@ -104,21 +124,23 @@ def resolve_project(value: str | None) -> ResolvedProject:
     ``exists=True``); otherwise returns the normalised id with
     ``directory=None`` and ``exists=False`` — the caller decides whether
     that's acceptable.
+
+    The projectless project (the exact value ``projectless``, or a directory
+    at or inside the projectless root) has no directory.
     """
-    _reject_relative_over_api(value)
     from twicc.core.models import Project
 
     if value is None or value == "":
+        _reject_relative_over_api(value)
         value = os.getcwd()
 
-    if os.path.isdir(value):
-        resolved_dir = os.path.realpath(value)
-        project_id = path_to_project_id(resolved_dir)
-        exists = Project.objects.filter(id=project_id).exists()
+    # Path inputs and the projectless project: derived without the DB.
+    project_id, resolved_dir = derive_project_id(value)
+    if resolved_dir is not None or is_projectless(project_id):
         return ResolvedProject(
             project_id=project_id,
             directory=resolved_dir,
-            exists=exists,
+            exists=Project.objects.filter(id=project_id).exists(),
         )
 
     for candidate in (value, "-" + value) if not value.startswith("-") else (value,):
@@ -137,3 +159,38 @@ def resolve_project(value: str | None) -> ResolvedProject:
         directory=None,
         exists=False,
     )
+
+
+def resolve_projectless(
+    value: str | None, *, flag: bool, caller_folder: str | None,
+) -> ProjectlessTarget | None:
+    """Return the projectless target of a ``create-session`` call, or None.
+
+    The table of the design (§4.4):
+
+    - ``flag`` (``--projectless``): a new folder.
+    - the value ``projectless``, or a path equal to the projectless root: the
+      caller's folder (``caller_folder``, the session folder of a projectless
+      calling session), else a new folder.
+    - a path inside a session folder, given or the cwd default: that folder.
+      The folder may not exist: the server refuses it then.
+    - anything else: None (an ordinary project).
+
+    No Django, no DB.
+    """
+    if flag:
+        return ProjectlessTarget(None)
+    if is_projectless(value):
+        return ProjectlessTarget(caller_folder)
+    _reject_relative_over_api(value)
+    if value is None or value == "":
+        value = os.getcwd()
+    # An absolute path counts even when it does not exist: a missing session
+    # folder gets the server's explicit refusal, not an "unknown project".
+    if not (os.path.isabs(value) or os.path.isdir(value)):
+        return None
+    path = os.path.realpath(value)
+    if is_projectless_root(path):
+        return ProjectlessTarget(caller_folder)
+    folder = session_folder_of(path)
+    return ProjectlessTarget(folder) if folder is not None else None

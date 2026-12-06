@@ -105,6 +105,8 @@ def create_workspace_cmd(
     from twicc.cli._drop_request.validation import ValidationError
     from twicc.cli._output import emit_error
     from twicc.core.models import Project
+    from twicc.core.ui_messages import ui_message_text
+    from twicc.projectless import is_projectless
     from twicc.workspaces import (
         read_workspaces,
         validate_browser_url,
@@ -135,13 +137,19 @@ def create_workspace_cmd(
     for e in (*name_errs, *color_errs, *pattern_errs, *url_errs):
         errors.append(ValidationError(e.field, e.code, e.message))
 
+    # The projectless project stays outside every workspace.
+    if any(is_projectless(pid) for pid in add_projects):
+        errors.append(ValidationError("--add-project", "projectless_project", ui_message_text(
+            "The projectless project cannot belong to a workspace.", 'backend.workspaces.projectless_project',
+        )))
+
     # Project existence — query in bulk so we report every missing id at once.
     if add_projects:
         existing_project_ids = set(
             Project.objects.filter(id__in=add_projects).values_list("id", flat=True)
         )
         for pid in add_projects:
-            if pid not in existing_project_ids:
+            if pid not in existing_project_ids and not is_projectless(pid):
                 errors.append(ValidationError("--add-project", "project_not_found",
                                               f"Project {pid!r} not found."))
 

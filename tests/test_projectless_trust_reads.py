@@ -179,10 +179,9 @@ def test_ws_and_settings_resolution_read_row_folder(session, folder):
 # --- no bare call ----------------------------------------------------------------
 
 # A trust read for a project id with no directory answers "untrusted" for a
-# projectless session. These files keep one on purpose: ``views.py`` answers
-# the projectless project before its read; ``cli/create_session/command.py``
-# is handled by the projectless creation task.
-BARE_CALL_ALLOWED = {"views.py", "cli/create_session/command.py"}
+# projectless session. ``views.py`` keeps one on purpose: it answers the
+# projectless project before its read.
+BARE_CALL_ALLOWED = {"views.py"}
 
 
 def _is_trust_read(node: ast.AST) -> bool:

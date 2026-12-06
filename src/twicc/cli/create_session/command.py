@@ -53,6 +53,18 @@ def create_session_cmd(
             "working directory."
         ),
     ),
+    projectless: bool = typer.Option(
+        False,
+        "--projectless",
+        help=(
+            "Create the session without a project, in a NEW session folder "
+            "under the projectless root. Cannot be combined with --project, "
+            "--worktree-branch or --worktree-path. To join an existing session "
+            "folder instead, pass a path inside it as --project; the id "
+            "'projectless' (or the projectless root path) joins your own "
+            "folder when you are a projectless session, else creates a new one."
+        ),
+    ),
     worktree_branch: str | None = typer.Option(
         None,
         "--worktree-branch",
@@ -337,7 +349,7 @@ def create_session_cmd(
     from twicc.cli._drop_request.discovery import ServerDownError
     from twicc.cli._drop_request.output import emit_final, emit_validation_errors
     from twicc.cli._drop_request.prompt import resolve_prompt, PromptError
-    from twicc.cli._drop_request.project import resolve_project
+    from twicc.cli._drop_request.project import ResolvedProject, resolve_project, resolve_projectless
     from twicc.cli._drop_request.presets import apply_preset_and_overrides, PresetError
     from twicc.cli._drop_request.validation import (
         ValidationError,
@@ -347,6 +359,7 @@ def create_session_cmd(
     )
     from twicc.cli._output import emit_error
     from twicc.core.services.attachments.inline import INLINE_TOO_LARGE_HINT
+    from twicc.projectless import PROJECTLESS_PROJECT_ID, is_projectless
     from twicc.providers.helpers import get_provider_helpers
 
     # Refused rather than ignored: a caller who tuned the wait and forgot to
@@ -374,6 +387,14 @@ def create_session_cmd(
     if wait_timeout is None:
         wait_timeout = DEFAULT_WAIT_TIMEOUT_SECONDS
 
+    if projectless:
+        conflicting = [flag for flag, given in (
+            ("--project", project is not None), ("--worktree-branch", worktree_branch is not None),
+            ("--worktree-path", worktree_path is not None),
+        ) if given]
+        if conflicting:
+            emit_error(f"--projectless cannot be combined with {', '.join(conflicting)}.", code=2)
+
     try:
         transport.ensure_server_available()
     except ServerDownError as e:
@@ -381,10 +402,31 @@ def create_session_cmd(
 
     bootstrap = load_local_bootstrap()
 
+    # The calling session, via PID ancestry (or the MCP connection). It fills
+    # spawned_by silently — no CLI flag exposes it, the agent never has to
+    # know its own session_id — and gives the caller's session folder: a
+    # projectless caller that names ``projectless`` joins its own folder.
+    try:
+        from twicc.cli._drop_request.whoami import resolve_current_session
+        current = resolve_current_session()
+    except Exception:
+        current = None
+    spawned_by_session_id = current.id if current is not None else None
+    caller_folder = (
+        current.projectless_folder
+        if current is not None and is_projectless(current.project_id) else None
+    )
+
     alias_errors: list[ValidationError] = []
     try:
         text = resolve_prompt(prompt, expand=not no_expand)
-        resolved_project = resolve_project(project)
+        target = resolve_projectless(project, flag=projectless, caller_folder=caller_folder)
+        if target is None:
+            resolved_project = resolve_project(project)
+        else:
+            # The session folder is the session directory: the projectless
+            # project row (created at boot) has none.
+            resolved_project = ResolvedProject(PROJECTLESS_PROJECT_ID, None, exists=True)
 
         # Resolve provider: explicit flag wins; otherwise the project chain's
         # inherited default provider (worktree main repo / path ancestors —
@@ -409,8 +451,18 @@ def create_session_cmd(
         # untrusted). Drives permission_mode alias resolution + the clamp, so a
         # CLI-created session in an untrusted project gets the same restricted
         # permission set the UI offers there, with a clear note on a downgrade.
-        from twicc.core.services.trust import project_is_untrusted
-        untrusted_project = project_is_untrusted(resolved_project.project_id)
+        # A projectless target uses the decision of its session folder, or
+        # the global initial decision for a new folder.
+        if target is not None:
+            from twicc.core.services.projectless_folders import default_folder_trust, folder_trusted
+            untrusted_project = not (
+                folder_trusted(target.folder) if target.folder is not None else default_folder_trust()
+            )
+        else:
+            from twicc.core.services.trust import project_is_untrusted
+            untrusted_project = project_is_untrusted(
+                resolved_project.project_id, directory=resolved_project.directory,
+            )
         overrides = {
             "selected_model": model,
             "effort": effort,
@@ -469,7 +521,7 @@ def create_session_cmd(
     # Project row and no on-disk directory backing it, it returns
     # ``directory=None``. ``create-session`` needs the directory (to seed
     # the project server-side), so reject here with the same UX as before.
-    if resolved_project.directory is None:
+    if target is None and resolved_project.directory is None:
         emit_validation_errors(
             [ValidationError(
                 "--project", "invalid_project",
@@ -542,15 +594,6 @@ def create_session_cmd(
         emit_validation_errors(errors)
         raise typer.Exit(1)
 
-    # Auto-fill spawned_by silently via PID ancestry. No CLI flag exposes
-    # this — the agent never has to know its own session_id to call us.
-    try:
-        from twicc.cli._drop_request.whoami import resolve_current_session
-        current = resolve_current_session()
-        spawned_by_session_id = current.id if current is not None else None
-    except Exception:
-        spawned_by_session_id = None
-
     # Build the WS-compatible payload. ``directory`` is passed alongside
     # ``project_id`` so the server (DropRequestsWatcher → service) can
     # auto-create the Project from inside the main process — that's where
@@ -562,7 +605,6 @@ def create_session_cmd(
         text = prefix_sender_header(text, None, recipient_id="", recipient_spawned_by_id=None)
     payload = {
         "project_id": resolved_project.project_id,
-        "directory": resolved_project.directory,
         "provider": provider,
         "text": text,
         "title": title,
@@ -573,6 +615,12 @@ def create_session_cmd(
         "annotations": annotations,
         **settings._asdict(),
     }
+    # A projectless session runs in its session folder: no directory; the
+    # folder to join, or none for a new folder (the server allocates it).
+    if target is None:
+        payload["directory"] = resolved_project.directory
+    elif target.folder is not None:
+        payload["projectless_folder"] = target.folder
     # ``project_id``/``directory`` stay the SOURCE repo; the server creates (or
     # adopts) the worktree from it and retargets the session at it. The server
     # disambiguates on the presence of ``worktree_branch``: present => create a
