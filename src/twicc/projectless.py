@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import orjson
 
+from twicc import paths
 from twicc.paths import (
     CLAUDE_FOLDER_NAME_MAX,
     TWICC_DATA_DIR_ENV,
@@ -46,19 +47,23 @@ class TranscriptMembership(NamedTuple):
 
 
 @lru_cache(maxsize=8)
-def _resolve_root(data_dir_env: str) -> str:
-    """Resolve the root for one value of ``TWICC_DATA_DIR`` (the cache key)."""
+def _resolve_root(
+    data_dir_env: str,  # cache key only
+    get_data_dir: Callable[[], Path],  # cache key only
+) -> str:
+    """Resolve the root for one data dir (see :func:`projectless_root` for the key)."""
     return os.path.realpath(get_projectless_root())
 
 
 def projectless_root() -> str:
     """Return the realpath of the projectless root, cached per data dir.
 
-    The cache key is the raw ``TWICC_DATA_DIR`` value, which alone decides
-    :func:`twicc.paths.get_data_dir`: a hit costs no file system call, and a
-    test that changes the data dir gets a new root.
+    The cache key is the stripped ``TWICC_DATA_DIR`` value plus the current
+    :func:`twicc.paths.get_data_dir` function object, looked up at call time.
+    Together they decide the data dir: a hit costs no file system call, and a
+    test that changes the variable or patches the function gets a new root.
     """
-    return _resolve_root(os.environ.get(TWICC_DATA_DIR_ENV, ""))
+    return _resolve_root(os.environ.get(TWICC_DATA_DIR_ENV, "").strip(), paths.get_data_dir)
 
 
 @lru_cache(maxsize=8)

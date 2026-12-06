@@ -6,6 +6,7 @@ from pathlib import Path
 import orjson
 import pytest
 
+from twicc import paths
 from twicc.core.enums import Provider
 from twicc.paths import (
     claude_folder_stem,
@@ -57,6 +58,15 @@ def test_projectless_root_follows_the_data_dir(tmp_path, monkeypatch, root):
     other = tmp_path / "other"
     monkeypatch.setenv("TWICC_DATA_DIR", str(other))
     assert projectless_root() == os.path.realpath(other / "projectless")
+
+
+def test_projectless_root_follows_a_patched_get_data_dir(tmp_path, monkeypatch, root):
+    assert projectless_root() == root
+    patched = tmp_path / "patched"
+    with monkeypatch.context() as patch:
+        patch.setattr(paths, "get_data_dir", lambda: patched)
+        assert projectless_root() == os.path.realpath(patched / "projectless")
+    assert projectless_root() == root
 
 
 def test_is_projectless():
