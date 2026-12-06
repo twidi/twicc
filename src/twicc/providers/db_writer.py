@@ -156,6 +156,7 @@ class RehomeSessionPayload(NamedTuple):
     session_id: str
     new_project_id: str
     new_file_path: str
+    projectless_folder: str | None = None  # the session folder, for the projectless destination
 
 
 class UpdateSubagentPathPayload(NamedTuple):
@@ -3265,7 +3266,8 @@ def _compute_project_mtime(project_id: str) -> float:
 def _apply_rehome_session_payload(msg: RehomeSessionPayload) -> None:
     from twicc.core.services.session_rehome import rehome_session_sync
 
-    rehome_session_sync(msg.session_id, msg.new_project_id, new_file_path=msg.new_file_path)
+    rehome_session_sync(msg.session_id, msg.new_project_id, new_file_path=msg.new_file_path,
+                        projectless_folder=msg.projectless_folder)
 
 
 def _apply_update_subagent_path_payload(msg: UpdateSubagentPathPayload) -> None:

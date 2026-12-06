@@ -15,6 +15,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import ArtifactBookmark, Project, Session, SessionType, TimelineEvent
 from twicc.core.services.session_timeline import set_session_project_override
 from twicc.paths import cwd_encodes_to_project
+from twicc.projectless import is_projectless
 from twicc.projects import ensure_project_directory, register_project_db_only, update_project_metadata
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
@@ -96,20 +97,68 @@ def _update_sidecar_paths(children, new_file_path, session_id):
     Session.objects.bulk_update(changed, ["file_path", "stale"])
 
 
+def _move_between_folders(root: Session, new_file_path: str | None, projectless_folder: str | None) -> None:
+    """Follow a projectless session into another session folder. The project does not change.
+
+    Records no move event and touches no counter. Queues an outcome whose two
+    project ids are equal, so the effects update the live agent's cwd.
+    """
+    fields = {}
+    if new_file_path is not None and new_file_path != root.file_path:
+        fields.update(file_path=new_file_path, stale=False)
+    if projectless_folder is not None and projectless_folder != root.projectless_folder:
+        fields["projectless_folder"] = projectless_folder
+    if not fields:
+        return
+
+    session_id = root.pk
+    children = list(Session.objects.filter(parent_session_id=session_id)) if root.provider == Provider.CLAUDE_CODE else []
+    Session.objects.filter(pk=session_id).update(**fields)
+    if children:
+        if projectless_folder is not None:
+            Session.objects.filter(parent_session_id=session_id).update(projectless_folder=projectless_folder)
+        if "file_path" in fields:
+            _update_sidecar_paths(children, new_file_path, session_id)
+    if projectless_folder is not None:
+        from twicc.core.services.projectless_folders import ensure_folder_sync
+        ensure_folder_sync(projectless_folder)
+
+    child_ids = tuple(child.pk for child in children)
+    outcome = RehomeOutcome(session_id, root.provider, root.project_id, root.project_id, child_ids, root.hidden)
+    transaction.on_commit(lambda: _pending_rehomes.append(outcome))
+
+
 @transaction.atomic
-def rehome_session_sync(session_id: str, new_project_id: str, *,
-                        new_file_path: str | None = None, directory: str | None = None) -> RehomeOutcome | None:
+def rehome_session_sync(session_id: str, new_project_id: str, *, new_file_path: str | None = None,
+                        directory: str | None = None, projectless_folder: str | None = None) -> RehomeOutcome | None:
+    """Move a session and its Claude Code subagents to ``new_project_id``.
+
+    For the projectless destination the caller passes the session folder in
+    ``projectless_folder`` (the row's stated cwd is not updated yet) and
+    ``directory`` is ignored. Any other destination clears the folder. A
+    projectless session that changes session folder stays in its project:
+    see :func:`_move_between_folders`; it returns None like every other
+    same-project call.
+    """
     from twicc.providers.compute_base import BaseSessionCompute
 
     root = Session.objects.select_related("project__worktree_of").filter(pk=session_id, type=SessionType.SESSION).first()
-    if root is None or root.project_id == new_project_id:
+    if root is None:
+        return None
+    if root.project_id == new_project_id:
+        if is_projectless(new_project_id):
+            _move_between_folders(root, new_file_path, projectless_folder)
         return None
 
+    into_projectless = is_projectless(new_project_id)
+    if not into_projectless:
+        projectless_folder = None
     old_project_id = root.project_id
     children = list(Session.objects.filter(parent_session_id=session_id)) if root.provider == Provider.CLAUDE_CODE else []
     before = [session_contribution(row) for row in (root, *children)]
     old_roots = BaseSessionCompute._plan_doc_roots(root)
-    directory = directory or root.stated_cwd
+    # No session cwd ever sets the directory of the projectless project.
+    directory = None if into_projectless else directory or root.stated_cwd
     if directory and not cwd_encodes_to_project(directory, new_project_id):
         directory = None
     destination, _, _ = register_project_db_only(new_project_id, directory=directory)
@@ -118,7 +167,7 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
         ensure_project_directory(new_project_id, directory, current_project=destination)
         destination.directory = directory
 
-    fields = {"project_id": new_project_id, "search_version": None}
+    fields = {"project_id": new_project_id, "search_version": None, "projectless_folder": projectless_folder}
     if new_file_path is not None:
         fields.update(file_path=new_file_path, stale=False)
     for entry in root.plan_paths:
@@ -132,9 +181,14 @@ def rehome_session_sync(session_id: str, new_project_id: str, *,
     root.project_id = new_project_id
     child_ids = tuple(child.pk for child in children)
     if children:
-        Session.objects.filter(parent_session_id=session_id).update(project_id=new_project_id)
+        Session.objects.filter(parent_session_id=session_id).update(
+            project_id=new_project_id, projectless_folder=projectless_folder,
+        )
         if new_file_path is not None:
             _update_sidecar_paths(children, new_file_path, session_id)
+    if projectless_folder is not None:
+        from twicc.core.services.projectless_folders import ensure_folder_sync
+        ensure_folder_sync(projectless_folder)
 
     after = [item._replace(project_id=new_project_id) for item in before]
     apply_contribution_changes([], [], before_sessions=before, after_sessions=after)
@@ -197,11 +251,47 @@ def _effect(session_id, operation):
         logger.exception("Re-home effect %s failed for session %s", operation, session_id)
 
 
+async def _destination_paths(sid: str, new_id: str) -> tuple[str | None, str | None]:
+    """Return the agent cwd and the project directory of a re-homed session.
+
+    Both are ``Project.directory``, except for the projectless destination:
+    the agent runs in the row's session folder and the project has no
+    directory. The directory-keyed project hooks must never get the folder:
+    ``ensure_worktree_link`` would link the projectless project to the git
+    repository that holds the data directory.
+    """
+    if is_projectless(new_id):
+        folder = None
+        with _effect(sid, "read session folder"):
+            folder = await Session.objects.filter(pk=sid).values_list("projectless_folder", flat=True).afirst()
+        return folder, None
+    directory = None
+    with _effect(sid, "read destination directory"):
+        directory = await Project.objects.filter(pk=new_id).values_list("directory", flat=True).afirst()
+    return directory, directory
+
+
+async def _settle_rehomed_agent(registry, outcome: RehomeOutcome, result, agent_cwd: str | None) -> None:
+    """Broadcast an updated agent, or stop an idle one (it clears the send barrier armed by the update)."""
+    from twicc.core.services.session_visibility import _broadcast_live_process_state
+
+    sid = outcome.session_id
+    if result == "updated":
+        with _effect(sid, "broadcast process state"):
+            await _broadcast_live_process_state(sid)
+    if result == "idle":
+        with _effect(sid, "stop idle agent"):
+            result = await registry.stop_rehomed_agent(sid, outcome.new_project_id, agent_cwd, outcome.provider)
+        if result == "updated":
+            with _effect(sid, "broadcast process state"):
+                await _broadcast_live_process_state(sid)
+
+
 async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
     from twicc.agent.registry import get_agent_manager_registry
     from twicc.core.services.artifact_bookmark_mutation import broadcast_artifact_bookmark_updated
     from twicc.core.services.session_update import broadcast_session_row
-    from twicc.core.services.session_visibility import _broadcast_live_process_state, _broadcast_project_updated
+    from twicc.core.services.session_visibility import _broadcast_project_updated
     from twicc.projects import ensure_project_color, ensure_worktree_link
     from twicc.providers.subagents_signal import note_subagent_changed
     from twicc.search import areindex_session
@@ -209,11 +299,19 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
 
     sid = outcome.session_id
     new_id = outcome.new_project_id
-    directory = result = None
-    with _effect(sid, "read destination directory"):
-        directory = await Project.objects.filter(pk=new_id).values_list("directory", flat=True).afirst()
-    mover = None
+    result = None
+    agent_cwd, directory = await _destination_paths(sid, new_id)
     registry = get_agent_manager_registry()
+    if outcome.old_project_id == new_id:
+        # A projectless session changed session folder: only its agent and its row change.
+        with _effect(sid, "update agent"):
+            result = registry.update_rehomed_agent(sid, new_id, agent_cwd)
+        with _effect(sid, "broadcast session"):
+            await broadcast_session_row(sid)
+        await _settle_rehomed_agent(registry, outcome, result, agent_cwd)
+        return
+
+    mover = None
     if outcome.mover_witness is not None:
         with _effect(sid, "identify mover"):
             from twicc.core.services.session_move import observe_rehome
@@ -222,9 +320,9 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
             mover = await observe_rehome(outcome, agent)
     with _effect(sid, "update agent"):
         if mover is None:
-            result = registry.update_rehomed_agent(sid, new_id, directory)
+            result = registry.update_rehomed_agent(sid, new_id, agent_cwd)
         else:
-            result = registry.update_rehomed_agent(sid, new_id, directory, mover=mover)
+            result = registry.update_rehomed_agent(sid, new_id, agent_cwd, mover=mover)
 
     with _effect(sid, "confirm late move observation"):
         from twicc.agent.session_move_gate import unconfirmed_destination
@@ -253,15 +351,7 @@ async def _run_rehome_effects(outcome: RehomeOutcome) -> None:
                     "type": "session_rehomed", "session_id": sid,
                     "old_project_id": outcome.old_project_id, "new_project_id": new_id,
                 }})
-    if result == "updated":
-        with _effect(sid, "broadcast process state"):
-            await _broadcast_live_process_state(sid)
-    if result == "idle":
-        with _effect(sid, "stop idle agent"):
-            result = await registry.stop_rehomed_agent(sid, new_id, directory, outcome.provider)
-        if result == "updated":
-            with _effect(sid, "broadcast process state"):
-                await _broadcast_live_process_state(sid)
+    await _settle_rehomed_agent(registry, outcome, result, agent_cwd)
     if directory:
         for operation in (auto_add_project_to_workspaces, ensure_worktree_link, ensure_project_color):
             with _effect(sid, "update destination project"):
