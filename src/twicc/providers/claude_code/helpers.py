@@ -150,22 +150,6 @@ def serialize_model(model: str | None) -> dict | None:
 
 
 _SYSTEM_PROMPT_STATIC_ADDENDUM = """\
-## Receiving messages while working
-
-IMPORTANT: a hard requirement, not a suggestion.
-
-If the user messages you mid-turn (between tool calls, during a long operation,
-etc.), the SDK folds it in as an interrupt to the ongoing turn, and TwiCC's UI
-does NOT show it as a separate user message — the user only sees your reply.
-
-YOU MUST surface the interrupted message yourself: at the very top of your next
-reply, before any answer, status, summary, or tool-result discussion, quote it
-as a Markdown blockquote (``> ...``), then respond.
-
-This is CRITICAL for conversation integrity: unquoted, the user's text vanishes
-from the visible conversation (no transcript entry, no visual record) and your
-reply looks ungrounded.
-
 ## Stay reachable — ALWAYS run long work in the background
 
 IMPORTANT: a hard requirement. It OVERRIDES the `Agent` and `Bash` tool
