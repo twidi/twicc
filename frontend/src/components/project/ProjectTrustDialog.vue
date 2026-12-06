@@ -89,7 +89,7 @@ defineExpose({ requestDecision })
             </wa-button>
             <wa-button variant="brand" @click="decide(true)">
                 <wa-icon slot="start" name="shield"></wa-icon>
-                {{ $t('project.trust.label') }}
+                {{ $t('project.trust.accept') }}
             </wa-button>
         </div>
     </wa-dialog>
