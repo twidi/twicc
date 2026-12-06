@@ -289,8 +289,16 @@ function handleMenuSelect(event) {
 
 .workspace-meta-wrapper {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: var(--wa-space-s) var(--wa-space-m);
+}
+
+/* The sparkline SVG has a fixed intrinsic size and no viewBox: if the flex row shrinks it,
+   the drawing is clipped, not scaled. Keep its size and let it wrap below the meta instead. */
+.workspace-graph {
+    flex: none;
 }
 
 .workspace-meta {
