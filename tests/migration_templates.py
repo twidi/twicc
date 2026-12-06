@@ -19,6 +19,7 @@ def historical_migration_templates(tmp_path_factory, django_db_blocker, migrated
     from django.db.migrations.executor import MigrationExecutor
     from django.db.migrations.recorder import MigrationRecorder
 
+    from tests import migration_cache
     from tests.test_sqlite_migration_integration import default_alias_database
 
     templates = {}
@@ -26,10 +27,17 @@ def historical_migration_templates(tmp_path_factory, django_db_blocker, migrated
     def predecessor(target):
         if target not in templates:
             path = tmp_path_factory.mktemp(target[1]) / "template.sqlite3"
-            shutil.copyfile(migrated_145, path)
-            with default_alias_database(path, django_db_blocker, standard=True) as database:
-                MigrationExecutor(database).migrate([target])
-                assert target in MigrationRecorder(database).applied_migrations()
+            # The file of an earlier run, while everything it is built from is unchanged.
+            name = f"predecessor-{target[0]}-{target[1]}.sqlite3"
+            kept = migration_cache.kept(name)
+            if kept is not None:
+                shutil.copyfile(kept, path)
+            else:
+                shutil.copyfile(migrated_145, path)
+                with default_alias_database(path, django_db_blocker, standard=True) as database:
+                    MigrationExecutor(database).migrate([target])
+                    assert target in MigrationRecorder(database).applied_migrations()
+                migration_cache.keep(name, path)
             templates[target] = path
         return templates[target]
 
@@ -80,13 +88,22 @@ def memoized_migration_parsing():
 
 @pytest.fixture(scope="session")
 def migrated_133(tmp_path_factory, django_db_blocker, migrated_145):
-    """Keep the historical rollback covered once, then share closed-file copies."""
+    """Keep the historical rollback covered once, then share closed-file copies.
+
+    The rollback runs again when one of its inputs changes (``tests/migration_cache.py``).
+    """
     from django.db.migrations.executor import MigrationExecutor
     from django.db.migrations.recorder import MigrationRecorder
 
+    from tests import migration_cache
     from tests.test_sqlite_migration_integration import M145, M146, default_alias_database
 
     path = tmp_path_factory.mktemp("migrated_133") / "template.sqlite3"
+    # The file of an earlier run, while everything it is built from is unchanged.
+    kept = migration_cache.kept("migrated-133.sqlite3")
+    if kept is not None:
+        shutil.copyfile(kept, path)
+        return path
     shutil.copyfile(migrated_145, path)
     with default_alias_database(path, django_db_blocker, standard=True) as db:
         # The full-install test covers latest -> 0146. Keep 0146 -> 0133
@@ -99,6 +116,7 @@ def migrated_133(tmp_path_factory, django_db_blocker, migrated_145):
         with db.cursor() as cursor:
             columns = {column.name for column in db.introspection.get_table_description(cursor, "core_peermessage")}
         assert not {"thread_id", "reply_to", "reply_to_message_id"} & columns
+    migration_cache.keep("migrated-133.sqlite3", path)
     return path
 
 
@@ -130,13 +148,20 @@ def migrated_145(tmp_path_factory, django_db_blocker):
     from django.db.migrations.executor import MigrationExecutor
     from django.db.migrations.recorder import MigrationRecorder
 
+    from tests import migration_cache
     from tests.test_sqlite_migration_integration import M145, M146, default_alias_database
 
     path = tmp_path_factory.mktemp("migrated_145") / "template.sqlite3"
+    # The file of an earlier run, while everything it is built from is unchanged.
+    kept = migration_cache.kept("migrated-145.sqlite3")
+    if kept is not None:
+        shutil.copyfile(kept, path)
+        return path
     # Only the upgrade from this fixture is under test. The independent
     # fresh-install test still applies the whole chain with the custom backend.
     with default_alias_database(path, django_db_blocker, standard=True) as db:
         MigrationExecutor(db).migrate([M145])
         records = MigrationRecorder(db).applied_migrations()
         assert M145 in records and M146 not in records
+    migration_cache.keep("migrated-145.sqlite3", path)
     return path

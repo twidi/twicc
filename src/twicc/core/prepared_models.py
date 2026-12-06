@@ -1,5 +1,6 @@
 """``Model.refresh_from_db()``, ``Model.save(update_fields=...)`` and point reads by primary key
-(``get``, ``first``, ``values_list(...).first()``, ``only(...).first()``) through prepared statements.
+(``get``, ``first``, ``values_list(...).first()``, ``values_list(...).get()``, ``only(...).first()``)
+through prepared statements.
 
 All run, on hot paths, the same statement for every call: Django builds and compiles it each time
 (``twicc.core.prepared_queries``). These helpers run the statement Django would run, compiled once
@@ -80,6 +81,17 @@ def prepared_first_values(model: type[Model], pk: str | int, names: tuple[str, .
         ))
     found = rows(pk=pk)
     return found[0] if found else None
+
+
+def prepared_get_values(model: type[Model], pk: str | int, names: tuple[str, ...]) -> tuple:
+    """``model.objects.values_list(*names).get(pk=pk)``: the row's values, ``DoesNotExist`` when it is gone.
+
+    The row :func:`prepared_first_values` reads (a primary key matches one row at most).
+    """
+    found = prepared_first_values(model, pk, names)
+    if found is None:
+        raise model.DoesNotExist(f'{model._meta.object_name} matching query does not exist.')
+    return found
 
 
 def prepared_first_only[M: Model](model: type[M], pk: str | int, names: tuple[str, ...]) -> M | None:

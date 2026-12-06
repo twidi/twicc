@@ -5,34 +5,19 @@ Lightweight dispatcher — subcommand modules must be imported lazily inside eac
 command function so that they never pay for Django startup.
 """
 
-import os
-
 import typer
 
-from twicc.paths import ensure_env_loaded, get_env_load_warnings
-
-# Load the instance ``.env`` into the environment BEFORE any command module is
-# imported: ``twicc/__init__.py`` imports this package, so this runs on any
-# ``import twicc``, and the command modules below pull the provider modules
-# (``create_session.command`` → ``_drop_request/help_context`` →
-# ``providers.*.constants``). Only the load happens at import; validation,
-# warning output and any exit happen in ``main()`` (a module-level exit would
-# kill every Django-only entry point during package import).
-ensure_env_loaded()
-
-from twicc.cli._drop_request.project import derive_project_id  # noqa: E402
-from twicc.cli._output import (  # noqa: E402
+# ``twicc/__init__.py`` ran before this package: it loaded the instance ``.env`` and set
+# ``DJANGO_SETTINGS_MODULE`` before the command modules below pull the provider modules
+# (``create_session.command`` → ``_drop_request/help_context`` → ``providers.*.constants``).
+from twicc.cli._drop_request.project import derive_project_id
+from twicc.cli._output import (
     FULL_HELP, SESSIONS_GET_IDS_HELP, TOPOLOGY_FULL_HELP, WHOAMI_HELP, emit_error, limit_help,
 )
-from twicc.cli._session_group import HELP_REQUESTED, SessionGroup  # noqa: E402
-from twicc.cli._wait_reply import WAIT_BACKGROUND_HELP  # noqa: E402
-from twicc.version import get_version  # noqa: E402
-
-# Ensure Django settings are discoverable for all subcommands that call django.setup().
-# Force to twicc.settings unless already set to a twicc-specific variant (e.g. for tests).
-# This prevents a stray DJANGO_SETTINGS_MODULE from another project from breaking twicc.
-if not os.environ.get("DJANGO_SETTINGS_MODULE", "").startswith("twicc.settings"):
-    os.environ["DJANGO_SETTINGS_MODULE"] = "twicc.settings"
+from twicc.cli._session_group import HELP_REQUESTED, SessionGroup
+from twicc.cli._wait_reply import WAIT_BACKGROUND_HELP
+from twicc.paths import get_env_load_warnings
+from twicc.version import get_version
 
 
 app = typer.Typer(

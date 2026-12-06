@@ -14,6 +14,7 @@ from tests.mcp_events_helpers import FakeClock, FakeRegistry
 from twicc.cli._drop_request import transport
 from twicc.cli._wait_reply import _agent_activity
 from twicc.core.models import McpConnection, McpEventSubscription, McpOAuthClient, Project, Session
+from twicc.mcp.events import runtime as events_runtime
 from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.runtime import CursorWrite, EventsRuntime, TurnWrite
 
@@ -208,8 +209,10 @@ def test_real_worker_sets_backend_context_drains_commands_and_posts_fifo_writes(
     assert (env.row.turn_open, env.row.turn_started_at, env.row.turn_start_line) == (True, 170.125, 45)
 
 
-def test_a_worker_without_live_monitors_waits_for_a_command_instead_of_polling(env):
+def test_a_worker_without_live_monitors_waits_for_a_command_instead_of_polling(env, monkeypatch):
     """Nothing to watch: no wakeup until a command (it polled 4 times a second before)."""
+    # The observation window below covers ten poll intervals: a polling worker ticks in it.
+    monkeypatch.setattr(events_runtime, "POLL_INTERVAL_SECONDS", .02)
     snapshot = SubscriptionSnapshot.from_row(env.row)
     McpEventSubscription.objects.all().delete()
     ticks = queue.Queue()
@@ -226,7 +229,7 @@ def test_a_worker_without_live_monitors_waits_for_a_command_instead_of_polling(e
         runtime = CountedRuntime(clock=env.clock.clock, data_dir=env.runtime.data_dir)
         await runtime.start()
         try:
-            await asyncio.sleep(1)
+            await asyncio.sleep(.2)
             assert ticks.qsize() == 1  # the pass after loading no monitor, then nothing
             ticks.get_nowait()
             runtime.add(snapshot)  # a live monitor: the worker wakes and polls again
@@ -238,7 +241,9 @@ def test_a_worker_without_live_monitors_waits_for_a_command_instead_of_polling(e
     asyncio.run(run())
 
 
-def test_a_worker_whose_monitors_are_all_dormant_stops_polling_and_closes(env):
+def test_a_worker_whose_monitors_are_all_dormant_stops_polling_and_closes(env, monkeypatch):
+    # The quiet window below covers five poll intervals: a polling worker ticks in it.
+    monkeypatch.setattr(events_runtime, "POLL_INTERVAL_SECONDS", .02)
     env.clock.advance(2 * 3600)  # past refresh_before: the monitor turns dormant
     ticks = queue.Queue()
 
@@ -259,7 +264,7 @@ def test_a_worker_whose_monitors_are_all_dormant_stops_polling_and_closes(env):
         await runtime.start()
         try:
             assert await asyncio.to_thread(ticks.get, True, 2) == [True]
-            await asyncio.sleep(.6)
+            await asyncio.sleep(.1)
             assert ticks.empty()
         finally:
             await asyncio.wait_for(runtime.close(), 3)  # the stop command ends the wait

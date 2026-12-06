@@ -6,6 +6,9 @@ from decimal import Decimal
 import pytest
 from channels.layers import get_channel_layer
 
+from tests.statistics_threads import admitted, keep_reader_threads, to_kept_thread
+from tests.test_statistics_refresh_payload import receive_all
+
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('cost', [None, Decimal('2.250000')])
@@ -26,9 +29,8 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
     StatisticsQueueEntry.objects.create(root_session_id=root.id)
     batch = capture_queue()
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
 
     async def scenario():
         layer = get_channel_layer()
@@ -37,13 +39,7 @@ def test_batch_notifies_published_values_and_activity(monkeypatch, cost):
         consumer = StatisticsConsumer()
         try:
             await consumer.run_batch(batch)
-            messages = []
-            while True:
-                try:
-                    messages.append((await asyncio.wait_for(layer.receive(channel), .05))['data'])
-                except TimeoutError:
-                    break
-            return messages
+            return await receive_all(layer, channel)
         finally:
             await consumer.close()
             await layer.group_discard('updates', channel)
@@ -87,13 +83,12 @@ def test_workflow_notification_preserves_envelope_and_failure_retains_queue(monk
     StatisticsQueueEntry.objects.create(root_session_id=root.id)
     batch = capture_queue()
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
     original = statistics_publication.notify_statistics_published
 
     async def notify(*args, **kwargs):
-        assert await asyncio.to_thread(StatisticsQueueEntry.objects.exists)
+        assert await to_kept_thread(StatisticsQueueEntry.objects.exists)
         await original(*args, **kwargs)
         raise RuntimeError('notification interrupted')
     monkeypatch.setattr(statistics_publication, 'notify_statistics_published', notify)
@@ -106,12 +101,7 @@ def test_workflow_notification_preserves_envelope_and_failure_retains_queue(monk
         try:
             with pytest.raises(RuntimeError, match='notification interrupted'):
                 await consumer.run_batch(batch)
-            messages = []
-            while True:
-                try:
-                    messages.append((await asyncio.wait_for(layer.receive(channel), .05))['data'])
-                except TimeoutError:
-                    break
+            messages = await receive_all(layer, channel)
             assert {'type': 'workflow_changed', 'session_id': root.id} in messages
         finally:
             await consumer.close()

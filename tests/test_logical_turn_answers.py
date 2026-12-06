@@ -1,5 +1,6 @@
 """Exact native answers belong to durable logical intervals, never adjacent turns."""
 
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -8,6 +9,8 @@ import pytest
 from django.utils import timezone
 
 from tests import content_storage_helpers
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, LogicalTurnInput, Project, Session, SessionItem
 
@@ -16,12 +19,19 @@ content_row_factory = content_storage_helpers.content_row_factory
 pytestmark = pytest.mark.django_db
 
 
+def _answer_rows(provider):
+    project = Project.objects.create(id='answers', directory='/tmp/answers')
+    return Session.objects.create(id='root', project=project, provider=provider, history_epoch=2)
+
+
 @pytest.fixture(params=['claude_code', 'codex'])
 def answer_fixture(request, content_row_factory):
     provider = request.param
-    project = Project.objects.create(id='answers', directory='/tmp/answers')
-    session = Session.objects.create(id='root', project=project, provider=provider,
-                                     storage_incarnation=str(uuid4()), history_epoch=2)
+    # The same two rows for every test of a provider: created once per run (see ``tests/row_snapshots.py``).
+    session = own_copies(built_once(f'logical_turn_answers.{provider}', partial(_answer_rows, provider)))
+    # An incarnation of its own for each test: no process-local cache of another test names it.
+    session.storage_incarnation = str(uuid4())
+    session.save(update_fields=['storage_incarnation'])
 
     def ref(identity, *, turn='native-A', kind=None):
         return {'kind': kind or ('claude_uuid' if provider == 'claude_code' else 'codex_item'),

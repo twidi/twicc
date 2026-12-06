@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -15,6 +15,16 @@ pytestmark = pytest.mark.django_db(transaction=True)
 @pytest.fixture
 def project():
     return Project.objects.create(id="-tl-title", directory="/tmp/tl-title")
+
+
+@pytest.fixture(autouse=True)
+def no_codex_rename(monkeypatch):
+    """Keep a title change away from Codex: its rename starts a real app-server, for a thread that does not exist.
+
+    The rename is the last step of a title change and its failure is ignored; the tests here read the timeline
+    rows, which it does not write.
+    """
+    monkeypatch.setattr("twicc.providers.codex.titles.rename_thread_via_sdk", AsyncMock())
 
 
 def make(project, **kw):

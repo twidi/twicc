@@ -7,7 +7,6 @@ import asyncio
 import base64
 import socket
 import threading
-import time
 from datetime import timedelta
 
 import orjson
@@ -287,7 +286,8 @@ _SLOW_BODY = b"x" * (12 * 1024 * 1024)  # far above the loopback socket buffers:
 def _stalling_server():
     """A real 127.0.0.1 HTTP server that reads nothing for ``_STALL_SECONDS``, then the whole body.
 
-    Returns ``(port, thread, received)``; ``received`` gets the body size once a 202 is sent.
+    Returns ``(port, thread, received, gave_up)``; ``received`` gets the body size once a 202 is
+    sent. A client that has already failed sets ``gave_up`` to end the stall it no longer waits for.
     """
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
@@ -295,6 +295,7 @@ def _stalling_server():
     listener.listen(1)
     port = listener.getsockname()[1]
     received: list[int] = []
+    gave_up = threading.Event()
 
     def serve():
         with listener:
@@ -312,7 +313,7 @@ def _stalling_server():
                               if line.lower().startswith(b"content-length:"))
                 got = len(rest)
                 try:
-                    time.sleep(_STALL_SECONDS)  # a slow link: the client's write waits
+                    gave_up.wait(_STALL_SECONDS)  # a slow link: the client's write waits
                     while got < length:
                         part = conn.recv(256 * 1024)
                         if not part:
@@ -326,7 +327,7 @@ def _stalling_server():
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    return port, thread, received
+    return port, thread, received, gave_up
 
 
 @pytest.fixture
@@ -341,7 +342,7 @@ def short_peer_timeouts(monkeypatch):
 
 def test_a_slow_write_longer_than_the_old_timeout_succeeds(short_peer_timeouts):
     """The real network backend (no mock transport): the write budget follows the body (§4.8.3)."""
-    port, thread, received = _stalling_server()
+    port, thread, received, _ = _stalling_server()
     assert inline.transfer_timeout(len(_SLOW_BODY)) > 10 * _STALL_SECONDS
     assert asyncio.run(outbound.post_message(f"http://127.0.0.1:{port}", bearer="tok", body=_SLOW_BODY)) == (202, {})
     thread.join(10)
@@ -351,9 +352,10 @@ def test_a_slow_write_longer_than_the_old_timeout_succeeds(short_peer_timeouts):
 def test_the_same_slow_write_fails_with_the_old_single_timeout(short_peer_timeouts, monkeypatch):
     """Control: the server really stalls longer than the old write timeout (30 s, scaled to 0.1 s)."""
     monkeypatch.setattr(outbound, "transfer_timeout", lambda size: outbound.OUTBOUND_TIMEOUT_SECONDS)
-    port, thread, received = _stalling_server()
+    port, thread, received, gave_up = _stalling_server()
     with pytest.raises(outbound.PeerOutboundError, match="WriteTimeout"):
         asyncio.run(outbound.post_message(f"http://127.0.0.1:{port}", bearer="tok", body=_SLOW_BODY))
+    gave_up.set()
     thread.join(10)
     assert received == []
 

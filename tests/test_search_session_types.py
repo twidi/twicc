@@ -5,6 +5,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from tests.search_index_templates import open_committed_index
 from twicc import paths, search
 from twicc.core.models import Project, Session, SessionType
 from twicc import search_indexing_task as indexing
@@ -12,17 +13,40 @@ from twicc import search_indexing_task as indexing
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+@pytest.fixture(scope="module")
+def index_templates(tmp_path_factory):
+    """Where each committed legacy index is kept (see ``open_committed_index``)."""
+    return tmp_path_factory.mktemp("search-index-templates")
+
+
 @pytest.fixture
-def index(tmp_path, monkeypatch):
+def index(tmp_path, monkeypatch, index_templates):
+    """Return ``open(*sessions)``: the search index with the legacy title document of each session.
+
+    Each document has its own commit. The documents do not depend on the
+    provider, so the two provider variants of a test open copies of one index.
+    """
     monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     monkeypatch.setattr(indexing, "_indexing_run_lock", None)
     indexing._pending_reindex_ids.clear()
     indexing._indexing_tasks.clear()
     indexing._session_reindex_task = None
     indexing._shutting_down = False
-    search.init_search_index()
+
+    def open_index(*sessions):
+        def seed_legacy_documents():
+            for session in sessions:
+                search.index_document(
+                    session.id, session.project_id, 0, session.title, "title", timezone.now(),
+                    session.archived, hidden=session.hidden,
+                )
+                search.commit()
+
+        open_committed_index(index_templates, "+".join(session.id for session in sessions) or "empty",
+                             seed_legacy_documents)
+
     try:
-        yield
+        yield open_index
     finally:
         search.shutdown_search_index()
         indexing._pending_reindex_ids.clear()
@@ -31,7 +55,7 @@ def index(tmp_path, monkeypatch):
 
 
 @pytest.fixture(params=["claude_code", "codex"])
-def sessions(index, request):
+def sessions(request):
     provider = request.param
     compute_version = (
         settings.CLAUDE_CODE_COMPUTE_VERSION if provider == "claude_code" else settings.CODEX_COMPUTE_VERSION
@@ -50,17 +74,9 @@ def sessions(index, request):
     return root, child
 
 
-def seed_legacy_document(session):
-    search.index_document(
-        session.id, session.project_id, 0, session.title, "title", timezone.now(),
-        session.archived, hidden=session.hidden,
-    )
-    search.commit()
-
-
-def test_compute_reindex_request_removes_subagent_without_marking_it_indexed(sessions):
+def test_compute_reindex_request_removes_subagent_without_marking_it_indexed(sessions, index):
     _, child = sessions
-    seed_legacy_document(child)
+    index(child)
 
     async def reindex_after_compute():
         await indexing.request_session_reindex(child.id)
@@ -72,9 +88,9 @@ def test_compute_reindex_request_removes_subagent_without_marking_it_indexed(ses
     assert search.search("childneedle", include_hidden=True).total_sessions == 0
 
 
-def test_direct_reindex_removes_subagent_without_recreating_documents(sessions):
+def test_direct_reindex_removes_subagent_without_recreating_documents(sessions, index):
     _, child = sessions
-    seed_legacy_document(child)
+    index(child)
 
     assert run_with_direct_writes(lambda: search.areindex_session(child.id)) is False
 
@@ -84,10 +100,9 @@ def test_direct_reindex_removes_subagent_without_recreating_documents(sessions):
 
 
 @pytest.mark.parametrize("already_invalidated", [False, True])
-def test_startup_purges_legacy_subagents_without_reindexing_primary_sessions(sessions, already_invalidated):
+def test_startup_purges_legacy_subagents_without_reindexing_primary_sessions(sessions, index, already_invalidated):
     root, child = sessions
-    seed_legacy_document(root)
-    seed_legacy_document(child)
+    index(root, child)
     if already_invalidated:
         Session.objects.filter(id=child.id).update(search_version=None)
 
@@ -103,8 +118,9 @@ def test_startup_purges_legacy_subagents_without_reindexing_primary_sessions(ses
     assert search.search("childneedle", include_hidden=True).total_sessions == 0
 
 
-def test_hidden_archived_spawned_primary_session_remains_indexable(sessions):
+def test_hidden_archived_spawned_primary_session_remains_indexable(sessions, index):
     root, _ = sessions
+    index()
     spawner = Session.objects.create(
         id="spawner", project=root.project, provider=root.provider, file_path="spawner.jsonl",
         type=SessionType.SESSION,

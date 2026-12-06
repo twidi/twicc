@@ -5,18 +5,20 @@ The oracle is the raw sum over ``SessionItem``: every cost item of the provider 
 (``prepare_daily`` on a reader thread, then the consumer's row write).
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from django.db import connection, connections
+from django.db import connection
 from django.db.models import Sum
 from django.test.utils import CaptureQueriesContext
 
 from twicc import usage
 from twicc.core.enums import Provider
 from twicc.core.models import DailyActivity, Project, Session, SessionItem, UsageSnapshot
+
+from tests.row_snapshots import built_once
+from tests.statistics_threads import on_reader
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -54,15 +56,7 @@ def _publish_days(first, last, providers=(CLAUDE, CODEX), projects=(None, "p", "
         keys.extend(DailyKey(project, provider.value, day) for provider in providers for project in projects)
         day += timedelta(days=1)
 
-    def prepare():
-        try:
-            return [(key, prepare_daily(key)) for key in keys]
-        finally:
-            connections.close_all()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        prepared = pool.submit(prepare).result()
-    for key, values in prepared:
+    for key, values in on_reader(lambda: [(day_key, prepare_daily(day_key)) for day_key in keys]):
         _activity(DailyActivity, key, values)
 
 
@@ -73,6 +67,10 @@ def _item_sql(queries):
 @pytest.fixture
 def seeded():
     """Costs around a 7-day window starting at 2026-11-03 13:30 UTC, for both providers."""
+    return built_once("usage_period_costs.seeded", _seed)
+
+
+def _seed():
     _line_nums.clear()
     claude, claude_q, codex = _session("c1", CLAUDE), _session("c2", CLAUDE, "q"), _session("x1", CODEX)
     start = datetime(2026, 11, 3, 13, 30, tzinfo=UTC)
@@ -174,6 +172,10 @@ def _snapshot(provider, five_hour_resets_at=None, seven_day_resets_at=None):
 @pytest.fixture
 def seeded_around_now(frozen_usage_now):
     """Costs over the 8 days before ``NOW`` and the hour after, published, for both providers."""
+    built_once("usage_period_costs.seeded_around_now", _seed_around_now)
+
+
+def _seed_around_now():
     _line_nums.clear()
     sessions = {CLAUDE: _session("c1", CLAUDE), CODEX: _session("x1", CODEX, "q")}
     for factor, session in enumerate(sessions.values(), start=1):

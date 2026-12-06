@@ -16,11 +16,6 @@ from twicc.mcp.events import Clock
 from twicc.mcp.events.delivery import VerificationError, VerificationService
 from twicc.mcp.pinned_https import PinnedResponse
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 SECRET = base64.b64encode(b"v" * 32).decode()
 URL = "https://receiver.example/callback"
 
@@ -37,7 +32,7 @@ async def echo(url, *, headers, body):
     return PinnedResponse(200, body, False)
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_signed_shared_challenge_cache_and_expiry():
     time = Time()
     calls = []
@@ -70,7 +65,7 @@ async def test_signed_shared_challenge_cache_and_expiry():
     assert not service._inflight
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status,body,overflow,reason", [
     (302, b'{}', False, "challenge_failed"),
     (400, b'{}', True, "http_4xx"),
@@ -98,7 +93,7 @@ async def test_closed_response_reasons(status, body, overflow, reason):
     assert not service._verified
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error,reason", [
     (OSError("refused"), "connection_refused"),
     (TimeoutError(), "timeout"),
@@ -122,13 +117,13 @@ async def test_transport_reasons_shared_with_joiners(error, reason):
     assert not service._inflight
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_non_ascii_matching_challenge(monkeypatch):
     monkeypatch.setattr("twicc.mcp.events.delivery.secrets.token_urlsafe", lambda size: "é🙂")
     await VerificationService(send=echo).verify("conn", URL, "sub", SECRET)
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_slots_timeout_and_shutdown_cleanup():
     entered = 0
     full = asyncio.Event()
@@ -154,7 +149,7 @@ async def test_slots_timeout_and_shutdown_cleanup():
     assert not service._inflight
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_host_rate_boundary_and_other_host():
     time = Time()
     service = VerificationService(clock=time.clock, send=echo)
@@ -170,7 +165,7 @@ async def test_host_rate_boundary_and_other_host():
     assert service._slots._value == 8
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_caller_cancellation_preserves_shared_leader():
     entered, gate = asyncio.Event(), asyncio.Event()
 
@@ -191,7 +186,7 @@ async def test_caller_cancellation_preserves_shared_leader():
     assert not service._inflight
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_all_cancelled_callers_leave_no_unhandled_failure():
     entered, gate = asyncio.Event(), asyncio.Event()
     errors = []

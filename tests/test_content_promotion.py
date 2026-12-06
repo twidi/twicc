@@ -276,8 +276,8 @@ def test_already_promoted_representation_retries_without_stale_publication(conte
 
 @pytest.mark.django_db(transaction=True)
 def test_preparation_byte_accounting_survives_separate_connection_promotion(content_row_factory, monkeypatch, tmp_path):
-    import sqlite3
     from django.db import connections
+    from tests.unsynced_sqlite import copy_as_wal_file, unsynced_django_connections
     from twicc import content_maintenance_task as maintenance
     from twicc.core.content_storage.codec import encode_plain
     from twicc.core.models import SessionItemContent
@@ -290,9 +290,7 @@ def test_preparation_byte_accounting_survives_separate_connection_promotion(cont
     # Copy only this tiny synthetic pytest database into a WAL fixture.
     source = connections['default']
     path = tmp_path / 'promotion-race.sqlite'
-    with sqlite3.connect(path) as target:
-        source.connection.backup(target)
-        target.execute('PRAGMA journal_mode=WAL')
+    copy_as_wal_file(source.connection, path)
     reader = source.copy()
     reader.settings_dict['NAME'] = str(path)
     connections['default'] = reader
@@ -311,7 +309,8 @@ def test_preparation_byte_accounting_survives_separate_connection_promotion(cont
 
     monkeypatch.setattr(SessionItemContent.objects, 'in_bulk', concurrent_promotion)
     try:
-        batch = maintenance.prepare_promotion_batch(snapshot(root), START)
+        with unsynced_django_connections():
+            batch = maintenance.prepare_promotion_batch(snapshot(root), START)
     finally:
         independent.close()
         reader.close()

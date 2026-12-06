@@ -27,6 +27,14 @@ def reset_signal():
 
 @pytest.fixture
 def short_window(monkeypatch):
+    """The window of notes made on the loop: only the wait of ``settle`` has to outlast it."""
+    monkeypatch.setattr(subagents_signal, "COALESCE_SECONDS", 0.002)
+    return 0.002
+
+
+@pytest.fixture
+def thread_window(monkeypatch):
+    """A window that stays open while a worker thread starts and adds its note."""
     monkeypatch.setattr(subagents_signal, "COALESCE_SECONDS", 0.05)
     return 0.05
 
@@ -68,9 +76,12 @@ def run_loop(scenario):
     return asyncio.run(runner())
 
 
-async def settle(window):
+async def settle(window, windows=4):
     """Wait past the window, then for the flush tasks it started."""
-    await asyncio.sleep(window * 4)
+    # A note arms its window on the loop's next turn. Starting this wait after that turn
+    # makes the loop end the window first, however late the process is scheduled.
+    await asyncio.sleep(0)
+    await asyncio.sleep(window * windows)
     await asyncio.gather(*subagents_signal._flushes)
 
 
@@ -117,7 +128,7 @@ def test_a_hidden_subagent_sends_nothing(project, sent, short_window):
     assert sent == []
 
 
-def test_a_burst_coalesces_into_one_frame(sent, short_window):
+def test_a_burst_coalesces_into_one_frame(sent, thread_window):
     ids = [f"agent-{i}" for i in range(300)]
 
     async def scenario():
@@ -127,7 +138,8 @@ def test_a_burst_coalesces_into_one_frame(sent, short_window):
         subagents_signal.note_subagent_changed(ids[0])
         # A note from a worker thread joins the same window.
         await asyncio.to_thread(subagents_signal.note_subagent_changed, "agent-from-thread")
-        await settle(short_window)
+        # The window is open since the first note: one window from here ends after it.
+        await settle(thread_window, windows=1)
 
     run_loop(scenario)
     assert len(sent) == 1

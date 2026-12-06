@@ -780,10 +780,12 @@ def test_deadline_batches_continue_immediately_and_failed_batch_backs_off(decisi
     session, now, request = decision_fixture
     current = request.expires_at
     monkeypatch.setattr(runtime.timezone, 'now', lambda: current)
+    # One full batch and one more row: the size of a batch does not change what a full batch does.
+    monkeypatch.setattr(runtime, 'BATCH_SIZE', 3)
     TimelineDecision.objects.bulk_create([TimelineDecision(id=uuid4(), session=session, provider=session.provider,
         kind='message', identity_key=str(index), status='pending', occurred_at=now, not_before=now,
         expires_at=current, payload=request.payload, storage_incarnation=session.storage_incarnation,
-        history_epoch=session.history_epoch) for index in range(101)])
+        history_epoch=session.history_epoch) for index in range(runtime.BATCH_SIZE + 1)])
     delays = []
     async def wait(event, seconds):
         delays.append(seconds)
@@ -792,7 +794,8 @@ def test_deadline_batches_continue_immediately_and_failed_batch_backs_off(decisi
         worker = runtime.DecisionRuntime()
         await worker.deadline_cycle()
         assert delays == [0]
-        assert await runtime._admitted(lambda: TimelineDecision.objects.filter(status='accepted').count()) == 100
+        accepted = await runtime._admitted(lambda: TimelineDecision.objects.filter(status='accepted').count())
+        assert accepted == runtime.BATCH_SIZE
         await worker.deadline_cycle()
         assert delays[-1] is None
         await runtime._admitted(lambda: TimelineDecision.objects.update(status='pending', applied_at=None))
@@ -874,9 +877,12 @@ def test_unapplied_full_effect_batch_keeps_retry_timer(decision_fixture, monkeyp
     from uuid import uuid4
     from twicc import timeline_decision_task as runtime
     session, now, request = decision_fixture
+    # Exactly one full batch: the size of a batch does not change what a full batch does.
+    monkeypatch.setattr(runtime, 'BATCH_SIZE', 3)
     TimelineDecision.objects.bulk_create([TimelineDecision(id=uuid4(), session=session, provider=session.provider,
         kind='message', identity_key=str(index), status='accepted', occurred_at=now, not_before=now,
-        expires_at=request.expires_at, payload=request.payload, resolved_at=now) for index in range(100)])
+        expires_at=request.expires_at, payload=request.payload, resolved_at=now)
+        for index in range(runtime.BATCH_SIZE)])
     delays = []
     async def wait(event, seconds):
         delays.append(seconds)

@@ -9,6 +9,7 @@ from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from tests.content_storage_helpers import _public_dictionary
+from tests.unsynced_sqlite import unsynced_django_connections
 from twicc.core.content_storage import codec
 from twicc.core.content_storage.policy import compression_policy_version
 from twicc.core.models import ContentDictionary, SessionItemContent
@@ -96,7 +97,7 @@ def test_same_pk_in_another_database_is_isolated(tmp_path):
     alternate.settings_dict['NAME'] = str(tmp_path / 'other.sqlite3')
     connections['default'] = alternate
     try:
-        with alternate.schema_editor() as editor:
+        with unsynced_django_connections(), alternate.schema_editor() as editor:
             editor.create_model(ContentDictionary)
         payload = b'other database dictionary'
         ContentDictionary.objects.create(pk=dictionary.id, provider='codex', version=1, format='raw',

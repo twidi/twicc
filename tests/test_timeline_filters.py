@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.db import connection
+from django.db.models.lookups import In
 
+from tests.stored_row_copies import insert_copies
 from twicc.core.models import TimelineEvent, TimelineKind
 from twicc.core.services.timeline_filters import (
     AUTHORS,
@@ -83,24 +85,26 @@ def test_every_kind_belongs_to_exactly_one_family():
 
 @pytest.mark.django_db
 def test_the_author_partition_is_total_and_disjoint():
-    rows = [
-        build(kind, actor=actor, via=via, precision=precision)
+    matrix = [
+        {"kind": kind, "actor": actor, "via": via, "precision": precision, "data": {}}
         for kind, actor, via, precision in itertools.product(TimelineKind.values, ACTORS, VIAS, PRECISIONS)
     ]
-    rows += [
-        build(TimelineKind.TITLE_CHANGED, actor=actor, via=via, data=data)
+    matrix += [
+        {"kind": TimelineKind.TITLE_CHANGED, "actor": actor, "via": via, "precision": "exact", "data": data}
         for actor, via, data in itertools.product(ACTORS, VIAS, TITLE_DATA)
     ]
-    rows = save(*rows)
+    # Five thousand rows: the first one is saved, the others are written from it (``tests/stored_row_copies.py``).
+    (first,) = save(build(**matrix[0]))
+    insert_copies(first, matrix[1:])
+    rows = list(TimelineEvent.objects.order_by("id").values("id", *matrix[0]))
+    assert [{name: row[name] for name in matrix[0]} for row in rows] == matrix
     sets = {author: matching_ids(author_q(author)) for author in AUTHORS}
 
     for first, second in itertools.combinations(AUTHORS, 2):
         assert sets[first].isdisjoint(sets[second]), (first, second)
-    assert set().union(*sets.values()) == {row.id for row in rows}
+    assert set().union(*sets.values()) == {row["id"] for row in rows}
     author_by_id = {row_id: author for author, row_ids in sets.items() for row_id in row_ids}
-    mismatches = [
-        (as_mapping(row), author_by_id[row.id]) for row in rows if author_by_id[row.id] != author_of(as_mapping(row))
-    ]
+    mismatches = [(row, author_by_id[row["id"]]) for row in rows if author_by_id[row["id"]] != author_of(row)]
     assert mismatches == []
     # The matrix reaches every author (a rule that matches nothing would pass the checks above).
     assert all(sets.values())
@@ -319,15 +323,36 @@ def test_possible_kinds_are_exactly_the_kinds_the_view_and_families_can_match():
     save(build("process.ended", reason="error"), build("backend.ended", data={"clean": False}),
          build("workflow.ended", data={"task_id": "t", "status": "failed"}),
          build("turn.ended", reason="error", data={"stop_error": "limit"}))
+    every = len(FAMILIES)
+    # The database answers the family sets that have their own shape: none and all (no family condition), one
+    # family (its kinds), two families and all but one (a union of families).
+    asked = [families for size in (0, 1, 2, every - 1, every) for families in itertools.combinations(FAMILIES, size)]
+    # Every other set (4,004 of the 4,096) is a union of more families. The database is not asked 16,016 more
+    # statements: the condition of such a set must be the ``IN`` list of exactly the kinds of its families, and the
+    # helpers must give the union of what each of its families matches alone.
+    unions = [families for size in range(3, every - 1) for families in itertools.combinations(FAMILIES, size)]
+    assert len(asked) + len(unions) == 2 ** every
+    for families in unions:
+        condition = families_q(families)
+        (lookup,) = condition.children
+        assert isinstance(lookup, In) and not condition.negated, families
+        assert sorted(lookup.rhs) == sorted(kind for family in families for kind in FAMILIES[family]), families
     for view in VIEWS:
-        for size in range(len(FAMILIES) + 1):
-            for families in itertools.combinations(FAMILIES, size):
-                flt = TimelineFilter(view=view, families=families)
-                q = match_q(flt)
-                matched = TimelineEvent.objects.filter(q) if q is not None else TimelineEvent.objects.all()
-                kinds = set(matched.values_list("kind", flat=True))
-                assert kinds == possible_kinds(flt), (view, families)
-                assert can_match(flt) is bool(kinds), (view, families)
+        alone = {}
+        for families in asked:
+            flt = TimelineFilter(view=view, families=families)
+            q = match_q(flt)
+            matched = TimelineEvent.objects.filter(q) if q is not None else TimelineEvent.objects.all()
+            kinds = set(matched.values_list("kind", flat=True))
+            assert kinds == possible_kinds(flt), (view, families)
+            assert can_match(flt) is bool(kinds), (view, families)
+            if len(families) == 1:
+                alone[families[0]] = kinds
+        for families in unions:
+            flt = TimelineFilter(view=view, families=families)
+            kinds = set().union(*(alone[family] for family in families))
+            assert possible_kinds(flt) == kinds, (view, families)
+            assert can_match(flt) is bool(kinds), (view, families)
 
 
 def test_the_combinations_that_can_never_match():

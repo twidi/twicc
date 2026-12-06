@@ -100,6 +100,15 @@ def test_verification_checks_both_slots_and_legacy_extraction():
         assert SessionItem.objects.get(pk=item.pk).current_content_id == plain.pk
 
 
+def test_a_key_of_another_type_gets_the_answer_of_the_queryset():
+    from twicc.core.content_storage.extraction import initialize_compute_session
+
+    # ``None`` matches no session: the prepared writes leave it to Django, as the prepared reads do.
+    with pytest.raises(Session.DoesNotExist), transaction.atomic():
+        state.ensure_storage_incarnation(None)
+    assert initialize_compute_session(None) is None
+
+
 @pytest.mark.django_db(transaction=True)
 def test_writer_helpers_require_caller_transaction():
     root = session('root')

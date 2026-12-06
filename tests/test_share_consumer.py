@@ -672,7 +672,7 @@ def test_inline_event_uses_fresh_sanitized_manifest(session):
         await sync_to_async(Share.objects.filter(id=share.id).update)(revoked_at=djtz.now())
         await layer.group_send('updates', {'type': 'broadcast', 'data': {
             'type': 'share_inline_artifacts', 'share_id': share.id}})
-        assert await comm.receive_nothing(timeout=.1)
+        await _assert_nothing_forwarded(comm, session.id)
         await comm.disconnect()
     _run(scenario())
 

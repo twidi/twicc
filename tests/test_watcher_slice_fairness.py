@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from watchfiles import Change
 
+from tests.statistics_threads import keep_writer_threads
 from twicc.providers import sessions_watcher as module
 from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
 
@@ -20,7 +21,14 @@ BIG_FILE_LINES = 501
 FILLER_LINE = b'{"type": "queue-operation"}\n'
 
 
+@pytest.fixture
+def kept_workers(monkeypatch):
+    """The compute workers the test starts are threads kept for the run: each compiles a prepared query once."""
+    keep_writer_threads(monkeypatch)
+
+
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures('kept_workers')
 @pytest.mark.parametrize('subagent', [False, True])
 def test_real_slices_release_locks_and_small_file_commits_first(provider_home, monkeypatch, subagent):
     from twicc.core.models import Project, Session
@@ -261,7 +269,7 @@ def test_migration_notification_before_watcher_start_does_not_start_consumer(tmp
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures('compute_executor_started')
+@pytest.mark.usefixtures('kept_workers', 'compute_executor_started')
 @pytest.mark.parametrize('current, elapsed, expected', [(True, 101, 250), (True, 20, 500), (False, 101, 500)])
 def test_tuning_applies_only_to_future_current_version_slices(provider_home, monkeypatch, current, elapsed, expected):
     from twicc.core.models import Project, Session, SessionType
@@ -298,7 +306,7 @@ def test_tuning_applies_only_to_future_current_version_slices(provider_home, mon
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures('compute_executor_started')
+@pytest.mark.usefixtures('kept_workers', 'compute_executor_started')
 def test_slow_slices_never_tune_the_limit_below_one_line(provider_home, monkeypatch):
     """Halving stops at one line: a zero limit could not read anything."""
     from twicc.core.models import Project, Session, SessionType
@@ -759,6 +767,7 @@ def test_classification_failure_before_lease_notifies_candidate_path(tmp_path, e
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures('kept_workers')
 def test_real_incomplete_tail_parks_and_append_during_turn_is_not_lost(provider_home, monkeypatch):
     from twicc.core.models import Project, Session
     from twicc.providers import db_writer
@@ -896,6 +905,7 @@ def test_recreated_source_does_not_defer_on_old_migrating_identity(tmp_path, mon
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures('kept_workers')
 @pytest.mark.parametrize('replacement_text', ['new', 'new and larger'])
 def test_paginated_replacement_reaches_real_gated_reconstruction_and_release(tmp_path, monkeypatch, replacement_text):
     import queue

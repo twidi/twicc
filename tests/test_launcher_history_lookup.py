@@ -466,10 +466,15 @@ def test_idle_resolver_waits_without_a_task_per_wake_up():
         async def publish(updates):
             pytest.fail('nothing to resolve')
 
+        async def loop_turns():
+            # The resolver only waits on loop futures here: a few turns of the loop let it wait again.
+            for _ in range(5):
+                await asyncio.sleep(0)
+
         resolver = LauncherLookupResolver(on_resolved=publish)
         stop = asyncio.Event()
         task = asyncio.create_task(resolver.run(stop))
-        await asyncio.sleep(0.01)  # Idle: no request.
+        await loop_turns()  # Idle: no request.
 
         def factory(loop, coro, **kwargs):
             created.append(getattr(coro, '__qualname__', type(coro).__name__))
@@ -479,7 +484,7 @@ def test_idle_resolver_waits_without_a_task_per_wake_up():
         try:
             for _ in range(5):
                 resolver.enqueue([])  # A wake-up without a request: the resolver waits again.
-                await asyncio.sleep(0.01)
+                await loop_turns()
                 assert not resolver._wake.is_set()
         finally:
             loop.set_task_factory(None)

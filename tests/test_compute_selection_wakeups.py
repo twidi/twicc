@@ -8,6 +8,8 @@ import pytest
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
 from twicc.providers import background_compute_task as background
+from tests.test_background_compute_recovery import keep_recovery_threads
+from tests.unsynced_sqlite import unsynced_connect
 
 
 @pytest.mark.django_db(transaction=True)
@@ -52,6 +54,13 @@ def test_initial_done_waits_for_completed_or_explicitly_blocked_roots(monkeypatc
 pytest_plugins = ['tests.test_background_compute_recovery']
 
 
+@pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
+
+
 @pytest.mark.django_db(transaction=True)
 def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeypatch):
     """Once only a recent root remains, the coordinator sleeps until its source-age deadline: one wait whose
@@ -60,7 +69,6 @@ def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeyp
     The clocks are virtual (``tests.shifted_clock``): the deadline passes when the test advances them, never
     while the worker starts or the machine is loaded."""
     from contextlib import closing
-    import sqlite3
     from django.db import connection
     from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
     from twicc.providers.compute_work import ComputeWorkState
@@ -72,7 +80,7 @@ def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeyp
     clock = ShiftedClock()
     monkeypatch.setattr(background, 'time', clock)
     # Changed just now: recent for COMPUTE_MIN_SOURCE_AGE_SECONDS of the frozen wall clock.
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (clock.time(),))
         database.commit()
     reads = []
@@ -139,20 +147,38 @@ def test_recent_root_deadline_has_no_inventory_polling(recovery_runtime, monkeyp
 
 
 @pytest.mark.django_db(transaction=True)
-def test_selection_waits_create_no_task(recovery_runtime):
+def test_selection_waits_create_no_task(recovery_runtime, monkeypatch):
     """The coordinator waits for its signals (selection change, stop, applied results, the worker's completion)
-    with one future: no task per signal and per wait, through a run with a deadline wait and a status poll."""
+    with one future: no task per signal and per wait, through a run with a deadline wait and a status poll.
+
+    The clocks are virtual (``tests.shifted_clock``): the run always reaches the deadline wait, which ends
+    when the test advances them."""
     from contextlib import closing
-    import sqlite3
+    from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
     from twicc.providers.compute_work import ComputeWorkState
     from twicc.providers import db_writer
+    from tests.shifted_clock import ShiftedClock, run_shifted
     from tests.test_background_compute_recovery import versions
 
     path, _ = recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
-        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (time.time() - 29.5,))
+    clock = ShiftedClock()
+    monkeypatch.setattr(background, 'time', clock)
+    # Changed just now: recent for COMPUTE_MIN_SOURCE_AGE_SECONDS of the frozen wall clock.
+    with closing(unsynced_connect(path)) as database:
+        database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (clock.time(),))
         database.commit()
     created = []
+    deadline_waits = []
+    ordinary_wait = background.wait_any
+
+    async def recorded_wait(sources, timeout=None):
+        # A status poll lasts COMPUTE_STATUS_POLL_SECONDS; the longer wait is the one for the recent root.
+        if timeout is not None and timeout > 1:
+            deadline_waits.append(timeout)
+            # Once the wait has its timer, the deadline passes. No task: the coordinator runs in the test's own.
+            asyncio.get_running_loop().call_soon(clock.advance, COMPUTE_MIN_SOURCE_AGE_SECONDS + 1)
+        await ordinary_wait(sources, timeout)
+    monkeypatch.setattr(background, 'wait_any', recorded_wait)
 
     async def run():
         loop = asyncio.get_running_loop()
@@ -165,13 +191,18 @@ def test_selection_waits_create_no_task(recovery_runtime):
         ctx = background.ComputeContext(Provider.CLAUDE_CODE, 123, 'tests.test_background_compute_recovery:RecoveryCompute')
         loop.set_task_factory(factory)
         try:
-            await asyncio.wait_for(background.start_background_compute_task(ctx, work_state=ComputeWorkState()), 10)
+            # The guard runs on the shifted loop clock: it must outlast the advance.
+            await asyncio.wait_for(
+                background.start_background_compute_task(ctx, work_state=ComputeWorkState()),
+                10 + COMPUTE_MIN_SOURCE_AGE_SECONDS + 1,
+            )
         finally:
             loop.set_task_factory(None)
             await background.retire_compute_run(ctx)
             await db_writer.stop_db_writer()
         assert versions(path) == {'faulty': 123, 'healthy': 123}
-    asyncio.run(run())
+    run_shifted(run(), clock)
+    assert deadline_waits
     assert [name for name in created if name in ('Event.wait', 'Queue.get')] == []
 
 
@@ -201,7 +232,6 @@ def test_an_applied_result_ends_the_selection_wait(recovery_runtime, monkeypatch
 @pytest.mark.django_db(transaction=True)
 def test_source_commit_during_final_idle_transition_restarts_selection(recovery_runtime, monkeypatch):
     from contextlib import closing
-    import sqlite3
     from twicc.providers.compute_work import ComputeWorkState
     from twicc.providers import db_writer
     from tests.test_background_compute_recovery import versions
@@ -216,7 +246,7 @@ def test_source_commit_during_final_idle_transition_restarts_selection(recovery_
         await broadcast(*args, **kwargs)
         if kwargs.get('completed') and not injected:
             injected = True
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 database.execute("UPDATE core_session SET compute_version=NULL WHERE id='healthy'")
                 database.commit()
             state.notify_source_changed(Provider.CLAUDE_CODE, 'healthy')
@@ -294,13 +324,12 @@ def test_higher_versions_do_not_keep_actual_work_pending(monkeypatch):
 @pytest.mark.django_db(transaction=True)
 def test_writer_outcome_does_not_release_slot_before_worker_status(recovery_runtime, monkeypatch):
     from contextlib import closing
-    import sqlite3
     from twicc.providers import db_writer
     from twicc.providers.compute_work import ComputeWorkState
     from tests.test_background_compute_recovery import versions
 
     path, _ = recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET parent_session_id='healthy', type='subagent' WHERE id='faulty'")
         database.commit()
     withheld = []

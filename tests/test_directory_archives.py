@@ -1,6 +1,7 @@
 """ZIP consumers verify content, failures, cancellation, and payload bounds."""
 
 import builtins
+import contextlib
 import io
 import os
 import socket
@@ -151,7 +152,9 @@ def test_unsupported_entries_fail_before_open(tmp_path, monkeypatch, kind):
         if not hasattr(socket, "AF_UNIX"):
             pytest.skip("Unix sockets unavailable")
         connection = socket.socket(socket.AF_UNIX)
-        connection.bind(str(path))
+        # Bound by its name: the path of a Unix socket holds 107 bytes at most.
+        with contextlib.chdir(tmp_path):
+            connection.bind(path.name)
     else:
         path.touch()
         original = os.lstat
@@ -388,8 +391,10 @@ def test_payload_memory_does_not_scale_with_file_size(tmp_path, monkeypatch):
     monkeypatch.setattr(directory_archives._ZipSink, "write", write)
     monkeypatch.setattr(directory_archives._ZipSink, "drain", drain)
     peaks = {}
+    # Both sizes are above the payload bound, and one is eight times the other.
+    small, large = 2 * 1024 * 1024, 16 * 1024 * 1024
     for random_content in [False, True]:
-        for total in [8 * 1024 * 1024, 64 * 1024 * 1024]:
+        for total in [small, large]:
             with original_open(path, "wb") as fixture:
                 fixture.truncate(total)
 
@@ -422,7 +427,8 @@ def test_payload_memory_does_not_scale_with_file_size(tmp_path, monkeypatch):
             assert source.remaining == 0
             assert source.closed
             assert delivered > 0
-        assert peaks[random_content, 64 * 1024 * 1024] <= peaks[random_content, 8 * 1024 * 1024] + 512 * 1024
+        # A growth of 1/112 of the bytes between the two sizes fails; their peaks differ by a few KiB.
+        assert peaks[random_content, large] <= peaks[random_content, small] + 128 * 1024
     # Payload only. ZipInfo objects, paths, and the central directory grow with entry count.
     assert maximum[0] < 1024 * 1024
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,9 @@ from twicc.core.models import (
     AgentLink, DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, WeeklyActivity, Workflow,
 )
 from twicc.providers.contribution_revisions import DailyKey
+
+from tests.row_snapshots import built_once
+from tests.statistics_threads import admitted, keep_reader_threads
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -62,25 +66,44 @@ class Source:
         self.lines: dict[str, int] = {}
         self.mtime = 1_000.0
         self.projects = {pid: Project.objects.create(id=pid) for pid in ("proj-a", "proj-b")}
+        self._bulk: dict[type, list] | None = None
+
+    @contextmanager
+    def bulk(self):
+        """Write the sessions, links and items of the block at its end: the same rows, in the same order per
+        table, in a few statements and one transaction instead of one statement and one commit per row."""
+        self._bulk = {Session: [], AgentLink: [], SessionItem: []}
+        try:
+            with transaction.atomic():
+                yield
+                for model, rows in self._bulk.items():
+                    model.objects.bulk_create(rows)
+        finally:
+            self._bulk = None
+
+    def _write(self, row):
+        if self._bulk is None:
+            row.save(force_insert=True)
+        else:
+            self._bulk[type(row)].append(row)
 
     def session(self, sid, *, project="proj-a", provider="claude_code", parent=None, launcher=None,
                 created=None, messages=0, hidden=False):
         self.mtime += 7.0 if len(self.lines) % 3 else -3.0  # Not in id order.
-        session = Session.objects.create(
+        self._write(Session(
             id=sid, project=self.projects[project], provider=provider, file_path=f"/test/{sid}",
             parent_session_id=parent, type="subagent" if parent else "session", storage_incarnation=f"inc-{sid}",
             created_at=created, user_message_count=messages, hidden=hidden, mtime=self.mtime,
             last_updated_at=at(0, 1),
-        )
+        ))
         if launcher is not None:
-            AgentLink.objects.create(session_id=launcher, agent_id=sid, tool_use_line_num=1, tool_use_id=f"t-{sid}")
+            self._write(AgentLink(session_id=launcher, agent_id=sid, tool_use_line_num=1, tool_use_id=f"t-{sid}"))
         self.lines[sid] = 0
-        return session
 
     def item(self, sid, moment, cost=None, kind="assistant_message"):
         self.lines[sid] += 1
-        SessionItem.objects.create(session_id=sid, line_num=self.lines[sid], content="", kind=kind,
-                                   cost=None if cost is None else Decimal(cost), timestamp=moment)
+        self._write(SessionItem(session_id=sid, line_num=self.lines[sid], content="", kind=kind,
+                                cost=None if cost is None else Decimal(cost), timestamp=moment))
 
     def touch(self, sid, seconds):
         Session.objects.filter(pk=sid).update(last_updated_at=at(0, 2) + timedelta(seconds=seconds))
@@ -132,8 +155,27 @@ def build_trees(source: Source) -> None:
     source.item("codex-root", at(0, 16, 1), "1.5")
 
 
+def trees_source() -> Source:
+    """A source that holds the trees of :func:`build_trees`.
+
+    The rows are built for the first test and copied back for the next ones (``built_once``): every replay
+    starts from the same trees.
+    """
+    def build():
+        source = Source()
+        with source.bulk():
+            build_trees(source)
+        return tuple(source.lines.items()), source.mtime
+
+    lines, mtime = built_once("statistics_batch_cost.build_trees", build)
+    source = Source.__new__(Source)
+    source.lines, source.mtime, source._bulk = dict(lines), mtime, None
+    source.projects = {project.id: project for project in Project.objects.all()}
+    return source
+
+
 def full_pass(source: Source) -> None:
-    build_trees(source)
+    """The first batch reads every tree of :func:`trees_source` in full."""
     source.enqueue("root", "other", "codex-root")
 
 
@@ -263,9 +305,6 @@ class Recorder:
         self.batches: list[dict] = []
         publish_tree_costs, publish_derived = publication.publish_tree_costs, publication.publish_derived
 
-        async def admitted(function, *args):
-            return await asyncio.to_thread(function, *args)
-
         async def tree_costs(prepared, *, dailies=()):
             self.batches[-1]["tree"] = {
                 "own": [[row.session_id, text(row.observed_at), text(row.self_cost), row.storage_incarnation]
@@ -298,6 +337,7 @@ class Recorder:
         monkeypatch.setattr(publication, "publish_tree_costs", tree_costs)
         monkeypatch.setattr(publication, "publish_derived", derived)
         monkeypatch.setattr(publication, "notify_statistics_published", notify)
+        keep_reader_threads(monkeypatch)
         from twicc.providers.statistics_runtime import StatisticsConsumer
 
         self.consumer = StatisticsConsumer()
@@ -351,7 +391,7 @@ def database_state() -> dict:
 # update, of the same value): the own updates recorded stay among the batch's ones.
 @pytest.mark.parametrize("today", [None, DAY, DAY + timedelta(days=1), DAY + timedelta(days=2)])
 def test_statistics_batches_match_golden_record(monkeypatch, today):
-    source = Source()
+    source = trees_source()
     recorder = Recorder(monkeypatch, today)
     steps = {}
     try:
@@ -446,7 +486,8 @@ def test_live_batch_of_a_large_tree_budget(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     source = Source()
-    large_tree(source, 130)
+    with source.bulk():
+        large_tree(source, 130)
     source.enqueue("big")
     writer = ThreadPoolExecutor(max_workers=1)  # As the writer: one thread runs every publication.
 

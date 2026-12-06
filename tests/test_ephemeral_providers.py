@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.virtual_clock import VirtualClock
 from twicc.agent.system_prompt import compose_addendum
 from twicc.providers.helpers import AgentSettings
 
@@ -301,7 +302,8 @@ def test_codex_ephemeral_hold_uses_runtime_status_without_watcher():
         assert agent.state == AgentState.USER_TURN
         assert not agent._live_subagents
 
-    asyncio.run(run())
+    # The watch loop polls on a timer and the turn ends after a quiet delay: no real wait is needed.
+    VirtualClock().run(run())
 
 
 @pytest.mark.parametrize("provider", ["claude_code", "codex"])

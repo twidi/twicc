@@ -24,8 +24,10 @@ from django.test.utils import CaptureQueriesContext
 
 from twicc.core.models import AgentLink, Project, Session, SessionItem, StatisticsQueueEntry, Workflow
 from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
-from tests.test_statistics_cost_partials import DAY, World, at
-from tests.test_statistics_own_cost_bases import launch, live, on_reader, trees_exact, updated
+from tests.statistics_threads import on_reader
+from tests.row_snapshots import built_once
+from tests.test_statistics_cost_partials import DAY, World, at, empty_tables, producer_session
+from tests.test_statistics_own_cost_bases import launch, live, trees_exact, updated
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -104,7 +106,7 @@ def kept(world) -> tuple[str, ...]:
 
 def changed_session(world, sid, **fields):
     """A session change through its producer path (``apply_contribution_changes``): its roots queued without days."""
-    session = Session.objects.get(pk=sid)
+    session = producer_session(sid)
     with transaction.atomic():
         before = session_contribution(session)
         Session.objects.filter(pk=sid).update(**fields)
@@ -113,16 +115,25 @@ def changed_session(world, sid, **fields):
 
 
 def tree(world):
-    """Root ``r`` with ``a`` (launched by ``r``) and ``b`` (unlinked), each with costs; ``s`` beside it."""
-    world.session('r')
-    world.session('a', parent='r')
-    world.session('b', parent='r')
-    launch('r', 'a')
-    world.session('s')
-    live(world, 'r', (at(-2, 9), '1'), (at(1, 1), '0.5'))
-    live(world, 'a', (at(1, 2), '0.25'))
-    live(world, 'b', (at(-1, 3), '2'))
-    live(world, 's', (at(1, 3), '0.125'))
+    """Root ``r`` with ``a`` (launched by ``r``) and ``b`` (unlinked), each with costs; ``s`` beside it.
+
+    The first rows of a test, written by the producers once per run and copied back for the next tests
+    (``built_once``): sessions, items, launcher link and queue entries are the same at each call.
+    """
+    def build():
+        world.session('r')
+        world.session('a', parent='r')
+        world.session('b', parent='r')
+        launch('r', 'a')
+        world.session('s')
+        live(world, 'r', (at(-2, 9), '1'), (at(1, 1), '0.5'))
+        live(world, 'a', (at(1, 2), '0.25'))
+        live(world, 'b', (at(-1, 3), '2'))
+        live(world, 's', (at(1, 3), '0.125'))
+        return tuple(world.lines.items()), world.updates
+
+    lines, world.updates = built_once('statistics_tree_cache.tree', build)
+    world.lines.update(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -135,10 +146,12 @@ def live_batch_cost(world, monkeypatch, members: int):
     from twicc.providers import statistics_prepare
 
     world.session('big')
-    for index in range(members - 1):
-        world.session(f'm{index:03}', parent='big')
-        if index % 2:
-            launch('big', f'm{index:03}')
+    # The members in one write, their launcher links in another: what the test measures starts at the third
+    # batch, on a tree the first batch reads in full whatever wrote it.
+    world.spawn('big', [f'm{index:03}' for index in range(members - 1)])
+    AgentLink.objects.bulk_create(
+        AgentLink(session_id='big', agent_id=f'm{index:03}', tool_use_line_num=1, tool_use_id=f'm{index:03}')
+        for index in range(1, members - 1, 2))
     live(world, 'big', (at(1, 1), '0.5'))
     live(world, 'm000', (at(1, 2), '0.25'))
     world.batch()  # The first batch of the tree: read in full.
@@ -182,9 +195,7 @@ def test_a_live_batch_reads_the_same_rows_whatever_the_tree_size(monkeypatch):
             return live_batch_cost(world, monkeypatch, members)
         finally:
             world.close()
-            for model in (StatisticsQueueEntry, DailyActivity, WeeklyActivity, AgentLink, SessionItem, Session,
-                          Project):
-                model.objects.all().delete()
+            empty_tables(StatisticsQueueEntry, DailyActivity, WeeklyActivity, AgentLink, SessionItem, Session, Project)
 
     def shape(cost):
         steps, statements = cost

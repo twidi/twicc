@@ -16,7 +16,7 @@ from twicc.core.content_storage.policy import COLD_FIELDS, CONTENT_STORAGE_VERSI
 from twicc.core.content_storage.types import RootDecision, RootStorageSnapshot, SessionPromotionSnapshot
 from twicc.core.content_storage.session_policy import resolve_content_decisions
 from twicc.core.models import ContentDictionary, Session, SessionItem, SessionItemContent
-from twicc.core.prepared_models import prepared_first_values
+from twicc.core.prepared_models import prepared_first_values, prepared_get_values
 from twicc.core.prepared_queries import PreparedList, PreparedUpdate, PreparedValues
 
 TREE_PAGE_SIZE = 128
@@ -191,14 +191,23 @@ def resolve_root_decision(session_id: str, now: datetime, active_root_ids: froze
 def ensure_storage_incarnation(session_id: str) -> str:
     """Initialize legacy identity once, under the caller's writer transaction."""
     _require_writer_transaction()
-    Session.objects.filter(pk=session_id, storage_incarnation__isnull=True).update(storage_incarnation=str(uuid4()))
-    return Session.objects.values_list('storage_incarnation', flat=True).get(pk=session_id)
+    if isinstance(session_id, str):
+        _CLAIM_STORAGE_INCARNATION({'storage_incarnation': str(uuid4())}, session_id=session_id)
+    else:
+        # Another key type (``None``): Django prepares it, as ``prepared_get_values`` does below.
+        Session.objects.filter(pk=session_id, storage_incarnation__isnull=True).update(storage_incarnation=str(uuid4()))
+    return prepared_get_values(Session, session_id, ('storage_incarnation',))[0]
 
 
-# Every live slice runs this conditional write first (``twicc.core.prepared_queries``).
+# Every live slice and every compute apply run these conditional writes first
+# (``twicc.core.prepared_queries``).
 _CLAIM_STORAGE_INCARNATION = PreparedUpdate(
     lambda session_id: Session.objects.filter(pk=session_id, storage_incarnation__isnull=True),
     ('storage_incarnation',), session_id='\0prepared-session',
+)
+_CLAIM_CONTENT_EPOCH = PreparedUpdate(
+    lambda session_id: Session.objects.filter(pk=session_id, content_state_epoch__isnull=True),
+    ('content_state_epoch',), session_id='\0prepared-session',
 )
 
 
@@ -425,8 +434,8 @@ def snapshot_root_storage(root_id: str) -> RootStorageSnapshot:
     if not decision.resolved or decision.root_id != root_id:
         raise ValueError('Storage snapshot requires a resolved native root')
     incarnation = ensure_storage_incarnation(root_id)
-    Session.objects.filter(pk=root_id, content_state_epoch__isnull=True).update(content_state_epoch=0)
-    epoch = Session.objects.values_list('content_state_epoch', flat=True).get(pk=root_id)
+    _CLAIM_CONTENT_EPOCH({'content_state_epoch': 0}, session_id=root_id)
+    epoch = prepared_get_values(Session, root_id, ('content_state_epoch',))[0]
     return RootStorageSnapshot(root_id, incarnation, epoch)
 
 
@@ -448,13 +457,13 @@ def _native_root_identity(session_id: str) -> str | None:
     visited = set()
     while session_id not in visited:
         visited.add(session_id)
-        fields = Session.objects.filter(pk=session_id).values('type', 'parent_session_id').first()
+        fields = prepared_first_values(Session, session_id, ('type', 'parent_session_id'))
         if fields is None:
             return None
-        parent_id = fields['parent_session_id']
-        if fields['type'] == 'session' and parent_id is None:
+        kind, parent_id = fields
+        if kind == 'session' and parent_id is None:
             return session_id
-        if fields['type'] != 'subagent' or parent_id is None:
+        if kind != 'subagent' or parent_id is None:
             return None
         session_id = parent_id
     return None

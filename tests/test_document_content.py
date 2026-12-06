@@ -81,6 +81,7 @@ def test_a_dead_reader_is_an_error(tmp_path, monkeypatch):
     path = tmp_path / "a.docx"
     write_docx(path, paragraph("x"))
     worker = tmp_path / "dies.py"
-    worker.write_text("import os\nos.abort()\n")
+    # The signal of the out-of-memory killer. An abort would also write a core dump.
+    worker.write_text("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n")
     monkeypatch.setattr(document_content, "WORKER", worker)
     assert "too large" in str(get_document_content(str(path))["error"])

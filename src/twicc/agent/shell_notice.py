@@ -14,8 +14,6 @@ from collections.abc import Collection, Mapping, Sequence
 from enum import StrEnum
 from typing import NamedTuple
 
-from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER, inline_md
-
 SHELL_NOTICE_DELAY_SECONDS = 300
 SHELL_NOTICE_REMINDER_DELAY_SECONDS = 1800  # second notice, same rules, longer delay
 SHELL_NOTICE_RESOLUTION_GRACE_SECONDS = 60
@@ -117,6 +115,8 @@ def _shell_count(count: int) -> str:
 
 
 def _shell_lines(shells: Sequence[ShellInfo], now: float) -> str:
+    from twicc.cli._drop_request.sender_header import inline_md
+
     lines = []
     for shell in sorted(shells, key=lambda s: s.started_at):
         minutes = max(0, int((now - shell.started_at) // 60))
@@ -164,6 +164,10 @@ def build_shell_notice(shells: Sequence[ShellInfo], *, now: float, reminder: boo
     ``reminder`` is the 30-minute stage: the header says the shells still run
     after a long time.
     """
+    # Imported here: ``twicc.cli`` loads the whole command line, which a process that only
+    # imports the models (``twicc.core.models`` → ``twicc.agent``) never needs.
+    from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER, inline_md
+
     suffix = " after a long time" if reminder else ""
     parts = [f"{SHELL_NOTICE_HEADER}: background shell(s) still running{suffix}"]
 

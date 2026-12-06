@@ -16,8 +16,6 @@ from tests.test_file_download_streaming import AsgiCall, stop, wait_event
 from twicc import directory_archives, views
 from twicc.http_streams import DownloadCleanupMiddleware, prepare_download_response
 
-pytestmark = pytest.mark.django_db(transaction=True)
-
 
 @pytest.fixture
 def app(settings):
@@ -271,10 +269,11 @@ async def test_asgi_progressive_zip(app, probe):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size_mib", [8, 64])
+@pytest.mark.parametrize("size_mib", [2, 16])
 @pytest.mark.parametrize("compressible", [True, False])
 async def test_asgi_payload_bounds_and_paused_send(app, probe, size_mib, compressible):
     # One file keeps ZIP metadata constant while source size changes eightfold.
+    # Both sizes are above the payload bound: twice the bound, then sixteen times.
     def prepare_source():
         with builtins.open(probe.file, "wb") as source:
             source.writelines(b"x" * 65536 if compressible else os.urandom(65536) for _ in range(size_mib * 16))

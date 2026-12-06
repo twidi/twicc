@@ -20,17 +20,24 @@ from twicc.core.enums import Provider
 from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.codex.background_compute import PreparedCandidate, CodexComputeCandidate
 from twicc.core.models import Session, SessionType
-from tests.test_background_compute_recovery import versions
+from tests.test_background_compute_recovery import keep_recovery_threads, versions
+from tests.unsynced_sqlite import unsynced_connect
 
 pytest_plugins = ["tests.test_background_compute_recovery"]
 
 
 @pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
+
+
+@pytest.fixture
 def codex_recovery_runtime(recovery_runtime):
-    import sqlite3
     from contextlib import closing
     path, progress = recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET provider='codex'")
         database.commit()
     return path, progress
@@ -418,11 +425,10 @@ def test_failed_migration_emits_one_release():
 @pytest.mark.real_retry_delays
 @pytest.mark.django_db(transaction=True)
 def test_other_provider_and_foreground_write_finish_while_codex_cools(recovery_runtime, monkeypatch):
-    import sqlite3
     from contextlib import closing
     from twicc.core.content_storage import extraction
     path, _progress = recovery_runtime
-    with closing(sqlite3.connect(path)) as db:
+    with closing(unsynced_connect(path)) as db:
         db.execute("UPDATE core_session SET provider='codex' WHERE id='faulty'")
         db.commit()
     original = extraction.initialize_compute_session
@@ -462,7 +468,7 @@ def test_other_provider_and_foreground_write_finish_while_codex_cools(recovery_r
             assert await asyncio.wait_for(db_writer.submit_async_job(job), 2) == 1
             await asyncio.wait_for(claude_task, 10)
             assert versions(path)['healthy'] == 123
-            with closing(sqlite3.connect(path)) as db:
+            with closing(unsynced_connect(path)) as db:
                 assert db.execute("SELECT title FROM core_session WHERE id='healthy'").fetchone() == ('foreground',)
             assert not codex_task.done() and owner.initial_done.is_set()
             from tests.cli_run_helpers import import_cli_run
@@ -569,13 +575,12 @@ def test_retirement_failure_retries_before_releasing_old_lease(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_missing_rollout_restored_without_rebuild_or_restart(codex_recovery_runtime, monkeypatch):
-    import sqlite3
     from contextlib import closing
     from twicc.core.content_storage import extraction
     from twicc.providers.codex import rollout_migration
     path, progress = codex_recovery_runtime
     rollout = path.parent / 'restored.jsonl'
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
     diagnosed_initializations = []
@@ -594,14 +599,14 @@ def test_missing_rollout_restored_without_rebuild_or_restart(codex_recovery_runt
         progress.append((args[1:3], kwargs.get('completed', False)))
     monkeypatch.setattr(background_compute, 'broadcast_startup_progress', broadcast)
     async def load(*args, forced_ids=frozenset(), **kwargs):
-        with closing(sqlite3.connect(path)) as db:
+        with closing(unsynced_connect(path)) as db:
             offset = db.execute("SELECT last_offset FROM core_session WHERE id='faulty'").fetchone()[0]
         return [CodexComputeCandidate('faulty', rollout, SessionType.SESSION, offset)] if (
             versions(path)['faulty'] != 123 or 'faulty' in forced_ids
         ) else []
     monkeypatch.setattr(background_compute, '_load_stale_candidates', load)
     def unavailable():
-        with closing(sqlite3.connect(path)) as db:
+        with closing(unsynced_connect(path)) as db:
             return db.execute("SELECT unavailable_reason FROM core_session WHERE id='faulty'").fetchone()[0]
     async def run():
         ctx = background.ComputeContext(Provider.CODEX, 123, f'{__name__}:CodexRecoveryCompute')
@@ -879,9 +884,8 @@ def test_codex_failed_result_keeps_admission_bounded(codex_recovery_runtime, mon
     clone_session(path, 'third', 1)
     # Bounded overlap is within one native tree, at a shared launcher depth.
     clone_session(path, 'root', 0)
-    import sqlite3
     from contextlib import closing
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET parent_session_id='root', type='subagent' WHERE id != 'root'")
         database.commit()
     monkeypatch.setenv('RECOVERY_TEST_FAIL_ONCE', str(path.parent / 'failed-once'))
@@ -1024,7 +1028,6 @@ def test_real_early_apply_keeps_slot_while_worker_status_waits(codex_recovery_ru
 
 @pytest.mark.django_db(transaction=True)
 def test_codex_selection_drains_once_then_wakes_without_inventory_polling(codex_recovery_runtime, monkeypatch):
-    import sqlite3
     from contextlib import closing
     path, _ = codex_recovery_runtime
     monkeypatch.setattr(background_compute, 'sync_to_async', background.sync_to_async)
@@ -1062,7 +1065,7 @@ def test_codex_selection_drains_once_then_wakes_without_inventory_polling(codex_
             assert Provider.CODEX in state._source_wakeups
             await asyncio.sleep(.15)
             assert len(loads) == 1
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 database.execute("UPDATE core_session SET compute_version=NULL WHERE id='healthy'")
                 database.commit()
             state.notify_source_changed(Provider.CODEX, 'healthy')
@@ -1084,10 +1087,9 @@ def test_codex_selection_drains_once_then_wakes_without_inventory_polling(codex_
 def test_current_root_recovery_uses_explicit_selection_without_downgrade(
     codex_recovery_runtime, monkeypatch, recovery,
 ):
-    import sqlite3
     from contextlib import closing
     path, _ = codex_recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET compute_version=123')
         if recovery == 'unavailable':
             database.execute("UPDATE core_session SET unavailable_reason='rollout_missing' WHERE id='faulty'")
@@ -1144,13 +1146,12 @@ def test_exit_releases_work_gate_only_after_explicit_stop_and_shutdown_drain(
 def test_unavailable_recovery_reads_one_page_and_advances_past_blocked_roots(
     codex_recovery_runtime, monkeypatch,
 ):
-    import sqlite3
     import time
     from contextlib import closing
     from tests.test_compute_age_selection import clone_session
     path, _ = codex_recovery_runtime
     clone_session(path, 'later-page', 1)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET compute_version=123, unavailable_reason='rollout_missing'")
         database.execute("UPDATE core_session SET mtime=? WHERE id != 'later-page'", (time.time() + 1000,))
         database.commit()
@@ -1172,14 +1173,13 @@ def test_unavailable_recovery_reads_one_page_and_advances_past_blocked_roots(
 def test_codex_source_age_deadline_wakes_without_notification(codex_recovery_runtime, monkeypatch):
     """The clocks are virtual (``tests.shifted_clock``): the source age is reached when the test advances
     them, never while the coordinator starts or the machine is loaded."""
-    import sqlite3
     from contextlib import closing
     from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
     from tests.shifted_clock import ShiftedClock, run_shifted
     path, _ = codex_recovery_runtime
     clock = ShiftedClock()
     monkeypatch.setattr(background_compute, 'time', clock)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET mtime=? WHERE id='faulty'", (clock.time(),))
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
@@ -1243,13 +1243,12 @@ def test_codex_source_age_deadline_wakes_without_notification(codex_recovery_run
 def test_admitted_tree_keeps_current_diagnosed_member_required_until_application(
     codex_recovery_runtime, monkeypatch,
 ):
-    import sqlite3
     from contextlib import closing
     from tests.test_compute_age_selection import clone_session
     path, _ = codex_recovery_runtime
     clone_session(path, 'first-child', 30)
     clone_session(path, 'unrelated-recent', background_compute.time.time() + 1000)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET type='subagent', parent_session_id='healthy' WHERE id IN ('faulty', 'first-child')")
         database.execute("UPDATE core_session SET compute_version=123, unavailable_reason='rollout_missing' WHERE id='faulty'")
         database.execute("UPDATE core_session SET compute_version=123, unavailable_reason='rollout_missing' WHERE id='unrelated-recent'")
@@ -1262,7 +1261,7 @@ def test_admitted_tree_keeps_current_diagnosed_member_required_until_application
         )
         candidate, _, _, _ = await owner._select_candidate()
         assert candidate.session_id == 'first-child'
-        with closing(sqlite3.connect(path)) as database:
+        with closing(unsynced_connect(path)) as database:
             database.execute("UPDATE core_session SET compute_version=123 WHERE id='first-child'")
             database.commit()
         candidate, _, _, _ = await owner._select_candidate()
@@ -1491,10 +1490,9 @@ def test_real_shutdown_keeps_pending_after_cancellation_without_explicit_stop(mo
 @pytest.mark.django_db(transaction=True)
 def test_an_idle_selection_reads_in_one_job(codex_recovery_runtime, monkeypatch):
     """Every Codex live slice wakes the selection: with nothing to compute, it costs one job."""
-    import sqlite3
     from contextlib import closing
     path, _ = codex_recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET compute_version=123')
         database.commit()
     jobs = []
@@ -1520,11 +1518,10 @@ def test_an_idle_selection_reads_in_one_job(codex_recovery_runtime, monkeypatch)
 @pytest.mark.django_db(transaction=True)
 def test_a_selection_pass_after_a_blocked_root_reads_the_next_outdated_root(codex_recovery_runtime, monkeypatch):
     """The reads made with the recovery page serve their own pass only: blocking a root moves on."""
-    import sqlite3
     from contextlib import closing
     from twicc.providers import compute_selection, compute_tree
     path, _ = codex_recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET compute_version=123')
         database.commit()
     monkeypatch.setattr(background_compute, 'sync_to_async', background.sync_to_async)

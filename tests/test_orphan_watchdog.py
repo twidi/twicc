@@ -19,7 +19,7 @@ PARENT = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 
 STUCK_CHILD = textwrap.dedent("""
     import os
     from tests.orphan_watchdog import start_orphan_watchdog
-    start_orphan_watchdog(poll_seconds=0.05, grace_seconds=30)
+    start_orphan_watchdog(poll_seconds=0.01, grace_seconds=30)
     print(os.getpid(), flush=True)
     try:
         while True:
@@ -31,7 +31,7 @@ STUCK_CHILD = textwrap.dedent("""
 CHILD_SWALLOWING_THE_INTERRUPT = textwrap.dedent("""
     import os
     from tests.orphan_watchdog import start_orphan_watchdog
-    start_orphan_watchdog(poll_seconds=0.05, grace_seconds=0.2)
+    start_orphan_watchdog(poll_seconds=0.01, grace_seconds=0.05)
     print(os.getpid(), flush=True)
     while True:
         try:
@@ -81,8 +81,12 @@ def kill_parent_and_read_child_output(parent):
 
 def test_child_keeps_running_while_its_parent_lives(start_chain):
     parent = start_chain(STUCK_CHILD)
-    with pytest.raises(subprocess.TimeoutExpired):
-        parent.communicate(timeout=0.3)
+    # Ten polls of the watchdog. The pipe stays open as long as the parent
+    # lives, so the wait always ends on the timeout: what the child wrote
+    # until then tells whether it was interrupted.
+    with pytest.raises(subprocess.TimeoutExpired) as waited:
+        parent.communicate(timeout=0.1)
+    assert not waited.value.output
 
 
 def test_orphaned_child_is_interrupted(start_chain):

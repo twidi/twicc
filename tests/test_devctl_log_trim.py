@@ -50,7 +50,22 @@ def test_verify_port_reads_a_shrunk_log_from_its_start(devctl, tmp_path):
     assert devctl.verify_port("back", log_start_pos=10_000, processes=_backend(log), timeout=1.0) is True
 
 
-def test_verify_port_still_ignores_the_content_before_the_start(devctl, tmp_path):
+class _SleeplessClock:
+    """In place of devctl's ``time``: a sleep moves the clock at once."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_verify_port_still_ignores_the_content_before_the_start(devctl, tmp_path, monkeypatch):
+    # The check reads the log, sleeps, and gives up at the timeout: only its clock has to move.
+    monkeypatch.setattr(devctl, "time", _SleeplessClock())
     log = tmp_path / "backend.log"
     old = "[2026-09-04 10:00:00,000 - INFO - uvicorn] Uvicorn running on http://0.0.0.0:3501\n"
     log.write_text(old + "[2026-09-05 10:00:00,000 - INFO - twicc.run] TWICC starting...\n")

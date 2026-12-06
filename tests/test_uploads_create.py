@@ -23,8 +23,6 @@ from twicc.core.models import Project, Session, SessionType
 from twicc.uploads import locks, store
 from twicc.uploads import views as upload_views
 
-pytestmark = pytest.mark.django_db(transaction=True)
-
 STANDALONE_URL = "/api/uploads/"
 UPLOAD_HEADER = "X-Twicc-Upload"
 
@@ -80,7 +78,8 @@ def target(tmp_path):
 
 
 @pytest.fixture
-def project(tmp_path):
+def project(tmp_path, transactional_db):
+    # The view reads the row on another thread: it needs a real commit.
     directory = tmp_path / "proj"
     (directory / "sub").mkdir(parents=True)
     return Project.objects.create(id="-tmp-upload-proj", directory=str(directory))
@@ -382,6 +381,7 @@ def test_project_unreadable_directory(client, project):
     assert _staging_files() == []
 
 
+@pytest.mark.django_db(transaction=True)
 def test_unknown_project(client, target):
     resp = _post(client, "/api/projects/-no-such-project/uploads/", _body(target))
     assert resp.status_code == 404

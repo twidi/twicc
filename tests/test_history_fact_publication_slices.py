@@ -27,8 +27,8 @@ def advance_to_history(operation):
 @pytest.mark.parametrize('count', [0, 385])
 def test_partial_pages_use_raw_fallback_until_final_commit(provider, count):
     session = make_session()
-    Session.objects.filter(pk=session.pk).update(provider=provider)
-    session.refresh_from_db()
+    session.provider = provider
+    session.save(update_fields=['provider'])
     SessionItem.objects.bulk_create([SessionItem(session=session, line_num=line, content='{}') for line in (1, 2, 3)])
     facts.append_history_facts(session.id, [fact(line, 'old') for line in range(1, 386)])
     target = get_provider_helpers(provider).current_compute_version
@@ -41,7 +41,8 @@ def test_partial_pages_use_raw_fallback_until_final_commit(provider, count):
             batch = extraction.prepare_compute_batch(operation)
             phases.append(batch.phase)
             extraction.publish_compute_batch(operation, batch, frozenset())
-            session.refresh_from_db()
+            # The readiness gate reads the version alone.
+            session.refresh_from_db(fields=['compute_version'])
             assert not facts.history_facts_are_current(session)
             assert [item.line_num for item in facts.iter_resolver_items(session.id, HistoryFactKind.TOOL_CALL)] == [3, 2, 1]
             # Foreground work completes between every publication.
@@ -56,7 +57,7 @@ def test_partial_pages_use_raw_fallback_until_final_commit(provider, count):
         with connection.execute_wrapper(reject_final_fact_mutation):
             assert BaseSessionCompute._apply_session_complete_final(
                 extraction.final_compute_message(operation, frozenset())).outcome == 'applied'
-        session.refresh_from_db()
+        session.refresh_from_db(fields=['compute_version'])
         assert session.compute_version == target
         assert SessionHistoryFact.objects.filter(session=session).count() == count
     finally:
@@ -167,8 +168,8 @@ def test_commit_failure_retains_fact_page_and_old_rows(monkeypatch):
 def test_actual_insert_interval_uses_index_with_many_facts():
     session = make_session()
     stage = facts.prepare_compute_history_facts(session.id, [])
-    # The interval query is the subject. Keep the real stage constraints and
-    # enough rows to expose a scan without adapting identical model fields.
+    # The interval query is the subject. Keep the real stage constraints, with rows before and behind the
+    # interval. The plan of the statement is the proof: SQLite chooses it without the number of rows.
     from django.db.models import JSONField
 
     data = JSONField().get_db_prep_save(fact(1).data, connection=connection)
@@ -176,7 +177,7 @@ def test_actual_insert_interval_uses_index_with_many_facts():
         cursor.executemany(
             f'INSERT INTO temp.{stage.table} (source_order, session_id, line_num, kind, key, data) '
             'VALUES (%s, %s, %s, %s, %s, %s)',
-            ((line - 1, session.id, line, HistoryFactKind.TOOL_CALL, 'call', data) for line in range(1, 16385)),
+            ((line - 1, session.id, line, HistoryFactKind.TOOL_CALL, 'call', data) for line in range(1, 513)),
         )
     statements = []
     def explain(execute, sql, params, many, context):
@@ -186,10 +187,10 @@ def test_actual_insert_interval_uses_index_with_many_facts():
                 statements.extend(row[3] for row in cursor.fetchall())
         return execute(sql, params, many, context)
     try:
-        page = facts.prepare_fact_insert_page(stage, 16000)
+        page = facts.prepare_fact_insert_page(stage, 300)
         with connection.execute_wrapper(explain), transaction.atomic():
             facts.publish_fact_insert_page(stage, page)
-        assert len(page.positions) == 128
+        assert page.positions == tuple(range(301, 429))
         assert SessionHistoryFact.objects.filter(session=session).count() == 128
         assert any('SEARCH' in row and 'INTEGER PRIMARY KEY' in row for row in statements)
         assert not any('SCAN' in row or 'TEMP B-TREE' in row for row in statements)

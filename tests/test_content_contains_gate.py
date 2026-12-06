@@ -1,7 +1,6 @@
 """Public substring search requires one complete, verified hot-root snapshot."""
 
 from datetime import timedelta
-import shutil
 
 import orjson
 import pytest
@@ -153,42 +152,23 @@ def _file_database(path):
     return isolated, original_connection
 
 
-@pytest.fixture(scope='module')
-def migrated_snapshot_template(tmp_path_factory, django_db_blocker, migrated_145):
-    """A new synthetic database file with every migration applied, built once for the module."""
-    from django.core.management import call_command
-    from django.db import connections
-
-    path = tmp_path_factory.mktemp('snapshot_template') / 'snapshot.sqlite'
-    shutil.copyfile(migrated_145, path)
-    with django_db_blocker.unblock():
-        isolated, original_connection = _file_database(path)
-        try:
-            call_command('migrate', verbosity=0, interactive=False)
-        finally:
-            isolated.close()
-            connections._connections.default = original_connection
-    return path
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('command', [cli_session.content, cli_session.messages])
 def test_contains_snapshot_cannot_mix_ready_epoch_and_new_hot_reference(
-    command, tmp_path, monkeypatch, capsysbinary, migrated_snapshot_template,
+    command, tmp_path, monkeypatch, capsysbinary,
 ):
     """A WAL writer commits between the gate and count; the reader retains its epoch."""
-    import shutil
-    import sqlite3
-
     from django.db import connections
 
-    # Build only a new synthetic test database. No instance database is copied.
+    from tests.unsynced_sqlite import copy_as_wal_file, unsynced_connect, unsynced_django_connections
+
+    # A second connection needs a database file: the empty test database, copied with its schema.
     database = tmp_path / 'snapshot.sqlite'
-    shutil.copyfile(migrated_snapshot_template, database)
+    copy_as_wal_file(connections['default'].connection, database)
     isolated, original_connection = _file_database(database)
     try:
-        with isolated.cursor() as cursor:
-            cursor.execute('PRAGMA journal_mode=WAL')
+        with unsynced_django_connections():
+            isolated.ensure_connection()
         session = make_session()
         add_message(session, 1, 'needle')
         prepare_plaintext_search(session)
@@ -200,7 +180,7 @@ def test_contains_snapshot_cannot_mix_ready_epoch_and_new_hot_reference(
         def concurrent_commit(session_id):
             original_guard(session_id)
             observed.append(state.require_plaintext_search(session_id))
-            with sqlite3.connect(database, timeout=5) as writer:
+            with unsynced_connect(database, timeout=5) as writer:
                 columns = [row[1] for row in writer.execute('PRAGMA table_info(core_sessionitem)')]
                 selected = ['NULL' if column in ('id', 'current_content_id')
                             else '2' if column == 'line_num' else f'"{column}"'

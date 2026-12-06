@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import closing
-import sqlite3
 
 import orjson
 import pytest
@@ -14,13 +13,14 @@ from twicc.providers.codex import background_compute as codex
 from twicc.providers.compute_base import BaseSessionCompute, ComputeApplyResult
 from twicc.providers.compute_work import ComputeWorkState
 from tests.test_background_compute_recovery import versions
+from tests.unsynced_sqlite import unsynced_connect
 
 pytest_plugins = ["tests.test_codex_compute_recovery"]
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def configure(path, provider, monkeypatch):
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET provider=?", (provider.value,))
         database.commit()
     monkeypatch.setattr(codex, "sync_to_async", background.sync_to_async)
@@ -96,7 +96,8 @@ def test_persistent_failure_stops_after_five_attempts_and_source_change_recovers
                     if task.done():
                         await task
                     await asyncio.sleep(.01)
-            await asyncio.sleep(.2)
+            # A paused source releases the work gate: nothing runs again until a source change.
+            await wait_until(lambda: not state.has_pending(), task=task)
             assert len(attempts) == 5
             assert versions(path)["faulty"] is None
             broken = False
@@ -119,7 +120,7 @@ def test_missing_rollout_waits_for_source_change_without_starting_worker(
     path, _ = codex_recovery_runtime
     configure(path, Provider.CODEX, monkeypatch)
     rollout = path.parent / "restored.jsonl"
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET file_path=? WHERE id='faulty'", (str(rollout),))
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
@@ -150,7 +151,7 @@ def test_missing_rollout_waits_for_source_change_without_starting_worker(
             async with asyncio.timeout(5):
                 while versions(path)["faulty"] != 123 or owner.failures:
                     await asyncio.sleep(.01)
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 assert database.execute("SELECT unavailable_reason FROM core_session WHERE id='faulty'").fetchone() == (None,)
         finally:
             await stop(task, ctx)
@@ -163,7 +164,7 @@ def test_busy_sessions_keep_retrying_without_worker_until_prepared(
 ):
     path, _ = codex_recovery_runtime
     configure(path, Provider.CODEX, monkeypatch)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
     monkeypatch.setattr(codex, "_EXTERNAL_WRITER_RETRY_SECONDS", .01)
@@ -176,7 +177,8 @@ def test_busy_sessions_keep_retrying_without_worker_until_prepared(
             attempts.append(candidate.session_id)
             if ctx.process is not None:
                 premature_workers.append(ctx.process)
-            if len(attempts) <= 8:
+            # One deferral more than the failure limit: a deferral is not a failure.
+            if len(attempts) <= codex.COMPUTE_MAX_FAILURES + 1:
                 return codex.DeferredCandidate(candidate.session_id, reason)
             return await prepared(candidate)
 
@@ -185,7 +187,7 @@ def test_busy_sessions_keep_retrying_without_worker_until_prepared(
             async with asyncio.timeout(8):
                 while versions(path)["faulty"] != 123:
                     await asyncio.sleep(.01)
-            assert len(attempts) == 9
+            assert len(attempts) == codex.COMPUTE_MAX_FAILURES + 2
             assert not premature_workers
             assert not owner.failures
         finally:
@@ -201,7 +203,8 @@ def test_superseded_results_do_not_exhaust_retries(recovery_runtime, monkeypatch
     superseded = []
 
     def reject_changed_revision(message):
-        if message["session_id"] == "faulty" and len(superseded) < 8:
+        # One superseded result more than the failure limit: none of them is a failure.
+        if message["session_id"] == "faulty" and len(superseded) <= codex.COMPUTE_MAX_FAILURES:
             superseded.append(message["session_id"])
             return ComputeApplyResult("superseded")
         return apply(message)
@@ -214,7 +217,7 @@ def test_superseded_results_do_not_exhaust_retries(recovery_runtime, monkeypatch
             async with asyncio.timeout(8):
                 while versions(path) != {"faulty": 123, "healthy": 123}:
                     await asyncio.sleep(.01)
-            assert len(superseded) == 8
+            assert len(superseded) == codex.COMPUTE_MAX_FAILURES + 1
         finally:
             await stop(task, ctx)
     asyncio.run(scenario())
@@ -237,7 +240,7 @@ def test_paused_failure_settles_pending_work_and_startup_until_source_change(
     configure(path, provider, monkeypatch)
     if paused == "member":
         # The paused member blocks its outdated root, which can never become ready.
-        with closing(sqlite3.connect(path)) as database:
+        with closing(unsynced_connect(path)) as database:
             database.execute("UPDATE core_session SET parent_session_id='healthy', type='subagent' WHERE id='faulty'")
             database.commit()
     attempts = []
@@ -284,7 +287,7 @@ def test_missing_rollout_settles_pending_work_and_startup(
 ):
     path, progress = codex_recovery_runtime
     configure(path, Provider.CODEX, monkeypatch)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET file_path=? WHERE id='faulty'", (str(path.parent / "gone.jsonl"),))
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
@@ -308,7 +311,7 @@ def test_unrelated_source_change_does_not_reload_parked_trees(
     from twicc.providers import compute_tree
     path, _ = codex_recovery_runtime
     configure(path, Provider.CODEX, monkeypatch)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET file_path=? WHERE id='faulty'", (str(path.parent / "gone.jsonl"),))
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
@@ -329,7 +332,9 @@ def test_unrelated_source_change_does_not_reload_parked_trees(
             loaded.clear()
             for _ in range(3):
                 state.notify_source_changed(Provider.CODEX, "healthy")
-                await asyncio.sleep(.05)
+                # The wakeup is the loop's next callback: it reopens the gate until the change is handled.
+                await asyncio.sleep(0)
+                assert state.has_pending()
                 await wait_until(lambda: not state.has_pending(), task=task)
             # Only the changed tree can be unblocked; the parked one stays parked.
             assert "faulty" not in loaded
@@ -342,7 +347,7 @@ def test_unrelated_source_change_does_not_reload_parked_trees(
 def test_unrelated_source_change_keeps_other_deferrals(codex_recovery_runtime, monkeypatch):
     path, _ = codex_recovery_runtime
     configure(path, Provider.CODEX, monkeypatch)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
     monkeypatch.setattr(codex, "_EXTERNAL_WRITER_RETRY_SECONDS", 60)
@@ -401,7 +406,9 @@ def test_claude_current_source_change_skips_selection_while_parked(recovery_runt
             selections.clear()
             for _ in range(3):
                 state.notify_source_changed(Provider.CLAUDE_CODE, "healthy")
-                await asyncio.sleep(.05)
+                # The wakeup is the loop's next callback: it reopens the gate until the change is handled.
+                await asyncio.sleep(0)
+                assert state.has_pending()
                 await wait_until(lambda: not state.has_pending(), task=task)
             # A current tree brings no work: the parked state stays as it was.
             assert selections == []

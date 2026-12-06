@@ -18,6 +18,7 @@ from twicc.core.models import Project, Session, SessionItem, ToolResultLink
 from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute, get_compute
 
 from tests.live_sync_helpers import drain_live_sync
+from tests.row_snapshots import built_once
 
 pytestmark = pytest.mark.usefixtures("metadata_rows")
 
@@ -75,14 +76,30 @@ def _session(session_id: str = "code-mode-session") -> Session:
 
 def compute_batch(records: list[dict], session_id: str = "code-mode-session", *, times: int = 1) -> Computed:
     session = _session(session_id)
-    for index, record in enumerate(records):
-        SessionItem.objects.create(session=session, line_num=index + 1, content=orjson.dumps(record).decode())
+    SessionItem.objects.bulk_create(
+        SessionItem(session=session, line_num=index + 1, content=orjson.dumps(record).decode())
+        for index, record in enumerate(records)
+    )
     for _ in range(times):
         compute = ClaudeCodeSessionCompute()
         result_q = queue.Queue()
         compute.compute_session_metadata(session.id, result_q, run_id=0)
         _apply_compute_results(result_q, compute)
     return Computed(session, records)
+
+
+def computed_fixture(name: str, session_id: str = "code-mode-session") -> Computed:
+    """``compute_batch`` of a whole fixture file, computed once per run for the tests that start from its rows.
+
+    The first statement of a test: no row exists before it (see ``tests/row_snapshots.py``).
+    """
+    records = fixture_records(name)
+
+    def build() -> None:
+        compute_batch(records, session_id)
+
+    built_once(f"claude_code_mode_compute.{name}.{session_id}", build)
+    return Computed(Session.objects.get(id=session_id), records)
 
 
 def compute_live(records: list[dict], tmp_path: Path, session_id: str = "code-mode-live") -> Computed:
@@ -136,7 +153,7 @@ def _first_block(parsed: dict) -> dict:
 
 
 def test_nested_bash_result_gets_stdout(db):
-    computed = compute_batch(fixture_records("bypass_files_shell.jsonl"))
+    computed = computed_fixture("bypass_files_shell.jsonl")
     current = computed.current(61)
     assert _first_block(current)["content"].startswith("total 516")
     assert current["twiccCodeModeContent"] is True
@@ -144,13 +161,13 @@ def test_nested_bash_result_gets_stdout(db):
 
 
 def test_nested_read_and_grep_results(db):
-    computed = compute_batch(fixture_records("bypass_files_shell.jsonl"))
+    computed = computed_fixture("bypass_files_shell.jsonl")
     assert _first_block(computed.current(79))["content"].startswith('1\t"""Tiny calculator')
     assert _first_block(computed.current(105))["content"] == "Found 1 files\nsrc/util.py"
 
 
 def test_nested_error_result_untouched(db):
-    computed = compute_batch(fixture_records("bypass_files_shell.jsonl"))
+    computed = computed_fixture("bypass_files_shell.jsonl")
     current = computed.current(169)
     assert _first_block(current)["content"] == "Exit code 1"
     assert "twiccCodeModeContent" not in current
@@ -163,7 +180,7 @@ def test_nested_result_name_guessed_without_its_call(db):
 
 
 def test_rewrite_is_idempotent(db):
-    computed = compute_batch(fixture_records("bypass_files_shell.jsonl"))
+    computed = computed_fixture("bypass_files_shell.jsonl")
     first = {line: computed.current(line) for line in (37, 59, 61, 79, 105)}
     first_links = sorted(
         (link.tool_use_id, link.tool_result_line_num, link.extra, link.error)
@@ -209,8 +226,8 @@ def _outcome(links: list[ToolResultLink]) -> list[ToolResultLink]:
 
 @pytest.mark.parametrize("mode", ["batch", "live"])
 def test_poll_result_becomes_repl_outcome(mode, db, tmp_path):
-    records = fixture_records("bypass_files_shell.jsonl")
-    computed = compute_batch(records) if mode == "batch" else compute_live(records, tmp_path)
+    computed = (computed_fixture("bypass_files_shell.jsonl") if mode == "batch"
+                else compute_live(fixture_records("bypass_files_shell.jsonl"), tmp_path))
     current = computed.current(59)
     assert current["twiccReplOutcome"] is True
     block = _first_block(current)
@@ -225,8 +242,8 @@ def test_poll_result_becomes_repl_outcome(mode, db, tmp_path):
 
 @pytest.mark.parametrize("mode", ["batch", "live"])
 def test_poll_events_attachment_becomes_repl_outcome(mode, db, tmp_path):
-    records = fixture_records("bypass_files_shell.jsonl")
-    computed = compute_batch(records) if mode == "batch" else compute_live(records, tmp_path)
+    computed = (computed_fixture("bypass_files_shell.jsonl") if mode == "batch"
+                else compute_live(fixture_records("bypass_files_shell.jsonl"), tmp_path))
     current = computed.current(37)
     assert current["type"] == "user"
     assert _first_block(current)["tool_use_id"] == REPL_LIST
@@ -254,7 +271,7 @@ def test_sync_repl_output_rewritten_in_place(db):
 
 
 def test_repl_error_outcome_sets_link_error(db):
-    computed = compute_batch(fixture_records("bypass_files_shell.jsonl"))
+    computed = computed_fixture("bypass_files_shell.jsonl")
     outcome = _outcome(computed.links(REPL_THROW))
     assert len(outcome) == 1
     assert outcome[0].error == "ShellError: Command failed with exit code 2:"
@@ -363,7 +380,7 @@ def _early_agent_records() -> list[dict]:
 
 @pytest.mark.parametrize("mode", ["batch", "live"])
 def test_early_result_linked_when_call_lands_later(mode, db, tmp_path):
-    in_order = compute_batch(fixture_records("agent_web_monitor_image.jsonl"), session_id="code-mode-order")
+    in_order = computed_fixture("agent_web_monitor_image.jsonl", session_id="code-mode-order")
     expected = len(in_order.links(NESTED_AGENT))
     assert expected == 2
     records = _early_agent_records()

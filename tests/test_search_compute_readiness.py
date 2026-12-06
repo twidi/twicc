@@ -39,6 +39,16 @@ def reset_reindex_state():
     indexing._shutting_down = False
 
 
+@pytest.fixture
+def search_dir(tmp_path, monkeypatch):
+    """Point the search index at a directory of the test."""
+    from twicc import paths
+
+    path = tmp_path / "search-index"
+    monkeypatch.setattr(paths, "get_search_dir", lambda: path)
+    return path
+
+
 def _session(session_id: str, compute_version: int, title: str | None = None):
     project, _ = Project.objects.get_or_create(id="search-readiness-project")
     return Session.objects.create(
@@ -334,11 +344,9 @@ def test_startup_deletion_invalidates_version_before_tantivy_failure(monkeypatch
         run_with_direct_writes(remove_obsolete_session_documents)
 
 
-def test_cleanup_then_compute_rollback_schedules_missing_session(monkeypatch, tmp_path):
-    from twicc import paths
+def test_cleanup_then_compute_rollback_schedules_missing_session(monkeypatch, search_dir):
     from django.utils import timezone
 
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     search.init_search_index()
     try:
         session = _session("rollback-cleanup", settings.CLAUDE_CODE_COMPUTE_VERSION, "Borg backup")
@@ -371,10 +379,7 @@ def test_cleanup_then_compute_rollback_schedules_missing_session(monkeypatch, tm
 
 
 @pytest.mark.parametrize("outcome", ["success", "obsolete", "commit_failure"])
-def test_full_reindex_preserves_retry_until_success(monkeypatch, tmp_path, outcome):
-    from twicc import paths
-
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+def test_full_reindex_preserves_retry_until_success(monkeypatch, search_dir, outcome):
     search.init_search_index()
     try:
         version = settings.CLAUDE_CODE_COMPUTE_VERSION - (outcome == "obsolete")
@@ -405,10 +410,7 @@ def test_full_reindex_preserves_retry_until_success(monkeypatch, tmp_path, outco
 
 
 @pytest.mark.parametrize("search_version", [None, 0])
-def test_watcher_rebuilds_invalidated_session_before_marking_current(monkeypatch, tmp_path, search_version):
-    from twicc import paths
-
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+def test_watcher_rebuilds_invalidated_session_before_marking_current(monkeypatch, search_dir, search_version):
     search.init_search_index()
     try:
         session = _session("watcher-retry", settings.CLAUDE_CODE_COMPUTE_VERSION, "Borg history")
@@ -440,15 +442,12 @@ def test_watcher_rebuilds_invalidated_session_before_marking_current(monkeypatch
         search.shutdown_search_index()
 
 
-def test_watcher_empties_an_obsolete_session_once(monkeypatch, tmp_path):
+def test_watcher_empties_an_obsolete_session_once(monkeypatch, search_dir):
     """Every slice of a session whose compute is not current comes to the cleanup. Once its documents
     are gone and its marker is cleared, the next slices write nothing: no marker update, no delete, no
     index commit. A document added again brings the cleanup back."""
     from django.utils import timezone
 
-    from twicc import paths
-
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     search.init_search_index()
     try:
         stale = _session("stale-repeat", settings.CLAUDE_CODE_COMPUTE_VERSION - 1, "Borg history")
@@ -507,12 +506,9 @@ def test_watcher_empties_an_obsolete_session_once(monkeypatch, tmp_path):
         search.shutdown_search_index()
 
 
-def test_session_documents_absent_needs_a_committed_delete_without_later_document(monkeypatch, tmp_path):
+def test_session_documents_absent_needs_a_committed_delete_without_later_document(monkeypatch, search_dir):
     from django.utils import timezone
 
-    from twicc import paths
-
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     search.init_search_index()
     try:
         assert not search.session_documents_absent("s1")
@@ -576,13 +572,11 @@ def test_session_documents_absent_never_waits_for_the_writer_lock():
 
 
 @pytest.mark.parametrize("during", ["sweep", "runtime", "buffered_mark"])
-def test_project_move_during_search_indexing(monkeypatch, tmp_path, during):
+def test_project_move_during_search_indexing(monkeypatch, search_dir, during):
     import threading
 
     from tests.db_write_helpers import run_with_writer
-    from twicc import paths
 
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     search.init_search_index()
     source = _session("moving", settings.CLAUDE_CODE_COMPUTE_VERSION, "needlemove")
     destination = Project.objects.create(id="destination")
@@ -633,11 +627,9 @@ def test_project_move_during_search_indexing(monkeypatch, tmp_path, during):
         search.shutdown_search_index()
 
 
-def test_incremental_write_captured_before_move_cannot_restore_old_documents(monkeypatch, tmp_path):
-    from twicc import paths
+def test_incremental_write_captured_before_move_cannot_restore_old_documents(monkeypatch, search_dir):
     from twicc.core.services.session_rehome import rehome_session_sync
 
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
     search.init_search_index()
     source = _session("moving", settings.CLAUDE_CODE_COMPUTE_VERSION, "needlemove")
     try:

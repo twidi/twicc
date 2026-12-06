@@ -135,9 +135,10 @@ def inside_root(kind):
 
 def init_repo(directory):
     subprocess.run(["git", "init", "-q", directory], check=True)
+    # Never signed: a developer's ``commit.gpgsign`` would start gpg for each commit.
     subprocess.run(
         ["git", "-C", directory, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-         "commit", "-q", "--allow-empty", "-m", "Initial commit"],
+         "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Initial commit"],
         check=True,
     )
 

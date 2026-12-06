@@ -387,7 +387,7 @@ async def _wait_until(predicate, timeout: float = STEP_TIMEOUT) -> None:
     while not predicate():
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError("condition not reached in time")
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.001)
 
 
 # ---------------------------------------------------------------------------
@@ -561,6 +561,11 @@ def test_a_turn_still_streaming_at_close_ends_when_the_transport_fails_later() -
     async def scenario() -> None:
         server = _LateExitAppServer()
         codex = start_client(server)
+        # ``close()`` gives the reader thread 0.5 s to end. Here it cannot end before
+        # ``exit_now``: the wait always elapses, so a short one changes nothing.
+        reader_thread = codex._client._sync._reader_thread
+        wait_for_reader = reader_thread.join
+        reader_thread.join = lambda timeout=None: wait_for_reader(timeout and 0.01)
         server.turn_ids.append("turn-1")
         handle = await TwiccAsyncThread(codex, THREAD_ID).turn_with_policy(TextInput("go"))
         server.emit(turn_started("turn-1"))

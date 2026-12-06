@@ -42,17 +42,18 @@ def b64(n: int) -> int:
 # ── Builders ──
 
 
-def _chunk(kind: bytes, body: bytes) -> bytes:
-    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+def _chunk(kind: bytes, body: bytes) -> tuple[bytes, ...]:
+    """The parts of one PNG chunk. A pad of several MiB is never copied here: ``png`` joins all parts once."""
+    return struct.pack(">I", len(body)), kind, body, struct.pack(">I", zlib.crc32(body, zlib.crc32(kind)))
 
 
 def png(width: int = 2, height: int = 2, pad: int = 0) -> bytes:
     """A still RGB PNG; *pad* bytes go in a private ancillary chunk (Pillow skips it)."""
     rows = b"".join(b"\x00" + b"\x10\x20\x30" * width for _ in range(height))
-    data = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    parts = [b"\x89PNG\r\n\x1a\n", *_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))]
     if pad:
-        data += _chunk(b"twIc", b"\x00" * pad)
-    return data + _chunk(b"IDAT", zlib.compress(rows)) + _chunk(b"IEND", b"")
+        parts += _chunk(b"twIc", bytes(pad))
+    return b"".join([*parts, *_chunk(b"IDAT", zlib.compress(rows)), *_chunk(b"IEND", b"")])
 
 
 def png_of_size(size: int) -> bytes:

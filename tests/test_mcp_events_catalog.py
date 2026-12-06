@@ -9,6 +9,7 @@ import jsonschema
 import orjson
 import pytest
 
+from tests.json_schema_helpers import validate_json
 from tests.mcp_events_helpers import (
     Collector,
     ControlledVerification,
@@ -87,7 +88,7 @@ def test_event_contract():
     ],
 )
 def test_valid_input(arguments):
-    jsonschema.validate(arguments, INPUT_SCHEMA)
+    validate_json(arguments, INPUT_SCHEMA)
 
 
 @pytest.mark.parametrize(
@@ -106,7 +107,7 @@ def test_valid_input(arguments):
 )
 def test_invalid_input(arguments):
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(arguments, INPUT_SCHEMA)
+        validate_json(arguments, INPUT_SCHEMA)
 
 
 @pytest.mark.parametrize("outcome", ["replied", "awaiting_user_input", "provider_error", "ended"])
@@ -117,9 +118,9 @@ def test_payload_contract(outcome):
         data["request_type"] = "ask_user_question"
     elif outcome == "provider_error":
         reply["text"] = ""
-    jsonschema.validate(data, PAYLOAD_SCHEMA)
+    validate_json(data, PAYLOAD_SCHEMA)
     data["future_additive_field"] = True
-    jsonschema.validate(data, PAYLOAD_SCHEMA)
+    validate_json(data, PAYLOAD_SCHEMA)
 
 
 def test_subscription_identity_exact_digest():

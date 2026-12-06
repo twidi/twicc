@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import closing
-import sqlite3
 import time
 
 from django.db import connection
@@ -15,9 +14,18 @@ from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.compute_base import BaseSessionCompute
 from twicc.providers.compute_selection import COMPUTE_MIN_SOURCE_AGE_SECONDS
 from twicc.providers.compute_work import ComputeWorkState
-from tests.test_background_compute_recovery import RecoveryCompute, versions
+from tests.test_background_compute_recovery import RecoveryCompute, keep_recovery_threads, versions
+from tests.unsynced_sqlite import poll_reader, unsynced_connect
 
 pytest_plugins = ['tests.test_background_compute_recovery']
+
+
+@pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
+
 
 ROOT_UPDATED_AT = '2026-01-01 00:00:00'
 FACTORY = f'{__name__}:MemberCompute'
@@ -40,7 +48,7 @@ class MemberCompute(RecoveryCompute):
 
 
 def execute(path, *statements):
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         for sql, *params in statements:
             database.execute(sql, *params)
         database.commit()
@@ -86,17 +94,15 @@ def record_admitted(monkeypatch):
 
 
 def root_row(path):
-    with closing(sqlite3.connect(path)) as database:
-        return database.execute(
-            "SELECT compute_version, last_updated_at FROM core_session WHERE id='healthy'",
-        ).fetchone()
+    return poll_reader(path).execute(
+        "SELECT compute_version, last_updated_at FROM core_session WHERE id='healthy'",
+    ).fetchone()
 
 
 def statistics_entries(path):
-    with closing(sqlite3.connect(path)) as database:
-        return [(root, orjson.loads(forced)) for root, forced in database.execute(
-            'SELECT root_session_id, force_cost_session_ids FROM core_statisticsqueueentry',
-        )]
+    return [(root, orjson.loads(forced)) for root, forced in poll_reader(path).execute(
+        'SELECT root_session_id, force_cost_session_ids FROM core_statisticsqueueentry',
+    ).fetchall()]
 
 
 async def run_coordinator(scenario, *, work_state=None):
@@ -265,11 +271,28 @@ def test_malformed_member_tree_is_deferred_then_retried_without_polling(recovery
         return ordinary(read)
     monkeypatch.setattr(background, 'sync_to_async', reader)
     admitted = record_admitted(monkeypatch)
+    waits = []
+    idle = asyncio.Event()
+    ordinary_wait = background.wait_any
+
+    async def recorded_wait(sources, timeout=None):
+        waits.append(timeout)
+        # A status poll lasts COMPUTE_STATUS_POLL_SECONDS; any longer wait is the idle one.
+        if timeout is None or timeout > 1:
+            idle.set()
+        await ordinary_wait(sources, timeout)
+    monkeypatch.setattr(background, 'wait_any', recorded_wait)
 
     async def scenario(task, work_state):
-        await asyncio.sleep(.5)
-        assert not task.done()
+        idle_wait = asyncio.create_task(idle.wait())
+        try:
+            await asyncio.wait((task, idle_wait), timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            idle_wait.cancel()
+        assert idle.is_set() and not task.done()
         assert work_state.has_pending()
+        # The coordinator sleeps until the deferral deadline of the malformed tree.
+        assert waits[-1] is not None and 30 < waits[-1] <= 60
         before = len(reads)
         await asyncio.sleep(.3)
         # The deferred root waits for its deadline or a source change.
@@ -299,11 +322,24 @@ def test_member_roots_resolve_in_bounded_batches():
         row(f'root-{index}', version=7, session_type=SessionType.SESSION) for index in range(4)
     ] + [row('codex-root', session_type=SessionType.SESSION, provider=Provider.CODEX)])
     # Three outdated trees exceed one batch; root-3 has only current members.
-    Session.objects.bulk_create(
-        [row(f'child-{index}', parent=f'root-{index % 3}') for index in range(450)]
-        + [row('current', parent='root-3', version=7), row('codex-child', parent='codex-root', provider=Provider.CODEX)]
-    )
-    Session.objects.bulk_create([row(f'deep-{index}', parent=f'child-{index}') for index in range(30)])
+    Session.objects.bulk_create([
+        row('child-0', parent='root-0'),
+        row('current', parent='root-3', version=7), row('codex-child', parent='codex-root', provider=Provider.CODEX),
+    ])
+    # The other outdated members differ from ``child-0`` by their identity and their parent only. SQLite
+    # copies the row: a model instance per member prepares a hundred values for each of the 480 rows.
+    copied = ', '.join(connection.ops.quote_name(field.column) for field in Session._meta.concrete_fields
+                       if field.column not in ('id', 'file_path', 'parent_session_id'))
+    with connection.cursor() as cursor:
+        cursor.executemany(
+            f'INSERT INTO core_session (id, file_path, parent_session_id, {copied}) '
+            f"SELECT %s, %s, %s, {copied} FROM core_session WHERE id = 'child-0'",
+            [(sid, f'/test/{sid}', parent) for sid, parent in (
+                *((f'child-{index}', f'root-{index % 3}') for index in range(1, 450)),
+                *((f'deep-{index}', f'child-{index}') for index in range(30)),
+            )],
+        )
+    assert Session.objects.count() == 5 + 450 + 2 + 30
     statements = []
 
     def capture(execute, sql, params, many, context):

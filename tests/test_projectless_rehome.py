@@ -311,8 +311,9 @@ def test_effects_out_of_projectless_use_project_directory(effects):
 
 
 def git(*args, cwd):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
-                   capture_output=True)
+    # Never signed: a developer's ``commit.gpgsign`` would start gpg for each commit.
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                   cwd=cwd, check=True, capture_output=True)
 
 
 def test_effects_into_projectless_skip_project_hooks(effects, tmp_path):

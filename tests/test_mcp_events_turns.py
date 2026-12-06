@@ -1,6 +1,7 @@
 """Continuous conclusions use the real CLI detector and provider transcript rows."""
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 from django.db import connection
@@ -9,17 +10,28 @@ import orjson
 import pytest
 
 from tests.mcp_events_helpers import FakeClock, FakeRegistry, append_assistant
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc.agent.states import AgentState, PendingRequest
 from twicc.cli import _wait_reply
 from twicc.cli._drop_request import transport
 from twicc.core.enums import ItemKind
 from twicc.core.models import McpConnection, McpEventSubscription, McpOAuthClient, Project, Session, SessionItem
+from twicc.core.prepared_models import prepared_refresh
 from twicc.mcp.events import runtime as runtime_module
 from twicc.mcp.events.methods import SubscriptionSnapshot
 from twicc.mcp.events.runtime import CursorWrite, EventsRuntime, TurnWrite
 from twicc.providers.helpers import get_provider_helpers
 
 pytestmark = pytest.mark.django_db
+
+
+def _session_rows(provider):
+    project = Project.objects.create(id="events-project", directory="")
+    return Session.objects.create(
+        id="session", project=project, provider=provider, title="A title",
+        compute_version=get_provider_helpers(provider).current_compute_version,
+    )
 
 
 @pytest.fixture
@@ -29,12 +41,13 @@ def env(monkeypatch, tmp_path, request):
     monkeypatch.setattr(_wait_reply, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr("twicc.cli._twicc_info.resolve_live_twicc", lambda: SimpleNamespace(pid=1234))
     token = transport.backend_loop.set(object())
-    project = Project.objects.create(id="events-project", directory=str(tmp_path))
     provider = getattr(request, "param", "claude_code")
-    session = Session.objects.create(
-        id="session", project=project, provider=provider, title="A title",
-        compute_version=get_provider_helpers(provider).current_compute_version,
-    )
+    # The same project and session rows for every test of a provider: created once per run
+    # (see ``tests/row_snapshots.py``). The MCP rows record the instant of their creation: each test creates its own.
+    session = own_copies(built_once(f"mcp_events_turns.env.{provider}", partial(_session_rows, provider)))
+    project = session.project
+    project.directory = str(tmp_path)
+    project.save(update_fields=["directory"])
     client = McpOAuthClient.objects.create(id="client")
     oauth = McpConnection.objects.create(id="connection", client=client, resource="https://mcp.example/mcp")
     row = McpEventSubscription.objects.create(
@@ -164,7 +177,7 @@ def test_transition_guard_emits_real_turns_and_closes_pseudo_turns(env, evidence
     stopped_ticks(env)
     assert bool(env.emissions) == (evidence in ("prompt", "message", "death"))
     assert not env.monitor.turn_open
-    env.session.refresh_from_db()
+    prepared_refresh(env.session)
     assert env.monitor.turn_start_line == env.session.last_line
     if not env.emissions:
         assert env.monitor.wait is wait

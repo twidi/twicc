@@ -14,7 +14,7 @@ from twicc.providers.live_aggregates import (
 )
 
 from tests.tree_aggregate_helpers import begin_history_replacement
-from tests.statistics_helpers import drain_statistics as drain_aggregates
+from tests.statistics_threads import drain_statistics as drain_aggregates
 from twicc.providers.helpers import get_provider_helpers
 
 # The lines are dated 2026-09-20 to 2026-09-30: freeze the clock one day later so the content storage sees hot sessions.

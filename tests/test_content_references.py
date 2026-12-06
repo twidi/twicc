@@ -376,10 +376,10 @@ def test_reference_page_failure_does_not_advance_cursor_or_damage_outer_transact
 
 @pytest.mark.django_db(transaction=True)
 def test_file_backed_temp_count_page_allows_foreground_writer_before_page_commit(tmp_path, monkeypatch):
-    import sqlite3
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from django.db import connections
+    from tests.unsynced_sqlite import copy_as_wal_file, unsynced_django_connections
 
     monkeypatch.setattr(references, 'COUNT_SCAN_THRESHOLD', 1)
     owner = session('wal-count-owner')
@@ -387,10 +387,7 @@ def test_file_backed_temp_count_page_allows_foreground_writer_before_page_commit
         pk = references.intern_contents(['A'], 'codex')['A']
         item(owner, pk, pk)
     path = tmp_path / 'count-page.sqlite3'
-    destination = sqlite3.connect(path)
-    connection.connection.backup(destination)
-    destination.execute('PRAGMA journal_mode=WAL')
-    destination.close()
+    copy_as_wal_file(connection.connection, path)
     page_started, release_page = Event(), Event()
 
     def worker_connection():
@@ -428,7 +425,7 @@ def test_file_backed_temp_count_page_allows_foreground_writer_before_page_commit
         finally:
             db.close()
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with unsynced_django_connections(), ThreadPoolExecutor(max_workers=2) as executor:
         preparation = executor.submit(count_page)
         try:
             assert page_started.wait(5)

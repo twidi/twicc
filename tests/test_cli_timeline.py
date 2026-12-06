@@ -7,7 +7,8 @@ import pytest
 from django.utils import timezone
 from typer.testing import CliRunner
 
-from tests.test_timeline_api import make_event, make_instance_event
+from tests.row_snapshots import built_once
+from tests.test_timeline_api import make_event, make_events, make_instance_event, new_event
 from twicc.cli import app
 from twicc.cli._drop_request.whoami import forced_session_id
 from twicc.core.models import ProcessRun, Project, Session
@@ -16,14 +17,13 @@ from twicc.rpc.invoker import invoke
 pytestmark = pytest.mark.django_db
 
 
-@pytest.fixture
-def history(monkeypatch):
-    main = Project.objects.create(id="-tl-main", directory="/tmp/tl-main")
-    worktree = Project.objects.create(id="-tl-wt", directory="/tmp/tl-wt", worktree_of=main)
-    archived = Project.objects.create(id="-tl-arch", directory="/tmp/tl-arch", worktree_of=main, archived=True)
-    other = Project.objects.create(id="-tl-other", directory="/tmp/tl-other")
-    sessions, events = {}, {}
-    for index, (sid, project, fields) in enumerate([
+def build_history():
+    main = Project(id="-tl-main", directory="/tmp/tl-main")
+    worktree = Project(id="-tl-wt", directory="/tmp/tl-wt", worktree_of=main)
+    archived = Project(id="-tl-arch", directory="/tmp/tl-arch", worktree_of=main, archived=True)
+    other = Project(id="-tl-other", directory="/tmp/tl-other")
+    Project.objects.bulk_create([main, worktree, archived, other])
+    rows = [
         ("A", main, {"annotations": {"team": "backend", "ready": True, "count": 2}}),
         ("B", worktree, {"spawned_by_id": "A", "spawn_root_id": "A", "annotations": {"team": "backend"}}),
         ("C", worktree, {"spawned_by_id": "B", "spawn_root_id": "A"}),
@@ -31,18 +31,28 @@ def history(monkeypatch):
         ("H", main, {"spawned_by_id": "A", "spawn_root_id": "A", "hidden": True}),
         ("Z", archived, {"archived": True}),
         ("N", main, {"type": "subagent", "parent_session_id": "A"}),
-    ]):
-        sessions[sid] = Session.objects.create(
-            id=sid, project=project, provider="codex", file_path=f"{sid}.jsonl", **fields,
-        )
-        events[sid] = make_event(session_id=sid, project=project, at=index)
+    ]
+    sessions = {sid: Session(id=sid, project=project, provider="codex", file_path=f"{sid}.jsonl", **fields)
+                for sid, project, fields in rows}
+    Session.objects.bulk_create(sessions.values())
+    events = dict(zip(sessions, make_events(
+        new_event(session_id=sid, project=project, at=index) for index, (sid, project, _) in enumerate(rows)
+    )))
     instance = make_instance_event(at=20)
+    return SimpleNamespace(main=main, worktree=worktree, other=other, sessions=sessions, events=events, instance=instance)
+
+
+@pytest.fixture
+def history(monkeypatch):
+    # Every test reads the same rows and none changes them: they are built for the first test and written back
+    # for the next ones (see ``tests/row_snapshots.py``). The instances are the ones of the build, never saved again.
+    rows = built_once("cli_timeline.history", build_history)
     monkeypatch.setattr("twicc.workspaces.read_workspaces", lambda: {"workspaces": [
-        {"id": "ws", "projectIds": [main.id, worktree.id]}, {"id": "empty", "projectIds": []},
-        {"id": "worktree-ws", "projectIds": [worktree.id]},
+        {"id": "ws", "projectIds": [rows.main.id, rows.worktree.id]}, {"id": "empty", "projectIds": []},
+        {"id": "worktree-ws", "projectIds": [rows.worktree.id]},
     ]})
     monkeypatch.setattr("twicc.cli._process_state.resolve_listing_twicc_pid", lambda: 4242)
-    return SimpleNamespace(main=main, worktree=worktree, other=other, sessions=sessions, events=events, instance=instance)
+    return rows
 
 
 def result(*args):

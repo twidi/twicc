@@ -7,7 +7,9 @@ import orjson
 from markdown_it import MarkdownIt
 
 from twicc.agent.completion_types import NativeMessageRef
-from twicc.context_injection import _CONTEXT_BLOCK_RE, _INSTRUCTION_BLOCK_RE
+from twicc.context_injection import (
+    _CONTEXT_BLOCK_RE, _INSTRUCTION_BLOCK_RE, CONTEXT_BLOCK_MARKER, INSTRUCTION_BLOCK_MARKER,
+)
 from twicc.core.enums import ItemKind
 from twicc.core.models import LogicalTurn, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services.message_sources import _canonical, _groups, _read
@@ -71,7 +73,11 @@ def _input_text(text: str) -> str:
         cursor = end
     parts.append(text[cursor:])
     masked = ''.join(parts)
-    for pattern in (_CONTEXT_BLOCK_RE, _INSTRUCTION_BLOCK_RE):
+    # Each pattern starts with ``\s*``: without its opening tag in the text, the unanchored one
+    # rescans every whitespace run from each of its characters (10 s for 60,000 spaces).
+    for marker, pattern in ((CONTEXT_BLOCK_MARKER, _CONTEXT_BLOCK_RE), (INSTRUCTION_BLOCK_MARKER, _INSTRUCTION_BLOCK_RE)):
+        if marker not in masked:
+            continue
         for match in reversed(list(pattern.finditer(masked))):
             start, end = match.span()
             text = text[:start] + text[end:]

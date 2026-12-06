@@ -113,7 +113,9 @@ def test_the_fast_path_matches_the_sql_and_rest_aggregations(session):
     zones = [UTC, timezone(timedelta(hours=2)), timezone(timedelta(hours=-7, minutes=-30))]
     tools = ["a", "B", "é", "😀", "call_10", "call_9", "", "a\x00b"]
     taken = set()
-    for _ in range(600):
+    # Each draw costs three aggregate reads. With this seed, the 26 distinct (error, extra)
+    # states of the sequence are all reached by the 214th draw, existing links included.
+    for _ in range(240):
         tool = rng.choice(tools)
         use_line, line = rng.randint(1, 6), rng.randint(1, 40)
         at = rng.choice([

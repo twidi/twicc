@@ -23,6 +23,8 @@ from twicc.paths import get_composer_attachments_dir
 from twicc.uploads import locks, store
 from twicc.uploads import views as upload_views
 
+from tests.lock_waiters import until_queued
+
 pytestmark = pytest.mark.django_db(transaction=True)
 
 STANDALONE_URL = "/api/uploads/"
@@ -344,7 +346,7 @@ def test_settle_waits_for_a_running_finalization_that_completes(client, ref, ent
         await lock.acquire()
         try:
             creation = asyncio.create_task(post_composer(client, ref, client_id="attempt-2", size=5))
-            await asyncio.sleep(0.05)
+            await until_queued(lock, unless=creation.done)
             assert not creation.done()
             await _complete_part(first["id"], b"12345")
             outcome = await upload_views.finalize_upload(first["id"])
@@ -368,7 +370,7 @@ def test_settle_cancels_a_waited_for_finalization_that_ended_active(client, ref,
         await lock.acquire()
         try:
             creation = asyncio.create_task(post_composer(client, ref, client_id="attempt-2", size=5))
-            await asyncio.sleep(0.05)
+            await until_queued(lock, unless=creation.done)
             assert not creation.done()
             # The finalization failed with an unexpected error: back to ``active`` with ``error``.
             await asyncio.to_thread(

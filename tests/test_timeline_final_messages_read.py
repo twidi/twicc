@@ -12,6 +12,7 @@ from django.utils import timezone
 from twicc.core.models import Project, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services import timeline_feed
 from twicc.core.services.session_timeline import record_event_sync
+from tests.stored_row_copies import insert_copies
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -47,24 +48,55 @@ def pair(session, state='ready', **metadata):
     return ending, message
 
 
+def pairs(session, states):
+    """The primary keys ``(ending, message)`` of one pair per state, in the order of the states.
+
+    The event writer saves the first pair of each state. The other pairs are stored copies of those rows: a
+    message copy has its own time, an ending copy has its own time and cites its own message.
+    """
+    written = {}
+    keys = [None] * len(states)
+    for index, state in enumerate(states):
+        if state not in written:
+            ending, message = written[state] = pair(session, state)
+            keys[index] = ending.pk, message.pk
+    copied = [index for index, key in enumerate(keys) if key is None]
+    insert_copies(message, ({'occurred_at': message.occurred_at + timedelta(microseconds=step)}
+                            for step in range(1, len(copied) + 1)))
+    messages = list(TimelineEvent.objects.filter(pk__gt=ending.pk).order_by('pk').values_list('pk', flat=True))
+
+    def data(state, message_pk):
+        saved = written[state][0].data
+        final = saved['final_message']
+        return {**saved, 'final_message': {**final, 'event_id': message_pk} if state == 'ready' else final}
+
+    insert_copies(ending, ({'data': data(states[index], message_pk),
+                            'occurred_at': ending.occurred_at + timedelta(microseconds=step)}
+                           for step, (index, message_pk) in enumerate(zip(copied, messages, strict=True), start=1)))
+    endings = TimelineEvent.objects.filter(pk__gt=messages[-1]).order_by('pk').values_list('pk', flat=True)
+    for index, ending_pk, message_pk in zip(copied, endings, messages, strict=True):
+        keys[index] = ending_pk, message_pk
+    return keys
+
+
 def assert_unavailable(body, ending_id):
     assert body == {'items': [{'ending_id': ending_id, 'state': 'unavailable',
                               'occurred_at': None, 'message': None}], 'sessions': {}}
 
 
 def test_resolve_batch_reads_saved_text_only(session):
-    pairs = [pair(session, state=('ready', 'pending', 'none')[i % 3]) for i in range(100)]
+    saved = pairs(session, [('ready', 'pending', 'none')[i % 3] for i in range(100)])
     with CaptureQueriesContext(connection) as queries:
-        body = resolve([ending.pk for ending, _ in pairs])
+        body = resolve([ending for ending, _ in saved])
     selects = [q['sql'] for q in queries if q['sql'].startswith('SELECT')]
     assert len(selects) == 3
     assert not any('core_sessionitem' in sql or 'core_timelinedecision' in sql for sql in selects)
     assert [item['state'] for item in body['items']] == [('ready', 'pending', 'none')[i % 3] for i in range(100)]
-    assert body['items'][0]['message']['id'] == pairs[0][1].pk
+    assert body['items'][0]['message']['id'] == saved[0][1]
     assert body['items'][0]['message']['data']['text'] == 'Exact saved final'
     assert body['items'][0]['occurred_at'] > body['items'][0]['message']['occurred_at']
     assert body['sessions'][session.id]['title'] == 'Saved title'
-    assert pairs[0][1].pk not in [row['id'] for row in timeline_feed.fetch_feed(
+    assert saved[0][1] not in [row['id'] for row in timeline_feed.fetch_feed(
         timeline_feed.FeedRequest((), 1, None, None))['events']]
 
 
@@ -76,9 +108,9 @@ def _plan(sql):
 
 def _endings_read_plan(session, **kwargs):
     # A real batch (100 endings): from about 5 cited ids, a plain kind lets SQLite walk a kind index.
-    pairs = [pair(session, state=('ready', 'pending', 'none')[i % 3]) for i in range(100)]
+    saved = pairs(session, [('ready', 'pending', 'none')[i % 3] for i in range(100)])
     with CaptureQueriesContext(connection) as queries:
-        resolve([ending.pk for ending, _ in pairs], **kwargs)
+        resolve([ending for ending, _ in saved], **kwargs)
     reads = [q['sql'] for q in queries
              if q['sql'].startswith('SELECT') and 'core_timelineevent' in q['sql'] and 'turn.ended' in q['sql']]
     assert len(reads) == 1
@@ -220,13 +252,13 @@ def test_ordinary_feed_does_not_resolve_associations(session):
 
 
 def test_query_count_does_not_grow_with_transcript_or_batch_size(session):
-    pairs = [pair(session) for _ in range(100)]
+    saved = pairs(session, ['ready'] * 100)
     for count, transcript_length in [(1, 0), (100, 1000)]:
         if transcript_length:
             SessionItem.objects.bulk_create([SessionItem(session=session, line_num=i + 1, content='{}')
                                              for i in range(transcript_length)])
         with CaptureQueriesContext(connection) as queries:
-            body = resolve([ending.pk for ending, _ in pairs[:count]])
+            body = resolve([ending for ending, _ in saved[:count]])
         assert len(body['items']) == count
         assert len(queries) == 3
         assert not any('core_sessionitem' in q['sql'] or 'core_timelinedecision' in q['sql'] for q in queries)

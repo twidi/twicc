@@ -16,12 +16,12 @@ thread.
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable
 from typing import NamedTuple
 
 import pytest
 
+from tests.observed_lock import ObservedLock
 from twicc import projects
 from twicc.core.models import Project
 
@@ -86,9 +86,10 @@ class _Worker(threading.Thread):
 
 
 @pytest.fixture
-def known_projects(transactional_db):
-    for project_id, path in KNOWN_PROJECTS.items():
-        Project.objects.create(id=project_id, directory=path, git_root=path)
+def known_projects(db):
+    Project.objects.bulk_create(
+        Project(id=project_id, directory=path, git_root=path) for project_id, path in KNOWN_PROJECTS.items()
+    )
 
 
 @CACHE_SPECS
@@ -98,26 +99,35 @@ def test_reader_never_sees_an_empty_map_during_reload(known_projects, monkeypatc
     rows = getattr(projects, spec.rows_helper)()
     assert dict(rows) == KNOWN_PROJECTS
 
-    def slow_rows():
-        # Sleeping releases the GIL: the reader thread runs while the reload
-        # sits between its start and its end, which is where the old
-        # ``clear()`` + ``update()`` left the map empty.
-        time.sleep(0.001)
-        return rows
-
-    monkeypatch.setattr(projects, spec.rows_helper, slow_rows)
-
+    reload_in_rows_read = threading.Event()
+    pass_done = threading.Event()
     stop = threading.Event()
     misses = 0
     reads = 0
 
+    def rows_during_a_reader_pass():
+        # The reader reads every known project while the reload sits between
+        # its start and its end, which is where a ``clear()`` + ``update()``
+        # leaves the map empty.
+        pass_done.clear()
+        reload_in_rows_read.set()
+        assert pass_done.wait(EVENT_TIMEOUT), "the reader never read during the reload"
+        return rows
+
+    monkeypatch.setattr(projects, spec.rows_helper, rows_during_a_reader_pass)
+
     def read_loop():
         nonlocal misses, reads
-        while not stop.is_set():
+        while True:
+            reload_in_rows_read.wait()
+            if stop.is_set():
+                return
+            reload_in_rows_read.clear()
             for project_id in KNOWN_PROJECTS:
                 if spec.get(project_id) is None:
                     misses += 1
                 reads += 1
+            pass_done.set()
 
     reader = _Worker(read_loop)
     reader.start()
@@ -126,6 +136,7 @@ def test_reader_never_sees_an_empty_map_during_reload(known_projects, monkeypatc
             spec.load()
     finally:
         stop.set()
+        reload_in_rows_read.set()
         reader.join(EVENT_TIMEOUT)
     reader.check()
 
@@ -148,17 +159,26 @@ def test_on_commit_update_during_reload_is_kept(known_projects, monkeypatch, mak
         return rows
 
     monkeypatch.setattr(projects, spec.rows_helper, blocking_rows)
+    # Set once the update can go no further: it completed, or it found the lock held.
+    update_settled = threading.Event()
+    monkeypatch.setattr(projects, "_cache_lock", ObservedLock(update_settled))
 
     reload_thread = _Worker(spec.load)
     reload_thread.start()
     assert in_read.wait(EVENT_TIMEOUT), "reload never reached its rows read"
 
-    update_thread = _Worker(lambda: spec.set_cached("new", "/new"))
+    def update():
+        try:
+            spec.set_cached("new", "/new")
+        finally:
+            update_settled.set()
+
+    update_thread = _Worker(update)
     update_thread.start()
     # Leave the update all the time it needs to run. Without the lock it
     # completes here, on the old map, and the rebind below drops it. With the
     # lock it blocks until the reload has rebound the global.
-    update_thread.join(0.2)
+    assert update_settled.wait(EVENT_TIMEOUT), "the update neither completed nor waited for the lock"
 
     release.set()
     reload_thread.join(EVENT_TIMEOUT)

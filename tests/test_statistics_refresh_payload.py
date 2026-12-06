@@ -8,7 +8,10 @@ import pytest
 from channels.layers import get_channel_layer
 from django.db import transaction
 
+from tests.statistics_threads import keep_reader_threads, on_reader, to_kept_thread
+
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
+DRAINED = {'type': 'test_frames_drained'}
 
 
 def make_tree(project_id='payload', root_id='root', child_id='child', *, root_cost=None, child_cost=Decimal('2.25'),
@@ -37,18 +40,23 @@ def admitted(monkeypatch):
         if function.__name__ in failures:
             failures.remove(function.__name__)
             raise RuntimeError(f'{function.__name__} interrupted')
-        return await asyncio.to_thread(function, *args)
+        return await to_kept_thread(function, *args)
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
     return failures
 
 
 async def receive_all(layer, channel):
+    """Every frame sent to the channel until now.
+
+    A batch awaits each of its sends, and the layer delivers a channel's messages in order: a mark sent
+    here follows them all. The deadline only ends a test whose mark was lost.
+    """
+    await layer.send(channel, {'type': 'broadcast', 'data': DRAINED})
     messages = []
-    while True:
-        try:
-            messages.append((await asyncio.wait_for(layer.receive(channel), .05))['data'])
-        except TimeoutError:
-            return messages
+    while (data := (await asyncio.wait_for(layer.receive(channel), 10))['data']) != DRAINED:
+        messages.append(data)
+    return messages
 
 
 def run_batches(consumer_runs):
@@ -66,7 +74,7 @@ def run_batches(consumer_runs):
         consumer = StatisticsConsumer()
 
         async def run(fails=False):
-            batch = await asyncio.to_thread(capture_queue)
+            batch = await to_kept_thread(capture_queue)
             if fails:
                 with pytest.raises(RuntimeError, match='interrupted'):
                     await consumer.run_batch(batch)
@@ -101,7 +109,7 @@ def test_statistics_updated_carries_the_rows_read_at_notification_time(admitted,
 
     async def publish_derived(**kwargs):
         # A later write between the preparation and the notification: the payload follows the database.
-        await asyncio.to_thread(Session.objects.filter(pk='child').update, self_cost=Decimal(9))
+        await to_kept_thread(Session.objects.filter(pk='child').update, self_cost=Decimal(9))
         await original(**kwargs)
     monkeypatch.setattr(publication, 'publish_derived', publish_derived)
 
@@ -143,7 +151,7 @@ def test_a_failure_after_a_committed_slice_still_notifies_its_rows_next_time(adm
     async def runs(run):
         first = await run(fails=True)
         # The tree costs are committed: the retry prepares no changed row.
-        assert await asyncio.to_thread(lambda: Session.objects.get(pk='root').total_cost) == Decimal('2.25')
+        assert await to_kept_thread(lambda: Session.objects.get(pk='root').total_cost) == Decimal('2.25')
         return first, await run()
     first, second = run_batches(runs)
     assert not [message for message in first if message['type'] == 'statistics_updated']
@@ -172,7 +180,7 @@ def test_a_failure_between_cost_slices_still_notifies_the_committed_slice_next_t
 
     async def runs(run):
         first = await run(fails=True)
-        committed = await asyncio.to_thread(lambda: Session.objects.get(pk=slices[0]).total_cost)
+        committed = await to_kept_thread(lambda: Session.objects.get(pk=slices[0]).total_cost)
         return first, committed, await run()
     first, committed, second = run_batches(runs)
     assert not [message for message in first if message['type'] == 'statistics_updated']
@@ -215,7 +223,7 @@ def test_a_retry_after_the_notification_sends_no_row(admitted):
 
     async def runs(run):
         first = await run(fails=True)
-        assert await asyncio.to_thread(StatisticsQueueEntry.objects.exists)
+        assert await to_kept_thread(StatisticsQueueEntry.objects.exists)
         return first, await run()
     first, second = run_batches(runs)
     assert frame(first, 'statistics_updated')['sessions'] == [
@@ -251,7 +259,7 @@ def test_every_daily_key_comes_with_its_global_key():
                 assert DailyKey(None, key.provider, key.day) in keys, key
 
     make_tree()
-    assert_paired(asyncio.run(asyncio.to_thread(prepare_affected_days, ('root',))))
+    assert_paired(on_reader(prepare_affected_days, ('root',)))
 
     project = Project.objects.create(id='hinted')
     hinted = Session.objects.create(id='hinted', project=project, provider='codex', file_path='hinted',
@@ -351,13 +359,13 @@ def add_cost(root_id, session_id, line_num, cost=Decimal(1)):
     def write():
         SessionItem.objects.create(session_id=session_id, line_num=line_num, cost=cost, timestamp=NOW)
         StatisticsQueueEntry.objects.create(root_session_id=root_id, force_cost_session_ids=[session_id])
-    return asyncio.to_thread(write)
+    return to_kept_thread(write)
 
 
 def requeue(root_id='root'):
     from twicc.core.models import StatisticsQueueEntry
 
-    return asyncio.to_thread(StatisticsQueueEntry.objects.create, root_session_id=root_id)
+    return to_kept_thread(StatisticsQueueEntry.objects.create, root_session_id=root_id)
 
 
 def row_frames(messages):
@@ -492,7 +500,7 @@ def test_a_cost_moved_between_phases_with_the_same_total_sends_workflow_changed(
 
     async def runs(run):
         first = await run()
-        await asyncio.to_thread(lambda: Workflow.objects.filter(run_id='run').update(raw_json=envelope(2)))
+        await to_kept_thread(lambda: Workflow.objects.filter(run_id='run').update(raw_json=envelope(2)))
         await requeue()
         return first, await run()
     first, second = run_batches(runs)

@@ -198,7 +198,9 @@ testpaths = ["tests"]
 # real .env (password protection on, prod compute version, real secret key). The
 # flag makes this file authoritative regardless of the inherited environment; an
 # explicit `pytest --ds=...` on the command line still wins over it.
-addopts = "-v --ds=twicc.settings_test"
+# anyio ships a pytest plugin that inspects every fixture of every test; no test
+# uses it (async tests run with pytest-asyncio).
+addopts = "-v --ds=twicc.settings_test -p no:anyio"
 # Seconds per test, fixtures included. A stuck test fails instead of running
 # forever. The slowest test takes about 10 s; see tests/conftest.py for the
 # opt-in integration tests and benchmarks, which have no limit.

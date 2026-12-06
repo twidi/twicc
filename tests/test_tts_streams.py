@@ -1,7 +1,9 @@
 """Tests for the in-memory audio streams (twicc.tts.streams).
 
-Every test runs its whole scenario inside one ``asyncio.run(...)``: streams,
-futures and ``call_later`` timers belong to the loop that created them.
+Every test runs its whole scenario inside one ``clock.run(...)``: streams,
+futures and ``call_later`` timers belong to the loop that created them. The
+loop follows a virtual clock: an expiry, a pace step or a lookahead takes its
+exact delay on that clock and no real time.
 
 A fake pump drives the stream's sink from an ``asyncio.Queue``.
 """
@@ -9,11 +11,11 @@ A fake pump drives the stream's sink from an ``asyncio.Queue``.
 import asyncio
 import logging
 import re
-import time
 
 import pytest
 
 from tests.test_tts_part_audio import _frame
+from tests.virtual_clock import VirtualClock
 from twicc.tts import streams
 from twicc.tts.audio_cache import speech_cache
 from twicc.tts.openrouter import RATE_SCAN_BYTES, SpeechError
@@ -41,6 +43,14 @@ def _reset_streams_and_cache():
     yield
     streams._reset_for_tests()
     speech_cache.clear()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the streams read, and the loop of the scenario follows."""
+    clock = VirtualClock()
+    monkeypatch.setattr(streams, "time", clock)
+    return clock
 
 
 @pytest.fixture
@@ -126,7 +136,7 @@ def _on_end_recorder():
     return calls, on_end
 
 
-def test_ready_resolves_on_headers_and_fails_before_them():
+def test_ready_resolves_on_headers_and_fails_before_them(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -151,10 +161,10 @@ def test_ready_resolves_on_headers_and_fails_before_them():
         assert failed.content_type is None
         await _settle()
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_append_wakes_waiting_readers():
+def test_append_wakes_waiting_readers(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -190,10 +200,10 @@ def test_append_wakes_waiting_readers():
         await _within(last)
         assert stream.state == "complete"
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_first_audio_and_generation_times_are_measured():
+def test_first_audio_and_generation_times_are_measured(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -218,10 +228,10 @@ def test_first_audio_and_generation_times_are_measured():
         assert stream.first_audio_ms == first_audio_ms  # set on the first audio only
         assert stream.generation_ms >= first_audio_ms + 50
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_finished_stream_lives_until_released(monkeypatch):
+def test_a_finished_stream_lives_until_released(monkeypatch, clock):
     # A playback lasts far longer than its download: the id must outlive the pump.
     monkeypatch.setattr(streams, "UNCLAIMED_TTL", 0.05)
 
@@ -245,10 +255,10 @@ def test_a_finished_stream_lives_until_released(monkeypatch):
         assert get_stream(stream.id) is None
         assert ending_of(stream.id) == {"state": "unknown", "error": None}
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_release_cancels_a_running_pump():
+def test_release_cancels_a_running_pump(clock):
     async def scenario():
         calls, on_end = _on_end_recorder()
 
@@ -281,10 +291,10 @@ def test_release_cancels_a_running_pump():
 
         assert calls == []
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_release_wakes_a_waiting_reader():
+def test_release_wakes_a_waiting_reader(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -301,10 +311,10 @@ def test_release_wakes_a_waiting_reader():
         # A reader that comes after the release does not wait either.
         await _within(stream.wait_for_more(0))
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_release_after_complete_lets_on_end_finish():
+def test_release_after_complete_lets_on_end_finish(clock):
     async def scenario():
         ended = []
 
@@ -331,10 +341,10 @@ def test_release_after_complete_lets_on_end_finish():
 
         release_stream(stream.id)  # idempotent
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_unclaimed_timer_starts_when_ready_resolves(monkeypatch):
+def test_unclaimed_timer_starts_when_ready_resolves(monkeypatch, clock):
     # The wait for the headers can last up to the upstream timeout: it never counts.
     monkeypatch.setattr(streams, "UNCLAIMED_TTL", 0.05)
 
@@ -350,10 +360,10 @@ def test_unclaimed_timer_starts_when_ready_resolves(monkeypatch):
         await asyncio.sleep(0.2)
         assert get_stream(stream.id) is None  # it expires from the headers on
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_unclaimed_stream_expires_and_cancels_its_pump(monkeypatch):
+def test_unclaimed_stream_expires_and_cancels_its_pump(monkeypatch, clock):
     monkeypatch.setattr(streams, "UNCLAIMED_TTL", 0.05)
 
     async def scenario():
@@ -383,10 +393,10 @@ def test_unclaimed_stream_expires_and_cancels_its_pump(monkeypatch):
         claimed_pump.send("finish")
         await _settle()
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_safety_expiry_counts_from_the_last_touch(monkeypatch):
+def test_safety_expiry_counts_from_the_last_touch(monkeypatch, clock):
     # Wide margins: the touches must land well before each deadline, even on a busy machine.
     monkeypatch.setattr(streams, "SAFETY_TTL", 0.2)
 
@@ -412,10 +422,10 @@ def test_safety_expiry_counts_from_the_last_touch(monkeypatch):
         await asyncio.sleep(0.35)
         assert get_stream(cached.id) is None  # a cache hit has the same timer
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_the_log_line_writes_the_log_message(streams_log):
+def test_the_log_line_writes_the_log_message(streams_log, clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -425,13 +435,13 @@ def test_the_log_line_writes_the_log_message(streams_log):
         await _within(stream._task)
         assert ending_of(stream.id) == {"state": "failed", "error": "shown"}
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     [line] = _speech_lines(streams_log)
     assert line.endswith("error='logged' outcome=failed")
     assert "shown" not in line
 
 
-def test_unexpected_pump_error_fails_ready_and_logs(streams_log):
+def test_unexpected_pump_error_fails_ready_and_logs(streams_log, clock):
     async def scenario():
         calls, on_end = _on_end_recorder()
 
@@ -468,7 +478,7 @@ def test_unexpected_pump_error_fails_ready_and_logs(streams_log):
         # A failed stream still runs on_end, like any failed stream.
         assert calls == [(raised.id, "failed"), (returned.id, "failed"), (early.id, "failed")]
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
     errors = _errors(streams_log)
     assert len(errors) == 3
@@ -480,7 +490,7 @@ def test_unexpected_pump_error_fails_ready_and_logs(streams_log):
     assert "bytes=3" in lines[1]
 
 
-def test_a_cancelled_pump_task_settles_ready():
+def test_a_cancelled_pump_task_settles_ready(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -497,10 +507,10 @@ def test_a_cancelled_pump_task_settles_ready():
         assert stream._task.cancelled()
         assert ending_of(stream.id) == {"state": "failed", "error": "Text-to-speech stopped", "ui_message": {"key": "backend.tts.stopped", "params": {}}}
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_task_cancelled_before_its_first_step_ends_the_stream(streams_log):
+def test_a_task_cancelled_before_its_first_step_ends_the_stream(streams_log, clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -515,12 +525,12 @@ def test_a_task_cancelled_before_its_first_step_ends_the_stream(streams_log):
         assert not pump.cancelled  # the pump never started
         assert ending_of(stream.id) == {"state": "failed", "error": "Text-to-speech stopped", "ui_message": {"key": "backend.tts.stopped", "params": {}}}
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     [line] = _speech_lines(streams_log)
     assert line.endswith("error='Text-to-speech stopped' outcome=failed")
 
 
-def test_a_settle_after_a_cancelled_waiter_does_not_raise():
+def test_a_settle_after_a_cancelled_waiter_does_not_raise(clock):
     # A cancelled open view cancels the ready future it awaits.
     async def cancel_a_waiter(stream):
         waiter = asyncio.create_task(_await(stream.ready))
@@ -555,10 +565,10 @@ def test_a_settle_after_a_cancelled_waiter_does_not_raise():
         assert released.state == "released"
         assert pump.cancelled
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_on_end_runs_for_complete_and_failed_only():
+def test_on_end_runs_for_complete_and_failed_only(clock):
     async def scenario():
         calls, on_end = _on_end_recorder()
 
@@ -598,10 +608,10 @@ def test_on_end_runs_for_complete_and_failed_only():
         await _within(plain._task)
         assert plain.state == "complete"
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_on_end_error_is_logged_not_raised(streams_log):
+def test_on_end_error_is_logged_not_raised(streams_log, clock):
     async def scenario():
         async def broken_on_end(stream):
             raise RuntimeError("on_end broke")
@@ -614,14 +624,14 @@ def test_on_end_error_is_logged_not_raised(streams_log):
         assert stream._task.exception() is None
         assert stream.state == "complete"
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
     errors = _errors(streams_log)
     assert len(errors) == 1
     assert errors[0].exc_info[1].args == ("on_end broke",)
 
 
-def test_ending_of_maps_states():
+def test_ending_of_maps_states(clock):
     async def scenario():
         pump = FakePump()
         stream = start_stream(pump, label=LABEL)
@@ -645,10 +655,10 @@ def test_ending_of_maps_states():
 
         assert ending_of("no-such-id") == {"state": "unknown", "error": None}
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_stream_from_bytes_is_complete_and_ready():
+def test_stream_from_bytes_is_complete_and_ready(clock):
     async def scenario():
         stream = stream_from_bytes(b"ID3audio", "audio/mpeg", label=LABEL)
         assert get_stream(stream.id) is stream
@@ -660,10 +670,10 @@ def test_stream_from_bytes_is_complete_and_ready():
         assert other.id != stream.id
         assert len(stream.id) >= 32  # token_urlsafe(24): unguessable
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_one_log_line_per_speech_without_the_key(monkeypatch, streams_log):
+def test_one_log_line_per_speech_without_the_key(monkeypatch, streams_log, clock):
     monkeypatch.setattr(streams, "UNCLAIMED_TTL", 0.05)
     monkeypatch.setattr(streams, "SAFETY_TTL", 0.3)
     key = "sk-or-XYZ"
@@ -748,7 +758,7 @@ def test_one_log_line_per_speech_without_the_key(monkeypatch, streams_log):
         pump.send("finish")
         await _within(split._task)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
     lines = _speech_lines(streams_log)
     outcomes = [line.rsplit("outcome=", 1)[1] for line in lines]
@@ -828,7 +838,7 @@ async def _returns_before_a_slow_wait(awaitable) -> None:
     await _within(awaitable, 0.5)
 
 
-def test_parts_sum_their_generation_time():
+def test_parts_sum_their_generation_time(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -845,10 +855,10 @@ def test_parts_sum_their_generation_time():
         stream.finish()
         assert 100 <= stream.generation_ms < 250
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_added_generation_seconds_count_in_the_generation_time():
+def test_added_generation_seconds_count_in_the_generation_time(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.add_generation_seconds(1.5)  # the wait for the first part's text, before its request
@@ -860,10 +870,10 @@ def test_added_generation_seconds_count_in_the_generation_time():
         stream.finish()
         assert 1750 <= stream.generation_ms < 1850
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_fail_if_live_keeps_the_first_failure():
+def test_fail_if_live_keeps_the_first_failure(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.fail_if_live(SpeechError("first"))
@@ -877,10 +887,10 @@ def test_fail_if_live_keeps_the_first_failure():
         complete.fail_if_live(SpeechError("late"))
         assert (complete.state, complete.error) == ("complete", None)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_finish_counts_a_part_still_open():
+def test_finish_counts_a_part_still_open(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -889,10 +899,10 @@ def test_finish_counts_a_part_still_open():
         stream.finish()  # no end_part: the open part counts up to now
         assert stream.generation_ms >= 50
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_every_part_brings_its_generation_id():
+def test_every_part_brings_its_generation_id(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -906,10 +916,10 @@ def test_every_part_brings_its_generation_id():
         assert stream.parts_sent == 3
         assert stream.state == "running"
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_begin_part_is_allowed_while_opening_or_running_only():
+def test_begin_part_is_allowed_while_opening_or_running_only(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()  # the first part comes before any headers
@@ -922,10 +932,10 @@ def test_begin_part_is_allowed_while_opening_or_running_only():
             stream.begin_part()
         assert stream.parts_sent == 2
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_end_part_needs_a_started_part():
+def test_end_part_needs_a_started_part(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -934,10 +944,10 @@ def test_end_part_needs_a_started_part():
         with pytest.raises(RuntimeError):
             stream.end_part()  # that part ended already
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_later_part_with_another_type_fails_the_stream():
+def test_a_later_part_with_another_type_fails_the_stream(clock):
     async def scenario():
         stream = AudioStream(LABEL)
         streams._register(stream)  # for ending_of
@@ -951,10 +961,10 @@ def test_a_later_part_with_another_type_fails_the_stream():
         assert ending_of(stream.id) == {"state": "failed", "error": PART_TYPE_CHANGED, "ui_message": {"key": "backend.tts.partFormatChanged", "params": {}}}
         assert stream.generation_ids == ["g1"]
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_an_unpaced_stream_delivers_everything_received(fast_pacing):
+def test_an_unpaced_stream_delivers_everything_received(fast_pacing, clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -963,10 +973,10 @@ def test_an_unpaced_stream_delivers_everything_received(fast_pacing):
         assert stream.deliverable() == len(stream.data) == 2000
         await _returns_at_once(stream.wait_for_more(1999))
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_paced_stream_delivers_up_to_the_position_plus_the_margin(fast_pacing):
+def test_a_paced_stream_delivers_up_to_the_position_plus_the_margin(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         assert stream.byte_rate() == 2000.0
@@ -976,10 +986,10 @@ def test_a_paced_stream_delivers_up_to_the_position_plus_the_margin(fast_pacing)
         await asyncio.sleep(1)
         assert stream.deliverable() == 2000
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_paced_reader_wakes_as_the_position_advances(fast_pacing):
+def test_a_paced_reader_wakes_as_the_position_advances(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
@@ -990,15 +1000,15 @@ def test_a_paced_reader_wakes_as_the_position_advances(fast_pacing):
         await _within(reader, 0.3)
         assert stream.deliverable() > offset
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_the_paced_limit_advances_by_whole_steps(fast_pacing):
+def test_the_paced_limit_advances_by_whole_steps(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
         # 0.125 s after the first audio byte: in the middle of the third 0.05 s step.
-        stream._first_audio_at = time.monotonic() - 0.125
+        stream._first_audio_at = clock.monotonic() - 0.125
         within_step = stream.deliverable()
         assert 395 <= within_step <= 400  # (0.10 s step + 0.1 s margin) * 2,000 B/s
         await asyncio.sleep(0.01)  # still the same step: not one more byte
@@ -1006,25 +1016,25 @@ def test_the_paced_limit_advances_by_whole_steps(fast_pacing):
         stream._first_audio_at -= 0.05  # one step later
         assert 95 <= stream.deliverable() - within_step <= 105  # one 0.05 s step at 2,000 B/s
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_paced_reader_waits_for_the_step_that_delivers_its_offset(fast_pacing):
+def test_a_paced_reader_waits_for_the_step_that_delivers_its_offset(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
-        stream._first_audio_at = time.monotonic() - 0.025  # the middle of the first step
+        stream._first_audio_at = clock.monotonic() - 0.025  # the middle of the first step
         offset = stream.deliverable() + 150  # delivered two steps later (100 bytes per step)
-        started = time.monotonic()
+        started = clock.monotonic()
         await _within(stream.wait_for_more(offset), 0.3)
         assert stream.deliverable() > offset
         # The second next step starts 0.075 s later: never a busy wait before it, never much later.
-        assert 0.07 <= time.monotonic() - started <= 0.15
+        assert 0.07 <= clock.monotonic() - started <= 0.15
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_finished_paced_stream_still_paces_then_ends(fast_pacing):
+def test_a_finished_paced_stream_still_paces_then_ends(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
@@ -1039,21 +1049,21 @@ def test_a_finished_paced_stream_still_paces_then_ends(fast_pacing):
         assert stream.deliverable() > offset
         await _returns_at_once(stream.wait_for_more(len(stream.data)))  # nothing more comes
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_wait_for_lookahead_sleeps_until_the_audio_ahead_drops_below_the_lookahead(fast_pacing):
+def test_wait_for_lookahead_sleeps_until_the_audio_ahead_drops_below_the_lookahead(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 1000)  # 0.5 s of audio, 0.3 s past the 0.2 s lookahead
-        started = time.monotonic()
+        started = clock.monotonic()
         await _within(stream.wait_for_lookahead())
-        assert 0.25 <= time.monotonic() - started < 0.6
+        assert 0.25 <= clock.monotonic() - started < 0.6
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_unpace_delivers_everything_received(fast_pacing):
+def test_unpace_delivers_everything_received(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 8000)  # 4 s of audio, far past the 0.1 s margin
@@ -1062,10 +1072,10 @@ def test_unpace_delivers_everything_received(fast_pacing):
         assert stream.paced is False
         assert stream.deliverable() == len(stream.data)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_pace_after_unpace_does_nothing(fast_pacing):
+def test_pace_after_unpace_does_nothing(fast_pacing, clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -1074,10 +1084,10 @@ def test_pace_after_unpace_does_nothing(fast_pacing):
         stream.pace()
         assert stream.paced is False
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_unpace_wakes_a_paced_reader(slow_pacing):
+def test_unpace_wakes_a_paced_reader(slow_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 2000)
@@ -1090,10 +1100,10 @@ def test_unpace_wakes_a_paced_reader(slow_pacing):
         await _returns_before_a_slow_wait(reader)
         assert stream.deliverable() > offset
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_unpace_wakes_a_pump_waiting_for_the_lookahead(slow_pacing):
+def test_unpace_wakes_a_pump_waiting_for_the_lookahead(slow_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         stream.append(b"\x00" * 8000)  # 4 s of audio, 3.8 s past the 0.2 s lookahead
@@ -1103,10 +1113,10 @@ def test_unpace_wakes_a_pump_waiting_for_the_lookahead(slow_pacing):
         stream.unpace()
         await _returns_before_a_slow_wait(pump)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_wait_for_lookahead_returns_at_once_when_not_paced(fast_pacing):
+def test_wait_for_lookahead_returns_at_once_when_not_paced(fast_pacing, clock):
     async def scenario():
         stream = AudioStream(LABEL)
         stream.begin_part()
@@ -1114,18 +1124,18 @@ def test_wait_for_lookahead_returns_at_once_when_not_paced(fast_pacing):
         stream.append(b"\x00" * 1000)
         await _returns_at_once(stream.wait_for_lookahead())
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_wait_for_lookahead_without_audio_returns_at_once(fast_pacing):
+def test_wait_for_lookahead_without_audio_returns_at_once(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream(PCM_TYPE)
         await _returns_at_once(stream.wait_for_lookahead())
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_an_unknown_byte_rate_disables_pacing_and_lookahead(fast_pacing):
+def test_an_unknown_byte_rate_disables_pacing_and_lookahead(fast_pacing, clock):
     async def scenario():
         stream = _paced_stream("audio/mpeg")
         stream.append(b"xxxx" * 1000)
@@ -1135,10 +1145,10 @@ def test_an_unknown_byte_rate_disables_pacing_and_lookahead(fast_pacing):
         await _returns_at_once(stream.wait_for_lookahead())
         await _returns_at_once(stream.wait_for_more(len(stream.data) - 1))
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_an_unreadable_byte_rate_is_given_up_after_the_scan_size(monkeypatch, fast_pacing):
+def test_an_unreadable_byte_rate_is_given_up_after_the_scan_size(monkeypatch, fast_pacing, clock):
     calls = []
 
     def counting(head):
@@ -1158,11 +1168,11 @@ def test_an_unreadable_byte_rate_is_given_up_after_the_scan_size(monkeypatch, fa
         assert stream.byte_rate() is None
         assert stream.deliverable() == len(stream.data)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     assert calls == [RATE_SCAN_BYTES]
 
 
-def test_a_constant_rate_stream_is_paced(fast_pacing):
+def test_a_constant_rate_stream_is_paced(fast_pacing, clock):
     async def scenario():
         frames = _frame() * 160  # past RATE_SCAN_BYTES: the rate is decided on the bytes alone
         constant = _paced_stream("audio/mpeg")
@@ -1170,10 +1180,10 @@ def test_a_constant_rate_stream_is_paced(fast_pacing):
         assert constant.byte_rate() == 16000.0
         assert constant.deliverable() < len(constant.data)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_frames_with_different_bitrates_make_the_rate_unknown(fast_pacing):
+def test_frames_with_different_bitrates_make_the_rate_unknown(fast_pacing, clock):
     async def scenario():
         mixed = _paced_stream("audio/mpeg")
         mixed.append(_frame(bitrate_index=5) + _frame())
@@ -1186,10 +1196,10 @@ def test_frames_with_different_bitrates_make_the_rate_unknown(fast_pacing):
         same.end_part()
         assert same.byte_rate() == 16000.0
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_an_mp3_rate_is_not_decided_before_the_scan_size_or_the_part_end(fast_pacing):
+def test_an_mp3_rate_is_not_decided_before_the_scan_size_or_the_part_end(fast_pacing, clock):
     async def scenario():
         running = _paced_stream("audio/mpeg")
         running.append(_frame())
@@ -1207,4 +1217,4 @@ def test_an_mp3_rate_is_not_decided_before_the_scan_size_or_the_part_end(fast_pa
         empty_first.end_part()
         assert empty_first.byte_rate() == 16000.0
 
-    asyncio.run(scenario())
+    clock.run(scenario())

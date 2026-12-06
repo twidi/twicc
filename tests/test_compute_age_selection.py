@@ -12,13 +12,21 @@ import pytest
 from twicc.core.enums import Provider
 from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.codex import background_compute as codex
-from tests.test_background_compute_recovery import versions
+from tests.test_background_compute_recovery import keep_recovery_threads, versions
+from tests.unsynced_sqlite import unsynced_connect
 
 pytest_plugins = ["tests.test_background_compute_recovery"]
 
 
+@pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
+
+
 def update_sources(path, **mtimes):
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.executemany("UPDATE core_session SET mtime=? WHERE id=?", [(value, key) for key, value in mtimes.items()])
         database.commit()
 
@@ -48,7 +56,7 @@ def test_recent_only_classifies_waits_rechecks_and_stops(recovery_runtime, monke
     monkeypatch.setattr(codex, 'load_project_directories', lambda: None)
     monkeypatch.setattr(codex, 'load_project_git_roots', lambda: None)
     monkeypatch.setattr(codex, 'broadcast_startup_progress', background.broadcast_startup_progress)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET provider=?', (provider.value,))
         database.commit()
 
@@ -96,16 +104,20 @@ def test_recent_only_classifies_waits_rechecks_and_stops(recovery_runtime, monke
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('backoff', [-1.0, .05])
 def test_codex_recent_failure_waits_for_source_age_deadline(recovery_runtime, monkeypatch, backoff):
-    """Expired or earlier backoff cannot bypass the independent source-age deadline."""
+    """Expired or earlier backoff cannot bypass the independent source-age deadline.
+
+    The clocks are virtual (``tests.shifted_clock``): the source age is reached when the test advances them,
+    never during the window that proves the coordinator does not read again."""
     from django.db import connection
+    from tests.shifted_clock import ShiftedClock, run_shifted
     path, _ = recovery_runtime
-    wall = [1000.0]
-    update_sources(path, faulty=wall[0] - 29.5)
-    with closing(sqlite3.connect(path)) as database:
+    clock = ShiftedClock()
+    update_sources(path, faulty=clock.time() - 29.5)
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET provider='codex'")
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.commit()
-    monkeypatch.setattr(codex, 'time', SimpleNamespace(time=lambda: wall[0], monotonic=time.monotonic))
+    monkeypatch.setattr(codex, 'time', clock)
     monkeypatch.setattr(codex, 'load_project_directories', lambda: None)
     monkeypatch.setattr(codex, 'load_project_git_roots', lambda: None)
     monkeypatch.setattr(codex, 'broadcast_startup_progress', background.broadcast_startup_progress)
@@ -127,7 +139,7 @@ def test_codex_recent_failure_waits_for_source_age_deadline(recovery_runtime, mo
         ctx = background.ComputeContext(Provider.CODEX, 123, 'tests.test_codex_compute_recovery:CodexRecoveryCompute')
         owner = codex.CodexComputeCoordinator(ctx, asyncio.Event())
         owner.failures['faulty'] = codex.FailedCandidate('faulty', 'compute', 'previous failure')
-        owner._retry_at['faulty'] = time.monotonic() + backoff
+        owner._retry_at['faulty'] = clock.monotonic() + backoff
         admitted = []
         async def prepare(candidate):
             admitted.append(candidate.session_id)
@@ -141,7 +153,8 @@ def test_codex_recent_failure_waits_for_source_age_deadline(recovery_runtime, mo
                 await asyncio.sleep(.01)
             assert len(reads) <= 1, reads
             assert admitted == []
-            wall[0] = 1031.0
+            # Half a second past the source age, and far from every other retry deadline of the coordinator.
+            clock.advance(1)
             async with asyncio.timeout(5):
                 while versions(path)['faulty'] != 123:
                     await asyncio.sleep(.01)
@@ -152,14 +165,17 @@ def test_codex_recent_failure_waits_for_source_age_deadline(recovery_runtime, mo
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await db_writer.stop_db_writer()
-    asyncio.run(scenario())
+    run_shifted(scenario(), clock)
 
 
 @pytest.mark.django_db(transaction=True)
 def test_claude_indexes_after_recent_startup_sweep(recovery_runtime, monkeypatch):
     """A deferred startup session enters real search without a source write."""
+    import threading
+
     import orjson
     from django.conf import settings
+    from django.db import connections
     from twicc import paths, search
     from twicc.core.enums import ItemKind
     from twicc.core.models import SessionItem
@@ -168,7 +184,7 @@ def test_claude_indexes_after_recent_startup_sweep(recovery_runtime, monkeypatch
     path, _ = recovery_runtime
     wall = [1000.0]
     update_sources(path, faulty=970.2, healthy=970.2)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET last_line=1 WHERE id='faulty'")
         database.commit()
     monkeypatch.setattr(background, 'time', SimpleNamespace(time=lambda: wall[0], monotonic=time.monotonic))
@@ -187,6 +203,18 @@ def test_claude_indexes_after_recent_startup_sweep(recovery_runtime, monkeypatch
     monkeypatch.setattr(indexing, 'sync_to_async', reader)
     monkeypatch.setattr(readers, 'sync_to_async', reader)
     monkeypatch.setattr(indexing, 'broadcast_startup_progress', background.broadcast_startup_progress)
+    write_rebuild = search._write_rebuild
+
+    def write_rebuild_on_file(*args):
+        # ``asyncio.to_thread`` runs the rebuild on a thread of the loop's executor, outside the readers
+        # of the fixture: this thread must open the recovery file too. On the test database, the rebuild
+        # sees sessions that are never computed, and so does every later read on the same thread.
+        assert threading.current_thread() is not threading.main_thread()
+        database = connections['default']
+        database.settings_dict = {**database.settings_dict, 'NAME': str(path)}
+        return write_rebuild(*args)
+
+    monkeypatch.setattr(search, '_write_rebuild', write_rebuild_on_file)
     search.init_search_index()
 
     async def scenario():
@@ -225,7 +253,7 @@ def test_claude_indexes_after_recent_startup_sweep(recovery_runtime, monkeypatch
 
 
 def clone_session(path, session_id, mtime, *, session_type='session'):
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.row_factory = sqlite3.Row
         row = dict(database.execute("SELECT * FROM core_session WHERE id='healthy'").fetchone())
         row.update(id=session_id, file_path='/test/' + session_id, mtime=mtime, type=session_type)
@@ -248,7 +276,7 @@ def test_bounds_unapplied_results_and_reselects_modified_sources(recovery_runtim
     clone_session(path, 'recent', now + 1000)
     update_sources(path, faulty=now - 40, healthy=now - 50)
     clone_session(path, 'root', now - 35)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET parent_session_id='root', type='subagent' WHERE id IN ('faulty', 'healthy', 'child')")
         database.commit()
     entered, release = threading.Event(), threading.Event()
@@ -257,7 +285,7 @@ def test_bounds_unapplied_results_and_reselects_modified_sources(recovery_runtim
     streams = []
     original_submit = background.start_compute_process
     if provider == Provider.CODEX:
-        with closing(sqlite3.connect(path)) as database:
+        with closing(unsynced_connect(path)) as database:
             database.execute('UPDATE core_session SET provider=?', (provider.value,))
             database.commit()
     healthy_initialized = asyncio.Event()
@@ -383,7 +411,7 @@ def test_superseded_result_returns_to_source_age_selection(recovery_runtime, mon
     path, progress = recovery_runtime
     now = time.time()
     update_sources(path, faulty=now - 40, healthy=now - 100)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET provider=?', (provider.value,))
         database.commit()
     entered, release = threading.Event(), threading.Event()
@@ -434,7 +462,7 @@ def test_superseded_result_returns_to_source_age_selection(recovery_runtime, mon
             async with asyncio.timeout(4):
                 while not entered.is_set():
                     await asyncio.sleep(.01)
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 database.execute("UPDATE core_session SET last_offset=1, mtime=? WHERE id='faulty'", (now + 1000,))
                 database.commit()
             release.set()
@@ -478,7 +506,7 @@ def test_codex_own_migration_mtime_does_not_defer_its_leased_compute(recovery_ru
             'id': 'faulty', 'cwd': '/test', 'history_mode': mode,
         }}) + b'\n')
     write_rollout('legacy')
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET provider='codex'")
         database.execute("UPDATE core_session SET compute_version=123 WHERE id='healthy'")
         database.execute("UPDATE core_session SET file_path=?, mtime=? WHERE id='faulty'", (str(rollout), now - 31))

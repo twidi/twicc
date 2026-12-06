@@ -1,5 +1,6 @@
 """Live message snapshots preserve source text and exact native identities."""
 
+from copy import deepcopy
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,6 +11,7 @@ from django.utils import timezone
 
 from tests.timeline_decision_helpers import accept_legacy_message_decisions
 from tests import content_storage_helpers
+from tests.row_snapshots import built_once
 from twicc.agent.completion_types import NativeMessageRef, VerifiedMessageRef
 from twicc.core.models import AsyncQuestionState, LogicalTurn, Project, Session, TimelineEvent
 from twicc.providers.live_sync import LiveSyncLimits
@@ -23,11 +25,37 @@ content_row_factory = content_storage_helpers.content_row_factory
 pytestmark = pytest.mark.django_db
 
 
+def _field_values(row):
+    return tuple(getattr(row, field.attname) for field in row._meta.concrete_fields)
+
+
+def _loaded(model, values):
+    """A model instance of saved field values, as a query gives it; the mutable values are the instance's own."""
+    return model.from_db('default', [field.attname for field in model._meta.concrete_fields], deepcopy(values))
+
+
+def snapshot_session(provider):
+    """The project and the session of ``live_session``, saved.
+
+    Every test starts from the same two rows: they are built for the first test and written back for the next
+    ones (see ``tests/row_snapshots.py``). Each test gets its own instances.
+    """
+    def build():
+        project = Project.objects.create(id='snapshot-project')
+        session = Session.objects.create(id='snapshot-session', project=project, provider=provider,
+                                         file_path='snapshot.jsonl')
+        return _field_values(project), _field_values(session)
+
+    project, session = built_once(f'timeline_messages.snapshot_session.{provider}', build)
+    session = _loaded(Session, session)
+    session.project = _loaded(Project, project)
+    return session
+
+
 @pytest.fixture(params=['claude_code', 'codex'])
 def live_session(request, tmp_path):
     provider = request.param
-    session = Session.objects.create(id='snapshot-session', project=Project.objects.create(id='snapshot-project'),
-                                     provider=provider, file_path='snapshot.jsonl')
+    session = snapshot_session(provider)
     path = tmp_path / 'snapshot.jsonl'
     path.touch()
     if provider == 'claude_code':

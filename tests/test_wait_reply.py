@@ -21,6 +21,8 @@ import pytest
 from django.utils import timezone
 
 from tests import test_logical_turn_answers
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 
 from twicc.agent.states import AgentState
 from twicc.cli import _wait_reply
@@ -35,6 +37,7 @@ from twicc.cli._wait_reply import (
 )
 from twicc.core.enums import ItemKind
 from twicc.core.models import ProcessRun, Project, Session, SessionItem, SessionType
+from twicc.core.prepared_models import prepared_refresh
 
 
 answer_fixture = test_logical_turn_answers.answer_fixture
@@ -109,17 +112,32 @@ def live_twicc(monkeypatch):
     )
 
 
-@pytest.fixture
-def project(db):
+def _project_row():
     return Project.objects.create(id="-tmp-twicc-wait", directory="/tmp/twicc-wait")
 
 
+@pytest.fixture
+def project(db):
+    # The same row for every test: created once per run (see ``tests/row_snapshots.py``).
+    return own_copies(built_once("wait_reply.project", _project_row))
+
+
 def make_session(project, provider="claude_code", session_id="wait-sess"):
-    return Session.objects.create(
-        id=session_id, project=project, provider=provider,
-        file_path=f"{session_id}.jsonl", type=SessionType.SESSION,
-        created_at=timezone.now(), mtime=1000, last_line=0, user_message_count=1,
-    )
+    def create():
+        return Session.objects.create(
+            id=session_id, project=project, provider=provider,
+            file_path=f"{session_id}.jsonl", type=SessionType.SESSION,
+            created_at=timezone.now(), mtime=1000, last_line=0, user_message_count=1,
+        )
+
+    if session_id != "wait-sess":
+        # An id of one test: a row built once costs more than the row when nothing reads it again.
+        return create()
+    # The row most tests start from, created once per provider and run (see ``tests/row_snapshots.py``):
+    # the wait reads ``created_at`` only to know that it is set.
+    session = own_copies(built_once(f"wait_reply.session.{provider}", create))
+    session.project = project
+    return session
 
 
 def assistant(session, line_num, text, stop_reason):
@@ -1997,7 +2015,7 @@ def test_plain_wait_keeps_existing_size_check(project, jsonl, monkeypatch, provi
     from twicc.providers.codex import rollout_sources
     session = make_session(project, provider=provider)
     path = jsonl(session, size=200)
-    session.refresh_from_db()
+    prepared_refresh(session)
     seen = []
     getsize = _wait_reply.os.path.getsize
 
@@ -2022,7 +2040,7 @@ def test_compressed_wait_detects_declared_logical_backlog(project, jsonl, stored
     compressed = path.with_suffix('.jsonl.zst')
     compressed.write_bytes(zstandard.ZstdCompressor().compress(path.read_bytes()))
     path.unlink()
-    session.refresh_from_db()
+    prepared_refresh(session)
     if stored_compressed:
         session.file_path += '.zst'
     session.last_offset = 50_000
@@ -2044,7 +2062,7 @@ def test_compressed_wait_uses_unknown_source_fallback(project, jsonl, kind):
     compressed = path.with_suffix('.jsonl.zst')
     compressed.write_bytes(data)
     path.unlink()
-    session.refresh_from_db()
+    prepared_refresh(session)
     session.file_path += '.zst'
     session.last_offset = 100
     assert not _wait_reply._watcher_is_behind(session)
@@ -2056,7 +2074,7 @@ def test_wait_stale_compressed_path_prefers_restored_plain(project, jsonl, keep_
     path = jsonl(session, size=10_000)
     if keep_compressed:
         path.with_suffix('.jsonl.zst').write_bytes(b'invalid unused sibling')
-    session.refresh_from_db()
+    prepared_refresh(session)
     session.file_path += '.zst'
     session.last_offset = 9999
     assert _wait_reply._watcher_is_behind(session)

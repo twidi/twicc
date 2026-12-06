@@ -19,6 +19,7 @@ import pytest
 from django.core.handlers.asgi import ASGIHandler
 from django.db import OperationalError
 
+from tests.lock_waiters import until_queued
 from tests.test_uploads_transfer import (
     AsgiCall,
     FakeLayer,
@@ -33,8 +34,6 @@ from twicc import artifacts_watcher
 from twicc.core.models import Project
 from twicc.uploads import locks, store
 from twicc.uploads import views as upload_views
-
-pytestmark = pytest.mark.django_db(transaction=True)
 
 DATA = b"hello world"
 
@@ -489,6 +488,7 @@ def test_revalidation_refusal_for_a_non_writable_target(app, target, monkeypatch
     assert _meta(upload_id)["state"] == "failed"
 
 
+@pytest.mark.django_db(transaction=True)
 def test_revalidation_exception_keeps_the_part_and_answers_500(app, target, monkeypatch):
     project = Project.objects.create(id="-tmp-finalize-proj", directory=str(target))
     upload_id = _new_upload(target, size=len(DATA), content=DATA)
@@ -507,6 +507,7 @@ def test_revalidation_exception_keeps_the_part_and_answers_500(app, target, monk
     assert store.part_path(upload_id).read_bytes() == DATA
 
 
+@pytest.mark.django_db(transaction=True)
 def test_project_scope_revalidation_passes(app, target):
     project = Project.objects.create(id="-tmp-finalize-proj2", directory=str(target))
     upload_id = _new_upload(target, size=len(DATA), content=DATA)
@@ -739,7 +740,7 @@ def test_head_waiting_behind_a_finalization_that_fails_answers_500_without_copyi
         # The .part is complete, the state active, nobody finalizes yet: HEAD
         # chooses recovery and waits for the lock.
         head = AsgiCall(app, "HEAD", upload_id)
-        await asyncio.sleep(0.05)
+        await until_queued(locks.get_upload_lock(upload_id), unless=head.task.done)
         gate.set()
         return await patch.response(), await head.response()
 

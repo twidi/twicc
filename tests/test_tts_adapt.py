@@ -2,7 +2,9 @@
 
 The streamed call (hermetic or OpenRouter) is faked through ``adapt._open_stream``: no test
 reaches a model.
-Every scenario runs inside one ``asyncio.run(...)``, bounded by ``asyncio.timeout``.
+Every scenario runs inside one ``clock.run(...)``, bounded by ``asyncio.timeout``. The loop
+follows a virtual clock: a stall limit or a step delay takes its exact time on that clock and
+no real time.
 """
 
 import asyncio
@@ -11,6 +13,7 @@ import re
 
 import pytest
 
+from tests.virtual_clock import VirtualClock
 from twicc.core.enums import Provider
 from twicc.openrouter_text import OpenRouterTextError, TextModel
 from twicc.providers.hermetic import HermeticConfigError, HermeticGuardViolation, HermeticStreamError
@@ -123,6 +126,16 @@ def fake_call(monkeypatch):
     return install
 
 
+@pytest.fixture
+def clock():
+    """The clock the adaptation reads, and the loop of the scenario follows."""
+    clock = VirtualClock()
+    # Its own patch: a test that undoes the shared ``monkeypatch`` keeps the clock.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapt, "time", clock)
+        yield clock
+
+
 @pytest.fixture(autouse=True)
 def short_limits(monkeypatch):
     monkeypatch.setattr(adapt, "FIRST_TEXT_SECONDS", 2.0)
@@ -172,7 +185,7 @@ def test_the_prompt_formats_with_the_example_braces_and_any_text():
     assert prompt.endswith("<text>\na {b} c\n</text>")
 
 
-def test_the_label_says_pending_until_the_first_text(fake_call):
+def test_the_label_says_pending_until_the_first_text(fake_call, clock):
     first_text = asyncio.Event()
     fake_call(first_text, "Hello to you. ", HANG)
 
@@ -191,7 +204,7 @@ def test_the_label_says_pending_until_the_first_text(fake_call):
             await source.aclose()
             await reading
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
 def test_the_stall_limits(monkeypatch):
@@ -235,7 +248,7 @@ def test_engine_resolution(monkeypatch):
     assert resolve_engine("off", long_text) == (None, "off")
 
 
-def test_open_stream_dispatches_to_the_engine(monkeypatch):
+def test_open_stream_dispatches_to_the_engine(monkeypatch, clock):
     calls = []
 
     async def claude(prompt, *, model):
@@ -261,7 +274,7 @@ def test_open_stream_dispatches_to_the_engine(monkeypatch):
             assert calls == [("claude", "the prompt", "haiku")]  # the preparation waits for the first step
             assert [delta async for delta in stream] == ["from codex"]
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     assert calls == [
         ("claude", "the prompt", "haiku"),
         ("prepare", "gpt-6-luna"),
@@ -269,7 +282,7 @@ def test_open_stream_dispatches_to_the_engine(monkeypatch):
     ]
 
 
-def test_parts_come_as_the_adaptation_streams(fake_call):
+def test_parts_come_as_the_adaptation_streams(fake_call, clock):
     adapted = _sentences(600)
     more = asyncio.Event()
     fake = fake_call(adapted[:300], adapted[300:], more, " The last sentence.")
@@ -288,7 +301,7 @@ def test_parts_come_as_the_adaptation_streams(fake_call):
             await source.aclose()
             return source, parts
 
-    source, parts = asyncio.run(scenario())
+    source, parts = clock.run(scenario())
     splitter = PartSplitter(LIMIT, FIRST)
     expected = splitter.feed(adapted + " The last sentence.") + splitter.end()
     assert len(expected) > 1
@@ -300,7 +313,7 @@ def test_parts_come_as_the_adaptation_streams(fake_call):
     assert source.adapted_text == adapted + " The last sentence."
 
 
-def test_a_short_adaptation_is_one_part(fake_call):
+def test_a_short_adaptation_is_one_part(fake_call, clock):
     fake_call("Hello there. ", "A short text.\n")
 
     async def scenario():
@@ -310,14 +323,14 @@ def test_a_short_adaptation_is_one_part(fake_call):
             assert await source.next_part() is None
             return source, parts
 
-    source, parts = asyncio.run(scenario())
+    source, parts = clock.run(scenario())
     assert parts == ["Hello there. A short text."]
     assert source.split is False
     assert source.adapted_by == "haiku"
     assert source.adapt_reason is None
 
 
-def test_heading_marks_left_by_the_model_are_not_read(fake_call):
+def test_heading_marks_left_by_the_model_are_not_read(fake_call, clock):
     adapted = "## Status\n\nAll eight tasks are done. " + _sentences(300) + "\n\n  ### Next steps\n\nC# and #tags stay.\n"
     fake_call(adapted[:20], adapted[20:])
 
@@ -326,7 +339,7 @@ def test_heading_marks_left_by_the_model_are_not_read(fake_call):
             source = _source()
             return source, await _rest(source)
 
-    source, parts = asyncio.run(scenario())
+    source, parts = clock.run(scenario())
     assert parts[0].startswith("Status")
     assert any(re.search(r"(^|\n)Next steps\n", part) for part in parts)
     assert any("C# and #tags stay." in part for part in parts)
@@ -335,7 +348,7 @@ def test_heading_marks_left_by_the_model_are_not_read(fake_call):
     assert source.adapted_text == adapted
 
 
-def test_an_adaptation_with_only_heading_marks_reads_the_original(fake_call):
+def test_an_adaptation_with_only_heading_marks_reads_the_original(fake_call, clock):
     fake_call("## \n", "#\n")
 
     async def scenario():
@@ -343,12 +356,12 @@ def test_an_adaptation_with_only_heading_marks_reads_the_original(fake_call):
             source = _source()
             return source, await _rest(source)
 
-    source, parts = asyncio.run(scenario())
+    source, parts = clock.run(scenario())
     assert parts == FALLBACK
     assert source.adapt_reason == "empty"
 
 
-def test_a_failure_before_the_first_part_reads_the_original(fake_call):
+def test_a_failure_before_the_first_part_reads_the_original(fake_call, clock):
     async def read(fake_steps):
         fake_call(*fake_steps)
         async with asyncio.timeout(5):
@@ -359,7 +372,7 @@ def test_a_failure_before_the_first_part_reads_the_original(fake_call):
             return source, parts, label
 
     # The call fails before 250 characters came.
-    source, parts, label = asyncio.run(read(("Some adapted text.", HermeticGuardViolation("a tool was used"))))
+    source, parts, label = clock.run(read(("Some adapted text.", HermeticGuardViolation("a tool was used"))))
     assert parts == FALLBACK
     assert source.split is True
     assert source.adapted_by is None
@@ -367,7 +380,7 @@ def test_a_failure_before_the_first_part_reads_the_original(fake_call):
     assert label == {"adapted": "no", "adapt_reason": "failed"}
 
     # Parts were released, but the call failed before the first one was returned.
-    source, parts, label = asyncio.run(read((_sentences(800), RuntimeError("boom"))))
+    source, parts, label = clock.run(read((_sentences(800), RuntimeError("boom"))))
     assert parts == FALLBACK
     assert source.adapt_reason == "failed"
 
@@ -379,12 +392,12 @@ def test_a_failure_before_the_first_part_reads_the_original(fake_call):
             parts = await _rest(source)
             return source, parts
 
-    source, parts = asyncio.run(one_part_fallback())
+    source, parts = clock.run(one_part_fallback())
     assert parts == ["The whole original."]
     assert source.split is False
 
 
-def test_a_failure_logs_one_line_without_the_text(fake_call, caplog, monkeypatch):
+def test_a_failure_logs_one_line_without_the_text(fake_call, caplog, monkeypatch, clock):
     async def read():
         async with asyncio.timeout(5):
             return await _rest(_source(text="The secret original."))
@@ -403,17 +416,17 @@ def test_a_failure_logs_one_line_without_the_text(fake_call, caplog, monkeypatch
     ):
         caplog.clear()
         fake_call("The secret adapted text.", error)
-        assert asyncio.run(read()) == FALLBACK
+        assert clock.run(read()) == FALLBACK
         # The hermetic error logged its own line at its creation (another logger): no second one here.
         assert caplog.records == []
 
     caplog.clear()
     fake_call("The secret adapted text.", RuntimeError("The secret adapted text."))
-    assert asyncio.run(read()) == FALLBACK
+    assert clock.run(read()) == FALLBACK
     assert [record.getMessage() for record in caplog.records] == ["TTS text adaptation failed (haiku): RuntimeError"]
 
 
-def test_a_stall_before_the_first_text_reads_the_original(fake_call, monkeypatch):
+def test_a_stall_before_the_first_text_reads_the_original(fake_call, monkeypatch, clock):
     monkeypatch.setattr(adapt, "FIRST_TEXT_SECONDS", 0.05)
     fake = fake_call(HANG)
 
@@ -425,7 +438,7 @@ def test_a_stall_before_the_first_text_reads_the_original(fake_call, monkeypatch
             await source.aclose()
             return source, parts, label
 
-    source, parts, label = asyncio.run(scenario())
+    source, parts, label = clock.run(scenario())
     assert parts == FALLBACK
     assert source.adapted_by is None
     assert source.adapt_reason == "stalled"
@@ -443,12 +456,12 @@ def test_a_stall_before_the_first_text_reads_the_original(fake_call, monkeypatch
             source = _source()
             return source, await _rest(source)
 
-    source, parts = asyncio.run(late_first_text())
+    source, parts = clock.run(late_first_text())
     assert parts == ["Hello there."]
     assert source.adapted_by == "haiku"
 
 
-def test_an_empty_answer_reads_the_original(fake_call):
+def test_an_empty_answer_reads_the_original(fake_call, clock):
     async def read(*fake_steps):
         fake_call(*fake_steps)
         async with asyncio.timeout(5):
@@ -458,14 +471,14 @@ def test_an_empty_answer_reads_the_original(fake_call):
             return source, parts, label
 
     for steps in ((), ("",), ("  ", "**", " --- \n")):
-        source, parts, label = asyncio.run(read(*steps))
+        source, parts, label = clock.run(read(*steps))
         assert parts == FALLBACK
         assert source.adapted_by is None
         assert source.adapt_reason == "empty"
         assert label == {"adapted": "no", "adapt_reason": "empty"}
 
 
-def test_a_stall_after_the_first_part_stops_the_reading(fake_call, monkeypatch):
+def test_a_stall_after_the_first_part_stops_the_reading(fake_call, monkeypatch, clock):
     # The first-text limit is far beyond the scenario's own timeout: only the next-text one ends it.
     monkeypatch.setattr(adapt, "FIRST_TEXT_SECONDS", 30.0)
     monkeypatch.setattr(adapt, "NEXT_TEXT_SECONDS", 0.05)
@@ -490,7 +503,7 @@ def test_a_stall_after_the_first_part_stops_the_reading(fake_call, monkeypatch):
 
     # A stall.
     fake = fake_call(received[:400], received[400:], HANG)
-    source, parts, label, error = asyncio.run(read())
+    source, parts, label, error = clock.run(read())
     assert parts == expected
     assert error.message == ADAPT_STOPPED
     assert error.log_message == "adaptation stalled after the first part"
@@ -504,7 +517,7 @@ def test_a_stall_after_the_first_part_stops_the_reading(fake_call, monkeypatch):
     # A failure.
     failing = asyncio.Event()
     fake_call(received[:400], received[400:], failing, RuntimeError("boom"))
-    source, parts, label, error = asyncio.run(read(failing))
+    source, parts, label, error = clock.run(read(failing))
     assert parts == expected
     assert error.log_message == "adaptation failed after the first part"
     assert source.adapt_reason == "failed"
@@ -526,10 +539,10 @@ def test_a_stall_after_the_first_part_stops_the_reading(fake_call, monkeypatch):
                 await source.next_part()
             return parts
 
-    assert asyncio.run(without_tail()) == [released]
+    assert clock.run(without_tail()) == [released]
 
 
-def test_aclose_cancels_the_call(fake_call):
+def test_aclose_cancels_the_call(fake_call, clock):
     fake = fake_call(_sentences(600), HANG)
 
     async def scenario():
@@ -543,7 +556,7 @@ def test_aclose_cancels_the_call(fake_call):
             await source.aclose()
             assert await source.next_part() is None
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     assert len(fake.calls) == 1
 
     # A pump cancelled while it waits for its first part: its ``aclose`` ends the call.
@@ -563,7 +576,7 @@ def test_aclose_cancels_the_call(fake_call):
             assert fake.closed
             return source
 
-    source = asyncio.run(cancelled_pump())
+    source = clock.run(cancelled_pump())
     assert source.adapt_reason is None  # a close is not a failure
     assert source.adapted_by == "haiku"
 
@@ -580,7 +593,7 @@ def test_aclose_cancels_the_call(fake_call):
             fake.task.cancel()
             return source, await pump
 
-    source, parts = asyncio.run(cancelled_call())
+    source, parts = clock.run(cancelled_call())
     assert parts == FALLBACK
     assert source.adapt_reason == "failed"
 
@@ -596,7 +609,7 @@ def test_aclose_cancels_the_call(fake_call):
             source._task.cancel()
             return source, await pump
 
-    source, parts = asyncio.run(cancelled_before_its_first_step())
+    source, parts = clock.run(cancelled_before_its_first_step())
     assert fake.calls == []
     assert parts == FALLBACK
     assert source.adapt_reason == "failed"
@@ -613,10 +626,10 @@ def test_aclose_cancels_the_call(fake_call):
                 await _rest(source)
             return raised.value
 
-    assert asyncio.run(cancelled_after_the_first_part()).log_message == "adaptation failed after the first part"
+    assert clock.run(cancelled_after_the_first_part()).log_message == "adaptation failed after the first part"
 
 
-def test_a_reading_cancelled_before_its_first_part_starts_no_call(fake_call):
+def test_a_reading_cancelled_before_its_first_part_starts_no_call(fake_call, clock):
     fake = fake_call("Some text.")
 
     async def scenario():
@@ -637,11 +650,11 @@ def test_a_reading_cancelled_before_its_first_part_starts_no_call(fake_call):
             assert await source.next_part() is None
             await asyncio.sleep(0.01)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     assert fake.calls == []
 
 
-def test_the_label_tells_the_adaptation(fake_call):
+def test_the_label_tells_the_adaptation(fake_call, clock):
     fake_call(0.05, "Hello there.")
 
     async def adapted():
@@ -654,7 +667,7 @@ def test_the_label_tells_the_adaptation(fake_call):
             assert await source.next_part() == "Hello there."
             return source, label
 
-    source, label = asyncio.run(adapted())
+    source, label = clock.run(adapted())
     assert isinstance(source.adapt_first_ms, int) and source.adapt_first_ms >= 40
     assert label == {"config": "a voice", "adapted": "luna", "adapt_first_ms": source.adapt_first_ms}
 
@@ -668,7 +681,7 @@ def test_the_label_tells_the_adaptation(fake_call):
             assert await _rest(source) == FALLBACK
             return source, label
 
-    source, label = asyncio.run(fallen_back())
+    source, label = clock.run(fallen_back())
     assert label == {"adapted": "no", "adapt_reason": "failed"}
     assert source.adapted_by is None
     assert source.adapt_first_ms is None
@@ -734,7 +747,7 @@ def test_fallback_engine(monkeypatch):
     assert OPENROUTER_ENGINE not in adapt.ENGINES and OPENROUTER_ENGINE == Engine("openrouter", None)
 
 
-def test_open_stream_streams_the_openrouter_text_model(monkeypatch):
+def test_open_stream_streams_the_openrouter_text_model(monkeypatch, clock):
     calls = []
     # The adaptation reads the model behind the choice at call time, from one place.
     model = TextModel("some/model", "Some provider", {})
@@ -751,11 +764,11 @@ def test_open_stream_streams_the_openrouter_text_model(monkeypatch):
         async with asyncio.timeout(5):
             return [delta async for delta in adapt._open_stream(OPENROUTER_ENGINE, "p")]
 
-    assert asyncio.run(scenario()) == ["from ", "openrouter"]
+    assert clock.run(scenario()) == ["from ", "openrouter"]
     assert calls == [(model, "p", None)]
 
 
-def test_openrouter_limits(monkeypatch, fake_call):
+def test_openrouter_limits(monkeypatch, fake_call, clock):
     monkeypatch.undo()  # the values of the module, not the short ones of the fixture
     assert (adapt.OPENROUTER_FIRST_TEXT_SECONDS, adapt.OPENROUTER_NEXT_TEXT_SECONDS) == (5.0, 5.0)
 
@@ -773,18 +786,18 @@ def test_openrouter_limits(monkeypatch, fake_call):
 
     # OpenRouter: a late first text, and a late next text, are stalls.
     fake_call(0.2, "Hello there.")
-    source, parts = asyncio.run(read(OPENROUTER_ENGINE))
+    source, parts = clock.run(read(OPENROUTER_ENGINE))
     assert (parts, source.adapt_reason) == (FALLBACK, "stalled")
     fake_call("Hello ", 0.2, "there.")
-    source, parts = asyncio.run(read(OPENROUTER_ENGINE))
+    source, parts = clock.run(read(OPENROUTER_ENGINE))
     assert (parts, source.adapt_reason) == (FALLBACK, "stalled")
 
     # An agent keeps its own limits.
     fake_call(0.2, "Hello there.")
-    source, parts = asyncio.run(read(HAIKU))
+    source, parts = clock.run(read(HAIKU))
     assert (parts, source.adapt_reason) == (["Hello there."], None)
     fake_call("Hello ", 0.2, "there.")
-    source, parts = asyncio.run(read(HAIKU))
+    source, parts = clock.run(read(HAIKU))
     assert (parts, source.adapt_reason) == (["Hello there."], None)
 
 
@@ -808,12 +821,12 @@ async def _read_with_then(*, then=HAIKU, label=None):
         ((0.05, "  ", "**"), "empty"),  # nothing to read aloud
     ],
 )
-def test_an_openrouter_failure_before_the_first_part_switches_to_the_agent(fake_call, monkeypatch, openrouter_steps, reason):
+def test_an_openrouter_failure_before_the_first_part_switches_to_the_agent(fake_call, monkeypatch, openrouter_steps, reason, clock):
     monkeypatch.setattr(adapt, "OPENROUTER_FIRST_TEXT_SECONDS", 0.2)
     adapted = _sentences(600)
     fake = fake_call([openrouter_steps, (adapted,)])
 
-    source, parts, label = asyncio.run(_read_with_then())
+    source, parts, label = clock.run(_read_with_then())
     splitter = PartSplitter(LIMIT, FIRST)
     assert parts == splitter.feed(adapted) + splitter.end()
     prompt = ADAPT_PROMPT.format(text=ORIGINAL)
@@ -836,7 +849,7 @@ def test_an_openrouter_failure_before_the_first_part_switches_to_the_agent(fake_
     }
 
 
-def test_text_received_from_a_failed_openrouter_call_is_dropped(fake_call, monkeypatch):
+def test_text_received_from_a_failed_openrouter_call_is_dropped(fake_call, monkeypatch, clock):
     # OpenRouter streams less than a first part, then stalls.
     monkeypatch.setattr(adapt, "OPENROUTER_NEXT_TEXT_SECONDS", 0.05)
     fake_call([("OpenRouter said this. ", HANG), (0.1, "Haiku said that.")])
@@ -853,7 +866,7 @@ def test_text_received_from_a_failed_openrouter_call_is_dropped(fake_call, monke
             parts = await reading
             return source, parts, label
 
-    source, parts, label = asyncio.run(scenario())
+    source, parts, label = clock.run(scenario())
     [(adapted, openrouter_first_ms)] = seen
     assert adapted == "openrouter"
     assert parts == ["Haiku said that."]
@@ -879,17 +892,17 @@ def test_text_received_from_a_failed_openrouter_call_is_dropped(fake_call, monke
         OpenRouterTextError("no_key"),
     ],
 )
-def test_a_refused_openrouter_call_is_reported_as_refused(fake_call, error):
+def test_a_refused_openrouter_call_is_reported_as_refused(fake_call, error, clock):
     fake_call([(error,), ("Hello there.",)])
-    source, parts, label = asyncio.run(_read_with_then())
+    source, parts, label = clock.run(_read_with_then())
     assert parts == ["Hello there."]
     assert (source.adapted_by, source.fallback_from, source.fallback_reason) == ("haiku", "openrouter", "refused")
     assert label["fallback_reason"] == "refused"
 
 
-def test_openrouter_then_agent_both_fail_reads_the_original(fake_call):
+def test_openrouter_then_agent_both_fail_reads_the_original(fake_call, clock):
     fake = fake_call([(OpenRouterTextError("http", 401),), ("Some text.", RuntimeError("boom"))])
-    source, parts, label = asyncio.run(_read_with_then())
+    source, parts, label = clock.run(_read_with_then())
     assert parts == FALLBACK
     assert [engine for engine, _prompt in fake.calls] == [OPENROUTER_ENGINE, HAIKU]
     assert source.adapted_by is None
@@ -902,9 +915,9 @@ def test_openrouter_then_agent_both_fail_reads_the_original(fake_call):
     assert label == {"adapted": "no", "adapt_reason": "failed", "fallback_from": "openrouter", "fallback_reason": "refused"}
 
 
-def test_openrouter_without_an_agent_reads_the_original(fake_call):
+def test_openrouter_without_an_agent_reads_the_original(fake_call, clock):
     fake = fake_call([(OpenRouterTextError("http", 500),), ("never read",)])
-    source, parts, label = asyncio.run(_read_with_then(then=None))
+    source, parts, label = clock.run(_read_with_then(then=None))
     assert parts == FALLBACK
     assert [engine for engine, _prompt in fake.calls] == [OPENROUTER_ENGINE]
     assert source.adapted_by is None
@@ -914,7 +927,7 @@ def test_openrouter_without_an_agent_reads_the_original(fake_call):
     assert label == {"adapted": "no", "adapt_reason": "failed"}
 
 
-def test_an_openrouter_failure_after_the_first_part_stops_the_reading(fake_call):
+def test_an_openrouter_failure_after_the_first_part_stops_the_reading(fake_call, clock):
     received = _sentences(600) + " A complete sentence. A sentence cut in the mid"
     failing = asyncio.Event()
     fake = fake_call([(received[:400], received[400:], failing, OpenRouterTextError("stream_error")), ("never",)])
@@ -929,7 +942,7 @@ def test_an_openrouter_failure_after_the_first_part_stops_the_reading(fake_call)
             await source.aclose()
             return source, parts, raised.value
 
-    source, parts, error = asyncio.run(scenario())
+    source, parts, error = clock.run(scenario())
     splitter = PartSplitter(LIMIT, FIRST)
     expected = splitter.feed(received)
     expected.append(splitter.tail())
@@ -941,7 +954,7 @@ def test_an_openrouter_failure_after_the_first_part_stops_the_reading(fake_call)
     assert (source.fallback_from, source.fallback_reason) == (None, None)
 
 
-def test_aclose_during_openrouter_starts_no_agent_call(fake_call):
+def test_aclose_during_openrouter_starts_no_agent_call(fake_call, clock):
     fake = fake_call([(HANG,), ("Agent text.",)])
 
     async def scenario():
@@ -956,12 +969,12 @@ def test_aclose_during_openrouter_starts_no_agent_call(fake_call):
             await asyncio.sleep(0.01)
             return source
 
-    source = asyncio.run(scenario())
+    source = clock.run(scenario())
     assert [engine for engine, _prompt in fake.calls] == [OPENROUTER_ENGINE]
     assert source.adapt_reason is None and source.fallback_reason is None
 
 
-def test_aclose_after_the_switch_closes_the_agent_call(fake_call):
+def test_aclose_after_the_switch_closes_the_agent_call(fake_call, clock):
     fake = fake_call([(OpenRouterTextError("http", 500),), (HANG,)])
 
     async def scenario():
@@ -978,19 +991,19 @@ def test_aclose_after_the_switch_closes_the_agent_call(fake_call):
             assert await reading is None
             return source
 
-    source = asyncio.run(scenario())
+    source = clock.run(scenario())
     assert len(fake.calls) == 2
     assert source.adapted_by == "haiku" and source.adapt_reason is None
 
 
-def test_the_agent_after_openrouter_keeps_its_own_limits(fake_call, monkeypatch):
+def test_the_agent_after_openrouter_keeps_its_own_limits(fake_call, monkeypatch, clock):
     monkeypatch.setattr(adapt, "OPENROUTER_FIRST_TEXT_SECONDS", 0.05)
     monkeypatch.setattr(adapt, "OPENROUTER_NEXT_TEXT_SECONDS", 0.05)
     monkeypatch.setattr(adapt, "FIRST_TEXT_SECONDS", 1.0)
     monkeypatch.setattr(adapt, "NEXT_TEXT_SECONDS", 1.0)
     # OpenRouter fails at once; the agent's texts come later than OpenRouter's limits, within its own.
     fake = fake_call([(OpenRouterTextError("http", 500),), (0.3, "Hello ", 0.3, "there.")])
-    source, parts, label = asyncio.run(_read_with_then())
+    source, parts, label = clock.run(_read_with_then())
     assert parts == ["Hello there."]
     assert [engine for engine, _prompt in fake.calls] == [OPENROUTER_ENGINE, HAIKU]
     assert source.adapted_by == "haiku"
@@ -999,7 +1012,7 @@ def test_the_agent_after_openrouter_keeps_its_own_limits(fake_call, monkeypatch)
     assert source.adapted_text == "Hello there."
 
 
-def test_shared_text_calls_keep_adaptation_engine_types_limits_and_dispatch(monkeypatch):
+def test_shared_text_calls_keep_adaptation_engine_types_limits_and_dispatch(monkeypatch, clock):
     from twicc.providers import text_calls
     assert adapt.Engine is text_calls.Engine
     assert adapt.ENGINES is text_calls.ENGINES
@@ -1014,4 +1027,4 @@ def test_shared_text_calls_keep_adaptation_engine_types_limits_and_dispatch(monk
     monkeypatch.setattr(text_calls, 'stream_hermetic_claude', claude)
     async def scenario():
         assert [part async for part in text_calls.stream_text(HAIKU, 'shared prompt')] == ['shared answer']
-    asyncio.run(scenario())
+    clock.run(scenario())

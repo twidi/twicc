@@ -36,6 +36,7 @@ from openai_codex.async_client import AsyncCodexClient
 from openai_codex.client import CodexClient
 from openai_codex.errors import CodexError
 
+from tests.kept_source_scans import KeptScans
 from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodex, TwiccAsyncCodexClient, TwiccCodexClient
 
 
@@ -319,15 +320,26 @@ def test_only_read_message_reads_the_process_stdout() -> None:
     """
     import openai_codex
 
-    readers = set()
-    for path in sorted(Path(openai_codex.__file__).parent.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for function in ast.walk(tree):
+    def stdout_readers(source):
+        """The names of the functions that read a ``stdout`` attribute."""
+        names = set()
+        for function in ast.walk(ast.parse(source)):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for node in ast.walk(function):
                 if isinstance(node, ast.Attribute) and node.attr == "stdout":
-                    readers.add(f"{path.relative_to(Path(openai_codex.__file__).parent)}:{function.name}")
+                    names.add(function.name)
+        return sorted(names)
+
+    # The generated protocol module is half a megabyte of source. The readers of a module change only
+    # with its source or with this module.
+    scans = KeptScans("codex-sdk-stdout-readers", Path(__file__))
+    readers = set()
+    for path in sorted(Path(openai_codex.__file__).parent.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for name in scans.result(source, stdout_readers):
+            readers.add(f"{path.relative_to(Path(openai_codex.__file__).parent)}:{name}")
+    scans.keep()
     # ``_start_reader_thread`` only checks ``stdout is None``.
     assert readers == {"client.py:_start_reader_thread", "client.py:_read_message"}, (
         "A new reader of the Codex process stdout appeared in the vendored SDK: TwiccCodexClient reads "

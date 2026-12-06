@@ -19,26 +19,60 @@ from twicc.core.enums import Provider
 class _InterleavingBaseline(dict):
     """A baseline dict whose ``get`` waits for a second concurrent caller.
 
-    ``get`` reads the value first, then waits at the barrier. The read must
-    come before the wait: a read after the wait lets the first released
-    thread read and write before the second one reads, which hides the race.
+    ``get`` reads the value first, then waits. The read must come before the
+    wait: a read after the wait lets the first released thread read and write
+    before the second one reads, which hides the race.
 
-    Without serialization, both threads read the quiet baseline, then meet at
-    the barrier. With serialization, the first caller waits alone, the
-    barrier breaks on timeout, and the second caller reads the updated value.
+    Without serialization, both threads read the quiet baseline, then meet in
+    ``get``. With serialization, the first caller waits alone until the second
+    one waits for the lock (:class:`_ObservedLock`), and the second caller
+    reads the updated value. The deadline only ends the wait of a
+    serialization that uses another lock.
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._barrier = threading.Barrier(2, timeout=0.5)
+        self._state = threading.Condition()
+        self._readers = 0
+        self._serialized = False
+
+    def second_caller_waits_for_the_lock(self):
+        with self._state:
+            self._serialized = True
+            self._state.notify_all()
 
     def get(self, key, default=None):
         value = super().get(key, default)
-        try:
-            self._barrier.wait()
-        except threading.BrokenBarrierError:
-            pass
+        with self._state:
+            self._readers += 1
+            self._state.notify_all()
+            self._state.wait_for(lambda: self._readers == 2 or self._serialized, timeout=5)
         return value
+
+
+class _ObservedLock:
+    """The production lock, which reports a caller that has to wait for it."""
+
+    def __init__(self, lock, on_wait):
+        self._lock = lock
+        self._on_wait = on_wait
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._lock.acquire(blocking=False):
+            return True
+        if not blocking:
+            return False
+        self._on_wait()
+        return self._lock.acquire(timeout=timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc_info):
+        self.release()
 
 
 def test_two_concurrent_evaluations_fire_the_alert_once(monkeypatch):
@@ -47,9 +81,10 @@ def test_two_concurrent_evaluations_fire_the_alert_once(monkeypatch):
     monkeypatch.setattr(usage_task, "_find_extra_usage_ref", lambda snapshot: sentinel_ref)
     monkeypatch.setattr(usage_task, "_extra_usage_recently_active", lambda snapshot, ref: True)
     monkeypatch.setattr(usage_task, "read_synced_settings", dict)
-    monkeypatch.setattr(
-        usage_task, "_extra_usage_prev_active", _InterleavingBaseline({provider.value: False})
-    )
+    baseline = _InterleavingBaseline({provider.value: False})
+    monkeypatch.setattr(usage_task, "_extra_usage_prev_active", baseline)
+    monkeypatch.setattr(usage_task, "_extra_usage_lock", _ObservedLock(
+        usage_task._extra_usage_lock, baseline.second_caller_waits_for_the_lock))
     snapshot = SimpleNamespace(extra_usage_is_enabled=True)
 
     results = []

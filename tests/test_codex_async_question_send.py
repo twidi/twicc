@@ -23,6 +23,8 @@ from tests.async_question_helpers import (
     user,
     writer_scope,
 )
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc.agent import AgentState, SendDeliveryError
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.core.enums import Provider
@@ -55,13 +57,19 @@ def response(value="Yes"):
     }
 
 
-@pytest.fixture
-def harness(monkeypatch):
-    """A Codex session without question, and a fake live agent; tests open their batches."""
+def _harness_rows():
     project = Project.objects.create(id="send-project", directory="/tmp")
     session = Session.objects.create(
         id="send-session", project=project, provider=Provider.CODEX, file_path="send.jsonl"
     )
+    return project, session
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    """A Codex session without question, and a fake live agent; tests open their batches."""
+    # The same two rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    project, session = own_copies(built_once("codex_async_question_send.harness", _harness_rows))
     agent = SimpleNamespace(
         state=AgentState.USER_TURN,
         agent_settings=AgentSettings(),

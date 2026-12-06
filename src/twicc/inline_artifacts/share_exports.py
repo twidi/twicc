@@ -21,7 +21,8 @@ import orjson
 from asgiref.sync import sync_to_async
 from django.db import transaction
 
-from twicc.core.models import SessionType, Share
+from twicc.core.models import Session, SessionType, Share
+from twicc.core.prepared_models import prepared_first
 from twicc.inline_artifacts.files import (
     MAX_INLINE_EXPORT_BYTES,
     InlineArtifactUnavailable,
@@ -128,7 +129,19 @@ def _copy_ids(state):
 
 
 def _load_share(share_id):
-    return Share.objects.select_related('session').filter(id=share_id).first()
+    """The share and its session, or ``None``: two point reads, each compiled once.
+
+    One read with ``select_related('session')`` is built and compiled at every call, which costs
+    several times the two reads.
+    """
+    share = prepared_first(Share, share_id)
+    if share is not None and share.session_id is not None:
+        session = prepared_first(Session, share.session_id)
+        if session is None:
+            # The session went between the two reads, and its shares with it.
+            return None
+        share.session = session
+    return share
 
 
 def _utcnow():

@@ -17,6 +17,8 @@ from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import LogicalTurn, ProcessRun, Project, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.providers.helpers import AgentSettings
 from tests import content_storage_helpers
+from tests.row_snapshots import built_once
+from tests.virtual_clock import VirtualClock
 
 content_row_factory = content_storage_helpers.content_row_factory
 
@@ -32,22 +34,28 @@ class Manager(BaseAgentManager):
     provider = Provider.CODEX
 
 
+def _bridge_rows():
+    project = Project.objects.create(id="completion-p", directory="/tmp/completion")
+    session = Session.objects.create(id="completion-s", project=project, provider="codex")
+    return project.id, session.id
+
+
 @pytest.fixture
 def bridge(transactional_db, monkeypatch):
     from twicc.providers import db_writer
 
     monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
     monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
-    project = Project.objects.create(id="completion-p", directory="/tmp/completion")
-    session = Session.objects.create(id="completion-s", project=project, provider="codex")
+    # The same project and session rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    project_id, session_id = built_once("completion_publication.bridge", _bridge_rows)
     now = timezone.now()
-    agent = Agent(session.id, project.id, "/tmp", AgentSettings())
+    agent = Agent(session_id, project_id, "/tmp", AgentSettings())
     agent.process_run = ProcessRun.objects.create(
-        session_id=session.id, provider="codex", started_at=now,
+        session_id=session_id, provider="codex", started_at=now,
         last_state_change_at=now, state=AgentState.ASSISTANT_TURN.value,
     )
     manager = Manager()
-    manager._agents[session.id] = agent
+    manager._agents[session_id] = agent
     manager._flush_pending_title = AsyncMock()
     manager._broadcast_info = AsyncMock()
     manager._update_session_stopped_at = AsyncMock()
@@ -1241,7 +1249,8 @@ def test_ending_before_the_session_row_is_admitted_once_the_row_exists(bridge, c
             await asyncio.gather(*tuple(agent._completion_tasks))
         return ticket
 
-    ticket = asyncio.run(scenario())
+    # The claim retry waits one second: on the virtual clock, that second passes once the row is saved.
+    ticket = VirtualClock().run(scenario())
     decision = TimelineDecision.objects.get(kind="ending")
     assert decision.status == "accepted" and decision.applied_at is not None
     assert TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).count() == 1

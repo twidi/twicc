@@ -369,19 +369,31 @@ def test_kill_switch_restores_today(fake_git, settings, name):
 
 
 def test_kill_switch_reads_env(tmp_path):
-    def read(**extra):
+    def start(name, **extra):
+        data_dir = tmp_path / name
+        data_dir.mkdir()
         environment = {key: value for key, value in os.environ.items() if not key.startswith("TWICC_")}
         environment.pop("DJANGO_SETTINGS_MODULE", None)
-        environment.update(TWICC_DATA_DIR=str(tmp_path), **extra)
-        result = subprocess.run(
+        environment.update(TWICC_DATA_DIR=str(data_dir), **extra)
+        return subprocess.Popen(
             [sys.executable, "-c", "import twicc.settings as s; print(s.GIT_ETAG_ENABLED)"],
-            env=environment, capture_output=True, text=True, timeout=60, check=True,
+            env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        return result.stdout.strip().splitlines()[-1]
 
-    assert read(TWICC_NO_GIT_ETAG="1") == "False"
-    assert read(TWICC_NO_GIT_ETAG="true") == "False"
-    assert read() == "True"
+    def read(process):
+        stdout, stderr = process.communicate(timeout=60)
+        assert process.returncode == 0, stderr
+        return stdout.strip().splitlines()[-1]
+
+    # The settings read the environment at import: one interpreter per value, started together.
+    processes = [start("one", TWICC_NO_GIT_ETAG="1"), start("true", TWICC_NO_GIT_ETAG="true"), start("unset")]
+    try:
+        assert [read(process) for process in processes] == ["False", "False", "True"]
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
 
 
 # Exception path

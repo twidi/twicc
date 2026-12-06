@@ -3,6 +3,7 @@
 import asyncio
 import os
 import secrets
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -59,10 +60,10 @@ class Browser:
 
 
 @pytest_asyncio.fixture
-async def tabs(setup, tmp_path, monkeypatch):
+async def tabs(setup, monkeypatch):
     from twicc.core.services import session_move_socket
 
-    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: setup.journals)
     browsers = [Browser(), Browser()]
     for tab in browsers:
         await tab.ws.connect()
@@ -474,15 +475,22 @@ async def test_expired_preview_and_challenge_cannot_write(setup, tabs, monkeypat
 
     s = setup
     a, _ = tabs
-    monkeypatch.setattr(session_move_socket, "CREDENTIAL_SECONDS", 0.1)
+    # A credential takes the lifetime in force when it is issued. Only the two that
+    # expire get a short one: no other step of the exchange races a deadline.
+    lifetime = partial(monkeypatch.setattr, session_move_socket, "CREDENTIAL_SECONDS")
+    lifetime(0.01)
     token = await a.preview(s.dst.pk)
-    await asyncio.sleep(0.11)
+    await asyncio.sleep(0.02)
     await a.send("start", "expired", preview_id=token, after_turn=False, receipt=secrets.token_hex(32))
     assert (await a.result())["code"] == "invalid_move"
     s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, "/wider/root")
-    await a.send("start", "op", preview_id=await a.preview(s.dst.pk), after_turn=False, receipt=secrets.token_hex(32))
+    lifetime(600)
+    token = await a.preview(s.dst.pk)
+    lifetime(0.01)
+    await a.send("start", "op", preview_id=token, after_turn=False, receipt=secrets.token_hex(32))
     challenge = (await a.result("needs_trust"))["challenge_id"]
-    await asyncio.sleep(0.11)
+    lifetime(600)
+    await asyncio.sleep(0.02)
     await a.send("start", "retry", preview_id=await a.preview(s.dst.pk), challenge_id=challenge,
                  after_turn=False, receipt=secrets.token_hex(32))
     assert (await a.result())["code"] == "invalid_challenge"

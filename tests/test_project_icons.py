@@ -296,7 +296,8 @@ def test_load_cache_reads_found_icons(tmp_path, icons_dir):
 @pytest.mark.parametrize("has_icon", [True, False])
 def test_concurrent_discoveries_of_one_repo_scan_it_once(tmp_path, icons_dir, monkeypatch, has_icon):
     import threading
-    import time
+
+    from tests.observed_lock import ObservedLock
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -304,10 +305,16 @@ def test_concurrent_discoveries_of_one_repo_scan_it_once(tmp_path, icons_dir, mo
         (repo / "favicon.png").write_bytes(_png_bytes())
     scans = []
     original = pi._discover_source
+    # Set once the other discovery waits for the lock of the scan, or scans too.
+    other_arrived = threading.Event()
+    monkeypatch.setitem(pi._repo_icon_locks, pi._repo_bucket(str(repo)), ObservedLock(other_arrived))
 
     def slow(git_root):
         scans.append(git_root)
-        time.sleep(0.05)
+        if len(scans) > 1:
+            other_arrived.set()
+        # The scan lasts until the other discovery arrived; 50 ms when no event tells it.
+        other_arrived.wait(0.05)
         return original(git_root)
 
     monkeypatch.setattr(pi, "_discover_source", slow)

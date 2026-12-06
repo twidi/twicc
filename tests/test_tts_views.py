@@ -11,12 +11,12 @@ the test instead of hanging the suite.
 
 import asyncio
 import logging
-import time
 
 import orjson
 import pytest
 from django.test import AsyncClient, AsyncRequestFactory
 
+from tests.virtual_clock import VirtualClock
 from twicc.core.enums import Provider
 from twicc.openrouter_text import OpenRouterTextError
 from twicc.paths import get_tts_config_path
@@ -158,6 +158,14 @@ def _no_adaptation_model(monkeypatch):
     monkeypatch.setattr(speech_service, "direct_text", lambda text, origin=None: None)
     yield
     assert calls == [], "A view test reached the real adaptation call"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the streams read: a scenario run with ``clock.run`` waits for no pace step in real time."""
+    clock = VirtualClock()
+    monkeypatch.setattr(streams, "time", clock)
+    return clock
 
 
 @pytest.fixture
@@ -766,7 +774,7 @@ def test_range_read_of_a_running_stream_streams_from_the_start(client, upstream)
     asyncio.run(scenario())
 
 
-def test_a_paced_read_delivers_the_audio_as_the_playback_advances(client, upstream, fast_pacing):
+def test_a_paced_read_delivers_the_audio_as_the_playback_advances(client, upstream, fast_pacing, clock):
     async def scenario():
         upstream.pump.send("set_headers", PACED_TYPE, "gen-1")
         upstream.pump.send("pace")
@@ -781,7 +789,7 @@ def test_a_paced_read_delivers_the_audio_as_the_playback_advances(client, upstre
         rest = await _within(_collect(chunks), 2.0)
         return first + rest
 
-    assert asyncio.run(scenario()) == PACED_AUDIO
+    assert clock.run(scenario()) == PACED_AUDIO
 
 
 def test_a_buffered_read_gets_the_whole_received_audio_at_once(client, upstream, fast_pacing, monkeypatch):
@@ -841,7 +849,7 @@ def _received_paced_stream(content_type: str, seconds: float) -> streams.AudioSt
     return stream
 
 
-def test_a_paced_body_keeps_the_player_ahead_and_starts_at_once(monkeypatch):
+def test_a_paced_body_keeps_the_player_ahead_and_starts_at_once(monkeypatch, clock):
     # A test scale: a 0.5 s margin, by 0.05 s steps, at 2,000 B/s, with 10 s of audio received.
     monkeypatch.setattr(streams, "PACE_MARGIN", 0.5)
     monkeypatch.setattr(streams, "PACE_STEP", 0.05)
@@ -855,11 +863,11 @@ def test_a_paced_body_keeps_the_player_ahead_and_starts_at_once(monkeypatch):
         assert len(first) >= 0.5 * rate - 1
         delivered = len(first)
         least_ahead = None
-        deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline:
+        deadline = clock.monotonic() + 1.0
+        while clock.monotonic() < deadline:
             before = delivered  # what the player holds until this chunk arrives
             chunk = await _within(anext(body), 0.2)
-            played = time.monotonic() - stream._first_audio_at
+            played = clock.monotonic() - stream._first_audio_at
             ahead = before / rate - played
             least_ahead = ahead if least_ahead is None else min(least_ahead, ahead)
             delivered += len(chunk)
@@ -868,10 +876,10 @@ def test_a_paced_body_keeps_the_player_ahead_and_starts_at_once(monkeypatch):
         # Never less than the margin minus one step ahead of the playback (30 ms of timer slack).
         assert least_ahead >= 0.5 - 0.05 - 0.03
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_paced_body_never_holds_the_event_loop():
+def test_a_paced_body_never_holds_the_event_loop(clock):
     """The real pacing (10 s margin, 0.25 s steps) of 24 kHz PCM: 48,000 B/s, one byte every 21 us.
 
     A send costs more than that (Django, uvicorn, the socket): a limit that grows
@@ -892,14 +900,12 @@ def test_a_paced_body_never_holds_the_event_loop():
         await asyncio.sleep(0.02)
         turns = 0
         sizes = []
-        started = time.monotonic()
+        started = clock.monotonic()
         body = views._audio_body(stream, 0, None)
         async for chunk in body:
             sizes.append(len(chunk))
-            send_done = time.perf_counter() + 80e-6  # the cost of one real send
-            while time.perf_counter() < send_done:
-                pass
-            if time.monotonic() - started >= 0.6:
+            clock.advance(80e-6)  # the cost of one real send
+            if clock.monotonic() - started >= 0.6:
                 break
         await body.aclose()
         other.cancel()
@@ -907,10 +913,10 @@ def test_a_paced_body_never_holds_the_event_loop():
         assert len(sizes) <= 12
         assert turns >= 30  # the other task kept running (about 60 turns in 0.6 s)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_long_body_gives_the_event_loop_a_turn_after_each_slice():
+def test_a_long_body_gives_the_event_loop_a_turn_after_each_slice(clock):
     """A body with many slices ready (a cached, complete speech) never holds the loop until its end."""
     async def scenario():
         stream = streams.AudioStream({"model": "test"})
@@ -933,17 +939,15 @@ def test_a_long_body_gives_the_event_loop_a_turn_after_each_slice():
         slices = 0
         async for _chunk in views._audio_body(stream, 0, None):
             slices += 1
-            send_done = time.perf_counter() + 0.005  # a slow send: 0.2 s for the 40 slices
-            while time.perf_counter() < send_done:
-                pass
+            clock.advance(0.005)  # a slow send: 0.2 s for the 40 slices
         other.cancel()
         assert slices == 40
         assert turns >= 5  # about 20 turns are due while the body sends
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
-def test_a_second_read_of_a_paced_stream_gets_the_deliverable_bytes_at_once(client, upstream, fast_pacing):
+def test_a_second_read_of_a_paced_stream_gets_the_deliverable_bytes_at_once(client, upstream, fast_pacing, clock):
     async def scenario():
         upstream.pump.send("set_headers", PACED_TYPE, "gen-1")
         upstream.pump.send("pace")
@@ -966,11 +970,11 @@ def test_a_second_read_of_a_paced_stream_gets_the_deliverable_bytes_at_once(clie
         rest = await _within(_collect(chunks), 2.0)
         return await first_read, received + rest
 
-    first, second = asyncio.run(scenario())
+    first, second = clock.run(scenario())
     assert first == second == PACED_AUDIO
 
 
-def test_a_later_part_failure_delivers_the_received_audio_then_cuts(client, upstream, fast_pacing):
+def test_a_later_part_failure_delivers_the_received_audio_then_cuts(client, upstream, fast_pacing, clock):
     async def scenario():
         upstream.pump.send("begin_part")
         upstream.pump.send("set_headers", PACED_TYPE, "g1")
@@ -995,7 +999,7 @@ def test_a_later_part_failure_delivers_the_received_audio_then_cuts(client, upst
                     received += chunk
         return received
 
-    assert asyncio.run(scenario()) == PACED_AUDIO
+    assert clock.run(scenario()) == PACED_AUDIO
 
 
 def test_no_reader_does_not_stop_the_upstream(client, upstream):

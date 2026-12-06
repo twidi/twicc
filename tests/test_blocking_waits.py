@@ -14,6 +14,7 @@ import asyncio
 import contextvars
 import gc
 import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ import twicc
 from twicc.blocking_waits import CODEX_WAITS, COMMAND_WAITS, DNS_WAITS, EXTERNAL_WAITS, REPLY_WAITS, WaitPool
 
 from tests.executor_helpers import WAIT_TIMEOUT, RecordingDefaultExecutor
+from tests.kept_source_scans import KeptScans
 
 
 _request_tag: contextvars.ContextVar[str] = contextvars.ContextVar("_request_tag", default="unset")
@@ -512,20 +514,45 @@ def default_executor_jobs(tree: ast.AST):
             yield node.lineno, node.func.attr   # ``loop.getaddrinfo(...)``: not ``socket.getaddrinfo(...)``
 
 
+# The called names ``default_executor_jobs`` looks for (``database_sync_to_async`` contains one).
+DEFAULT_EXECUTOR_CALL_NAMES = ("to_thread", "run_in_executor", "sync_to_async", "getaddrinfo", "getnameinfo")
+
+
+def may_run_default_executor_jobs(source: str) -> bool:
+    """False when ``default_executor_jobs`` can yield nothing for this source: it names none of the calls.
+
+    Parsing every module of TwiCC costs seconds; most of them never name one
+    of these calls. The parser reads identifiers in their NFKC form, hence the
+    same form here.
+    """
+    if not (source.isascii() or unicodedata.is_normalized("NFKC", source)):
+        source = unicodedata.normalize("NFKC", source)
+    return any(name in source for name in DEFAULT_EXECUTOR_CALL_NAMES)
+
+
 # Modules outside this rule, with the reason.
 EXEMPT_MODULES: set[str] = set()
 
 
 def test_no_long_wait_is_handed_to_the_default_executor() -> None:
     root = Path(twicc.__file__).parent
+    # The modules that name one of the calls are megabytes of source: more than a second to parse and
+    # walk. Their jobs change only with their source or with this module.
+    scans = KeptScans("default-executor-jobs", Path(__file__))
     offenders = []
     for path in sorted(root.rglob("*.py")):
         if str(path.relative_to(root)) in EXEMPT_MODULES:
             continue
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for line, job in default_executor_jobs(tree):
+        source = path.read_text()
+        if not may_run_default_executor_jobs(source):
+            continue
+        jobs = scans.result(
+            source, lambda text, path=path: list(default_executor_jobs(ast.parse(text, filename=str(path))))
+        )
+        for line, job in jobs:
             if is_long_wait(job):
                 offenders.append(f"{path.relative_to(root)}:{line}: {job}")
+    scans.keep()
     assert offenders == []
 
 
@@ -548,7 +575,9 @@ def test_no_long_wait_is_handed_to_the_default_executor() -> None:
     ("await loop.run_in_executor(executor=None, func=_do_kill)", True),
     ("await loop.run_in_executor(executor=pool, func=_do_kill)", False),
     ("await asyncio.to_thread(functools.partial(os.path.join, a), b)", False),
+    ("await asyncio.\uff54o_thread(self.thread.join, 5)", True),   # the parser reads ``to_thread``
 ])
 def test_the_source_guard_sees_qualified_targets(source, flagged) -> None:
     jobs = list(default_executor_jobs(ast.parse(source)))
     assert any(is_long_wait(job) for _line, job in jobs) is flagged
+    assert not jobs or may_run_default_executor_jobs(source)

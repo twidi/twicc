@@ -20,6 +20,37 @@ async def next_batch(changes):
     return await asyncio.wait_for(anext(changes), TIMEOUT)
 
 
+async def settled():
+    """Let every started task run up to its real wait: a change, a stop, the Rust thread.
+
+    A watcher subscribes to the shared watch, or creates its own Rust watcher, in its first step,
+    before any wait; the helper tasks it starts reach their own wait one loop turn later. A Rust
+    watcher records changes from its creation. So a few loop turns give the state a delay gives.
+    """
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def until(condition):
+    async with asyncio.timeout(TIMEOUT):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+def pending_paths(subscriber):
+    return {path for _, path in subscriber.pending}
+
+
+@pytest.fixture(autouse=True)
+def short_watch_step(monkeypatch):
+    """A batch closes after one quiet step and a stop is seen at the next step: 10 ms instead of 100.
+
+    No test relies on the length of a step. A test that needs several changes in one batch must not
+    rely on it either: a step this short can end between two writes.
+    """
+    monkeypatch.setattr(module, 'WATCH_STEP_MS', 10)
+
+
 @pytest.fixture(autouse=True)
 def no_shared_watch_left():
     yield
@@ -44,7 +75,7 @@ def test_a_declared_directory_gets_only_its_own_changes(tmp_path):
         try:
             changes = watch_directory(a)
             waiting = asyncio.ensure_future(next_batch(changes))
-            await asyncio.sleep(0.1)
+            await settled()
             (ab / 'other.txt').write_text('x')
             (a / 'mine.txt').write_text('x')
             batch = await waiting
@@ -66,7 +97,7 @@ def test_one_rust_watcher_thread_serves_every_declared_directory(tmp_path):
         try:
             streams = [watch_directory(root) for root in roots]
             waiting = [asyncio.ensure_future(next_batch(stream)) for stream in streams]
-            await asyncio.sleep(0.1)
+            await settled()
             for root in roots:
                 (root / 'f.txt').write_text('x')
             for root, task in zip(roots, waiting):
@@ -96,7 +127,7 @@ def test_an_undeclared_directory_gets_its_own_awatch(tmp_path, monkeypatch):
         try:
             changes = watch_directory(other)
             waiting = asyncio.ensure_future(next_batch(changes))
-            await asyncio.sleep(0.1)
+            await settled()
             (other / 'f.txt').write_text('x')
             assert {path for _, path in await waiting} == {str(other / 'f.txt')}
             assert own == [(other,)]
@@ -113,7 +144,7 @@ def test_without_a_shared_watch_every_directory_gets_its_own_awatch(tmp_path):
     async def scenario():
         changes = watch_directory(root)
         waiting = asyncio.ensure_future(next_batch(changes))
-        await asyncio.sleep(0.1)
+        await settled()
         (root / 'f.txt').write_text('x')
         assert {path for _, path in await waiting} == {str(root / 'f.txt')}
         await changes.aclose()
@@ -130,12 +161,15 @@ def test_the_subscriber_filter_applies_as_with_awatch(tmp_path):
             default = watch_directory(root)
             raw = watch_directory(root, watch_filter=None)
             waiting = [asyncio.ensure_future(next_batch(stream)) for stream in (default, raw)]
-            await asyncio.sleep(0.1)
+            await settled()
             (root / 'x.pyc').write_text('x')  # DefaultFilter ignores compiled Python files
             (root / 'kept.txt').write_text('x')
             default_batch, raw_batch = [await task for task in waiting]
             assert {path for _, path in default_batch} == {str(root / 'kept.txt')}
-            assert {path for _, path in raw_batch} == {str(root / 'kept.txt'), str(root / 'x.pyc')}
+            raw_paths = {path for _, path in raw_batch}
+            while str(root / 'kept.txt') not in raw_paths:  # a step ended between the two writes
+                raw_paths |= {path for _, path in await next_batch(raw)}
+            assert raw_paths == {str(root / 'kept.txt'), str(root / 'x.pyc')}
             await default.aclose()
             await raw.aclose()
         finally:
@@ -152,19 +186,19 @@ def test_batches_that_arrive_while_the_watcher_is_busy_are_merged(tmp_path):
         try:
             changes = watch_directory(root)
             waiting = asyncio.ensure_future(next_batch(changes))
-            await asyncio.sleep(0.1)
+            await settled()
             (root / 'first.txt').write_text('x')
             await waiting
             subscriber, = shared._subscribers
             assert not subscriber.ready.is_set()  # else the watcher would spin on an empty batch
             # The watcher is "busy": it does not ask for the next batch during two batches.
             (root / 'second.txt').write_text('x')
-            await asyncio.sleep(0.4)
+            await until(lambda: str(root / 'second.txt') in pending_paths(subscriber))
             (root / 'third.txt').unlink(missing_ok=True)
             (root / 'third.txt').write_text('x')
-            await asyncio.sleep(0.4)
+            await until(lambda: str(root / 'third.txt') in pending_paths(subscriber))
             subscriber, = shared._subscribers
-            assert {path for _, path in subscriber.pending} >= {str(root / 'second.txt'), str(root / 'third.txt')}
+            assert pending_paths(subscriber) >= {str(root / 'second.txt'), str(root / 'third.txt')}
             batch = await next_batch(changes)
             assert {path for _, path in batch} >= {str(root / 'second.txt'), str(root / 'third.txt')}
             await changes.aclose()
@@ -205,7 +239,7 @@ def test_the_stop_event_ends_the_iteration(tmp_path):
                     seen.append(batch)
 
             consumer = asyncio.ensure_future(consume())
-            await asyncio.sleep(0.1)
+            await settled()
             stop.set()
             await asyncio.wait_for(consumer, TIMEOUT)
             assert seen == [] and module._shared._subscribers == set()
@@ -228,7 +262,7 @@ def test_a_cancelled_watcher_sets_its_stop_event_and_leaves(tmp_path):
                     pass
 
             consumer = asyncio.ensure_future(consume())
-            await asyncio.sleep(0.1)
+            await settled()
             consumer.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await consumer
@@ -247,10 +281,11 @@ def test_after_a_shared_watch_error_every_watcher_goes_on_with_its_own_awatch(tm
     roots = dirs(tmp_path, 'a', 'b', 'c', 'd', 'e', 'f')
     original = module.awatch
     own = []
+    fail = asyncio.Event()
 
     async def failing_shared_then_real(*paths, **kwargs):
         if len(paths) > 1:  # the shared watch
-            await asyncio.sleep(0.2)
+            await fail.wait()
             raise OSError('OS file watch limit reached')
         own.append(paths)
         async for changes in original(*paths, **kwargs):
@@ -263,7 +298,11 @@ def test_after_a_shared_watch_error_every_watcher_goes_on_with_its_own_awatch(tm
         try:
             streams = {root: watch_directory(root) for root in reversed(roots)}
             waiting = {root: asyncio.ensure_future(next_batch(stream)) for root, stream in streams.items()}
-            await asyncio.sleep(0.5)  # the shared watch failed; each watcher started its own
+            await settled()  # every watcher subscribed to the shared watch
+            assert len(shared._subscribers) == len(roots)
+            fail.set()
+            # Each watcher creates its own Rust watcher in the step that records it in ``own``.
+            await until(lambda: len(own) == len(roots))
             assert not shared.running and own == [(root,) for root in roots]
             for root in roots:
                 (root / 'f.txt').write_text('x')
@@ -292,7 +331,7 @@ def test_a_start_error_leaves_every_watcher_its_own_awatch(tmp_path, monkeypatch
         monkeypatch.setattr(module, 'awatch', original)
         changes = watch_directory(root)
         waiting = asyncio.ensure_future(next_batch(changes))
-        await asyncio.sleep(0.1)
+        await settled()
         (root / 'f.txt').write_text('x')
         assert {path for _, path in await waiting} == {str(root / 'f.txt')}
         await changes.aclose()
@@ -320,7 +359,7 @@ def test_stopping_the_shared_watch_ends_its_subscribers(tmp_path):
         await start_shared_watch([root])
         changes = watch_directory(root)
         waiting = asyncio.ensure_future(next_batch(changes))
-        await asyncio.sleep(0.1)
+        await settled()
         await stop_shared_watch()
         with pytest.raises(StopAsyncIteration):
             await waiting

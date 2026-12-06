@@ -135,14 +135,17 @@ def test_every_twicc_consumer_keeps_the_connection():
 def test_the_shared_thread_connection_is_checked_periodically(monkeypatch):
     from asgiref.sync import SyncToAsync
 
-    monkeypatch.setattr(db_connections, 'SHARED_THREAD_CHECK_INTERVAL', 0.02)
+    monkeypatch.setattr(db_connections, 'SHARED_THREAD_CHECK_INTERVAL', 0.005)
     threads = []
     monkeypatch.setattr(db_connections, 'close_if_broken', lambda: threads.append(threading.get_ident()))
 
     async def scenario():
         stop = asyncio.Event()
         task = asyncio.create_task(db_connections.check_shared_thread_connection(stop))
-        await asyncio.sleep(0.15)
+        # A second check proves the period; a check that never comes again ends the wait on the deadline.
+        async with asyncio.timeout(5):
+            while len(threads) < 2:
+                await asyncio.sleep(0.001)
         stop.set()
         await asyncio.wait_for(task, 1.0)
 

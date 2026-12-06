@@ -512,7 +512,7 @@ def test_real_wiring_grants_one_background_lease_per_published_item(
         published.append(real_publish(plan, active))
         if len(published) == 2:
             # The hold is the time spent inside ``publish_repair``, measured by the sync wrapper.
-            time.sleep(0.05)
+            time.sleep(0.01)
         return published[-1]
 
     monkeypatch.setattr(coordinator, 'try_background_lease', try_background_lease)
@@ -525,7 +525,7 @@ def test_real_wiring_grants_one_background_lease_per_published_item(
     [summary] = walk_summaries(maintenance_logs)
     assert summary[:5] == ('complete', 2, 0, 1, 0)
     elapsed_ms, max_hold_ms = summary[5:]
-    assert 50 <= max_hold_ms <= elapsed_ms
+    assert 10 <= max_hold_ms <= elapsed_ms
     assert decoded(first_row) == reduced(first_text)
     assert decoded(second_row) == reduced(second_text)
     assert decoded(refused_row) == refused_text

@@ -7,7 +7,7 @@ import orjson
 import pytest
 from channels.layers import get_channel_layer
 
-from tests.statistics_helpers import drain_statistics
+from tests.statistics_threads import admitted, drain_statistics, keep_reader_threads, to_kept_thread
 from twicc.core.models import DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, Workflow
 from twicc.providers import db_writer, statistics_prepare, statistics_runtime
 from twicc.providers.statistics_queue import capture_queue
@@ -34,17 +34,15 @@ def test_guardian_deletion_does_not_block_startup_drain(monkeypatch):
     healthy = queued_roots()
     monkeypatch.setattr(statistics_runtime, 'COLLECTION_SECONDS', 0)
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
-
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
 
     async def scenario():
         consumer = statistics_runtime.StatisticsConsumer()
         consumer.start()
         try:
             async with asyncio.timeout(3):
-                while await asyncio.to_thread(StatisticsQueueEntry.objects.exists):
+                while await to_kept_thread(StatisticsQueueEntry.objects.exists):
                     await asyncio.sleep(.01)
         finally:
             await consumer.close()
@@ -105,10 +103,8 @@ def test_workflow_changed_refresh_overlays_published_agent_costs(monkeypatch, ca
     StatisticsQueueEntry.objects.create(root_session_id=root.id)
     batch = capture_queue()
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
-
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
 
     async def scenario():
         layer = get_channel_layer()

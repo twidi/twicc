@@ -9,6 +9,7 @@ import orjson
 import pytest
 from asgiref.sync import sync_to_async
 
+from tests.row_snapshots import built_once
 from twicc.core.models import (
     Peer,
     PeerMessage,
@@ -57,12 +58,31 @@ async def event(second=1, project='p', session='s', kind='assistant_message.sent
     return row
 
 
-@pytest.fixture
-def harness(monkeypatch):
+async def copies(first, count, step=0):
+    """``count`` more rows with the columns of ``first``, each ``step`` seconds after the previous one.
+
+    A test that needs hundreds of rows only reads them: the writer makes the first one, and one insert adds the
+    others. The ids follow the order of the list.
+    """
+    names = [field.attname for field in TimelineEvent._meta.concrete_fields if not field.primary_key]
+    columns = {name: getattr(first, name) for name in names}
+    rows = [TimelineEvent(**{**columns, 'occurred_at': first.occurred_at + timedelta(seconds=step * index)})
+            for index in range(1, count + 1)]
+    return await TimelineEvent.objects.abulk_create(rows)
+
+
+def build_scope_rows():
     Project.objects.create(id='p', name='Project', directory='/tmp/p')
     Project.objects.create(id='q', name='Other', directory='/tmp/q')
     Project.objects.create(id='wt', name='Worktree', worktree_of_id='p')
     Session.objects.create(id='s', project_id='p', provider='codex', title='Session')
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    # Every test starts from the same projects and session: they are built for the first one and written back
+    # for the next ones (see ``tests/row_snapshots.py``).
+    built_once('native_tts_timeline.scope_rows', build_scope_rows)
     policy = {'entry': {'id': 'voice', 'kind': 'openrouter', **FIELDS}, 'adapt': 'off', 'summary': False, 'final_only': False}
     monkeypatch.setattr(native_timeline, '_read_policy', lambda: policy.copy())
     workspaces = {'workspaces': [{'id': 'w', 'name': 'Workspace', 'projectIds': ['p']}]}
@@ -290,8 +310,7 @@ async def test_disconnection_catchup_crosses_incremental_cap_without_stopping(ha
     await h.listener.enable(activation())
     h.session.disconnect()
     # Include rows that automatic speech excludes. The feed cap applies before filtering.
-    for index in range(AFTER_ID_CAP + 1):
-        await event(index + 1, kind='turn.started')
+    await copies(await event(1, kind='turn.started'), AFTER_ID_CAP, step=1)
     await h.listener.refresh()
     state = h.session.snapshot()
     played_event_ids = [body.get('text') for body, _ in h.opened]
@@ -662,8 +681,7 @@ async def test_resume_reconciles_missed_invalidations_before_offering_pending_wo
     await event(1)
     await h.listener.enable(activation())
     h.session.disconnect()
-    for index in range(AFTER_ID_CAP + 1):
-        await event(index + 2, kind='turn.started')
+    await copies(await event(2, kind='turn.started'), AFTER_ID_CAP, step=1)
     await h.session.reconcile([], None)
     # No updates notification is delivered. The socket resume itself must catch up.
     if h.listener._refresh_task:
@@ -1164,8 +1182,7 @@ async def test_busy_short_recovery_keeps_all_eligible_messages_in_order_without_
     await h.session.apply({'protocol': 1, 'seq': 2, 'type': 'finished', 'reading_id': reading,
                            'generation': 1, 'outcome': 'complete'})
     h.session.disconnect()
-    for index in range(AFTER_ID_CAP + 1):
-        await event(2, kind='turn.started')
+    await copies(await event(2, kind='turn.started'), AFTER_ID_CAP)
     next_row = await event(3)
     last = await event(4)
     try:
@@ -1219,10 +1236,15 @@ async def final_ending(message=None, second=10, session='s'):
 
 
 async def resolve_ending(ending, message):
-    current = await Session.objects.aget(pk=ending.session_id)
+    await resolve_endings([ending], message)
+
+
+async def resolve_endings(endings, message):
+    """Make ``message`` the final message of every ending (all of one session), in one update."""
+    current = await Session.objects.aget(pk=endings[0].session_id)
     scope = {'storage_incarnation': current.storage_incarnation, 'history_epoch': current.history_epoch}
     await TimelineEvent.objects.filter(pk=message.id).aupdate(actor='agent', data={**message.data, **scope})
-    await TimelineEvent.objects.filter(pk=ending.id).aupdate(data={'final_message': {
+    await TimelineEvent.objects.filter(pk__in=[ending.id for ending in endings]).aupdate(data={'final_message': {
         'state': 'ready', 'event_id': message.id, **scope}})
 
 
@@ -1484,12 +1506,11 @@ async def test_final_replacement_scans_only_new_metadata_and_batches_exact_looku
     h.policy['final_only'] = True
     await h.listener.enable(activation())
     recovery = h.session.listening.copy()
-    for index in range(AFTER_ID_CAP + 1):
-        await event(1, text='Ignored progress')
+    await copies(await event(1, text='Ignored progress'), AFTER_ID_CAP)
     exact = await event(-2)
-    waiting = [await final_ending(second=10) for _ in range(101)]
-    for ending in waiting:
-        await resolve_ending(ending, exact)
+    first = await final_ending(second=10)
+    waiting = [first, *await copies(first, 100)]
+    await resolve_endings(waiting, exact)
     original = native_timeline.resolve_final_messages
     batches = []
     def resolve(ids, **kwargs):
@@ -2220,7 +2241,8 @@ async def test_peer_facts_are_read_in_bounded_batches(harness, peer, monkeypatch
         return real(event_ids)
 
     monkeypatch.setattr(native_timeline, 'peer_speech_facts', counting)
-    rows = [await peer_row('peer.accepted', 1 + index / 1000) for index in range(501)]
+    first = await peer_row('peer.accepted', 1)
+    rows = [first, *await copies(first, 500, step=0.001)]
     await h.listener.enable(activation())
     # The first refresh reads them in two batches; a late timeline signal may add refreshes of its own.
     assert calls[:2] == [500, 1] and max(calls) == 500

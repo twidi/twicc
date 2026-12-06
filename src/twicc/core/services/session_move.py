@@ -40,6 +40,9 @@ from twicc.trust import ProjectTrustRow, TrustResolution, effective_trust, load_
 
 logger = logging.getLogger(__name__)
 OBSERVATION_SECONDS = 10
+# The part of the observation window that waits for the watcher's own event; the move processes the
+# destination file itself within the rest.
+WATCHER_SHARE = 0.5
 CONTROL_SECONDS = 45
 RESULT_SECONDS = 600
 
@@ -394,13 +397,13 @@ async def _observe(target, witness=None):
         return True
     if witness:
         try:
-            async with asyncio.timeout(OBSERVATION_SECONDS / 2):
+            async with asyncio.timeout(OBSERVATION_SECONDS * WATCHER_SHARE):
                 await witness.observed.wait()
         except TimeoutError:
             pass
     if not await destination.aexists():
         try:
-            async with asyncio.timeout(OBSERVATION_SECONDS / 2):
+            async with asyncio.timeout(OBSERVATION_SECONDS * (1 - WATCHER_SHARE)):
                 await _process_verified_file(target)
         except (TimeoutError, OSError):
             pass

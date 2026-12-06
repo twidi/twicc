@@ -11,6 +11,10 @@ import pytest
 from django.db import connection, connections
 
 from tests.db_write_helpers import use_database_file
+from tests.test_background_compute_recovery import keep_recovery_threads
+from tests.unsynced_sqlite import (
+    close_poll_readers, copy_as_wal_file, unsynced_connect, unsynced_django_connections,
+)
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem
 from twicc.core.content_storage import extraction
@@ -18,7 +22,17 @@ from twicc.paths import path_to_project_id
 from twicc.providers import db_writer, compute_executor
 from twicc.providers.compute_work import ComputeWorkState
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures('kept_wal_threads')]
+
+
+@pytest.fixture
+def kept_wal_threads(request, monkeypatch):
+    """Run the writer workers of a ``wal_runtime`` test on threads kept for the run.
+
+    Not part of ``wal_runtime``: a module asks for it, so a test about the life of these threads can do without.
+    """
+    if 'wal_runtime' in request.fixturenames:
+        keep_recovery_threads(monkeypatch, request.getfixturevalue('wal_runtime')[1])
 
 
 @pytest.fixture
@@ -29,10 +43,7 @@ def wal_runtime(tmp_path, monkeypatch, small_compute_pages):
     SessionItem.objects.bulk_create([SessionItem(session=session, line_num=n, content=f'legacy {n}')
                                     for n in range(1, session.last_line + 1)])
     path = tmp_path / 'continuation.sqlite3'
-    destination = sqlite3.connect(path)
-    connection.connection.backup(destination)
-    destination.execute('PRAGMA journal_mode=WAL')
-    destination.close()
+    copy_as_wal_file(connection.connection, path)
 
     def configure(function, args, kwargs):
         use_database_file(path)
@@ -58,7 +69,11 @@ def wal_runtime(tmp_path, monkeypatch, small_compute_pages):
 
     monkeypatch.setattr(db_writer, 'broadcast_session_updated', no_broadcast)
     monkeypatch.setattr(db_writer, 'broadcast_startup_progress', no_broadcast)
-    return session, path
+    try:
+        with unsynced_django_connections():
+            yield session, path
+    finally:
+        close_poll_readers()
 
 
 def result_message(session, run_id):
@@ -79,7 +94,7 @@ def test_compute_initialization_survives_uncoordinated_auth_write(wal_runtime, i
     """A login must not invalidate initialization's read snapshot before its first write."""
     session, path = wal_runtime
     if identity == 'legacy':
-        with closing(sqlite3.connect(path)) as database, database:
+        with closing(unsynced_connect(path)) as database, database:
             database.execute('UPDATE core_session SET storage_incarnation = NULL WHERE id = ?', (session.id,))
     target_id = 'missing' if identity == 'missing' else session.id
 
@@ -191,7 +206,7 @@ def test_blocked_preparation_leaves_foreground_worker_available(wal_runtime, mon
         assert applied.get_nowait() == db_writer.ComputeApplied(session.id, 'applied', run_id=run_id)
         assert applied.empty()
         assert done.result() == 0
-        with sqlite3.connect(path) as db:
+        with unsynced_connect(path) as db:
             assert db.execute('SELECT title, pinned, compute_version FROM core_session WHERE id=?', (session.id,)).fetchone() == ('queued', 'always', 123)
     asyncio.run(scenario())
 
@@ -320,7 +335,7 @@ def test_partial_storage_survives_terminal_without_final_version(wal_runtime, mo
         assert signal.error == ('final rollback' if terminal == 'failed' else None)
         assert applied.empty()
         assert not maintenance._promotion_deferrals
-        with sqlite3.connect(path) as db:
+        with unsynced_connect(path) as db:
             assert db.execute('SELECT compute_version FROM core_session WHERE id=?', (session.id,)).fetchone()[0] != 123
             count = db.execute('SELECT COUNT(*) FROM core_sessionitem WHERE session_id=? AND current_content_id IS NOT NULL', (session.id,)).fetchone()[0]
             assert 0 < count <= session.last_line
@@ -395,7 +410,7 @@ def test_repeated_cancel_during_final_publication_drains_actual_outcome(wal_runt
         assert ack.error == (None if commit else 'Compute application cancelled')
         assert applied.empty()
         assert not maintenance._promotion_deferrals
-        with sqlite3.connect(path) as db:
+        with unsynced_connect(path) as db:
             version = db.execute('SELECT compute_version FROM core_session WHERE id=?', (session.id,)).fetchone()[0]
             assert (version == 123) == commit
     asyncio.run(scenario())
@@ -773,7 +788,7 @@ def test_hot_compute_reuses_compressed_row_with_original_null(wal_runtime, conte
             db_writer.get_subprocess_queue().put({'type': 'done', 'provider': 'codex', 'run_id': run_id})
             assert await asyncio.wait_for(done, 3) == 0
             assert applied.get_nowait().outcome == 'applied'
-            with sqlite3.connect(path) as db:
+            with unsynced_connect(path) as db:
                 assert db.execute('SELECT current_content_id, original_content_id, content FROM core_sessionitem WHERE session_id=? AND line_num=1', (session.id,)).fetchone() == (content_id, None, '')
                 row = db.execute('SELECT codec, payload, session_ids FROM core_sessionitemcontent WHERE id=?', (content_id,)).fetchone()
                 assert row[:2] == ('plain', b'legacy 1')
@@ -852,7 +867,7 @@ def test_abandonment_between_grant_and_drive_prevents_final_publication(wal_runt
         try:
             assert await asyncio.wait_for(done, 3) == 0
             assert applied.empty()
-            with sqlite3.connect(path) as db:
+            with unsynced_connect(path) as db:
                 assert db.execute('SELECT compute_version FROM core_session WHERE id=?', (session.id,)).fetchone()[0] != 123
         finally:
             await db_writer.stop_db_writer()
@@ -1156,7 +1171,7 @@ def test_compute_diagnostics_accumulate_denied_combined_grant_wait(wal_runtime):
                 lock.release()
             await db_writer.stop_db_writer()
     asyncio.run(scenario())
-    with sqlite3.connect(path) as database:
+    with unsynced_connect(path) as database:
         assert database.execute('SELECT title FROM core_session WHERE id = ?', [session.id]).fetchone() == (
             'diagnostic grant',)
 
@@ -1232,7 +1247,7 @@ def test_terminal_diagnostics_settle_denied_grant_once(wal_runtime, monkeypatch,
             if 'Compute application timings:' in record.getMessage()]
     assert len(rows) == 1
     assert 'grant_wait_ms=250.0' in rows[0]
-    with sqlite3.connect(path) as database:
+    with unsynced_connect(path) as database:
         assert database.execute('SELECT compute_version FROM core_session WHERE id=?', (session.id,)).fetchone() == (None,)
 
 
@@ -1286,7 +1301,7 @@ def test_private_fact_preparation_preserves_outdated_history_and_drains_worker(w
     from django.test.utils import CaptureQueriesContext
     session, path = wal_runtime
     current = get_provider_helpers(session.provider).current_compute_version
-    with sqlite3.connect(path) as database:
+    with unsynced_connect(path) as database:
         database.execute('INSERT INTO core_sessionhistoryfact(session_id,line_num,kind,key,data) VALUES (?,?,?,?,?)',
                          (session.id, 1, 'tool_call', 'old', '{"old":true}'))
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -1340,7 +1355,7 @@ def test_private_fact_preparation_preserves_outdated_history_and_drains_worker(w
             pending = captured['pending']
             assert db_writer._pending_compute is pending
             assert not db_writer.get_write_coordinator().demands
-            with sqlite3.connect(path) as database:
+            with unsynced_connect(path) as database:
                 assert database.execute('SELECT key,data FROM core_sessionhistoryfact').fetchall() == [
                     ('old', '{"old":true}'),
                 ]
@@ -1381,7 +1396,7 @@ def test_private_fact_preparation_preserves_outdated_history_and_drains_worker(w
                 # Preparation contains only TEMP mutations, never a main fact DELETE/INSERT.
                 assert not any(sql.upper().startswith(('DELETE', 'INSERT')) and
                                'core_sessionhistoryfact' in sql for sql in captured['queries'])
-            with sqlite3.connect(path) as database:
+            with unsynced_connect(path) as database:
                 expected = [] if terminal == 'publication_failure' else [
                     ('old' if terminal in {'invalid', 'superseded', 'cancel', 'abandon'} else 'new',),
                 ]
@@ -1400,7 +1415,7 @@ def test_private_fact_preparation_preserves_outdated_history_and_drains_worker(w
 def test_final_activity_tightening_retains_application_until_bounded_revalidation(wal_runtime, monkeypatch):
     """A stricter final policy resumes phases without a terminal notification or source release."""
     session, path = wal_runtime
-    with closing(sqlite3.connect(path)) as database, database:
+    with closing(unsynced_connect(path)) as database, database:
         database.execute("UPDATE core_session SET archived = 1, created_at = '2020-01-01 00:00:00' WHERE id = ?",
                          [session.id])
     active, restarts, validation_states = set(), [], []
@@ -1450,6 +1465,6 @@ def test_final_activity_tightening_retains_application_until_bounded_revalidatio
     assert len(validation_states) == 2
     assert not validation_states[0].requires_plaintext
     assert validation_states[1].requires_plaintext and validation_states[1].complete
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         assert database.execute('SELECT compute_version, content_storage_version FROM core_session WHERE id = ?',
                                 [session.id]).fetchone() == (123, 1)

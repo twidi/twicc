@@ -35,7 +35,7 @@ def test_a_signal_ends_the_wait_without_any_task(signal):
         trigger = {"event": event.set, "queue": lambda: queue.put_nowait("item"),
                    "future": lambda: future.set_result(None)}[signal]
         start = loop.time()
-        loop.call_later(0.01, trigger)
+        loop.call_later(0.001, trigger)
         await wait_any((event, queue, future), timeout=5)
         assert loop.time() - start < 4
         assert event._watchers == [] and queue._watchers == []
@@ -49,7 +49,7 @@ def test_a_signal_ends_the_wait_without_any_task(signal):
 def test_the_wait_takes_no_item_from_a_queue():
     async def main():
         queue = WakeQueue()
-        asyncio.get_running_loop().call_later(0.01, lambda: (queue.put_nowait(1), queue.put_nowait(2)))
+        asyncio.get_running_loop().call_later(0.001, lambda: (queue.put_nowait(1), queue.put_nowait(2)))
         await wait_any((queue,))
         await queue.put(3)  # ``put`` goes through ``put_nowait``.
         return [queue.get_nowait() for _ in range(queue.qsize())]
@@ -87,7 +87,7 @@ def test_a_ready_signal_returns_after_one_loop_pass():
 def test_a_plain_event_still_works_with_its_own_task():
     async def main():
         event = asyncio.Event()
-        asyncio.get_running_loop().call_later(0.01, event.set)
+        asyncio.get_running_loop().call_later(0.001, event.set)
         await wait_any((event, WakeEvent()), timeout=5)
         return event.is_set()
 

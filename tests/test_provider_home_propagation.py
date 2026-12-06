@@ -177,30 +177,29 @@ def test_registry_purge_drops_the_openrouter_key():
     assert "TWICC_OPENROUTER_API_KEY" not in env
 
 
-def test_cli_package_loads_the_env_before_any_command_module():
-    """``cli/__init__.py`` calls ``ensure_env_loaded()`` before importing ``twicc.cli.*``."""
-    import twicc.cli as cli_package
+def test_package_loads_the_env_before_any_other_module():
+    """``twicc/__init__.py`` loads the ``.env`` and imports no other TwiCC module.
 
-    tree = ast.parse(Path(cli_package.__file__).read_text())
-    load_index = first_cli_import_index = None
-    for index, node in enumerate(tree.body):
-        if (
-            load_index is None
-            and isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Call)
-            and getattr(node.value.func, "id", None) == "ensure_env_loaded"
-        ):
-            load_index = index
-        if (
-            first_cli_import_index is None
-            and isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("twicc.cli")
-        ):
-            first_cli_import_index = index
-    assert load_index is not None
-    assert first_cli_import_index is not None
-    assert load_index < first_cli_import_index
+    Every ``twicc`` import runs it first, so no module reads the environment before the load. Its
+    only TwiCC import is the loader itself: the command line (``twicc.cli``) loads on first use of
+    ``main``, never at package import.
+    """
+    import twicc
+
+    tree = ast.parse(Path(twicc.__file__).read_text())
+    imported = [
+        alias.name if isinstance(node, ast.Import) else node.module
+        for node in tree.body if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in (node.names if isinstance(node, ast.Import) else node.names[:1])
+    ]
+    assert imported == ["os", "twicc.paths"]
+    assert any(
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", None) == "ensure_env_loaded"
+        for node in tree.body
+    )
+    assert twicc.main.__module__ == "twicc.cli"
 
 
 def _load_devctl():

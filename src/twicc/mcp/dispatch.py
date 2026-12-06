@@ -1,8 +1,11 @@
 """Prepare ordinary MCP commands without invoking them or importing the catalog."""
 from copy import deepcopy
+from functools import lru_cache
 from typing import NamedTuple
 
-import jsonschema
+from jsonschema.exceptions import best_match
+from jsonschema.validators import validator_for
+import orjson
 
 from twicc.rpc.generator import CommandSpec
 
@@ -15,6 +18,18 @@ class PreparedTool(NamedTuple):
     name: str
     spec: CommandSpec
     arguments: dict
+
+
+@lru_cache(maxsize=512)
+def schema_validator(name: str, schema_bytes: bytes):
+    """The validator of a tool's schema, checked against its metaschema once.
+
+    The schema bytes are part of the key: an injected registry never reuses a stale validator.
+    """
+    schema = orjson.loads(schema_bytes)
+    cls = validator_for(schema)
+    cls.check_schema(schema)
+    return cls(schema)
 
 
 def check_caller_arguments(name: str, arguments: dict, *, external: bool) -> None:
@@ -37,6 +52,9 @@ def prepare_tool(name: str, arguments: dict, *, registry: dict[str, CommandSpec]
     spec = registry.get(name)
     if spec is None:
         raise UnknownToolError(name)
-    jsonschema.validate(instance=arguments, schema=spec.validation_schema)
+    # ``jsonschema.validate``, with the schema checked once per schema instead of at each call.
+    error = best_match(schema_validator(name, orjson.dumps(spec.validation_schema)).iter_errors(arguments))
+    if error is not None:
+        raise error
     check_caller_arguments(name, arguments, external=external)
     return PreparedTool(name, spec, deepcopy(arguments))

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import orjson
 import pytest
-from jsonschema import validate
 
+from tests.json_schema_helpers import validate_json
 from twicc.mcp.events.catalog import MAX_BODY_BYTES, PAYLOAD_SCHEMA, event_id
 from twicc.mcp.events.delivery import build_occurrence, fit_body
 
@@ -32,7 +32,7 @@ def occurrence(outcome="replied", *, text="answer", line=7, numbering=2, last_li
 def test_exact_data_schema_and_text_presence(outcome, text, line):
     event = occurrence(outcome, text=text, line=line)
     data = event["data"]
-    validate(data, PAYLOAD_SCHEMA)
+    validate_json(data, PAYLOAD_SCHEMA)
     assert data["session_id"] == "session-a"
     assert data["session_title"] is None
     assert data["reply"] == {"outcome": outcome, "line_num": line,
@@ -55,7 +55,7 @@ def test_an_auto_deniable_request_carries_its_deadline():
              "since_line_num": 3, "waited_seconds": 1.0}
     event = build_occurrence("sub_a", "session-a", None, reply, numbering=2, last_line=8,
                              tick_started_at=TICK, pending_request=armed)
-    validate(event["data"], PAYLOAD_SCHEMA)
+    validate_json(event["data"], PAYLOAD_SCHEMA)
     assert event["data"]["auto_deny_at"] == (TICK + timedelta(seconds=60)).isoformat()
     assert event["data"]["auto_action"] == "deny"
 
@@ -67,7 +67,7 @@ def test_an_auto_approvable_request_carries_its_action():
              "since_line_num": 3, "waited_seconds": 1.0}
     event = build_occurrence("sub_a", "session-a", None, reply, numbering=2, last_line=8,
                              tick_started_at=TICK, pending_request=armed)
-    validate(event["data"], PAYLOAD_SCHEMA)
+    validate_json(event["data"], PAYLOAD_SCHEMA)
     assert event["data"]["auto_action"] == "approve"
 
 
@@ -136,7 +136,7 @@ def test_exact_limit_does_not_add_truncation_marker():
 
 
 def test_wait_failed_is_valid_against_the_advertised_schema():
-    validate(occurrence("wait_failed", text=None, line=None)["data"], PAYLOAD_SCHEMA)
+    validate_json(occurrence("wait_failed", text=None, line=None)["data"], PAYLOAD_SCHEMA)
 
 
 def test_webhook_exposes_the_request_identity():

@@ -13,10 +13,18 @@ from twicc.core.enums import Provider
 from twicc.paths import path_to_project_id
 from twicc.providers import background_compute_task as background, db_writer
 from twicc.providers.codex import background_compute as codex
-from tests.test_background_compute_recovery import RecoveryCompute, versions
+from tests.test_background_compute_recovery import RecoveryCompute, keep_recovery_threads, versions
 from tests.test_compute_age_selection import clone_session, update_sources
+from tests.unsynced_sqlite import unsynced_connect
 
 pytest_plugins = ['tests.test_background_compute_recovery']
+
+
+@pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
 
 PROJECT_DIRECTORY = '/isolated-test-directory'
 
@@ -118,8 +126,7 @@ def test_persistent_run_flushes_projects_without_duplicate_progress(recovery_run
         clone_session(path, f'eligible-{number}', now - 50 - number)
     if provider == Provider.CODEX:
         from contextlib import closing
-        import sqlite3
-        with closing(sqlite3.connect(path)) as database:
+        with closing(unsynced_connect(path)) as database:
             database.execute("UPDATE core_session SET provider='codex'")
             database.commit()
         monkeypatch.setattr(codex, 'sync_to_async', background.sync_to_async)
@@ -325,7 +332,6 @@ def test_interruption_fences_and_drains_normal_completion(recovery_runtime, proj
 @pytest.mark.django_db(transaction=True)
 def test_source_outdated_during_graceful_drain_returns_to_selection(recovery_runtime, project_notifications, monkeypatch):
     from contextlib import closing
-    import sqlite3
     path, progress = recovery_runtime
     now = time.time()
     reached, release = asyncio.Event(), asyncio.Event()
@@ -346,7 +352,7 @@ def test_source_outdated_during_graceful_drain_returns_to_selection(recovery_run
             await asyncio.wait_for(reached.wait(), 4)
             await asyncio.sleep(.15)
             old_run = ctx.run_id
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 database.execute("UPDATE core_session SET compute_version=NULL, mtime=? WHERE id='healthy'", (now + 1000,))
                 database.commit()
             release.set()
@@ -376,7 +382,6 @@ def test_source_outdated_during_graceful_drain_returns_to_selection(recovery_run
 @pytest.mark.django_db(transaction=True)
 def test_progress_failure_does_not_mark_a_replacement_run_complete(recovery_runtime, project_notifications, monkeypatch):
     from contextlib import closing
-    import sqlite3
     path, _ = recovery_runtime
     reached, release = asyncio.Event(), asyncio.Event()
     notifications = 0
@@ -386,7 +391,7 @@ def test_progress_failure_does_not_mark_a_replacement_run_complete(recovery_runt
         nonlocal failed
         if kwargs.get('completed') and not failed:
             failed = True
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 database.execute("UPDATE core_session SET compute_version=NULL WHERE id='healthy'")
                 database.commit()
             raise RuntimeError('one final progress publication failure')

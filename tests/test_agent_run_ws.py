@@ -16,6 +16,7 @@ from twicc.core.agent_runs import interaction_payloads, late_tree_rule_payloads
 from twicc.core.models import AgentInteraction, AgentLink, Session
 from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
 
+from tests.statistics_threads import keep_writer_threads
 from tests.test_agent_run_stop_step import (
     Watched,
     _claude_tree,
@@ -46,6 +47,12 @@ PAYLOAD_KEYS = {
     "root_session_id", "owner_session_id", "agent_session_id", "tool_use_id", "tool_use_line_num", "kind",
     "opens_run", "started_at",
 }
+
+
+@pytest.fixture(autouse=True)
+def kept_compute_worker(monkeypatch):
+    """The compute worker each test starts keeps its connection and its compiled queries."""
+    keep_writer_threads(monkeypatch)
 
 
 @pytest.fixture

@@ -563,11 +563,14 @@ def apply_claude_observations_locked(records: tuple[TitleObservation, ...]) -> t
         return ()
     records = _current_observations(_restore_observations(records))
     coordinator = get_title_coordinator()
-    managed = tuple(r for r in records if coordinator.tracks_observations(r.target_session_id) and r.cursor.source_session_id == r.target_session_id)
-    unmanaged = {}
+    # One decision per record: a search of each record among the managed ones is quadratic.
+    managed, unmanaged = [], {}
     for record in records:
-        if record not in managed and not coordinator.manages(record.target_session_id) and record.kind == 'title':
+        if coordinator.tracks_observations(record.target_session_id) and record.cursor.source_session_id == record.target_session_id:
+            managed.append(record)
+        elif not coordinator.manages(record.target_session_id) and record.kind == 'title':
             unmanaged[record.target_session_id] = record.title
+    managed = tuple(managed)
     changed = []
     for sid, title in unmanaged.items():
         if BaseSessionCompute._write_provider_title(sid, title):

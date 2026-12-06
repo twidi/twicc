@@ -68,24 +68,31 @@ def recorded_reconciles(coordinator):
     return seen, changed
 
 
+# How often a wait looks at its condition, and for how long: only the first one is a wait a test pays.
+POLL_SECONDS = 0.001
+POLL_DEADLINE_SECONDS = 5
+
+
 async def wait_idle(coordinator):
-    for _ in range(500):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + POLL_DEADLINE_SECONDS
+    while True:
         if (not coordinator._wake.is_set() and not coordinator._pending and not coordinator._active_paths
                 and not coordinator._sweep):
             # One more turn lets the worker reach its wait.
             await asyncio.sleep(0.01)
             if not coordinator._wake.is_set() and not coordinator._pending:
                 return
-        await asyncio.sleep(0.01)
-    raise AssertionError('coordinator never became idle')
+        assert loop.time() < deadline, 'coordinator never became idle'
+        await asyncio.sleep(POLL_SECONDS)
 
 
 async def wait_for(predicate):
-    for _ in range(500):
-        if predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError('condition never became true')
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + POLL_DEADLINE_SECONDS
+    while not predicate():
+        assert loop.time() < deadline, 'condition never became true'
+        await asyncio.sleep(POLL_SECONDS)
 
 
 def queues(coordinator, session_id):
@@ -271,7 +278,7 @@ def test_periodic_reload_honours_out_of_band_rows(case, monkeypatch, share_reads
             id='shr_outband', token='o' * 64, kind='session', session=case, options={'mode': 'live'})
         assert not queues(coordinator, case.id)
         reloads = counted_reloads(coordinator)
-        coordinator.RELOAD_INTERVAL = 0.05
+        coordinator.RELOAD_INTERVAL = 0.005
         coordinator._next_reload = asyncio.get_running_loop().time()
         coordinator._wake.set()
         await asyncio.wait_for(changed.wait(), 5)
@@ -407,7 +414,7 @@ def test_read_only_broadcast_with_stale_row_keeps_newer_registration(case, monke
             stop = asyncio.Event()
             flush = asyncio.create_task(view_tracking.start_share_view_flush_task(stop))
             await wait_for(lambda: not view_tracking._pending)
-            await asyncio.sleep(0.05)
+            # The task ends after the pass that took the views: its write and its broadcast are done.
             stop.set()
             await flush
             assert (await sync_to_async(Share.objects.get)(id=snapshot.id)).view_count == 1

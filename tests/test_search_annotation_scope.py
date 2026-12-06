@@ -11,33 +11,48 @@ from __future__ import annotations
 import pytest
 from django.utils import timezone
 
+from tests.search_index_templates import open_committed_index
 from twicc import search as search_mod
 from twicc.cli._annotation_filters import parse_annotation_filter
 from twicc.core.models import Project, Session, SessionType
 
-
-@pytest.fixture
-def index(tmp_path, monkeypatch, db):
-    from twicc import paths
-
-    # ``init_search_index`` imports it from ``twicc.paths`` at call time.
-    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
-    search_mod.init_search_index()
-    try:
-        yield
-    finally:
-        search_mod.shutdown_search_index()
+PROJECT_ID = "-tmp-twicc-annscope"
 
 
-@pytest.fixture
-def corpus(index, db):
-    """Ten sessions, three of them annotated, one indexed message each."""
-    project = Project.objects.create(
-        id="-tmp-twicc-annscope", directory="/tmp/twicc-annscope",
-    )
+@pytest.fixture(scope="module")
+def index_templates(tmp_path_factory):
+    """Where the committed index of the corpus is kept (see ``open_committed_index``)."""
+    return tmp_path_factory.mktemp("search-index-templates")
+
+
+def index_corpus_documents():
     now = timezone.now()
     for i in range(10):
-        session = Session.objects.create(
+        search_mod.index_document(
+            session_id=f"ann-{i}",
+            project_id=PROJECT_ID,
+            line_num=1,
+            body="pagination envelope",
+            from_role="user",
+            timestamp=now,
+            archived=False,
+        )
+    search_mod.commit()
+
+
+@pytest.fixture
+def corpus(tmp_path, monkeypatch, index_templates, db):
+    """Ten sessions, three of them annotated, one indexed message each.
+
+    Every test searches the same committed documents: they are indexed and
+    committed once for the module, and each test opens its own copy of that index.
+    """
+    from twicc import paths
+
+    project = Project.objects.create(id=PROJECT_ID, directory="/tmp/twicc-annscope")
+    now = timezone.now()
+    Session.objects.bulk_create(
+        Session(
             id=f"ann-{i}",
             project=project,
             provider="claude_code",
@@ -47,17 +62,15 @@ def corpus(index, db):
             user_message_count=1,
             annotations={"role": "worker"} if i < 3 else {},
         )
-        search_mod.index_document(
-            session_id=session.id,
-            project_id=project.id,
-            line_num=1,
-            body="pagination envelope",
-            from_role="user",
-            timestamp=now,
-            archived=False,
-        )
-    search_mod.commit()
-    return project
+        for i in range(10)
+    )
+    # ``init_search_index`` imports it from ``twicc.paths`` at call time.
+    monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+    try:
+        open_committed_index(index_templates, "corpus", index_corpus_documents)
+        yield project
+    finally:
+        search_mod.shutdown_search_index()
 
 
 def run(spec, **kwargs):

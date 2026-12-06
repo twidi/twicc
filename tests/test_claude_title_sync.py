@@ -191,24 +191,30 @@ def test_savepoint_rollback_restores_overlay(sync):
         stage.commit()
 
 
+# The bound holds 128 records: the commands overflow it seven times in the replay,
+# and the last window stays open.
+DISTINCT_COMMANDS = 1000
+
+
 def test_distinct_command_overflow_is_bounded(sync):
+    last = 10 + DISTINCT_COMMANDS
     with sync.staged_state() as stage:
         decision = setup(sync)
-        records = tuple(command(n, str(n)) for n in range(11, 10011))
+        records = tuple(command(n, str(n)) for n in range(11, last + 1))
         result = sync.observe(records)
         assert result.replay
         assert result.replay[0].start == c(11)
-        assert result.replay[0].upper == c(10010)
+        assert result.replay[0].upper == c(last)
         assert sync.unresolved_evidence_count("s") <= 128
         stage.commit()
     with sync.staged_state() as stage:
-        sync.acknowledge(decision, success=True, boundary=c(10010))
+        sync.acknowledge(decision, success=True, boundary=c(last))
         for offset in range(0, len(records), 128):
             sync.observe(records[offset:offset + 128])
             assert sync.unresolved_evidence_count("s") <= 128
-        result = sync.observe((title(10011, "B"), title(10012, "manual")))
+        result = sync.observe((title(last + 1, "B"), title(last + 2, "manual")))
         assert result.confirmed == (decision.token,)
-        assert result.apply == (title(10012, "manual"),)
+        assert result.apply == (title(last + 2, "manual"),)
         stage.commit()
 
 

@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import contextmanager
+from unittest.mock import patch
 
 import pytest
 from django.db import (
@@ -18,6 +19,7 @@ from django.db import (
 from django.db.migrations import AddConstraint, AddField, CreateModel, Migration, RemoveConstraint, RunPython, RunSQL
 from django.db.migrations.operations.base import Operation
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.state import ModelState, ProjectState
 from django.test.utils import isolate_apps
 
@@ -34,21 +36,36 @@ def disposable_config(path):
     return config
 
 
+@pytest.fixture(scope="module")
+def seeded_database(tmp_path_factory, django_db_blocker):
+    """The content of the database file each test starts from: two tables, one row in each.
+
+    Built once, through the backend under test: each of the four statements commits to the file.
+    """
+    path = tmp_path_factory.mktemp("migration-scope") / "seeded.sqlite3"
+    db = DatabaseWrapper(disposable_config(path), "migration_scope_seed")
+    with django_db_blocker.unblock():
+        db.ensure_connection()
+        with db.cursor() as cursor:
+            cursor.execute("CREATE TABLE parent (id integer PRIMARY KEY, label text, code text UNIQUE)")
+            cursor.execute(
+                "CREATE TABLE child (id integer PRIMARY KEY, parent_id integer REFERENCES parent(id), label text)"
+            )
+            cursor.execute("INSERT INTO parent VALUES (1, 'parent', 'a')")
+            cursor.execute("INSERT INTO child VALUES (1, 1, 'child')")
+        db.close()
+    return path.read_bytes()
+
+
 @pytest.fixture
-def connection(tmp_path, django_db_blocker):
+def connection(tmp_path, django_db_blocker, seeded_database):
     alias = "migration_scope"
-    config = disposable_config(tmp_path / "disposable.sqlite3")
-    db = DatabaseWrapper(config, alias)
+    path = tmp_path / "disposable.sqlite3"
+    path.write_bytes(seeded_database)
+    db = DatabaseWrapper(disposable_config(path), alias)
     setattr(connections._connections, alias, db)
     django_db_blocker.unblock()
     db.ensure_connection()
-    with db.cursor() as cursor:
-        cursor.execute("CREATE TABLE parent (id integer PRIMARY KEY, label text, code text UNIQUE)")
-        cursor.execute(
-            "CREATE TABLE child (id integer PRIMARY KEY, parent_id integer REFERENCES parent(id), label text)"
-        )
-        cursor.execute("INSERT INTO parent VALUES (1, 'parent', 'a')")
-        cursor.execute("INSERT INTO child VALUES (1, 1, 'child')")
     yield db
     db.close()
     delattr(connections._connections, alias)
@@ -76,6 +93,29 @@ def assert_restored(db):
     # Observer ownership must be gone: temp writes work outside the context.
     db.connection.execute("CREATE TEMP TABLE cleanup_probe (id integer)")
     db.connection.execute("DROP TABLE cleanup_probe")
+
+
+_project_graph = {}
+
+
+def scope_executor(connection):
+    """Return an executor for a migration the test builds itself.
+
+    The first loader reads the project's migrations and builds their graph.
+    Each later loader takes that result: no test of this module changes it,
+    and a database without a migration table adds no applied migration to it.
+    """
+    build_graph = MigrationLoader.build_graph
+
+    def take_project_graph(loader):
+        if not _project_graph:
+            build_graph(loader)
+            _project_graph.update({name: value for name, value in vars(loader).items() if name != "connection"})
+        vars(loader).update(_project_graph)
+
+    assert "django_migrations" not in connection.introspection.table_names()
+    with patch.object(MigrationLoader, "build_graph", take_project_graph):
+        return MigrationExecutor(connection)
 
 
 def migration(operation):
@@ -124,7 +164,7 @@ def test_executor_ordinary_writes_skip_checks_and_record_migration(connection, k
             apps.get_model("scope_app", "Child").objects.using(editor.connection.alias).update(label="changed")
 
         operation = RunPython(write, write)
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(operation)
     if backward:
@@ -208,7 +248,7 @@ def test_unique_rebuild_duplicate_values_abort_and_restore_original_schema(conne
 @pytest.mark.parametrize("sql", ["UPDATE child SET parent_id = 99", "DELETE FROM parent", "UPDATE parent SET id = 99"])
 @pytest.mark.parametrize("backward", [False, True])
 def test_executor_invalid_writes_rollback_before_record_change(connection, sql, backward):
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(RunSQL(sql, sql))
     if backward:
@@ -749,7 +789,7 @@ def test_executor_create_model_and_implicit_m2m_apply_and_unapply_without_checks
             options={"indexes": [models.Index(fields=["label"], name="entry_executor_idx")]},
         )
     )
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     before = state()
     with checks(connection) as statements:
@@ -784,7 +824,7 @@ def test_executor_custom_operation_keeps_unknown_schema_effects_global(connectio
                 from_state.apps.get_model("scope_app", "Child"), models.Index(fields=["label"], name="custom_index")
             )
 
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(CustomOperation())
     for backward in [False, True]:
@@ -846,7 +886,7 @@ def test_executor_transaction_controls_reject_before_atomic_boundary_changes(con
                 native.executescript("UPDATE child SET label='escaped';")
 
         operation = RunPython(write, write)
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(operation)
     if backward:
@@ -965,7 +1005,7 @@ def test_executor_implicit_rollback_blocks_cached_writes_and_record_changes(conn
         elif path != "recorder":
             target.execute(update, (99,))
 
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(RunPython(write, write))
     if backward:
@@ -1160,7 +1200,7 @@ def test_executor_parameter_adaptation_rollback_cannot_autocommit(connection, mo
         else:
             (native if path == "connection" else cursor).execute(sql, (Parameter(),))
 
-    executor = MigrationExecutor(connection)
+    executor = scope_executor(connection)
     executor.recorder.ensure_schema()
     item = migration(RunPython(write, write))
     if backward:

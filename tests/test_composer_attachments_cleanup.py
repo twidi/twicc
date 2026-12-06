@@ -21,6 +21,8 @@ from twicc.core.services.attachments.types import AttachmentRef
 from twicc.paths import get_artifacts_dir, get_composer_attachments_dir
 from twicc.uploads import locks, store
 
+from tests.lock_waiters import until_queued
+
 NOW = datetime(2026, 10, 4, 12, 0, 0, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 
@@ -228,7 +230,7 @@ def test_candidates_are_reread_under_the_creation_lock():
         lock = locks.get_creation_lock()
         await lock.acquire()
         sweep = asyncio.create_task(cleanup.run_cleanup_pass(now=lambda: NOW))
-        await asyncio.sleep(0.05)
+        await until_queued(lock, unless=sweep.done)
         assert not sweep.done()
         await asyncio.to_thread(make_live_upload, ref)
         lock.release()
@@ -246,7 +248,7 @@ def test_the_age_is_reread_under_the_lock():
         lock = locks.get_creation_lock()
         await lock.acquire()
         sweep = asyncio.create_task(cleanup.run_cleanup_pass(now=lambda: NOW))
-        await asyncio.sleep(0.05)
+        await until_queued(lock, unless=sweep.done)
         set_mtime(entry_path(ref), NOW)  # a touch arrives meanwhile
         lock.release()
         return await sweep

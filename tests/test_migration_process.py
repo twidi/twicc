@@ -116,9 +116,9 @@ def slow_child(command, **kwargs):
         if timeout is not None:
             Path({str(tmp_path / 'grace')!r}).write_text(repr(timeout))
             # A child ignoring SIGTERM can never exit within the grace period, so
-            # waiting its full length proves nothing; the kill path stays real.
+            # waiting any part of it proves nothing; the kill path stays real.
             if {ignore_term!r}:
-                timeout = min(timeout, 0.2)
+                timeout = min(timeout, 0.01)
         try:
             return communicate(*args, timeout=timeout, **kwargs)
         except subprocess.TimeoutExpired:

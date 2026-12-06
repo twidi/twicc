@@ -8,11 +8,6 @@ import pytest
 from twicc.core.ui_messages import ui_message, ui_message_text
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 def test_shared_file_errors_keep_english_and_browser_identity(tmp_path):
     from twicc import file_content
     from twicc.views import _with_ui_message
@@ -82,7 +77,7 @@ def test_ws_boundary_publishes_known_metadata_and_preserves_external_strings():
     assert _ws_ui_messages({"message": "Raw provider diagnostic"}) == {"message": "Raw provider diagnostic"}
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_validation_ws_sends_metadata_through_actual_boundary(monkeypatch, tmp_path):
     from channels.generic.websocket import AsyncJsonWebsocketConsumer
     from twicc.asgi import WSConsumer
@@ -101,7 +96,7 @@ async def test_validation_ws_sends_metadata_through_actual_boundary(monkeypatch,
     assert wire["ui_message"] == ui_message("backend.websocket.main_terminal_protected")
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_startup_detail_metadata_survives_broadcast_and_reconnect(monkeypatch):
     from twicc import startup_progress
 
@@ -148,7 +143,7 @@ def test_git_worktree_fallback_has_metadata_and_stderr_stays_verbatim(monkeypatc
     assert not hasattr(message, "ui_message")
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_peer_message_snapshot_replays_error_metadata(transactional_db, monkeypatch, settings):
     from types import SimpleNamespace
     from unittest.mock import Mock

@@ -59,14 +59,16 @@ def test_snapshot_state_does_not_read_post_freeze_root_completion(tree):
 
 def test_deep_snapshot_and_unreachable_cycle(tree, settings):
     root, launcher, child = tree
-    parent = child
-    for i in range(40):
-        node = Session.objects.create(id=f"deep-{i}", project=root.project, file_path=f"deep/{i}.jsonl",
+    nodes = Session.objects.bulk_create(
+        Session(id=f"deep-{i}", project=root.project, file_path=f"deep/{i}.jsonl",
             provider=root.provider, type=SessionType.SUBAGENT, parent_session=root,
             compute_version=settings.CLAUDE_CODE_COMPUTE_VERSION)
-        AgentLink.objects.create(session=parent, agent_id=node.id, tool_use_id=f"deep-tool-{i}",
+        for i in range(40))
+    AgentLink.objects.bulk_create(
+        AgentLink(session=launching, agent_id=node.id, tool_use_id=f"deep-tool-{i}",
             tool_use_line_num=1, started_at=NOW)
-        parent = node
+        for i, (launching, node) in enumerate(zip([child, *nodes], nodes)))
+    parent = nodes[-1]
     share = share_for(root, mode="snapshot", frozen_at_line=120, include_subagents=True)
     client = AsyncClient()
     assert asyncio.run(client.get(

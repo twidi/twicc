@@ -19,6 +19,7 @@ import pytest
 from django.test import AsyncClient
 from django.utils import timezone
 
+from tests.search_index_templates import open_committed_index
 from twicc import search as search_mod
 from twicc.core.models import Project, Session, SessionType
 
@@ -26,12 +27,23 @@ PROJECT_ID = "-tmp-twicc-orfallback"
 OTHER_PROJECT_ID = "-tmp-twicc-orfallback-other"
 
 
+@pytest.fixture(scope="module")
+def index_templates(tmp_path_factory):
+    """Where the committed index of each corpus is kept (see ``open_committed_index``)."""
+    return tmp_path_factory.mktemp("search-index-templates")
+
+
 @pytest.fixture
-def index(tmp_path, monkeypatch, db):
+def search_dir(tmp_path, monkeypatch):
     from twicc import paths
 
     # ``init_search_index`` imports it from ``twicc.paths`` at call time.
     monkeypatch.setattr(paths, "get_search_dir", lambda: tmp_path / "search-index")
+
+
+@pytest.fixture
+def index(search_dir, db):
+    """A fresh, empty index: the test indexes and commits on the live writer."""
     search_mod.init_search_index()
     try:
         yield
@@ -39,23 +51,44 @@ def index(tmp_path, monkeypatch, db):
         search_mod.shutdown_search_index()
 
 
-def make_session(project, session_id, messages, *, archived=False):
-    """Create a session and index one document per ``(line_num, role, body)``."""
-    now = timezone.now()
-    Session.objects.create(
+@pytest.fixture
+def committed_index(search_dir, index_templates, db):
+    """Return ``open(name, sessions)``: the index over the messages of ``sessions``, already committed.
+
+    Every test of a corpus searches the same committed documents: the corpus
+    ``name`` is indexed and committed once for the module, and each test opens
+    its own copy of that index.
+    """
+    def open_index(name, sessions):
+        open_committed_index(index_templates, name, lambda: index_sessions(sessions))
+
+    try:
+        yield open_index
+    finally:
+        search_mod.shutdown_search_index()
+
+
+def create_session(project, session_id, messages, *, archived=False):
+    """Create the session row of ``messages``: a list of ``(line_num, role, body)``."""
+    return Session.objects.create(
         id=session_id,
         project=project,
         provider="claude_code",
         file_path=f"{session_id}.jsonl",
         type=SessionType.SESSION,
-        created_at=now,
+        created_at=timezone.now(),
         archived=archived,
         user_message_count=len(messages),
     )
+
+
+def index_messages(project_id, session_id, messages, *, archived=False):
+    """Index one document per ``(line_num, role, body)``."""
+    now = timezone.now()
     for line_num, role, body in messages:
         search_mod.index_document(
             session_id=session_id,
-            project_id=project.id,
+            project_id=project_id,
             line_num=line_num,
             body=body,
             from_role=role,
@@ -64,8 +97,30 @@ def make_session(project, session_id, messages, *, archived=False):
         )
 
 
+def index_sessions(sessions):
+    """Index and commit ``sessions``: a list of ``(project_id, session_id, messages)``."""
+    for project_id, session_id, messages in sessions:
+        index_messages(project_id, session_id, messages)
+    search_mod.commit()
+
+
+def make_session(project, session_id, messages, *, archived=False):
+    """Create a session and index one document per ``(line_num, role, body)``."""
+    create_session(project, session_id, messages, archived=archived)
+    index_messages(project.id, session_id, messages, archived=archived)
+
+
+def load_corpus(open_index, name, sessions):
+    """Create the session rows of ``sessions`` and open their committed index."""
+    project = Project.objects.create(id=PROJECT_ID, directory="/tmp/twicc-orfallback")
+    for session_id, messages in sessions:
+        create_session(project, session_id, messages)
+    open_index(name, [(PROJECT_ID, session_id, messages) for session_id, messages in sessions])
+    return project
+
+
 @pytest.fixture
-def corpus(index, db):
+def corpus(committed_index):
     """Four sessions covering every shape the fallback has to distinguish.
 
     - ``both-in-one``  — "alpha beta" in a single message: the strict pass hits.
@@ -73,13 +128,12 @@ def corpus(index, db):
                          same session: the strict pass misses it entirely.
     - ``alpha-only`` / ``beta-only`` — one term each, in distinct sessions.
     """
-    project = Project.objects.create(id=PROJECT_ID, directory="/tmp/twicc-orfallback")
-    make_session(project, "both-in-one", [(1, "user", "alpha beta together here")])
-    make_session(project, "split", [(1, "user", "alpha lives here"), (2, "user", "beta lives there")])
-    make_session(project, "alpha-only", [(1, "user", "alpha on its own")])
-    make_session(project, "beta-only", [(1, "assistant", "beta on its own")])
-    search_mod.commit()
-    return project
+    return load_corpus(committed_index, "corpus", [
+        ("both-in-one", [(1, "user", "alpha beta together here")]),
+        ("split", [(1, "user", "alpha lives here"), (2, "user", "beta lives there")]),
+        ("alpha-only", [(1, "user", "alpha on its own")]),
+        ("beta-only", [(1, "assistant", "beta on its own")]),
+    ])
 
 
 def run(query, **kwargs):
@@ -109,7 +163,7 @@ class CountingIndex:
 def counting_index(corpus):
     """Swap the module's index for a counting wrapper, for this test only.
 
-    Restored by hand rather than with ``monkeypatch``: the ``index`` fixture
+    Restored by hand rather than with ``monkeypatch``: the ``search_dir`` fixture
     sets ``monkeypatch`` up first, so its finalizer would run *after*
     ``shutdown_search_index()`` and write the real index back into a global
     that shutdown had just cleared — leaving ``is_initialized()`` true with no
@@ -272,7 +326,7 @@ def test_the_fallback_still_honours_the_project_filter(index, db):
 
 
 @pytest.fixture
-def in_session_corpus(index, db):
+def in_session_corpus(committed_index):
     """One session whose TITLE holds both terms and whose messages hold one each.
 
     ``session_id`` search excludes title documents, and that exclusion is the
@@ -280,17 +334,11 @@ def in_session_corpus(index, db):
     lost when the widened pass rebuilds the query.
     """
     project = Project.objects.create(id=PROJECT_ID, directory="/tmp/twicc-orfallback")
-    make_session(project, "in-session", [(1, "user", "alpha in a message")])
-    search_mod.index_document(
-        session_id="in-session",
-        project_id=project.id,
-        line_num=0,
-        body="alpha zeta in the title",
-        from_role="title",
-        timestamp=timezone.now(),
-        archived=False,
-    )
-    search_mod.commit()
+    messages = [(1, "user", "alpha in a message")]
+    create_session(project, "in-session", messages)
+    committed_index("in-session", [
+        (PROJECT_ID, "in-session", [*messages, (0, "title", "alpha zeta in the title")]),
+    ])
     return project
 
 
@@ -390,13 +438,12 @@ def test_fallback_snippets_highlight_the_term_that_matched(corpus):
 
 
 @pytest.fixture
-def http_corpus(index, transactional_db):
+def http_corpus(committed_index, transactional_db):
     """Same shape as ``corpus``, on the transactional DB the async view needs."""
-    project = Project.objects.create(id=PROJECT_ID, directory="/tmp/twicc-orfallback")
-    make_session(project, "both-in-one", [(1, "user", "alpha beta together here")])
-    make_session(project, "alpha-only", [(1, "user", "alpha on its own")])
-    search_mod.commit()
-    return project
+    return load_corpus(committed_index, "http", [
+        ("both-in-one", [(1, "user", "alpha beta together here")]),
+        ("alpha-only", [(1, "user", "alpha on its own")]),
+    ])
 
 
 def get(**params):

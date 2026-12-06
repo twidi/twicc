@@ -262,7 +262,7 @@ def test_large_attachment_request_reaches_dispatch(monkeypatch):
 
 
 def test_batch_catalog_schema_and_read_roundtrip(monkeypatch):
-    from jsonschema import validate
+    from tests.json_schema_helpers import validate_json
     from twicc.mcp import server
     from twicc.mcp.batch_contract import BATCH_OUTPUT_SCHEMA
     from twicc.rpc.invoker import InvocationResult
@@ -283,7 +283,7 @@ def test_batch_catalog_schema_and_read_roundtrip(monkeypatch):
             }), headers=_session_headers("caller"))
             result = response.json()["result"]
             payload = result["structuredContent"]
-            validate(payload, BATCH_OUTPUT_SCHEMA)
+            validate_json(payload, BATCH_OUTPUT_SCHEMA)
             assert orjson.loads(result["content"][0]["text"]) == payload
             assert payload["ok"]
             assert [r["id"] for r in payload["results"]] == ["first", "second"]

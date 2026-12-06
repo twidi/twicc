@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+from tests.statistics_threads import on_reader, to_kept_thread
 from twicc.core.models import Project, Session, DailyActivity
 from twicc.providers import statistics_publication as publication
 from twicc.providers.contribution_revisions import DailyKey
@@ -20,7 +21,7 @@ def writer(monkeypatch):
     calls = []
     async def admitted(function, /, *args):
         calls.append(function)
-        return await asyncio.to_thread(function, *args)
+        return await to_kept_thread(function, *args)
     monkeypatch.setattr(publication, '_publish', admitted)
     return calls
 
@@ -72,13 +73,11 @@ def test_bounded_slices_yield_and_revalidate(writer, monkeypatch):
 def test_cached_source_identity_change_rejects_replacement(writer):
     project = Project.objects.create(id='project')
     session = Session.objects.create(id='session', project=project, storage_incarnation='original')
-    from concurrent.futures import ThreadPoolExecutor
     from twicc.providers.statistics_prepare import prepare_tree_costs
     now = datetime(2026, 1, 1, tzinfo=UTC)
     Session.objects.filter(pk=session.id).update(
         last_updated_at=now, items_cost_computed_through_at=now, self_cost=Decimal(2))
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        values = executor.submit(prepare_tree_costs, (session.id,)).result()
+    values = on_reader(prepare_tree_costs, (session.id,))
     assert values.own_updates == ()
     Session.objects.filter(pk=session.id).update(storage_incarnation='replacement')
     with pytest.raises(publication.BackgroundInvalidated):
@@ -105,7 +104,7 @@ def test_background_marker_reset_between_slices_does_not_abort(writer, monkeypat
             def invalidate():
                 with transaction.atomic():
                     Session.objects.filter(pk=sessions[0].id).update(items_cost_computed_through_at=None)
-            await asyncio.to_thread(invalidate)
+            await to_kept_thread(invalidate)
         return result
     monkeypatch.setattr(publication, '_publish', admitted)
     asyncio.run(publication.publish_tree_costs(tree))

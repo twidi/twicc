@@ -1,12 +1,13 @@
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
-from django.db import connection, connections
+from django.db import connection
 from django.db.models import Q
 from django.test.utils import CaptureQueriesContext
 from twicc.core.models import DailyActivity, Project, Session, SessionItem
+
+from tests.statistics_threads import on_reader
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -14,14 +15,10 @@ pytestmark = pytest.mark.django_db(transaction=True)
 def read(name, *args):
     def run():
         from twicc.providers import statistics_prepare
-        try:
-            with CaptureQueriesContext(connection) as queries:
-                result = getattr(statistics_prepare, name)(*args)
-            return result, [q['sql'] for q in queries]
-        finally:
-            connections.close_all()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(run).result()
+        with CaptureQueriesContext(connection) as queries:
+            result = getattr(statistics_prepare, name)(*args)
+        return result, [q['sql'] for q in queries]
+    return on_reader(run)
 
 
 def root(sid, project='p', provider='claude_code', hidden=False):

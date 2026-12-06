@@ -20,12 +20,7 @@ from twicc.providers.codex.compute import (
 from twicc.providers.codex.ws import CodexWSHandler
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_invalid_dismissal_publishes_metadata_without_changing_error_contract():
     consumer = SimpleNamespace(send_json=AsyncMock())
     await CodexWSHandler(consumer)._handle_dismiss_async_question({})
@@ -35,7 +30,7 @@ async def test_invalid_dismissal_publishes_metadata_without_changing_error_contr
     assert payload['ui_message'] == {'key': 'backend.codex.asyncQuestionDismissalInvalid', 'params': {}}
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_busy_command_refusal_retains_runtime_error_and_command_parameter():
     manager = CodexAgentManager()
     manager._agents['s'] = SimpleNamespace(
@@ -70,7 +65,7 @@ def test_status_metadata_tracks_current_child_count_and_compaction():
     assert agent.current_status_label_ui_message() is None
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_closed_goal_route_refuses_steer_with_localizable_reason():
     route = object.__new__(GoalContinuation)
     route.closed = True
@@ -148,7 +143,7 @@ def test_rollout_migration_progress_describes_done_and_set_aside_counts():
     assert coordinator._detail() is None
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 @pytest.mark.parametrize(('entries', 'parts', 'key'), [
     ([SimpleNamespace(mode='inline')], [], 'backend.codex.attachmentNativePartsMismatch'),
     ([SimpleNamespace(mode='inline')], [SimpleNamespace(kind='pdf')], 'backend.codex.attachmentNativeUnsupported'),

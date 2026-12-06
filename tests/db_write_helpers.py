@@ -45,15 +45,41 @@ async def _direct_admission():
 _DIRECT_STAND_INS = {"run_under_db_write_lock": _direct_write, "storage_admission": _direct_admission}
 
 
-def _swap(name, old, new):
-    """Point every ``twicc`` module attribute ``name`` that holds ``old`` at ``new``.
+# The loaded ``twicc`` modules, with the number of loaded modules when they were listed.
+_twicc_listed: tuple[int, tuple] = (-1, ())
+
+
+def _twicc_modules() -> tuple:
+    """The loaded ``twicc`` modules, as ``(name, module)``.
+
+    Listed again only when ``sys.modules`` changed: another number of modules, or a listed
+    module no longer loaded under its name. A run loads a few thousand modules, a few hundred
+    of them ``twicc`` ones, and this runs twice per test call.
+    """
+    global _twicc_listed
+    count, listed = _twicc_listed
+    if count != len(sys.modules) or any(sys.modules.get(name) is not module for name, module in listed):
+        listed = tuple(
+            (name, module) for name, module in list(sys.modules.items())
+            if module is not None and (name == "twicc" or name.startswith("twicc."))
+        )
+        _twicc_listed = (len(sys.modules), listed)
+    return listed
+
+
+def _swap(replacements):
+    """Point every ``twicc`` module attribute that holds an ``old`` at its ``new`` (``{name: (old, new)}``).
 
     Services import the function at module level (one attribute per module) or lazily
     from ``db_writer`` at call time (the ``db_writer`` attribute covers them).
+
+    One pass over the modules for all the names, reading each module's namespace.
     """
-    for module_name, module in list(sys.modules.items()):
-        if (module_name == "twicc" or module_name.startswith("twicc.")) and getattr(module, name, None) is old:
-            setattr(module, name, new)
+    for _, module in _twicc_modules():
+        namespace = vars(module)
+        for name, (old, new) in replacements.items():
+            if namespace.get(name) is old:
+                setattr(module, name, new)
 
 
 def run_with_direct_writes(factory):
@@ -72,14 +98,12 @@ def run_with_direct_writes(factory):
         finally:
             await stop_compute_executor()
 
-    for name, stand_in in _DIRECT_STAND_INS.items():
-        _swap(name, reals[name], stand_in)
+    _swap({name: (reals[name], stand_in) for name, stand_in in _DIRECT_STAND_INS.items()})
     try:
         return asyncio.run(runner())
     finally:
         # Also restores a module first imported during the call (it bound the stand-in).
-        for name, stand_in in _DIRECT_STAND_INS.items():
-            _swap(name, stand_in, reals[name])
+        _swap({name: (stand_in, reals[name]) for name, stand_in in _DIRECT_STAND_INS.items()})
 
 
 def use_database_file(path) -> None:

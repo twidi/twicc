@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests.lock_waiters import until_queued
 from tests.test_uploads_transfer import FakeLayer, _new_upload, _run
 from twicc import upload_cleanup_task as janitor
 from twicc.uploads import locks, store
@@ -268,8 +269,7 @@ async def _pass_behind_lock(upload_id, change, *, first_pass=False, now=None):
     lock = locks.get_upload_lock(upload_id)
     async with lock:
         task = asyncio.create_task(janitor.run_cleanup_pass(first_pass=first_pass, now=now or _clock()))
-        while not lock._waiters:  # the pass waits for the lock
-            await asyncio.sleep(0.005)
+        await until_queued(lock, unless=task.done)  # the pass waits for the lock
         await asyncio.to_thread(change)
     return await task
 

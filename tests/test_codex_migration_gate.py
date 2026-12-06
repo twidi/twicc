@@ -259,8 +259,22 @@ def test_the_timer_wakes_the_coordinator_only_when_a_retry_can_find_work(monkeyp
 
     from twicc.providers.codex import background_compute as codex
 
-    monkeypatch.setattr(codex, "_EXTERNAL_WRITER_RETRY_SECONDS", .02)
-    monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", 60)
+    class Clock:
+        """The ``time`` module of the coordinator, with a monotonic clock the test moves forward."""
+
+        ahead = 0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return time.monotonic() + self.ahead
+
+    clock = Clock()
+    backstop = 60
+    monkeypatch.setattr(codex, "time", clock)
+    monkeypatch.setattr(codex, "_EXTERNAL_WRITER_RETRY_SECONDS", .001)
+    monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", backstop)
 
     async def scenario():
         stop_event = asyncio.Event()
@@ -268,30 +282,48 @@ def test_the_timer_wakes_the_coordinator_only_when_a_retry_can_find_work(monkeyp
         owner = SimpleNamespace(ctx=SimpleNamespace(stop_event=stop_event), events=asyncio.Queue(),
                                 deferred=set(), _blocked_roots={}, _retry_at={})
         owner._has_timed_retries = functools.partial(codex.CodexComputeCoordinator._has_timed_retries, owner)
+        ended_waits = 0
+        wait_ended = asyncio.Event()
+
+        async def counted_wait(*args):
+            nonlocal ended_waits
+            woken = await wait_for_migration_wake(*args)
+            ended_waits += 1
+            wait_ended.set()
+            return woken
+
+        monkeypatch.setattr(codex, "wait_for_migration_wake", counted_wait)
         pump = asyncio.create_task(codex.CodexComputeCoordinator._wake_pump(owner))
 
-        async def wakes(seconds=.15):
-            await asyncio.sleep(seconds)
+        async def wakes(waits=7):
+            """Count the wakes of the pump over its next ``waits`` waits (timer periods, unless woken).
+
+            The pump decides on a wake in the loop slice that ends its wait, so
+            the count includes the decision of the last wait.
+            """
+            last = ended_waits + waits
+            while ended_waits < last:
+                wait_ended.clear()
+                await asyncio.wait_for(wait_ended.wait(), 5)
             count = owner.events.qsize()
             while not owner.events.empty():
                 assert owner.events.get_nowait() == ("wake", None)
             return count
 
-        assert await wakes() == 0  # about 7 timer periods, nothing pending
+        assert await wakes() == 0  # 7 timer periods, nothing pending
         wake_migration_scheduler()
         assert await wakes() == 1  # an explicit wake always passes
-        for state, value in (("deferred", {"busy"}), ("_blocked_roots", {"root": time.monotonic() + 5}),
-                             ("_retry_at", {"failed": time.monotonic() + 5})):
+        for state, value in (("deferred", {"busy"}), ("_blocked_roots", {"root": clock.monotonic() + 5}),
+                             ("_retry_at", {"failed": clock.monotonic() + 5})):
             setattr(owner, state, value)
             assert await wakes() >= 2, state  # the timer retries, as before
             setattr(owner, state, type(value)())
         # Parked work waits for a source change, never for the timer; an elapsed retry is no work.
-        owner._blocked_roots, owner._retry_at = {"root": inf}, {"paused": inf, "elapsed": time.monotonic() - 1}
+        owner._blocked_roots, owner._retry_at = {"root": inf}, {"paused": inf, "elapsed": clock.monotonic() - 1}
         assert await wakes() == 0
-        monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", .1)
-        assert 1 <= await wakes(.25) <= 3  # the backstop, about every .1 s
-        monkeypatch.setattr(codex, "_IDLE_WAKE_BACKSTOP_SECONDS", 60)
-        await wakes(.05)
+        for _ in range(2):
+            clock.ahead += backstop
+            assert await wakes() == 1  # the backstop: one wake, then none until it elapses again
         stop_event.set()
         await asyncio.wait_for(pump, 1)
         assert await wakes(0) == 1  # the stop still wakes the run loop

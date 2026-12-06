@@ -91,7 +91,7 @@ def test_hierarchy_move_enqueues_old_and_new_native_roots():
     assert set(queue_ids()) == {'old', 'new'}
 
 
-from tests.statistics_helpers import drain_statistics
+from tests.statistics_threads import drain_statistics
 
 
 def test_partial_background_tree_publishes_live_message_and_creation_count(monkeypatch):

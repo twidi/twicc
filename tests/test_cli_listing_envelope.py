@@ -32,8 +32,8 @@ def project(db):
 
 def make_sessions(project, count):
     now = timezone.now()
-    return [
-        Session.objects.create(
+    return Session.objects.bulk_create([
+        Session(
             id=f"pg-sess-{i}",
             project=project,
             provider="claude_code",
@@ -45,7 +45,7 @@ def make_sessions(project, count):
             user_message_count=1,
         )
         for i in range(count)
-    ]
+    ])
 
 
 def read(capsysbinary):
@@ -103,6 +103,7 @@ def test_every_listing_carries_the_same_four_pagination_keys(project, capsysbina
 
 def make_messages(session, count, *, empty_from=None):
     """``count`` user messages; those from ``empty_from`` on extract to nothing."""
+    items = []
     for i in range(count):
         blank = empty_from is not None and i >= empty_from
         content = {
@@ -111,12 +112,13 @@ def make_messages(session, count, *, empty_from=None):
                 {"type": "text", "text": f"message {i} django"},
             ]},
         }
-        SessionItem.objects.create(
+        items.append(SessionItem(
             session=session,
             line_num=i + 1,
             kind=ItemKind.USER_MESSAGE,
             content=orjson.dumps(content).decode(),
-        )
+        ))
+    SessionItem.objects.bulk_create(items)
 
 
 
@@ -209,14 +211,17 @@ def test_share_include_revoked_widens_the_total(project, capsysbinary):
 
 def make_items(session, count, *, needle="django"):
     """``count`` raw items; the even ones carry ``needle``."""
-    for i in range(count):
-        payload = {"type": "user", "note": f"item {i}" + (f" {needle}" if i % 2 == 0 else "")}
-        SessionItem.objects.create(
+    SessionItem.objects.bulk_create([
+        SessionItem(
             session=session,
             line_num=i + 1,
             kind=ItemKind.USER_MESSAGE,
-            content=orjson.dumps(payload).decode(),
+            content=orjson.dumps(
+                {"type": "user", "note": f"item {i}" + (f" {needle}" if i % 2 == 0 else "")},
+            ).decode(),
         )
+        for i in range(count)
+    ])
 
 
 

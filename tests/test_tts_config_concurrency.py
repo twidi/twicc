@@ -1,5 +1,6 @@
 """The ``tts.json`` read-modify-writes stay whole when they run on several threads."""
 
+import fcntl
 import threading
 
 import orjson
@@ -43,9 +44,23 @@ def test_concurrent_client_write_and_last_test_lose_nothing(tts_path, monkeypatc
     write_tts_config({"configs": [_entry()]})
     # Both threads meet after their read. Without the lock they both read the old file, and the
     # second write erases the first. With the lock the second reader waits for the first write:
-    # the barrier breaks after its timeout and the second reader reads the new file.
+    # the lock that refuses it breaks the barrier, and the second reader reads the new file.
     barrier = threading.Barrier(2, timeout=0.5)
     real_read = tts_config.read_tts_config
+    real_flock = fcntl.flock
+
+    def flock_and_tell(descriptor, operation):
+        if operation == fcntl.LOCK_EX:
+            try:
+                real_flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                # The other thread holds the lock: it is the proof that this one cannot read yet.
+                # The reader inside the lock stops waiting for it.
+                barrier.abort()
+        real_flock(descriptor, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock_and_tell)
 
     def read_then_meet() -> dict:
         config = real_read()

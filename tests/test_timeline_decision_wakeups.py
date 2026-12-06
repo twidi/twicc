@@ -171,7 +171,10 @@ def test_a_slice_the_scheduler_does_not_wait_on_runs_no_cycle(live_session, monk
             before = list(worker.cycles)
             await _slice(f, f.message('next', 'More text.', final=None), capture=False)
             await _slice(f, f.message('more', 'Even more text.', final=None))
-            await asyncio.sleep(.2)
+            # A slice asks for a wake from its own thread, before it returns (``signal_source``): the request is
+            # already on the loop. A few loop steps run it and start the cycle it wakes.
+            for _ in range(10):
+                await asyncio.sleep(0)
             assert await started.idle()
             assert worker.cycles == before  # No schedule, no deadline cycle: no executor job.
 

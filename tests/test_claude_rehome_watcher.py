@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from watchfiles import Change
 
+from tests.statistics_threads import keep_writer_threads
 from twicc.core.models import Session
 from twicc.core.services import session_rehome
 from twicc.providers import db_writer
@@ -25,7 +26,9 @@ def append(path, cwd='/srv/a'):
 
 
 @pytest_asyncio.fixture
-async def watcher(provider_home):
+async def watcher(provider_home, monkeypatch):
+    # Every test starts a DB writer: its workers keep their connection and compiled queries.
+    keep_writer_threads(monkeypatch)
     instance = ClaudeCodeSessionsWatcher()
     source = instance.projects_dir / 'a/s.jsonl'
     append(source)

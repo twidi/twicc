@@ -15,7 +15,7 @@ import httpx
 import orjson
 import pytest
 
-from twicc.tts import openrouter, streams
+from twicc.tts import openrouter, part_source, streams
 from twicc.tts.openrouter import (
     GENERATION_URL,
     MODELS_URL,
@@ -37,6 +37,7 @@ from twicc.tts.part_source import StaticParts
 from twicc.tts.streams import AudioStream, start_stream
 
 from tests.test_tts_part_audio import _frame, _id3
+from tests.virtual_clock import VirtualClock
 
 LOGGER_NAME = "twicc.tts.openrouter"
 STREAMS_LOGGER_NAME = "twicc.tts.streams"
@@ -49,6 +50,15 @@ def _clean_models_cache():
     openrouter._clear_models_cache()
     yield
     openrouter._clear_models_cache()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the pump and its stream read: a scenario run with ``clock.run`` waits for no delay in real time."""
+    clock = VirtualClock()
+    monkeypatch.setattr(streams, "time", clock)
+    monkeypatch.setattr(part_source, "time", clock)
+    return clock
 
 
 @pytest.fixture(autouse=True)
@@ -442,7 +452,7 @@ def test_pump_lets_an_unexpected_error_through(monkeypatch):
 
 
 @pytest.mark.parametrize("when", ["before_headers", "after_headers"])
-def test_pump_cancellation_propagates(monkeypatch, when):
+def test_pump_cancellation_propagates(monkeypatch, when, clock):
     async def scenario():
         body = asyncio.Queue()
 
@@ -468,7 +478,7 @@ def test_pump_cancellation_propagates(monkeypatch, when):
         assert stream.state == ("opening" if when == "before_headers" else "running")
         assert stream.error is None
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
 PARTS = ["Part one.", "Part two.", "Part three."]
@@ -506,7 +516,7 @@ async def _until(predicate, seconds: float = 1.0) -> None:
             await asyncio.sleep(0.005)
 
 
-def test_pump_sends_the_parts_one_after_the_other(monkeypatch):
+def test_pump_sends_the_parts_one_after_the_other(monkeypatch, clock):
     async def scenario():
         bodies = [asyncio.Queue() for _ in PARTS]
         inputs = _parts_transport(
@@ -544,7 +554,7 @@ def test_pump_sends_the_parts_one_after_the_other(monkeypatch):
         assert stream.generation_id == "gen-1"
         assert stream.state == "complete"
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
 @pytest.mark.parametrize("paced", [True, False])
@@ -651,7 +661,7 @@ def test_a_source_error_on_the_first_part_fails_the_stream_before_its_headers(mo
 
 
 @pytest.mark.parametrize("ending", ["complete", "failed", "cancelled"])
-def test_the_pump_always_closes_its_source(monkeypatch, ending):
+def test_the_pump_always_closes_its_source(monkeypatch, ending, clock):
     error = httpx.Response(429, content=b"{}", headers={"content-type": "application/json"})
     _parts_transport(monkeypatch, [_audio(b"one"), error if ending == "failed" else _audio(b"two")])
     # Cancelled: the second part never comes.
@@ -672,11 +682,11 @@ def test_the_pump_always_closes_its_source(monkeypatch, ending):
         # Cancelled: the pump neither failed nor finished the stream (its owner decides).
         assert stream.state == ("running" if ending == "cancelled" else ending)
 
-    asyncio.run(scenario())
+    clock.run(scenario())
     assert source.closed == 1
 
 
-def test_the_wait_for_a_part_counts_as_generation_time(monkeypatch):
+def test_the_wait_for_a_part_counts_as_generation_time(monkeypatch, clock):
     async def scenario():
         _parts_transport(monkeypatch, [_audio(b"one"), _audio(b"two")])
         stream = AudioStream(LABEL)
@@ -685,7 +695,7 @@ def test_the_wait_for_a_part_counts_as_generation_time(monkeypatch):
         assert stream.state == "complete"
         assert stream.generation_ms >= 200  # the two requests alone take far less
 
-    asyncio.run(scenario())
+    clock.run(scenario())
 
 
 def test_pump_waits_for_the_lookahead_before_each_next_part(monkeypatch):

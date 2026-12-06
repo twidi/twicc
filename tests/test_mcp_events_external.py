@@ -478,8 +478,7 @@ def test_minute_cleanups_take_the_writer_only_when_something_is_stale(env, monke
 
 
 def test_process_ended_subscription_delivers_the_committed_timeline_id(wire_session, monkeypatch):
-    from jsonschema import validate
-
+    from tests.json_schema_helpers import validate_json
     from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_ended
     from twicc.core.models import TimelineEvent
 
@@ -509,6 +508,6 @@ def test_process_ended_subscription_delivers_the_committed_timeline_id(wire_sess
             assert payload["data"] == {
                 "timeline_event_id": event.id, "session_id": wire_session.id, "reason": "manual",
             }
-            validate(payload["data"], catalog.EVENT_DEFINITIONS["process.ended"]["payloadSchema"])
+            validate_json(payload["data"], catalog.EVENT_DEFINITIONS["process.ended"]["payloadSchema"])
 
     asyncio.run(run())

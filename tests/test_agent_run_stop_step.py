@@ -12,6 +12,7 @@ Design: ``docs/plans/2026-09-26-subagent-runs-and-control-tools-design.md``
 from __future__ import annotations
 
 from tests.live_sync_helpers import drain_live_sync
+from tests.row_snapshots import built_once
 
 import asyncio
 import shutil
@@ -545,13 +546,26 @@ def _budget_tree(prefix, agents, filler_results):
 BIG_TREE_FILLER_RESULTS = 2_500
 
 
+def _big_budget_tree():
+    """The big tree, built once per run (see ``tests/row_snapshots.py``): the budget tests only read it.
+
+    Its project row belongs to the small tree, which each of them builds first.
+    """
+    def build():
+        root, agent, exclude = _budget_tree("big", 8, BIG_TREE_FILLER_RESULTS)
+        return root.id, agent, exclude
+
+    root_id, agent, exclude = built_once("agent_run_stop_step.big_budget_tree", build)
+    return Session.objects.get(id=root_id), agent, exclude
+
+
 def test_stop_step_query_budget_does_not_grow_with_the_tree(django_assert_num_queries):
     small_root, small_agent, small_exclude = _budget_tree("small", 5, 0)
     with CaptureQueriesContext(connection) as small:
         small_outcome = run_stop_step(small_root.id, [small_agent], small_exclude)
     assert small_outcome.stopped == [AgentStoppedUpdate(small_agent, at(4), True)]
 
-    big_root, big_agent, big_exclude = _budget_tree("big", 8, BIG_TREE_FILLER_RESULTS)
+    big_root, big_agent, big_exclude = _big_budget_tree()
     with django_assert_num_queries(len(small.captured_queries)):
         big_outcome = run_stop_step(big_root.id, [big_agent], big_exclude)
     assert big_outcome.stopped == [AgentStoppedUpdate(big_agent, at(4), True)]
@@ -571,7 +585,7 @@ def test_live_collection_query_budget_does_not_grow_with_the_tree(django_assert_
         small_outcome = _live_collection(small_root, small_exclude)
     assert small_outcome.stopped == [AgentStoppedUpdate(small_agent, at(4), True)]
 
-    big_root, big_agent, big_exclude = _budget_tree("big", 8, BIG_TREE_FILLER_RESULTS)
+    big_root, big_agent, big_exclude = _big_budget_tree()
     with django_assert_num_queries(len(small.captured_queries)):
         big_outcome = _live_collection(big_root, big_exclude)
     assert big_outcome.stopped == [AgentStoppedUpdate(big_agent, at(4), True)]

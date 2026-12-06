@@ -16,6 +16,7 @@ from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import DailyActivity, Project, Session, SessionItem
 from twicc.providers import db_writer
 from twicc.providers.compute_base import BaseSessionCompute, ComputeApplyResult
+from tests.unsynced_sqlite import unsynced_connect, unsynced_django_connections
 
 # The lines are dated 2026-09-29: freeze the clock one day later so the content storage sees hot sessions.
 pytestmark = [pytest.mark.usefixtures("frozen_now"), pytest.mark.frozen_now_at(datetime(2026, 9, 30, tzinfo=UTC))]
@@ -404,7 +405,7 @@ def test_wal_terminal_close_removes_committed_temp_after_broken_transaction(tmp_
     SessionItem.objects.create(session=session, line_num=1)
     ordinary = connections['default']
     path = tmp_path / 'broken-worker.sqlite3'
-    with sqlite3.connect(path) as destination:
+    with unsynced_connect(path) as destination:
         ordinary.connection.backup(destination)
         assert destination.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
 
@@ -449,7 +450,8 @@ def test_wal_terminal_close_removes_committed_temp_after_broken_transaction(tmp_
         finally:
             await executor.stop_compute_application_executor()
 
-    asyncio.run(scenario())
+    with unsynced_django_connections():
+        asyncio.run(scenario())
     assert SessionItem.objects.filter(session=session).count() == 1
     Session.objects.filter(pk=session.id).update(title='ordinary connection still works')
     assert Session.objects.get(pk=session.id).title == 'ordinary connection still works'

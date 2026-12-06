@@ -516,10 +516,11 @@ def test_boot_unknown_membership_keeps_a_projectless_row(projects):
 
     new = transcript(projects, folder("def456"))
     old.unlink()
-    # Long enough to continue the recorded history.
-    for _ in range(3):
+    # Long enough to continue the recorded history, whose length follows the path of the test directory.
+    recorded = Session.objects.get(pk="s").last_offset
+    header(new)
+    while new.stat().st_size < recorded:
         header(new)
-    assert new.stat().st_size >= Session.objects.get(pk="s").last_offset
     _, payloads = sync()
 
     session = Session.objects.get(pk="s")

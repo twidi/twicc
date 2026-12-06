@@ -1,15 +1,14 @@
 """Pure MCP batch validation, public schemas, and bounded result assembly."""
 
 from copy import deepcopy
-from functools import lru_cache, partial
+from functools import partial
 import re
 from typing import NamedTuple
 
-from jsonschema.validators import validator_for
 from mcp import types as mcp_types
 import orjson
 
-from twicc.mcp.dispatch import PreparedTool, UnknownToolError, check_caller_arguments
+from twicc.mcp.dispatch import PreparedTool, UnknownToolError, check_caller_arguments, schema_validator
 from twicc.rpc.generator import CommandSpec
 
 BATCH_NAMES = frozenset({"batch", "batch_read"})
@@ -117,15 +116,6 @@ _VALIDATOR_MESSAGES = {
 }
 
 
-@lru_cache(maxsize=512)
-def _validator(name: str, schema_bytes: bytes):
-    """Include schema bytes so injected registries cannot reuse stale validators."""
-    schema = orjson.loads(schema_bytes)
-    cls = validator_for(schema)
-    cls.check_schema(schema)
-    return cls(schema)
-
-
 def _safe_id(value):
     return value if isinstance(value, str) and _ID.fullmatch(value) else None
 
@@ -198,7 +188,7 @@ def validate_batch(
     """Validate a batch before any child runs."""
     schema = BATCH_INPUT_SCHEMAS[name]
     # Structural failure can stop before inspecting any command arguments.
-    error = next(_validator(name, orjson.dumps(schema)).iter_errors(arguments), None)
+    error = next(schema_validator(name, orjson.dumps(schema)).iter_errors(arguments), None)
     if error is not None:
         code = "invalid_policy" if list(error.absolute_path) in (["mode"], ["on_error"]) else "invalid_batch"
         return BatchValidation(None, _rejection(batch_id, [_diagnostic(code, path=_pointer(error, schema, []))]))
@@ -231,7 +221,7 @@ def validate_batch(
             invalid = False
             required_occurrences = {}
             schema = spec.validation_schema
-            for error in _validator(tool_name, orjson.dumps(schema)).iter_errors(args):
+            for error in schema_validator(tool_name, orjson.dumps(schema)).iter_errors(args):
                 invalid = True
                 required_index = 0
                 if error.validator == "required":

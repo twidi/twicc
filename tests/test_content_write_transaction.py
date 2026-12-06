@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 
 from tests import test_content_maintenance
 from tests.test_content_maintenance import cold
+from tests.unsynced_sqlite import copy_as_wal_file, unsynced_connect, unsynced_django_connections
 from twicc import content_maintenance_task as maintenance
 from twicc.core.models import SessionItem
 
@@ -123,8 +124,9 @@ def test_immediate_transaction_allows_readers_and_blocks_competing_writer(tmp_pa
 
     config = {**connection.settings_dict, 'NAME': str(tmp_path / 'publication.sqlite3')}
     disk = DatabaseWrapper(config, alias='default')
-    disk.ensure_connection()
-    reader = sqlite3.connect(config['NAME'], timeout=0, isolation_level=None)
+    with unsynced_django_connections():
+        disk.ensure_connection()
+    reader = unsynced_connect(config['NAME'], timeout=0, isolation_level=None)
     try:
         with disk.cursor() as cursor:
             cursor.execute('PRAGMA journal_mode=WAL')
@@ -161,13 +163,11 @@ def test_restoration_reserves_disk_writer_before_authorization_reads(
     batch = maintenance.prepare_promotion_batch(snapshot(owner), START)
     source = connections['default']
     path = tmp_path / 'restore.sqlite3'
-    with sqlite3.connect(path) as target:
-        source.connection.backup(target)
-        target.execute('PRAGMA journal_mode=WAL')
+    copy_as_wal_file(source.connection, path)
     disk = source.copy()
     disk.settings_dict['NAME'] = str(path)
     connections['default'] = disk
-    competitor = sqlite3.connect(path, timeout=0, isolation_level=None)
+    competitor = unsynced_connect(path, timeout=0, isolation_level=None)
     original = maintenance._snapshot_matches
     authorization = []
     callbacks = []
@@ -182,7 +182,8 @@ def test_restoration_reserves_disk_writer_before_authorization_reads(
         return original(observation)
 
     monkeypatch.setattr(maintenance, '_snapshot_matches', authorize)
-    disk.ensure_connection()
+    with unsynced_django_connections():
+        disk.ensure_connection()
     previous_mode = disk.transaction_mode
 
     def fail_after_update(execute, sql, params, many, context):

@@ -1,13 +1,13 @@
 """Selective own-cost reads and launcher hierarchy snapshots."""
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from django.db import connection, connections
+from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from tests.statistics_threads import on_reader
 from twicc.core.models import AgentLink, Project, Session, SessionItem
 
 # The lines are dated 2026-10-14: freeze the clock one day later so the content storage sees hot sessions.
@@ -23,16 +23,29 @@ NOW = datetime(2026, 10, 14, tzinfo=UTC)
 def source():
     project = Project.objects.create(id='cost-project')
 
-    def create(sid, own='1', parent=None, marker=None, updated=NOW, cached=None):
-        session = Session.objects.create(
+    def row(sid, parent=None, marker=None, updated=NOW, cached=None):
+        return Session(
             id=sid, project=project, provider='claude_code', file_path=f'/test/{sid}',
             parent_session_id=parent, type='subagent' if parent else 'session',
             last_updated_at=updated, items_cost_computed_through_at=marker, self_cost=cached,
             storage_incarnation=f'inc-{sid}',
         )
+
+    def create(sid, own='1', **fields):
+        session = row(sid, **fields)
+        session.save(force_insert=True)
         if own is not None:
             SessionItem.objects.create(session=session, line_num=1, content='{}', cost=Decimal(own))
         return session
+
+    def create_many(sids, own, **fields):
+        """The rows of ``create`` for each id, in one statement per table."""
+        sessions = Session.objects.bulk_create([row(sid, **fields) for sid in sids])
+        SessionItem.objects.bulk_create([
+            SessionItem(session=session, line_num=1, content='{}', cost=Decimal(own)) for session in sessions
+        ])
+
+    create.many = create_many
     return create
 
 
@@ -40,14 +53,10 @@ def prepare(*roots, force_cost_session_ids=()):
     from twicc.providers.statistics_prepare import prepare_tree_costs
 
     def run():
-        try:
-            with CaptureQueriesContext(connection) as queries:
-                result = prepare_tree_costs(roots, force_cost_session_ids)
-            return result, [q['sql'] for q in queries.captured_queries]
-        finally:
-            connections.close_all()
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(run).result()
+        with CaptureQueriesContext(connection) as queries:
+            result = prepare_tree_costs(roots, force_cost_session_ids)
+        return result, [q['sql'] for q in queries.captured_queries]
+    return on_reader(run)
 
 
 def link(parent, child):
@@ -68,8 +77,7 @@ def test_own_cost_sum_uses_partial_cost_index(source):
 
 def test_only_changed_member_sums_items(source):
     source('root', marker=NOW, cached='1')
-    for index in range(398):
-        source(f'cached-{index}', parent='root', marker=NOW, cached='1')
+    source.many([f'cached-{index}' for index in range(398)], '1', parent='root', marker=NOW, cached='1')
     source('changed', '2', parent='root', marker=NOW, updated=NOW + timedelta(seconds=1), cached='1')
     result, queries = prepare('root')
     sums = [sql for sql in queries if 'SUM(' in sql and 'core_sessionitem' in sql]

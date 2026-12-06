@@ -11,6 +11,7 @@ fixture) and assert the rows and the resulting ``agent_run_states``. Design:
 """
 
 from tests.live_sync_helpers import drain_live_sync
+from tests.row_snapshots import built_once
 from datetime import UTC, datetime, timedelta
 from queue import Queue
 
@@ -201,18 +202,23 @@ def woken(seconds, kind="task-notification", **extra):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def tree(db, provider_home):
+def _create_tree():
     project = Project.objects.create(id="runs-project")
     root = Session.objects.create(id="runs-root", project=project, provider=Provider.CLAUDE_CODE,
                                   file_path="runs-project/runs-root.jsonl")
-    children = {
-        agent_id: Session.objects.create(
+    for agent_id in (AGENT, OTHER):
+        Session.objects.create(
             id=agent_id, project=project, provider=Provider.CLAUDE_CODE, type=SessionType.SUBAGENT,
             parent_session=root, file_path=f"runs-project/runs-root/subagents/agent-{agent_id}.jsonl")
-        for agent_id in (AGENT, OTHER)
-    }
-    return root, children, provider_home.claude / "projects"
+
+
+@pytest.fixture
+def tree(db, provider_home):
+    # The same four rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    built_once("claude_agent_runs.tree", _create_tree)
+    sessions = Session.objects.in_bulk(["runs-root", AGENT, OTHER])
+    children = {agent_id: sessions[agent_id] for agent_id in (AGENT, OTHER)}
+    return sessions["runs-root"], children, provider_home.claude / "projects"
 
 
 # One-line slices retain all 4 559 production arcs of the four-mode matrix.
@@ -238,9 +244,11 @@ def append_file(session, home, entries):
 def seed(session, entries):
     start = session.items.count()
     compute = ClaudeCodeSessionCompute()
-    for n, parsed in enumerate(entries, start + 1):
-        SessionItem.objects.create(session=session, line_num=n, content=orjson.dumps(parsed).decode(),
-                                   kind=compute.compute_item_kind(parsed))
+    SessionItem.objects.bulk_create(
+        SessionItem(session=session, line_num=n, content=orjson.dumps(parsed).decode(),
+                    kind=compute.compute_item_kind(parsed))
+        for n, parsed in enumerate(entries, start + 1)
+    )
 
 
 def recompute(session, compute=None):

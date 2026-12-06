@@ -10,6 +10,7 @@ from django.db import connection
 from django.test import AsyncClient
 from django.test.utils import CaptureQueriesContext
 
+from tests.row_snapshots import built_once
 from twicc.auth.middleware import _is_data_path
 from twicc.core.models import Project, Session, TimelineEvent
 from twicc.core.query_hints import with_index
@@ -29,18 +30,35 @@ def call(client=None, **params):
     return asyncio.run((client or AsyncClient()).get("/api/timeline/", params))
 
 
+def make_projects():
+    return Project.objects.bulk_create(
+        Project(id=f"-tl-api-{name}", directory=f"/tmp/tl-api-{name}") for name in "abc")
+
+
 @pytest.fixture
 def projects():
-    return [Project.objects.create(id=f"-tl-api-{name}", directory=f"/tmp/tl-api-{name}") for name in "abc"]
+    return make_projects()
 
 
-def make_event(kind="turn.started", *, project=None, session_id="s1", at=0, provider="codex", **fields):
-    """One event ``at`` seconds after T0 (a float keeps microseconds)."""
+def new_event(kind="turn.started", *, project=None, session_id="s1", at=0, provider="codex", **fields):
+    """One unsaved event ``at`` seconds after T0 (a float keeps microseconds)."""
     fields.setdefault("actor", "agent")
-    return TimelineEvent.objects.create(
+    return TimelineEvent(
         kind=kind, project=project, session_id=session_id, occurred_at=T0 + timedelta(seconds=at),
         provider=provider, **fields,
     )
+
+
+def make_event(*args, **fields):
+    """One saved event (the arguments of ``new_event``)."""
+    event = new_event(*args, **fields)
+    event.save(force_insert=True)
+    return event
+
+
+def make_events(events):
+    """Save unsaved events in one insert; returns them with their ids, which follow the order of the list."""
+    return TimelineEvent.objects.bulk_create(list(events))
 
 
 def make_instance_event(at=0, kind="backend.started", **fields):
@@ -353,8 +371,7 @@ def test_bad_parameters_answer_400_with_an_error_body(params):
 
 
 def test_a_limit_over_100_is_capped():
-    for index in range(105):
-        make_event(at=index)
+    make_events(new_event(at=index) for index in range(105))
     body = call(limit=1000).json()
     assert len(body["events"]) == 100 and body["has_more"] is True
     assert len(call().json()["events"]) == 50
@@ -453,7 +470,7 @@ def test_after_id_applies_the_scope_and_provider_and_includes_instance_events(pr
 
 def test_after_id_is_truncated_past_the_cap_and_keeps_the_first_rows(projects):
     a = projects[0]
-    rows = [make_event(project=a, at=index) for index in range(AFTER_ID_CAP + 3)]
+    rows = make_events(new_event(project=a, at=index) for index in range(AFTER_ID_CAP + 3))
     body = call(after_id=0).json()
     assert body["truncated"] is True and ids(body) == [row.id for row in rows[:AFTER_ID_CAP]]
     exact = call(after_id=rows[2].id).json()
@@ -462,8 +479,7 @@ def test_after_id_is_truncated_past_the_cap_and_keeps_the_first_rows(projects):
 
 def test_the_cap_applies_to_the_merged_set_of_rows_and_instance_events(projects):
     a = projects[0]
-    for index in range(AFTER_ID_CAP):
-        make_event(project=a, at=index)
+    make_events(new_event(project=a, at=index) for index in range(AFTER_ID_CAP))
     make_instance_event(at=999)
     body = call(after_id=0, project_ids=a.id).json()
     assert body["truncated"] is True and len(body["events"]) == AFTER_ID_CAP
@@ -646,11 +662,19 @@ def walk_plan(walk, limit=51):
     return raw.raw_query, explain(raw.raw_query, raw.params)
 
 
+def build_busy():
+    projects = make_projects()
+    make_events(
+        new_event(project=projects[index % 3], at=index, provider="codex" if index % 2 else "claude_code")
+        for index in range(30)
+    )
+
+
 @pytest.fixture
-def busy(projects):
-    for index in range(30):
-        make_event(project=projects[index % 3], at=index, provider="codex" if index % 2 else "claude_code")
-    return projects
+def busy():
+    """Three projects and thirty rows. The tests only read them: the rows are built for the first one and written
+    back for the next ones (see ``tests/row_snapshots.py``)."""
+    built_once("timeline_api.busy", build_busy)
 
 
 CURSOR = f"{(T0 + timedelta(seconds=15)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')},12"
@@ -1030,10 +1054,11 @@ def test_turns_below_matches_the_per_session_definition_on_mixed_pages(projects)
 
 
 def test_turns_below_at_the_page_limit(projects):
-    for i in range(100):
-        make_event("turn.started", project=projects[0], session_id=f"s{i:03}", at=i)
-    for i in range(100):
-        make_event("assistant_message.sent", project=projects[0], session_id=f"s{i:03}", at=1000 + i)
+    make_events(new_event("turn.started", project=projects[0], session_id=f"s{i:03}", at=i) for i in range(100))
+    make_events(
+        new_event("assistant_message.sent", project=projects[0], session_id=f"s{i:03}", at=1000 + i)
+        for i in range(100)
+    )
     request = parse_request({"limit": "100", "turns_below": "1"})
     body = timeline_feed.fetch_feed(request)
     assert body["has_more"] is True

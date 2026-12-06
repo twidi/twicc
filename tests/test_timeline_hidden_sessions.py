@@ -9,7 +9,10 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from tests.test_timeline_api import call, ids, make_event, make_instance_event, make_session, walk_plan
+from tests.row_snapshots import built_once
+from tests.test_timeline_api import (
+    call, ids, make_event, make_events, make_instance_event, make_session, new_event, walk_plan,
+)
 from twicc.core.models import Project, Session
 from twicc.core.services import timeline_feed
 from twicc.core.services.timeline_feed import parse_request
@@ -17,9 +20,14 @@ from twicc.core.services.timeline_feed import parse_request
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+def make_projects():
+    return Project.objects.bulk_create(
+        Project(id=f"-tl-hid-{name}", directory=f"/tmp/tl-hid-{name}") for name in "ab")
+
+
 @pytest.fixture
 def projects():
-    return [Project.objects.create(id=f"-tl-hid-{name}", directory=f"/tmp/tl-hid-{name}") for name in "ab"]
+    return make_projects()
 
 
 def next_page(params, body):
@@ -148,17 +156,17 @@ def test_every_query_shape_leaves_the_hidden_session_out(projects, params):
     make_session(a, "secret", hidden=True)
     make_session(a, "shown")
     external = {"actor": "external", "via": "mcp_external"}
-    hidden_rows = [
-        make_event(project=a, session_id="secret", at=1, provider="codex"),
-        make_event(project=a, session_id="secret", at=2, provider=None),
-        make_event("settings.changed", project=a, session_id="secret", at=3, provider="codex", **external),
-        make_event("hidden.started", project=a, session_id="secret", at=4, provider="codex", actor="user", via="ui"),
-    ]
-    visible = [
-        make_event(project=a, session_id="shown", at=5, provider="codex"),
-        make_event("settings.changed", project=a, session_id="shown", at=6, provider="codex", **external),
-        make_event("archived.started", project=a, session_id="shown", at=7, provider="codex", actor="user", via="ui"),
-    ]
+    hidden_rows = make_events([
+        new_event(project=a, session_id="secret", at=1, provider="codex"),
+        new_event(project=a, session_id="secret", at=2, provider=None),
+        new_event("settings.changed", project=a, session_id="secret", at=3, provider="codex", **external),
+        new_event("hidden.started", project=a, session_id="secret", at=4, provider="codex", actor="user", via="ui"),
+    ])
+    visible = make_events([
+        new_event(project=a, session_id="shown", at=5, provider="codex"),
+        new_event("settings.changed", project=a, session_id="shown", at=6, provider="codex", **external),
+        new_event("archived.started", project=a, session_id="shown", at=7, provider="codex", actor="user", via="ui"),
+    ])
     hidden_ids = {row.id for row in hidden_rows}
     for limit in (1, 50):
         seen = every_id({**params, "limit": limit})
@@ -352,12 +360,20 @@ def test_include_hidden_received_requires_include_muted(projects):
 # -- Query plans ---------------------------------------------------------------------------------------------
 
 
+def build_busy():
+    a, b = make_projects()
+    make_events(
+        new_event(project=(a, b)[index % 2], at=index, provider="codex" if index % 2 else "claude_code")
+        for index in range(30)
+    )
+    make_session(a, "secret", hidden=True)
+
+
 @pytest.fixture
-def busy(projects):
-    for index in range(30):
-        make_event(project=projects[index % 2], at=index, provider="codex" if index % 2 else "claude_code")
-    make_session(projects[0], "secret", hidden=True)
-    return projects
+def busy():
+    """Two projects, thirty rows and a hidden session. The tests only read them: the rows are built for the first
+    one and written back for the next ones (see ``tests/row_snapshots.py``)."""
+    built_once("timeline_hidden_sessions.busy", build_busy)
 
 
 EXCLUSION = (

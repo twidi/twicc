@@ -19,13 +19,23 @@ from twicc.agent.base_manager import BaseAgentManager
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import ProcessRun, Project, Session, SessionItem, SessionType
+from twicc.core.prepared_models import prepared_refresh
 from twicc.core.services.session_update import apply_session_archived_change
 from twicc.providers import db_writer
 from twicc.providers.helpers import AgentSettings
 from twicc.providers.sessions_watcher import IndexingRequest, ParsedSessionFile, SessionChangeResult
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
+from tests.statistics_threads import keep_writer_threads
 
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def kept_writer_threads(monkeypatch):
+    # Each test starts a DB writer or a compute executor: its workers keep their connection and their compiled queries.
+    keep_writer_threads(monkeypatch)
 
 
 def write_lock_held():
@@ -198,7 +208,12 @@ def test_real_resume_registration_permanently_revokes_previous_final_check(monke
     "cron_restart_timeout", "timeout_starting", "timeout_user_turn", "timeout_assistant_turn", "cli-exit", None,
 ])
 def test_dead_requests_only_deliberate_stop_after_real_manager_cleanup(monkeypatch, requests, provider, reason):
-    session = Session.objects.create(id="closing", project=Project.objects.create(id="close-project"), provider=provider)
+    def create():
+        return Session.objects.create(id="closing", project=Project.objects.create(id="close-project"),
+                                      provider=provider)
+
+    # The same two rows for every reason of a provider: created once per run (see ``tests/row_snapshots.py``).
+    session = own_copies(built_once(f"title_check_triggers.closing.{provider.value}", create))
     manager, agent = manager_agent(provider, session)
     now = timezone.now()
     agent.process_run = ProcessRun.objects.create(
@@ -219,7 +234,7 @@ def test_dead_requests_only_deliberate_stop_after_real_manager_cleanup(monkeypat
     monkeypatch.setattr(title_auto_task, "request_title_check", record)
     # Real writer: the closing request must be made once the write lock is released.
     run_with_writer(lambda: manager._on_state_change(agent))
-    session.refresh_from_db()
+    prepared_refresh(session)
     assert session.last_stopped_at is not None
     assert not ProcessRun.objects.filter(session_id=session.id).exists()
     assert recorded == ([(session.id, True)] if reason in {"manual", "force", "archived"} else [])
@@ -278,7 +293,7 @@ def test_archive_transition_requests_after_all_teardown(monkeypatch, requests, a
     monkeypatch.setattr(terminal, "kill_all_tmux_terminals", kill_tmux)
     # Real writer: the closing request must be made once the write lock is released.
     run_with_writer(lambda: apply_session_archived_change(session, True))
-    session.refresh_from_db()
+    prepared_refresh(session)
     assert session.archived is True
     assert events == ["kill", "tmux"]
     assert requests == [(session.id, True)]
@@ -304,14 +319,16 @@ def test_bulk_archive_requests_only_final_selected_ids(monkeypatch, requests, dr
     from twicc import views
 
     project = Project.objects.create(id="bulk-project")
-    for session_id, options in [
-        ("selected-one", {}), ("selected-two", {}), ("active", {}), ("became-active", {}),
-        ("archived", {"archived": True}), ("pinned", {"pinned": "project"}),
-        ("hidden", {"hidden": True}), ("subagent", {"type": SessionType.SUBAGENT}),
-        ("empty", {"user_message_count": 0}), ("recent", {"mtime": 10**12}),
-    ]:
-        values = {"user_message_count": 1, "created_at": timezone.now(), "mtime": 0, **options}
-        Session.objects.create(id=session_id, project=project, file_path=f"{session_id}.jsonl", **values)
+    Session.objects.bulk_create([
+        Session(id=session_id, project=project, file_path=f"{session_id}.jsonl",
+                **{"user_message_count": 1, "created_at": timezone.now(), "mtime": 0, **options})
+        for session_id, options in [
+            ("selected-one", {}), ("selected-two", {}), ("active", {}), ("became-active", {}),
+            ("archived", {"archived": True}), ("pinned", {"pinned": "project"}),
+            ("hidden", {"hidden": True}), ("subagent", {"type": SessionType.SUBAGENT}),
+            ("empty", {"user_message_count": 0}), ("recent", {"mtime": 10**12}),
+        ]
+    ])
     snapshots = iter([frozenset({"active"}), frozenset({"active", "became-active"})])
     registry = SimpleNamespace(active_session_ids=lambda: next(snapshots))
     monkeypatch.setattr(views, "get_agent_manager_registry", lambda: registry)
@@ -331,9 +348,9 @@ def test_bulk_archive_requests_only_final_selected_ids(monkeypatch, requests, dr
     result = run_with_writer(scenario)
     assert result["count"] == (3 if dry_run else 2)
     assert set(requests) == (set() if dry_run else {("selected-one", True), ("selected-two", True)})
-    assert Session.objects.get(id="selected-one").archived is (not dry_run)
-    assert not Session.objects.get(id="active").archived
-    assert not Session.objects.get(id="became-active").archived
+    archived = dict(Session.objects.filter(
+        id__in=["selected-one", "active", "became-active"]).values_list("id", "archived"))
+    assert archived == {"selected-one": not dry_run, "active": False, "became-active": False}
 
 
 @pytest.mark.parametrize("provider", list(Provider))

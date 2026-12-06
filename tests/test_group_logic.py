@@ -142,21 +142,15 @@ def test_session(db):
 
 def create_items(session: Session, contents: list[str]) -> list[SessionItem]:
     """Create SessionItem objects from a list of JSON content strings."""
-    items = []
-    for i, content in enumerate(contents, start=1):
-        item = SessionItem.objects.create(
-            session=session,
-            line_num=i,
-            content=content,
-        )
-        items.append(item)
-    return items
+    return SessionItem.objects.bulk_create(
+        SessionItem(session=session, line_num=i, content=content)
+        for i, content in enumerate(contents, start=1)
+    )
 
 
 def get_item_state(item: SessionItem) -> tuple[int | None, int | None]:
     """Get (group_head, group_tail) from a SessionItem."""
-    item.refresh_from_db()
-    return (item.group_head, item.group_tail)
+    return SessionItem.objects.filter(pk=item.pk).values_list('group_head', 'group_tail').get()
 
 
 def run_batch(session_id: str):

@@ -1,5 +1,6 @@
 """Private sidebar protocol through the provider manager and the real Claude JSONL watcher."""
 import asyncio
+import os
 import secrets
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ import orjson
 import pytest
 import pytest_asyncio
 
+from tests.kept_default_executor import keep_default_executor_threads
+from tests.statistics_threads import keep_writer_threads
 from tests.test_session_move_socket import Browser
 from tests.test_session_move_targets import project
 from twicc import paths, search
@@ -19,7 +22,7 @@ from twicc.agent.send_lanes import send_lane
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionItem, TimelineEvent, TimelineKind
-from twicc.core.services import session_move, session_move_socket, session_rehome
+from twicc.core.services import session_move, session_move_socket, session_rehome, trust as project_trust
 from twicc.core.services.timeline_filters import author_q
 from twicc.providers import db_writer, state
 from twicc.providers.claude_code import session_move as adapter, sessions_watcher, trust
@@ -29,15 +32,37 @@ from twicc.providers.helpers import AgentSettings, get_provider_helpers
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
 
 
-@pytest.fixture
-def projects(tmp_path, request):
-    src = project(tmp_path / "source", trust=True, trust_propagation=True, trust_imported=True)
-    dst = project(tmp_path / "worktree", worktree_of=src, trust_imported=True)
-    git = ["git", "-C", src.directory]
+# The two files that link a worktree and its repository. Each holds the absolute path of the other side.
+WORKTREE_LINKS = ("source/.git/worktrees/worktree/gitdir", "worktree/.git")
+
+
+@pytest.fixture(scope="module")
+def repository_template(tmp_path_factory):
+    """``source``, a repository with one commit, and ``worktree``, its detached worktree. Never changed."""
+    root = tmp_path_factory.mktemp("move-flow-repository").resolve()
+    git = ["git", "-C", str(root / "source")]
+    (root / "source").mkdir()
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@localhost",
                     "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
-    subprocess.run([*git, "worktree", "add", "-q", "--detach", dst.directory], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(root / "worktree")], check=True)
+    # The sample hooks of ``git init`` are 14 of the 33 files that each test copies. Git runs none of them.
+    shutil.rmtree(root / "source" / ".git" / "hooks")
+    return root
+
+
+@pytest.fixture
+def projects(tmp_path, request, repository_template):
+    # A private copy of the template: three git processes per test otherwise.
+    shutil.copytree(repository_template, tmp_path, dirs_exist_ok=True)
+    template, copy = os.fsencode(repository_template), os.fsencode(tmp_path.resolve())
+    for link in WORKTREE_LINKS:
+        path = tmp_path / link
+        linked = path.read_bytes()
+        assert linked.count(template) == 1, linked
+        path.write_bytes(linked.replace(template, copy))
+    src = project(tmp_path / "source", exists=False, trust=True, trust_propagation=True, trust_imported=True)
+    dst = project(tmp_path / "worktree", exists=False, worktree_of=src, trust_imported=True)
     return (dst, src) if getattr(request, "param", None) == "from_worktree" else (src, dst)
 
 
@@ -55,18 +80,25 @@ def search_index(tmp_path, monkeypatch):
 async def flow(tmp_path, provider_home, monkeypatch, search_index, projects):
     src, dst = projects
     sid = "saved"
+    # Each test starts a DB writer and a loop: their threads keep their connection and their compiled statements.
+    keep_writer_threads(monkeypatch)
+    keep_default_executor_threads()
+    journals = tmp_path / "db"
     watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
     monkeypatch.setattr(sessions_watcher, "_watcher", watcher)
     monkeypatch.setattr(state, "_states", {Provider.CLAUDE_CODE: state.ProviderState.RUNNING})
     monkeypatch.setattr(state, "read_synced_settings", lambda: {"disabledProviders": []})
     monkeypatch.setattr(registry, "_registry", registry.AgentManagerRegistry())
     manager = registry.get_agent_manager_registry().get(Provider.CLAUDE_CODE)
-    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: tmp_path / "db")
-    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: journals)
+    monkeypatch.setattr(session_move_socket, "get_db_dir", lambda: journals)
     monkeypatch.setattr(session_move, "_operations", {})
     monkeypatch.setattr(gate, "_sessions", {})
     monkeypatch.setattr(gate, "_browser_acks", OrderedDict())
     monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", 6)
+    # A trust edit on a repository root also writes the Codex configuration,
+    # through the Codex app-server binary. These tests read Claude's side only.
+    monkeypatch.setattr(project_trust, "_codex_write", AsyncMock(return_value=True))
     monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
     monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
     source = watcher.projects_dir / src.pk / (sid + ".jsonl")
@@ -182,6 +214,19 @@ async def assert_move_author(f, author, via):
 async def observe(f):
     await f.watcher.process_path(f.destination)
     await session_rehome.wait_rehome_effects()
+
+
+def shorten_command_waits(monkeypatch):
+    """Shorten the two waits of a move command whose test cannot play the watcher.
+
+    A test blocked on a command never calls :func:`observe`. The move then
+    waits its watcher share of the observation window for a watcher event that
+    never comes: 10 ms here, as that wait always elapses. It processes the
+    destination file itself within the rest: that processing takes 15 to 40 ms,
+    and nearly a second is its deadline.
+    """
+    monkeypatch.setattr(session_move, "OBSERVATION_SECONDS", 1)
+    monkeypatch.setattr(session_move, "WATCHER_SHARE", 0.01)
 
 
 async def test_busy_move_releases_same_agent_after_watcher_confirmation(flow):
@@ -478,7 +523,7 @@ async def test_late_watcher_commits_while_observation_timeout_is_settling(flow, 
     ("rpc", "user", "script"), ("mcp_internal", "agent", "caller"),
     ("mcp_external", "external", "connection"),
 ])
-async def test_command_moves_to_existing_worktree_and_records_caller(flow, channel, author, ref):
+async def test_command_moves_to_existing_worktree_and_records_caller(flow, monkeypatch, channel, author, ref):
     from django.test import RequestFactory
     from mcp import types as mcp_types
 
@@ -487,6 +532,7 @@ async def test_command_moves_to_existing_worktree_and_records_caller(flow, chann
     from twicc.rpc.views import dispatch
 
     f = flow
+    shorten_command_waits(monkeypatch)
     args = {"session_id": f.sid, "project": f.dst.pk if channel == "rpc" else f.dst.directory}
     if channel == "rpc":
         request = RequestFactory().post("/rpc/session/move", args, content_type="application/json")
@@ -527,6 +573,7 @@ async def test_local_cli_move_via_drop_file(flow, tmp_path, monkeypatch):
     from twicc.heartbeat import HEARTBEAT_FILENAME
 
     f = flow
+    shorten_command_waits(monkeypatch)
     directory = tmp_path / "drop-requests"
     directory.mkdir()
     (tmp_path / HEARTBEAT_FILENAME).touch()

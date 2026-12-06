@@ -99,6 +99,9 @@ def test_authenticated_initialization_and_pong_survive_heavy_writer(monkeypatch,
 FROZEN_AFTER_RECORDS = datetime(2026, 9, 30, 10, tzinfo=UTC)
 FILLER_COUNT = 3
 REUSED_CALL_LINE = FILLER_COUNT + 3
+# The WAL topology decides what readers and writers see, never the data reaching the
+# disk: each flush of the copy, of a commit and of a checkpoint is a wait for nothing.
+NO_DISK_FLUSH = 'PRAGMA synchronous=OFF'
 
 
 def records_for(provider):
@@ -132,14 +135,16 @@ def replay_wal_database(tmp_path, monkeypatch):
     path = tmp_path / 'replay.sqlite3'
     database = sqlite3.connect(path)
     try:
+        database.execute(NO_DISK_FLUSH)
         original.backup(database)
         assert database.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
     finally:
         database.close()
     # Worker wrappers inherit this settings dictionary. Keep pytest's original
     # in-memory connection alive so its teardown still owns the original database.
-    monkeypatch.setitem(connection.settings_dict, 'NAME', str(path))
-    monkeypatch.setitem(connections.databases['default'], 'NAME', str(path))
+    for settings_dict in (connection.settings_dict, connections.databases['default']):
+        monkeypatch.setitem(settings_dict, 'NAME', str(path))
+        monkeypatch.setitem(settings_dict, 'OPTIONS', {**settings_dict.get('OPTIONS', {}), 'init_command': NO_DISK_FLUSH})
 
     def reset_reader():
         db = connections['default']

@@ -44,13 +44,33 @@ def _quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
+# The stored schema of the last read and what was read from it (see ``read_schema``).
+_last_read: tuple[tuple, dict[str, TableSchema]] | None = None
+
+
 def read_schema(connection) -> dict[str, TableSchema]:
     """Keep original object names for SQL and canonical names for dependencies.
 
     Missing implicit parent keys remain empty. Decision code treats unresolved
     dependencies conservatively. A rowid primary key has no SQLite index;
     represent its unique conflict input with an unnamed synthetic index.
+
+    A schema editor reads the schema before and after each statement: half of
+    its reads see the schema of the read before. Everything read here derives
+    from the stored schema rows, so the same rows give the last result again,
+    for one query in place of several per table.
     """
+    global _last_read
+    stored = tuple(connection.execute(
+        "SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY rowid"
+    ).fetchall())
+    last = _last_read
+    if last is None or last[0] != stored:
+        last = _last_read = (stored, _read_schema(connection))
+    return dict(last[1])
+
+
+def _read_schema(connection) -> dict[str, TableSchema]:
     tables = connection.execute(
         "SELECT name, sql FROM main.sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'"
     ).fetchall()

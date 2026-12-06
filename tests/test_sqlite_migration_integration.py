@@ -27,6 +27,7 @@ M147 = ("core", "0147_session_history_fact")
 M148 = ("core", "0148_live_contribution_indexes")
 M149 = ("core", "0149_remove_redundant_message_index")
 SQUASH = ("core", "0148_live_contribution_indexes_squashed_0149_remove_redundant_message_index")
+M155 = ("core", "0155_session_hidden_partial_index")
 M157 = ("core", "0157_compute_aggregate_repair")
 M158 = ("core", "0158_statistics_queue")
 M159 = ("core", "0159_remove_compute_aggregate_repair")
@@ -80,13 +81,46 @@ def default_alias_database(path, django_db_blocker, standard=False):
             connections.databases[alias] = previous_config
 
 
+_migrated_155 = {}
+
+
+def migrated_155(tmp_path_factory, django_db_blocker, migrated_145):
+    """Return the 0155 file of the run: 0145 upgraded once by the custom backend.
+
+    Fixtures whose subject starts after 0155 copy it and migrate the copy. A
+    plain function with its own memo serves several modules: pytest builds a
+    fixture imported by two modules once for each of them.
+    """
+    if migrated_145 not in _migrated_155:
+        path = tmp_path_factory.mktemp("migrated_155") / "template.sqlite3"
+        shutil.copyfile(migrated_145, path)
+        with default_alias_database(path, django_db_blocker) as db:
+            MigrationExecutor(db).migrate([M155])
+        _migrated_155[migrated_145] = path
+    return _migrated_155[migrated_145]
+
+
+_migrated_157 = {}
+
+
+def migrated_157_template(tmp_path_factory, django_db_blocker, migrated_145):
+    """Return the 0157 file of the run: the 0155 file upgraded once through the original storage chain.
+
+    A plain function with its own memo, as :func:`migrated_155`: tests of other modules whose subject
+    starts at 0157 or later copy it too.
+    """
+    if migrated_145 not in _migrated_157:
+        path = tmp_path_factory.mktemp("migrated_157") / "template.sqlite3"
+        shutil.copyfile(migrated_155(tmp_path_factory, django_db_blocker, migrated_145), path)
+        with original_storage_migrations(), default_alias_database(path, django_db_blocker) as db:
+            MigrationExecutor(db).migrate([M157])
+        _migrated_157[migrated_145] = path
+    return _migrated_157[migrated_145]
+
+
 @pytest.fixture(scope="module")
 def migrated_157(tmp_path_factory, django_db_blocker, migrated_145):
-    path = tmp_path_factory.mktemp("migrated_157") / "template.sqlite3"
-    shutil.copyfile(migrated_145, path)
-    with original_storage_migrations(), default_alias_database(path, django_db_blocker) as db:
-        MigrationExecutor(db).migrate([M157])
-    return path
+    return migrated_157_template(tmp_path_factory, django_db_blocker, migrated_145)
 
 
 @pytest.fixture
@@ -116,22 +150,38 @@ def check_sql(statements):
     return [sql for sql in statements if sql.startswith("PRAGMA foreign_key_check")]
 
 
-@pytest.mark.parametrize("opt_out", ["", "1", "0"])
-def test_backend_selected_before_connection_opens(opt_out):
-    script = """
+@pytest.fixture(scope="module")
+def selected_backends():
+    """Read the migration settings under each opt-out value, in one interpreter.
+
+    The settings module reads the variable when it executes: the first value
+    is a real first import, each later one executes the module again. The
+    migration process tests import it in a new interpreter for both engines.
+    """
+    opt_outs = ["0", "1", ""]
+    script = f"""
+import importlib, os
 import twicc.settings_migration as settings
 from django.db.utils import load_backend
-config = settings.DATABASES['default']
-db = load_backend(config['ENGINE']).DatabaseWrapper(config)
-print(config['ENGINE'])
-print(db.connection is None)
+for opt_out in {opt_outs!r}:
+    if os.environ['TWICC_SQLITE_STANDARD_MIGRATIONS'] != opt_out:
+        os.environ['TWICC_SQLITE_STANDARD_MIGRATIONS'] = opt_out
+        importlib.reload(settings)
+    config = settings.DATABASES['default']
+    db = load_backend(config['ENGINE']).DatabaseWrapper(config)
+    print(config['ENGINE'], db.connection is None)
 """
     result = subprocess.run(
         [sys.executable, "-c", script], check=True, capture_output=True, text=True,
-        env={**os.environ, "TWICC_SQLITE_STANDARD_MIGRATIONS": opt_out},
+        env={**os.environ, "TWICC_SQLITE_STANDARD_MIGRATIONS": opt_outs[0]},
     )
+    return dict(zip(opt_outs, result.stdout.splitlines(), strict=True))
+
+
+@pytest.mark.parametrize("opt_out", ["", "1", "0"])
+def test_backend_selected_before_connection_opens(selected_backends, opt_out):
     expected = "twicc.db.backends.runtime" if opt_out == "1" else "twicc.db.backends.sqlite3"
-    assert result.stdout.splitlines() == [expected, "True"]
+    assert selected_backends[opt_out] == f"{expected} True"
 
 
 def test_test_settings_select_standard_backend():

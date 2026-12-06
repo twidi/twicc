@@ -30,15 +30,23 @@ def _public_dictionary(provider: str) -> ContentDictionary:
 
 @pytest.fixture
 def content_row_factory(db):
+    # The dictionary row and its compressor serve every row of one test: a lookup and a
+    # compressor per row cost more than the row.
+    compressors: dict[str, tuple[ContentDictionary, zstandard.ZstdCompressor]] = {}
+
     def create(
         text: str, compressed: bool, provider: str = "codex", *, session_ids: Sequence[str] = (),
     ) -> SessionItemContent:
         raw = text.encode("utf-8")
-        dictionary = _public_dictionary(provider) if compressed else None
+        dictionary = None
         payload = raw
-        if dictionary is not None:
-            data = zstandard.ZstdCompressionDict(bytes(dictionary.payload), dict_type=zstandard.DICT_TYPE_RAWCONTENT)
-            payload = zstandard.ZstdCompressor(level=3, dict_data=data).compress(raw)
+        if compressed:
+            if provider not in compressors:
+                row = _public_dictionary(provider)
+                data = zstandard.ZstdCompressionDict(bytes(row.payload), dict_type=zstandard.DICT_TYPE_RAWCONTENT)
+                compressors[provider] = row, zstandard.ZstdCompressor(level=3, dict_data=data)
+            dictionary, compressor = compressors[provider]
+            payload = compressor.compress(raw)
         return SessionItemContent.objects.create(
             sha256=hashlib.sha256(raw).digest(), payload=payload, codec="zstd" if compressed else "plain",
             dictionary=dictionary, raw_size=len(raw), dictionary_provider=provider, session_ids=sorted(set(session_ids)),

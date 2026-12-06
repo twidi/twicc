@@ -29,7 +29,7 @@ def _atomic_write(path, text: str) -> None:
 ])
 def test_the_dev_watcher_parses_again_only_when_a_page_changes(tmp_path, monkeypatch, module, interval, assets):
     monkeypatch.setenv("TWICC_DEBUG", "1")
-    monkeypatch.setattr(module, interval, 0.02)
+    monkeypatch.setattr(module, interval, 0.002)
     monkeypatch.setattr(f"twicc.paths.{assets}", lambda: tmp_path)
     page = tmp_path / "first-page.md"
     page.write_text(PAGE.format(title="First"))
@@ -41,20 +41,38 @@ def test_the_dev_watcher_parses_again_only_when_a_page_changes(tmp_path, monkeyp
         original(quiet)
 
     monkeypatch.setattr(module, "init_manifest", counted)
+    # Both watchers take the signature from this module, once per tick, before they decide to scan.
+    signatures = []
+    signature = tips_manifest.markdown_signature
+
+    def counted_signature(directory):
+        result = signature(directory)
+        signatures.append(result)
+        return result
+
+    monkeypatch.setattr(tips_manifest, "markdown_signature", counted_signature)
+
+    async def ticks(count: int) -> None:
+        """Return once ``count`` ticks ran from their start to their end."""
+        # The tick under way at the call does not count, and a tick is over when the next one takes its signature.
+        target = len(signatures) + count + 1
+        async with asyncio.timeout(10):
+            while len(signatures) < target:
+                await asyncio.sleep(0.001)
 
     async def run():
         stop = asyncio.Event()
         task = asyncio.create_task(getattr(module, "start_tips_watcher_task" if module is tips_manifest
                                            else "start_help_watcher_task")(stop))
         try:
-            await asyncio.sleep(0.3)
+            await ticks(15)
             assert len(scans) == 1  # the first tick only (a page may have changed since the boot scan)
             _atomic_write(page, PAGE.format(title="Renamed page"))
-            await asyncio.sleep(0.2)
+            await ticks(10)
             assert len(scans) == 2
             assert module.get_manifest()["first-page"].title == "Renamed page"
             _atomic_write(tmp_path / "second-page.md", PAGE.format(title="Second"))
-            await asyncio.sleep(0.2)
+            await ticks(10)
             assert len(scans) == 3 and set(module.get_manifest()) == {"first-page", "second-page"}
         finally:
             stop.set()

@@ -14,12 +14,11 @@ The cost of a day is now the sum of its sessions' costs, kept on the reader thre
 
 import asyncio
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from django.db import connection, connections, transaction
+from django.db import connection, transaction
 
 from twicc.core.enums import ItemKind
 from twicc.core.models import DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, WeeklyActivity
@@ -28,6 +27,9 @@ from twicc.providers.live_aggregates import (
     ItemContribution, SessionContribution, apply_contribution_changes, changed_daily_keys, item_contributions,
     session_contribution,
 )
+
+from tests.row_snapshots import built_once
+from tests.statistics_threads import admitted, keep_reader_threads, on_reader
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -39,18 +41,40 @@ def at(days: int, hour: int, minute: int = 0, second: int = 0, micro: int = 0) -
         hour=hour, minute=minute, second=second, microsecond=micro)
 
 
+_PRODUCER_FIELDS = ('project_id', 'provider', 'parent_session_id', 'type', 'hidden', 'created_at', 'user_message_count',
+                    'storage_incarnation')
+
+
+def producer_session(sid) -> Session:
+    """The session ``sid`` as a producer holds it: the columns ``session_contribution`` reads, and no other.
+
+    A session row has about a hundred columns: Django builds and compiles their read at each call, several
+    times the cost of the write that follows. This read is compiled once (``twicc.core.prepared_models``).
+    """
+    from twicc.core.prepared_models import prepared_first_only
+
+    session = prepared_first_only(Session, sid, _PRODUCER_FIELDS)
+    if session is None:
+        raise Session.DoesNotExist(sid)
+    return session
+
+
+def empty_tables(*models) -> None:
+    """Empty the tables of ``models`` between two worlds of one test, in the given order (children first).
+
+    One statement per table: ``QuerySet.delete`` reads every row and follows every relation to collect the
+    rows to delete with it. A row left in another table that references a deleted one fails the commit.
+    """
+    with transaction.atomic(), connection.cursor() as cursor:
+        for model in models:
+            cursor.execute(f'DELETE FROM {connection.ops.quote_name(model._meta.db_table)}')
+
+
 def fresh(keys) -> list:
-    """A full recompute of each key (every cost item of its day), on a thread of its own."""
+    """A full recompute of each key (every cost item of its day), on a reader thread."""
     from twicc.providers.statistics_prepare import prepare_daily
 
-    def run():
-        try:
-            return [prepare_daily(key) for key in keys]
-        finally:
-            connections.close_all()
-
-    with ThreadPoolExecutor(1) as pool:
-        return pool.submit(run).result()
+    return on_reader(lambda: [prepare_daily(key) for key in keys])
 
 
 def record(values) -> tuple:
@@ -83,6 +107,7 @@ class World:
         from twicc.providers.statistics_runtime import StatisticsConsumer
 
         take_changed_cost_sessions()  # Forget the notes of earlier tests.
+        keep_reader_threads(monkeypatch)
         for pid in ('p', 'q'):
             Project.objects.create(id=pid)
         self.lines: dict[str, int] = {}
@@ -92,9 +117,6 @@ class World:
         self.published: list = []
         self.fail_publication = 0
         publish = publication.publish_tree_costs
-
-        async def admitted(function, *args):
-            return await asyncio.to_thread(function, *args)
 
         async def tree_costs(prepared, *, dailies=()):
             if self.fail_publication:
@@ -138,24 +160,35 @@ class World:
             apply_contribution_changes([], [], before_sessions=[], after_sessions=[session_contribution(session)])
         return session
 
+    def spawn(self, parent, sids):
+        """Subagents of ``parent`` created in one source transaction: one write, and one change of their tree."""
+        sessions = Session.objects.bulk_create(
+            Session(id=sid, project_id='p', provider='claude_code', file_path=f'/test/{sid}', parent_session_id=parent,
+                    type='subagent', storage_incarnation=f'inc-{sid}', created_at=at(0, 1), last_updated_at=at(0, 1))
+            for sid in sids)
+        self.lines.update(dict.fromkeys(sids, 0))
+        with transaction.atomic():
+            apply_contribution_changes([], [], before_sessions=[],
+                                       after_sessions=[session_contribution(session) for session in sessions])
+
     def items(self, sid, *specs):
         """New items ``(moment, cost[, kind])`` of one session, in one source transaction."""
-        session = Session.objects.get(pk=sid)
+        session = producer_session(sid)
         with transaction.atomic():
             before = session_contribution(session)
-            ids = []
-            for moment, cost, *kind in specs:
-                self.lines[sid] += 1
-                ids.append(SessionItem.objects.create(
-                    session_id=sid, line_num=self.lines[sid], content='', kind=kind[0] if kind else 'assistant_message',
-                    cost=None if cost is None else Decimal(cost), timestamp=moment).pk)
-            Session.objects.filter(pk=sid).update(last_updated_at=moment)
+            first = self.lines[sid] + 1
+            self.lines[sid] += len(specs)
+            ids = [row.pk for row in SessionItem.objects.bulk_create(
+                SessionItem(session_id=sid, line_num=line, content='', kind=kind[0] if kind else 'assistant_message',
+                            cost=None if cost is None else Decimal(cost), timestamp=moment)
+                for line, (moment, cost, *kind) in enumerate(specs, first))]
+            Session.objects.filter(pk=sid).update(last_updated_at=specs[-1][0])
             apply_contribution_changes([], item_contributions(SessionItem.objects.filter(pk__in=ids)),
                                        before_sessions=[before], after_sessions=[session_contribution(session)])
 
     def correct(self, sid, line, **changes):
         """An existing item's cost or timestamp changed by a live slice (a replayed line)."""
-        session = Session.objects.get(pk=sid)
+        session = producer_session(sid)
         rows = SessionItem.objects.filter(session_id=sid, line_num=line)
         with transaction.atomic():
             before = item_contributions(rows)
@@ -165,7 +198,7 @@ class World:
                                        after_sessions=[session_contribution(session)])
 
     def move(self, sid, project):
-        session = Session.objects.get(pk=sid)
+        session = producer_session(sid)
         with transaction.atomic():
             before = session_contribution(session)
             Session.objects.filter(pk=sid).update(project_id=project)
@@ -238,17 +271,25 @@ def cache_warnings(monkeypatch):
 
 
 def two_providers(world):
-    """Two providers, two projects, a subagent, and costs on both sides of the UTC midnight."""
-    world.session('a')
-    world.session('b', provider='codex')
-    world.session('c', project='q')
-    world.session('c1', project='q', parent='c')
-    world.session('d', project='q', provider='codex')
-    world.items('a', (at(1, 8), None, 'user_message'), (at(1, 8, 1), '0.125'))
-    world.items('b', (at(1, 9), '0.333333'))
-    world.items('c', (at(0, 23, 59, 59, 999_999), '1.000001'), (at(1, 0), '2.5'))
-    world.items('c1', (at(1, 10), '0.000001'))
-    world.items('d', (at(1, 11), '3'))
+    """Two providers, two projects, a subagent, and costs on both sides of the UTC midnight.
+
+    The first rows of a test, written by the producers once per run and copied back for the next tests
+    (``built_once``): sessions, items and queue entries are the same at each call.
+    """
+    def build():
+        world.session('a')
+        world.session('b', provider='codex')
+        world.session('c', project='q')
+        world.session('c1', project='q', parent='c')
+        world.session('d', project='q', provider='codex')
+        world.items('a', (at(1, 8), None, 'user_message'), (at(1, 8, 1), '0.125'))
+        world.items('b', (at(1, 9), '0.333333'))
+        world.items('c', (at(0, 23, 59, 59, 999_999), '1.000001'), (at(1, 0), '2.5'))
+        world.items('c1', (at(1, 10), '0.000001'))
+        world.items('d', (at(1, 11), '3'))
+        return tuple(world.lines.items())
+
+    world.lines.update(built_once('statistics_cost_partials.two_providers', build))
 
 
 # ---------------------------------------------------------------------------
@@ -611,8 +652,7 @@ def test_a_live_batch_reads_the_same_statements_whatever_the_day_size(monkeypatc
             return live_batch_statements(world, sessions, items)
         finally:
             world.close()
-            for model in (StatisticsQueueEntry, DailyActivity, WeeklyActivity, SessionItem, Session, Project):
-                model.objects.all().delete()
+            empty_tables(StatisticsQueueEntry, DailyActivity, WeeklyActivity, SessionItem, Session, Project)
 
     small, large = run(1, 1), run(30, 40)
     assert small == large
@@ -716,16 +756,7 @@ def test_the_periodic_rebuild_publishes_again_the_keys_it_heals(world, cache_war
     assert len(cache_warnings) == 1 and "'d'" in cache_warnings[0].getMessage()
     monday = DailyKey('q', 'codex', DAY)
 
-    def weekly():
-        from django.db import connections as threads
-
-        try:
-            return prepare_weekly(monday)
-        finally:
-            threads.close_all()
-
-    with ThreadPoolExecutor(1) as pool:
-        expected = pool.submit(weekly).result()
+    expected = on_reader(prepare_weekly, monday)
     assert WeeklyActivity.objects.get(project_id='q', provider='codex', date=DAY).cost == expected.cost
 
 

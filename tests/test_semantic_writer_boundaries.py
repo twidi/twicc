@@ -11,6 +11,7 @@ from tests.test_timeline_messages import content_row_factory, live_session
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import Classification
 from twicc.core.enums import Provider
+from twicc.core.prepared_models import prepared_refresh
 
 __all__ = ['bridge', 'content_row_factory', 'live_session']
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -27,7 +28,7 @@ def test_shell_context_reads_release_writer_for_indexing(bridge, live_session, m
     f = live_session
     f.append(f.message('user', 'Run the full suite.', user=True),
              f.message('final', 'The suite is still running.'), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     agent.session_id, agent.project_id = f.session.pk, f.session.project_id
     agent.provider = manager.provider = Provider(f.provider)
     agent.process_run.session_id, agent.process_run.provider = f.session.pk, f.provider
@@ -700,7 +701,7 @@ def test_a_persisted_miss_of_another_source_scope_is_ignored(live_session):
 
     f = live_session
     f.append(f.message('old', 'Old source text.'), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     kind = 'claude_uuid' if f.provider == 'claude_code' else 'codex_item'
     native_turn = None if f.provider == 'claude_code' else 'native-turn'
     ref = NativeMessageRef(kind, 'never', native_turn)
@@ -758,7 +759,7 @@ def _old_turn(f, turn, old, refs, *, journal_ref=None):
 
     f.append(at(f.message('during', 'During the turn.'), old), capture=False)
     f.append(*(at(f.message(f'after-{n}', f'After {n}.'), old + timedelta(hours=3)) for n in range(3)), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     record_event_sync('turn.started', session_id=f.session.id, actor='agent', occurred_at=old - timedelta(minutes=1),
                       dedupe_key=f'turn:{turn}:turn.started', data={'message_refs': [ref._asdict() for ref in refs]})
     record_event_sync('turn.ended', session_id=f.session.id, actor='agent', occurred_at=old + timedelta(minutes=1),

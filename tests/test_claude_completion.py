@@ -11,6 +11,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import ToolResultBlock, ToolUseBlock
 
+from tests.virtual_clock import VirtualClock
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.states import AgentState
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
@@ -751,7 +752,8 @@ def test_the_cli_exit_status_comes_from_the_error_or_the_process(monkeypatch):
             assert process.reads == 1
 
         assert await status_of(RuntimeError("bug"), None) is None
-    asyncio.run(scenario())
+    # Each poll and the timeout take their exact time on the virtual clock, and no real time.
+    VirtualClock().run(scenario())
 
 
 def test_the_exit_status_is_read_before_the_cli_is_shut_down():

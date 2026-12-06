@@ -273,7 +273,7 @@ def test_complete_times_out(mock_openrouter, records):
 
     mock_openrouter(handler)
     with pytest.raises(OpenRouterTextError) as raised:
-        asyncio.run(complete_openrouter_text(QWEN_MODEL, "hi", timeout_seconds=0.05))
+        asyncio.run(complete_openrouter_text(QWEN_MODEL, "hi", timeout_seconds=0.01))
     assert raised.value.reason == "timeout"
     [record] = records()
     assert "outcome=timeout" in record.getMessage()

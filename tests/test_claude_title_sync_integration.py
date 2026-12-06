@@ -8,13 +8,19 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from tests.db_write_helpers import run_with_writer
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
+from tests.statistics_threads import keep_writer_threads
 from tests.timeline_helpers import mark_known
 from twicc.core.services.session_timeline import record_title_change
 from twicc.agent import AgentState, BaseAgentManager
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem, TimelineEvent
+from twicc.core.prepared_models import prepared_get
 from twicc.core.services.session_titles import accept_explicit_title, accept_title_locked, with_title_boundary
-from twicc.providers.claude_code import sessions_watcher, title_publication as publication, titles
+# The orchestrator is imported here, before ``setup`` replaces the projects-dir accessor: its
+# first import binds that accessor by name in ``initial_sync``, for the rest of the process.
+from twicc.providers.claude_code import orchestrator, sessions_watcher, title_publication as publication, titles
 from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
 from twicc.providers.claude_code.compute import get_compute
 from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
@@ -23,14 +29,36 @@ from twicc.providers.claude_code.title_sync import SourceCursor, TitleObservatio
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+@pytest.fixture(autouse=True)
+def kept_writer_threads(monkeypatch):
+    # Each test starts a DB writer: its workers keep their connection and their compiled queries.
+    keep_writer_threads(monkeypatch)
+
+
+def _session_rows():
+    project = Project.objects.create(id='integration', directory='')
+    return Session.objects.create(id='s', project=project, provider=Provider.CLAUDE_CODE,
+        file_path='integration/s.jsonl', title='B', title_origin='auto')
+
+
+def stored_session(session_id):
+    """``Session.objects.aget(pk=session_id)`` through a statement compiled once.
+
+    Django builds the hundred-column read again at each call.
+    """
+    return sync_to_async(prepared_get)(Session, session_id)
+
+
 @pytest.fixture
 def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(publication, '_coordinator', TitleSyncCoordinator())
     monkeypatch.setattr(publication, '_worker', None)
     monkeypatch.setattr('twicc.provider_homes.claude_projects_dir', lambda: tmp_path)
-    project = Project.objects.create(id='integration', directory=str(tmp_path))
-    row = Session.objects.create(id='s', project=project, provider=Provider.CLAUDE_CODE,
-        file_path='integration/s.jsonl', title='B', title_origin='auto')
+    # The same project and session rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    row = own_copies(built_once('claude_title_sync_integration.setup', _session_rows))
+    project = row.project
+    project.directory = str(tmp_path)
+    project.save(update_fields=['directory'])
     mark_known(row.id, project.id)
     record_title_change(row.id, "B", source="user", old="Initial", old_origin="user")
     path = tmp_path / row.file_path
@@ -90,7 +118,7 @@ def test_accepted_automatic_decision_survives_late_old_read_and_confirms_once(se
         current = agent()
         try:
             await manager._attach_title_process(current)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             old_read = TitleObservation(SourceCursor(row.id, stored.storage_incarnation, stored.history_epoch, 1),
                 row.id, 'title', 'B', None, None)
             async def accept():
@@ -99,7 +127,7 @@ def test_accepted_automatic_decision_survives_late_old_read_and_confirms_once(se
             accepted = await with_title_boundary(row.id, lambda: run_under_db_write_lock(accept))
             assert accepted.changed
             await manager._title_lane(lambda: publication.apply_claude_observations_locked((old_read,)))
-            assert (await Session.objects.aget(pk=row.id)).title == 'D'
+            assert (await stored_session(row.id)).title == 'D'
             await manager._title_process_ready(current)
             assert worker.coordinator.current_decision(row.id) is None
             assert await events(manager) == [{'old': 'B', 'new': 'D', 'source': 'auto'}]
@@ -134,7 +162,7 @@ def test_sdk_failures_use_bounded_control_retries_without_file_fallback(setup, m
             await manager._title_process_ready(current)
             assert calls == ['D'] * 3
             assert worker.coordinator.current_decision(row.id) is None
-            assert (await Session.objects.aget(pk=row.id)).title == 'D'
+            assert (await stored_session(row.id)).title == 'D'
         finally:
             await close(worker, watcher)
     run_with_writer(scenario)
@@ -168,7 +196,7 @@ def test_new_decision_during_timeout_keeps_its_protection_and_dispatches_after_o
             release.set()
             await ready
             assert sent == ['C', 'D']
-            assert (await Session.objects.aget(pk=row.id)).title == 'D'
+            assert (await stored_session(row.id)).title == 'D'
             assert worker.coordinator.current_decision(row.id) is None
             assert accepted.decision.title == 'D'
             assert [event['new'] for event in await events(manager)] == ['C', 'D']
@@ -192,7 +220,7 @@ def test_pending_create_retry_does_not_reaccept_stale_text(setup):
             set_pending_title(row.id, 'Draft')
             await accept_explicit_title(row.id, 'D')
             assert await manager._try_flush_pending_title(current, 'Draft')
-            assert (await Session.objects.aget(pk=row.id)).title == 'D'
+            assert (await stored_session(row.id)).title == 'D'
             assert worker.coordinator.current_decision(row.id).title == 'D'
             assert [event['new'] for event in await events(manager)] == ['D']
         finally:
@@ -229,7 +257,7 @@ def test_failed_final_drain_recovers_on_next_normal_launch(setup, monkeypatch):
             await manager._register_and_start(successor, 'prompt', resume=True)
             assert started == [successor]
             assert manager._resolve_title_process(row.id).agent is successor
-            assert (await Session.objects.aget(pk=row.id)).title == 'A'
+            assert (await stored_session(row.id)).title == 'A'
             assert row.id not in worker._retiring
             assert path.read_bytes().count(b'custom-title') == 2
         finally:
@@ -253,10 +281,10 @@ def test_unmanaged_publication_then_external_old_and_manual_titles_remain_admiss
             assert await worker.flush_publications(row.id, timeout=3)
             append(path, title('A'))
             await manager._ingest_title_available(row.id)
-            assert (await Session.objects.aget(pk=row.id)).title == 'A'
+            assert (await stored_session(row.id)).title == 'A'
             append(path, *rename('C'))
             await manager._ingest_title_available(row.id)
-            assert (await Session.objects.aget(pk=row.id)).title == 'C'
+            assert (await stored_session(row.id)).title == 'C'
             assert writes == ['D']
         finally:
             await close(worker, watcher)
@@ -455,7 +483,7 @@ def test_hybrid_batch_manual_old_title_survives_death_and_full_recompute(setup, 
             await accept_explicit_title(row.id, 'D')
             await manager._title_process_ready(current)
             assert await worker.flush_publications(row.id, timeout=3)
-            assert (await Session.objects.aget(pk=row.id)).title == 'B'
+            assert (await stored_session(row.id)).title == 'B'
             assert worker.coordinator.current_decision(row.id) is None
             await worker.finish_process(row.id, 'p')
             results = queue.Queue()
@@ -463,7 +491,7 @@ def test_hybrid_batch_manual_old_title_survives_death_and_full_recompute(setup, 
             message = next(orjson.loads(raw) for raw in list(results.queue)
                 if orjson.loads(raw)['type'] == 'session_complete')
             await manager._title_lane(lambda: BaseSessionCompute.apply_session_complete(message))
-            assert (await Session.objects.aget(pk=row.id)).title == 'B'
+            assert (await stored_session(row.id)).title == 'B'
             assert pasted == ['/rename D']
         finally:
             await close(worker, watcher)
@@ -495,12 +523,20 @@ def test_restart_does_not_reconstruct_old_protection_or_publish_old_database_tit
             successor = agent(token='p2')
             await manager._attach_title_process(successor)
             await manager._title_process_ready(successor)
-            assert (await Session.objects.aget(pk=row.id)).title == 'A'
+            assert (await stored_session(row.id)).title == 'A'
             assert sent == ['D', 'A']
             assert worker.coordinator.current_decision(row.id) is None
         finally:
             await close(worker, watcher)
     run_with_writer(scenario)
+
+
+# The evidence bound and the replay page both hold 128 records. In the stored replay,
+# the titles alone overflow the bound three times, one window mixes titles and commands,
+# the commands alone overflow it six times, and the last window stays open: the final
+# outcome finds its command unresolved.
+REPEATED_TITLES = 400
+DISTINCT_COMMANDS = 1000
 
 
 def test_large_distinct_evidence_replays_stored_order_with_bounded_memory(setup):
@@ -513,26 +549,29 @@ def test_large_distinct_evidence_replays_stored_order_with_bounded_memory(setup)
         try:
             await manager._attach_title_process(current)
             accepted = await accept_explicit_title(row.id, 'D')
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             cursor = SourceCursor(row.id, stored.storage_incarnation, stored.history_epoch, 1)
             def apply():
                 assert worker.coordinator.start_dispatch(accepted.decision, cursor)
+                first_command, final_line = 2 + REPEATED_TITLES, 2 + REPEATED_TITLES + DISTINCT_COMMANDS
+                last_command = f'command-{DISTINCT_COMMANDS - 1}'
                 repeated = tuple(TitleObservation(cursor._replace(line_num=n), row.id, 'title', 'B', None, None)
-                    for n in range(2, 2002))
-                commands = [rename(str(n), f'command-{n}')[0] for n in range(10000)]
-                raw = [title('B')] * 2000 + commands + [rename('Final', 'command-9999')[1]]
+                    for n in range(2, first_command))
+                commands = [rename(str(n), f'command-{n}')[0] for n in range(DISTINCT_COMMANDS)]
+                raw = [title('B')] * REPEATED_TITLES + commands + [rename('Final', last_command)[1]]
                 SessionItem.objects.bulk_create([SessionItem(session_id=row.id, line_num=n,
                     content=orjson.dumps(value).decode()) for n, value in enumerate(raw, 2)], batch_size=128)
                 records = repeated + tuple(TitleObservation(cursor._replace(line_num=n), row.id,
-                    'rename_command', str(n - 2002), f'command-{n - 2002}', None) for n in range(2002, 12002))
+                    'rename_command', str(n - first_command), f'command-{n - first_command}', None)
+                    for n in range(first_command, final_line))
                 publication.apply_claude_observations_locked(records)
                 assert worker.coordinator.unresolved_evidence_count(row.id) <= 128
-                final = TitleObservation(cursor._replace(line_num=12002), row.id,
-                    'command_success', 'Final', 'command-9999-result', 'command-9999')
+                final = TitleObservation(cursor._replace(line_num=final_line), row.id,
+                    'command_success', 'Final', f'{last_command}-result', last_command)
                 publication.apply_claude_observations_locked((final,))
                 assert worker.coordinator.unresolved_evidence_count(row.id) <= 128
             await manager._title_lane(apply)
-            assert (await Session.objects.aget(pk=row.id)).title == 'Final'
+            assert (await stored_session(row.id)).title == 'Final'
             assert worker.coordinator.current_decision(row.id) is None
             assert [event['new'] for event in await events(manager)] == ['D', 'Final']
         finally:
@@ -623,13 +662,13 @@ def test_replaced_source_rejects_old_ack_and_keeps_unrelated_metadata(setup, rep
         try:
             await manager._attach_title_process(agent())
             accepted = await accept_explicit_title(row.id, 'D')
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             old = SourceCursor(row.id, stored.storage_incarnation, stored.history_epoch, 1)
             await manager._title_lane(lambda: worker.coordinator.start_dispatch(accepted.decision, old))
             def replace():
                 updates = {'history_epoch': 1} if replacement == 'epoch' else {'storage_incarnation': 'replacement'}
                 Session.objects.filter(pk=row.id).update(**updates)
-                current = Session.objects.get(pk=row.id)
+                current = prepared_get(Session, row.id)
                 fresh = TitleObservation(SourceCursor(row.id, current.storage_incarnation, current.history_epoch, 2),
                     row.id, 'command_success', 'E', None, None)
                 publication.apply_claude_observations_locked((fresh,))
@@ -637,7 +676,7 @@ def test_replaced_source_rejects_old_ack_and_keeps_unrelated_metadata(setup, rep
                 BaseSessionCompute.apply_session_complete({'session_id': row.id, 'history_facts': [],
                     'session_fields': {'title_check_count': 23}})
             await manager._title_lane(replace)
-            current = await Session.objects.aget(pk=row.id)
+            current = await stored_session(row.id)
             assert (current.title, current.title_check_count) == ('E', 23)
             assert worker.coordinator.current_decision(row.id) is None
         finally:
@@ -658,7 +697,7 @@ def test_sql_rollback_replays_manual_title_event_exactly_once(setup, rollback_at
             from twicc.providers.db_writer import run_under_db_write_lock
             accepted = await with_title_boundary(row.id, lambda: run_under_db_write_lock(
                 lambda: accept_title_locked(row.id, 'D', source='auto')))
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             cursor = SourceCursor(row.id, stored.storage_incarnation, stored.history_epoch, 1)
             await manager._title_lane(lambda: worker.coordinator.start_dispatch(accepted.decision, cursor))
             echo = TitleObservation(cursor._replace(line_num=2), row.id, 'title', 'D', None, None)
@@ -675,11 +714,11 @@ def test_sql_rollback_replays_manual_title_event_exactly_once(setup, rollback_at
                     apply()
                 transaction.set_rollback(True)
             await manager._title_lane(failing)
-            assert (await Session.objects.aget(pk=row.id)).title == 'D'
+            assert (await stored_session(row.id)).title == 'D'
             assert worker.coordinator.current_decision(row.id) == accepted.decision
             await manager._title_lane(apply)
             await manager._title_lane(apply)
-            assert (await Session.objects.aget(pk=row.id)).title == 'A'
+            assert (await stored_session(row.id)).title == 'A'
             assert [event['new'] for event in await events(manager)] == ['D', 'A']
         finally:
             await close(worker, watcher)
@@ -690,7 +729,6 @@ def test_sql_rollback_replays_manual_title_event_exactly_once(setup, rollback_at
 @pytest.mark.parametrize('active', [False, True])
 def test_actual_orchestrator_shutdown_drains_final_history_and_reconciles_pending(setup, monkeypatch, manual, active):
     from unittest.mock import AsyncMock
-    from twicc.providers.claude_code import orchestrator
     from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
     from twicc.providers.helpers import AgentSettings
     row, path, watcher = setup
@@ -767,7 +805,7 @@ def test_actual_orchestrator_shutdown_drains_final_history_and_reconciles_pendin
             expected = 'Final manual' if manual else 'D'
             assert persisted == ([] if manual else ['D'])
             assert len(dispatched) == int(active)
-            assert (await Session.objects.aget(pk=row.id)).title == expected
+            assert (await stored_session(row.id)).title == expected
             assert worker.coordinator.current_decision(row.id) is None
             assert worker._closed
             # Fresh import has no process-local protection to hide a lost write.
@@ -780,7 +818,7 @@ def test_actual_orchestrator_shutdown_drains_final_history_and_reconciles_pendin
             payload = next(orjson.loads(raw) for raw in list(results.queue)
                 if orjson.loads(raw)['type'] == 'session_complete')
             await manager._title_lane(lambda: BaseSessionCompute.apply_session_complete(payload))
-            assert (await Session.objects.aget(pk=row.id)).title == expected
+            assert (await stored_session(row.id)).title == expected
         finally:
             write_release.set()
             await asyncio.gather(stopping, return_exceptions=True)
@@ -828,7 +866,7 @@ def test_resume_publishes_exact_existing_title_without_reclassification(setup, m
             if current._message_loop_task is not None:
                 await current._message_loop_task
             assert current.error is None
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == (legacy, origin)
             assert sent == ([legacy] if legacy == 'Legacy   title' else [])
             assert worker.coordinator.current_decision(row.id) is None
@@ -865,7 +903,7 @@ async def start_created_session(manager, worker, row, path, chosen):
 
 def automatic_generation_allowed(row):
     from twicc.core.services.title_automation import _is_eligible
-    return _is_eligible(Session.objects.get(pk=row.id), closing=False)
+    return _is_eligible(prepared_get(Session, row.id), closing=False)
 
 
 def test_created_title_becomes_a_user_title_from_its_provider_echo(setup, monkeypatch):
@@ -882,7 +920,7 @@ def test_created_title_becomes_a_user_title_from_its_provider_echo(setup, monkey
             # The CLI re-appends its title each time it persists its metadata.
             append(path, title('Toto'))
             await manager._ingest_title_available(row.id)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Toto', 'user')
             assert get_pending_title(row.id) is None
             assert not await sync_to_async(automatic_generation_allowed)(row)
@@ -908,7 +946,7 @@ def test_flush_after_the_first_echo_still_makes_a_user_title(setup, monkeypatch)
             current = await start_created_session(manager, worker, row, path, 'Toto')
             await watcher.process_path(path)
             await manager._flush_pending_title(current)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Toto', 'user')
             assert get_pending_title(row.id) is None
         finally:
@@ -929,12 +967,12 @@ def test_harness_title_during_creation_loses_to_the_created_title(setup, monkeyp
             await watcher.process_path(path)
             append(path, title('Harness'))
             await manager._ingest_title_available(row.id)
-            assert (await Session.objects.aget(pk=row.id)).title != 'Harness'
+            assert (await stored_session(row.id)).title != 'Harness'
             assert get_pending_title(row.id) == 'Toto'
             assert not await sync_to_async(automatic_generation_allowed)(row)
             assert await manager._try_flush_pending_title(current, 'Toto')
             assert await worker.flush_publications(row.id, timeout=3)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Toto', 'user')
             assert sent == ['Toto', 'Toto']
         finally:
@@ -955,11 +993,11 @@ def test_terminal_rename_during_creation_wins_and_stays_protected(setup, monkeyp
             await watcher.process_path(path)
             append(path, *rename('Manual'))
             await manager._ingest_title_available(row.id)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Manual', 'user')
             assert get_pending_title(row.id) is None
             assert await manager._try_flush_pending_title(current, 'Toto')
-            assert (await Session.objects.aget(pk=row.id)).title == 'Manual'
+            assert (await stored_session(row.id)).title == 'Manual'
         finally:
             pop_pending_title(row.id)
             await close(worker, watcher)
@@ -990,7 +1028,7 @@ def test_harness_title_on_a_user_title_is_rejected_and_republished(setup, monkey
             append(path, title('Harness'))
             await manager._ingest_title_available(row.id)
             assert await worker.flush_publications(row.id, timeout=3)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Toto', 'user')
             assert sent == ['Toto', 'Toto']
             assert [event['new'] for event in await events(manager)] == ['Toto']
@@ -1017,7 +1055,7 @@ def test_user_rename_after_a_rejected_harness_title_is_enforced_in_turn(setup, m
             append(path, title('Toto'))
             await manager._ingest_title_available(row.id)
             assert await worker.flush_publications(row.id, timeout=3)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Renamed', 'user')
             assert sent[-1] == 'Renamed'
         finally:
@@ -1037,7 +1075,7 @@ def test_terminal_rename_on_a_user_title_is_accepted(setup, monkeypatch):
             append(path, *rename('Manual'))
             await manager._ingest_title_available(row.id)
             assert await worker.flush_publications(row.id, timeout=3)
-            assert (await Session.objects.aget(pk=row.id)).title == 'Manual'
+            assert (await stored_session(row.id)).title == 'Manual'
             assert sent == ['Toto']
         finally:
             await close(worker, watcher)
@@ -1060,7 +1098,7 @@ def test_provider_title_on_an_automatic_title_is_still_adopted(setup, monkeypatc
             append(path, title('Harness'))
             await manager._ingest_title_available(row.id)
             assert await worker.flush_publications(row.id, timeout=3)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.title_origin) == ('Harness', 'auto')
             assert sent == []
         finally:
@@ -1085,7 +1123,7 @@ def test_user_title_the_cli_cannot_retain_is_kept_without_a_publication_loop(set
             append(path, title('Legacy title'))
             await manager._ingest_title_available(row.id)
             assert await worker.flush_publications(row.id, timeout=3)
-            assert (await Session.objects.aget(pk=row.id)).title == 'Legacy\x07title'
+            assert (await stored_session(row.id)).title == 'Legacy\x07title'
             assert sent == []
         finally:
             await close(worker, watcher)

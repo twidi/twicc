@@ -1,6 +1,7 @@
 """Nested Claude agent evidence across live ingestion and background compute."""
 
 from tests.live_sync_helpers import drain_live_sync
+from tests.row_snapshots import built_once
 from datetime import UTC, datetime
 from queue import Queue
 
@@ -36,16 +37,22 @@ def queue_entry(agent="ad123", tool="tool_nested", status="completed"):
         f"<status>{status}</status><result>done</result></task-notification>"}
 
 
-@pytest.fixture
-def tree(db, provider_home):
+def _create_tree():
     project = Project.objects.create(id="nested-project")
     root = Session.objects.create(id="nested-root", project=project, provider=Provider.CLAUDE_CODE,
                                   file_path="nested-project/nested-root.jsonl")
-    def child(id):
-        return Session.objects.create(id=id, project=project, provider=Provider.CLAUDE_CODE,
+    for id in ("aa123", "ad123"):
+        Session.objects.create(id=id, project=project, provider=Provider.CLAUDE_CODE,
             type=SessionType.SUBAGENT, parent_session=root,
             file_path=f"nested-project/nested-root/subagents/agent-{id}.jsonl")
-    return root, child("aa123"), child("ad123"), provider_home.claude / "projects"
+
+
+@pytest.fixture
+def tree(db, provider_home):
+    # The same four rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    built_once("nested_agent_compute.tree", _create_tree)
+    sessions = Session.objects.in_bulk(["nested-root", "aa123", "ad123"])
+    return sessions["nested-root"], sessions["aa123"], sessions["ad123"], provider_home.claude / "projects"
 
 
 def meta(tree, tool="tool_nested", launcher=None):
@@ -57,9 +64,11 @@ def meta(tree, tool="tool_nested", launcher=None):
 
 def seed(session, *entries):
     start = session.items.count()
-    for n, parsed in enumerate(entries, start + 1):
-        SessionItem.objects.create(session=session, line_num=n, content=orjson.dumps(parsed).decode(),
-            timestamp=NOW, kind=get_compute().compute_item_kind(parsed))
+    SessionItem.objects.bulk_create(
+        SessionItem(session=session, line_num=n, content=orjson.dumps(parsed).decode(),
+                    timestamp=NOW, kind=get_compute().compute_item_kind(parsed))
+        for n, parsed in enumerate(entries, start + 1)
+    )
 
 
 def live(session, home, *entries):

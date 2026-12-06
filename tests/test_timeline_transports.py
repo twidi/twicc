@@ -8,7 +8,8 @@ from django.test import AsyncClient
 
 from tests.db_write_helpers import run_with_direct_writes
 from tests.test_mcp_batch_contract import validate
-from tests.test_timeline_api import make_event
+from tests.row_snapshots import built_once
+from tests.test_timeline_api import make_event, make_events, new_event
 from twicc.cli._remote import RemoteUsageError, reject_host_bound, resolve_command
 from twicc.core.models import McpConnection, McpOAuthClient, Project, Session
 from twicc.mcp import server
@@ -22,8 +23,7 @@ from twicc.rpc.invoker import invoke
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-@pytest.fixture
-def history():
+def build_history():
     project = Project.objects.create(
         id="-timeline-transport", name="Transport project", directory="/tmp/timeline-transport",
     )
@@ -32,8 +32,15 @@ def history():
         id="child", project=project, provider="codex", file_path="child.jsonl", spawned_by=root,
         annotations={"team": "backend", "ready": True}, title="Child session",
     )
-    events = [make_event(session_id="child", project=project, at=i) for i in range(4)]
-    return project, events
+    events = make_events(new_event(session_id="child", project=project, at=i) for i in range(4))
+    return project, tuple(events)
+
+
+@pytest.fixture
+def history():
+    """The project and its four events. Every test starts from the same rows: they are built for the first test
+    and written back for the next ones (see ``tests/row_snapshots.py``). No test changes the instances."""
+    return built_once("timeline_transports.history", build_history)
 
 
 def rpc(arguments):

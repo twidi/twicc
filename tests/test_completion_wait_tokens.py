@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from tests import test_completion_publication, test_logical_turn_answers, test_mcp_events_turns
+from tests.virtual_clock import VirtualClock
 from twicc.cli._drop_request.output import build_final
 from twicc.core.models import LogicalTurnInput
 
@@ -842,7 +843,8 @@ def test_expired_live_turn_accepts_native_steering_and_settles_receipt(bridge, s
         agent._cancel_completion_timer()
         agent._cancel_compaction_timeout()
 
-    asyncio.run(scenario())
+    # A completed turn is confirmed after the completion delay: on the virtual clock, that second passes at once.
+    VirtualClock().run(scenario())
 
 
 @pytest.mark.django_db(transaction=True)

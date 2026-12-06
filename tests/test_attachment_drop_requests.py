@@ -36,6 +36,8 @@ from twicc.core.services.attachments.types import (
 )
 from twicc.drop_requests_watcher import _KIND_HANDLERS, execute_drop_payload
 
+from tests.lock_waiters import until_queued
+
 ID_1 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a01"
 ID_2 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a02"
 REFS = (AttachmentRef("cli-bucket", ID_1), AttachmentRef("cli-bucket", ID_2))
@@ -150,6 +152,11 @@ async def _until(predicate, timeout: float = 5.0) -> None:
         if loop.time() > deadline:
             raise AssertionError("condition not reached")
         await asyncio.sleep(0.01)
+
+
+async def _until_queued_in_lane(overtook) -> None:
+    """Wait until a send is queued behind the holder of the session's lane (``overtook``: it ran instead)."""
+    await until_queued(send_lanes._lanes[SESSION_ID].lock, unless=overtook)
 
 
 def _run(coro):
@@ -298,8 +305,7 @@ def test_two_drop_sends_to_one_session_keep_their_order(drop):
         await _until(lambda: drop.manager.events == [("send", "one")])
         second = asyncio.create_task(execute_drop_payload({"session_id": SESSION_ID, "text": "two"},
                                                           "session:send_message"))
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        await _until_queued_in_lane(lambda: len(drop.manager.events) > 1)
         assert drop.manager.events == [("send", "one")]
         drop.manager.gate.set()
         return await asyncio.gather(first, second)
@@ -314,8 +320,7 @@ def test_a_send_waiting_in_the_lane_reads_the_settings_written_before_it(drop):
         async with send_lanes.send_lane(SESSION_ID):  # a WS send holds the lane
             task = asyncio.create_task(execute_drop_payload({"session_id": SESSION_ID, "text": "hi"},
                                                             "session:send_message"))
-            for _ in range(20):
-                await asyncio.sleep(0.01)
+            await _until_queued_in_lane(lambda: drop.manager.calls)
             assert drop.manager.calls == []
             await sync_to_async(lambda: Session.objects.filter(id=SESSION_ID).update(selected_model="updated-model"))()
         return await task
@@ -330,8 +335,7 @@ def test_a_send_waiting_in_the_lane_sees_a_pending_request_raised_before_it(drop
             task = asyncio.create_task(execute_drop_payload(
                 {"session_id": SESSION_ID, "text": "hi", "attachments": WIRE_REFS}, "session:send_message",
             ))
-            for _ in range(20):
-                await asyncio.sleep(0.01)
+            await _until_queued_in_lane(task.done)
             now = timezone.now()
             await sync_to_async(lambda: ProcessRun.objects.create(
                 provider="claude_code", session_id=SESSION_ID, twicc_pid=os.getpid(), started_at=now,
@@ -357,8 +361,7 @@ def test_a_send_right_after_a_drop_creation_waits_for_it(drop):
         await _until(lambda: ("create", "hello") in drop.manager.events)
         send = asyncio.create_task(execute_drop_payload({"session_id": SESSION_ID, "text": "next"},
                                                         "session:send_message"))
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        await _until_queued_in_lane(lambda: ("send", "next") in drop.manager.events)
         assert ("send", "next") not in drop.manager.events
         drop.manager.gate.set()
         return await asyncio.gather(create, send)

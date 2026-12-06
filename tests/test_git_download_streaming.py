@@ -4,6 +4,7 @@ import asyncio
 import io
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,7 +21,10 @@ from twicc import git, views
 from twicc.core.models import Project
 from twicc.http_streams import DownloadCleanupMiddleware
 
-pytestmark = pytest.mark.django_db(transaction=True)
+# The child scripts import the standard library only: skipping ``site`` shortens every start.
+PYTHON = [sys.executable, "-S"]
+# A producer which ignores SIGTERM always uses the whole grace period before SIGKILL.
+IGNORED_TERMINATE_GRACE = 0.05
 
 
 class ProcessReader(io.BufferedReader):
@@ -61,7 +65,7 @@ def producer(monkeypatch):
     processes = []
 
     def spawn(code):
-        proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, bufsize=0)
+        proc = subprocess.Popen([*PYTHON, "-c", code], stdout=subprocess.PIPE, bufsize=0)
         proc.stdout = ProcessReader(proc.stdout)
         stream = git.GitProcessStream(proc)
         processes.append((proc, stream))
@@ -313,6 +317,7 @@ async def test_close_kills_process_which_ignores_terminate_and_is_repeatable(pro
         pytest.fail("A generic stream must not signal its shared process group")
 
     monkeypatch.setattr(os, "killpg", signal_unowned_group)
+    monkeypatch.setattr(git, "_STREAM_TERMINATE_GRACE", IGNORED_TERMINATE_GRACE)
     stream = producer("import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.write(1, b'R'); time.sleep(60)")
     assert await asyncio.to_thread(stream.read, 1) == b"R"
     await asyncio.wait_for(asyncio.to_thread(stream.close), 3)
@@ -321,23 +326,36 @@ async def test_close_kills_process_which_ignores_terminate_and_is_repeatable(pro
     assert_reaped(stream)
 
 
-@pytest.fixture
-def external_diff(tmp_path, monkeypatch):
-    """Use repository-local configuration and retain emergency helper cleanup."""
-    directory = tmp_path / "repo"
+def run_git(directory, *args):
+    return subprocess.run(["git", "-C", str(directory), *args], check=True, capture_output=True, timeout=3)
+
+
+@pytest.fixture(scope="module")
+def repository_template(tmp_path_factory):
+    """One commit of ``file.txt``, then an uncommitted change; each test works on a copy."""
+    directory = tmp_path_factory.mktemp("external-diff") / "repo"
     directory.mkdir()
-
-    def run(*args):
-        return subprocess.run(
-            ["git", "-C", str(directory), *args], check=True, capture_output=True, timeout=3,
-        )
-
-    run("init", "-q")
+    run_git(directory, "init", "-q")
     path = directory / "file.txt"
     path.write_text("before\n")
-    run("add", "file.txt")
-    run("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial")
+    run_git(directory, "add", "file.txt")
+    # The developer's own configuration may sign commits: a signature starts GPG for each one.
+    run_git(
+        directory, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "initial",
+    )
     path.write_text("after\n")
+    return directory
+
+
+@pytest.fixture
+def external_diff(tmp_path, monkeypatch, repository_template, transactional_db):
+    """Use repository-local configuration and retain emergency helper cleanup.
+
+    The view reads the project on another thread: the row needs a real commit.
+    """
+    directory = tmp_path / "repo"
+    shutil.copytree(repository_template, directory)
     project = Project.objects.create(id="external-diff", directory=str(directory), git_root=str(directory))
     state = tmp_path / "helper"
     helper = tmp_path / "external_diff.py"
@@ -375,7 +393,9 @@ else:
     monkeypatch.setattr(git, "_spawn_git", observe)
 
     def configure(mode):
-        run("config", "diff.external", shlex.join([sys.executable, str(helper), str(state), mode]))
+        if mode == "ignore":
+            monkeypatch.setattr(git, "_STREAM_TERMINATE_GRACE", IGNORED_TERMINATE_GRACE)
+        run_git(directory, "config", "diff.external", shlex.join([*PYTHON, str(helper), str(state), mode]))
         return f"/api/projects/{project.id}/git-diff-download/?path=file.txt&ref=index", state, streams
 
     yield configure

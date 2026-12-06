@@ -23,6 +23,10 @@ class LocalHttpService:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            # One segment per answer (flushed after each request): unbuffered, the
+            # body leaves apart from the headers and waits for the client's delayed
+            # ACK, about 40 ms per answer on a kept connection.
+            wbufsize = -1
 
             def _answer(self):
                 length = int(self.headers.get("Content-Length") or 0)

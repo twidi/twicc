@@ -7,8 +7,10 @@ from threading import Event
 import pytest
 from asgiref.sync import sync_to_async
 
+from tests.row_snapshots import built_once
 from twicc import paths
 from twicc.core.models import Project, Session, SessionItem, Share
+from twicc.core.prepared_models import prepared_get
 from twicc.core.services import share_mutation
 from twicc.inline_artifacts import share_exports as exports
 from twicc.inline_artifacts.share_selection import prepare_share_selection, public_inline_manifest
@@ -31,12 +33,19 @@ def case(transactional_db, tmp_path, monkeypatch):
         return await factory()
     monkeypatch.setattr(share_mutation, 'run_under_db_write_lock', unlocked)
     monkeypatch.setattr(exports, 'run_under_db_write_lock', unlocked)
+    # Every test starts from the same three rows: one build per run, its rows written back for the next tests.
+    built_once('inline_artifact_share_exports.case', _build_case_rows)
+    session = prepared_get(Session, 'main')
+    session.project = prepared_get(Project, 'p')
+    write_source(session, b'first')
+    return session
+
+
+def _build_case_rows():
     session = Session.objects.create(id='main', project=Project.objects.create(id='p'), provider='claude_code',
                                      file_path='main.jsonl', last_line=20,
                                      compute_version=get_provider_helpers('claude_code').current_compute_version)
     set_publications(session, publication())
-    write_source(session, b'first')
-    return session
 
 
 def set_publications(session, *records):
@@ -58,7 +67,16 @@ def create(session, **options):
     result = asyncio.run(share_mutation.create_share('session', session=session,
                          options={'mode': 'snapshot', **options}))
     assert result.success, result.errors
-    return Share.objects.select_related('session').get(id=result.share_id)
+    return share_with_session(result.share_id)
+
+
+def share_with_session(share_id):
+    """The share ``share_id`` and its session, both read from the database: what
+    ``Share.objects.select_related('session').get(id=share_id)`` loads, without a query built per call."""
+    share = prepared_get(Share, share_id)
+    if share.session_id is not None:
+        share.session = prepared_get(Session, share.session_id)
+    return share
 
 
 def leased_bytes(share, key=KEY):

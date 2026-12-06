@@ -18,8 +18,9 @@ def session(db):
 
 
 def persist(session, records, current):
-    for line, record in enumerate(records, 1):
-        SessionItem.objects.create(session=session, line_num=line, content=orjson.dumps(record).decode())
+    SessionItem.objects.bulk_create(
+        SessionItem(session=session, line_num=line, content=orjson.dumps(record).decode())
+        for line, record in enumerate(records, 1))
     facts, _ = replay(records, session.provider)
     # A stale index deliberately retains older occurrences but misses each
     # newest reuse. Taking a partial fact hit would produce the wrong owner.

@@ -12,6 +12,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from tests.shared_rows import shared_rows
 from tests.test_timeline_api import T0, make_event, make_instance_event, make_session, plan_of
 from tests.test_timeline_filters import as_mapping
 from twicc.core.models import Project, Session, TimelineEvent, TimelineKind
@@ -50,8 +51,14 @@ SESSION_KINDS = [
 ]
 
 
-@pytest.fixture
-def corpus():
+@pytest.fixture(scope="module")
+def corpus(django_db_setup, django_db_blocker):
+    """The rows of the module, built once: no test writes them (see ``tests/shared_rows.py``)."""
+    with shared_rows(django_db_blocker, build_corpus) as rows:
+        yield rows
+
+
+def build_corpus():
     projects = {pid: Project.objects.create(id=pid, directory=f"/tmp/{pid}") for pid in (A, B, C)}
     a, b = projects[A], projects[B]
     make_session(a, "s-a1", provider="codex")
@@ -122,6 +129,10 @@ def corpus():
     tie = at()
     make_event("turn.started", project=a, session_id="s-a1", at=tie)
     make_event("turn.ended", project=a, session_id="s-a1", at=tie)
+    # What the reference reads: the saved rows, and the sessions the feed hides.
+    rows.events = list(TimelineEvent.objects.all())
+    rows.hidden = set(Session.objects.filter(hidden=True).values_list("id", flat=True))
+    rows.muted = set(Session.objects.filter(mute_on_user_turn=True).values_list("id", flat=True))
     return rows
 
 
@@ -143,7 +154,7 @@ def is_problem(row) -> bool:
     return False
 
 
-def reference_rows(params) -> list[TimelineEvent]:
+def reference_rows(corpus, params) -> list[TimelineEvent]:
     """The rows of the request by the pure rules, newest first by ``(occurred_at, id)``."""
     project_ids = _keys(params, "project_ids")
     providers = _keys(params, "provider")
@@ -153,9 +164,9 @@ def reference_rows(params) -> list[TimelineEvent]:
     include_muted = params.get("include_muted") == "1"
     include_hidden_received = params.get("include_hidden_received") == "1"
     family_kinds = {kind for family in families for kind in FAMILIES[family]}
-    hidden = set(Session.objects.filter(hidden=True).values_list("id", flat=True))
-    muted = set(Session.objects.filter(mute_on_user_turn=True).values_list("id", flat=True))
+    hidden, muted = corpus.hidden, corpus.muted
     waits = set(FAMILIES["waits"]) | set(PEER_WAITS_VIEW_KINDS)
+    shown_kinds = None if view == "waits_problems" else view_kinds(view)
 
     def keep(row) -> bool:
         if project_ids and not (
@@ -167,7 +178,7 @@ def reference_rows(params) -> list[TimelineEvent]:
         if view == "waits_problems":
             if not (row.kind in waits or is_problem(row)):
                 return False
-        elif row.kind not in view_kinds(view):
+        elif row.kind not in shown_kinds:
             return False
         if families and row.kind not in family_kinds:
             return False
@@ -177,27 +188,39 @@ def reference_rows(params) -> list[TimelineEvent]:
             return include_hidden_received and row.kind == TimelineKind.PEER_MESSAGE_RECEIVED
         return not (row.session_id in muted and not include_muted)
 
-    rows = [row for row in TimelineEvent.objects.all() if keep(row)]
+    rows = [row for row in corpus.events if keep(row)]
     return sorted(rows, key=lambda row: (row.occurred_at, row.id), reverse=True)
 
 
-def reference_ids(params) -> list[int]:
-    return [row.id for row in reference_rows(params)]
+def reference_ids(corpus, params) -> list[int]:
+    return [row.id for row in reference_rows(corpus, params)]
 
 
-def paged(params, limit=5):
+#: The page sizes of ``paged``. The first pages are small: a cursor falls on every fifth row, a page can end exactly
+#: full, and the newest rows (the project, instance, hidden, muted and tied rows of the corpus) spread over several
+#: pages. The next pages have the largest size of the feed: they read the rest in few statements.
+SMALL_PAGES, SMALL_LIMIT, LARGE_LIMIT = 3, 5, timeline_feed.MAX_LIMIT
+
+
+def read_page(request):
+    """One page of the feed as ``(ids, has_more, cursor of its last row)``: the page alone, without the side tables
+    of the response body (``test_the_feed_serves_the_kind_driven_page`` pins that the body is this page)."""
+    events, has_more = timeline_feed._fetch_page(request)
+    cursor = f"{format_occurred_at(events[-1].occurred_at)},{events[-1].id}" if events else None
+    return [event.id for event in events], has_more, cursor
+
+
+def paged(params):
     """Every page of the feed as ``(ids, has_more)`` (bounded: a broken cursor would loop forever)."""
     pages, cursor = [], None
-    for _ in range(300):
-        query = {**params, "limit": str(limit)}
+    for number in range(300):
+        query = {**params, "limit": str(SMALL_LIMIT if number < SMALL_PAGES else LARGE_LIMIT)}
         if cursor:
             query["before"] = cursor
-        body = timeline_feed.fetch_feed(parse_request(query))
-        pages.append(([event["id"] for event in body["events"]], body["has_more"]))
-        if not body["has_more"]:
+        ids, has_more, cursor = read_page(parse_request(query))
+        pages.append((ids, has_more))
+        if not has_more:
             return pages
-        last = body["events"][-1]
-        cursor = f"{last['occurred_at']},{last['id']}"
     pytest.fail(f"the paging never reached the end: {params}")
 
 
@@ -212,17 +235,47 @@ def scope_params(scope) -> dict:
 # -- Rows ------------------------------------------------------------------------------------------------------
 
 
+def extras_of(scope, case):
+    """The extras that the family case number ``case`` reads in ``scope``.
+
+    The page has two statement shapes: the global scope, and a project scope. ``global`` and ``several`` read every
+    extra with every family case. ``one`` and ``many`` build the statements of ``several`` with other project ids:
+    they read two extras, which change with the family case and differ between the two scopes. Each extra then
+    meets each of these scopes with several family cases, and each family case meets four extras over the two.
+    """
+    if scope in ("global", "several"):
+        return EXTRAS
+    first = (case + (0 if scope == "one" else 2)) % len(EXTRAS)
+    return [EXTRAS[first], EXTRAS[(first + len(EXTRAS) // 2) % len(EXTRAS)]]
+
+
 @pytest.mark.parametrize("scope", list(SCOPES))
-@pytest.mark.parametrize("families", FAMILY_CASES)
-def test_the_kind_driven_page_matches_the_pure_rules(corpus, families, scope):
-    for extra in EXTRAS:
-        params = {"families": families, **scope_params(scope), **extra}
-        expected = reference_ids(params)
+@pytest.mark.parametrize("case", range(len(FAMILY_CASES)), ids=FAMILY_CASES)
+def test_the_kind_driven_page_matches_the_pure_rules(corpus, case, scope):
+    for extra in extras_of(scope, case):
+        params = {"families": FAMILY_CASES[case], **scope_params(scope), **extra}
+        expected = reference_ids(corpus, params)
         seen = []
         for page, has_more in paged(params):
             seen += page
             assert has_more == (len(seen) < len(expected)), params
         assert seen == expected, params
+
+
+def test_the_feed_serves_the_kind_driven_page(corpus):
+    for scope in ("global", "one"):
+        cursor = None
+        for _ in range(3):
+            query = {"families": "turns,peers", **scope_params(scope), "limit": str(SMALL_LIMIT)}
+            if cursor:
+                query["before"] = cursor
+            request = parse_request(query)
+            ids, has_more, cursor = read_page(request)
+            body = timeline_feed.fetch_feed(request)
+            assert ids and has_more, scope
+            assert ([event["id"] for event in body["events"]], body["has_more"]) == (ids, has_more), scope
+            last = body["events"][-1]
+            assert f"{last['occurred_at']},{last['id']}" == cursor, scope
 
 
 def test_peer_instance_and_project_rows_appear_in_a_project_scope(corpus):
@@ -265,7 +318,7 @@ def test_a_large_scope_with_a_family_filter_keeps_two_statements(corpus):
     # Review Focus 4: 300 project ids with no row and a family filter. The rows stay right, and the page stays at two
     # forced statements (the main one and the instance one), whatever the number of projects.
     params = {"families": "workflows", "project_ids": ",".join([A, *GHOSTS])}
-    expected = reference_ids(params)
+    expected = reference_ids(corpus, params)
     assert expected and paged_ids(params) == expected
     request = parse_request({**params, "limit": "5"})
     with CaptureQueriesContext(connection) as captured:
@@ -302,7 +355,7 @@ def test_the_range_readers_keep_the_scope_driven_shapes(corpus, monkeypatch, sco
 
     monkeypatch.setattr(timeline_feed, "_page_walks", refuse)
     params = {"families": "turns", **scope_params(scope)}
-    ordered = reference_rows(params)
+    ordered = reference_rows(corpus, params)
     boundary_at = ordered[len(ordered) // 2].occurred_at
     boundary = format_occurred_at(boundary_at)
     expected = [row.id for row in reversed(ordered) if row.occurred_at > boundary_at]  # oldest first

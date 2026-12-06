@@ -11,6 +11,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from tests.row_snapshots import built_once
 from twicc.core.agent_runs import (
     RunStateExclude,
     agent_run_states,
@@ -795,14 +796,25 @@ def _drop_tree(root):
 BIG_TREE_RESULTS = 2_500
 
 
+def _big_tree(project):
+    """The big tree and its root, built once per run (see ``tests/row_snapshots.py``): the budget tests only read it.
+
+    The small tree is dropped before it: both use the same agent ids.
+    """
+    def build():
+        _build_tree(make_session(project, "big-root"), 8, BIG_TREE_RESULTS)
+
+    built_once("agent_run_states.big_tree", build)
+    return Session.objects.get(id="big-root")
+
+
 def test_query_budget_is_independent_of_the_tree_size(project, django_assert_num_queries,
                                                       django_assert_max_num_queries):
     small = make_session(project, "small-root")
     _build_tree(small, 5, 20)
     small_count = _count_queries(small, ["agent-1"])
     _drop_tree(small)
-    big = make_session(project, "big-root")
-    _build_tree(big, 8, BIG_TREE_RESULTS)
+    big = _big_tree(project)
 
     with django_assert_num_queries(small_count):
         state = agent_run_states(big, ["agent-1"])["agent-1"]
@@ -818,8 +830,7 @@ def test_frozen_query_budget_is_independent_of_the_tree_size(project, django_ass
     _build_tree(small, 5, 20)
     small_count = _count_queries(small, ["agent-1"], frozen_at_line=500_000)
     _drop_tree(small)
-    big = make_session(project, "big-root")
-    _build_tree(big, 8, BIG_TREE_RESULTS)
+    big = _big_tree(project)
     with django_assert_num_queries(small_count):
         state = agent_run_states(big, ["agent-1"], frozen_at_line=500_000)["agent-1"]
     assert state.known is True

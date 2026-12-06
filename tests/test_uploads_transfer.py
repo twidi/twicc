@@ -20,7 +20,7 @@ from twicc.atomic_json import atomic_write_json
 from twicc.uploads import locks, store
 from twicc.uploads import views as upload_views
 
-pytestmark = pytest.mark.django_db(transaction=True)
+from tests.lock_waiters import until_queued
 
 UPLOAD_HEADER = "x-twicc-upload"
 TUS = {"Tus-Resumable": "1.0.0"}
@@ -268,7 +268,7 @@ def test_metadata_removed_while_waiting_for_the_lock_is_404(app, target):
         lock = locks.get_upload_lock(upload_id)
         await lock.acquire()
         call = AsgiCall(app, "DELETE", upload_id)
-        await asyncio.sleep(0.05)
+        await until_queued(lock, unless=call.task.done)
         store.metadata_path(upload_id).unlink()
         lock.release()
         return await call.response()
@@ -798,7 +798,7 @@ def test_head_waiting_behind_a_cancel_never_overwrites_the_terminal_state(app, t
         lock = locks.get_upload_lock(upload_id)
         await lock.acquire()
         call = AsgiCall(app, "HEAD", upload_id)
-        await asyncio.sleep(0.05)
+        await until_queued(lock, unless=call.task.done)
         store.update_metadata(upload_id, state="cancelled")
         lock.release()
         return await call.response()
@@ -826,7 +826,7 @@ def test_head_waiting_behind_the_final_patch_answers_completed(app, target, monk
         patch = AsgiCall(app, "PATCH", upload_id, headers=_patch_headers(2), body=b"c")
         await _until(lambda: store.part_size(upload_id) == 3)
         head = AsgiCall(app, "HEAD", upload_id)  # complete .part, active → recovery path
-        await asyncio.sleep(0.05)
+        await until_queued(locks.get_upload_lock(upload_id), unless=head.task.done)
         events["release"].set()
         return await patch.response(), await head.response()
 

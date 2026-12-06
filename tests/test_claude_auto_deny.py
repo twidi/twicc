@@ -14,9 +14,11 @@ from claude_agent_sdk import (
 )
 import pytest
 
+from tests.virtual_clock import VirtualClock
 from twicc.agent import base_agent as base_agent_module
 from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
 from twicc.approval_timeout import ApprovalTimeout
+from twicc.providers.claude_code.agent import agent as claude_agent_module
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings
 
@@ -33,6 +35,15 @@ def timeout(monkeypatch):
 
     set_("deny")
     return set_
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock both agent layers read, and the loop of the scenario follows: a deadline takes no real time."""
+    clock = VirtualClock()
+    monkeypatch.setattr(base_agent_module, "time", clock)
+    monkeypatch.setattr(claude_agent_module, "time", clock)
+    return clock
 
 
 def _make_agent(monkeypatch, mode="bypassPermissions", *, untrusted=False) -> ClaudeCodeAgent:
@@ -101,13 +112,13 @@ def test_everything_else_is_never_armed(monkeypatch, mode, tool_name, tool_input
     asyncio.run(run())
 
 
-def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch, timeout):
+def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch, timeout, clock):
     timeout("deny", 0.1)
     agent = _make_agent(monkeypatch)
 
     # wait_for: without the arming, nothing ever answers and the test must
     # fail on a timeout instead of hanging.
-    result = asyncio.run(asyncio.wait_for(
+    result = clock.run(asyncio.wait_for(
         agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2,
     ))
 
@@ -117,17 +128,17 @@ def test_an_unanswered_prompt_is_denied_with_the_message(monkeypatch, timeout):
     assert agent.pending_requests == ()
 
 
-def test_an_unanswered_action_tool_is_approved_with_approve(monkeypatch, timeout):
+def test_an_unanswered_action_tool_is_approved_with_approve(monkeypatch, timeout, clock):
     timeout("approve", 0.1)
     agent = _make_agent(monkeypatch)
-    result = asyncio.run(asyncio.wait_for(
+    result = clock.run(asyncio.wait_for(
         agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2,
     ))
     assert isinstance(result, PermissionResultAllow)
     assert agent.pending_requests == ()
 
 
-def test_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout):
+def test_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout, clock):
     timeout("approve", 0.2)
     agent = _make_agent(monkeypatch)
 
@@ -136,7 +147,7 @@ def test_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout):
         await agent.note_interrupt_requested(stop=False)
         return await asyncio.wait_for(task, 2)
 
-    result = asyncio.run(run())
+    result = clock.run(run())
     assert isinstance(result, PermissionResultDeny) and result.message == AUTO_DENY_MESSAGE
 
 

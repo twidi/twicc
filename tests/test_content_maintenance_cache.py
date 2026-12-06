@@ -33,7 +33,12 @@ def decide(cache, ids, now=None, active=frozenset()):
 
 
 def test_grouped_metadata_misses_and_warm_publication(cache):
-    ids = [make_session(f's-{i}').id for i in range(260)]
+    project, _ = Project.objects.get_or_create(id='maintenance-cache', defaults={'directory': '/maintenance-cache'})
+    created_at = timezone.now() - timedelta(days=31)
+    ids = [row.id for row in Session.objects.bulk_create(
+        Session(id=f's-{i}', project=project, provider='codex', file_path=f's-{i}', created_at=created_at)
+        for i in range(260)
+    )]
     with CaptureQueriesContext(connection) as queries:
         assert all(item.is_cold for item in decide(cache, ids).values())
     assert len(queries) == 3

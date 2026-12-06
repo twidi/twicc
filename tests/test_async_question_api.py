@@ -14,15 +14,25 @@ from django.urls import Resolver404, resolve
 from tests.async_question_helpers import open_question, record_calls, spy
 from tests.async_question_helpers import resolve as resolve_by_line
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
+from tests.statistics_threads import keep_writer_threads
 from twicc import views
 from twicc.auth.session_auth import bind_session
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session, SessionItem, SessionType
+from twicc.core.prepared_models import prepared_refresh
 from twicc.core.services import async_questions as service
 from twicc.core.services import question_live_set
 from twicc.providers.codex.agent.manager import CodexAgentManager
 
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def kept_writer_threads(monkeypatch):
+    # A test starts a DB writer or a compute executor: its workers keep their connection and their compiled queries.
+    keep_writer_threads(monkeypatch)
 
 
 def question_url(session):
@@ -35,12 +45,17 @@ def loaded(session_id, item_ids=()):
     return {**question_live_set.memory_snapshot(session_id, item_ids=item_ids), "widget_enabled": widget is not False}
 
 
-@pytest.fixture
-def session():
+def _session_rows():
     return Session.objects.create(
         id="api-session", project=Project.objects.create(id="api-project", directory="/tmp"),
         provider=Provider.CODEX, file_path="api.jsonl",
     )
+
+
+@pytest.fixture
+def session():
+    # The same two rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    return own_copies(built_once("async_question_api.session", _session_rows))
 
 
 @pytest.fixture
@@ -339,7 +354,7 @@ def test_browser_settings_only_updates_publish_once(monkeypatch, ready_session, 
         "text": "", "request_id": "settings", "question_widget": False,
     }, ()))
     assert updates(layer) == []
-    ready_session.refresh_from_db()
+    prepared_refresh(ready_session)
     assert ready_session.question_widget is False
     assert loaded(ready_session.id) == before
     manager.send_to_session.assert_not_awaited()

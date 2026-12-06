@@ -16,14 +16,12 @@ The workflow saves queue their root without a day (R3a), and the stale marking o
 days keeps the members that each cached day holds, plus those the affected-days read finds there (R3b).
 """
 
-import asyncio
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from django.db import connection, connections, transaction
+from django.db import connection, transaction
 from django.db.models import Sum
 from django.test.utils import CaptureQueriesContext
 
@@ -32,7 +30,9 @@ from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.live_aggregates import (
     apply_contribution_changes, item_contributions, persisted_cost, session_contribution,
 )
-from tests.test_statistics_cost_partials import DAY, World, at, fresh
+from tests.statistics_threads import admitted, on_reader
+from tests.row_snapshots import built_once
+from tests.test_statistics_cost_partials import DAY, World, at, empty_tables, fresh, producer_session
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -81,15 +81,15 @@ def updated(world):
 
 def live(world, sid, *specs):
     """A live slice of ``sid``: new items ``(moment, cost)``, in one source transaction."""
-    session = Session.objects.get(pk=sid)
+    session = producer_session(sid)
     with transaction.atomic():
         before = session_contribution(session)
-        ids = []
-        for moment, cost in specs:
-            world.lines[sid] += 1
-            ids.append(SessionItem.objects.create(
-                session_id=sid, line_num=world.lines[sid], content='', kind='assistant_message',
-                cost=None if cost is None else Decimal(cost), timestamp=moment).pk)
+        first = world.lines[sid] + 1
+        world.lines[sid] += len(specs)
+        ids = [row.pk for row in SessionItem.objects.bulk_create(
+            SessionItem(session_id=sid, line_num=line, content='', kind='assistant_message',
+                        cost=None if cost is None else Decimal(cost), timestamp=moment)
+            for line, (moment, cost) in enumerate(specs, first))]
         Session.objects.filter(pk=sid).update(last_updated_at=updated(world))
         apply_contribution_changes([], item_contributions(SessionItem.objects.filter(pk__in=ids)),
                                    before_sessions=[before], after_sessions=[session_contribution(session)])
@@ -97,7 +97,7 @@ def live(world, sid, *specs):
 
 def fix(world, sid, line, **changes):
     """A live slice that replays a line: its cost or its timestamp changed."""
-    session = Session.objects.get(pk=sid)
+    session = producer_session(sid)
     rows = SessionItem.objects.filter(session_id=sid, line_num=line)
     with transaction.atomic():
         before = item_contributions(rows)
@@ -111,19 +111,8 @@ def launch(parent, child):
     AgentLink.objects.create(session_id=parent, agent_id=child, tool_use_line_num=1, tool_use_id=child)
 
 
-def on_reader(function, *args):
-    def run():
-        try:
-            return function(*args)
-        finally:
-            connections.close_all()
-
-    with ThreadPoolExecutor(1) as pool:
-        return pool.submit(run).result()
-
-
 def stored_own(sid):
-    return Session.objects.get(pk=sid).self_cost
+    return Session.objects.values_list('self_cost', flat=True).get(pk=sid)
 
 
 def whole_life(sid):
@@ -136,8 +125,11 @@ def trees_exact():
     recalculation of every tree, every member forced, finds nothing to write."""
     from twicc.providers.statistics_prepare import prepare_tree_costs
 
+    # ``whole_life`` of every session, in one read.
+    totals = dict(SessionItem.objects.filter(cost__isnull=False).order_by().values_list('session_id')
+                  .annotate(total=Sum('cost')))
     for sid, own in Session.objects.values_list('id', 'self_cost'):
-        assert own == whole_life(sid), sid
+        assert own == persisted_cost(totals.get(sid)), sid
     roots = tuple(Session.objects.filter(parent_session_id__isnull=True).order_by('id').values_list('id', flat=True))
     every = tuple(Session.objects.values_list('id', flat=True))
     assert on_reader(prepare_tree_costs, roots, every).session_costs == ()
@@ -201,8 +193,7 @@ def test_a_live_batch_reads_the_same_rows_whatever_the_session_history(monkeypat
             return tree_batch_cost(world, monkeypatch, history)
         finally:
             world.close()
-            for model in (StatisticsQueueEntry, DailyActivity, WeeklyActivity, SessionItem, Session, Project):
-                model.objects.all().delete()
+            empty_tables(StatisticsQueueEntry, DailyActivity, WeeklyActivity, SessionItem, Session, Project)
 
     small, large = run(3), run(400)
     assert small == large
@@ -427,7 +418,7 @@ def test_a_slice_that_changes_its_session_and_an_earlier_day_reads_the_whole_lif
     world.batch()
     live(world, 'r1', (at(1, 2), '0.25'))
     world.batch()
-    session = Session.objects.get(pk='r1')
+    session = producer_session('r1')
     with transaction.atomic():
         before = session_contribution(session)
         world.lines['r1'] += 1
@@ -456,8 +447,8 @@ def test_a_recompute_committed_during_the_publication_reaches_the_next_batch(wor
 
     async def recompute_first(prepared, **kwargs):
         monkeypatch.setattr(publication, 'publish_tree_costs', publish)
-        await asyncio.to_thread(BaseSessionCompute.apply_session_items_chunk, 'x', None, ['cost'],
-                                [{'id': first.pk, 'cost': '3'}], [])
+        await admitted(BaseSessionCompute.apply_session_items_chunk, 'x', None, ['cost'],
+                       [{'id': first.pk, 'cost': '3'}], [])
         await publish(prepared, **kwargs)
 
     monkeypatch.setattr(publication, 'publish_tree_costs', recompute_first)
@@ -584,14 +575,23 @@ def test_a_workflow_save_batch_reads_no_day_and_recalculates_the_workflow_cost(w
 # ---------------------------------------------------------------------------
 
 
-def big_tree(world, members=20):
-    """A root ``a`` with more cost-free members than a cached day may wait to re-read, and ``b`` beside it."""
-    world.session('a')
-    world.session('b')
-    for index in range(members):
-        world.session(f'a{index:02}', parent='a')
-    live(world, 'a', (at(1, 1), '0.5'))
-    live(world, 'b', (at(1, 1), '0.25'))
+def big_tree(world):
+    """A root ``a`` with more cost-free members than a cached day may wait to re-read, and ``b`` beside it.
+
+    The first rows of a test, written by the producers once per run and copied back for the next tests
+    (``built_once``); each test runs its own first batch.
+    """
+    def build():
+        world.session('a')
+        world.session('b')
+        for index in range(20):
+            world.session(f'a{index:02}', parent='a')
+        live(world, 'a', (at(1, 1), '0.5'))
+        live(world, 'b', (at(1, 1), '0.25'))
+        return tuple(world.lines.items()), world.updates
+
+    lines, world.updates = built_once('statistics_own_cost_bases.big_tree', build)
+    world.lines.update(lines)
     world.batch()
     assert world.consumer.cost_partials.cached(TODAY)
 
@@ -615,7 +615,7 @@ def test_a_cached_member_that_loses_its_cost_in_a_slice_without_days_is_read_aga
     big_tree(world)
     live(world, 'a03', (at(1, 3), '2'))
     world.batch()
-    session = Session.objects.get(pk='a03')
+    session = producer_session('a03')
     rows = SessionItem.objects.filter(session_id='a03')
     with transaction.atomic():
         before, before_items = session_contribution(session), item_contributions(rows)
@@ -637,7 +637,7 @@ def test_a_first_cost_of_a_member_in_a_slice_without_days_reaches_the_cached_day
     """A slice that changes its session (here its storage incarnation) queues its root without days: its first cost item of
     a cached day is found by the read of the tree's days, not by the day's sessions."""
     big_tree(world)
-    session = Session.objects.get(pk='a05')
+    session = producer_session('a05')
     with transaction.atomic():
         before = session_contribution(session)
         world.lines['a05'] += 1
@@ -731,7 +731,7 @@ def test_a_restart_between_a_stale_read_and_its_healing_batch(world):
 
 def dayless_slice(world, sid, moment, cost):
     """A slice that changes its session (its storage incarnation) and adds a cost item: its root queued without days."""
-    session = Session.objects.get(pk=sid)
+    session = producer_session(sid)
     with transaction.atomic():
         before = session_contribution(session)
         world.lines[sid] += 1

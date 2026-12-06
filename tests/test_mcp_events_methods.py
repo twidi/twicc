@@ -17,6 +17,8 @@ import orjson
 import pytest
 
 from tests.mcp_events_helpers import FakeClock, FakeRegistry, append_assistant
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc.core.enums import ItemKind
 from twicc.core.models import McpConnection, McpEventSubscription, McpOAuthClient, McpOperation, Project, Session
 from twicc.mcp.events import catalog
@@ -74,19 +76,27 @@ def params(**changes):
     })
 
 
+def _session_rows():
+    project = Project.objects.create(id="project", directory="")
+    return Session.objects.create(
+        id="session", project=project, provider="claude_code", created_at=FakeClock().utcnow(),
+        user_message_count=1, last_line=10, last_offset=100,
+    )
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     # Exercise the real write-lock implementation without starting background workers.
     monkeypatch.setattr("twicc.providers.db_writer._db_write_lock", asyncio.Lock())
     monkeypatch.setattr("twicc.providers.db_writer._db_writer_stop_event", asyncio.Event())
     clock = FakeClock()
+    # The same project and session rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    # The MCP rows record the instant of their creation: each test creates its own.
+    session = own_copies(built_once("mcp_events_methods.env", _session_rows))
+    session.project.directory = str(tmp_path)
+    session.project.save(update_fields=["directory"])
     client = McpOAuthClient.objects.create(id="client")
     connection = McpConnection.objects.create(id="connection", client=client, resource="https://mcp.example/mcp")
-    project = Project.objects.create(id="project", directory=str(tmp_path))
-    session = Session.objects.create(
-        id="session", project=project, provider="claude_code", created_at=clock.utcnow(),
-        user_message_count=1, last_line=10, last_offset=100,
-    )
     registry = FakeRegistry()
     registry.install(monkeypatch)
     monkeypatch.setattr("twicc.cli.session._live_session_ids", lambda ids: set())

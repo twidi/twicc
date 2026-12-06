@@ -7,6 +7,7 @@ from email.utils import formatdate
 import pytest
 from twicc import backend_stop
 from tests.cli_run_helpers import import_cli_run
+from tests.virtual_clock import VirtualClock
 
 # The autouse fixture of tests/conftest.py gives every test a fresh flag.
 
@@ -39,6 +40,9 @@ def test_wait_exit_status_returns_at_once_when_known_or_not_waiting():
     assert reads == [1]
 
 def test_wait_exit_status_polls_without_blocking_the_loop():
+    # The poll takes its time from the event loop: the loop's clock is the only one to move.
+    clock = VirtualClock()
+
     async def scenario():
         values = iter([None, None, -15])
         ticks = []
@@ -51,10 +55,10 @@ def test_wait_exit_status_polls_without_blocking_the_loop():
         # A blocking wait (time.sleep) would leave the ticker at 0 ticks here.
         assert len(ticks) >= 2
         await ticking
-        started = time.monotonic()
+        started = clock.monotonic()
         assert await backend_stop.wait_exit_status(lambda: None, timeout=0.1, interval=0.02) is None
-        assert 0.09 <= time.monotonic() - started < 0.5
-    asyncio.run(scenario())
+        assert 0.09 <= clock.monotonic() - started < 0.5
+    clock.run(scenario())
 
 def test_the_server_marks_the_backend_stop_before_uvicorn_handles_the_signal():
     import uvicorn
@@ -93,7 +97,8 @@ def test_a_stop_request_ends_the_server_loop_at_once(request_stop):
 
     async def scenario():
         loop_task = asyncio.create_task(server.main_loop())
-        await asyncio.sleep(0.33)
+        # 30 ms after the start: uvicorn's own loop would poll 70 ms later.
+        await asyncio.sleep(0.03)
         if request_stop == "coroutine":
             server.should_exit = True  # what request_shutdown does
         elif request_stop == "thread":
@@ -108,8 +113,12 @@ def test_a_stop_request_ends_the_server_loop_at_once(request_stop):
     assert asyncio.run(scenario()) < 0.05
 
 
-def test_the_server_loop_ticks_once_per_second_with_a_current_date_header():
+def test_the_server_loop_ticks_once_per_second_with_a_current_date_header(monkeypatch):
     server = _idle_server(import_cli_run())
+    clock = VirtualClock()
+    # The loop aligns its ticks on the wall clock's seconds, and uvicorn dates its header with it:
+    # both read ``time.time`` of the module itself.
+    monkeypatch.setattr(time, "time", clock.time)
     ticks: list[tuple[bytes, set[bytes]]] = []
     original_tick = server.on_tick
 
@@ -129,7 +138,9 @@ def test_the_server_loop_ticks_once_per_second_with_a_current_date_header():
         server.should_exit = True
         await loop_task
 
-    asyncio.run(scenario())
+    started = clock.monotonic()
+    clock.run(scenario())
+    assert 2.5 <= clock.monotonic() - started < 2.6
     # uvicorn's own loop ticks 10 times a second: about 26 ticks here.
     assert 2 <= len(ticks) <= 6
     assert all(header in current for header, current in ticks)

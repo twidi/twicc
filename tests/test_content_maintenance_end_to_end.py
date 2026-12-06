@@ -339,15 +339,17 @@ def test_benchmark_backup_leaves_source_bytes_unchanged(benchmark_module, tmp_pa
     import sqlite3
     from types import SimpleNamespace
 
+    from tests.unsynced_sqlite import unsynced_connect
+
     source = tmp_path / 'source.sqlite'
-    with sqlite3.connect(source) as db:
+    with unsynced_connect(source) as db:
         db.execute('CREATE TABLE fixture (value INTEGER)')
         db.execute('INSERT INTO fixture VALUES (7)')
     before = source.read_bytes()
     monkeypatch.setenv('TWICC_DATA_DIR', str(tmp_path / 'instance'))
     args = SimpleNamespace(work_dir=tmp_path / 'copy', source_db=source)
     _, target = benchmark_module.destination(args)
-    with sqlite3.connect(target) as db:
+    with unsynced_connect(target) as db:
         db.execute('UPDATE fixture SET value=9')
     assert source.read_bytes() == before
     with sqlite3.connect(source) as db:

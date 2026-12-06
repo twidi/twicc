@@ -14,9 +14,15 @@ def _load_devctl():
     return module
 
 
+@pytest.fixture(scope="module")
+def devctl_script():
+    """The script, executed once: the tests change it through ``monkeypatch`` only, and it keeps no state."""
+    return _load_devctl()
+
+
 @pytest.fixture
-def devctl(tmp_path, monkeypatch):
-    module = _load_devctl()
+def devctl(devctl_script, tmp_path, monkeypatch):
+    module = devctl_script
     monkeypatch.setattr(module, "DATA_DIR", tmp_path)
     monkeypatch.setattr(module, "ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(module, "is_git_worktree", lambda: False)

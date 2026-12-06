@@ -19,7 +19,12 @@ import pytest
 
 from twicc.channel_layer import TwiccChannelLayer
 
-WINDOW = 0.05  # long enough that no test races the timer by accident
+# A group send never suspends below the layer's burst threshold, so a timer cannot fire
+# between the sends of a scenario and its snapshot: the window only sets how long a
+# scenario waits for it.
+WINDOW = 0.002
+# For a scenario that hands the loop to other code while a delta is held.
+LONG_WINDOW = 0.05
 
 
 def _delta(text, session="s1", message="m1", index=0, block_type="text"):
@@ -258,10 +263,10 @@ def test_no_state_outlives_the_messages_that_end_it():
 def test_an_idle_block_state_is_pruned():
     """A block whose session never sends another message is forgotten, not kept forever."""
     async def scenario():
-        layer, _ = await _layer(window=0.01)
-        layer.STREAM_STATE_IDLE_SECONDS = 0.05
+        layer, _ = await _layer()
+        layer.STREAM_STATE_IDLE_SECONDS = 0.005
         await layer.group_send("updates", _delta("a", session="gone"))
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.01)
         await layer.group_send("updates", _delta("a", session="alive"))
         return sorted(layer._delta_streams)
 
@@ -340,7 +345,7 @@ def test_a_message_from_another_running_loop_leaves_the_held_deltas_alone():
     import threading
 
     async def scenario():
-        layer, [channel] = await _layer()
+        layer, [channel] = await _layer(window=LONG_WINDOW)
         await layer.group_send("updates", _delta("a"))
         await layer.group_send("updates", _delta("b"))
         done = threading.Event()
@@ -353,7 +358,9 @@ def test_a_message_from_another_running_loop_leaves_the_held_deltas_alone():
         while not done.is_set():
             await asyncio.sleep(0.001)
         at_once = _queued(layer, channel)
-        await _wait_window()
+        async with asyncio.timeout(LONG_WINDOW * 2):
+            while layer._pending:  # until the window of the held delta ends
+                await asyncio.sleep(0.001)
         return at_once, _queued(layer, channel), layer._delta_streams
 
     at_once, after, streams = asyncio.run(scenario())
@@ -394,11 +401,11 @@ def test_the_final_text_is_the_concatenation_of_every_delta():
     pieces = [f"w{i} " for i in range(300)]
 
     async def scenario():
-        layer, [channel] = await _layer(window=0.005)
+        layer, [channel] = await _layer(window=0.0025)
         for i, piece in enumerate(pieces):
             await layer.group_send("updates", _delta(piece))
             if i % 7 == 0:
-                await asyncio.sleep(0.004)  # some windows close mid-stream
+                await asyncio.sleep(0.002)  # some windows close mid-stream
         await layer.group_send("updates", _other("stream_block_stop"))
         return _queued(layer, channel)
 
@@ -450,7 +457,7 @@ def test_a_codex_reasoning_stream_keeps_its_text_and_its_order():
         thread_id=session, item=SimpleNamespace(type="reasoning", id="rs")))]
 
     async def scenario():
-        layer, [channel] = await _layer()
+        layer, [channel] = await _layer(window=LONG_WINDOW)
         with patch("twicc.agent.base_agent.get_channel_layer", return_value=layer):
             for item in events:
                 await agent._handle_stream_event(item)

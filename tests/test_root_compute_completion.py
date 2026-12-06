@@ -8,6 +8,8 @@ from twicc.core.models import Project, Session, StatisticsQueueEntry
 from twicc.providers.compute_base import BaseSessionCompute
 from twicc.providers.compute_work import ComputeWorkState
 from twicc.providers import compute_selection
+from tests.test_background_compute_recovery import keep_recovery_threads
+from tests.unsynced_sqlite import unsynced_connect
 
 pytestmark = pytest.mark.django_db
 
@@ -121,11 +123,17 @@ def test_slice_invalidates_cost_cache_in_its_transaction():
 pytest_plugins = ['tests.test_background_compute_recovery']
 
 
+@pytest.fixture
+def recovery_runtime(recovery_runtime, monkeypatch):
+    """The recovery runtime of this module, on threads kept for the run."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('provider', [Provider.CLAUDE_CODE, Provider.CODEX])
 def test_real_coordinator_waits_for_writer_ack(recovery_runtime, monkeypatch, provider):
     import asyncio
-    import sqlite3
     from contextlib import closing
     from twicc.providers import background_compute_task as background, db_writer
     from twicc.providers.codex import background_compute as codex
@@ -139,7 +147,7 @@ def test_real_coordinator_waits_for_writer_ack(recovery_runtime, monkeypatch, pr
         initialized.append(sid)
         return initialize(sid)
     monkeypatch.setattr(extraction, 'initialize_compute_session', record_initialize)
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET provider=?', (provider.value,))
         database.execute("UPDATE core_session SET parent_session_id='healthy', type='subagent' WHERE id='faulty'")
         database.commit()
@@ -175,14 +183,14 @@ def test_real_coordinator_waits_for_writer_ack(recovery_runtime, monkeypatch, pr
             await asyncio.sleep(.15)
             assert versions(path) == {'faulty': 123, 'healthy': None}
             # Initialization precedes root command admission. It must also wait.
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 assert 'healthy' not in initialized
                 assert database.execute('SELECT count(*) FROM core_statisticsqueueentry').fetchone()[0] == 0
             release.set()
             async with asyncio.timeout(6):
                 while versions(path)['healthy'] != 123:
                     await asyncio.sleep(.01)
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 assert database.execute('SELECT root_session_id FROM core_statisticsqueueentry').fetchall() == [('healthy',)]
                 import orjson
                 forced = database.execute('SELECT force_cost_session_ids FROM core_statisticsqueueentry').fetchone()[0]
@@ -227,7 +235,6 @@ def test_malformed_tree_yields_to_another_root():
 @pytest.mark.parametrize('failure', ['initialize', 'superseded', 'malformed'])
 def test_failed_descendant_releases_initial_barrier_without_ready_root(recovery_runtime, monkeypatch, provider, failure):
     import asyncio
-    import sqlite3
     from contextlib import closing
     from twicc.core.content_storage import extraction
     from twicc.providers import background_compute_task as background, db_writer
@@ -235,7 +242,7 @@ def test_failed_descendant_releases_initial_barrier_without_ready_root(recovery_
     from tests.test_background_compute_recovery import versions
 
     path, progress = recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute('UPDATE core_session SET provider=?', (provider.value,))
         database.execute("UPDATE core_session SET parent_session_id='healthy', type='subagent' WHERE id='faulty'")
         database.commit()
@@ -328,7 +335,6 @@ def test_persisted_outdated_member_keeps_current_root_eligible():
 @pytest.mark.parametrize('restart', [False, True])
 def test_codex_discovery_during_forced_rebuild_keeps_tree_eligible(recovery_runtime, monkeypatch, restart):
     import asyncio
-    import sqlite3
     from contextlib import closing
     from twicc.providers import background_compute_task as background, db_writer
     from twicc.providers.codex import background_compute as codex
@@ -336,7 +342,7 @@ def test_codex_discovery_during_forced_rebuild_keeps_tree_eligible(recovery_runt
     from tests.test_background_compute_recovery import versions
 
     path, _ = recovery_runtime
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         database.execute("UPDATE core_session SET provider='codex', compute_version=123")
         database.execute("UPDATE core_session SET parent_session_id='healthy', type='subagent' WHERE id='faulty'")
         database.commit()
@@ -368,7 +374,7 @@ def test_codex_discovery_during_forced_rebuild_keeps_tree_eligible(recovery_runt
                 if sid == 'faulty':
                     # Discovery occurs after selection but before context capture.
                     clone_session(path, 'late', 1, session_type='subagent')
-                    with closing(sqlite3.connect(path)) as database:
+                    with closing(unsynced_connect(path)) as database:
                         database.execute("UPDATE core_session SET parent_session_id='healthy', compute_version=NULL WHERE id='late'")
                         database.commit()
                 return codex.PreparedCandidate(sid, None, sid == 'faulty')
@@ -390,7 +396,7 @@ def test_codex_discovery_during_forced_rebuild_keeps_tree_eligible(recovery_runt
             if restart:
                 await asyncio.wait_for(task, 5)
                 assert versions(path)['late'] is None
-                with closing(sqlite3.connect(path)) as database:
+                with closing(unsynced_connect(path)) as database:
                     assert database.execute('SELECT count(*) FROM core_statisticsqueueentry').fetchone()[0] == 0
                 owner, task = start(False)
             async with asyncio.timeout(5):
@@ -403,7 +409,7 @@ def test_codex_discovery_during_forced_rebuild_keeps_tree_eligible(recovery_runt
             assert contexts[-1][0] == 'late'
             assert contexts[-1][1]['root_id'] == 'healthy'
             assert versions(path)['healthy'] == 123
-            with closing(sqlite3.connect(path)) as database:
+            with closing(unsynced_connect(path)) as database:
                 assert database.execute('SELECT root_session_id FROM core_statisticsqueueentry').fetchall() == [('healthy',)]
                 import orjson
                 forced = database.execute('SELECT force_cost_session_ids FROM core_statisticsqueueentry').fetchone()[0]

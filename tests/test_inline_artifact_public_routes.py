@@ -7,9 +7,12 @@ import pytest
 from django.test import AsyncClient
 from django.utils import timezone
 
+from tests.row_snapshots import built_once
+from tests.test_inline_artifact_share_exports import share_with_session
 from twicc import paths
 from twicc.auth.hashers import hash_password
-from twicc.core.models import Project, Session, SessionItem, SessionType, Share
+from twicc.core.models import Project, Session, SessionItem, SessionType
+from twicc.core.prepared_models import prepared_get
 from twicc.core.services import share_mutation
 from twicc.inline_artifacts import share_exports
 from twicc.providers.helpers import get_provider_helpers
@@ -25,14 +28,10 @@ def public_case(transactional_db, tmp_path, monkeypatch, settings):
         return await factory()
     monkeypatch.setattr(share_mutation, 'run_under_db_write_lock', unlocked)
     monkeypatch.setattr(share_exports, 'run_under_db_write_lock', unlocked)
-    root = Session.objects.create(id='public-root', project=Project.objects.create(id='public-project'),
-        provider='claude_code', file_path='root.jsonl', last_line=10,
-        compute_version=get_provider_helpers('claude_code').current_compute_version,
-        inline_artifacts={'schema': 1, 'publications': [{
-            'artifact_id': 'widget', 'line_num': 10, 'text_block_index': 0, 'tag_offset': 2,
-            'src': 'inline-artifacts/widget/index.html', 'title': 'Widget', 'height': 360,
-        }]})
-    SessionItem.objects.create(session=root, line_num=10, content='{}', display_level=1)
+    # Every test starts from the same three rows: one build per run, its rows written back for the next tests.
+    built_once('inline_artifact_public_routes.public_case', _build_public_rows)
+    root = prepared_get(Session, 'public-root')
+    root.project = prepared_get(Project, 'public-project')
     source = tmp_path / 'artifacts' / root.id / 'inline-artifacts' / 'widget'
     (source / 'data').mkdir(parents=True)
     (source / 'index.html').write_text('<html><body>Frozen widget</body></html>')
@@ -41,8 +40,18 @@ def public_case(transactional_db, tmp_path, monkeypatch, settings):
     (source / 'data' / 'saved.json').write_text('{"value":1}')
     result = asyncio.run(share_mutation.create_share('session', session=root, options={'mode': 'snapshot'}))
     assert result.success
-    share = Share.objects.select_related('session').get(id=result.share_id)
-    return AsyncClient(), root, share, source
+    return AsyncClient(), root, share_with_session(result.share_id), source
+
+
+def _build_public_rows():
+    root = Session.objects.create(id='public-root', project=Project.objects.create(id='public-project'),
+        provider='claude_code', file_path='root.jsonl', last_line=10,
+        compute_version=get_provider_helpers('claude_code').current_compute_version,
+        inline_artifacts={'schema': 1, 'publications': [{
+            'artifact_id': 'widget', 'line_num': 10, 'text_block_index': 0, 'tag_offset': 2,
+            'src': 'inline-artifacts/widget/index.html', 'title': 'Widget', 'height': 360,
+        }]})
+    SessionItem.objects.create(session=root, line_num=10, content='{}', display_level=1)
 
 
 def route(share, suffix):
@@ -52,6 +61,11 @@ def route(share, suffix):
 def request(case, suffix, method='get', **kwargs):
     client, _, share, _ = case
     return asyncio.run(getattr(client, method)(route(share, suffix), **kwargs))
+
+
+def fresh_request(case, suffix, method='get', **kwargs):
+    """A request from a new client: no cookie of an earlier request of the test."""
+    return request((AsyncClient(), *case[1:]), suffix, method, **kwargs)
 
 
 def body(response):
@@ -93,9 +107,10 @@ def test_ready_manifest_and_wrapped_html(public_case):
     assert response['X-Robots-Tag'] == 'noindex, nofollow'
 
 
-@pytest.mark.parametrize('suffix,method', ROUTES)
 @pytest.mark.parametrize('denial', ['revoked', 'expired', 'deleted', 'password', 'excluded', 'disabled', 'native', 'not_ready'])
-def test_public_route_authorization_matrix(public_case, suffix, method, denial):
+def test_public_route_authorization_matrix(public_case, denial, subtests):
+    """Every route against every denial. One share serves the six routes of a denial:
+    no route writes on a denied share, nor on a ready snapshot if a route wrongly lets the request in."""
     _, root, share, _ = public_case
     if denial == 'revoked': share.revoked_at = timezone.now()
     elif denial == 'expired': share.expires_at = timezone.now() - timedelta(seconds=1)
@@ -108,39 +123,44 @@ def test_public_route_authorization_matrix(public_case, suffix, method, denial):
         root.compute_version -= 1; root.save(update_fields=['compute_version'])
     if denial == 'deleted': share.delete()
     else: share.save()
-    response = request(public_case, suffix, method)
-    if suffix == 'api/inline-artifacts/' and denial in ('excluded', 'disabled', 'native'):
-        assert response.status_code == 200
-        manifest = orjson.loads(response.content)
-        assert not any(entry['status'] == 'ready' for entry in manifest['artifacts'])
-        if denial != 'excluded': assert manifest['enabled'] is False
-    else:
-        assert response.status_code in (401, 403, 404, 409)
+    for suffix, method in ROUTES:
+        with subtests.test(suffix=suffix, method=method):
+            response = fresh_request(public_case, suffix, method)
+            if suffix == 'api/inline-artifacts/' and denial in ('excluded', 'disabled', 'native'):
+                assert response.status_code == 200
+                manifest = orjson.loads(response.content)
+                assert not any(entry['status'] == 'ready' for entry in manifest['artifacts'])
+                if denial != 'excluded': assert manifest['enabled'] is False
+            else:
+                assert response.status_code in (401, 403, 404, 409)
 
 
-@pytest.mark.parametrize('suffix,method', ROUTES[1:])
-def test_child_identity_never_grants_inline_access(public_case, suffix, method):
+def test_child_identity_never_grants_inline_access(public_case, subtests):
     _, root, share, _ = public_case
     Session.objects.create(id='child', project=root.project, provider=root.provider, file_path='child.jsonl',
         type=SessionType.SUBAGENT, parent_session=root, compute_version=root.compute_version)
     share.options = {**share.options, 'include_subagents': True}; share.save()
-    assert request(public_case, suffix.replace('public-root', 'child'), method).status_code == 404
+    for suffix, method in ROUTES[1:]:
+        with subtests.test(suffix=suffix, method=method):
+            assert fresh_request(public_case, suffix.replace('public-root', 'child'), method).status_code == 404
 
 
-@pytest.mark.parametrize('path', ['../other/index.html', '%2e%2e/other/index.html', 'data/../../index.html', 'missing.html'])
-def test_confined_assets(public_case, path):
-    assert request(public_case, 'inline-artifacts/public-root/widget/' + path).status_code == 404
+def test_confined_assets(public_case, subtests):
+    for path in ['../other/index.html', '%2e%2e/other/index.html', 'data/../../index.html', 'missing.html']:
+        with subtests.test(path=path):
+            assert fresh_request(public_case, 'inline-artifacts/public-root/widget/' + path).status_code == 404
 
 
-@pytest.mark.parametrize('asset,content_type', [('style.css', 'text/css'), ('app.js', 'javascript'), ('data/saved.json', 'application/json')])
-def test_assets_keep_types_and_head_has_no_body(public_case, asset, content_type):
-    response = request(public_case, 'inline-artifacts/public-root/widget/' + asset)
-    assert response.status_code == 200
-    assert content_type in response['Content-Type']
-    assert response['Cache-Control'] == 'no-store'
-    assert body(response)
-    response = request(public_case, 'inline-artifacts/public-root/widget/' + asset, 'head')
-    assert response.status_code == 200 and body(response) == b''
+def test_assets_keep_types_and_head_has_no_body(public_case, subtests):
+    for asset, content_type in [('style.css', 'text/css'), ('app.js', 'javascript'), ('data/saved.json', 'application/json')]:
+        with subtests.test(asset=asset):
+            response = fresh_request(public_case, 'inline-artifacts/public-root/widget/' + asset)
+            assert response.status_code == 200
+            assert content_type in response['Content-Type']
+            assert response['Cache-Control'] == 'no-store'
+            assert body(response)
+            response = fresh_request(public_case, 'inline-artifacts/public-root/widget/' + asset, 'head')
+            assert response.status_code == 200 and body(response) == b''
 
 
 def test_listing_is_read_only_and_bound_to_document(public_case):

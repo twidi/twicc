@@ -37,6 +37,8 @@ from twicc.core.content_storage.types import (
 )
 from twicc.core.content_storage.writes import write_item_content_assignments
 from twicc.core.models import Session, SessionItem, SessionItemContent
+from twicc.core.prepared_models import prepared_first, prepared_get, prepared_get_values
+from twicc.core.prepared_queries import PreparedUpdate
 from twicc.sync_diagnostics import timed_sync_phase
 
 logger = logging.getLogger(__name__)
@@ -459,6 +461,13 @@ def _publish_reconciliation(msg, batch):
     return StorageCursor(batch.line_num, len({entry[0] for entry in visited}), batch.bytes, batch.done)
 
 
+# The first statement of every compute apply (``twicc.core.prepared_queries``).
+_RESERVE_WRITER = PreparedUpdate(
+    lambda session_id: Session.objects.filter(pk=session_id), (),
+    expressions={'storage_incarnation': lambda: F('storage_incarnation')}, session_id='\0prepared-session',
+)
+
+
 def initialize_compute_session(session_id):
     """Bounded writer initialization before read-only worker dispatch."""
     from twicc.core.content_storage.ingestion import initialize_ingestion_session
@@ -467,8 +476,12 @@ def initialize_compute_session(session_id):
     with transaction.atomic():
         # Reserve SQLite's writer before reading. Django session saves can
         # commit outside our coordinator and invalidate a deferred read snapshot.
-        Session.objects.filter(pk=session_id).update(storage_incarnation=F('storage_incarnation'))
-        session = Session.objects.filter(pk=session_id).first()
+        if isinstance(session_id, str):
+            _RESERVE_WRITER({}, session_id=session_id)
+        else:
+            # Another key type (``None``): Django prepares it, as ``prepared_first`` does below.
+            Session.objects.filter(pk=session_id).update(storage_incarnation=F('storage_incarnation'))
+        session = prepared_first(Session, session_id)
         if session is None:
             return
         initialize_ingestion_session(session)
@@ -500,8 +513,7 @@ def _native_ancestry(session_id, *, metadata=None):
 
 def _settle_placement_epoch(placement):
     if placement is not None and placement['root_id'] is not None:
-        placement['root_epoch'] = Session.objects.values_list('content_state_epoch', flat=True).get(
-            pk=placement['root_id'])
+        placement['root_epoch'] = prepared_get_values(Session, placement['root_id'], ('content_state_epoch',))[0]
 
 
 class ComputeStorageOperation:
@@ -609,7 +621,7 @@ def begin_compute_application(msg, *, progressive_facts=False):
             raise ValueError('session_complete is missing history_facts')
         BaseSessionCompute.validate_item_fields(msg.get('item_fields', ()))
         initialize_compute_session(msg['session_id'])
-        session = Session.objects.get(pk=msg['session_id'])
+        session = prepared_get(Session, msg['session_id'])
         if msg.get('project_id') is not None and session.project_id != msg['project_id']:
             raise SupersededStorageResult('superseded')
         upper_line = msg.get('observed_upper_line')

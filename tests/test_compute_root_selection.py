@@ -44,14 +44,26 @@ def test_root_query_selects_one_native_outdated_old_root(source, django_assert_n
 def test_parameterized_orm_query_uses_partial_index_without_sort(source, old_count):
     from twicc.providers.compute_tree import select_outdated_root
 
-    first = source('root-0', mtime=0, version=None if old_count else 7)
-    Session.objects.bulk_create([
-        Session(id=f'root-{index}', project_id=first.project_id, file_path=f'/test/root-{index}',
-                provider='claude_code', mtime=index, compute_version=None if index < old_count else 7)
-        for index in range(1, 500)
-    ])
+    source('root-0', mtime=0, version=None if old_count else 7)
+    # The other roots differ from the first one by four columns: one statement copies it, without 499 model instances.
+    varying = {
+        'id': "'root-' || n", 'file_path': "'/test/root-' || n", 'mtime': 'n',
+        'compute_version': 'CASE WHEN n < %s THEN NULL ELSE 7 END',
+    }
+    columns = [field.column for field in Session._meta.concrete_fields]
+    assert varying.keys() <= set(columns)
+    targets = ', '.join(f'"{column}"' for column in columns)
+    values = ', '.join(varying.get(column, f'core_session."{column}"') for column in columns)
     with connection.cursor() as cursor:
+        cursor.execute(
+            'WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 499) '
+            f'INSERT INTO core_session ({targets}) SELECT {values} '
+            "FROM core_session, numbers WHERE core_session.id = 'root-0'",
+            [old_count],
+        )
         cursor.execute('ANALYZE core_session')
+    assert Session.objects.filter(compute_version=None).count() == old_count
+    assert Session.objects.count() == 500
     statements = []
 
     def capture(execute, sql, params, many, context):
@@ -160,15 +172,22 @@ def test_excluded_member_stays_pending_and_forced_current_sources_obey_final_ack
     assert select_tree_source('root', 7, cutoff=100, forced_source_ids=('b',)).source_id == 'b'
 
 
-def test_compute_root_migration_creates_only_index_without_global_fk_check(tmp_path, django_db_blocker, migrated_145):
+def test_compute_root_migration_creates_only_index_without_global_fk_check(
+    tmp_path, tmp_path_factory, django_db_blocker, migrated_145,
+):
     import shutil
 
     from django.db.migrations.executor import MigrationExecutor
-    from tests.test_sqlite_migration_integration import default_alias_database, original_storage_migrations, trace
+    from tests.test_sqlite_migration_integration import (
+        default_alias_database, migrated_157_template, original_storage_migrations, trace,
+    )
 
     previous = ('core', '0160_statistics_queue_force_cost_sessions')
     target = ('core', '0161_session_compute_root_index')
-    shutil.copyfile(migrated_145, tmp_path / 'migration.sqlite3')
+    # The run's 0157 file comes from the same original chain and backend: only 0158 to 0160 remain
+    # before the step under test.
+    template = migrated_157_template(tmp_path_factory, django_db_blocker, migrated_145)
+    shutil.copyfile(template, tmp_path / 'migration.sqlite3')
     with original_storage_migrations(), default_alias_database(tmp_path / 'migration.sqlite3', django_db_blocker) as db:
         assert str(db.settings_dict['NAME']).startswith(str(tmp_path))
         MigrationExecutor(db).migrate([previous])

@@ -156,7 +156,8 @@ def test_keeps_the_newest_of_each_of_the_30_most_recent_days_with_a_version():
 def test_a_burst_never_removes_an_old_day():
     old = datetime(2026, 8, 15, 12, 0, tzinfo=UTC)
     _store("workspaces.json", old, 0)
-    for i in range(200):
+    # Ten versions more than the newest ones kept: each of them prunes one of the burst.
+    for i in range(data_backups.KEEP_NEWEST + 10):
         _store("workspaces.json", T0 + timedelta(seconds=i), 1 + i)
     kept = _kept("workspaces.json")
     assert kept[0] == old

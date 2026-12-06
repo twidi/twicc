@@ -1,11 +1,14 @@
 """Event selection must happen before cursor pagination."""
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from tests.stored_row_copies import insert_copies
+from tests.shared_rows import shared_rows
 from tests.test_timeline_api import T0, make_event, make_instance_event
 from twicc.core.models import Project, Session, TimelineEvent
 from twicc.core.services.timeline_feed import parse_cursor
@@ -15,8 +18,7 @@ from twicc.pending_titles import pop_pending_title, set_pending_title
 pytestmark = pytest.mark.django_db
 
 
-@pytest.fixture
-def corpus():
+def build_corpus():
     project = Project.objects.create(id="-timeline-listing", directory="/tmp/timeline-listing")
     for sid, fields in (
         ("visible", {}), ("hidden", {"hidden": True}),
@@ -24,6 +26,11 @@ def corpus():
     ):
         Session.objects.create(id=sid, project=project, provider="codex", file_path=f"{sid}.jsonl", **fields)
     return project
+
+
+@pytest.fixture
+def corpus():
+    return build_corpus()
 
 
 def page(**kwargs):
@@ -209,65 +216,96 @@ def test_cli_session_filter_drops_project_rows(scoped):
 # -- A narrowing session selection (spec 3.6) -------------------------------------------------------------
 
 
-@pytest.fixture
-def many_sessions(corpus):
-    """2,001 sessions with one event each, and one more event of ``ls-0005`` in another project."""
+def build_many_sessions():
+    """The corpus, 2,001 more sessions with one event each, and one more event of ``ls-0005`` in another project."""
+    corpus = build_corpus()
     other = Project.objects.create(id="-timeline-listing-other", directory="/tmp/timeline-listing-other")
     session_ids = [f"ls-{i:04d}" for i in range(2001)]
-    Session.objects.bulk_create([
-        Session(id=sid, project=corpus, provider="codex", file_path=f"{sid}.jsonl") for sid in session_ids
-    ])
-    TimelineEvent.objects.bulk_create([
-        TimelineEvent(
-            kind="turn.started", project=corpus, session_id=sid, occurred_at=T0 + timedelta(seconds=i),
-            provider="codex", actor="agent",
-        )
-        for i, sid in enumerate(session_ids)
-    ])
+    first, others = session_ids[0], session_ids[1:]
+    session = Session.objects.create(id=first, project=corpus, provider="codex", file_path=f"{first}.jsonl")
+    insert_copies(session, ({"id": sid, "file_path": f"{sid}.jsonl"} for sid in others))
+    event = TimelineEvent.objects.create(
+        kind="turn.started", project=corpus, session_id=first, occurred_at=T0, provider="codex", actor="agent",
+    )
+    insert_copies(event, (
+        {"session_id": sid, "occurred_at": T0 + timedelta(seconds=i)} for i, sid in enumerate(others, start=1)
+    ))
     make_event(session_id="ls-0005", project=other, at=5000)
-    return session_ids
+    return SimpleNamespace(corpus=corpus, session_ids=session_ids)
 
 
 def event_statements(captured):
     return [q["sql"] for q in captured if 'FROM "core_timelineevent"' in q["sql"]]
 
 
-@pytest.mark.parametrize("size", [2000, 2001])
-def test_a_narrow_selection_returns_the_same_items(corpus, many_sessions, size):
-    wanted_sessions = set(many_sessions[:size])
-    selected = Session.objects.filter(id__in=many_sessions[:size])
-    reference = [
-        row.id for row in sorted(TimelineEvent.objects.all(), key=lambda row: (row.occurred_at, row.id), reverse=True)
-        if row.session_id in wanted_sessions and row.project_id == corpus.id
-    ]
-    options = {
-        "selected_sessions": selected, "require_session_metadata": True, "include_instance": False,
-        "project_ids": (corpus.id,), "limit": 20,
-    }
-    first = page(**options)
-    second = page(**options, before=parse_cursor(first["pagination"]["next_cursor"]))
-    assert ids(first) == reference[:20]
-    assert ids(second) == reference[20:40]
+@pytest.fixture(scope="class")
+def many(django_db_setup, django_db_blocker):
+    """The rows of ``build_many_sessions``, built once for ``TestManySessions`` (see ``tests/shared_rows.py``)."""
+    with shared_rows(django_db_blocker, build_many_sessions) as rows:
+        yield rows
 
 
-@pytest.mark.parametrize("size", [2000, 2001])
-def test_a_narrow_selection_drives_the_session_index(corpus, many_sessions, size):
-    with CaptureQueriesContext(connection) as captured:
-        page(
-            selected_sessions=Session.objects.filter(id__in=many_sessions[:size]), require_session_metadata=True,
-            include_instance=False, project_ids=(corpus.id,),
-        )
-    [sql] = event_statements(captured)
-    if size == 2000:
-        assert 'INDEXED BY "idx_timeline_session"' in sql
-        assert "IN (SELECT" not in sql
-        with connection.cursor() as cursor:
-            cursor.execute("EXPLAIN QUERY PLAN " + sql)
-            plan = " | ".join(str(row[-1]) for row in cursor.fetchall())
-        assert "USING INDEX idx_timeline_session (" in plan, plan
-    else:
-        assert "IN (SELECT" in sql
-        assert "INDEXED BY" not in sql
+class TestManySessions:
+    """The tests that read the 2,001 sessions. They share the rows: no test here writes a row another one reads."""
+
+    @pytest.mark.parametrize("size", [2000, 2001])
+    def test_a_narrow_selection_returns_the_same_items(self, many, size):
+        corpus, many_sessions = many.corpus, many.session_ids
+        wanted_sessions = set(many_sessions[:size])
+        selected = Session.objects.filter(id__in=many_sessions[:size])
+        reference = [
+            row.id
+            for row in sorted(TimelineEvent.objects.all(), key=lambda row: (row.occurred_at, row.id), reverse=True)
+            if row.session_id in wanted_sessions and row.project_id == corpus.id
+        ]
+        options = {
+            "selected_sessions": selected, "require_session_metadata": True, "include_instance": False,
+            "project_ids": (corpus.id,), "limit": 20,
+        }
+        first = page(**options)
+        second = page(**options, before=parse_cursor(first["pagination"]["next_cursor"]))
+        assert ids(first) == reference[:20]
+        assert ids(second) == reference[20:40]
+
+    @pytest.mark.parametrize("size", [2000, 2001])
+    def test_a_narrow_selection_drives_the_session_index(self, many, size):
+        corpus, many_sessions = many.corpus, many.session_ids
+        with CaptureQueriesContext(connection) as captured:
+            page(
+                selected_sessions=Session.objects.filter(id__in=many_sessions[:size]), require_session_metadata=True,
+                include_instance=False, project_ids=(corpus.id,),
+            )
+        [sql] = event_statements(captured)
+        if size == 2000:
+            assert 'INDEXED BY "idx_timeline_session"' in sql
+            assert "IN (SELECT" not in sql
+            with connection.cursor() as cursor:
+                cursor.execute("EXPLAIN QUERY PLAN " + sql)
+                plan = " | ".join(str(row[-1]) for row in cursor.fetchall())
+            assert "USING INDEX idx_timeline_session (" in plan, plan
+        else:
+            assert "IN (SELECT" in sql
+            assert "INDEXED BY" not in sql
+
+    def test_a_narrow_selection_keeps_the_project_scope(self, many):
+        corpus = many.corpus
+        options = {
+            "selected_sessions": Session.objects.filter(id="ls-0005"), "require_session_metadata": True,
+            "include_instance": False,
+        }
+        rows = {row.project_id: row.id for row in TimelineEvent.objects.filter(session_id="ls-0005")}
+        assert ids(page(**options, project_ids=(corpus.id,))) == [rows[corpus.id]]
+        assert ids(page(**options, project_ids=None)) == [rows["-timeline-listing-other"], rows[corpus.id]]
+
+    def test_the_selection_ids_are_read_without_a_sort(self, many):
+        many_sessions = many.session_ids
+        with CaptureQueriesContext(connection) as captured:
+            page(
+                selected_sessions=Session.objects.filter(id__in=many_sessions[:10]), require_session_metadata=True,
+                include_instance=False,
+            )
+        [sql] = [q["sql"] for q in captured if 'FROM "core_session"' in q["sql"] and "LIMIT 2001" in q["sql"]]
+        assert "ORDER BY" not in sql
 
 
 def test_an_empty_narrow_selection_reads_no_events(corpus):
@@ -280,26 +318,6 @@ def test_an_empty_narrow_selection_reads_no_events(corpus):
     assert event_statements(captured) == []
     assert body["items"] == []
     assert body["pagination"] == {"limit": 20, "has_more": False, "next_cursor": None}
-
-
-def test_a_narrow_selection_keeps_the_project_scope(corpus, many_sessions):
-    options = {
-        "selected_sessions": Session.objects.filter(id="ls-0005"), "require_session_metadata": True,
-        "include_instance": False,
-    }
-    rows = {row.project_id: row.id for row in TimelineEvent.objects.filter(session_id="ls-0005")}
-    assert ids(page(**options, project_ids=(corpus.id,))) == [rows[corpus.id]]
-    assert ids(page(**options, project_ids=None)) == [rows["-timeline-listing-other"], rows[corpus.id]]
-
-
-def test_the_selection_ids_are_read_without_a_sort(corpus, many_sessions):
-    with CaptureQueriesContext(connection) as captured:
-        page(
-            selected_sessions=Session.objects.filter(id__in=many_sessions[:10]), require_session_metadata=True,
-            include_instance=False,
-        )
-    [sql] = [q["sql"] for q in captured if 'FROM "core_session"' in q["sql"] and "LIMIT 2001" in q["sql"]]
-    assert "ORDER BY" not in sql
 
 
 def test_an_empty_project_scope_reads_no_session_ids(corpus):

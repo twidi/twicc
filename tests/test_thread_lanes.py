@@ -494,7 +494,7 @@ async def _cancellation_events(runner, *, swallow: bool) -> list[str]:
         except asyncio.CancelledError:
             events.append("inner-cancelled")
             # Some cleanup, with a sync call: the caller must wait for it.
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.01)
             await _thread_name()
             events.append("inner-cleanup-done")
             if swallow:
@@ -785,16 +785,23 @@ async def test_asgiref_contract(lane_db):
 
 
 def test_settings_switch_reads_env(tmp_path):
-    def read(**extra):
+    def read(case, **extra):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("TWICC_")}
         environment.pop("DJANGO_SETTINGS_MODULE", None)
-        environment.update(TWICC_DATA_DIR=str(tmp_path), **extra)
+        # One data directory per interpreter: the three import the settings at the same time.
+        data_dir = tmp_path / case
+        data_dir.mkdir()
+        environment.update(TWICC_DATA_DIR=str(data_dir), **extra)
         result = subprocess.run(
             [sys.executable, "-c", "import twicc.settings as s; print(s.THREAD_LANES_ENABLED)"],
             env=environment, capture_output=True, text=True, timeout=60, check=True,
         )
         return result.stdout.strip().splitlines()[-1]
 
-    assert read(TWICC_NO_THREAD_LANES="1") == "False"
-    assert read(TWICC_NO_THREAD_LANES="yes") == "False"
-    assert read() == "True"
+    with ThreadPoolExecutor(max_workers=3) as interpreters:
+        one = interpreters.submit(read, "one", TWICC_NO_THREAD_LANES="1")
+        yes = interpreters.submit(read, "yes", TWICC_NO_THREAD_LANES="yes")
+        unset = interpreters.submit(read, "unset")
+    assert one.result() == "False"
+    assert yes.result() == "False"
+    assert unset.result() == "True"

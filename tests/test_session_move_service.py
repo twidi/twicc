@@ -7,6 +7,7 @@ from unittest.mock import ANY, AsyncMock, Mock
 import pytest
 from asgiref.sync import sync_to_async
 
+from tests.statistics_threads import keep_writer_threads, to_kept_thread
 from tests.test_session_move_targets import project
 from twicc.agent import session_move_gate as gate
 from twicc.agent.states import AgentState
@@ -31,12 +32,13 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch, provider_home):
+    journals = tmp_path / "db"
     source = project(tmp_path / "source", trust=True, trust_imported=True)
     dest = project(tmp_path / "dest", trust=True, trust_imported=True)
     session = Session.objects.create(pk="saved", project=source, file_path="saved.jsonl", provider=Provider.CLAUDE_CODE)
     monkeypatch.setattr("twicc.providers.db_writer._db_write_lock", asyncio.Lock())
     monkeypatch.setattr("twicc.providers.db_writer._db_writer_stop_event", asyncio.Event())
-    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: tmp_path / "db")
+    monkeypatch.setattr(move_recovery, "get_db_dir", lambda: journals)
     monkeypatch.setattr(state, "_states", dict.fromkeys(Provider, state.ProviderState.RUNNING))
     monkeypatch.setattr(state, "read_synced_settings", lambda: {"disabledProviders": []})
     monkeypatch.setattr(gate, "_sessions", {})
@@ -49,7 +51,7 @@ def setup(tmp_path, monkeypatch, provider_home):
                               reconcile_live_policy=AsyncMock(return_value=True))
     monkeypatch.setattr(moves, "_adapter", lambda _: adapter)
     monkeypatch.setattr(trust, "_codex_write", AsyncMock())
-    yield SimpleNamespace(src=source, dst=dest, sid=session.pk, live=live, adapter=adapter)
+    yield SimpleNamespace(src=source, dst=dest, sid=session.pk, live=live, adapter=adapter, journals=journals)
     session_rehome.take_pending_rehomes()
 
 
@@ -468,7 +470,7 @@ async def test_status_catches_up_a_stale_destination_before_releasing_sends(
     from twicc.providers.claude_code import initial_sync, session_move as adapter, sessions_watcher
 
     async def boot_sync():
-        await asyncio.to_thread(initial_sync.sync_all, db_writer.get_thread_queue())
+        await to_kept_thread(initial_sync.sync_all, db_writer.get_thread_queue())
         drained = asyncio.get_running_loop().create_future()
         assert await db_writer.put_thread_message(db_writer.InitialSyncDoneMarker(Provider.CLAUDE_CODE, drained))
         assert await asyncio.wait_for(drained, 5) == 0
@@ -494,6 +496,8 @@ async def test_status_catches_up_a_stale_destination_before_releasing_sends(
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: watcher)
     monkeypatch.setattr(moves, "OBSERVATION_SECONDS", 2)
     s.adapter.locate_session.side_effect = adapter.locate_session
+    # Each parameter starts a DB writer: its workers keep their connection and their compiled statements.
+    keep_writer_threads(monkeypatch)
     db_writer.start_db_writer()
     try:
         await watcher.process_path(original)

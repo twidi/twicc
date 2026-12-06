@@ -5,11 +5,16 @@ from unittest.mock import AsyncMock
 
 import orjson
 import pytest
+from asgiref.sync import sync_to_async
 
 from tests.db_write_helpers import run_with_direct_writes, run_with_writer
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
+from tests.statistics_threads import keep_writer_threads
 from twicc.agent import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session
+from twicc.core.prepared_models import prepared_get
 from twicc.core.services.session_titles import accept_explicit_title
 from twicc.providers.claude_code import title_publication, titles
 from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
@@ -18,15 +23,36 @@ from twicc.providers.claude_code.title_sync import SourceCursor, TitleObservatio
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+@pytest.fixture(autouse=True)
+def kept_writer_threads(monkeypatch):
+    # Each test starts a DB writer or a compute executor: its workers keep their connection and their compiled queries.
+    keep_writer_threads(monkeypatch)
+
+
+def _session_rows():
+    project = Project.objects.create(id='lifecycle', directory='')
+    return Session.objects.create(id='lifecycle-session', project=project, provider=Provider.CLAUDE_CODE,
+                                  file_path='lifecycle/lifecycle-session.jsonl', title='Old', title_origin='user',
+                                  storage_incarnation='storage')
+
+
+def stored_session(session_id):
+    """``Session.objects.aget(pk=session_id)`` through a statement compiled once.
+
+    Django builds the hundred-column read again at each call.
+    """
+    return sync_to_async(prepared_get)(Session, session_id)
+
+
 @pytest.fixture
 def context(monkeypatch, tmp_path):
     monkeypatch.setattr(title_publication, '_coordinator', TitleSyncCoordinator())
     monkeypatch.setattr(title_publication, '_worker', None)
     monkeypatch.setattr('twicc.provider_homes.claude_projects_dir', lambda: tmp_path)
-    project = Project.objects.create(id='lifecycle', directory=str(tmp_path))
-    row = Session.objects.create(id='lifecycle-session', project=project, provider=Provider.CLAUDE_CODE,
-                                 file_path='lifecycle/lifecycle-session.jsonl', title='Old', title_origin='user',
-                                 storage_incarnation='storage')
+    # The same project and session rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    row = own_copies(built_once('title_protection_lifecycle.context', _session_rows))
+    row.project.directory = str(tmp_path)
+    row.project.save(update_fields=['directory'])
     path = tmp_path / row.file_path
     path.parent.mkdir()
     return row, path
@@ -52,7 +78,7 @@ def test_failed_inactive_write_abandons_exact_decision_and_allows_manual_import(
         assert writes == ['Chosen']
         assert worker.coordinator.current_decision(row.id) is None
         await manager._title_lane(lambda: title_publication.apply_claude_observations_locked((record(row.id, 1, 'Manual'),)))
-        assert (await Session.objects.aget(pk=row.id)).title == 'Manual'
+        assert (await stored_session(row.id)).title == 'Manual'
         await worker.close_publications()
     run_with_direct_writes(scenario)
 
@@ -83,7 +109,7 @@ def test_final_manual_outcome_drains_before_process_retirement(context, monkeypa
         assert worker.coordinator.process_token(row.id) is None
         assert worker.coordinator.current_decision(row.id) is None
         assert manager._resolve_title_process(row.id) is None
-        assert (await Session.objects.aget(pk=row.id)).title == 'Old'
+        assert (await stored_session(row.id)).title == 'Old'
         assert writes == []
         await worker.close_publications()
     run_with_direct_writes(scenario)
@@ -188,7 +214,7 @@ def test_real_watcher_drains_external_history_before_attachment_and_final_manual
         agent = SimpleNamespace(session_id=row.id, _title_process_token='p', _title_ready=False,
                                 state=AgentState.STARTING, _client=object())
         await manager._attach_title_process(agent)
-        assert (await Session.objects.aget(pk=row.id)).title == 'External'
+        assert (await stored_session(row.id)).title == 'External'
         await manager._title_process_ready(agent)
         assert sent == ['External']
         # A real, freshly ingested provider baseline permits ACK no-op confirmation.
@@ -205,7 +231,7 @@ def test_real_watcher_drains_external_history_before_attachment_and_final_manual
         with path.open('ab') as stream:
             stream.write(b''.join(orjson.dumps(line) + b'\n' for line in suffix))
         await worker.finish_process(row.id, 'p')
-        assert (await Session.objects.aget(pk=row.id)).title == 'Old'
+        assert (await stored_session(row.id)).title == 'Old'
         assert worker.coordinator.current_decision(row.id) is None
         assert worker.coordinator.process_token(row.id) is None
         assert path.read_bytes().count(b'custom-title') == 2
@@ -312,7 +338,7 @@ def test_failed_real_watcher_drain_never_allows_inactive_append(context, monkeyp
                 async with worker.process_publication_reservation(row.id):
                     await manager._reconcile_inactive_title(row.id)
             assert writes == []
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.last_line, stored.storage_incarnation) == (0, 'storage')
         finally:
             await worker.close_publications()
@@ -397,14 +423,14 @@ def test_active_acceptance_and_dispatch_allow_suffix_appended_after_finite_drain
             await manager._attach_title_process(agent)
             append_after_drain = True
             accepted = await accept_explicit_title(row.id, 'Chosen')
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.last_line) == ('Chosen', 1)
             assert path.read_bytes().count(b'custom-title') == 2
             # The worker remains parked until readiness. Exercise its actual
             # dispatch hook with a second controlled post-drain append.
             agent._title_ready = True
             assert await manager._prepare_title_dispatch(accepted.decision, manager._resolve_title_process(row.id))
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.title, stored.last_line) == ('Chosen', 2)
             assert path.read_bytes().count(b'custom-title') == 3
             assert worker.coordinator.current_decision(row.id) == accepted.decision
@@ -460,7 +486,7 @@ def test_attachment_baseline_includes_newer_title_committed_during_finite_drain(
                                 state=AgentState.STARTING, _client=object())
         try:
             await manager._attach_title_process(agent)
-            stored = await Session.objects.aget(pk=row.id)
+            stored = await stored_session(row.id)
             assert (stored.last_line, stored.title) == (2, 'Imported during drain')
             assert snapshots
             await manager._title_process_ready(agent)

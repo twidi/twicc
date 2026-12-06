@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 import pytest
+from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -18,17 +19,17 @@ NOW = timezone.now().replace(microsecond=123456)
 
 @pytest.fixture
 def sessions():
+    # Two inserts for the twelve rows: most tests of two modules start from them.
     project = Project.objects.create(id='prepared', directory='/prepared')
-    made = []
-    for name in ('prepared-a', 'prepared-b'):
-        session = Session.objects.create(id=name, project=project, provider='codex', file_path=name)
-        for line in range(1, 6):
-            SessionItem.objects.create(
-                session=session, line_num=line, content=f'line {line}', display_level=line % 3 + 1,
-                group_head=line - 1 or None, message_id=f'msg-{line}' if line % 2 else None,
-                cost=Decimal('0.001234') * line if line != 3 else None, context_usage=line * 100,
-                timestamp=NOW + timedelta(seconds=line) if line != 4 else None, kind='assistant_message')
-        made.append(session)
+    made = Session.objects.bulk_create(
+        Session(id=name, project=project, provider='codex', file_path=name) for name in ('prepared-a', 'prepared-b'))
+    SessionItem.objects.bulk_create(
+        SessionItem(
+            session=session, line_num=line, content=f'line {line}', display_level=line % 3 + 1,
+            group_head=line - 1 or None, message_id=f'msg-{line}' if line % 2 else None,
+            cost=Decimal('0.001234') * line if line != 3 else None, context_usage=line * 100,
+            timestamp=NOW + timedelta(seconds=line) if line != 4 else None, kind='assistant_message')
+        for session in made for line in range(1, 6))
     return made
 
 
@@ -127,6 +128,25 @@ def test_updates_write_what_the_queryset_writes(sessions):
         by_session.setdefault(session_id, []).append(tuple(values))
     assert by_session[prepared.id] == by_session[plain.id]
 
+
+
+FILE_PATH = PreparedUpdate(lambda session_id: Session.objects.filter(pk=session_id), ('file_path',), session_id='\0s')
+
+
+def test_a_failed_update_marks_its_atomic_block_for_rollback_as_the_queryset_does(sessions):
+    taken, renamed = sessions
+    updates = {
+        'queryset': lambda: Session.objects.filter(pk=renamed.id).update(file_path=taken.file_path),
+        'prepared': lambda: FILE_PATH({'file_path': taken.file_path}, session_id=renamed.id),
+    }
+    for update in updates.values():
+        with transaction.atomic():
+            with pytest.raises(IntegrityError):
+                update()
+            # The block lost the write: its next query raises until the block ends.
+            with pytest.raises(transaction.TransactionManagementError):
+                Session.objects.count()
+    assert Session.objects.get(pk=renamed.id).file_path == renamed.file_path
 
 @pytest.mark.django_db(transaction=True)
 def test_a_compiled_query_serves_every_thread_with_its_own_compilation(sessions):

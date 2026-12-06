@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from django.db import transaction
 
+from tests.statistics_threads import admitted, keep_reader_threads, on_reader
 from twicc.core.enums import ItemKind
 from twicc.providers.contribution_revisions import DailyKey
 from twicc.providers.live_aggregates import ItemContribution, SessionContribution, changed_daily_keys
@@ -118,10 +119,8 @@ def test_a_hinted_batch_recalculates_only_its_days(monkeypatch):
         append_roots([root.id], daily_keys=keys(date(2026, 9, 29)))
     batch = capture_queue()
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
-
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
     monkeypatch.setattr(statistics_prepare, 'prepare_affected_days',
                         lambda roots: pytest.fail('a hinted root never scans every day'))
 
@@ -192,10 +191,8 @@ def test_a_new_subagent_in_a_tree_reads_no_day_and_the_days_stay_exact(monkeypat
     SessionItem.objects.create(session=root, line_num=1, kind='user_message', cost=Decimal(2), timestamp=CREATED)
     SessionItem.objects.create(session=root, line_num=2, cost=Decimal(3), timestamp=LATER)
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
-
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
 
     async def run(batch):
         consumer = StatisticsConsumer()
@@ -230,26 +227,12 @@ def test_a_new_subagent_in_a_tree_reads_no_day_and_the_days_stay_exact(monkeypat
     for row in DailyActivity.objects.all():
         key = DailyKey(row.project_id, row.provider, row.date)
 
-        def fresh(key=key):
-            from django.db import connections
-
-            try:
-                return original(key)
-            finally:
-                connections.close_all()
-
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(1) as pool:
-            expected = pool.submit(fresh).result()
+        expected = on_reader(original, key)
         assert (row.user_message_count, row.session_count, row.cost) == tuple(expected), key
 
 
 @pytest.mark.django_db(transaction=True)
 def test_a_first_slice_setting_the_creation_date_reads_only_that_day_and_stays_exact(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from django.db import connections
-
     from twicc.core.models import DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry
     from twicc.providers import db_writer, statistics_prepare
     from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
@@ -261,10 +244,8 @@ def test_a_first_slice_setting_the_creation_date_reads_only_that_day_and_stays_e
         storage_incarnation='s', last_updated_at=LATER, user_message_count=1)
     SessionItem.objects.create(session=root, line_num=1, kind='user_message', cost=Decimal(2), timestamp=LATER)
 
-    async def admitted(function, *args):
-        return await asyncio.to_thread(function, *args)
-
     monkeypatch.setattr(db_writer, 'publish_statistics_sync', admitted)
+    keep_reader_threads(monkeypatch)
 
     async def run(batch):
         consumer = StatisticsConsumer()
@@ -290,12 +271,6 @@ def test_a_first_slice_setting_the_creation_date_reads_only_that_day_and_stays_e
     for row in DailyActivity.objects.all():
         key = DailyKey(row.project_id, row.provider, row.date)
 
-        def fresh(key=key):
-            try:
-                return statistics_prepare.prepare_daily(key)
-            finally:
-                connections.close_all()
-
-        with ThreadPoolExecutor(1) as pool:
-            assert (row.user_message_count, row.session_count, row.cost) == tuple(pool.submit(fresh).result()), key
+        expected = on_reader(statistics_prepare.prepare_daily, key)
+        assert (row.user_message_count, row.session_count, row.cost) == tuple(expected), key
     assert DailyActivity.objects.get(project=project, date=date(2026, 9, 20)).session_count == 1

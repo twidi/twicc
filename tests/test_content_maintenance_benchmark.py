@@ -1,5 +1,6 @@
 """Subprocess isolation contracts for the disposable selection benchmark."""
 
+import importlib.util
 import os
 from pathlib import Path
 import sqlite3
@@ -18,6 +19,13 @@ def invoke(*args):
     environment.pop('DJANGO_SETTINGS_MODULE', None)
     return subprocess.run([sys.executable, str(SCRIPT), '--scenario', 'selection', '--smoke', *map(str, args)],
                           cwd=ROOT, env=environment, capture_output=True, text=True, timeout=180)
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location('bench', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.mark.parametrize('alias', ['source', 'hardlink', 'destination', 'occupied', 'protected'])
@@ -39,9 +47,14 @@ def test_selection_rejects_unsafe_paths(tmp_path, alias, monkeypatch):
     else:
         monkeypatch.setenv('TWICC_DATA_DIR', str(tmp_path / 'protected'))
         work = tmp_path / 'protected' / 'new'
-    result = invoke('--source-db', source, '--work-dir', work, '--output', output)
-    assert result.returncode != 0
-    assert 'invalid choice' not in result.stderr
+    # The path checks import nothing from the application: they run here, without a child interpreter.
+    module = load_script()
+    monkeypatch.setattr(sys, 'argv', [str(SCRIPT), '--scenario', 'selection', '--smoke', '--source-db', str(source),
+                                      '--work-dir', str(work), '--output', str(output)])
+    # An accepted path would go on to configure Django and the data directory of this process.
+    monkeypatch.setattr(module, 'configure', lambda *args, **kwargs: pytest.fail('unsafe paths accepted'))
+    with pytest.raises(ValueError):  # argparse would exit instead: the arguments themselves are valid
+        module.main()
     assert source.read_bytes() == before
     if alias == 'occupied':
         assert output.read_bytes() == b'keep'
@@ -105,12 +118,9 @@ connections.close_all()
 
 def test_backup_keeps_one_snapshot_when_source_commits_between_steps(tmp_path, monkeypatch):
     """A concurrent commit cannot restart a stepped copy onto a later source snapshot."""
-    import importlib.util
     from types import SimpleNamespace
 
-    spec = importlib.util.spec_from_file_location('bench', SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_script()
     source = tmp_path / 'busy.sqlite'
     connect = sqlite3.connect
     with connect(source) as writer:

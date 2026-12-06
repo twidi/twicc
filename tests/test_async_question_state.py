@@ -31,6 +31,8 @@ from tests.async_question_helpers import (
     user_row,
     writer_scope,
 )
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc.core.content_storage import readers
 from twicc.core.enums import Provider
 from twicc.core.models import AsyncQuestionState, Project, Session, SessionItem, SessionType
@@ -57,10 +59,15 @@ pytestmark = pytest.mark.django_db(transaction=True)
 SID = "questions-session"
 
 
-@pytest.fixture(autouse=True)
-def session():
+def _session_rows():
     project = Project.objects.create(id="questions-project", directory="/test/questions")
     return Session.objects.create(id=SID, project=project, provider=Provider.CODEX, file_path="questions.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def session():
+    # The same two rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    return own_copies(built_once("async_question_state.session", _session_rows))
 
 
 def row_state() -> dict:

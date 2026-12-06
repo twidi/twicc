@@ -4,7 +4,6 @@ import asyncio
 from collections import Counter
 from contextlib import closing
 from datetime import timedelta
-import sqlite3
 import threading
 from uuid import uuid4
 
@@ -16,6 +15,7 @@ from django.utils import timezone
 from tests import content_storage_helpers, test_compute_continuation
 from tests.content_storage_helpers import _public_dictionary
 from tests.db_write_helpers import use_database_file
+from tests.unsynced_sqlite import poll_reader, unsynced_connect
 from twicc import content_maintenance_task as maintenance
 from twicc.core.content_storage import extraction
 from twicc.core.models import HistoryFactKind, Session, SessionItem
@@ -25,9 +25,10 @@ from twicc.providers.compute_work import ComputeWorkState
 from twicc.providers.helpers import get_provider_helpers
 
 wal_runtime = test_compute_continuation.wal_runtime
+kept_wal_threads = test_compute_continuation.kept_wal_threads
 content_row_factory = content_storage_helpers.content_row_factory
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures('kept_wal_threads')]
 
 
 @pytest.fixture(autouse=True)
@@ -86,14 +87,13 @@ def publication_tree(wal_runtime, content_row_factory, request, small_compute_pa
         'force_cost_session_ids': sorted([root.id, *[child.id for child in children]]),
         'agent_stopped': [{'agent_session_id': child.id, 'stopped_at': now.isoformat()} for child in children],
     }
-    with closing(sqlite3.connect(path)) as database:
+    with closing(unsynced_connect(path)) as database:
         connection.connection.backup(database)
     return root, children, owner, shared, candidate, path, msg
 
 
 def stored(path, sql, params=()):
-    with closing(sqlite3.connect(path)) as database:
-        return database.execute(sql, params).fetchall()
+    return poll_reader(path).execute(sql, params).fetchall()
 
 
 def enqueue(msg):
@@ -241,7 +241,7 @@ def test_periodic_candidate_waits_for_real_compute_cleanup(
             assert await asyncio.wait_for(future, 1) == 1
             assert phases == committed_phases, 'Foreground commits before the next compute publication'
             if outcome == 'superseded':
-                with closing(sqlite3.connect(path)) as database, database:
+                with closing(unsynced_connect(path)) as database, database:
                     database.execute('UPDATE core_session SET last_offset=1 WHERE id=?', [root.id])
             if outcome == 'cancelled':
                 db_writer._db_writer_task.cancel()

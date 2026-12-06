@@ -10,6 +10,7 @@ import pytest
 
 from django.db import transaction
 
+from tests.statistics_threads import keep_writer_threads
 from twicc import title_echo
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
@@ -24,6 +25,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 @pytest.fixture(autouse=True)
 def clean_guards(monkeypatch):
     monkeypatch.setattr(title_echo, "_automatic_title_echoes", {})
+    keep_writer_threads(monkeypatch)
 
 
 @pytest.fixture

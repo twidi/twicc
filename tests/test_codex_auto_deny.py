@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from openai_codex.errors import InvalidRequestError
@@ -22,6 +22,9 @@ from twicc.providers.helpers import AgentSettings
 MAIN = "main-thread"
 COMMAND = "item/commandExecution/requestApproval"
 FILE = "item/fileChange/requestApproval"
+# The approval delay of the setting, in seconds. No test waits it out: a slow
+# run cannot reach the deadline before the test is ready for it.
+DELAY = 100
 
 
 def _params(method=COMMAND, *, thread_id=MAIN, item_id="exec-1", started_at_ms=None):
@@ -33,8 +36,11 @@ def _params(method=COMMAND, *, thread_id=MAIN, item_id="exec-1", started_at_ms=N
     return params
 
 
-def _agent(monkeypatch, mode="yolo", *, untrusted=False, delay=0.2, action="deny") -> CodexAgent:
+def _agent(monkeypatch, mode="yolo", *, untrusted=False, delay=DELAY, action="deny") -> CodexAgent:
     monkeypatch.setattr(base_agent_module, "read_approval_timeout", lambda: ApprovalTimeout(action, delay))
+    # The timer of an armed request checks the wall-clock deadline this often:
+    # ``_after_deadline`` ends the wait at the next check.
+    monkeypatch.setattr(base_agent_module, "AUTO_DENY_CHECK_INTERVAL_SECONDS", 0.001)
     agent = CodexAgent(MAIN, "project", "/tmp", AgentSettings(permission_mode=mode),
                        AsyncMock(), SimpleNamespace(id=MAIN, inject_message=AsyncMock()), work_dirs=[])
     agent._notify_state_change = AsyncMock()
@@ -54,6 +60,28 @@ async def _ask(agent, method=COMMAND, params=None):
     return task, pending
 
 
+class _ClockPastDeadline:
+    """The ``time`` module with a wall clock ``DELAY`` seconds ahead."""
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    @staticmethod
+    def time():
+        return time.time() + DELAY
+
+
+async def _after_deadline(task):
+    """Await the handler of an armed request once its deadline has passed.
+
+    The deadline is a wall-clock instant that the base agent's timer checks
+    (``_check_auto_deny``). The base agent reads a clock set past it, like after
+    a machine suspend, so the next check resolves the request.
+    """
+    with patch.object(base_agent_module, "time", _ClockPastDeadline()):
+        return await asyncio.wait_for(task, 5)
+
+
 # --- Arming rule (spec §3) ---------------------------------------------------
 
 
@@ -64,7 +92,7 @@ def test_action_request_in_yolo_is_armed_and_declined(monkeypatch, method):
     async def run():
         task, pending = await _ask(agent, method)
         assert pending.auto_deny_at is not None
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
 
     asyncio.run(run())
 
@@ -153,7 +181,7 @@ def _auto_deny(agent, params, method=COMMAND):
     """Run one request to its auto-deny, then let every inject task finish."""
     async def run():
         task, _ = await _ask(agent, method, params)
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
         await asyncio.gather(*agent._auto_deny_inject_tasks)
 
     asyncio.run(run())
@@ -191,7 +219,7 @@ def test_handler_returns_without_waiting_for_inject(monkeypatch):
 
     async def run():
         task, _ = await _ask(agent)
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
         assert len(agent._auto_deny_inject_tasks) == 1
         for pending_task in agent._auto_deny_inject_tasks:
             pending_task.cancel()
@@ -387,7 +415,7 @@ def test_approve_accepts_without_label_or_inject(monkeypatch):
 
     async def run():
         task, _ = await _ask(agent)
-        return await asyncio.wait_for(task, 5)
+        return await _after_deadline(task)
 
     assert asyncio.run(run()) == {"decision": "accept"}
     agent._thread.inject_message.assert_not_awaited()
@@ -401,7 +429,7 @@ def test_sub_agent_approve_after_main_interrupt_is_denied_with_reason(monkeypatc
         task, _ = await _ask(agent, params=_params(thread_id="child-thread", started_at_ms=1_000))
         await agent.note_interrupt_requested(stop=False)
         agent._soft_interrupt_requested_at_ms = 2_000
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
         await asyncio.gather(*agent._auto_deny_inject_tasks)
 
     asyncio.run(run())
@@ -445,8 +473,9 @@ def test_sub_agent_request_after_interrupt_is_denied_until_next_message(monkeypa
 
     async def run():
         await agent.note_interrupt_requested(stop=False)
-        result = await asyncio.wait_for(agent._async_approval_handler(
-            COMMAND, _params(thread_id="child-thread", started_at_ms=int(time.time() * 1000) + 1_000)), 5)
+        task, _ = await _ask(agent, params=_params(
+            thread_id="child-thread", started_at_ms=int(time.time() * 1000) + 1_000))
+        result = await _after_deadline(task)
         await asyncio.gather(*agent._auto_deny_inject_tasks)
         return result
 
@@ -472,7 +501,7 @@ def test_main_thread_deadline_before_the_codex_stamp_skips_inject(monkeypatch):
         task, _ = await _ask(agent, params=_params(started_at_ms=int(time.time() * 1000) - 1_000))
         agent.mark_interrupt_requested(stop=False)
         assert agent._soft_interrupt_requested_at_ms is None
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
         await asyncio.gather(*agent._auto_deny_inject_tasks)
 
     asyncio.run(run())
@@ -494,7 +523,7 @@ def test_an_interrupt_that_never_reached_codex_does_not_count_as_one(monkeypatch
         await agent.note_interrupt_requested(stop=False)
         assert await agent.soft_interrupt() is False
         task, _ = await _ask(agent, params=_params(started_at_ms=1_000))
-        assert await asyncio.wait_for(task, 5) == {"decision": "decline"}
+        assert await _after_deadline(task) == {"decision": "decline"}
         await asyncio.gather(*agent._auto_deny_inject_tasks)
 
     asyncio.run(run())

@@ -21,6 +21,11 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 
+class _Server(ThreadingHTTPServer):
+    # Twelve workers connect at once: a shorter backlog drops a connection request, and its retry waits one second.
+    request_queue_size = 64
+
+
 class PushService:
     """A local push endpoint that records connections and requests.
 
@@ -67,7 +72,7 @@ class PushService:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         if tls_context is not None:
             self.server.socket = tls_context.wrap_socket(self.server.socket, server_side=True)
             self.server.handle_error = lambda *args: None  # A refused handshake is the expected outcome.
@@ -470,31 +475,42 @@ def trust(monkeypatch, tmp_path, cert_pem):
     return str(bundle)
 
 
+class Handshakes:
+    """The context of each TLS handshake, and the contexts that two simultaneous handshakes shared."""
+
+    def __init__(self):
+        self.used = []
+        self.overlaps = []
+        # Seconds a handshake waits before it starts: a test sets it to make concurrent handshakes overlap.
+        self.window = 0.0
+
+
 @pytest.fixture
 def handshakes(monkeypatch):
     """Record the context of each TLS handshake, and fail on two simultaneous handshakes with one context."""
     import urllib3.connection
 
-    used, active, overlaps = [], set(), []
+    record, active = Handshakes(), set()
     lock = threading.Lock()
     real_wrap = urllib3.connection._ssl_wrap_socket_and_match_hostname
 
     def wrap(*args, **kwargs):
         context = kwargs["ssl_context"]
         with lock:
-            used.append(context)
+            record.used.append(context)
             if id(context) in active:
-                overlaps.append(context)
+                record.overlaps.append(context)
             active.add(id(context))
         try:
-            time.sleep(0.05)  # Widen the window for a concurrent handshake.
+            if record.window:
+                time.sleep(record.window)
             return real_wrap(*args, **kwargs)
         finally:
             with lock:
                 active.discard(id(context))
 
     monkeypatch.setattr(urllib3.connection, "_ssl_wrap_socket_and_match_hostname", wrap)
-    return used, overlaps
+    return record
 
 
 @pytest.fixture
@@ -510,7 +526,7 @@ def tls_service(monkeypatch, tmp_path):
 def test_each_connection_borrows_a_loaded_context_instead_of_loading_the_ca_bundle(
     transport, receiver, tls_service, ca_loads, handshakes
 ):
-    used, _ = handshakes
+    used = handshakes.used
     device = device_for(f"{tls_service.origin}/push/a", receiver)
     for _ in range(4):
         post(device)
@@ -529,14 +545,16 @@ def test_each_connection_borrows_a_loaded_context_instead_of_loading_the_ca_bund
 
 
 def test_simultaneous_handshakes_never_share_a_context(transport, receiver, tls_service, ca_loads, handshakes):
-    used, overlaps = handshakes
+    used, overlaps = handshakes.used, handshakes.overlaps
     device = device_for(f"{tls_service.origin}/push/a", receiver)
     post(device)  # One context is now free: the first borrower below gets it.
+    handshakes.window = 0.05  # Widen the window for a concurrent handshake.
     threads = [threading.Thread(target=post, args=(device,)) for _ in range(6)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    handshakes.window = 0.0
     assert len(tls_service.requests) == 7
     assert overlaps == []
     distinct = {id(context) for context in used}

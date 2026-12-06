@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import orjson
 import pytest
 
+from tests.shifted_clock import ShiftedClock, run_shifted
 from twicc import timeline_classification as classifier
 from twicc.agent.semantic_types import Classification, DecisionRequest, SourceScope
 from twicc.core.enums import Provider
@@ -515,10 +516,13 @@ def test_model_logger_keeps_only_safe_captured_references(monkeypatch, caplog):
 def test_expired_route_returns_while_async_cleanup_remains_owned(monkeypatch):
     """A blocked disconnect must not retain the route's deadline waiter."""
     configure_routes(monkeypatch)
+    started = None
     cleanup_started = None
     release_cleanup = None
+    clock = ShiftedClock()
 
     async def delayed_runner(*args, **kwargs):
+        started.set()
         try:
             await asyncio.Event().wait()
         finally:
@@ -528,12 +532,15 @@ def test_expired_route_returns_while_async_cleanup_remains_owned(monkeypatch):
     monkeypatch.setattr(classifier, 'run_hermetic_claude', delayed_runner)
 
     async def scenario():
-        nonlocal cleanup_started, release_cleanup
+        nonlocal started, cleanup_started, release_cleanup
+        started = asyncio.Event()
         cleanup_started = asyncio.Event()
         release_cleanup = asyncio.Event()
         task = asyncio.create_task(classifier._attempt('haiku', 'system', '{}',
                                    deadline=asyncio.get_running_loop().time() + 0.1))
         try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            clock.advance(0.1)  # The route deadline passes while the runner waits.
             await asyncio.wait_for(cleanup_started.wait(), timeout=1)
             done, _ = await asyncio.wait({task}, timeout=0.02)
             assert task in done, 'The expired route still awaits delayed asynchronous cleanup'
@@ -544,7 +551,7 @@ def test_expired_route_returns_while_async_cleanup_remains_owned(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
             await classifier.drain_classifier_calls()
 
-    asyncio.run(scenario())
+    run_shifted(scenario(), clock)
 
 
 def test_caller_cancellation_retains_async_cleanup_until_drain(monkeypatch):
@@ -594,13 +601,16 @@ def test_caller_cancellation_retains_async_cleanup_until_drain(monkeypatch):
 def test_expired_route_can_fallback_while_owned_cleanup_uses_one_slot(monkeypatch):
     configure_routes(monkeypatch)
     real_attempt = classifier._attempt
+    clock = ShiftedClock()
 
     async def scenario():
         release_cleanup = asyncio.Event()
         cleaned = asyncio.Event()
+        started = asyncio.Event()
         cleanup_started = asyncio.Event()
 
         async def claude(*args, **kwargs):
+            started.set()
             try:
                 await asyncio.Event().wait()
             finally:
@@ -628,6 +638,8 @@ def test_expired_route_can_fallback_while_owned_cleanup_uses_one_slot(monkeypatc
         task = asyncio.create_task(classifier.classify(request(), session_provider=Provider.CLAUDE_CODE,
                                    deadline=asyncio.get_running_loop().time() + 1))
         try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            clock.advance(0.1)  # The deadline of the first route passes while its runner waits.
             await asyncio.wait_for(cleanup_started.wait(), timeout=1)
             done, _ = await asyncio.wait({task}, timeout=0.03)
             assert task in done, 'Fallback waits for the expired route cleanup'
@@ -639,11 +651,13 @@ def test_expired_route_can_fallback_while_owned_cleanup_uses_one_slot(monkeypatc
             await classifier.drain_classifier_calls()
         assert cleaned.is_set()
 
-    asyncio.run(scenario())
+    run_shifted(scenario(), clock)
 
 
 def test_saturated_retained_cleanup_prevents_more_model_launches(monkeypatch):
     configure_routes(monkeypatch)
+    clock = ShiftedClock()
+    pending_calls = classifier._pending_calls
 
     async def scenario():
         release_cleanup = asyncio.Event()
@@ -676,16 +690,27 @@ def test_saturated_retained_cleanup_prevents_more_model_launches(monkeypatch):
             done, _ = await asyncio.wait(tasks, timeout=0.02)
             assert len(done) == 4, 'Canceled routes still hold their decision waiters'
             assert all(task.cancelled() for task in done)
+            counted = asyncio.Event()
+
+            def counting_pending_calls():
+                counted.set()
+                return pending_calls()
+
+            monkeypatch.setattr(classifier, '_pending_calls', counting_pending_calls)
+            refused = asyncio.create_task(classifier.classify(request(), session_provider=Provider.CLAUDE_CODE,
+                                          deadline=loop.time() + 0.1))
+            # The call counted the four retained cleanups and waits for a free slot: its deadline passes there.
+            await asyncio.wait_for(counted.wait(), timeout=1)
+            clock.advance(0.1)
             with pytest.raises(classifier.ClassificationError, match='timeout'):
-                await classifier.classify(request(), session_provider=Provider.CLAUDE_CODE,
-                                          deadline=loop.time() + 0.1)
+                await refused
             assert len(launches) == 4
         finally:
             release_cleanup.set()
             await asyncio.gather(*tasks, return_exceptions=True)
             await classifier.drain_classifier_calls()
 
-    asyncio.run(scenario())
+    run_shifted(scenario(), clock)
 
 
 @pytest.mark.parametrize('still_available', [True, False])

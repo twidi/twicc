@@ -13,7 +13,6 @@ import pytest
 
 from twicc.core.services import projectless_copy
 from twicc.core.services.projectless_copy import (
-    NEW_ENTRY_LIMIT,
     CopyEntry,
     CopyError,
     execute_copy,
@@ -36,6 +35,17 @@ def dirs(tmp_path):
     source.mkdir(parents=True)
     destination.mkdir()
     return source, destination
+
+
+@pytest.fixture
+def entry_limit(monkeypatch):
+    """Lower the cap on the new files a preview lists; return it.
+
+    The walk reads the cap at each file. A tree crosses a cap of twenty with
+    the same steps as the real one, without two thousand files on the disk.
+    """
+    monkeypatch.setattr(projectless_copy, "NEW_ENTRY_LIMIT", 20)
+    return 20
 
 
 def by_path(preview):
@@ -204,9 +214,9 @@ def test_folder_has_entries_missing_folder(tmp_path):
     assert folder_has_entries(str(tmp_path / "missing")) is False
 
 
-def test_preview_truncates_new_files_only(dirs):
+def test_preview_truncates_new_files_only(dirs, entry_limit):
     source, destination = dirs
-    for index in range(NEW_ENTRY_LIMIT + 5):
+    for index in range(entry_limit + 5):
         write(source / "deps" / f"f{index:05}.txt")
     for name in ("z1.txt", "z2.txt", "z3.txt"):
         write(source / name)
@@ -217,14 +227,14 @@ def test_preview_truncates_new_files_only(dirs):
     entries = by_path(preview)
     assert {path for path, entry in entries.items() if entry.status == "conflict"} == {"z1.txt", "z2.txt", "z3.txt"}
     assert preview.truncated is True
-    assert preview.new_count == NEW_ENTRY_LIMIT + 5
-    assert sum(1 for entry in preview.entries if entry.status == "new" and entry.kind == "file") == NEW_ENTRY_LIMIT
+    assert preview.new_count == entry_limit + 5
+    assert sum(1 for entry in preview.entries if entry.status == "new" and entry.kind == "file") == entry_limit
     assert entries["deps"].kind == "directory"
 
 
-def test_execute_copies_tree_and_keeps_source(dirs):
+def test_execute_copies_tree_and_keeps_source(dirs, entry_limit):
     source, destination = dirs
-    for index in range(NEW_ENTRY_LIMIT + 3):
+    for index in range(entry_limit + 3):
         write(source / "deps" / f"f{index:05}.txt", str(index))
     write(source / "top.txt", "top")
     (source / "empty-dir").mkdir()
@@ -235,11 +245,11 @@ def test_execute_copies_tree_and_keeps_source(dirs):
     report = execute_copy(str(source), str(destination), None)
 
     assert report.error is None
-    assert len(report.copied) == NEW_ENTRY_LIMIT + 4
+    assert len(report.copied) == entry_limit + 4
     # The files a truncated preview did not list are copied too.
-    last = f"f{NEW_ENTRY_LIMIT + 2:05}.txt"
+    last = f"f{entry_limit + 2:05}.txt"
     assert f"deps/{last}" in report.copied
-    assert (destination / "deps" / last).read_text() == str(NEW_ENTRY_LIMIT + 2)
+    assert (destination / "deps" / last).read_text() == str(entry_limit + 2)
     assert (destination / "top.txt").read_text() == "top"
     assert (destination / "empty-dir").is_dir()
     source_after = sorted((path, path.read_text()) for path in source.rglob("*") if path.is_file())

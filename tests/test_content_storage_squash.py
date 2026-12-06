@@ -13,6 +13,7 @@ from tests.test_sqlite_migration_integration import (
     check_sql,
     default_alias_database,
     index_names,
+    migrated_155,
     original_storage_migrations,
     populate_items,
     trace,
@@ -27,11 +28,9 @@ ORIGINALS = SQUASH.replaces
 @pytest.fixture(scope='module')
 def storage_predecessor(tmp_path_factory, django_db_blocker, migrated_145):
     path = tmp_path_factory.mktemp('storage_predecessor') / 'template.sqlite3'
-    shutil.copyfile(migrated_145, path)
+    shutil.copyfile(migrated_155(tmp_path_factory, django_db_blocker, migrated_145), path)
     with default_alias_database(path, django_db_blocker) as db:
-        executor = MigrationExecutor(db)
-        executor.migrate([PREVIOUS])
-        populate_items(db, executor.loader.project_state([PREVIOUS]))
+        populate_items(db, MigrationExecutor(db).loader.project_state([PREVIOUS]))
     return path
 
 

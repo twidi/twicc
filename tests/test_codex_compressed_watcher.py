@@ -9,6 +9,7 @@ import pytest
 import zstandard
 from watchfiles import Change
 
+from tests.statistics_threads import keep_writer_threads
 from twicc.providers import sessions_watcher as base
 from twicc.providers.codex import sessions_watcher as module
 from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
@@ -60,6 +61,8 @@ def stored(provider_home, monkeypatch):
     )
     monkeypatch.setattr(base, 'broadcast_message', AsyncMock())
     monkeypatch.setattr(module, 'request_rebuild', lambda sid: pytest.fail('unexpected rebuild'))
+    # Each of these tests starts a DB writer: its workers keep their connection and compiled queries.
+    keep_writer_threads(monkeypatch)
     return watcher, path, session
 
 

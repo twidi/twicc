@@ -10,10 +10,13 @@ from asgiref.sync import async_to_sync
 import orjson
 import pytest
 
+from tests.row_copies import own_copies
+from tests.row_snapshots import built_once
 from twicc import pending_titles, title_echo
 from twicc.agent.states import AgentState
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
+from twicc.core.prepared_models import prepared_refresh
 from twicc.providers import db_writer
 from twicc.providers.helpers import get_provider_helpers, TitleValidationResult
 from twicc.providers.hermetic import HermeticGuardViolation
@@ -105,20 +108,26 @@ def env(monkeypatch):
     return state
 
 
-@pytest.fixture
-def session(env):
-    session = Session.objects.create(
+def _session_rows():
+    return Session.objects.create(
         id="automatic-title", project=Project.objects.create(id="automation-project"),
         provider="claude_code", title="Current", title_origin="auto",
         user_message_count=7, title_check_count=1, title_checked_at=OLD,
     )
+
+
+@pytest.fixture
+def session(env):
+    # The same two rows for every test: created once per run (see ``tests/row_snapshots.py``).
+    session = own_copies(built_once("title_automation.session", _session_rows))
     env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN, ephemeral=False)
     return session
 
 
 def run(env, session, **kwargs):
     async_to_sync(env.module.check_session_title)(session.id, **kwargs)
-    session.refresh_from_db()
+    # ``refresh_from_db()`` through a statement compiled once: Django builds the hundred-column read again at each call.
+    prepared_refresh(session)
 
 
 def assert_untouched(env, session, count=1, at=OLD):
@@ -466,7 +475,7 @@ def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcom
 
     async_to_sync(scenario)()
     if race != "delete":
-        session.refresh_from_db()
+        prepared_refresh(session)
         assert_untouched(env, session)
         assert session.title == ("Different" if race == "title" else "Current")
     assert env.effects == []
@@ -475,7 +484,7 @@ def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcom
 @pytest.mark.parametrize("operation", ["success", "failure"])
 def test_conditional_update_zero_rows_is_discarded(env, session, monkeypatch, operation):
     Session.objects.filter(pk=session.pk).update(provider=Provider.CODEX)
-    session.refresh_from_db()
+    prepared_refresh(session)
     from django.db.models.query import QuerySet
 
     def no_match(self, **kwargs):
@@ -487,7 +496,7 @@ def test_conditional_update_zero_rows_is_discarded(env, session, monkeypatch, op
         session, TitleCheckState(7, NOW), title="New title", now=NOW, closing=False,
         succeeded=operation == "success")
     assert result == "discarded"
-    session.refresh_from_db()
+    prepared_refresh(session)
     assert_untouched(env, session)
 
 
@@ -529,7 +538,7 @@ def test_echo_and_corrective_push(env, session, rename_fails, changed_during_pus
         expected.append((session.id, "User choice"))
     assert env.pushes == expected
     assert title_echo._automatic_title_echoes[session.id].title == "Session titles and provider sync"
-    session.refresh_from_db()
+    prepared_refresh(session)
     assert session.title_check_count == 7
     assert session.title_checked_at == NOW
     assert session.title == ("User choice" if changed_during_push else "Session titles and provider sync")

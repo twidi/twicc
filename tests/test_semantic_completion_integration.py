@@ -10,10 +10,12 @@ from uuid import uuid4
 import pytest
 
 from tests.test_completion_publication import bridge, open_candidate
+from tests.virtual_clock import VirtualClock
 from twicc.agent.semantic_types import Classification
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import LogicalTurn, ProcessRun, Session, TimelineDecision, TimelineEvent, TimelineKind
+from twicc.core.prepared_models import prepared_get, prepared_refresh
 from twicc.request_origin import RequestOrigin
 
 # Export imported fixtures for pytest discovery.
@@ -338,7 +340,7 @@ def test_no_shell_completion_forces_exact_late_final_without_stale_ceiling(bridg
     manager, agent = bridge
     f = live_session
     f.append(f.message('progress', 'Working'))
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     agent.session_id, agent.project_id = f.session.id, f.session.project_id
     agent.provider = manager.provider = Provider(f.provider)
     agent.process_run.session_id, agent.process_run.provider = f.session.id, f.provider
@@ -399,7 +401,7 @@ def test_invalidated_local_claim_releases_later_input_journal(bridge, live_sessi
     manager, agent = bridge
     f = live_session
     f.append(f.message('last', 'Obsolete final'), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     agent.session_id, agent.project_id = f.session.pk, f.session.project_id
     agent.provider = manager.provider = Provider(f.provider)
     agent.process_run.session_id, agent.process_run.provider = f.session.pk, f.provider
@@ -474,7 +476,7 @@ def test_first_ending_binds_unknown_scope_with_exact_native_proof(bridge, live_s
     manager, agent = bridge
     f = live_session
     f.append(f.message('last', 'Exact first final'), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     agent.session_id, agent.project_id = f.session.pk, f.session.project_id
     agent.provider = manager.provider = Provider(f.provider)
     agent.process_run.session_id, agent.process_run.provider = f.session.pk, f.provider
@@ -579,7 +581,7 @@ def test_unknown_ending_never_binds_known_foreign_scope(bridge, live_session, fo
     manager, agent = bridge
     f = live_session
     f.append(f.message('last', 'Current final'), capture=False)
-    f.session.refresh_from_db()
+    prepared_refresh(f.session)
     agent.session_id, agent.project_id = f.session.pk, f.session.project_id
     agent.provider = manager.provider = Provider(f.provider)
     agent.process_run.session_id, agent.process_run.provider = f.session.pk, f.provider
@@ -730,7 +732,7 @@ def test_shell_ending_before_the_session_row_is_admitted_once_the_row_exists(bri
 
     manager, agent = bridge
     _manager_errors(monkeypatch, caplog)
-    row = Session.objects.get(pk=agent.session_id)
+    row = prepared_get(Session, agent.session_id)
     Session.objects.filter(pk=agent.session_id).delete()
 
     async def scenario():
@@ -747,7 +749,8 @@ def test_shell_ending_before_the_session_row_is_admitted_once_the_row_exists(bri
         agent._cancel_completion_timer()
         return context
 
-    context = asyncio.run(scenario())
+    # The re-confirm waits one second: on the virtual clock, that second passes once the row is saved.
+    context = VirtualClock().run(scenario())
     decision = TimelineDecision.objects.get(kind='ending')
     assert str(decision.pk) == context.id and decision.status == 'pending'
     assert agent.completion_controller.is_open
@@ -761,7 +764,7 @@ def test_shell_ending_waiting_behind_a_claim_retry_is_confirmed_after_it(bridge,
 
     manager, agent = bridge
     _manager_errors(monkeypatch, caplog)
-    row = Session.objects.get(pk=agent.session_id)
+    row = prepared_get(Session, agent.session_id)
     Session.objects.filter(pk=agent.session_id).delete()
 
     async def scenario():
@@ -792,7 +795,8 @@ def test_shell_ending_waiting_behind_a_claim_retry_is_confirmed_after_it(bridge,
         agent._cancel_completion_timer()
         return first, context
 
-    first, context = asyncio.run(scenario())
+    # The claim retry and the re-confirm wait one second each: on the virtual clock, they pass once the row is saved.
+    first, context = VirtualClock().run(scenario())
     endings = {str(decision.turn_id): decision for decision in TimelineDecision.objects.filter(kind='ending')}
     assert endings[first.turn_id].status == 'accepted'
     assert str(endings[context.snapshot.turn_id].pk) == context.id

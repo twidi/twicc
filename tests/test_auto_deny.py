@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from tests.virtual_clock import VirtualClock
 from twicc.agent import base_agent as base_agent_module
 from twicc.agent.auto_deny import (
     AUTO_DENY_DELAY_SECONDS,
@@ -45,6 +46,19 @@ class _Agent(BaseAgent):
         raise NotImplementedError
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the base agent reads, and the loop of the scenario follows: a deadline takes no real time."""
+    clock = VirtualClock()
+    monkeypatch.setattr(base_agent_module, "time", clock)
+    return clock
+
+
+def _now() -> float:
+    """The wall clock as the base agent reads it."""
+    return base_agent_module.time.time()
+
+
 def _make_agent():
     return _Agent(session_id="s-1", project_id="-p", cwd="/tmp", agent_settings=AgentSettings())
 
@@ -55,7 +69,7 @@ def _request(request_id="r-1", *, created_at=None):
         request_type="tool_approval",
         tool_name="Bash",
         tool_input={"command": "rm -rf /tmp/x"},
-        created_at=time.time() if created_at is None else created_at,
+        created_at=_now() if created_at is None else created_at,
     )
 
 
@@ -76,7 +90,7 @@ def test_the_allow_list_holds_only_action_tools():
 
 
 def test_remaining_is_none_when_unarmed_and_floored_at_zero():
-    assert auto_deny_remaining(_request(), time.time()) is None
+    assert auto_deny_remaining(_request(), _now()) is None
     armed = replace(_request(), auto_deny_at=1000.0)
     assert auto_deny_remaining(armed, 940.04) == 60.0
     assert auto_deny_remaining(armed, 1005.0) == 0.0
@@ -87,11 +101,11 @@ def test_remaining_is_none_when_unarmed_and_floored_at_zero():
 # ---------------------------------------------------------------------------
 
 
-def test_an_unanswered_armed_request_resolves_with_the_deny_value(timeout):
+def test_an_unanswered_armed_request_resolves_with_the_deny_value(timeout, clock):
     timeout("deny")
     agent = _make_agent()
 
-    outcome = asyncio.run(agent._await_armable_request(_request(), _values()))
+    outcome = clock.run(agent._await_armable_request(_request(), _values()))
 
     assert outcome.response is DENY
     assert agent.pending_requests == ()
@@ -99,7 +113,7 @@ def test_an_unanswered_armed_request_resolves_with_the_deny_value(timeout):
     assert agent._auto_deny_timers == {}
 
 
-def test_an_armed_request_carries_its_deadline_and_an_answer_wins(timeout):
+def test_an_armed_request_carries_its_deadline_and_an_answer_wins(timeout, clock):
     timeout("deny")
     agent = _make_agent()
     request = _request()
@@ -113,11 +127,11 @@ def test_an_armed_request_carries_its_deadline_and_an_answer_wins(timeout):
         assert agent.resolve_pending_request(request.request_id, "allow")
         return await task
 
-    assert asyncio.run(run()) == ("allow", AutoResolution.ANSWERED)
+    assert clock.run(run()) == ("allow", AutoResolution.ANSWERED)
     assert agent._auto_deny_timers == {}
 
 
-def test_an_unarmed_request_has_no_deadline_and_no_timer():
+def test_an_unarmed_request_has_no_deadline_and_no_timer(clock):
     agent = _make_agent()
     request = _request()
 
@@ -130,18 +144,20 @@ def test_an_unarmed_request_has_no_deadline_and_no_timer():
         agent.resolve_pending_request(request.request_id, "allow")
         return await task
 
-    assert asyncio.run(run()) == "allow"
+    assert clock.run(run()) == "allow"
 
 
-def test_a_deadline_already_passed_denies_at_once(timeout):
+def test_a_deadline_already_passed_denies_at_once(timeout, clock):
     timeout("deny", seconds=AUTO_DENY_DELAY_SECONDS)
     agent = _make_agent()
-    request = _request(created_at=time.time() - AUTO_DENY_DELAY_SECONDS - 1)
+    request = _request(created_at=_now() - AUTO_DENY_DELAY_SECONDS - 1)
+    started = clock.monotonic()
 
-    assert asyncio.run(agent._await_armable_request(request, _values())).response is DENY
+    assert clock.run(agent._await_armable_request(request, _values())).response is DENY
+    assert clock.monotonic() - started < 1  # at once: no check waits for a later deadline
 
 
-def test_the_check_reschedules_until_the_deadline(timeout):
+def test_the_check_reschedules_until_the_deadline(timeout, clock):
     timeout("deny")
     agent = _make_agent()
     request = _request()
@@ -153,7 +169,7 @@ def test_the_check_reschedules_until_the_deadline(timeout):
         assert request.request_id in agent._auto_deny_timers
         return await asyncio.wait_for(task, 2)
 
-    assert asyncio.run(run()).response is DENY
+    assert clock.run(run()).response is DENY
 
 
 class _TimeWithWallClock:
@@ -169,7 +185,7 @@ class _TimeWithWallClock:
         return getattr(time, name)
 
 
-def test_a_wall_clock_jump_denies_at_the_next_check(monkeypatch, timeout):
+def test_a_wall_clock_jump_denies_at_the_next_check(monkeypatch, timeout, clock):
     # A machine suspend does not advance the event-loop clock: only the
     # wall-clock re-check can see that the deadline has passed.
     timeout("deny", seconds=100)
@@ -180,16 +196,16 @@ def test_a_wall_clock_jump_denies_at_the_next_check(monkeypatch, timeout):
         task = asyncio.create_task(agent._await_armable_request(request, _values()))
         await asyncio.sleep(0.05)
         assert not task.done()
-        jumped = time.time() + 200
+        jumped = _now() + 200
         # Only ``time.time`` moves, and only as seen by base_agent: every other
         # ``time.*`` falls through to the real module.
         monkeypatch.setattr(base_agent_module, "time", _TimeWithWallClock(jumped))
         return await asyncio.wait_for(task, 1)
 
-    assert asyncio.run(run()).response is DENY
+    assert clock.run(run()).response is DENY
 
 
-def test_a_cancelled_wait_leaves_no_timer(timeout):
+def test_a_cancelled_wait_leaves_no_timer(timeout, clock):
     timeout("deny")
     agent = _make_agent()
     request = _request()
@@ -202,42 +218,42 @@ def test_a_cancelled_wait_leaves_no_timer(timeout):
             await task
         assert agent._auto_deny_timers == {}
 
-    asyncio.run(run())
+    clock.run(run())
     assert agent.pending_requests == ()
 
 
-def test_a_check_after_an_answer_is_a_no_op():
+def test_a_check_after_an_answer_is_a_no_op(clock):
     agent = _make_agent()
 
     async def run():
         future = asyncio.get_running_loop().create_future()
         future.set_result("allow")
-        armed = replace(_request(), auto_deny_at=time.time() - 1)
+        armed = replace(_request(), auto_deny_at=_now() - 1)
         agent._check_auto_deny(armed, future, _values())
         assert future.result() == "allow"
         assert agent._auto_deny_timers == {}
 
-    asyncio.run(run())
+    clock.run(run())
 
 
-def test_a_check_without_the_live_entry_denies_never_approves():
+def test_a_check_without_the_live_entry_denies_never_approves(clock):
     # The request as first registered can say approve; without the live entry,
     # nothing proves that no interrupt downgraded it, so the timer denies.
     agent = _make_agent()
 
     async def run():
         future = asyncio.get_running_loop().create_future()
-        armed = replace(_request(), auto_deny_at=time.time() - 1, auto_action="approve", auto_deny_delay=30)
+        armed = replace(_request(), auto_deny_at=_now() - 1, auto_action="approve", auto_deny_delay=30)
         assert agent._pending_requests == {}
         agent._check_auto_deny(armed, future, _values())
         assert future.result() is DENY
         assert agent._pending_resolutions == {"r-1": AutoResolution.TIMER_DENY}
         assert agent.auto_denied_request_ids == {"r-1"} and agent.last_auto_deny_delay == 30
 
-    asyncio.run(run())
+    clock.run(run())
 
 
-def test_parallel_requests_keep_their_own_timers(timeout):
+def test_parallel_requests_keep_their_own_timers(timeout, clock):
     timeout("deny")
     agent = _make_agent()
     first, second = _request("r-1"), _request("r-2")
@@ -252,7 +268,7 @@ def test_parallel_requests_keep_their_own_timers(timeout):
         assert set(agent._auto_deny_timers) == {"r-2"}
         return await asyncio.wait_for(second_task, 2)
 
-    assert asyncio.run(run()).response is DENY
+    assert clock.run(run()).response is DENY
     assert agent._auto_deny_timers == {}
 
 
@@ -262,7 +278,7 @@ def test_parallel_requests_keep_their_own_timers(timeout):
 
 
 def _info(*pending):
-    now = time.time()
+    now = _now()
     return AgentInfo(
         session_id="s-1", project_id="-p", provider=Provider.CLAUDE_CODE,
         state=AgentState.ASSISTANT_TURN, previous_state=None,
@@ -272,7 +288,7 @@ def _info(*pending):
 
 
 def test_the_payload_carries_the_remaining_seconds_only_when_armed():
-    armed = replace(_request("armed"), auto_deny_at=time.time() + 60)
+    armed = replace(_request("armed"), auto_deny_at=_now() + 60)
     plain = _request("plain")
 
     entries = {e["request_id"]: e for e in serialize_agent_info(_info(armed, plain))["pending_requests"]}
@@ -282,7 +298,7 @@ def test_the_payload_carries_the_remaining_seconds_only_when_armed():
 
 
 def test_a_passed_deadline_is_sent_as_zero():
-    late = replace(_request(), auto_deny_at=time.time() - 5)
+    late = replace(_request(), auto_deny_at=_now() - 5)
 
     (entry,) = serialize_agent_info(_info(late))["pending_requests"]
 
@@ -295,7 +311,7 @@ def test_a_passed_deadline_is_sent_as_zero():
 
 
 def _values(origin_at=None):
-    return ArmableValues(DENY, APPROVE, time.time() if origin_at is None else origin_at)
+    return ArmableValues(DENY, APPROVE, _now() if origin_at is None else origin_at)
 
 
 @pytest.fixture
@@ -317,25 +333,25 @@ async def _registered(agent, task):
     raise AssertionError("request never registered")
 
 
-def test_deny_action_resolves_with_deny_and_marks_auto_denied(timeout):
+def test_deny_action_resolves_with_deny_and_marks_auto_denied(timeout, clock):
     timeout("deny")
     agent = _make_agent()
-    outcome = asyncio.run(agent._await_armable_request(_request(), _values()))
+    outcome = clock.run(agent._await_armable_request(_request(), _values()))
     assert outcome.response is DENY and outcome.resolution is AutoResolution.TIMER_DENY
     assert agent.auto_denied_request_ids == {"r-1"} and agent.last_auto_deny_delay == 0.2
     assert agent._pending_resolutions == {} and agent._auto_deny_timers == {}
 
 
-def test_approve_action_resolves_with_approve_and_no_auto_denied_mark(timeout):
+def test_approve_action_resolves_with_approve_and_no_auto_denied_mark(timeout, clock):
     timeout("approve")
     agent = _make_agent()
-    outcome = asyncio.run(agent._await_armable_request(_request(), _values()))
+    outcome = clock.run(agent._await_armable_request(_request(), _values()))
     assert outcome.response is APPROVE and outcome.resolution is AutoResolution.TIMER_APPROVE
     assert agent.auto_denied_request_ids == set()
     assert agent._pending_resolutions == {}
 
 
-def test_an_armed_request_carries_its_action_and_delay(timeout):
+def test_an_armed_request_carries_its_action_and_delay(timeout, clock):
     timeout("approve", seconds=30)
     agent = _make_agent()
     request = _request()
@@ -348,10 +364,10 @@ def test_an_armed_request_carries_its_action_and_delay(timeout):
         agent.resolve_pending_request(pending.request_id, "user")
         return await task
 
-    assert asyncio.run(run()) == ("user", AutoResolution.ANSWERED)
+    assert clock.run(run()) == ("user", AutoResolution.ANSWERED)
 
 
-def test_wait_action_arms_nothing(timeout):
+def test_wait_action_arms_nothing(timeout, clock):
     timeout("wait")
     agent = _make_agent()
 
@@ -363,11 +379,11 @@ def test_wait_action_arms_nothing(timeout):
         agent.resolve_pending_request(pending.request_id, "user")
         return await task
 
-    outcome = asyncio.run(run())
+    outcome = clock.run(run())
     assert outcome == ("user", AutoResolution.ANSWERED)
 
 
-def test_setting_is_read_once_at_arrival(timeout):
+def test_setting_is_read_once_at_arrival(timeout, clock):
     timeout("approve", seconds=100)
     agent = _make_agent()
 
@@ -382,12 +398,12 @@ def test_setting_is_read_once_at_arrival(timeout):
         with pytest.raises(asyncio.CancelledError):
             await task
 
-    asyncio.run(run())
+    clock.run(run())
     assert agent._pending_resolutions == {}
 
 
 @pytest.mark.parametrize("stop", [False, True])
-def test_interrupt_downgrades_pending_approve_and_broadcasts(timeout, stop):
+def test_interrupt_downgrades_pending_approve_and_broadcasts(timeout, stop, clock):
     timeout("approve")
     agent = _make_agent()
     notified = []
@@ -404,12 +420,12 @@ def test_interrupt_downgrades_pending_approve_and_broadcasts(timeout, stop):
         assert notified[-1] == "deny"
         return await task
 
-    outcome = asyncio.run(run())
+    outcome = clock.run(run())
     assert outcome.response is DENY and outcome.resolution is AutoResolution.TIMER_DENY
     assert agent.auto_denied_request_ids == {"r-1"}
 
 
-def test_an_interrupt_that_changes_nothing_does_not_broadcast(timeout):
+def test_an_interrupt_that_changes_nothing_does_not_broadcast(timeout, clock):
     timeout("deny", seconds=100)
     agent = _make_agent()
     notified = []
@@ -430,51 +446,51 @@ def test_an_interrupt_that_changes_nothing_does_not_broadcast(timeout):
         with pytest.raises(asyncio.CancelledError):
             await task
 
-    asyncio.run(run())
+    clock.run(run())
 
 
-def test_request_created_before_an_interrupt_is_armed_deny(timeout):
+def test_request_created_before_an_interrupt_is_armed_deny(timeout, clock):
     timeout("approve")
     agent = _make_agent()
-    asyncio.run(agent.note_interrupt_requested(stop=False))
+    clock.run(agent.note_interrupt_requested(stop=False))
     # Lift the approve block (rule 1b): only the "covered" rule (rule 1) can deny now.
     agent._note_external_send()
     assert agent._approve_blocked is False
-    outcome = asyncio.run(agent._await_armable_request(_request(), _values(origin_at=time.time() - 60)))
+    outcome = clock.run(agent._await_armable_request(_request(), _values(origin_at=_now() - 60)))
     assert outcome.response is DENY
     assert outcome.resolution is AutoResolution.TIMER_DENY
 
 
-def test_request_created_after_an_interrupt_is_blocked_until_the_next_message(timeout):
+def test_request_created_after_an_interrupt_is_blocked_until_the_next_message(timeout, clock):
     timeout("approve")
     agent = _make_agent()
-    asyncio.run(agent.note_interrupt_requested(stop=False))
-    later = _values(origin_at=time.time() + 1)
-    assert asyncio.run(agent._await_armable_request(_request("r-1"), later)).response is DENY
+    clock.run(agent.note_interrupt_requested(stop=False))
+    later = _values(origin_at=_now() + 1)
+    assert clock.run(agent._await_armable_request(_request("r-1"), later)).response is DENY
     agent._note_external_send()
-    assert asyncio.run(agent._await_armable_request(_request("r-2"), _values(origin_at=time.time() + 1))).response is APPROVE
+    assert clock.run(agent._await_armable_request(_request("r-2"), _values(origin_at=_now() + 1))).response is APPROVE
 
 
-def test_an_internal_send_keeps_the_block(timeout):
+def test_an_internal_send_keeps_the_block(timeout, clock):
     timeout("approve")
     agent = _make_agent()
-    asyncio.run(agent.note_interrupt_requested(stop=False))
+    clock.run(agent.note_interrupt_requested(stop=False))
     agent._note_external_send(lift_approve_block=False)
-    assert asyncio.run(agent._await_armable_request(_request(), _values(origin_at=time.time() + 1))).response is DENY
+    assert clock.run(agent._await_armable_request(_request(), _values(origin_at=_now() + 1))).response is DENY
 
 
 @pytest.mark.parametrize("action", ["deny", "approve", "wait"])
-def test_request_during_stop_is_denied_at_once(timeout, action):
+def test_request_during_stop_is_denied_at_once(timeout, action, clock):
     timeout(action, seconds=100)
     agent = _make_agent()
-    asyncio.run(agent.note_interrupt_requested(stop=True))
-    outcome = asyncio.run(asyncio.wait_for(agent._await_armable_request(_request(), _values()), 1))
+    clock.run(agent.note_interrupt_requested(stop=True))
+    outcome = clock.run(asyncio.wait_for(agent._await_armable_request(_request(), _values()), 1))
     assert outcome == (DENY, AutoResolution.RELEASED)
     assert agent.pending_requests == () and agent.auto_denied_request_ids == set()
     assert agent._pending_resolutions == {}
 
 
-def test_release_resolves_at_once_without_auto_denied_mark(timeout):
+def test_release_resolves_at_once_without_auto_denied_mark(timeout, clock):
     timeout("wait")
     agent = _make_agent()
 
@@ -485,7 +501,7 @@ def test_release_resolves_at_once_without_auto_denied_mark(timeout):
         assert agent._release_pending_request(pending.request_id, "again") is False
         return await task
 
-    assert asyncio.run(run()) == ("released", AutoResolution.RELEASED)
+    assert clock.run(run()) == ("released", AutoResolution.RELEASED)
     assert agent.auto_denied_request_ids == set()
     assert agent._pending_resolutions == {}
 
@@ -494,7 +510,7 @@ def test_release_of_an_unknown_request_is_refused():
     assert _make_agent()._release_pending_request("nope", "released") is False
 
 
-def test_a_release_on_the_old_path_leaves_no_resolution_behind():
+def test_a_release_on_the_old_path_leaves_no_resolution_behind(clock):
     agent = _make_agent()
 
     async def run():
@@ -503,12 +519,12 @@ def test_a_release_on_the_old_path_leaves_no_resolution_behind():
         assert agent._release_pending_request("r-1", "released") is True
         return await task
 
-    assert asyncio.run(run()) == "released"
+    assert clock.run(run()) == "released"
     assert agent._pending_resolutions == {}
 
 
 def test_payload_carries_action_and_delay_when_armed():
-    armed = replace(_request("armed"), auto_deny_at=time.time() + 30, auto_action="approve", auto_deny_delay=30)
+    armed = replace(_request("armed"), auto_deny_at=_now() + 30, auto_action="approve", auto_deny_delay=30)
     plain = _request("plain")
 
     entries = {e["request_id"]: e for e in serialize_agent_info(_info(armed, plain))["pending_requests"]}

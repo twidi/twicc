@@ -136,6 +136,10 @@ def _httpx_calls_without_verify(source: str, filename: str = "<source>") -> list
     Covers ``httpx.AsyncClient(...)``, an aliased module (``import httpx as h``)
     and a direct import (``from httpx import AsyncClient as Client``).
     """
+    # Every form names the module (``httpx.``, ``import httpx``, ``from httpx``):
+    # a source without the word holds no such call, and parsing it is the cost.
+    if "httpx" not in source:
+        return []
     tree = ast.parse(source, filename=filename)
     modules = {"httpx"}
     functions: set[str] = set()

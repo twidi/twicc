@@ -10,8 +10,11 @@ from django.utils import timezone as djtz
 
 from twicc import paths
 from twicc.core.models import ArtifactBookmark, PinMode, Project, Session, SessionType, Share
+from twicc.core.prepared_models import prepared_get
 from twicc.core.services import share_mutation
 from twicc.providers.helpers import get_provider_helpers
+
+from tests.row_snapshots import built_once
 
 
 def _run(coro):
@@ -34,20 +37,32 @@ def project(transactional_db):
     return Project.objects.create(id="-tmp-gate", directory="/tmp/gate")
 
 
-@pytest.fixture
-def tree(project):
+def _build_tree(project):
     parent = _mk(project, "parent")
     parent.spawn_root = parent
     parent.save(update_fields=["spawn_root"])
     caller = _mk(project, "caller", spawned_by=parent, spawn_root=parent)
-    child = _mk(project, "child", spawned_by=caller, spawn_root=parent)
-    sibling = _mk(project, "sibling", spawned_by=parent, spawn_root=parent)
-    unrelated = _mk(project, "unrelated")
-    subagent = _mk(project, "subagent", parent_session=caller)
-    return SimpleNamespace(
-        parent=parent, caller=caller, child=child, sibling=sibling,
-        unrelated=unrelated, subagent=subagent,
-    )
+    _mk(project, "child", spawned_by=caller, spawn_root=parent)
+    _mk(project, "sibling", spawned_by=parent, spawn_root=parent)
+    _mk(project, "unrelated")
+    _mk(project, "subagent", parent_session=caller)
+
+
+@pytest.fixture
+def tree(project):
+    """The six sessions of every test: written once per run, copied back for the next tests (``built_once``)."""
+    built_once("share_gate_wiring.tree", lambda: _build_tree(project))
+    rows = {sid: prepared_get(Session, sid)
+            for sid in ("parent", "caller", "child", "sibling", "unrelated", "subagent")}
+    # The relations a created row holds: the tests hand these rows to coroutines, where a relation
+    # that is not loaded cannot be read.
+    for session in rows.values():
+        session.project = project
+        for relation in ("spawned_by", "spawn_root", "parent_session"):
+            related_id = getattr(session, f"{relation}_id")
+            if related_id is not None:
+                setattr(session, relation, rows[related_id])
+    return SimpleNamespace(**rows)
 
 
 @pytest.fixture
@@ -109,7 +124,8 @@ def _human_share(target, *, creator=None, snapshot=False):
         created_by_session=creator,
     ))
     assert result.success
-    return Share.objects.select_related("session", "created_by_session").get(id=result.share_id)
+    # The row alone: the tests pass its id on, and read or write its own fields.
+    return prepared_get(Share, result.share_id)
 
 
 def _managed_call(op, share, caller, *, fields=None):

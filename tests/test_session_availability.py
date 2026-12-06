@@ -43,23 +43,34 @@ PROJECT_ID = "-tmp-availability"
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-def make_session(sid, *, reason=None, parent=None, **kwargs):
-    project, _ = Project.objects.get_or_create(id=PROJECT_ID, defaults={"directory": "/tmp/availability"})
-    return Session.objects.create(
+def new_session(project, sid, *, reason=None, parent=None, **kwargs):
+    """The row of :func:`make_session`, not saved yet."""
+    return Session(
         id=sid, project=project, provider=kwargs.pop("provider", "claude_code"), file_path=f"{sid}.jsonl",
         type=SessionType.SUBAGENT if parent else SessionType.SESSION, parent_session=parent,
         created_at=timezone.now(), user_message_count=1, last_line=3, unavailable_reason=reason, **kwargs,
     )
 
 
+def make_session(sid, **kwargs):
+    project, _ = Project.objects.get_or_create(id=PROJECT_ID, defaults={"directory": "/tmp/availability"})
+    session = new_session(project, sid, **kwargs)
+    session.save(force_insert=True)
+    return session
+
+
 @pytest.fixture
 def sessions():
-    blocked = make_session("blocked", reason=REASON)
-    return SimpleNamespace(
+    # Nearly every test of the module starts from these rows: one insert for the three of them.
+    project = Project.objects.create(id=PROJECT_ID, directory="/tmp/availability")
+    blocked = new_session(project, "blocked", reason=REASON)
+    rows = SimpleNamespace(
         blocked=blocked,
-        child=make_session("blocked-child", parent=blocked),
-        open=make_session("open"),
+        child=new_session(project, "blocked-child", parent=blocked),
+        open=new_session(project, "open"),
     )
+    Session.objects.bulk_create([rows.blocked, rows.child, rows.open])
+    return rows
 
 
 # ---------------------------------------------------------------------------

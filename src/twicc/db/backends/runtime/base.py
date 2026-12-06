@@ -13,11 +13,35 @@ Session moves must be visible to timeline writers on this connection before
 commit. Only a move builds a new mapping. Savepoints keep references and
 SQLite's commit and rollback operations determine which moves become visible
 to other writers.
+
+Django writes its placeholders as ``%s`` and rewrites them to SQLite's ``?``
+with a regular expression at every execution, for a text that depends on the
+SQL alone. The same statements run again and again: here the rewritten text of
+a statement is kept.
 """
 
 from collections import ChainMap
+from functools import lru_cache
 
+from django.db.backends.sqlite3.base import FORMAT_QMARK_REGEX, SQLiteCursorWrapper
 from django.db.backends.sqlite3.base import DatabaseWrapper as SQLiteDatabaseWrapper
+
+# A longer statement (an ``IN`` list of thousands of values) is rewritten at each execution: kept
+# texts stay under a few megabytes in total.
+_KEPT_QUERY_LENGTH = 4096
+
+
+@lru_cache(maxsize=1024)
+def _qmark_query(query: str) -> str:
+    """``SQLiteCursorWrapper.convert_query`` for positional parameters."""
+    return FORMAT_QMARK_REGEX.sub("?", query).replace("%%", "%")
+
+
+class RuntimeCursor(SQLiteCursorWrapper):
+    def convert_query(self, query, *, param_names=None):
+        if param_names is None and len(query) <= _KEPT_QUERY_LENGTH:
+            return _qmark_query(query)
+        return super().convert_query(query, param_names=param_names)
 
 
 class DatabaseWrapper(SQLiteDatabaseWrapper):
@@ -29,6 +53,9 @@ class DatabaseWrapper(SQLiteDatabaseWrapper):
     @property
     def queries_logged(self):
         return self.force_debug_cursor
+
+    def create_cursor(self, name=None):
+        return self.connection.cursor(factory=RuntimeCursor)
 
     def stage_session_projects(self, changes: dict[str, str], committed: dict[str, str]) -> None:
         if self.get_autocommit():

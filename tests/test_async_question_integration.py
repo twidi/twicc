@@ -18,6 +18,7 @@ from openai_codex.models import Notification
 
 from tests.async_question_helpers import TIMELINE_SINCE, logged_queries
 from tests.async_question_rollout import record, user
+from tests.statistics_threads import keep_writer_threads
 from tests.test_codex_send_fallback import Turn, cleanup
 from twicc.agent import AgentState, SendDeliveryError
 from twicc.auth.session_auth import bind_session
@@ -72,6 +73,12 @@ def sdk_question(number=0, *, turn="t1", second=1, started=False):
 
 
 ITEM_IDS = [item[0] for item in OBSERVED]
+
+
+@pytest.fixture(autouse=True)
+def kept_writer_threads(monkeypatch):
+    # ``harness.run`` starts a DB writer: its workers keep their connection and their compiled queries.
+    keep_writer_threads(monkeypatch)
 
 
 def source_user(text, *, client_id=None, second=31):

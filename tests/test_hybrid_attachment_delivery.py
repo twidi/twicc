@@ -442,13 +442,13 @@ def test_on_delivered_is_not_called_after_a_ready_timeout(launchable, monkeypatc
 
 def test_on_delivered_is_not_called_when_the_first_paste_is_cancelled(launchable, monkeypatch):
     launchable.ready = False
-    monkeypatch.setattr(HybridClaudeAgent, "READY_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(HybridClaudeAgent, "READY_POLL_INTERVAL", 0.001)
     callback = MagicMock()
 
     async def run() -> None:
         agent = _agent()
         await agent.start("user text", AsyncMock(), resume=True, content=_content(), on_delivered=callback)
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.005)  # a few polls of a CLI that is not ready
         agent._first_paste_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await agent._first_paste_task

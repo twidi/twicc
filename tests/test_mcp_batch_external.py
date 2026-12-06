@@ -221,11 +221,12 @@ async def call_batch(client, headers, name="batch", **arguments):
 
 
 def assert_batch_output(result, schema):
-    import jsonschema
     import orjson
 
+    from tests.json_schema_helpers import validate_json
+
     payload = result["structuredContent"]
-    jsonschema.validate(payload, schema)
+    validate_json(payload, schema)
     assert orjson.loads(result["content"][0]["text"]) == payload
     return payload
 

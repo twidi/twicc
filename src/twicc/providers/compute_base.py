@@ -43,7 +43,7 @@ from typing import Any, ClassVar, Literal, NamedTuple
 import orjson
 from django.core.exceptions import MultipleObjectsReturned
 from django.db import connection, transaction
-from django.db.models import F, Model, Q, signals
+from django.db.models import F, Model, Q, QuerySet, signals
 
 from twicc.core.content_storage.readers import load_current, effective_current, iter_current_items, set_current_override
 from twicc.context_injection import (
@@ -1083,6 +1083,34 @@ def _slice_session(session_id: str) -> Session:
     """The session row every live slice loads first, as ``Session.objects.get(id=...)`` loads it:
     one prepared statement (``twicc.core.prepared_models``), ``Session.DoesNotExist`` when it is gone."""
     return prepared_get(Session, session_id)
+
+
+# The revision guard of every compute apply (``twicc.core.prepared_queries``): one statement per
+# set of observed values, as the set changes the filters. Each compared value has its own sample.
+_REVISION_GUARD_SAMPLES = {
+    'project_id': '\0prepared-project', 'last_offset__lte': 987654321,
+    'storage_incarnation': '\0prepared-incarnation', 'history_epoch': 987654322, 'last_line__lte': 987654323,
+}
+# Where Django sends the comparison of a positive integer field to SQLite
+# (``DatabaseOperations.integer_field_range``): out of it, Django drops or empties the comparison.
+_COMPARED_INTEGER_RANGE = range(2**63)
+_REVISION_GUARDS: dict[tuple[str, ...], PreparedUpdate] = {}
+
+
+def _revision_guard_rows(session_id, **observed) -> QuerySet:
+    """The session ``session_id`` while every observed value still holds."""
+    rows = Session.objects.filter(id=session_id)
+    for lookup, value in observed.items():
+        rows = rows.filter(**{lookup: value})
+    return rows
+
+
+def _revision_guard(lookups: tuple[str, ...]) -> PreparedUpdate:
+    """The no-op conditional ``UPDATE`` of :meth:`BaseSessionCompute.guard_compute_revision` for ``lookups``."""
+    return PreparedUpdate(
+        _revision_guard_rows, (), expressions={'last_offset': lambda: F('last_offset')},
+        session_id='\0prepared-session', **{name: _REVISION_GUARD_SAMPLES[name] for name in lookups},
+    )
 
 
 # Whether an earlier line of a Claude message already carries its usage: once per new message of a
@@ -4233,18 +4261,27 @@ class BaseSessionCompute:
         write lock up front instead of opening a read snapshot a concurrent
         watcher commit could invalidate.
         """
-        query = Session.objects.filter(id=session_id)
-        if observed_project_id is not None:
-            query = query.filter(project_id=observed_project_id)
-        if observed_last_offset is not None:
-            query = query.filter(last_offset__lte=observed_last_offset)
-        if observed_incarnation is not None:
-            query = query.filter(storage_incarnation=observed_incarnation)
-        if observed_epoch is not None:
-            query = query.filter(history_epoch=observed_epoch)
-        if observed_upper_line is not None:
-            query = query.filter(last_line__lte=observed_upper_line)
-        if query.update(last_offset=F('last_offset')) == 0:
+        observed = {
+            name: value for name, value in (
+                ('project_id', observed_project_id), ('last_offset__lte', observed_last_offset),
+                ('storage_incarnation', observed_incarnation), ('history_epoch', observed_epoch),
+                ('last_line__lte', observed_upper_line),
+            ) if value is not None
+        }
+        if isinstance(session_id, str) and all(
+            type(value) is type(_REVISION_GUARD_SAMPLES[name])
+            and (type(value) is str or value in _COMPARED_INTEGER_RANGE)
+            for name, value in observed.items()
+        ):
+            guard = _REVISION_GUARDS.get(tuple(observed))
+            if guard is None:
+                guard = _REVISION_GUARDS.setdefault(tuple(observed), _revision_guard(tuple(observed)))
+            updated = guard({}, session_id=session_id, **observed)
+        else:
+            # A value of another type than the compiled shape's, or an integer Django does not send
+            # (out of its field's range): the QuerySet prepares the statement, as it always did.
+            updated = _revision_guard_rows(session_id, **observed).update(last_offset=F('last_offset'))
+        if updated == 0:
             return "superseded" if Session.objects.filter(id=session_id).exists() else "missing"
         return "ok"
 

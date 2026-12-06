@@ -43,6 +43,8 @@ uv + npm · Django 6 ASGI (Uvicorn, Python ≥ 3.13) · Channels (in-memory laye
 - **Python:** always `uv run python …` or `uv run <tool>` (`uvx <tool>` for a tool absent from the project). Never a bare `python`, `pytest`, `mypy` or other Python tool: the backend removes its own venv from what it launches (`strip_own_python_env`, `src/twicc/server_env.py`), so a bare command finds the system one, not the project's.
 - **Lint:** `uvx ruff check .` (ruff is not installed; `uv run ruff` fails). Run any absent Python tool with `uvx <tool>`. Never `uv add` a tool to make a command work.
 - **Python tests:** `cd <checkout> && uv run pytest`. `twicc.settings_test` isolates data dir, provider homes and DB, and forbids the real data dirs. Never add `TWICC_DATA_DIR=` to a pytest command. Each test has a 120-second limit (`timeout` in `pyproject.toml`). Opt-in integration tests and benchmarks have none.
+  - Test temp files live in memory (`/dev/shm/tw-tests-<uid>/`, removed at exit). To keep them on disk, e.g. to inspect a `tmp_path` after a failure: `TWICC_TEST_TMP_ON_DISK=1`.
+  - The migrated test databases are kept in `.pytest_cache/migrated-databases/`, under a key that covers the migrations, the DB backends and the settings. To build them again: delete that directory, or `uv run pytest --cache-clear`.
 - **Frontend tests:** `cd frontend && npm test`.
 - **Codex real-binary tests:** skipped unless `TWICC_CODEX_INTEGRATION=1`. They run in temporary homes, with a local model endpoint where a model is needed: no account, no remote call. Run them after a change to the Codex agent loop, its state machine or turn completion.
   - `tests/test_codex_migration_integration.py`

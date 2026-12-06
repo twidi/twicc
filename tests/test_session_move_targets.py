@@ -76,9 +76,10 @@ def test_worktree_parents_use_live_git_metadata(tmp_path, provider_settings, kin
         fields["exists"] = False
     elif kind == "linked":
         init_repo(source.directory)
+        # Never signed: a developer's ``commit.gpgsign`` would start gpg for the commit.
         subprocess.run(
             ["git", "-C", source.directory, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-             "commit", "-q", "--allow-empty", "-m", "Initial commit"],
+             "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Initial commit"],
             check=True,
         )
         subprocess.run(["git", "-C", source.directory, "worktree", "add", "-q", path, "-b", "child"], check=True)

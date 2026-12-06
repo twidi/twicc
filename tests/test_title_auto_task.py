@@ -508,6 +508,8 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
     """Execute run_server, while replacing socket, filesystem, and provider work."""
     run = import_cli_run()
     settings.CLAUDE_HYBRID_ENABLED = startup_phase == "adoption-cancel"
+    # The real shared watch stops at its next step: the teardown waits one.
+    monkeypatch.setattr("twicc.shared_file_watch.WATCH_STEP_MS", 5)
     effects = []
 
     async def scenario():

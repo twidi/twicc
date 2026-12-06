@@ -12,7 +12,7 @@ from tests.test_content_root_state import session
 from twicc import content_maintenance_task as maintenance
 from twicc.core.content_storage.lifecycle import active_session_ids, update_lifecycle
 from twicc.core.content_storage.policy import COLD_DATE_FIELDS, cold_from_fields
-from twicc.core.models import Session, SessionItem
+from twicc.core.models import Project, Session, SessionItem
 from twicc.providers.compute_work import ComputeWorkState
 
 writer_state = test_content_storage_admission.writer_state
@@ -23,12 +23,21 @@ def extracted(name, **kwargs):
     return session(name, storage_incarnation=f'inc-{name}', content_storage_version=1, **kwargs)
 
 
+def extracted_rows(rows):
+    """``extracted(name, **kwargs)`` for each ``(name, kwargs)``, in one insert; a parent comes before its children."""
+    project, _ = Project.objects.get_or_create(id='p', defaults={'directory': '/p'})
+    return Session.objects.bulk_create([
+        Session(id=name, project=project, provider='codex', file_path=name, storage_incarnation=f'inc-{name}',
+                content_storage_version=1, **kwargs)
+        for name, kwargs in rows
+    ])
+
+
 @pytest.mark.parametrize('archived,hidden', [(False, False), (False, True), (True, False), (True, True)])
 def test_sql_hot_matches_scalar_policy(archived, hidden):
     from twicc.core.content_storage import policy
 
     now = timezone.now()
-    rows = []
     inputs = [{name: None for name in COLD_DATE_FIELDS}]
     for latest in COLD_DATE_FIELDS:
         for days in (15, 30):
@@ -40,8 +49,8 @@ def test_sql_hot_matches_scalar_policy(archived, hidden):
                 mixed[latest] = dates[latest]
                 inputs.append(mixed)
         inputs.append({**dict.fromkeys(COLD_DATE_FIELDS, None), latest: now + timedelta(days=1)})
-    for index, dates in enumerate(inputs):
-        rows.append(extracted(f'case-{index:03}', archived=archived, hidden=hidden, **dates))
+    rows = extracted_rows((f'case-{index:03}', dict(archived=archived, hidden=hidden, **dates))
+                          for index, dates in enumerate(inputs))
     old = extracted('active-old', archived=archived, hidden=hidden, created_at=now - timedelta(days=90))
     child = extracted('active-child', type='subagent', parent_session=old, created_at=now - timedelta(days=90))
     inactive = extracted('inactive-old', created_at=now - timedelta(days=90))
@@ -59,16 +68,18 @@ def test_sql_hot_matches_scalar_policy(archived, hidden):
 
 def test_periodic_page_filters_before_limit():
     now = timezone.now()
-    hot = []
+    hot, rows = [], []
     for index in range(140):
-        extracted(f'{index:03}-cold', created_at=now - timedelta(days=90))
+        rows.append((f'{index:03}-cold', {'created_at': now - timedelta(days=90)}))
         if index % 3 == 0:
-            root = extracted(f'{index:03}-hot')
-            hot.append(root.id)
-            extracted(f'{index:03}-child', type='subagent', parent_session=root)
+            hot.append(f'{index:03}-hot')
+            rows.append((hot[-1], {}))
+            rows.append((f'{index:03}-child', {'type': 'subagent', 'parent_session_id': hot[-1]}))
     # More than one complete selected page proves cursor advancement after filtering.
     for index in range(140, 280):
-        hot.append(extracted(f'{index:03}-hot').id)
+        hot.append(f'{index:03}-hot')
+        rows.append((hot[-1], {}))
+    extracted_rows(rows)
     selected, after = [], None
     while page := maintenance.periodic_hot_root_page(after, now):
         selected.extend(page)

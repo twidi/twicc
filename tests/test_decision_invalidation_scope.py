@@ -24,14 +24,14 @@ def _expected_incompatible(row, session):
 
 def _decisions(session):
     now = timezone.now()
-    rows = []
-    for number, (provider, incarnation, epoch, status) in enumerate(itertools.product(
-            ('claude_code', 'codex'), INCARNATIONS, EPOCHS, ('pending', 'rejected', 'accepted'))):
-        rows.append(TimelineDecision.objects.create(
+    # One insert for the 54 scope combinations.
+    return TimelineDecision.objects.bulk_create(
+        TimelineDecision(
             id=uuid4(), session=session, provider=provider, kind='message', identity_key=f'key-{number}',
             storage_incarnation=incarnation, history_epoch=epoch, occurred_at=now, not_before=now, expires_at=now,
-            status=status, payload={}))
-    return rows
+            status=status, payload={})
+        for number, (provider, incarnation, epoch, status) in enumerate(itertools.product(
+            ('claude_code', 'codex'), INCARNATIONS, EPOCHS, ('pending', 'rejected', 'accepted'))))
 
 
 # A session always has a history epoch; its storage incarnation may still be unknown.
@@ -81,9 +81,9 @@ def test_a_gone_session_retires_every_open_decision(reason):
 
 def _gone_sessions(count, *, decisions_every=None):
     project = Project.objects.create(id='batch-project')
-    sessions = [Session.objects.create(id=f'batch-{number:03}', project=project, provider='claude_code',
-                                       file_path=f'batch-{number}.jsonl', storage_incarnation='current',
-                                       history_epoch=0) for number in range(count)]
+    sessions = Session.objects.bulk_create(
+        Session(id=f'batch-{number:03}', project=project, provider='claude_code', file_path=f'batch-{number}.jsonl',
+                storage_incarnation='current', history_epoch=0) for number in range(count))
     with_rows = sessions[::decisions_every] if decisions_every else []
     return sessions, {session.id: _decisions(session) for session in with_rows}
 
@@ -98,6 +98,11 @@ def _settled(session, statuses=('invalidated', 'canceled')):
         kind='message', identity_key='applied', occurred_at=now, not_before=now, expires_at=now,
         status='accepted', applied_at=now, payload={}))
     return rows
+
+
+def _stored_statuses(rows):
+    """The stored status of each row, by key: one read for all of them."""
+    return dict(TimelineDecision.objects.filter(pk__in=[row.pk for row in rows]).values_list('pk', 'status'))
 
 
 def _decision_reads(queries):
@@ -147,10 +152,10 @@ def test_gone_sessions_retire_their_decisions_in_one_read(path, monkeypatch):
     if path == 'stale':
         assert set(TimelineDecision.objects.filter(status='invalidated', reason='source_changed').values_list(
             'pk', flat=True)) == expected
-        assert all(TimelineDecision.objects.get(pk=row.pk).status == row.status for row in settled)
+        assert _stored_statuses(settled) == {row.pk: row.status for row in settled}
     else:
         assert not TimelineDecision.objects.filter(session_id__in=ids).exists()
-    assert all(TimelineDecision.objects.get(pk=row.pk).status == row.status for row in kept_rows)
+    assert _stored_statuses(kept_rows) == {row.pk: row.status for row in kept_rows}
 
 
 def test_gone_sessions_without_decisions_change_nothing(monkeypatch):

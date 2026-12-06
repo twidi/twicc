@@ -2,10 +2,10 @@
 
 from types import SimpleNamespace
 
-import jsonschema
 import orjson
 import pytest
 
+from tests.json_schema_helpers import validate_json
 from twicc.mcp import batch_contract as contract
 from twicc.mcp.tools import MCP_READ_ONLY_PATHS, tools_by_name
 
@@ -139,7 +139,7 @@ def test_command_records(prepared_call, exit_code, status, unknown):
     assert record["status"] == status
     assert record["outcome_unknown"] is unknown
     assert record["response"] == envelope
-    jsonschema.validate(contract.completed_batch("test", [record]), contract.BATCH_OUTPUT_SCHEMA)
+    validate_json(contract.completed_batch("test", [record]), contract.BATCH_OUTPUT_SCHEMA)
 
 
 def test_failures_and_skips(prepared_call):
@@ -152,7 +152,7 @@ def test_failures_and_skips(prepared_call):
     payload = contract.completed_batch("test", [record, skipped])
     assert payload["summary"] == {"total": 2, "succeeded": 0, "failed": 1, "skipped": 1}
     assert payload["ok"] is False
-    jsonschema.validate(payload, contract.BATCH_OUTPUT_SCHEMA)
+    validate_json(payload, contract.BATCH_OUTPUT_SCHEMA)
 
 
 def test_omission_preserves_execution(prepared_call):
@@ -185,7 +185,7 @@ def test_dual_output_bound(prepared_call, unit, omitted, monkeypatch):
     assert result.is_error is False
     assert len(result.model_dump_json(by_alias=True, exclude_unset=True).encode()) <= contract.MAX_RESULT_BYTES
     assert orjson.loads(result.content[0].text) == result.structured_content
-    jsonschema.validate(result.structured_content, contract.BATCH_OUTPUT_SCHEMA)
+    validate_json(result.structured_content, contract.BATCH_OUTPUT_SCHEMA)
     assert result.structured_content["summary"]["succeeded"] == 20
     assert sum(r["response_omitted"] for r in result.structured_content["results"]) == omitted
 
@@ -195,7 +195,7 @@ def test_rejection_schema_and_adapter():
     result = contract.fit_result(payload)
     assert result.is_error is True
     assert orjson.loads(result.content[0].text) == result.structured_content
-    jsonschema.validate(payload, contract.BATCH_OUTPUT_SCHEMA)
+    validate_json(payload, contract.BATCH_OUTPUT_SCHEMA)
 
 
 def test_child_schema_dialect_defaults_and_copy():
@@ -236,7 +236,7 @@ def test_exact_error_limit_is_not_truncated():
     ).rejection
     assert len(payload["errors"]) == 100
     assert payload["errors_truncated"] is False
-    jsonschema.validate(payload, contract.BATCH_OUTPUT_SCHEMA)
+    validate_json(payload, contract.BATCH_OUTPUT_SCHEMA)
 
 
 def test_child_byte_boundary(prepared_call):

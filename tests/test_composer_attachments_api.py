@@ -25,6 +25,8 @@ from twicc.core.services.attachments.types import AttachmentRef
 from twicc.paths import get_artifacts_dir, get_composer_attachments_dir
 from twicc.uploads import locks, store
 
+from tests.lock_waiters import until_queued
+
 pytestmark = pytest.mark.django_db(transaction=True)
 
 BASE = "/api/composer-attachments/"
@@ -411,7 +413,7 @@ def test_release_waits_for_an_in_flight_creation_and_wins(client, ref, monkeypat
         creation = asyncio.create_task(create_upload(client, ref, size=10, client_id="inflight"))
         await _wait_for(entered)
         release = asyncio.create_task(delete_entry(client, ref))
-        await asyncio.sleep(0.05)
+        await until_queued(locks.get_creation_lock(), unless=release.done)
         assert not release.done()  # waits for the creation lock
         go.set()
         created = await creation
@@ -449,7 +451,7 @@ def test_creation_waits_for_an_in_flight_release_and_is_refused(client, ref, mon
         await asyncio.wait_for(entered.wait(), 5)
         assert locks.get_creation_lock().locked()
         creation = asyncio.create_task(create_upload(client, ref, client_id="late"))
-        await asyncio.sleep(0.05)
+        await until_queued(locks.get_creation_lock(), unless=creation.done)
         assert not creation.done()
         go.set()
         return await release, await creation
@@ -801,6 +803,15 @@ def test_full_stream_reads_64_kib_blocks_and_closes(client, ref, recording):
     assert file.closed
 
 
+async def _until_blocked_in_second_read(timeout=5.0):
+    """Wait until the worker thread is in the read that ``block_on=2`` holds (recorded just before it blocks)."""
+    deadline = time.monotonic() + timeout
+    while not (RecordingFile.instances and len(RecordingFile.instances[0].reads) >= 2):
+        if time.monotonic() > deadline:
+            raise AssertionError("the second read never started")
+        await asyncio.sleep(0.001)
+
+
 def test_disconnect_mid_stream_closes_the_file(client, ref, recording):
     content = os.urandom(CHUNK * 3)
     make_ready(ref, name="data.bin", content=content)
@@ -812,7 +823,7 @@ def test_disconnect_mid_stream_closes_the_file(client, ref, recording):
         iterator = aiter(response.streaming_content)
         await anext(iterator)
         consumer = asyncio.create_task(anext(iterator))
-        await asyncio.sleep(0.05)
+        await _until_blocked_in_second_read()
         consumer.cancel()  # the ASGI server cancels the sending task on a disconnect
         with pytest.raises(asyncio.CancelledError):
             await consumer
@@ -849,7 +860,7 @@ def test_asgi_disconnect_during_a_read_closes_the_file_without_response_close(re
 
         sender = asyncio.create_task(send_response())
         await _wait_for(reading)
-        await asyncio.sleep(0.05)  # now blocked in the second read
+        await _until_blocked_in_second_read()
         sender.cancel()
         with pytest.raises(asyncio.CancelledError):
             await sender

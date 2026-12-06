@@ -19,7 +19,9 @@ compared on a text field is sent as its ISO text, as Django sends it there. A co
 be the sample itself: a value derived from it in the build function (``start + timedelta(days=1)``,
 ``line + 1``) would compile as a constant of the shape, the sample's derived value sent at every
 call. Each shape is therefore compiled twice, from two sets of samples, and refused when any
-constant differs: give the derived value its own sample. A query whose shape depends on its values
+constant differs: give the derived value its own sample. The first thread that compiles a shape
+makes the comparison; the result depends on the build function alone, so the other threads compile
+the shape once. A query whose shape depends on its values
 does not qualify: a filter added for some values only, or a compared ``None`` (Django compiles it
 ``IS NULL``), which calls refuse. For an integer outside its field's range, Django sometimes drops
 or empties the comparison instead of sending it; a prepared query sends it, which selects the same
@@ -215,6 +217,8 @@ class _Prepared:
         self._samples = samples
         self._lists = tuple(name for name, sample in samples.items() if isinstance(sample, PreparedList))
         self._local = threading.local()
+        # The cached shapes already compared between two sets of samples, by any thread.
+        self._checked: set[tuple[int, ...]] = set()
 
     def _compiled(self, lengths: tuple[int, ...] = ()) -> _Compiled:
         if not self._lists:
@@ -236,6 +240,8 @@ class _Prepared:
 
     def _compile_shape(self, lengths: tuple[int, ...]) -> _Compiled:
         compiled = self._compile_variant(lengths, 0)
+        if lengths in self._checked:
+            return compiled
         # Compiled again from other samples: a value derived from a sample is a constant that changes.
         other = self._compile_variant(lengths, 1)
         if other.sql != compiled.sql or other.slots != compiled.slots:
@@ -243,6 +249,10 @@ class _Prepared:
                        if isinstance(slot, _Constant) and slot != again]
             raise ValueError(f'A prepared query compares a value derived from a sample, sent as a constant '
                              f'{changed}: give it its own sample')
+        # The comparison depends on the build function alone: the other threads skip it. A shape
+        # compiled for its call only is not remembered, so this set stays as small as the caches.
+        if not lengths or max(lengths) <= PADDED_LIST_LIMIT:
+            self._checked.add(lengths)
         return compiled
 
     def _compile_variant(self, lengths: tuple[int, ...], variant: int) -> _Compiled:
@@ -450,16 +460,25 @@ class PreparedUpdate(_Prepared):
         values, lengths = prepared
         compiled = self._compiled(lengths)
         connection = connections[compiled.alias]
-        params = []
         compared = self._params(compiled, values)
-        for slot, param in zip(compiled.slots, compared):
-            if not isinstance(slot, _Written):
-                params.append(param)
-                continue
-            value = written[slot.field.name]
-            if hasattr(value, 'resolve_expression') or hasattr(value, 'prepare_database_save'):
-                raise TypeError(f'Prepared update value {slot.field.name!r} must be a plain value')
-            params.append(slot.field.get_db_prep_save(value, connection=connection))
-        with connection.cursor() as cursor:
-            cursor.execute(compiled.sql, params)
-            return cursor.rowcount
+        try:
+            params = []
+            for slot, param in zip(compiled.slots, compared):
+                if not isinstance(slot, _Written):
+                    params.append(param)
+                    continue
+                value = written[slot.field.name]
+                if hasattr(value, 'resolve_expression') or hasattr(value, 'prepare_database_save'):
+                    raise TypeError(f'Prepared update value {slot.field.name!r} must be a plain value')
+                params.append(slot.field.get_db_prep_save(value, connection=connection))
+            with connection.cursor() as cursor:
+                cursor.execute(compiled.sql, params)
+                return cursor.rowcount
+        except Exception as error:
+            # ``transaction.mark_for_rollback_on_error``, as ``QuerySet.update`` and ``Model.save`` use
+            # it: a write that fails in an atomic block marks the block for rollback, so the next query
+            # in it raises instead of running in a transaction that lost the write.
+            if connection.in_atomic_block:
+                connection.needs_rollback = True
+                connection.rollback_exc = error
+            raise

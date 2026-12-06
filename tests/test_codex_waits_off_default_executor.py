@@ -16,12 +16,15 @@ recording default executor, so the tests do not depend on the CPU count.
 from __future__ import annotations
 
 import asyncio
+import ast
 import gc
 import random
+import re
 import threading
 import time
 import weakref
 from contextlib import aclosing
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -38,6 +41,7 @@ from tests.test_codex_router_memory import (
     _wait_until,
     consume,
     delta,
+    rate_limits,
     start_client,
     turn_completed,
     turn_started,
@@ -101,7 +105,10 @@ def test_waiting_codex_turns_and_goals_leave_the_default_executor_free() -> None
             readers = [asyncio.create_task(consume(handle)) for handle in handles]
             goal = GoalContinuation(codex, GOAL_THREAD_ID)
             goal_reader = asyncio.create_task(read_goal(goal))
-            await asyncio.sleep(0.2)   # every stream now waits for its first event
+            # Every stream waits for its first event. The defaults hold the
+            # objects: the scenario deletes their names before it returns.
+            await _wait_until(lambda router=codex._client._sync._router, state=goal.state: (
+                len(router._turn_condition.async_waiters) == turns and len(state._notifications.async_waiters) == 1))
 
             started = asyncio.get_running_loop().time()
             assert await asyncio.wait_for(asyncio.to_thread(lambda: "done"), 2) == "done"
@@ -186,7 +193,8 @@ def test_cancelling_a_waiting_turn_stream_leaves_no_waiter_and_no_turn_state() -
         assert router._turn_states == {}   # the closed subscription released the turn
         server.emit(turn_started("turn-1"))   # nobody reads it: not kept
         server.emit(turn_completed("turn-1"))
-        await asyncio.sleep(0.1)
+        server.emit(rate_limits("codex"))   # last on the pipe: once queued, all lines were routed
+        await _wait_until(lambda: router._global_notifications.qsize() == 1)
         assert router._turn_states == {}
         await codex.close()
         server.stdout.close()
@@ -329,44 +337,76 @@ def test_a_cancelled_wait_for_a_goal_notification_forgets_its_waiter() -> None:
 SDK_CLIENT_CONSTRUCTORS = ("AsyncCodex(", "AsyncCodexClient(", "AsyncThread(", "AsyncTurnHandle(", "CodexClient(")
 
 
-def test_twicc_builds_codex_clients_and_turn_handles_only_through_its_wrappers() -> None:
-    """The SDK classes park their waits on the default executor; TwiCC's subclasses do not."""
-    import re
-    from pathlib import Path
-
+@pytest.fixture(scope="module")
+def twicc_sources() -> list[tuple[Path, str]]:
+    """Every source file of ``twicc`` with its text, read once for the source guards."""
     import twicc
 
+    return [(path, path.read_text()) for path in sorted(Path(twicc.__file__).parent.rglob("*.py"))]
+
+
+def test_twicc_builds_codex_clients_and_turn_handles_only_through_its_wrappers(twicc_sources) -> None:
+    """The SDK classes park their waits on the default executor; TwiCC's subclasses do not."""
     pattern = re.compile(r"(?<![\w.])(?:openai_codex\.)?(" + "|".join(re.escape(name[:-1]) for name in
                                                                          SDK_CLIENT_CONSTRUCTORS) + r")\(")
     offenders = []
-    for path in sorted(Path(twicc.__file__).parent.rglob("*.py")):
-        for number, line in enumerate(path.read_text().splitlines(), start=1):
+    for path, source in twicc_sources:
+        # The pattern holds one of these texts: a file without them has no offending line.
+        if not any(name in source for name in SDK_CLIENT_CONSTRUCTORS):
+            continue
+        for number, line in enumerate(source.splitlines(), start=1):
             code = line.split("#", 1)[0]
             if pattern.search(code) and not code.lstrip().startswith("class "):
                 offenders.append(f"{path.name}:{number}: {line.strip()}")
     assert offenders == []
 
 
-def test_twicc_starts_codex_turns_only_through_twicc_threads() -> None:
+# A ``turn`` attribute: the dot, then the name, with only blanks, line continuations and
+# comments between them. The parser reads identifiers in NFKC form, so a name with a
+# letter outside ASCII can be ``turn`` too.
+_TURN_ATTRIBUTE = re.compile(r"\.(?:[\s\\]|#[^\n]*\n)*(?:turn(?!\w)|[A-Za-z0-9_]*[^\x00-\x7f\W])")
+
+
+def _sdk_turn_calls(source: str) -> list[int]:
+    """Lines of ``source`` that call ``.turn(...)`` on anything but ``super()``."""
+    # Parsing is the cost: a source without a ``turn`` attribute holds no such call.
+    if not _TURN_ATTRIBUTE.search(source):
+        return []
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "turn"):
+            continue
+        owner = node.func.value
+        if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "super":
+            continue   # ``TwiccAsyncThread.turn`` wraps the SDK's
+        lines.append(node.lineno)
+    return lines
+
+
+def test_twicc_starts_codex_turns_only_through_twicc_threads(twicc_sources) -> None:
     """``.turn(...)`` on a plain SDK thread returns a handle whose stream waits on the default executor.
 
     TwiCC starts turns with ``turn_with_policy``; only ``TwiccAsyncThread.turn`` calls the SDK's.
     """
-    import ast
-    from pathlib import Path
-
-    import twicc
-
     offenders = []
-    for path in sorted(Path(twicc.__file__).parent.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "turn"):
-                continue
-            owner = node.func.value
-            if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "super":
-                continue   # ``TwiccAsyncThread.turn`` wraps the SDK's
-            offenders.append(f"{path.name}:{node.lineno}")
+    for path, source in twicc_sources:
+        offenders += [f"{path.name}:{line}" for line in _sdk_turn_calls(source)]
     assert offenders == []
+
+
+@pytest.mark.parametrize("source,lines", [
+    ("handle = await thread.turn(TextInput('go'))", [1]),
+    ("handle = thread . turn (x)", [1]),
+    ("handle = (thread.\n    turn)(x)", [1]),
+    ("handle = thread.\\\n    turn(x)", [1]),
+    ("handle = (thread.  # the SDK thread\n    turn(x))", [1]),
+    ("handle = thread.\uff54urn(x)", [1]),   # the parser reads ``turn``
+    ("handle = thread.tu\uff52n(x)", [1]),
+    ("class T(AsyncThread):\n    async def turn(self, x):\n        return await super().turn(x)", []),
+    ("handle = await thread.turn_with_policy(x)\nturn = handle.turn_id\nturn(x)", []),
+])
+def test_the_turn_guard_sees_every_form_of_the_call(source, lines) -> None:
+    assert _sdk_turn_calls(source) == lines
 
 
 def test_the_sdk_turn_and_run_of_a_twicc_thread_stream_without_a_thread() -> None:
@@ -535,8 +575,9 @@ def test_concurrent_turns_with_random_cancels_and_a_mid_stream_failure_lose_no_e
 def _racing_waiters(base, race):
     """``base`` (an ``AsyncWaiters``) whose first ``add`` lets another thread change the state first.
 
-    The thread gets 0.3 s: under the owner's lock it must wait, and the change then wakes the
-    new waiter. A registration outside that lock loses the change, and the wait never ends.
+    The thread gets 0.05 s from the moment it runs: under the owner's lock it must wait, and
+    the change then wakes the new waiter. A registration outside that lock loses the change,
+    and the wait never ends.
     """
     from twicc.providers.codex.sdk_wrappers import AsyncWaiters
 
@@ -546,9 +587,17 @@ def _racing_waiters(base, race):
         def add(self):
             if not self.raced:
                 self.raced = True
-                racer = threading.Thread(target=race)
+                running = threading.Event()
+
+                def run() -> None:
+                    running.set()
+                    race()
+
+                racer = threading.Thread(target=run)
                 racer.start()
-                racer.join(0.3)
+                # The start of a thread has no bound under load: the delay counts from its first line.
+                running.wait()
+                racer.join(0.05)
             return super().add()
 
     waiters = RacingWaiters()

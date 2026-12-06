@@ -9,7 +9,7 @@ import pytest
 from twicc.core.models import AgentLink, DailyActivity, Project, Session, SessionItem, StatisticsQueueEntry, WeeklyActivity, Workflow
 from twicc.providers.compute_base import BaseSessionCompute
 from twicc.providers.live_aggregates import enqueue_sessions
-from tests.statistics_helpers import drain_statistics
+from tests.statistics_threads import drain_statistics, to_kept_thread
 
 # The lines are dated 2026-10-14: freeze the clock one day later so the content storage sees hot sessions.
 pytestmark = [
@@ -107,7 +107,7 @@ def test_interrupted_partial_publication_retains_new_arrival_and_self_recovers(m
         if len(attempts) == 1:
             # A source transaction arrives after tree publication. No wakeup is
             # sent here; the retained queue itself must drive the retry.
-            await asyncio.to_thread(StatisticsQueueEntry.objects.create, root_session_id=root.id)
+            await to_kept_thread(StatisticsQueueEntry.objects.create, root_session_id=root.id)
             raise RuntimeError('interrupt after session publication')
         return await original(**kwargs)
     monkeypatch.setattr(statistics_publication, 'publish_derived', fail_once)
@@ -116,7 +116,7 @@ def test_interrupted_partial_publication_retains_new_arrival_and_self_recovers(m
         db_writer.start_db_writer()
         try:
             async with asyncio.timeout(5):
-                while await asyncio.to_thread(StatisticsQueueEntry.objects.exists):
+                while await to_kept_thread(StatisticsQueueEntry.objects.exists):
                     await asyncio.sleep(.01)
         finally:
             await db_writer.stop_db_writer()

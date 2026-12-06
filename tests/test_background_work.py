@@ -214,6 +214,7 @@ class TestClaudeTracking:
         async def run():
             loop = asyncio.get_running_loop()
             real_call_later = loop.call_later
+            fired = asyncio.Event()
 
             def call_later(delay, callback, *args):
                 delays.append(delay)
@@ -221,6 +222,7 @@ class TestClaudeTracking:
                 def fire():
                     clock[0] += delay
                     callback(*args)
+                    fired.set()
 
                 return real_call_later(0, fire)
 
@@ -233,7 +235,7 @@ class TestClaudeTracking:
                 del loop.call_later
             assert agent._wakeup_refresh_handle is not None
             assert agent.current_background_work() is not None
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(fired.wait(), 5)
 
         asyncio.run(run())
         assert delays == [pytest.approx(1.1)]

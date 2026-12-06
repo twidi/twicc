@@ -19,6 +19,7 @@ from asgiref.sync import sync_to_async
 from watchfiles import Change
 
 from tests.live_sync_helpers import drain_live_sync
+from tests.statistics_threads import keep_writer_threads
 from twicc import projectless, search
 from twicc.core.enums import Provider
 from twicc.core.models import (
@@ -67,7 +68,9 @@ def membership(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def watcher(provider_home):
+async def watcher(provider_home, monkeypatch):
+    # The writer of each test runs the same statements: its workers keep their compiled queries.
+    keep_writer_threads(monkeypatch)
     instance = ClaudeCodeSessionsWatcher()
     instance.projects_dir.mkdir(parents=True, exist_ok=True)
     db_writer.start_db_writer()
@@ -434,10 +437,11 @@ async def test_unknown_membership_keeps_a_projectless_row(watcher):
     source = await projectless_root_row(watcher, folder("abc123"))
     destination = transcript(watcher, folder("def456"))
     source.unlink()
-    # Long enough to continue the recorded history.
-    for _ in range(3):
+    # Long enough to continue the recorded history, whose length follows the path of the test directory.
+    recorded = (await row()).last_offset
+    header(destination)
+    while destination.stat().st_size < recorded:
         header(destination)
-    assert destination.stat().st_size >= (await row()).last_offset
     await event(watcher, destination, Change.added)
 
     session = await row()

@@ -99,7 +99,9 @@ def test_a_non_user_title_keeps_actor_agent_and_null_origin_fields(project, sour
     assert columns(TimelineEvent.objects.get(session_id="s1", kind="title.changed")) == ("agent", None, None, None)
 
 
-def test_the_title_update_service_records_the_drop_origin(project):
+def test_the_title_update_service_records_the_drop_origin(project, monkeypatch):
+    # The rename of the Codex thread starts a real app-server; its failure is ignored and it writes no row.
+    monkeypatch.setattr("twicc.providers.codex.titles.rename_thread_via_sdk", AsyncMock())
     make(project, title="Old")
     with patch("twicc.core.services.session_update.ensure_provider_running"), origin_scope(agent_cli_origin("sess-B")):
         run_with_direct_writes(lambda: update_session_title_from_payload({"session_id": "s1", "title": "New"}))

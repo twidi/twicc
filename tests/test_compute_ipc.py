@@ -110,15 +110,16 @@ def _guarded_partial_frame_scenario(report, database_path):
 
 @pytest.mark.django_db(transaction=True)
 def test_partial_frame_kill_preserves_heartbeat_and_other_provider(tmp_path):
-    import sqlite3
     from contextlib import closing
     from django.conf import settings
     from django.db import connection
 
+    from tests.unsynced_sqlite import unsynced_connect
+
     assert settings.SETTINGS_MODULE == 'twicc.settings_test'
     database_path = tmp_path / 'compute-ipc.sqlite3'
     connection.ensure_connection()
-    with closing(sqlite3.connect(database_path)) as destination:
+    with closing(unsynced_connect(database_path)) as destination:
         connection.connection.backup(destination)
     context = multiprocessing.get_context('spawn')
     reader, writer = context.Pipe(duplex=False)

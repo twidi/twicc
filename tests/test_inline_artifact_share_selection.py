@@ -356,6 +356,23 @@ def test_public_websocket_metadata_never_forwards_private_catalog(share):
     asyncio.run(scenario())
 
 
+async def assert_nothing_forwarded(communicator):
+    """Prove the consumer sent nothing for the broadcasts it has received so far.
+
+    The consumer handles its broadcasts one at a time, in the order the layer
+    delivers them. When the answer to this sentinel is the next message, no
+    earlier broadcast was forwarded: a wait on silence only proves it for as
+    long as it lasts. ``agent_stopped`` is the sentinel because the consumer
+    relays it for the root whether the root is ready or not.
+    """
+    from channels.layers import get_channel_layer
+
+    await get_channel_layer().group_send('updates', {'type': 'broadcast', 'data': {
+        'type': 'agent_stopped', 'root_session_id': 'main', 'agent_session_id': 'sentinel'}})
+    assert await communicator.receive_json_from(timeout=2) == {
+        'type': 'share_agent_stopped', 'agent_session_id': 'sentinel', 'stopped_at': None, 'root_session_id': 'main'}
+
+
 def test_terminal_inline_delivery_recovers_after_compute_readiness_without_source_event(share):
     import asyncio
     from asgiref.sync import sync_to_async
@@ -381,7 +398,7 @@ def test_terminal_inline_delivery_recovers_after_compute_readiness_without_sourc
             await sync_to_async(share.session.save)(update_fields=['compute_version'])
             await broadcast_share_updated(share)
             assert (await communicator.receive_json_from(timeout=2))['type'] == 'share_meta'
-            assert await communicator.receive_nothing(timeout=0.1)
+            await assert_nothing_forwarded(communicator)
             share.session.compute_version += 1
             await sync_to_async(share.session.save)(update_fields=['compute_version'])
             await get_channel_layer().group_send('updates', {'type': 'broadcast', 'data': {
@@ -396,7 +413,7 @@ def test_terminal_inline_delivery_recovers_after_compute_readiness_without_sourc
             await get_channel_layer().group_send('updates', {'type': 'broadcast', 'data': {
                 'type': 'session_updated', 'session': {'id': 'main'}}})
             assert (await communicator.receive_json_from(timeout=2))['type'] == 'share_meta'
-            assert await communicator.receive_nothing(timeout=0.1)
+            await assert_nothing_forwarded(communicator)
         finally:
             await communicator.disconnect()
 

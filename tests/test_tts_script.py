@@ -56,6 +56,12 @@ def _plain_shell(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fast_exit_poll(monkeypatch):
+    """Every run ends one exit poll after its command: a short poll, so that no test waits for it."""
+    monkeypatch.setattr(script, "EXIT_POLL_SECONDS", 0.005)
+
+
+@pytest.fixture(autouse=True)
 def _reset_streams():
     streams._reset_for_tests()
     yield
@@ -154,6 +160,12 @@ def _group_gone(pgid: int) -> bool:
     return False
 
 
+async def _turns() -> None:
+    """Let the ready tasks run: a cancellation reaches its task, which runs up to its next wait."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
 async def _read_pgid(path) -> int:
     await _until(lambda: path.exists() and path.read_text().strip())
     return int(path.read_text())
@@ -221,7 +233,7 @@ size = -(-len(data) // count)
 for start in range(0, len(data), size):
     sys.stdout.buffer.write(data[start : start + size])
     sys.stdout.buffer.flush()
-    time.sleep(0.05)
+    time.sleep(0.02)
 """
 
 
@@ -362,7 +374,7 @@ def test_a_release_while_the_command_starts_stops_its_group(groups, monkeypatch,
         assert not _group_gone(pgid)
         for _ in range(cancels):
             pump.cancel()
-            await asyncio.sleep(0.05)
+            await _turns()
         held.release()
         with pytest.raises(asyncio.CancelledError):
             await _within(pump, 3)
@@ -382,7 +394,7 @@ def test_a_command_that_exits_while_it_starts_is_not_signalled(groups, monkeypat
         pgid = await _read_pgid(pgid_file)
         await _until(lambda: held.procs and held.procs[0].returncode is not None)  # the shell exited
         pump.cancel()
-        await asyncio.sleep(0.05)
+        await _turns()
         held.release()
         with pytest.raises(asyncio.CancelledError):
             await _within(pump, 3)
@@ -462,7 +474,9 @@ def test_a_long_text_while_the_command_writes_first(tmp_path):
     asyncio.run(scenario())
 
 
-def test_a_background_child_keeping_stdout_open_does_not_hold_the_run(tmp_path, groups):
+def test_a_background_child_keeping_stdout_open_does_not_hold_the_run(tmp_path, groups, monkeypatch):
+    # The child keeps the pipes open: the run lasts the whole drain time.
+    monkeypatch.setattr(script, "EXIT_DRAIN_SECONDS", 0.1)
     pgid_file = groups()
     command = f"echo $$ > {pgid_file}; sleep 30 & cat {_file(tmp_path, 'a.pcm', PCM)}"
 
@@ -479,7 +493,10 @@ def test_a_background_child_keeping_stdout_open_does_not_hold_the_run(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_a_failing_command_with_a_background_child_fails_at_once(groups):
+def test_a_failing_command_with_a_background_child_fails_at_once(groups, monkeypatch):
+    # The child keeps the pipes open: the run lasts the whole drain time.
+    monkeypatch.setattr(script, "EXIT_DRAIN_SECONDS", 0.1)
+
     async def scenario():
         stream = await _pump(_request(f"echo $$ > {groups()}; sleep 30 & echo err >&2; exit 3"), seconds=2)
         assert await _failed_open(stream) == "err"
@@ -504,16 +521,16 @@ def test_a_release_stops_the_whole_pipeline(groups):
 
 
 def test_a_release_forces_a_child_that_ignores_sigterm(groups, monkeypatch):
-    monkeypatch.setattr(script, "STOP_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(script, "STOP_GRACE_SECONDS", 0.05)
     pgid_file = groups()
 
     async def scenario():
         stream = AudioStream(LABEL)
-        command = f"echo $$ > {pgid_file}; ( trap '' TERM; sleep 30 ) | cat"
+        # The subshell writes the group file once its trap is set (``$$`` is the shell that leads the group).
+        command = f"( trap '' TERM; echo $$ > {pgid_file}; sleep 30 ) | cat"
         pump = asyncio.create_task(pump_script_speech(_request(command), stream))
         pgid = await _read_pgid(pgid_file)
         assert not _group_gone(pgid)  # the shell leads its own group
-        await asyncio.sleep(0.1)  # the subshell sets its trap
         started = time.monotonic()
         pump.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -526,7 +543,7 @@ def test_a_release_forces_a_child_that_ignores_sigterm(groups, monkeypatch):
 def test_a_forced_shell_is_reaped_by_asyncio(groups, monkeypatch, caplog):
     """The shell itself ignores SIGTERM: after its SIGKILL, asyncio's child watcher reads its
     exit status (no "exit status already read" warning)."""
-    monkeypatch.setattr(script, "STOP_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(script, "STOP_GRACE_SECONDS", 0.05)
     logger = logging.getLogger("asyncio")
     monkeypatch.setattr(logger, "disabled", False)
     monkeypatch.setattr(logger, "propagate", False)
@@ -555,10 +572,10 @@ def test_a_forced_shell_is_reaped_by_asyncio(groups, monkeypatch, caplog):
 
     async def scenario():
         stream = AudioStream(LABEL)
-        command = f"echo $$ > {pgid_file}; trap '' TERM; sleep 30"
+        # The shell writes the group file once its trap is set.
+        command = f"trap '' TERM; echo $$ > {pgid_file}; sleep 30"
         pump = asyncio.create_task(pump_script_speech(_request(command), stream))
         pgid = await _read_pgid(pgid_file)
-        await asyncio.sleep(0.1)  # the shell sets its trap
         pump.cancel()
         with pytest.raises(asyncio.CancelledError):
             await _within(pump, 1)
@@ -603,7 +620,7 @@ def test_the_cap_counts_dropped_output(monkeypatch, groups):
 
 
 def test_a_silent_audio_stream_is_stopped(tmp_path, monkeypatch, groups):
-    monkeypatch.setattr(script, "STALL_SECONDS", 0.2)
+    monkeypatch.setattr(script, "STALL_SECONDS", 0.05)
     pgid_file = groups()
 
     async def scenario():
@@ -617,10 +634,10 @@ def test_a_silent_audio_stream_is_stopped(tmp_path, monkeypatch, groups):
 
 
 def test_a_slow_start_is_not_a_stall(tmp_path, monkeypatch):
-    monkeypatch.setattr(script, "STALL_SECONDS", 0.2)
+    monkeypatch.setattr(script, "STALL_SECONDS", 0.02)
 
     async def scenario():
-        stream = await _pump(_request(f"sleep 0.5; cat {_file(tmp_path, 'a.pcm', PCM)}"))
+        stream = await _pump(_request(f"sleep 0.1; cat {_file(tmp_path, 'a.pcm', PCM)}"))
         assert stream.state == "complete"
         assert bytes(stream.data) == PCM
 
@@ -628,10 +645,10 @@ def test_a_slow_start_is_not_a_stall(tmp_path, monkeypatch):
 
 
 def test_a_whole_audio_written_at_the_end_is_not_a_stall(tmp_path, monkeypatch):
-    monkeypatch.setattr(script, "STALL_SECONDS", 0.2)
+    monkeypatch.setattr(script, "STALL_SECONDS", 0.02)
 
     async def scenario():
-        command = f"cat {_file(tmp_path, 'a.pcm', PCM[:100])}; sleep 0.5; cat {_file(tmp_path, 'b.pcm', PCM)}"
+        command = f"cat {_file(tmp_path, 'a.pcm', PCM[:100])}; sleep 0.1; cat {_file(tmp_path, 'b.pcm', PCM)}"
         stream = await _pump(_request(command, output="whole"))
         assert stream.state == "complete"
         assert bytes(stream.data) == PCM[:100] + PCM
@@ -927,7 +944,7 @@ def test_the_pump_always_closes_its_source(tmp_path, ending):
         pump = asyncio.create_task(pump_script_speech(_request(command), stream, source))
         if ending == "cancelled":
             await _until(lambda: stream.parts_sent == 1 and stream._part_started is None)
-            await asyncio.sleep(0.05)
+            await _turns()  # the pump asks for the second part
             assert source.closed == 0
             pump.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -945,10 +962,10 @@ def test_the_wait_for_a_part_counts_as_generation_time(tmp_path):
     command = f"cat {_file(tmp_path, 'a.pcm', PCM)}"
 
     async def scenario():
-        source = FakeSource(["one", 0.5, "two"], split=True)
+        source = FakeSource(["one", 0.2, "two"], split=True)
         stream = await _pump(_request(command), source)
         assert stream.state == "complete"
-        assert stream.generation_ms >= 500  # the two runs alone take far less
+        assert stream.generation_ms >= 200  # the two runs alone take far less
 
     asyncio.run(scenario())
 

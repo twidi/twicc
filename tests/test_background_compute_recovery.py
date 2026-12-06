@@ -1,10 +1,11 @@
 """Automatic recovery uses real worker pipes, writer jobs, and isolated SQLite."""
 
 import asyncio
-from contextlib import closing, suppress
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from functools import partial
 import os
 from pathlib import Path
-import sqlite3
 import threading
 
 from asgiref.sync import sync_to_async
@@ -18,6 +19,8 @@ from twicc.providers import background_compute_task as background
 from twicc.providers import compute_executor, db_writer
 from twicc.providers.compute_base import BaseSessionCompute
 from twicc.providers.compute_work import ComputeWorkState
+from tests.statistics_threads import _KeptWorker
+from tests.unsynced_sqlite import close_poll_readers, copy_as_wal_file, poll_reader, unsynced_django_connections
 
 
 class RecoveryCompute:
@@ -64,9 +67,7 @@ def recovery_runtime(tmp_path, monkeypatch, recovery_project_id):
     Session.objects.create(id='faulty', project=project, provider=Provider.CLAUDE_CODE, mtime=20, file_path='/test/faulty')
     Session.objects.create(id='healthy', project=project, provider=Provider.CLAUDE_CODE, mtime=10, file_path='/test/healthy')
     path = tmp_path / 'recovery.sqlite3'
-    with closing(sqlite3.connect(path)) as destination:
-        connection.connection.backup(destination)
-        destination.execute('PRAGMA journal_mode=WAL')
+    copy_as_wal_file(connection.connection, path)
     monkeypatch.setenv('RECOVERY_TEST_DB', str(path))
 
     def configured(function, args, kwargs):
@@ -98,18 +99,84 @@ def recovery_runtime(tmp_path, monkeypatch, recovery_project_id):
     monkeypatch.setattr(background, 'broadcast_startup_progress', broadcast)
     monkeypatch.setattr(db_writer, 'broadcast_startup_progress', broadcast)
     monkeypatch.setattr(db_writer, 'broadcast_session_updated', broadcast)
-    return path, progress
+    try:
+        with unsynced_django_connections():
+            yield path, progress
+    finally:
+        close_poll_readers()
+
+
+# The reader thread of the recovery tests, kept for the run. One thread, as the backend gives the
+# coordinator's reads (``sync_to_async`` in its thread-sensitive mode): with several, each idle thread
+# takes a read in turn, and each opens the database file of every test.
+_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='recovery-reader')
+
+
+def _use_file(name):
+    database = connections['default']
+    database.settings_dict = {**database.settings_dict, 'NAME': name}
+
+
+def _leave_file():
+    """Give the thread back as a new thread is: no connection, the settings of the test database."""
+    database = connections['default']
+    # The settings still name the file: Django closes the connection (it keeps one of the in-memory database).
+    database.close()
+    database.settings_dict = connections.settings['default']
+
+
+def _read_file(name, function):
+    database = connections['default']
+    if database.settings_dict['NAME'] != name:
+        # The thread reads the files of recovery tests only: its connection is on the file of an earlier one.
+        database.close()
+        database.settings_dict = {**connections.settings['default'], 'NAME': name}
+    return function()
+
+
+def keep_recovery_threads(monkeypatch, path):
+    """Run the writer workers and the readers of a ``recovery_runtime`` test on threads kept for the run.
+
+    A prepared query is compiled once per thread (see ``tests/statistics_threads.py``): a writer and an
+    event loop per test compile on new threads every statement the pipeline runs. A kept thread opens
+    the database file of each test in turn. A writer worker goes back to the idle workers without
+    connection and on the settings of the test database: a test on the in-memory database can take it.
+    Call it after ``recovery_runtime``, whose reader it replaces.
+    """
+    name = str(path)
+
+    class FileWorker(_KeptWorker):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # Before any job of the owner: the first query of the thread opens the file.
+            self.submit(_use_file, name)
+
+        def shutdown(self, wait=True):
+            # Behind every job of the owner. A second shutdown has nothing to queue.
+            with suppress(RuntimeError):
+                self.submit(_leave_file)
+            super().shutdown(wait)
+
+    monkeypatch.setattr(compute_executor, 'ThreadPoolExecutor', FileWorker)
+    monkeypatch.setattr(background, 'sync_to_async', lambda function: sync_to_async(
+        partial(_read_file, name, function), thread_sensitive=False, executor=_reader))
+
+
+@pytest.fixture
+def kept_recovery_runtime(recovery_runtime, monkeypatch):
+    """``recovery_runtime`` on kept threads."""
+    keep_recovery_threads(monkeypatch, recovery_runtime[0])
+    return recovery_runtime
 
 
 def versions(path):
-    with closing(sqlite3.connect(path)) as database:
-        return dict(database.execute('SELECT id, compute_version FROM core_session'))
+    return dict(poll_reader(path).execute('SELECT id, compute_version FROM core_session'))
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('failure', ['initialization', 'apply', 'compute', 'process', 'retirement'])
-def test_real_pipeline_recovers_and_preserves_healthy_progress(recovery_runtime, monkeypatch, failure):
-    path, progress = recovery_runtime
+def test_real_pipeline_recovers_and_preserves_healthy_progress(kept_recovery_runtime, monkeypatch, failure):
+    path, progress = kept_recovery_runtime
     from twicc.core.content_storage import extraction
     from twicc.providers.compute_base import BaseSessionCompute
 
@@ -248,12 +315,12 @@ def test_retirement_drains_writer_abandonment_through_repeated_cancellation(monk
 
 
 @pytest.mark.django_db(transaction=True)
-def test_claude_startup_barrier_allows_indexing_during_permanent_recovery(recovery_runtime, monkeypatch):
+def test_claude_startup_barrier_allows_indexing_during_permanent_recovery(kept_recovery_runtime, monkeypatch):
     from types import SimpleNamespace
     from tests.cli_run_helpers import import_cli_run
     cli_run = import_cli_run()
     from twicc.core.content_storage import extraction
-    path, progress = recovery_runtime
+    path, progress = kept_recovery_runtime
     original = extraction.initialize_compute_session
     def initialize(sid):
         if sid == 'faulty':
@@ -380,9 +447,9 @@ def test_cancel_and_wait_keeps_the_caller_cancel_when_the_child_swallows_it():
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('moment', ['during', 'after'])
-def test_cancellation_at_the_run_end_wait_is_not_lost(recovery_runtime, monkeypatch, moment):
+def test_cancellation_at_the_run_end_wait_is_not_lost(kept_recovery_runtime, monkeypatch, moment):
     """A cancel landing while the run end waits for the writer's completion, or just after, must end the task."""
-    path, _ = recovery_runtime
+    path, _ = kept_recovery_runtime
     real_wait = background.wait_any
     landed = []
 

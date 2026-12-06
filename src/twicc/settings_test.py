@@ -7,6 +7,7 @@ session that inherits the backend's ``TWICC_DATA_DIR``).
 """
 
 import atexit
+import fcntl
 import os
 import shutil
 import tempfile
@@ -14,16 +15,94 @@ from pathlib import Path
 
 from twicc import paths
 
+# --- Temporary files in memory ------------------------------------------------
+# SQLite and the search index flush each commit to the disk from native code:
+# 13 to 70 ms of pure waiting per commit on a disk, nothing on a memory
+# filesystem, for the same code. Every temporary file of a run therefore goes
+# to memory: the throwaway root below, pytest's ``tmp_path`` directories, the
+# files of the child processes. None outlives the run. Set this switch to keep
+# them on the disk, where pytest keeps the directories of the last three runs.
+TMP_ON_DISK_SWITCH = "TWICC_TEST_TMP_ON_DISK"
+# The POSIX shared-memory mount of Linux. Absent elsewhere (macOS): the files
+# stay on the disk.
+_MEMORY_FILESYSTEM = Path("/dev/shm")
+# The descriptor of the lock on this run's directory, held until the process ends.
+_run_lock: int | None = None
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove a directory tree, the directories a test left read-only included."""
+    def writable_parent(function, failed, _error):
+        os.chmod(os.path.dirname(failed), 0o700)
+        function(failed)
+
+    try:
+        shutil.rmtree(path, onexc=writable_parent)
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _remove_run(directory: Path, owner: int) -> None:
+    # A forked child that ends through ``sys.exit`` runs the exit functions too.
+    if os.getpid() == owner:
+        _remove_tree(directory)
+        Path(f"{directory}.lock").unlink(missing_ok=True)
+
+
+def _memory_tmp_dir() -> Path | None:
+    """Create this run's temporary directory in memory; ``None`` when the files stay on the disk.
+
+    The directory name carries no product name: the hermetic calls refuse a
+    working directory whose path shows it (``twicc.providers.hermetic``).
+    A killed run removes nothing, and its files would hold memory until the
+    next boot: each run holds a lock on its directory, and removes the
+    directories whose lock is free.
+    """
+    global _run_lock
+    if os.environ.get(TMP_ON_DISK_SWITCH) or not _MEMORY_FILESYSTEM.is_dir():
+        return None
+    runs = _MEMORY_FILESYSTEM / f"tw-tests-{os.getuid()}"
+    inherited = Path(tempfile.gettempdir())
+    if inherited.is_relative_to(runs):
+        # A child of a test process: its files go with its parent's.
+        return inherited
+    try:
+        runs.mkdir(mode=0o700, exist_ok=True)
+        with open(runs / "runs.lock", "w") as creation:
+            # One process at a time: no run is seen between its directory and its lock.
+            fcntl.flock(creation, fcntl.LOCK_EX)
+            for stale in [entry for entry in runs.iterdir() if entry.is_dir()]:
+                with open(f"{stale}.lock", "w") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    _remove_tree(stale)
+                    Path(lock.name).unlink(missing_ok=True)
+            directory = Path(tempfile.mkdtemp(dir=runs))
+            _run_lock = os.open(f"{directory}.lock", os.O_CREAT | os.O_WRONLY, 0o600)
+            fcntl.flock(_run_lock, fcntl.LOCK_EX)
+    except OSError:
+        return None
+    atexit.register(_remove_run, directory, os.getpid())
+    return directory
+
+
+_memory_tmp = _memory_tmp_dir()
+TEMP_FILES_IN_MEMORY = _memory_tmp is not None
+if TEMP_FILES_IN_MEMORY:
+    os.environ["TMPDIR"] = tempfile.tempdir = str(_memory_tmp)
+
 # One throwaway root per pytest process, removed when it exits — otherwise
-# every run would leave one more directory behind in the system temp dir.
+# every run would leave one more directory behind in the temp dir.
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="twicc-test-")).resolve()
 atexit.register(shutil.rmtree, _TEST_ROOT, True)
 
 # --- Data dir isolation -------------------------------------------------------
 # Everything below runs BEFORE the ``twicc.settings`` star-import, which creates
 # the data dir tree and the secret key at import. Only ``twicc/__init__`` ran
-# before this module (through ``twicc.cli``): it loaded the ``.env`` of the data
-# dir the suite inherited, and wrote nothing.
+# before this module: it loaded the ``.env`` of the data dir the suite
+# inherited, and wrote nothing.
 #
 # 1. Forbid the real data dirs: ``get_data_dir()`` raises for them and for
 #    everything below them, so a test that drops or overrides the isolation
@@ -44,7 +123,7 @@ paths._undo_env_load()
 #    tests; a test that needs any other variable sets it itself.
 _TEST_SWITCHES = frozenset({
     "TWICC_CLAUDE_INTEGRATION", "TWICC_CODEX_INTEGRATION", "TWICC_UPDATE_FIXTURES", "TWICC_TIMELINE_BENCH",
-    "TWICC_TIMELINE_BENCH_HOSTILE", "TWICC_TIMELINE_BENCH_DB", "TWICC_TIMELINE_BENCH_DISK",
+    "TWICC_TIMELINE_BENCH_HOSTILE", "TWICC_TIMELINE_BENCH_DB", "TWICC_TIMELINE_BENCH_DISK", TMP_ON_DISK_SWITCH,
 })
 for _key in [key for key in os.environ if key.startswith("TWICC_") and key not in _TEST_SWITCHES]:
     del os.environ[_key]
