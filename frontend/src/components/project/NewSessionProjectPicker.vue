@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useDataStore } from '../../stores/data'
@@ -35,6 +35,34 @@ const dropdownRef = ref(null)
 // The menu rows are built at the first idle period or at the first opening, whichever comes
 // first (useDeferredBody), then stay mounted.
 const { bodyMounted: menuMounted, mountBody: mountMenu } = useDeferredBody()
+
+// Web Awesome sizes the menu with `max-height: var(--auto-size-available-height) !important`, so
+// only that variable can cap it. The popup sets it to the room around the trigger. We mirror it
+// into --picker-available-height on the host, then the CSS caps the menu at the smaller of that
+// room and half the viewport (a CSS variable cannot read the value it overrides).
+let availableHeightObserver = null
+function syncAvailableHeight(popup) {
+    const value = popup.style.getPropertyValue('--auto-size-available-height')
+    const host = dropdownRef.value
+    if (!host) return
+    if (value) host.style.setProperty('--picker-available-height', value)
+    else host.style.removeProperty('--picker-available-height')
+}
+function trackAvailableHeight() {
+    const popup = dropdownRef.value?.shadowRoot?.querySelector('wa-popup')
+    if (!popup || availableHeightObserver) return
+    availableHeightObserver = new MutationObserver(() => syncAvailableHeight(popup))
+    availableHeightObserver.observe(popup, { attributes: true, attributeFilter: ['style'] })
+    syncAvailableHeight(popup)
+}
+function handleShow() {
+    mountMenu()
+    trackAvailableHeight()
+}
+onBeforeUnmount(() => {
+    availableHeightObserver?.disconnect()
+    availableHeightObserver = null
+})
 const createProjectDialogRef = ref(null)
 const worktreeDialogRef = ref(null)
 const showArchivedProjects = computed(() => settingsStore.isShowArchivedProjects)
@@ -179,7 +207,7 @@ function focusWorktreeAction(event) {
         ref="dropdownRef"
         @click.capture="guardPendingMoveClick"
         @wa-select="handleNewSessionSelect"
-        @wa-show.self="mountMenu"
+        @wa-show.self="handleShow"
         @wa-after-hide="finishMoveAction"
     >
         <slot name="trigger" />
@@ -268,8 +296,11 @@ function focusWorktreeAction(event) {
     align-items: center;
     gap: var(--wa-space-xs);
 }
+/* Cap the menu at half the viewport, but never above the room around the trigger
+   (--picker-available-height, mirrored from the popup), so it scrolls instead of
+   overlapping the trigger in a short dialog. */
 wa-dropdown::part(menu) {
-    --auto-size-available-height: 50dvh;
+    --auto-size-available-height: min(50dvh, var(--picker-available-height, 50dvh));
 }
 .tree-folder-dropdown-item {
     opacity: 1;
