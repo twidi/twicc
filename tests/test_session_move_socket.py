@@ -579,3 +579,19 @@ async def test_fresh_socket_checks_restored_cold_fence_without_old_operation(set
     assert gate.unconfirmed_destination(s.sid) is None
     assert await move_recovery.read_move_target(s.sid, s.dst.pk) is None
     s.adapter.move_session.assert_awaited_once()
+
+
+async def test_projectless_is_never_a_destination(setup, tabs):
+    from twicc.projectless import PROJECTLESS_PROJECT_ID
+
+    s = setup
+    a, _ = tabs
+    await a.send("targets", "targets")
+    assert PROJECTLESS_PROJECT_ID not in (await a.result())["target_ids"]
+    await a.send("preview", "lookup", destination_id=PROJECTLESS_PROJECT_ID)
+    assert (await a.result())["code"] == "invalid_target"
+    await a.send("reconcile", "retry", destination_id=PROJECTLESS_PROJECT_ID, after_turn=False,
+                 receipt=secrets.token_hex(32), confirm_policy=True, reconciliation_id="any")
+    assert (await a.result())["code"] == "invalid_target"
+    assert not moves._operations
+    s.adapter.move_session.assert_not_awaited()

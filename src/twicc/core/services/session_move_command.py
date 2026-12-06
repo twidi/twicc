@@ -13,12 +13,14 @@ from twicc.core.services import session_move as moves
 from twicc.core.services.session_move_targets import MoveTargetError, require_move_target, visible_move_source
 from twicc.core.services.session_update import UpdateSessionError, UpdateSessionResult
 from twicc.paths import project_id_for_move
+from twicc.projectless import is_at_or_inside_root, is_projectless
 from twicc.request_origin import ACTOR_AGENT, current_origin
 from twicc.trust import resolve_project
 
 
 _MESSAGES = {
     "invalid_target": "Choose a different existing project or worktree with a valid directory.",
+    "projectless_destination": "A session cannot move into the projectless sessions. Choose a project.",
     "session_not_found": "The saved session was not found or is hidden.",
     "session_stale": "The session's saved transcript is missing.",
     "session_unavailable": "This session's history is unavailable.",
@@ -49,6 +51,13 @@ async def _move_error(session_id, code):
     return _reject(code, field="project" if code == "invalid_target" else "session_id")
 
 
+async def _is_projectless_destination(project):
+    """The projectless id, or a path at or inside the projectless root (spec §4.5)."""
+    if is_projectless(project):
+        return True
+    return os.path.isabs(project) and is_at_or_inside_root(await asyncio.to_thread(os.path.realpath, project))
+
+
 def _trust_required(directory):
     return _reject("needs_trust", f"Claude Code requires a trusted destination. Review trust for {directory!r} "
                    "in the TwiCC move dialog before retrying.", field="project")
@@ -62,6 +71,8 @@ async def move_session_from_payload(payload: dict) -> UpdateSessionResult:
         return _reject("invalid_target", field="project")
     if type(after_turn) is not bool or set(payload) - {"kind", "session_id", "project", "after_turn"}:
         return _reject("invalid_move", "Use a session ID, an existing destination, and an optional after_turn flag.")
+    if await _is_projectless_destination(project):
+        return _reject("projectless_destination", field="project")
 
     try:
         source_id, provider = await visible_move_source(session_id)

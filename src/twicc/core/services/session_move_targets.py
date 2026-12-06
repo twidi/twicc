@@ -12,8 +12,8 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
 from twicc.core.session_availability import SESSION_UNAVAILABLE, asession_unavailable_reason
 from twicc.git import resolve_git_from_path
-from twicc.paths import path_to_project_id, project_id_for_move
-from twicc.projectless import PROJECTLESS_PROJECT_ID, is_at_or_inside_root, projectless_root
+from twicc.paths import claude_transcript_folder, path_to_project_id, project_id_for_move
+from twicc.projectless import PROJECTLESS_PROJECT_ID, is_at_or_inside_root, is_projectless, projectless_root
 from twicc.providers.state import is_provider_enabled
 
 type MoveTargetErrorCode = Literal[
@@ -48,9 +48,13 @@ class MoveTarget(NamedTuple):
     session_id: str
     provider: Provider
     source_id: str
+    # The session folder for a projectless source, else the source project directory.
     source_directory: str | None
     destination_id: str
     destination_directory: str
+    # Claude Code transcript folder of a projectless source: it differs from the project id.
+    # Last field, with a default: the recovery journal stores older six-field targets.
+    source_slot: str | None = None
 
 
 class MoveProjectRegistrations:
@@ -98,7 +102,7 @@ async def _saved_root(session_id: object, *, allow_stale=False, require_visible=
         sessions = sessions.filter(hidden=False, parent_session_id__isnull=True)
     session = await sessions.select_related("project").only(
         "project__directory", "provider", "file_path", "type", "parent_session_id",
-        "unavailable_reason", "stale", "hybrid",
+        "unavailable_reason", "stale", "hybrid", "projectless_folder",
     ).afirst()
     if session is None or not session.file_path:
         raise MoveTargetError("session_not_found")
@@ -209,10 +213,44 @@ async def require_move_target(session_id: str, expected_source: str, target_id: 
     if destination_directory is None:
         raise MoveTargetError("invalid_target")
 
-    source_directory = session.project.directory
-    if source_directory:
-        source_directory = await asyncio.to_thread(os.path.realpath, source_directory)
-    return MoveTarget(session.pk, provider, session.project_id, source_directory, target_id, destination_directory)
+    source_directory, source_slot = await _source_location(session, provider)
+    return MoveTarget(session.pk, provider, session.project_id, source_directory, target_id, destination_directory,
+                      source_slot)
+
+
+async def _source_location(session: Session, provider: Provider) -> tuple[str | None, str | None]:
+    """Return the source directory and, for a projectless Claude Code source, its transcript folder."""
+    if not is_projectless(session.project_id):
+        directory = session.project.directory
+        return (await asyncio.to_thread(os.path.realpath, directory) if directory else None), None
+    if not session.projectless_folder:
+        raise MoveTargetError(SESSION_UNAVAILABLE)
+    directory = await asyncio.to_thread(os.path.realpath, session.projectless_folder)
+    slot = claude_transcript_folder(session.file_path) if provider == Provider.CLAUDE_CODE else None
+    return directory, slot
+
+
+async def recorded_move_target(session_id: str, provider: Provider, source_id: str, destination_id: str) -> MoveTarget:
+    """Rebuild the target of a move that left only its two project ids.
+
+    The directories come from the project rows. ``destination_directory`` is
+    None when the destination has no directory: the caller checks it. A
+    projectless source takes its session folder and transcript folder from the
+    session row while the row is still in projectless. After the re-home they
+    stay None: the destination checks still work, a source check answers
+    ``other``.
+    """
+    directories = {pk: directory async for pk, directory in Project.objects.filter(
+        pk__in=[source_id, destination_id]).values_list("pk", "directory")}
+    source_directory, source_slot = directories.get(source_id), None
+    if is_projectless(source_id):
+        session = await Session.objects.filter(pk=session_id, project_id=source_id).only(
+            "project_id", "file_path", "projectless_folder",
+        ).afirst()
+        if session is not None and session.projectless_folder:
+            source_directory, source_slot = await _source_location(session, provider)
+    return MoveTarget(session_id, provider, source_id, source_directory, destination_id,
+                      directories.get(destination_id), source_slot)
 
 
 async def require_recovery_target(target: MoveTarget) -> None:

@@ -18,6 +18,7 @@ from twicc.core.services import session_move as moves
 from twicc.core.services.session_move_targets import MoveTarget, MoveTargetError, move_targets
 from twicc.core.ui_messages import ui_message
 from twicc.paths import get_db_dir
+from twicc.projectless import is_projectless
 
 # One selection and one challenge per connection. A long-lived tab cannot
 # accumulate credentials. Durable proofs outlive the 10-minute result cache.
@@ -304,6 +305,9 @@ class MoveSocket:
     async def dispatch(self, action, frame, session, request):
         if action == "check_send":
             return {"phase": "send_status", "send_state": gate.browser_send_state(session, _wire_id(frame.get("send_id")))}
+        if action in ("preview", "reconcile") and is_projectless(frame.get("destination_id")):
+            # Never a move destination (spec §4.5). ``start`` uses the destination of its preview.
+            raise MoveTargetError("invalid_target")
         if action == "targets":
             self.select(None)
             targets = await move_targets(session)

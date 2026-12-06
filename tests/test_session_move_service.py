@@ -1,4 +1,5 @@
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -9,12 +10,16 @@ from tests.test_session_move_targets import project
 from twicc.agent import session_move_gate as gate
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session, SessionMoveIntent, TimelineEvent, TimelineKind
-from twicc.core.services import session_move as moves, session_rehome, trust
+from twicc.core.models import Project, ProjectlessFolder, Session, SessionMoveIntent, TimelineEvent, TimelineKind
+from twicc.core.services import projectless_folders, session_move as moves, session_rehome, trust
+from twicc.paths import project_id_for_move
+from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
+from twicc.projects import ensure_projectless_project_sync
 from twicc.providers import state
 from twicc.providers.claude_code.agent import move_recovery
 from twicc.providers.session_move import ProviderMoveResult
 from twicc.request_origin import UI_ORIGIN, mcp_external_origin
+from twicc.trust import ProjectTrustRow, TrustResolution
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
@@ -659,3 +664,173 @@ async def test_command_active_agent_cannot_wait_on_own_turn(setup):
     response = await asyncio.wait_for(execute_drop_payload(payload, "session:move"), 2)
     assert response["errors"][0]["code"] == "move_busy"
     assert not moves._operations
+
+
+# --- projectless sessions (docs/plans/2026-12-05-projectless-sessions-design.md §4.5) ---
+
+
+@pytest.fixture
+def projectless(setup, fresh_data_dir, monkeypatch):
+    """Turn the saved session into a projectless session; its session folder is untrusted."""
+    monkeypatch.setattr(trust, "_codex_clear", AsyncMock())
+    monkeypatch.setattr(projectless_folders, "get_channel_layer", lambda: None)
+    folder = os.path.join(projectless_root(), "k3x9q2")
+    os.makedirs(folder)
+    ProjectlessFolder.objects.create(path=folder, trusted=False)
+    home = ensure_projectless_project_sync()
+    slot = project_id_for_move(Provider.CLAUDE_CODE, folder)
+    Session.objects.filter(pk=setup.sid).update(project=home, projectless_folder=folder, cwd=folder,
+                                                 file_path=f"{slot}/{setup.sid}.jsonl")
+    return SimpleNamespace(folder=folder, slot=slot, project=home)
+
+
+async def _set_folder_trust(folder, trusted):
+    await ProjectlessFolder.objects.filter(path=folder).aupdate(trusted=trusted)
+
+
+@pytest.mark.parametrize("provider", list(Provider))
+@pytest.mark.parametrize("folder_trusted", [False, True])
+async def test_source_trust_is_folder_decision(setup, projectless, provider, folder_trusted):
+    s = setup
+    await Session.objects.filter(pk=s.sid).aupdate(provider=provider)
+    await _set_folder_trust(projectless.folder, folder_trusted)
+    # The decision of the projectless project row itself never counts.
+    await Project.objects.filter(pk=PROJECTLESS_PROJECT_ID).aupdate(trust=not folder_trusted)
+
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+
+    assert preview.target.source_directory == projectless.folder
+    assert preview.source == ProjectTrustRow(PROJECTLESS_PROJECT_ID, projectless.folder, None, folder_trusted, False)
+    assert preview.source_trust == TrustResolution(folder_trusted, PROJECTLESS_PROJECT_ID, "self")
+    assert preview.destination_trust.state is True
+    assert not preview.allows_edit
+    # The execution rebuilds the same snapshot: the provider is asked, the preview did not change.
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    op = moves.start_move("owner", "id", preview, None)
+    await op.task
+    assert (op.phase, op.error) == ("changed", "move_busy")
+    s.adapter.move_session.assert_awaited_once()
+
+
+async def test_folder_decision_change_after_preview_is_a_change(setup, projectless):
+    s = setup
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    await _set_folder_trust(projectless.folder, True)
+    op = moves.start_move("owner", "id", preview, None)
+    await op.task
+    assert (op.phase, op.error) == ("changed", "move_changed")
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_move_out_keeps_other_sessions(setup, projectless):
+    s = setup
+    await Session.objects.acreate(pk="neighbor", project=projectless.project, provider=Provider.CLAUDE_CODE,
+                                  file_path=f"{projectless.slot}/neighbor.jsonl",
+                                  projectless_folder=projectless.folder, cwd=projectless.folder)
+
+    async def control(target, agent, **kwargs):
+        assert (target.source_directory, target.source_slot) == (projectless.folder, projectless.slot)
+        await kwargs["before_dispatch"](target)
+        await sync_to_async(session_rehome.rehome_session_sync)(
+            s.sid, s.dst.pk, new_file_path=f"{s.dst.pk}/{s.sid}.jsonl")
+        return ProviderMoveResult("applied")
+
+    s.adapter.move_session.side_effect = control
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+
+    assert op.phase == "succeeded"
+    moved = await Session.objects.values_list("project_id", "projectless_folder").aget(pk=s.sid)
+    assert moved == (s.dst.pk, None)
+    neighbor = await Session.objects.values_list("project_id", "projectless_folder").aget(pk="neighbor")
+    assert neighbor == (PROJECTLESS_PROJECT_ID, projectless.folder)
+    assert await ProjectlessFolder.objects.filter(path=projectless.folder).aexists()
+    assert os.path.isdir(projectless.folder)
+
+
+async def test_reconciled_move_out_leaves_no_folder(setup, projectless):
+    s = setup
+
+    async def lose_reply(target, agent, **kwargs):
+        await kwargs["before_dispatch"](target)
+        return ProviderMoveResult("uncertain")
+
+    s.adapter.move_session.side_effect = lose_reply
+    op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    assert (op.phase, op.settled) == ("awaiting_observation", True)
+    recorded = await move_recovery.read_move_target(s.sid, s.dst.pk)
+    assert (recorded.source_directory, recorded.source_slot) == (projectless.folder, projectless.slot)
+
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    s.adapter.locate_session.return_value = "destination"
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
+    assert await Session.objects.values_list("project_id", "projectless_folder").aget(pk=s.sid) == (s.dst.pk, None)
+    assert gate.unconfirmed_destination(s.sid) is None
+
+
+async def test_recorded_reconciliation_after_rehome_has_no_source(setup, projectless):
+    s = setup
+    target = (await moves.preview_move(s.sid, s.dst.pk)).target
+    await moves.note_move_dispatch(target, origin=UI_ORIGIN)
+    await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+    await moves.settle_move_request(target, attribute_to_caller=True)
+    s.adapter.locate_session.return_value = "destination"
+
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "succeeded"
+    located = s.adapter.locate_session.await_args.args[0]
+    assert (located.source_id, located.source_directory, located.source_slot) == (PROJECTLESS_PROJECT_ID, None, None)
+    assert (located.destination_id, located.destination_directory) == (s.dst.pk, s.dst.directory)
+
+
+async def test_reconcile_at_source_reads_folder_decision(setup, projectless):
+    s = setup
+    await Session.objects.filter(pk=s.sid).aupdate(provider=Provider.CODEX)
+    await _set_folder_trust(projectless.folder, True)
+    s.live[0] = SimpleNamespace(state=AgentState.USER_TURN, project_id=PROJECTLESS_PROJECT_ID, _untrusted=False)
+    s.adapter.move_session.return_value = ProviderMoveResult("uncertain")
+    op = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None)
+    await op.task
+    assert op.phase == "awaiting_observation"
+
+    s.adapter.locate_session.return_value = "source"
+    assert await moves.reconcile_move(s.sid, s.dst.pk) == "changed"
+    assert gate.unconfirmed_destination(s.sid) is None
+
+
+@pytest.mark.parametrize("form", ["id", "root", "folder", "inside"])
+async def test_command_refuses_projectless_destination(setup, projectless, form):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    # An ordinary source: projectless is never a destination.
+    await Session.objects.filter(pk=s.sid).aupdate(project=s.src, projectless_folder=None, file_path="saved.jsonl")
+    inside = os.path.join(projectless.folder, "sub")
+    os.makedirs(inside)
+    requested = {"id": PROJECTLESS_PROJECT_ID, "root": projectless_root(),
+                 "folder": projectless.folder, "inside": inside}[form]
+
+    response = await execute_drop_payload({"session_id": s.sid, "project": requested}, "session:move")
+
+    assert response["status"] == "rejected", response
+    error, = response["errors"]
+    assert (error["field"], error["code"]) == ("project", "projectless_destination")
+    assert await Session.objects.filter(pk=s.sid, project=s.src).aexists()
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_command_moves_projectless_source(setup, projectless):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+
+    async def control(target, agent, **kwargs):
+        await kwargs["before_dispatch"](target)
+        await sync_to_async(session_rehome.rehome_session_sync)(s.sid, s.dst.pk)
+        return ProviderMoveResult("applied")
+
+    s.adapter.move_session.side_effect = control
+    response = await execute_drop_payload({"session_id": s.sid, "project": s.dst.pk}, "session:move")
+
+    assert response["status"] == "updated", response
+    assert await Session.objects.values_list("project_id", "projectless_folder").aget(pk=s.sid) == (s.dst.pk, None)

@@ -1,12 +1,21 @@
 import asyncio
+import os
 import subprocess
+from unittest.mock import AsyncMock
 
+import orjson
 import pytest
 
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session, SessionType
-from twicc.core.services.session_move_targets import MoveTargetError, move_targets, require_move_target
-from twicc.paths import cwd_encodes_to_project, path_to_project_id, project_id_for_move
+from twicc.core.models import Project, ProjectlessFolder, Session, SessionType
+from twicc.core.services import trust
+from twicc.core.services.session_move_targets import (
+    MoveTargetError, move_targets, recorded_move_target, require_move_target,
+)
+from twicc.core.services.session_rehome import rehome_session_sync, take_pending_rehomes
+from twicc.paths import claude_transcript_folder, cwd_encodes_to_project, path_to_project_id, project_id_for_move
+from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
+from twicc.projects import ensure_projectless_project_sync
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -260,3 +269,85 @@ def test_claude_long_key_uses_exact_hash():
     assert project_id_for_move(Provider.CLAUDE_CODE, directory) == prefix + "b6ymvl"
     assert project_id_for_move(Provider.CLAUDE_CODE, directory + "b") != prefix + "b6ymvl"
     assert cwd_encodes_to_project(directory, prefix + "opaque")
+
+
+# --- projectless sessions (docs/plans/2026-12-05-projectless-sessions-design.md §4.5) ---
+
+
+def projectless_session(folder_name="k3x9q2", *, provider=Provider.CLAUDE_CODE, pk="saved", folder=True, **fields):
+    """A projectless session row whose session folder exists, under the test's own data dir."""
+    path = os.path.join(projectless_root(), folder_name)
+    os.makedirs(path, exist_ok=True)
+    ProjectlessFolder.objects.get_or_create(path=path, defaults={"trusted": False})
+    slot = project_id_for_move(Provider.CLAUDE_CODE, path)
+    file_path = f"{slot}/{pk}.jsonl" if provider == Provider.CLAUDE_CODE else f"2026/12/06/rollout-{pk}.jsonl"
+    return Session.objects.create(
+        pk=pk, project=ensure_projectless_project_sync(), provider=provider, file_path=file_path,
+        projectless_folder=path if folder else None, cwd=path, **fields,
+    )
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+def test_projectless_never_a_target(tmp_path, provider_settings):
+    source = project(tmp_path / "source")
+    session = saved_session(source)
+    projectless_session(pk="other")
+
+    assert PROJECTLESS_PROJECT_ID not in asyncio.run(move_targets(session.pk)).target_ids
+    with pytest.raises(MoveTargetError) as error:
+        asyncio.run(require_move_target(session.pk, source.pk, PROJECTLESS_PROJECT_ID))
+    assert error.value.code == "invalid_target"
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+@pytest.mark.parametrize("provider", [Provider.CLAUDE_CODE, Provider.CODEX])
+def test_projectless_source_target(tmp_path, provider_settings, provider):
+    destination = tmp_path / "destination"
+    target = project(destination, id=project_id_for_move(provider, str(destination)))
+    session = projectless_session(provider=provider)
+
+    assert set(asyncio.run(move_targets(session.pk)).target_ids) == {target.pk}
+    move = asyncio.run(require_move_target(session.pk, PROJECTLESS_PROJECT_ID, target.pk))
+
+    assert (move.source_id, move.source_directory) == (PROJECTLESS_PROJECT_ID, session.projectless_folder)
+    expected_slot = claude_transcript_folder(session.file_path) if provider == Provider.CLAUDE_CODE else None
+    assert move.source_slot == expected_slot
+    assert (move.destination_id, move.destination_directory) == (target.pk, str(destination))
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+def test_projectless_source_without_folder_is_unavailable(tmp_path, provider_settings):
+    target = project(tmp_path / "destination", id=project_id_for_move(Provider.CLAUDE_CODE, str(tmp_path / "destination")))
+    session = projectless_session(folder=False)
+
+    with pytest.raises(MoveTargetError) as error:
+        asyncio.run(require_move_target(session.pk, PROJECTLESS_PROJECT_ID, target.pk))
+    assert error.value.code == "session_unavailable"
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+def test_recorded_target_after_rehome(tmp_path, provider_settings, provider_home, monkeypatch):
+    from twicc.providers.claude_code.session_move import locate_session
+
+    monkeypatch.setattr(trust, "_codex_write", AsyncMock(return_value=True))
+    monkeypatch.setattr(trust, "_codex_clear", AsyncMock(return_value=True))
+    monkeypatch.setattr("twicc.core.services.projectless_folders.get_channel_layer", lambda: None)
+    destination = tmp_path / "destination"
+    target = project(destination, id=project_id_for_move(Provider.CLAUDE_CODE, str(destination)))
+    session = projectless_session()
+
+    before = asyncio.run(recorded_move_target(session.pk, Provider.CLAUDE_CODE, PROJECTLESS_PROJECT_ID, target.pk))
+    assert before.source_directory == session.projectless_folder
+    assert before.source_slot == session.file_path.split("/")[0]
+    assert (before.destination_id, before.destination_directory) == (target.pk, str(destination))
+
+    rehome_session_sync(session.pk, target.pk, new_file_path=f"{target.pk}/{session.pk}.jsonl")
+    take_pending_rehomes()
+    after = asyncio.run(recorded_move_target(session.pk, Provider.CLAUDE_CODE, PROJECTLESS_PROJECT_ID, target.pk))
+
+    assert (after.source_directory, after.source_slot) == (None, None)
+    assert (after.destination_id, after.destination_directory) == (target.pk, str(destination))
+    transcript = provider_home.claude / "projects" / target.pk / f"{session.pk}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_bytes(orjson.dumps({"type": "user", "sessionId": session.pk}) + b"\n")
+    assert asyncio.run(locate_session(after, None)) == "destination"

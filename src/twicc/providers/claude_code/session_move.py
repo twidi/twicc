@@ -34,7 +34,8 @@ def _transcript_location(target: MoveTarget) -> MoveLocation:
                 break
         else:
             return "unknown"
-    if slots[0] == target.source_id:
+    # A projectless source has its own transcript folder; an ordinary one uses its project id.
+    if slots[0] == (target.source_slot or target.source_id):
         return "source"
     if slots[0] == target.destination_id:
         return "destination"

@@ -19,13 +19,15 @@ from django.db import transaction
 from twicc.agent import session_move_gate as gate
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
-from twicc.core.models import Project, Session, SessionType, TimelineEvent, TimelineKind
+from twicc.core.models import Session, SessionType, TimelineEvent, TimelineKind
 from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.services import trust
 from twicc.core.services.session_move_attribution import note_move_dispatch, settle_move_request
 from twicc.core.services.session_move_targets import (
-    MoveTarget, MoveTargetError, _candidate_projects, require_move_target, require_recovery_target,
+    MoveTarget, MoveTargetError, _candidate_projects, recorded_move_target, require_move_target,
+    require_recovery_target,
 )
+from twicc.projectless import is_projectless
 from twicc.provider_homes import claude_projects_dir, codex_sessions_dir
 from twicc.providers import state
 from twicc.providers.db_writer import run_under_db_write_lock
@@ -86,6 +88,14 @@ def _adapter(provider):
     return session_move
 
 
+def _source_trusted(target):
+    """Return the effective trust of the move source (sync, DB reads).
+
+    For a projectless source, the decision of its session folder.
+    """
+    return not trust.project_is_untrusted(target.source_id, directory=target.source_directory)
+
+
 def _snapshot(target, rows=None):
     rows = load_trust_rows() if rows is None else rows
     by_id = {r.id: r for r in rows}
@@ -93,6 +103,9 @@ def _snapshot(target, rows=None):
         source, destination = by_id[target.source_id], by_id[target.destination_id]
     except KeyError:
         raise MoveError("move_changed") from None
+    if is_projectless(target.source_id):
+        # The folder decision is the source's own explicit decision. It never propagates.
+        source = ProjectTrustRow(source.id, target.source_directory, None, _source_trusted(target), False)
     inherit = destination._replace(trust=None)
     inherited_rows = [inherit if row.id == inherit.id else row for row in rows]
     return MovePreview(target, source, destination, effective_trust(source, rows),
@@ -107,8 +120,8 @@ async def preview_move(session_id: str, destination_id: str) -> MovePreview:
 
 async def preview_target(target: MoveTarget) -> MovePreview:
     _check_runtime(target.provider)
-    for project_id in (target.source_id, target.destination_id):
-        await trust.resolve_project_trust(project_id)
+    await trust.resolve_project_trust(target.source_id, directory=target.source_directory)
+    await trust.resolve_project_trust(target.destination_id)
     return await sync_to_async(_snapshot)(target)
 
 
@@ -312,6 +325,8 @@ async def _process_verified_file(target):
         from twicc.providers.claude_code.sessions_watcher import get_watcher
         if await _adapter(target.provider).locate_session(target, None) != "destination":
             return
+        # The destination is an ordinary project: its id is its transcript folder
+        # (``_destination_directory`` checks it). Only a projectless id differs.
         path = claude_projects_dir() / target.destination_id / (target.session_id + ".jsonl")
         watcher = get_watcher()
         row = await Session.objects.filter(pk=target.session_id).values_list("project_id", "stale").afirst()
@@ -436,7 +451,7 @@ async def _reconcile(reservation, target, *, repair):
         return await _confirm_destination(reservation, target, acknowledged_trust=acknowledged_trust,
                                           action="retry" if repair else "status")
     if location == "source":
-        source_trusted = (await sync_to_async(resolve_project)(target.source_id)).state is True
+        source_trusted = await sync_to_async(_source_trusted)(target)
         source_policy = agent is None or (
             getattr(agent, "project_id", None) == target.source_id and agent._untrusted == (not source_trusted)
         )
@@ -645,12 +660,11 @@ async def _reconcile_move(session_id, destination_id, *, source_id):
             return "changed" if await _row_project(session_id) != destination_id else "awaiting_observation"
         old_id = event.get("old_project_id")
         session = await Session.objects.filter(pk=session_id).values("provider").afirst()
-        rows = {pk: directory async for pk, directory in Project.objects.filter(
-            pk__in=[old_id, destination_id]).values_list("pk", "directory")}
-        if not session or not rows.get(destination_id):
+        if not session:
             return "awaiting_observation"
-        target = MoveTarget(session_id, Provider(session["provider"]), old_id, rows.get(old_id),
-                            destination_id, rows[destination_id])
+        target = await recorded_move_target(session_id, Provider(session["provider"]), old_id, destination_id)
+        if not target.destination_directory:
+            return "awaiting_observation"
     if source_id is not None and source_id != target.source_id:
         return "changed"
     _check_runtime(target.provider)

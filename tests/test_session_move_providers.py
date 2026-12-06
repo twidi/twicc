@@ -1,5 +1,6 @@
 """Saved-session provider controls, delivery ambiguity, and read-only recovery."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,10 +10,13 @@ import pytest
 
 from tests.session_move_provider_helpers import target_for
 from twicc.core.enums import Provider
+from twicc.paths import project_id_for_move
+from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.permission_modes import resolve_codex_turn_overrides
 from twicc.providers.helpers import AgentSettings
+from twicc.providers.session_move import classify_directory
 
 pytestmark = pytest.mark.asyncio
 
@@ -233,3 +237,42 @@ async def test_cold_codex_checks_the_rollout_before_resuming(tmp_path, monkeypat
     assert (await session_move.move_session(t, None, effective_trust=True)).kind == "uncertain"
     locate.assert_awaited_once_with(t, None)
     launch.assert_not_awaited()
+
+
+def projectless_target(tmp_path, provider):
+    """A target whose source is a projectless session folder, under the test's own data dir."""
+    folder = os.path.join(projectless_root(), "k3x9q2")
+    slot = project_id_for_move(Provider.CLAUDE_CODE, folder) if provider == Provider.CLAUDE_CODE else None
+    return target_for(tmp_path, provider)._replace(
+        source_id=PROJECTLESS_PROJECT_ID, source_directory=folder, source_slot=slot,
+    )
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+async def test_claude_locates_projectless_source(tmp_path, monkeypatch):
+    from twicc.providers.claude_code import session_move
+
+    t = projectless_target(tmp_path, Provider.CLAUDE_CODE)
+    projects = tmp_path / "transcripts"
+    monkeypatch.setattr(session_move, "claude_projects_dir", lambda: projects)
+    source = transcript(projects, t.source_slot, t)
+    assert await session_move.locate_session(t, None) == "source"
+
+    destination = projects / t.destination_id / source.name
+    destination.parent.mkdir()
+    source.rename(destination)
+    assert await session_move.locate_session(t, None) == "destination"
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+@pytest.mark.parametrize("provider", [Provider.CLAUDE_CODE, Provider.CODEX])
+async def test_classify_subdirectory_of_folder_is_source(tmp_path, provider):
+    t = projectless_target(tmp_path, provider)
+    assert classify_directory(t, t.source_directory) == "source"
+    assert classify_directory(t, os.path.join(t.source_directory, "src", "app")) == "source"
+    assert classify_directory(t, os.path.join(projectless_root(), "other1")) == "other"
+    assert classify_directory(t, os.path.join(projectless_root(), "other1", "k3x9q2")) == "other"
+    assert classify_directory(t, projectless_root()) == "other"
+    assert classify_directory(t, t.destination_directory) == "destination"
+    # After the re-home, the recorded target has no source directory: the root is never the source.
+    assert classify_directory(t._replace(source_directory=None, source_slot=None), t.source_directory) == "other"

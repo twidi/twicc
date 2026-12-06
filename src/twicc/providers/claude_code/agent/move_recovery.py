@@ -134,15 +134,12 @@ class Record:
         """After a restart, require independent native transcript and live cwd evidence."""
         from twicc.core.enums import Provider
         from twicc.core.models import Project
-        from twicc.core.services.session_move_targets import MoveTarget
+        from twicc.core.services.session_move_targets import recorded_move_target
         from twicc.providers.claude_code.session_move import locate_session
 
-        directories = {pk: directory async for pk, directory in Project.objects.filter(
-            pk__in=[self.source, self.destination]).values_list("pk", "directory")}
-        if project_id not in directories:
+        if project_id not in (self.source, self.destination) or not await Project.objects.filter(pk=project_id).aexists():
             return False
-        target = MoveTarget(self.session, Provider.CLAUDE_CODE, self.source, directories.get(self.source),
-                            self.destination, directories.get(self.destination))
+        target = await recorded_move_target(self.session, Provider.CLAUDE_CODE, self.source, self.destination)
         actual = await locate_session(target, session_move_gate._live_agent(self.session))
         return actual == ("source" if project_id == self.source else "destination")
 
@@ -288,7 +285,7 @@ async def begin_location_change(target):
 
 
 async def read_move_target(session_id, destination):
-    from twicc.core.services.session_move_targets import MoveTarget
+    from twicc.core.services.session_move_targets import MoveTarget, recorded_move_target
     from twicc.core.enums import Provider
 
     def read():
@@ -308,11 +305,9 @@ async def read_move_target(session_id, destination):
     if target:
         return target._replace(provider=Provider(target.provider))
     if source:
-        from twicc.core.models import Project
-        paths = {pk: directory async for pk, directory in Project.objects.filter(
-            pk__in=[source, destination]).values_list("pk", "directory")}
-        if paths.get(destination):
-            return MoveTarget(session_id, Provider.CLAUDE_CODE, source, paths.get(source), destination, paths[destination])
+        target = await recorded_move_target(session_id, Provider.CLAUDE_CODE, source, destination)
+        if target.destination_directory:
+            return target
     return None
 
 
