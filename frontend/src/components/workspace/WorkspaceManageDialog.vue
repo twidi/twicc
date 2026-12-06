@@ -632,6 +632,7 @@ defineExpose({ open, close, openForWorkspace, openNew })
                     <!-- Scan now -->
                     <div class="scan-row">
                         <wa-button
+                            class="scan-button"
                             type="button"
                             variant="neutral"
                             size="small"
@@ -975,6 +976,26 @@ defineExpose({ open, close, openForWorkspace, openNew })
     display: flex;
     align-items: center;
     gap: var(--wa-space-s);
+}
+
+/* Translations can be long: let the label wrap instead of overflowing the dialog. */
+.scan-row {
+    flex-wrap: wrap;
+}
+
+.scan-button {
+    max-width: 100%;
+    &::part(base) {
+        height: auto;
+        min-height: var(--wa-form-control-height);
+        padding-block: var(--wa-space-2xs);
+        white-space: normal;
+        text-align: start;
+    }
+    &::part(label) {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 
 .scan-feedback {
