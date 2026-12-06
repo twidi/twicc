@@ -5,10 +5,11 @@ with ``ephemeral=True``), a local model endpoint and temporary homes: no account
 remote call. Opt in with ``TWICC_CLAUDE_INTEGRATION=1``.
 
 The shared driver is :mod:`tests.ephemeral_projectless_helpers`. TwiCC writes nothing for the
-folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
-``projects["<folder>"]`` entry in the Claude global config. The agent reads the global setting
-``projectlessTrustByDefault`` for its trust clamp. Each case runs twice: without and with a
-trust entry for its folder, and the two outcomes must be equal.
+folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the
+folder has no ``ProjectlessFolder`` row and no ``projects["<folder>"]``
+entry in the Claude global config. The agent reads the global setting ``projectlessTrustByDefault``
+for its trust clamp. Each case runs twice: without and with a trust entry for its folder, and
+the two outcomes must be equal.
 
 Recorded facts (bundled CLI 2.1.337, claude-agent-sdk 0.2.190), consumed by the ephemeral
 projectless sessions plan (docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md):

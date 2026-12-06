@@ -5,10 +5,11 @@ with ``ephemeral=True``), a local model endpoint and temporary homes: no account
 call. Opt in with ``TWICC_CODEX_INTEGRATION=1`` (the Codex runtime must be downloaded).
 
 The shared driver is :mod:`tests.ephemeral_projectless_helpers`. TwiCC writes nothing for the
-folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
-``projects."<folder>"`` entry in ``config.toml``. The agent reads the global setting
-``projectlessTrustByDefault`` for its trust clamp. Each case runs twice: without and with a
-trust entry for its folder, and the two outcomes must be equal.
+folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the
+folder has no ``ProjectlessFolder`` row and no ``projects."<folder>"``
+entry in ``config.toml``. The agent reads the global setting ``projectlessTrustByDefault``
+for its trust clamp. Each case runs twice: without and with a trust entry for its folder, and
+the two outcomes must be equal.
 
 The tool call writes in the folder, the workspace of the run. It asks to run outside the sandbox
 in :data:`ESCALATED_MODES` only: a read-only sandbox cannot write (``read_only`` asks the user, and
@@ -89,6 +90,8 @@ class LocalModel:
         self.reviews = 0
         # Set once the child's shell write has run: the root turn ends only after it.
         self.child_wrote = threading.Event()
+        # Never reset: a timed-out wait in any run of the test fails it.
+        self.child_wait_timed_out = False
 
     def start_run(self, folder: str) -> None:
         self.folder = folder
@@ -131,7 +134,7 @@ class LocalModel:
             elif self.subagent:
                 # The root turn ends only once its child's write has run: at the end of the root
                 # turn the run ends, and its cleanup stops the process.
-                self.child_wrote.wait(10)
+                self.child_wait_timed_out |= not self.child_wrote.wait(10)
             output = outputs[-1].get("output")
             return [self._message(f"FINAL write_ok={WRITE_OK in orjson.dumps(output).decode()}")]
         if is_child:
@@ -294,5 +297,6 @@ def test_codex_subagent_run_without_trust_entry(homes, local_model):
     assert without.final_text == "FINAL write_ok=False"
     assert without.written == ("sub.txt",)
     assert local_model.child_wrote.is_set(), "No subagent wrote"
+    assert not local_model.child_wait_timed_out, "The root turn waited 10 s for its child"
     assert leftovers == []
     assert not _rollouts(homes)
