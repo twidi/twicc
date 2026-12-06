@@ -16,6 +16,8 @@ translate (e.g. to ``status: failed`` in the watcher).
 
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import datetime, UTC
 from typing import NamedTuple
 from uuid import uuid4
@@ -38,8 +40,15 @@ from twicc.core.enums import Provider
 from twicc.pending_agent_settings import set_pending_agent_settings
 from twicc.pending_session_attributes import set_pending_session_attributes
 from twicc.pending_titles import set_pending_title
-from twicc.projectless import is_projectless, session_folder_of
-from twicc.projects import register_project
+from twicc.core.services.projectless_folders import (
+    create_session_folder,
+    ensure_folder_projected,
+    project_read_only_message,
+    projectless_directory_message,
+    reserve_session_folder,
+)
+from twicc.projectless import is_at_or_inside_root, is_projectless, is_projectless_root, session_folder_of
+from twicc.projects import ensure_projectless_project_sync, register_project
 from twicc.request_origin import capture_origin
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
@@ -176,10 +185,15 @@ async def _create_session_from_payload(
     - ``session_id``: client-supplied UUID (used as Claude Code session id;
       Codex mints its own and the canonical id is returned).
     - ``project_id``: project identifier (must exist in DB unless
-      ``directory`` is also provided — see next entry).
+      ``directory`` is also provided — see next entry). ``"projectless"``
+      runs the session in a session folder: a new one, or the existing one
+      named by ``projectless_folder``. No worktree, no ephemeral session.
+    - ``projectless_folder``: optional, projectless only. An existing session
+      folder (a direct child of the projectless root) the session joins.
     - ``directory``: optional. When present (CLI flow), the server creates
       the Project here via :func:`twicc.projects.register_project` if it
-      doesn't exist yet. This is what makes ``project_added`` and
+      doesn't exist yet (refused at or inside the projectless root; ignored
+      for the projectless id). This is what makes ``project_added`` and
       ``workspaces_updated`` broadcasts originate from the main process,
       where they can reach connected UI clients live (the CLI runs in a
       separate process and can't broadcast itself). UI flow omits this
@@ -306,7 +320,35 @@ async def _create_session_from_payload(
     # settings the CLI resolved against the source still apply.
     worktree_branch = (payload.get("worktree_branch") or "").strip()
     worktree_path = (payload.get("worktree_path") or "").strip()
-    if worktree_branch or worktree_path:
+    # Projectless flow: the session runs in a session folder, new (reserved
+    # here, created just before the first stash) or joined (it must exist).
+    # The ``directory`` hint is ignored: the folder is the session directory.
+    projectless_folder: str | None = None
+    reserved_folder = False
+    if is_projectless(project_id):
+        refusal = _projectless_refusal(payload, ephemeral=ephemeral)
+        if refusal is not None:
+            return SessionCreationResult(False, None, None, None, [refusal])
+        joined = payload.get("projectless_folder")
+        if joined is None:
+            projectless_folder = await asyncio.to_thread(reserve_session_folder)
+            reserved_folder = True
+        elif await asyncio.to_thread(_is_session_folder_on_disk, joined):
+            projectless_folder = joined
+        else:
+            return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                "project_id", "projectless_folder_not_found",
+                ui_message_text(f"Session folder {joined!r} not found", 'backend.sessions.projectless_folder_not_found',
+                                {"path": repr(joined)}),
+            )])
+        project = await run_under_db_write_lock(lambda: sync_to_async(ensure_projectless_project_sync)())
+        directory_hint = None
+    elif directory_hint and is_at_or_inside_root(directory_hint):
+        # A forged payload must not register an ordinary project inside the root.
+        return SessionCreationResult(False, None, None, None, [SessionCreationError(
+            "project_id", "invalid_project", projectless_directory_message(),
+        )])
+    elif worktree_branch or worktree_path:
         from twicc.core.services.worktree_creation import (
             adopt_existing_worktree,
             create_worktree_from_source,
@@ -361,11 +403,15 @@ async def _create_session_from_payload(
                                       ui_message_text(f"Project {project_id!r} not found", 'backend.sessions.project_not_found', {"project_id": repr(project_id)}))
             ])
 
-    cwd = project.directory
+    cwd = projectless_folder if projectless_folder is not None else project.directory
     if not cwd:
         return SessionCreationResult(False, None, None, None, [
             SessionCreationError("project_id", "project_no_directory",
                                   ui_message_text(f"Project {project_id!r} has no directory set", 'backend.sessions.project_no_directory', {"project_id": repr(project_id)}))
+        ])
+    if is_projectless_root(cwd):
+        return SessionCreationResult(False, None, None, None, [
+            SessionCreationError("project_id", "project_read_only", project_read_only_message())
         ])
 
     # --- spawned tree validation ---------------------------------
@@ -451,6 +497,22 @@ async def _create_session_from_payload(
                 False, None, None, None, [SessionCreationError("attachments", code, message)], error_names=names,
             )
 
+    # --- session folder: created after the last validation, before the
+    #     first stash, so a refused creation leaves no folder behind. The
+    #     projection runs here, outside the agent manager lock: a Codex
+    #     write starts a process and must block no other session. ---------
+    if projectless_folder is not None:
+        if reserved_folder:
+            try:
+                await create_session_folder(projectless_folder)
+            except FileExistsError:
+                return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                    "project_id", "projectless_folder_conflict",
+                    ui_message_text(f"Session folder {projectless_folder!r} already exists", 'backend.sessions.projectless_folder_conflict',
+                                    {"path": repr(projectless_folder)}),
+                )])
+        await ensure_folder_projected(projectless_folder, provider)
+
     # --- stash title and agent settings (consumed by the watcher when it
     #     creates the Session row from the JSONL) ----------------------
     if title is not None and not ephemeral:
@@ -494,7 +556,7 @@ async def _create_session_from_payload(
             spawned_by_project_id=spawned_by_project_id,
             hidden=hidden,
             annotations=annotations,
-            projectless_folder=session_folder_of(cwd) if is_projectless(project_id) else None,
+            projectless_folder=projectless_folder,
             **({"ephemeral": True} if ephemeral else {}),
         )
 
@@ -520,6 +582,7 @@ async def _create_session_from_payload(
         layout=layout,
         ephemeral=ephemeral,
         origin=capture_origin(),
+        projectless_folder=projectless_folder,
     )
 
     # --- invoke the agent manager --------------------------------
@@ -577,6 +640,22 @@ async def _create_session_from_payload(
         errors=None,
         status_extra=status_extra,
     )
+
+
+def _projectless_refusal(payload: dict, *, ephemeral: bool) -> SessionCreationError | None:
+    """Refuse the creation options a projectless session cannot have."""
+    if payload.get("worktree_branch") or payload.get("worktree_path"):
+        return SessionCreationError("project_id", "invalid_project", ui_message_text(
+            "A projectless session cannot run in a worktree.", 'backend.sessions.projectless_worktree'))
+    if ephemeral:
+        return SessionCreationError("project_id", "invalid_project", ui_message_text(
+            "A projectless session cannot be ephemeral.", 'backend.sessions.projectless_ephemeral'))
+    return None
+
+
+def _is_session_folder_on_disk(path: object) -> bool:
+    """Return whether ``path`` is an existing session folder (not the root, not a subdirectory)."""
+    return isinstance(path, str) and session_folder_of(path) == path and os.path.isdir(path)
 
 
 def _validate_annotations(annotations: object) -> SessionCreationError | None:

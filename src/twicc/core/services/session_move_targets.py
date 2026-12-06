@@ -13,6 +13,7 @@ from twicc.core.models import Project, Session, SessionType
 from twicc.core.session_availability import SESSION_UNAVAILABLE, asession_unavailable_reason
 from twicc.git import resolve_git_from_path
 from twicc.paths import path_to_project_id, project_id_for_move
+from twicc.projectless import PROJECTLESS_PROJECT_ID, is_at_or_inside_root, projectless_root
 from twicc.providers.state import is_provider_enabled
 
 type MoveTargetErrorCode = Literal[
@@ -71,6 +72,9 @@ class MoveProjectRegistrations:
                 self.by_directory[os.path.realpath(project.directory)].append(project)
 
     def destination(self, directory: str) -> tuple[str, Project | None]:
+        # Never a project at or inside the projectless root (spec §4.2, §4.4).
+        if is_at_or_inside_root(directory):
+            raise MoveTargetError("invalid_target")
         provider_id = project_id_for_move(self.provider, directory)
         projects = self.by_directory.get(directory, [])
         ids = {provider_id, path_to_project_id(directory)}
@@ -125,10 +129,14 @@ def _picker_projects():
     # Match the picker scope: top-level projects and their direct worktrees.
     # A stale or missing directory on a parent still permits grouping valid
     # worktrees. An archived parent keeps its whole group out of the picker.
+    # The projectless project and the project at its root are never
+    # destinations. A project inside the root, or at an alias of it, is caught
+    # by ``_selectable_projects`` and ``_destination_directory`` (SQLite LIKE
+    # ignores case, so no prefix filter here).
     return Project.objects.filter(archived=False, stale=False).filter(
         Q(worktree_of__isnull=True)
         | Q(worktree_of__worktree_of__isnull=True, worktree_of__archived=False)
-    )
+    ).exclude(Q(pk=PROJECTLESS_PROJECT_ID) | Q(directory=projectless_root()))
 
 
 def _candidate_projects(source_id: str):
@@ -140,6 +148,8 @@ def _destination_directory(provider: Provider, project_id: str, directory: str |
         return None
     try:
         resolved = Path(directory).resolve(strict=True)
+        if is_at_or_inside_root(str(resolved)):
+            return None
         if resolved.is_dir() and project_id_for_move(provider, str(resolved)) == project_id:
             return str(resolved)
     except (OSError, ValueError):
@@ -168,6 +178,8 @@ def _selectable_projects(
     target_ids = []
     worktree_parent_ids = []
     for project_id, directory, parent_id, git_root in candidates:
+        if is_at_or_inside_root(directory):
+            continue
         if project_id != source_id and _destination_directory(provider, project_id, directory) is not None:
             target_ids.append(project_id)
         if parent_id is None and _can_host_worktrees(directory, git_root):

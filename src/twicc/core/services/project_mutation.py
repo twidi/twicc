@@ -43,7 +43,9 @@ from django.db import IntegrityError, transaction
 from twicc.core.enums import Provider
 from twicc.core.models import Project
 from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError, visible_move_source
+from twicc.core.services.projectless_folders import projectless_directory_message
 from twicc.paths import path_to_project_id
+from twicc.projectless import is_at_or_inside_root
 from twicc.projects import (
     ProjectMutationError,
     ProjectMutationResult,
@@ -223,6 +225,10 @@ async def create_project_from_payload(payload: dict) -> ProjectMutationResult:
         return ProjectMutationResult(False, None, None, [
             ProjectMutationError("DIRECTORY", "invalid_directory",
                                   f"Directory must be an absolute path (got {directory!r})."),
+        ])
+    if is_at_or_inside_root(resolved):
+        return ProjectMutationResult(False, None, None, [
+            ProjectMutationError("DIRECTORY", "projectless_directory", projectless_directory_message()),
         ])
 
     exists = await asyncio.to_thread(os.path.exists, resolved)

@@ -32,6 +32,7 @@ from django.db import transaction
 from twicc.core.enums import Provider
 from twicc.core.models import ProjectlessFolder, Session, SessionType
 from twicc.core.services import trust
+from twicc.core.ui_messages import ui_message_text
 from twicc.paths import project_id_for_move
 from twicc.projectless import is_projectless, new_folder_name, projectless_root, session_folder_of
 from twicc.provider_homes import claude_projects_dir
@@ -104,6 +105,25 @@ def session_directory(session: Session) -> str | None:
     if is_projectless(session.project_id):
         return session.projectless_folder
     return session.project.directory
+
+
+# --- refusal messages ----------------------------------------------------------
+
+
+def projectless_directory_message() -> str:
+    """Message of a refused project at or inside the projectless root."""
+    return ui_message_text(
+        "A project cannot be at or inside the projectless sessions folder.",
+        'backend.projects.projectless_directory',
+    )
+
+
+def project_read_only_message() -> str:
+    """Message of a refused message or session in a project at the projectless root itself."""
+    return ui_message_text(
+        "This project is read-only: its directory is the projectless sessions folder.",
+        'backend.sessions.project_read_only',
+    )
 
 
 # --- folder creation ---------------------------------------------------------
@@ -219,17 +239,27 @@ def _current_decision(path: str) -> bool | None:
     return ProjectlessFolder.objects.filter(path=path).values_list("trusted", flat=True).first()
 
 
-async def set_folder_trust(path: str, trusted: bool) -> None:
+async def set_folder_trust(path: str, trusted: bool, *, background: bool = False) -> None:
     """Save a human trust decision for one session folder and project it to both providers.
 
     The row is saved and broadcast first, so the interface answers at once.
     A provider write that fails leaves its flag false: the next start of that
-    provider writes the entry. Raises ``ValueError`` for a path that is not a
+    provider writes the entry. With ``background``, the projection runs as a
+    background task (a Codex write starts a process): the call returns after
+    the save and the broadcast. Raises ``ValueError`` for a path that is not a
     session folder (the root, a subdirectory).
     """
     _require_session_folder(path)
     await run_under_db_write_lock(lambda: sync_to_async(_save_decision)(path, trusted))
     await _broadcast(path, trusted)
+    if background:
+        trust._schedule_projection(_project_decision(path), f"projectless folder decision {path}")
+        return
+    await _project_decision(path)
+
+
+async def _project_decision(path: str) -> None:
+    """Project the current decision of a session folder to both providers."""
     async with _projection_lock(path):
         current = await sync_to_async(_current_decision)(path)
         if current is None:
@@ -267,6 +297,8 @@ __all__ = [
     "ensure_folder_sync",
     "folder_session_count",
     "folder_trusted",
+    "project_read_only_message",
+    "projectless_directory_message",
     "reserve_session_folder",
     "session_directory",
     "set_folder_trust",

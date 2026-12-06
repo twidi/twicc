@@ -90,6 +90,15 @@ def is_at_or_inside_root(path: str | None) -> bool:
     return normalized == root or normalized.startswith(root + os.sep)
 
 
+def is_projectless_root(path: str | None) -> bool:
+    """Return whether ``path`` is the projectless root itself (no file system call).
+
+    A project at this path is read-only: it can receive no message and no new
+    session, and it is never a move destination.
+    """
+    return bool(path) and os.path.normpath(path) == projectless_root()
+
+
 def session_folder_of(path: str | None) -> str | None:
     """Return the session folder that contains ``path``, as ``<root>/<first segment>``.
 

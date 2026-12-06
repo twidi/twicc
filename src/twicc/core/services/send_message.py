@@ -126,6 +126,8 @@ async def send_message_to_session_from_payload(
       (:mod:`twicc.core.session_availability`).
     - ``project_no_directory``: the session has no directory: its project has none,
       or, for a projectless session, it has no session folder.
+    - ``project_read_only``: the session's project is at the projectless root
+      itself (only another tool creates such a session).
     - ``provider_disabled``: the owning provider was disabled in settings.
     - ``awaiting_user_input``: a live ProcessRun for this session is blocked
       on a user click (tool approval, ``AskUserQuestion``, Codex approval).
@@ -205,13 +207,16 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
             "session_id", SESSION_UNAVAILABLE, unavailable_message(session_id, unavailable),
         ), False
 
-    from twicc.core.services.projectless_folders import session_directory
+    from twicc.core.services.projectless_folders import project_read_only_message, session_directory
+    from twicc.projectless import is_projectless_root
 
     directory = session_directory(session) if session.project is not None else None
     if not directory:
         return _rejected(
             "session_id", "project_no_directory", f"Session {session_id!r} has no project directory",
         ), False
+    if is_projectless_root(directory):
+        return _rejected("session_id", "project_read_only", project_read_only_message()), False
 
     # --- provider resolution --------------------------------------------
     try:

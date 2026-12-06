@@ -35,9 +35,11 @@ from django.db import IntegrityError, transaction
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project
+from twicc.core.services.projectless_folders import projectless_directory_message
 from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError, MoveTargets, move_targets
 from twicc.core.ui_messages import ui_message_text
 from twicc.paths import path_to_project_id, project_id_for_move
+from twicc.projectless import is_at_or_inside_root
 from twicc.projects import (
     ProjectMutationError,
     ProjectMutationResult,
@@ -66,6 +68,11 @@ def _project_repo_root(project: Project, source_directory: str | None = None) ->
 
 def _error(field: str, code: str, message: str) -> ProjectMutationResult:
     return ProjectMutationResult(False, None, None, [ProjectMutationError(field, code, message)])
+
+
+def _projectless_directory_error() -> ProjectMutationResult:
+    """No worktree project at or inside the projectless root."""
+    return _error("worktree_path", "projectless_directory", projectless_directory_message())
 
 
 async def _resolve_source_repo_root(
@@ -219,8 +226,8 @@ async def create_worktree_from_source(
     Returns the registered worktree as a
     :class:`~twicc.projects.ProjectMutationResult`. Error codes:
     ``project_not_found``, ``not_git_repo``, ``invalid_path``,
-    ``branch_required``, ``project_already_exists``, ``start_from_not_found``,
-    ``git_error``.
+    ``projectless_directory``, ``branch_required``, ``project_already_exists``,
+    ``start_from_not_found``, ``git_error``.
     """
     from twicc.git import create_worktree, get_branches
 
@@ -242,6 +249,8 @@ async def create_worktree_from_source(
         return _error("worktree_branch", "branch_required", ui_message_text("Branch is required.", 'backend.worktrees.branch_required'))
 
     resolved = await asyncio.to_thread(os.path.realpath, path)
+    if is_at_or_inside_root(resolved):
+        return _projectless_directory_error()
     new_project_id = path_to_project_id(resolved)
     registration_ids = {new_project_id}
     if move_context is not None:
@@ -291,7 +300,7 @@ async def adopt_existing_worktree(
     session on it either way.
 
     Error codes: ``project_not_found``, ``not_git_repo``, ``invalid_path``,
-    ``not_a_worktree``.
+    ``projectless_directory``, ``not_a_worktree``.
     """
     from twicc.git import list_worktrees, resolve_worktree_main_repo
 
@@ -307,6 +316,8 @@ async def adopt_existing_worktree(
         return _error("worktree_path", "invalid_path", ui_message_text("Path must be an absolute path.", 'backend.worktrees.absolute_path'))
 
     resolved = await asyncio.to_thread(os.path.realpath, path)
+    if is_at_or_inside_root(resolved):
+        return _projectless_directory_error()
 
     # The target must be a real linked worktree of the source repo — never an
     # arbitrary directory. Match by realpath against ``git worktree list``, and

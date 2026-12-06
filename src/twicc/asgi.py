@@ -42,12 +42,13 @@ from twicc.agent_settings_presets import (
     write_agent_settings_presets,
 )
 from twicc.core.enums import Provider
-from twicc.projectless import PROJECTLESS_DISPLAY_NAME, is_projectless
+from twicc.projectless import PROJECTLESS_DISPLAY_NAME, is_projectless, is_projectless_root
 from twicc.core.services.attachments import lifecycle as attachment_lifecycle
 from twicc.core.services.attachments import planner as attachment_planner
 from twicc.core.services.attachments.staging import AttachmentError
 from twicc.core.services.attachments.target import resolve_existing_session_plan_target
 from twicc.core.services.attachments.types import AttachmentRef
+from twicc.core.services.projectless_folders import project_read_only_message
 from twicc.core.services.session_creation import create_session_from_payload
 from twicc.core.services.title_suggestion import requested_title_model, suggest_title
 from twicc.agent import ephemeral as ephemeral_runs
@@ -179,6 +180,16 @@ def get_session_projectless_folder(session_id: str) -> str | None:
     from twicc.core.models import Session
 
     return Session.objects.filter(id=session_id).values_list("projectless_folder", flat=True).first()
+
+
+def _without_projectless(workspace):
+    """Return a workspace definition without the projectless project in its ``projectIds``."""
+    if not isinstance(workspace, dict):
+        return workspace
+    project_ids = workspace.get("projectIds")
+    if not isinstance(project_ids, list) or not any(is_projectless(pid) for pid in project_ids):
+        return workspace
+    return {**workspace, "projectIds": [pid for pid in project_ids if not is_projectless(pid)]}
 
 
 def get_session_project_id(session_id: str) -> str | None:
@@ -1454,11 +1465,15 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
         # The session directory: the session folder of an existing projectless
         # session (one more query, for this project only), else the project directory.
+        # A new projectless session has none yet: the creation service allocates it.
+        new_projectless = not exists and is_projectless(project_id)
         if exists and is_projectless(project_id):
             cwd = await get_session_projectless_folder(session_id)
+        elif new_projectless:
+            cwd = None
         else:
             cwd = await get_project_directory(project_id)
-        if not cwd:
+        if not cwd and not new_projectless:
             logger.warning(
                 "send_message: project %s not found or has no directory", project_id
             )
@@ -1466,6 +1481,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 ui_message_text(f"Project {project_id} not found or has no directory configured", 'backend.websocket.project_directory_missing', {"project_id": project_id}),
                 code="project_not_found",
             )
+            return
+        if is_projectless_root(cwd):
+            await send_error(project_read_only_message(), code="project_read_only")
             return
 
         manager = get_agent_manager_registry().get(provider)
@@ -1595,6 +1613,8 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     # (drop-request files, CLI) keeps the default False.
                     "hybrid": bool(content.get("hybrid")),
                     "ephemeral": bool(content.get("ephemeral")),
+                    # Session folder to join (projectless only); the service validates it.
+                    "projectless_folder": content.get("projectless_folder"),
                     **agent_settings_kwargs_from_frontend_payload(content),
                 }
 
@@ -2326,6 +2346,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
         from twicc.atomic_json import atomic_write_json, file_lock
         from twicc.paths import get_workspaces_path
+
+        # The projectless project never belongs to a workspace.
+        workspaces = [_without_projectless(workspace) for workspace in workspaces]
 
         def _write():
             # Whole-blob overwrite under the same cross-process lock the atomic

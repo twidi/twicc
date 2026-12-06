@@ -29,7 +29,7 @@ from twicc.core.content_storage.readers import effective_current, iter_current_i
 from twicc.agent.registry import get_agent_manager_registry
 from twicc.blocking_waits import DIRECTORY_WAITS
 from twicc.core.enums import ItemDisplayLevel, ItemKind, Provider
-from twicc.core.models import ArtifactBookmark, ArtifactNetworkDenial, Command, DailyActivity, PinMode, Project, Session, SessionItem, SessionType, ToolResultLink, UsageSnapshot, WeeklyActivity, Workflow
+from twicc.core.models import ArtifactBookmark, ArtifactNetworkDenial, Command, DailyActivity, PinMode, Project, ProjectlessFolder, Session, SessionItem, SessionType, ToolResultLink, UsageSnapshot, WeeklyActivity, Workflow
 from twicc.core.serializers import (
     serialize_artifact_bookmark,
     serialize_network_denial,
@@ -49,12 +49,13 @@ from twicc.core.session_availability import all_unavailable_session_ids, arefuse
 from twicc.core.text_filter import match_text_query
 from twicc.core.ui_messages import ui_error
 from twicc.core.services.project_mutation import clean_project_agent_defaults
+from twicc.core.services.projectless_folders import projectless_directory_message
 from twicc.core.services import question_live_set, timeline_feed, timeline_final_messages
 from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_sidebar_parent_change
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
 from twicc.http_streams import AsyncFileResponse, prepare_download_response
 from twicc.paths import path_to_project_id
-from twicc.projectless import is_projectless
+from twicc.projectless import is_at_or_inside_root, is_projectless, projectless_root
 from twicc.projects import register_project
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.state import ProviderDisabledError, ensure_provider_running
@@ -413,6 +414,9 @@ async def _create_project(request):
     resolved = os.path.realpath(directory)
     if not os.path.isabs(resolved):
         return JsonResponse(ui_error("Directory must be an absolute path", 'backend.projects.directory_absolute'), status=400)
+    if is_at_or_inside_root(resolved):
+        message = projectless_directory_message()
+        return JsonResponse(ui_error(message, message.ui_message["key"]), status=400)
     if not os.path.isdir(resolved):
         # If path exists but is not a directory (e.g. a file), reject outright
         if os.path.exists(resolved):
@@ -843,6 +847,12 @@ async def project_detail(request, project_id):
         except orjson.JSONDecodeError:
             return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
 
+        # The projectless project has a name from the catalogs, no directory and
+        # no archive state: only its agent defaults are editable.
+        projectless = is_projectless(project_id)
+        if projectless and not set(data) <= _PROJECTLESS_EDITABLE_FIELDS:
+            return _projectless_read_only()
+
         # Update allowed fields only
         if "name" in data:
             name = data["name"]
@@ -864,7 +874,7 @@ async def project_detail(request, project_id):
                 return JsonResponse(ui_error("archived must be a boolean", 'backend.request.boolean_required', {'field': 'archived'}), status=400)
             project.archived = archived
 
-        update_fields = ["name", "color", "archived"]
+        update_fields = [] if projectless else ["name", "color", "archived"]
         if "worktree_directory" in data:
             worktree_directory = data["worktree_directory"]
             if worktree_directory is not None:
@@ -931,6 +941,8 @@ async def project_detail(request, project_id):
         except orjson.JSONDecodeError:
             return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
 
+        if "archived" in data and is_projectless(project_id):
+            return _projectless_read_only()
         if "archived" in data:
             archived = data["archived"]
             if not isinstance(archived, bool):
@@ -982,10 +994,15 @@ def _decode_image_data_uri(spec) -> tuple[str, bytes] | None:
     return (mime, raw) if raw else None
 
 
-def _projectless_read_only() -> JsonResponse:
-    """400 for a project-level trust or icon action on the projectless project.
+# The fields ``PUT /api/projects/projectless/`` accepts.
+_PROJECTLESS_EDITABLE_FIELDS = frozenset({"default_provider", "default_agent_settings"})
 
-    Its trust is per session folder, and it has no directory to hold an icon.
+
+def _projectless_read_only() -> JsonResponse:
+    """400 for a project-level action the projectless project does not have.
+
+    Its trust is per session folder, it has no directory to hold an icon, and
+    its name and archive state are fixed: only its agent defaults change.
     """
     return JsonResponse(
         ui_error("Not available for the projectless project", 'backend.projects.projectless_read_only'),
@@ -1122,6 +1139,57 @@ async def project_trust_decide(request, project_id):
     if not result.get("ok"):
         return JsonResponse(ui_error(result.get("error", "decision_failed"), 'backend.projects.trust.failed'), status=400)
     return JsonResponse(_with_ui_message(result))
+
+
+async def projectless_folder_trust(request):
+    """GET/POST /api/projectless/folder-trust/ — the trust decision of a session's folder.
+
+    GET ``?session_id=<id>``; POST ``{session_id, trusted: bool}`` saves a human
+    decision for the folder (every session of the folder uses it). Both answer
+    ``{path, trusted, session_count}``. The provider files are written in the
+    background: a Codex write starts a process. 404 for an unknown session, a
+    session outside the projectless project, or one with no folder. Human-only:
+    no CLI command, RPC route or MCP tool reaches this view.
+    """
+    from twicc.core.services.projectless_folders import folder_session_count, folder_trusted, set_folder_trust
+
+    if request.method == "GET":
+        session_id = request.GET.get("session_id")
+        trusted = None
+    elif request.method == "POST":
+        try:
+            data = orjson.loads(request.body)
+        except orjson.JSONDecodeError:
+            return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+        if not isinstance(data, dict):
+            return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+        session_id = data.get("session_id")
+        trusted = data.get("trusted")
+    else:
+        return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
+
+    row = None
+    if isinstance(session_id, str) and session_id:
+        row = await Session.objects.filter(id=session_id).values_list("project_id", "projectless_folder").afirst()
+    if row is None or not is_projectless(row[0]) or not row[1]:
+        return JsonResponse(ui_error("This session has no session folder", 'backend.sessions.no_session_folder'), status=404)
+    path = row[1]
+
+    if request.method == "POST":
+        if not isinstance(trusted, bool):
+            return JsonResponse(ui_error("trusted must be a boolean", 'backend.request.boolean_required', {'field': 'trusted'}), status=400)
+        try:
+            await set_folder_trust(path, trusted, background=True)
+        except ValueError:
+            return JsonResponse(ui_error("This session has no session folder", 'backend.sessions.no_session_folder'), status=404)
+    else:
+        trusted = await sync_to_async(folder_trusted)(path)
+
+    return JsonResponse({
+        "path": path,
+        "trusted": trusted,
+        "session_count": await sync_to_async(folder_session_count)(path),
+    })
 
 
 async def commands(request, project_id):
@@ -3879,7 +3947,8 @@ async def home_data(request):
     Returns:
         {
             "projects": [ { ...project..., "weekly_activity": [...] }, ... ],
-            "global_weekly_activity": [ { "date": "...", "user_message_count": N, "session_count": N }, ... ]
+            "global_weekly_activity": [ { "date": "...", "user_message_count": N, "session_count": N }, ... ],
+            "projectless": { "trusted_folders": [ "<session folder path>", ... ] }
         }
     """
     from django.db.models import Sum
@@ -3923,9 +3992,15 @@ async def home_data(request):
         activities_by_project.get(None, []), current_monday
     )
 
+    # Only the trusted folders: a folder absent from the list is untrusted.
+    trusted_folders = await sync_to_async(list)(
+        ProjectlessFolder.objects.filter(trusted=True).order_by("path").values_list("path", flat=True)
+    )
+
     return JsonResponse({
         "projects": data,
         "global_weekly_activity": global_activity,
+        "projectless": {"trusted_folders": trusted_folders},
     })
 
 
@@ -4401,8 +4476,9 @@ async def bootstrap(request):
     """GET /api/bootstrap/ - All data needed before the app can mount.
 
     Returns synced settings (with defaults and categories), workspaces,
-    terminal config, message snippets and TTS configs in a single response so the
-    frontend doesn't have to wait for the WebSocket connection.
+    terminal config, message snippets, TTS configs and the projectless root in
+    a single response so the frontend doesn't have to wait for the WebSocket
+    connection.
     """
     from twicc.help_manifest import manifest_to_dict as help_manifest_to_dict
     from twicc.installation import prepare_update_instructions_for_client
@@ -4479,6 +4555,7 @@ async def bootstrap(request):
         "disabledProvidersPresent": disabled_providers_present,
         "disabledProviders": disabled_providers,
         "providerStates": provider_states,
+        "projectless_root": projectless_root(),
     })
 
 

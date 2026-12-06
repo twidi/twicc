@@ -100,6 +100,7 @@ urlpatterns = [
     path("_twicc/artifact-shell/<str:asset>", views.artifact_shell_asset),
     path("_twicc/artifact-theme/<str:asset>", views.artifact_theme_asset),
     path("_twicc/browser-companion.js", views.browser_companion_script),
+    path("api/projectless/folder-trust/", views.projectless_folder_trust),
     path("api/projects/", views.project_list),
     path("api/projects/<str:project_id>/", views.project_detail),
     path("api/projects/<str:project_id>/icon/", views.project_icon_manage),
