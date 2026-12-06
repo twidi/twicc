@@ -111,6 +111,9 @@ def test_workspace_refuses_projectless(no_workspace_broadcast):
     result = asyncio.run(update_workspace_atomic(created.workspace_id, add_projects=[PROJECTLESS_PROJECT_ID]))
     assert not result.success
     assert [(error.field, error.code) for error in result.errors] == [("--add-project", "projectless_project")]
+    result = asyncio.run(update_workspace_atomic(created.workspace_id, remove_projects=[PROJECTLESS_PROJECT_ID]))
+    assert not result.success
+    assert [(error.field, error.code) for error in result.errors] == [("--remove-project", "projectless_project")]
 
     before = get_workspaces_path().read_bytes()
     asyncio.run(auto_add_project_to_workspaces(PROJECTLESS_PROJECT_ID, "/x"))

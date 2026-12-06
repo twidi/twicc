@@ -29,7 +29,11 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder, Session
 from twicc.core.services import projectless_folders as folders
 from twicc.core.services import trust
-from twicc.core.services.project_mutation import create_project_from_payload
+from twicc.core.services.project_mutation import (
+    create_project_from_payload,
+    update_project_agent_settings_from_payload,
+    update_project_from_payload,
+)
 from twicc.core.services.send_message import send_message_to_session_from_payload
 from twicc.core.services.session_creation import create_session_from_payload
 from twicc.core.services.session_move_targets import (
@@ -240,6 +244,34 @@ def test_patch_archive_refused():
     assert Project.objects.get(pk=PROJECTLESS_PROJECT_ID).archived is False
 
 
+@pytest.mark.parametrize("payload", [
+    {"archived": True}, {"name": "Mine"}, {"color": "#ff0000"}, {"default_provider": "codex"},
+])
+def test_drop_request_update_refused(payload):
+    """The server refuses a forged drop request as the CLI does: nothing changes."""
+    ensure_projectless_project_sync()
+
+    result = asyncio.run(update_project_from_payload({"project_id": PROJECTLESS_PROJECT_ID, **payload}))
+
+    assert not result.success
+    assert [(error.field, error.code) for error in result.errors] == [("PROJECT", "projectless_project")]
+    assert result.errors[0].message.ui_message["key"] == "backend.projects.projectless_read_only"
+    project = Project.objects.get(pk=PROJECTLESS_PROJECT_ID)
+    assert (project.name, project.color, project.archived, project.default_provider) == (None, None, False, None)
+
+
+def test_drop_request_settings_refused():
+    ensure_projectless_project_sync()
+
+    result = asyncio.run(update_project_agent_settings_from_payload({
+        "project_id": PROJECTLESS_PROJECT_ID, "provider": "codex", "updates": {"selected_model": "gpt-5"},
+    }))
+
+    assert not result.success
+    assert [(error.field, error.code) for error in result.errors] == [("PROJECT", "projectless_project")]
+    assert Project.objects.get(pk=PROJECTLESS_PROJECT_ID).default_agent_settings in (None, {})
+
+
 # --- payloads -------------------------------------------------------------------
 
 
@@ -397,6 +429,39 @@ def test_root_project_refuses_a_websocket_message(monkeypatch, root_project, roo
     assert errors[0]["message"].ui_message["key"] == "backend.sessions.project_read_only"
     manager.send_to_session.assert_not_awaited()
     service.assert_not_awaited()
+
+
+def test_projectless_session_without_folder_websocket_message(monkeypatch):
+    """A projectless session with no folder answers its own message, not "project not found"."""
+    project = ensure_projectless_project_sync()
+    Session.objects.create(id="pl-no-folder", project=project, provider=Provider.CODEX, file_path="r.jsonl")
+    manager = SimpleNamespace(send_to_session=AsyncMock(), create_session=AsyncMock(), get_agent_info=lambda sid: None)
+    helpers = SimpleNamespace(
+        resolve_agent_settings=lambda settings: settings,
+        enforce_agent_settings_consistency=lambda settings: settings,
+    )
+    monkeypatch.setattr(asgi, "ensure_provider_running", lambda provider: None)
+    monkeypatch.setattr(asgi, "get_provider_helpers", lambda provider: helpers)
+    monkeypatch.setattr(asgi, "get_agent_manager_registry", lambda: SimpleNamespace(get=lambda provider: manager))
+    consumer = WSConsumer()
+    consumer.send_json = AsyncMock()
+    consumer.channel_layer = SimpleNamespace(group_send=AsyncMock())
+
+    async def scenario():
+        await consumer._handle_send_message({
+            "type": "send_message", "session_id": "pl-no-folder", "project_id": PROJECTLESS_PROJECT_ID,
+            "provider": "codex", "text": "hi", "request_id": "req-1",
+        })
+        while asgi._DETACHED_TASKS:
+            await asyncio.gather(*list(asgi._DETACHED_TASKS), return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    frames = [call.args[0] for call in consumer.send_json.await_args_list]
+    errors = [frame for frame in frames if frame.get("type") == "error"]
+    assert [frame["code"] for frame in errors] == ["no_session_folder"]
+    assert errors[0]["message"].ui_message["key"] == "backend.sessions.no_session_folder"
+    manager.send_to_session.assert_not_awaited()
 
 
 def test_root_project_refuses_a_creation(monkeypatch, root_project):

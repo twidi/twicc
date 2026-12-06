@@ -424,12 +424,12 @@ def validate_pattern(pattern: str, *, field: str = "pattern") -> list[WorkspaceM
     return []
 
 
-def _projectless_project_errors(project_ids: list[str]) -> list[WorkspaceMutationError]:
+def _projectless_project_errors(project_ids: list[str], field: str = "--add-project") -> list[WorkspaceMutationError]:
     """Reject the projectless project: it stays outside every workspace."""
     if not any(is_projectless(pid) for pid in project_ids):
         return []
     return [WorkspaceMutationError(
-        "--add-project", "projectless_project",
+        field, "projectless_project",
         ui_message_text("The projectless project cannot belong to a workspace.",
                         'backend.workspaces.projectless_project'),
     )]
@@ -707,6 +707,7 @@ async def update_workspace_atomic(
             for p in add_patterns:
                 errors.extend(validate_pattern(p, field="--add-pattern"))
             errors.extend(_projectless_project_errors(add_projects))
+            errors.extend(_projectless_project_errors(remove_projects, "--remove-project"))
             if errors:
                 return WorkspaceMutationResult(False, workspace_id, None, errors)
 

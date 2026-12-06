@@ -45,7 +45,7 @@ from twicc.core.models import Project
 from twicc.core.services.session_move_targets import MoveProjectRegistrations, MoveTargetError, visible_move_source
 from twicc.core.services.projectless_folders import projectless_directory_message
 from twicc.paths import path_to_project_id
-from twicc.projectless import is_at_or_inside_root
+from twicc.projectless import is_at_or_inside_root, is_projectless
 from twicc.projects import (
     ProjectMutationError,
     ProjectMutationResult,
@@ -84,6 +84,22 @@ async def register_move_destination(
     project = await sync_to_async(_register_move_destination)(session_id, source, directory, name, color)
     await announce_registered_project(project, True, False)
     return project, True
+
+
+def _projectless_project_result(project_id: str) -> ProjectMutationResult | None:
+    """Refuse a change of the projectless project, as the CLI does.
+
+    A forged or version-skewed caller must not rename, recolor, archive or
+    otherwise change it. A human edits its agent defaults in the TwiCC
+    settings (HTTP ``PUT``), never through a drop request.
+    """
+    if not is_projectless(project_id):
+        return None
+    return ProjectMutationResult(False, project_id, None, [
+        ProjectMutationError("PROJECT", "projectless_project", ui_message_text(
+            "Not available for the projectless project", 'backend.projects.projectless_read_only',
+        )),
+    ])
 
 
 def _invalid_payload_result(field: str, message: str) -> ProjectMutationResult:
@@ -348,6 +364,8 @@ async def update_project_from_payload(payload: dict) -> ProjectMutationResult:
     if not isinstance(project_id, str) or not project_id:
         return _invalid_payload_result("project_id",
                                        "project_id must be a non-empty string.")
+    if (refused := _projectless_project_result(project_id)) is not None:
+        return refused
 
     new_name = payload.get("name")
     if new_name is not None and not isinstance(new_name, str):
@@ -494,6 +512,8 @@ async def update_project_agent_settings_from_payload(payload: dict) -> ProjectMu
     if not isinstance(project_id, str) or not project_id:
         return _invalid_payload_result("project_id",
                                        "project_id must be a non-empty string.")
+    if (refused := _projectless_project_result(project_id)) is not None:
+        return refused
 
     provider = payload.get("provider")
     if not isinstance(provider, str) or not provider:

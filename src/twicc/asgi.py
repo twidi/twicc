@@ -1469,6 +1469,13 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         new_projectless = not exists and is_projectless(project_id)
         if exists and is_projectless(project_id):
             cwd = await get_session_projectless_folder(session_id)
+            if not cwd:
+                logger.warning("send_message: projectless session %s has no session folder", session_id)
+                await send_error(
+                    ui_message_text("This session has no session folder", 'backend.sessions.no_session_folder'),
+                    code="no_session_folder",
+                )
+                return
         elif new_projectless:
             cwd = None
         else:
