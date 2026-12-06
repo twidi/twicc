@@ -359,7 +359,9 @@ LOGGING = {
     },
     "handlers": {
         "file": {
-            "class": "logging.FileHandler",
+            # A ``FileHandler`` that does not fail a sandboxed CLI command on a
+            # read-only data dir (see the class).
+            "class": "twicc.logging_handlers.BackendLogFileHandler",
             "filename": str(get_backend_log_path()),
             "formatter": "standard",
             "encoding": "utf-8",
