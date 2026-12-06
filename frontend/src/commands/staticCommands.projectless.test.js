@@ -24,7 +24,7 @@ function whenGuard(id) {
 }
 
 function functionBody(name) {
-    const start = source.indexOf(`    function ${name}(`)
+    const start = source.search(new RegExp(`\\n    (?:async )?function ${name}\\(`))
     assert.notEqual(start, -1, `${name} is missing`)
     return source.slice(start, source.indexOf('\n    }', start))
 }
@@ -50,6 +50,32 @@ test('nav.project and create.session-in add one explicit projectless row', () =>
         assert.match(commandBlock(id), /projectlessPickerEntry\(/, id)
     }
     assert.match(functionBody('projectlessPickerEntry'), /PROJECTLESS_PROJECT_ID/)
+})
+
+test('the projectless row names the group to go to it, one session to create one', () => {
+    // nav.project goes to the group page: "Projectless sessions".
+    assert.match(commandBlock('nav.project'), /activityMap,\s*'project\.projectless\.sessions',\s*\)/)
+    // create.session-in creates one session: "Projectless session".
+    assert.match(commandBlock('create.session-in'),
+        /projectlessPickerEntry\(createIn\(PROJECTLESS_PROJECT_ID\), activityMap, 'project\.projectless\.session'\)/)
+    assert.match(functionBody('projectlessPickerEntry'), /label: i18n\.global\.t\(labelKey\)/)
+})
+
+test('create.session-projectless creates a projectless draft from anywhere', () => {
+    const block = commandBlock('create.session-projectless')
+    assert.match(block, /labelKey: 'navigation\.commands\.newProjectlessSession'/)
+    assert.match(block, /category: 'creation'/)
+    assert.match(block, /action: \(\) => createSessionIn\(PROJECTLESS_PROJECT_ID\)/)
+    // Always available: no route-project condition.
+    assert.doesNotMatch(block, /when:/)
+    // No keyboard shortcut.
+    assert.doesNotMatch(block, /shortcut/i)
+    // The same creation path as create.session-in: trust gate, draft, route in the current frame.
+    const create = functionBody('createSessionIn')
+    assert.match(create, /const gate = await ensureProjectTrust\(projectId\)\s*if \(!gate\) return/)
+    assert.match(create, /data\.createDraftSession\(projectId, gate\.state\)/)
+    assert.match(create, /router\.push\(sessionRouteLocation\(\{ id: sessionId, project_id: projectId \}, route\)\)/)
+    assert.match(commandBlock('create.session-in'), /const createIn = projectId => \(\) => createSessionIn\(projectId\)/)
 })
 
 test('the session creation pickers use sessionTargetProjects', () => {

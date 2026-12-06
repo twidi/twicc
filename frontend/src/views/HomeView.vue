@@ -10,6 +10,7 @@ import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import ProjectList from '../components/project/ProjectList.vue'
+import ProjectlessHomeSection from '../components/project/ProjectlessHomeSection.vue'
 import WorkspaceList from '../components/workspace/WorkspaceList.vue'
 import FetchErrorPanel from '../components/ui/FetchErrorPanel.vue'
 import SidebarRail from '../components/sidebar/SidebarRail.vue'
@@ -186,6 +187,10 @@ onBeforeUnmount(() => {
 
                 <!-- Normal content -->
                 <template v-else>
+                    <!-- Projectless sessions: their own block, before the workspaces,
+                         once the projectless project holds a session -->
+                    <ProjectlessHomeSection @select="handleProjectSelect" />
+
                     <!-- Workspaces section -->
                     <WorkspaceList
                         @select="handleWorkspaceSelect"

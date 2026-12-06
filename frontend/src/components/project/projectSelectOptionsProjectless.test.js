@@ -18,8 +18,10 @@ const PROJECTLESS_ICON_SRC = 'test:projectless-icon'
 
 const { descriptor } = parse(readFileSync(new URL('./ProjectSelectOptions.vue', import.meta.url), 'utf8'))
 const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, archived: false, stale: false, ...fields })
+// The option names the group of the projectless sessions: the long name.
 const names = { [PROJECTLESS_PROJECT_ID]: 'Projectless' }
-const store = { getProjectDisplayName: id => names[id] ?? id }
+const groupNames = { [PROJECTLESS_PROJECT_ID]: 'Projectless sessions' }
+const store = { getProjectDisplayName: id => names[id] ?? id, getProjectGroupName: id => groupNames[id] ?? names[id] ?? id }
 
 function setup(props) {
     const bindings = [...descriptor.scriptSetup.content.matchAll(/^(?:const|function) (\w+)/gm)].map(match => match[1])
@@ -59,10 +61,10 @@ test('without the prop the options list only the given projects', async () => {
     assert.deepEqual(values, ['alpha', 'beta', 'tree'])
 })
 
-test('with the prop the first option is the projectless project, with its name as label', async () => {
+test('with the prop the first option is the projectless project, with its group name as label', async () => {
     const { values, html } = await optionValues(baseProps({ includeProjectless: true }))
     assert.deepEqual(values, [PROJECTLESS_PROJECT_ID, 'alpha', 'beta', 'tree'])
-    assert.match(html, new RegExp(`<wa-option[^>]*value="${PROJECTLESS_PROJECT_ID}"[^>]*label="Projectless"|<wa-option[^>]*label="Projectless"[^>]*value="${PROJECTLESS_PROJECT_ID}"`))
+    assert.match(html, new RegExp(`<wa-option[^>]*value="${PROJECTLESS_PROJECT_ID}"[^>]*label="Projectless sessions"|<wa-option[^>]*label="Projectless sessions"[^>]*value="${PROJECTLESS_PROJECT_ID}"`))
 })
 
 test('the projectless option comes before a workspace priority section', async () => {

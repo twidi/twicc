@@ -414,17 +414,19 @@ test('move menu adds one leading divider with only a tree section and none with 
     }
 })
 
-test('new-session mode offers a projectless row right after New project', async context => {
+test('new-session mode offers a projectless row first, then a divider, then New project', async context => {
     const { app, group } = await renderPicker({ projects: [project('plain')] })
     context.after(() => app.unmount())
     const menu = group.querySelector('wa-dropdown')
     const elements = menu.children.filter(element => element.kind === 'element').slice(1)
-    assert.deepEqual(elements.slice(0, 2).map(row => row.props.value), ['__new_project__', PROJECTLESS_PROJECT_ID])
+    assert.equal(elements[0].props.value, PROJECTLESS_PROJECT_ID)
+    assert.equal(elements[1].tagName, 'WA-DIVIDER')
+    assert.equal(elements[2].props.value, '__new_project__')
     assert.equal(elements.filter(row => row.props.value === PROJECTLESS_PROJECT_ID).length, 1)
-    const label = elements[1].children.find(child => child.kind === 'element')
+    const label = elements[0].children.find(child => child.kind === 'element')
     const mark = label.children.find(child => child.kind === 'element')
     assert.equal(mark.props.iconUrl, PROJECTLESS_ICON_SRC)
-    assert.ok(label.children.some(child => child.kind === 'text' && child.text.trim() === 'Projectless'))
+    assert.ok(label.children.some(child => child.kind === 'text' && child.text.trim() === 'Projectless session'))
 })
 
 test('move mode never offers the projectless row', async context => {

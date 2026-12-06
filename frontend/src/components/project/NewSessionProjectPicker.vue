@@ -212,17 +212,20 @@ function focusWorktreeAction(event) {
     >
         <slot name="trigger" />
         <template v-if="menuMounted">
+            <!-- Projectless: the first row, in its own group. Each pick creates
+                 a new session folder. Never a move destination. -->
+            <template v-if="!isMove">
+                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID" class="project-picker-row">
+                    <span class="projectless-picker-label">
+                        <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                        {{ $t('project.projectless.session') }}
+                    </span>
+                </wa-dropdown-item>
+                <wa-divider></wa-divider>
+            </template>
             <wa-dropdown-item value="__new_project__">
                 <wa-icon slot="icon" name="plus"></wa-icon>
                 {{ $t('project.actions.create') }}
-            </wa-dropdown-item>
-            <!-- Projectless: the first project row. Each pick creates a new
-                 session folder. Never a move destination. -->
-            <wa-dropdown-item v-if="!isMove" :value="PROJECTLESS_PROJECT_ID" class="project-picker-row">
-                <span class="projectless-picker-label">
-                    <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
-                    {{ $t('project.projectless.name') }}
-                </span>
             </wa-dropdown-item>
 
             <template v-for="section in sections" :key="section.key">

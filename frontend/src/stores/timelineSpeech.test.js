@@ -74,6 +74,7 @@ function setup(finalOnly = false) {
         getSession(id) { return this.sessions[id] },
         getProjectScopeIds(id) { return this.projects[id] ? [id] : [] },
         getProjectDisplayName(id) { return this.projects[id]?.name ?? id },
+        getProjectGroupName(id) { return this.getProjectDisplayName(id) },
         getMainRepoProjectId(id) { return this.projects[id]?.worktree_of || id },
     })
     const workspaces = reactive({

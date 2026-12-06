@@ -445,10 +445,27 @@ export function initStaticCommands(router) {
 
     /** The explicit projectless row of a palette picker, with its symbol and
      *  aggregated activity. The store row may still be missing before the home
-     *  data loads: the id alone is enough to build the row. */
-    function projectlessPickerEntry(action, activityMap) {
+     *  data loads: the id alone is enough to build the row. `labelKey` names the
+     *  row: the group ("Projectless sessions") to go to it, one session
+     *  ("Projectless session") to create one. */
+    function projectlessPickerEntry(action, activityMap, labelKey) {
         const project = data.projectlessProject ?? { id: PROJECTLESS_PROJECT_ID }
-        return toProjectItem(project, action, aggregateProjectActivity(activityMap, data, PROJECTLESS_PROJECT_ID))
+        return {
+            ...toProjectItem(project, action, aggregateProjectActivity(activityMap, data, PROJECTLESS_PROJECT_ID)),
+            label: i18n.global.t(labelKey),
+        }
+    }
+
+    /** Create a draft in `projectId` behind the trust gate, and open it in the
+     *  current frame: the draft lives in project `projectId` (data), but the URL
+     *  keeps the current project filter and workspace so the sidebar does not
+     *  switch. The SessionView derives the draft's real project from
+     *  session.project_id. */
+    async function createSessionIn(projectId) {
+        const gate = await ensureProjectTrust(projectId)
+        if (!gate) return
+        const sessionId = data.createDraftSession(projectId, gate.state)
+        router.push(sessionRouteLocation({ id: sessionId, project_id: projectId }, route))
     }
 
     /** Action-time verifier for the "New Session in New Worktree" command. The
@@ -570,6 +587,7 @@ export function initStaticCommands(router) {
                     projectlessPickerEntry(
                         () => router.push({ name: 'project', params: { projectId: PROJECTLESS_PROJECT_ID } }),
                         activityMap,
+                        'project.projectless.sessions',
                     ),
                     ...pickerEntries().map(p => toPickerItem(p,
                         () => router.push({ name: 'project', params: { projectId: p.id } }),
@@ -1092,25 +1110,25 @@ export function initStaticCommands(router) {
             },
         },
         {
+            // A new projectless session, from anywhere: the same path as the
+            // projectless row of the New session menu (trust from the
+            // "Trust new projectless sessions" setting, see ensureProjectTrust).
+            id: 'create.session-projectless',
+            labelKey: 'navigation.commands.newProjectlessSession',
+            icon: 'plus',
+            category: 'creation',
+            action: () => createSessionIn(PROJECTLESS_PROJECT_ID),
+        },
+        {
             id: 'create.session-in',
             labelKey: 'navigation.commands.newSession',
             icon: 'square-plus',
             category: 'creation',
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
-                const createIn = projectId => async () => {
-                    const gate = await ensureProjectTrust(projectId)
-                    if (!gate) return
-                    const sessionId = data.createDraftSession(projectId, gate.state)
-                    // Preserve the current frame: the draft lives in project
-                    // `projectId` (data), but the URL keeps the current project
-                    // filter and workspace so the sidebar does not switch. The
-                    // SessionView derives the draft's real project from
-                    // session.project_id.
-                    router.push(sessionRouteLocation({ id: sessionId, project_id: projectId }, route))
-                }
+                const createIn = projectId => () => createSessionIn(projectId)
                 return [
-                    projectlessPickerEntry(createIn(PROJECTLESS_PROJECT_ID), activityMap),
+                    projectlessPickerEntry(createIn(PROJECTLESS_PROJECT_ID), activityMap, 'project.projectless.session'),
                     ...sessionTargetProjects(pickerEntries()).map(p => toPickerItem(p, createIn(p.id),
                         aggregateProjectActivity(activityMap, data, p.id))),
                 ]

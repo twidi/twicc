@@ -227,7 +227,7 @@ const items = computed(() => {
             </template>
             <template v-else>
                 <wa-icon v-if="item.isUp" name="arrow-up" auto-width class="nav-up-icon"></wa-icon>
-                <ProjectBadge :project-id="item.id" :hide-parent="!!item.hideParent" use-directory-for-unnamed gap="var(--wa-space-2xs)" />
+                <ProjectBadge :project-id="item.id" :hide-parent="!!item.hideParent" use-directory-for-unnamed group gap="var(--wa-space-2xs)" />
             </template>
 
             <template v-if="item.projectIds">

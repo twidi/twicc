@@ -1780,7 +1780,17 @@ export const useDataStore = defineStore('data', {
             // Cache it
             state.localState.projectDisplayNames[projectId] = displayName
             return displayName
-        }
+        },
+
+        // Name of a project where the label names the GROUP of its sessions (a page,
+        // a filter option, a navigation row). Only the projectless project differs:
+        // "Projectless sessions" here, the short "Projectless" of getProjectDisplayName
+        // where the label is an attribute of one session.
+        getProjectGroupName() {
+            return (projectId) => isProjectlessProjectId(projectId)
+                ? i18n.global.t('project.projectless.sessions')
+                : this.getProjectDisplayName(projectId)
+        },
     },
 
     actions: {

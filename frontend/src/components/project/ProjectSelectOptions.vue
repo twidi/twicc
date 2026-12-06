@@ -119,12 +119,12 @@ const hasProjectOptions = computed(() => props.projects.length > 0)
     <template v-if="includeProjectless">
         <wa-option
             :value="PROJECTLESS_PROJECT_ID"
-            :label="store.getProjectDisplayName(PROJECTLESS_PROJECT_ID)"
+            :label="store.getProjectGroupName(PROJECTLESS_PROJECT_ID)"
         >
             <span class="project-option">
                 <span class="projectless-option-name">
                     <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
-                    {{ store.getProjectDisplayName(PROJECTLESS_PROJECT_ID) }}
+                    {{ store.getProjectGroupName(PROJECTLESS_PROJECT_ID) }}
                 </span>
                 <span class="project-option-indicators">
                     <AggregatedProcessIndicator v-if="showProcessIndicator" :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />

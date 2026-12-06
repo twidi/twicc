@@ -99,7 +99,7 @@ function handleMenuSelect(event) {
         <div class="project-info">
             <div class="project-title-row">
                 <slot name="title-prefix"></slot>
-                <ProjectBadge :project-id="project.id" class="project-title" />
+                <ProjectBadge :project-id="project.id" group class="project-title" />
                 <CodeCommentsIndicator :project-ids="[project.id]" />
                 <AggregatedProcessIndicator :project-ids="[project.id]" size="small" />
                 <wa-tag v-if="project.archived" variant="neutral" size="small" class="archived-tag">{{ $t('common.status.archived') }}</wa-tag>

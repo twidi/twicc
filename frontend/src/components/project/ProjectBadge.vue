@@ -72,6 +72,14 @@ const props = defineProps({
         type: Boolean,
         default: false,
     },
+    // The badge names the GROUP of the project's sessions (a page title, a
+    // navigation row, a filter option), not one session's project. Only the
+    // projectless project reads differently: "Projectless sessions" instead of
+    // "Projectless" (see getProjectGroupName).
+    group: {
+        type: Boolean,
+        default: false,
+    },
     // Opt-in: mark the badge when the project's working directory is gone.
     // Deliberately NOT the default — the badge appears in dozens of places and
     // the mark would become noise. Only the sidebar project selector turns it
@@ -108,7 +116,7 @@ const displayName = computed(() => {
     if (props.useDirectoryForUnnamed && !isProjectless.value && project.value && !project.value.name) {
         return project.value.directory || store.getProjectDisplayName(props.projectId)
     }
-    return store.getProjectDisplayName(props.projectId)
+    return props.group ? store.getProjectGroupName(props.projectId) : store.getProjectDisplayName(props.projectId)
 })
 // For unnamed projects (shown with just their final folder name), reveal the
 // full directory path on hover. Suppressed when the displayed name already is
