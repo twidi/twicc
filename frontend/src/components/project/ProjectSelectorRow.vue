@@ -1,16 +1,18 @@
 <script setup>
 // ProjectSelectorRow.vue — one project entry in the sidebar project selector
-// dropdown. Single source of truth for a project line: the selection check, the
-// project badge (color dot + name) and the end-of-line state indicators
+// dropdown. Single source of truth for a project line: the project mark (in the
+// icon column), the project name and the end-of-line state indicators
 // (code comments + aggregated process/unread). Used for both normal projects
 // and worktree entries — a worktree is simply the same row at a deeper `depth`,
 // with `hideParent` (it is listed under its main repository). Keeping a single
 // row component guarantees worktrees stay in lockstep with normal projects for
 // every state indicator.
-import { computed, inject } from 'vue'
+import { computed, inject, toRef } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { isProjectlessProjectId } from '../../utils/projectless'
+import { useProjectMark } from '../../composables/useProjectMark'
 import ProjectBadge from './ProjectBadge.vue'
+import ProjectMark from './ProjectMark.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
 
@@ -18,7 +20,7 @@ const props = defineProps({
     projectId: { type: String, required: true },
     // Indent level (0 = flush). paddingLeft = depth * 12px, matching the tree.
     depth: { type: Number, default: 0 },
-    // Currently selected project id (drives the leading check mark).
+    // Currently selected project id (drives the selected-row background).
     currentProjectId: { type: String, default: null },
     isAllProjectsMode: { type: Boolean, default: false },
     // Forwarded to ProjectBadge: a worktree listed under its main repository
@@ -35,7 +37,8 @@ const openProjectEditDialog = inject('openProjectEditDialog', null)
 const createSessionInProject = inject('createSessionInProject', null)
 const openProjectMissingDirectoryDialog = inject('openProjectMissingDirectoryDialog', null)
 
-const project = computed(() => store.getProject(props.projectId))
+const { project, iconUrl, dotColor } = useProjectMark(toRef(props, 'projectId'))
+const isCurrent = computed(() => !props.isAllProjectsMode && props.currentProjectId === props.projectId)
 const isArchived = computed(() => !!project.value?.archived)
 // Stale projects/worktrees have a gone directory — no session can be created
 // there, so the "New session" entry stays disabled-looking but live, and
@@ -70,14 +73,16 @@ function onRowMenuSelect(event) {
 </script>
 
 <template>
-    <wa-dropdown-item :value="projectId" :class="{ 'selector-row-archived': isArchived }">
-        <wa-icon slot="icon" name="check" :style="{ visibility: !isAllProjectsMode && currentProjectId === projectId ? 'visible' : 'hidden' }"></wa-icon>
-        <span class="selector-item-content" :style="depth ? { paddingLeft: `${depth * 12}px` } : null">
+    <wa-dropdown-item :value="projectId" :class="{ 'selector-row-archived': isArchived, 'selector-row-current': isCurrent }">
+        <!-- The mark fills the leading icon column; the tree indent goes before
+             it, so a deeper row shifts as a whole. -->
+        <ProjectMark slot="icon" :icon-url="iconUrl" :color="dotColor" :style="depth ? { marginInlineStart: `${depth * 12}px` } : null" />
+        <span class="selector-item-content">
             <!-- flag-missing-directory: the selector is the only list where a
                  gone directory is otherwise invisible. The mark is enough here —
                  selecting the row leads to the project home, which spells it
                  out. -->
-            <ProjectBadge :project-id="projectId" :hide-parent="hideParent" flag-missing-directory />
+            <ProjectBadge :project-id="projectId" :hide-parent="hideParent" :dot="false" flag-missing-directory />
             <span class="selector-item-indicators">
                 <CodeCommentsIndicator :project-ids="[projectId]" />
                 <AggregatedProcessIndicator :project-ids="[projectId]" size="small" />

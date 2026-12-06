@@ -1877,17 +1877,13 @@ function openPeerInbox() {
                         <template v-if="selectorMenuMounted">
                             <!-- When no workspace is active -->
                             <template v-if="!activeWorkspaceId">
-                                <wa-dropdown-item :value="ALL_PROJECTS_ID">
-                                    <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
+                                <wa-dropdown-item :value="ALL_PROJECTS_ID" :class="{ 'selector-row-current': isAllProjectsMode }">
                                     {{ $t('project.selector.allProjects') }}
                                 </wa-dropdown-item>
-                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID">
-                                    <wa-icon slot="icon" name="check" :style="{ visibility: isProjectlessSelected ? 'visible' : 'hidden' }"></wa-icon>
+                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID" :class="{ 'selector-row-current': isProjectlessSelected }">
+                                    <ProjectMark slot="icon" :icon-url="PROJECTLESS_ICON_SRC" />
                                     <span class="selector-item-content">
-                                        <span class="projectless-selector-label">
-                                            <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
-                                            {{ $t('project.projectless.sessions') }}
-                                        </span>
+                                        {{ $t('project.projectless.sessions') }}
                                         <span class="selector-item-indicators">
                                             <AggregatedProcessIndicator :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />
                                         </span>
@@ -1897,7 +1893,6 @@ function openPeerInbox() {
                                 <wa-divider></wa-divider>
                                 <template v-if="workspacesStore.getSelectableWorkspaces.length">
                                     <wa-dropdown-item disabled class="section-header-item">
-                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                         {{ $t('common.entities.workspaces') }}
                                     </wa-dropdown-item>
                                     <wa-dropdown-item
@@ -1962,7 +1957,6 @@ function openPeerInbox() {
                                         disabled
                                         class="tree-folder-dropdown-item"
                                     >
-                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                         <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
                                             {{ item.segment }}
                                         </span>
@@ -1984,16 +1978,12 @@ function openPeerInbox() {
                             <!-- When a workspace is active -->
                             <template v-else>
                                 <wa-dropdown-item :value="ALL_PROJECTS_ID">
-                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                     {{ $t('project.selector.allProjects') }}
                                 </wa-dropdown-item>
-                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID">
-                                    <wa-icon slot="icon" name="check" :style="{ visibility: isProjectlessSelected ? 'visible' : 'hidden' }"></wa-icon>
+                                <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID" :class="{ 'selector-row-current': isProjectlessSelected }">
+                                    <ProjectMark slot="icon" :icon-url="PROJECTLESS_ICON_SRC" />
                                     <span class="selector-item-content">
-                                        <span class="projectless-selector-label">
-                                            <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
-                                            {{ $t('project.projectless.sessions') }}
-                                        </span>
+                                        {{ $t('project.projectless.sessions') }}
                                         <span class="selector-item-indicators">
                                             <AggregatedProcessIndicator :project-ids="[PROJECTLESS_PROJECT_ID]" size="small" />
                                         </span>
@@ -2002,16 +1992,15 @@ function openPeerInbox() {
 
                                 <wa-divider></wa-divider>
                                 <wa-dropdown-item disabled class="section-header-item">
-                                    <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                     {{ $t('common.entities.workspaces') }}
                                 </wa-dropdown-item>
                                 <wa-dropdown-item
                                     v-for="ws in workspacesStore.getSelectableWorkspaces"
                                     :key="ws.id"
                                     :value="'workspace:' + ws.id"
-                                    :class="{ 'selector-row-archived': ws.archived }"
+                                    :class="{ 'selector-row-archived': ws.archived, 'selector-row-current': ws.id === activeWorkspaceId }"
                                 >
-                                    <wa-icon slot="icon" :name="ws.id === activeWorkspaceId ? 'check' : 'layer-group'" :style="ws.id !== activeWorkspaceId && ws.color ? { color: ws.color } : null"></wa-icon>
+                                    <wa-icon slot="icon" name="layer-group" :style="ws.color ? { color: ws.color } : null"></wa-icon>
                                     <span class="selector-item-content">
                                         {{ ws.name }}
                                         <span class="selector-item-indicators">
@@ -2050,8 +2039,7 @@ function openPeerInbox() {
                                     <wa-icon slot="icon" name="layer-group" :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon>
                                     {{ $t('project.picker.workspaceProjects', { workspace: activeWorkspace?.name }) }}
                                 </wa-dropdown-item>
-                                <wa-dropdown-item value="ws-all">
-                                    <wa-icon slot="icon" name="check" :style="{ visibility: isAllProjectsMode ? 'visible' : 'hidden' }"></wa-icon>
+                                <wa-dropdown-item value="ws-all" :class="{ 'selector-row-current': isAllProjectsMode }">
                                     {{ $t('session.pin.allProjects') }}
                                 </wa-dropdown-item>
                                 <template v-for="pid in workspaceSelectorProjectIds" :key="pid">
@@ -2070,7 +2058,6 @@ function openPeerInbox() {
                                 <template v-if="otherNamedProjects.length || otherFlatTree.length">
                                     <wa-divider></wa-divider>
                                     <wa-dropdown-item disabled class="section-header-item">
-                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                         {{ $t('project.list.otherSection') }}
                                     </wa-dropdown-item>
                                 </template>
@@ -2094,7 +2081,6 @@ function openPeerInbox() {
                                         disabled
                                         class="tree-folder-dropdown-item"
                                     >
-                                        <wa-icon slot="icon" name="check" style="visibility: hidden;"></wa-icon>
                                         <span class="tree-folder-label" :title="item.path" :style="{ paddingLeft: `${item.depth * 12}px` }">
                                             {{ item.segment }}
                                         </span>
@@ -2769,6 +2755,21 @@ function openPeerInbox() {
     padding-inline-end: var(--selector-row-padding-inline-end);
 }
 
+/* Icon column of the selector rows. A project mark (ProjectMark) is already
+   --wa-space-m wide; Font Awesome icons (workspace, gear, worktrees) get the same
+   width so every name lines up. Rows without a visual (all projects, section
+   headers, folders) have no icon slot and start at the column's left edge. */
+.project-selector > :deep(wa-dropdown-item > wa-icon[slot="icon"]) {
+    width: var(--wa-space-m);
+    justify-content: center;
+}
+
+/* Current selection: the existing selected-row fill of the sidebar lists
+   (light/dark aware, see styles/sidebar-rows.css). Kept on hover too. */
+.project-selector :deep(.selector-row-current) {
+    background-color: var(--sidebar-row-selected-fill);
+}
+
 /* Archived workspace rows: dimmed so they read as de-emphasized vs active ones
    when "show archived workspaces" surfaces them (matches ProjectSelectorRow's
    archived project rows). */
@@ -2786,13 +2787,6 @@ function openPeerInbox() {
        gap) so the indicators stay put and aligned with the worktree-header
        spacer. */
     padding-inline-end: calc(var(--selector-row-action-size, 1.5rem) + var(--wa-space-xs));
-}
-
-.projectless-selector-label {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    min-width: 0;
 }
 
 .selector-item-indicators {
