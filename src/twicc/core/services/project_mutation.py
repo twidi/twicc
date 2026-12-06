@@ -236,8 +236,10 @@ async def create_project_from_payload(payload: dict) -> ProjectMutationResult:
     # Resolve to a realpath and check absoluteness — the project id is
     # derived from this, so any non-canonical input would silently mint
     # a duplicate id.
+    # Check the raw input: realpath() would resolve a relative path against the
+    # server's working directory and always return an absolute one.
     resolved = await asyncio.to_thread(os.path.realpath, directory)
-    if not os.path.isabs(resolved):
+    if not os.path.isabs(directory):
         return ProjectMutationResult(False, None, None, [
             ProjectMutationError("DIRECTORY", "invalid_directory",
                                   f"Directory must be an absolute path (got {directory!r})."),

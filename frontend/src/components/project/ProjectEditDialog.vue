@@ -86,6 +86,28 @@ const localTrustPropagation = ref(false)
 const isSaving = ref(false)
 const errorMessage = ref('')
 const directoryNotFound = ref(false)
+// Directory submitted when the backend answered "not found": shown in the
+// create confirmation so the user sees which directory will be created.
+const notFoundDirectory = ref('')
+
+// The user's home directory, only used to build the directory placeholder.
+const homeDir = ref('')
+async function loadHomeDir() {
+    if (homeDir.value) return
+    try {
+        const res = await apiFetch('/api/home-directory/')
+        if (res.ok) homeDir.value = (await res.json()).path || ''
+    } catch { /* the placeholder falls back to a generic path */ }
+}
+const directoryPlaceholder = computed(
+    () => `${(homeDir.value || '').replace(/\/+$/, '')}/path/to/your/project`
+)
+
+// Absolute: POSIX root or Windows drive. Relative paths would be resolved
+// against the server's working directory, which the user cannot see.
+function isAbsolutePath(path) {
+    return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)
+}
 
 // Workspace membership (buffered until Save).
 // `selectedWorkspaceIds` is the working selection; `initialWorkspaceIds` is the
@@ -339,6 +361,7 @@ function open() {
     scanError.value = ''
     resetRecheck()
     if (isCreateMode.value) {
+        loadHomeDir()
         isSaving.value = false
         localDirectory.value = ''
         localName.value = ''
@@ -647,6 +670,7 @@ async function submitCreate({ createDirectory = false } = {}) {
         const data = await response.json()
         if (!isCurrent()) return
         if (data.code === 'directory_not_found') {
+            notFoundDirectory.value = trimmedDirectory
             directoryNotFound.value = true
             errorMessage.value = ''
         } else {
@@ -716,6 +740,10 @@ async function handleSave() {
         const trimmedDirectory = localDirectory.value.trim()
         if (!trimmedDirectory) {
             errorMessage.value = localUiMessage('project.edit.errors.directoryRequired')
+            return
+        }
+        if (!isAbsolutePath(trimmedDirectory)) {
+            errorMessage.value = localUiMessage('project.edit.errors.directoryNotAbsolute')
             return
         }
 
@@ -892,7 +920,7 @@ defineExpose({
                                         ref="directoryInputRef"
                                         :value.prop="localDirectory"
                                         @input="onDirectoryInput"
-                                        placeholder="/path/to/your/project"
+                                        :placeholder="directoryPlaceholder"
                                         class="directory-input"
                                     ></wa-input>
                                     <!-- eslint-enable @intlify/vue-i18n/no-raw-text -->
@@ -1163,7 +1191,7 @@ defineExpose({
                 <!-- Callouts live outside the tabs so they stay visible on either tab -->
                 <wa-callout v-if="directoryNotFound" variant="warning" size="small" class="directory-not-found-callout">
                     <div class="directory-not-found-content">
-                        <span>{{ $t('project.edit.directory.createConfirmation') }}</span>
+                        <span>{{ $t('project.edit.directory.createConfirmation', { path: notFoundDirectory }) }}</span>
                         <div class="directory-not-found-actions">
                             <wa-button size="small" variant="brand" :disabled="isSaving" @click="submitCreate({ createDirectory: true })">
                                 {{ $t('project.edit.directory.create') }}
