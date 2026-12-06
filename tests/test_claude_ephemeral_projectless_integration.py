@@ -4,8 +4,8 @@ Real bundled CLI through the SDK path TwiCC uses (``ClaudeCodeAgentManager.creat
 with ``ephemeral=True``), a local model endpoint and temporary homes: no account, no
 remote call. Opt in with ``TWICC_CLAUDE_INTEGRATION=1``.
 
-TwiCC writes nothing for the folder here: ``_prepare_session_folder`` and
-``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
+The shared driver is :mod:`tests.ephemeral_projectless_helpers`. TwiCC writes nothing for the
+folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
 ``projects["<folder>"]`` entry in the Claude global config. The agent reads the global setting
 ``projectlessTrustByDefault`` for its trust clamp. Each case runs twice: without and with a
 trust entry for its folder, and the two outcomes must be equal.
@@ -33,28 +33,31 @@ in its later tasks: auto-memory off for a run in a temporary folder, the run's o
 leftover: it stays.
 """
 
-import asyncio
 import os
 import re
-import threading
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 import orjson
 import pytest
-from asgiref.sync import sync_to_async
 from claude_agent_sdk import PermissionResultAllow
 
+from tests.ephemeral_projectless_helpers import (
+    CHILD_MARKER,
+    FILE_CONTENT,
+    PARENT_MARKER,
+    Outcome,
+    patch_folder_hooks,
+    run_both,
+    serve_model,
+    trust_cases,
+)
 from twicc import provider_homes
 from twicc.agent import AgentState
-from twicc.agent.base_manager import BaseAgentManager
-from twicc.core.services import projectless_folders
 from twicc.paths import CLAUDE_FOLDER_NAME_MAX, claude_folder_stem
-from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.providers.claude_code.constants import UNTRUSTED_PERMISSION_MODES
-from twicc.providers.helpers import AgentSettings
 
 pytestmark = [
     pytest.mark.skipif(
@@ -62,10 +65,6 @@ pytestmark = [
     ),
     pytest.mark.django_db(transaction=True),
 ]
-
-PARENT_MARKER = "PARENT_MARKER"
-CHILD_MARKER = "CHILD_MARKER"
-FILE_CONTENT = "WRITTEN_BY_THE_RUN"
 
 # The leftovers of a run without a trust entry, as :func:`_leftovers` describes them.
 TOOL_LEFTOVERS = [
@@ -87,19 +86,7 @@ SUBAGENT_LEFTOVERS = [
     ),
 ]
 
-TOOL_CASES = [(True, mode) for mode in sorted(UNTRUSTED_PERMISSION_MODES | {"bypassPermissions"})] + [
-    (False, mode) for mode in sorted(UNTRUSTED_PERMISSION_MODES)
-]
-
-
-class Outcome(NamedTuple):
-    """What a run did, compared between the runs without and with a trust entry."""
-
-    state: str
-    final_text: str | None
-    error: str | None
-    approvals: tuple[str, ...]
-    written: tuple[str, ...]
+TOOL_CASES, TOOL_CASE_IDS = trust_cases(UNTRUSTED_PERMISSION_MODES, "bypassPermissions")
 
 
 def _text_of(message: dict) -> str:
@@ -133,6 +120,9 @@ class LocalModel:
         self.folder: str | None = None
         self.subagent = False
         self.requests: list[dict] = []
+
+    def start_run(self, folder: str) -> None:
+        self.folder = folder
 
     def _write(self, name: str) -> dict:
         return {
@@ -169,6 +159,13 @@ class LocalModel:
             },
         }
         return [call], "tool_use"
+
+    def handle(self, path: str, body: dict) -> tuple[bytes, str]:
+        if "count_tokens" in path:
+            return b'{"input_tokens":10}', "application/json"
+        self.requests.append(body)
+        content, stop = self.reply(body)
+        return _sse(body, content, stop), "text/event-stream"
 
 
 def _sse(body: dict, content: list[dict], stop: str) -> bytes:
@@ -209,38 +206,9 @@ def _sse(body: dict, content: list[dict], stop: str) -> bytes:
 @pytest.fixture
 def local_model():
     model = LocalModel()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            body = orjson.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if "count_tokens" in self.path:
-                payload, content_type = b'{"input_tokens":10}', "application/json"
-            else:
-                model.requests.append(body)
-                content, stop = model.reply(body)
-                payload, content_type = _sse(body, content, stop), "text/event-stream"
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            try:
-                self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    model.url = f"http://127.0.0.1:{server.server_port}"
-    try:
+    with serve_model(model.handle) as url:
+        model.url = url
         yield model
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join()
 
 
 class Homes(NamedTuple):
@@ -282,15 +250,7 @@ def homes(tmp_path, monkeypatch, local_model):
     }.items():
         monkeypatch.setenv(key, value)
     provider_homes.reset_cache()
-    # TwiCC writes nothing for the folder: no folder row, no provider trust entry.
-    async def prepare_session_folder(self, folder):
-        pass
-
-    async def ensure_folder_projected(path, provider):
-        pass
-
-    monkeypatch.setattr(BaseAgentManager, "_prepare_session_folder", prepare_session_folder)
-    monkeypatch.setattr(projectless_folders, "ensure_folder_projected", ensure_folder_projected)
+    patch_folder_hooks(monkeypatch)
     from twicc.providers.claude_code import sessions_watcher
 
     monkeypatch.setattr(
@@ -300,81 +260,11 @@ def homes(tmp_path, monkeypatch, local_model):
     provider_homes.reset_cache()
 
 
-def _set_trust_by_default(trusted: bool) -> None:
-    from twicc.synced_settings import read_synced_settings, write_synced_settings
-
-    write_synced_settings({**read_synced_settings(), projectless_folders.TRUST_BY_DEFAULT_SETTING: trusted})
-
-
-def _new_folder() -> str:
-    """A new empty session folder under the temporary projectless root, named by the real rule."""
-    os.makedirs(projectless_root(), exist_ok=True)
-    folder = projectless_folders.reserve_session_folder()
-    os.mkdir(folder)
-    return folder
-
-
 def _add_trust_entry(homes: Homes, folder: str) -> None:
     path = homes.global_config
     config = orjson.loads(path.read_bytes()) if path.exists() else {}
     config.setdefault("projects", {})[folder] = {"hasTrustDialogAccepted": True}
     path.write_bytes(orjson.dumps(config))
-
-
-def _process_gone(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return True
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
-
-
-async def _run(manager, folder: str, mode: str, prompt: str) -> tuple[Outcome, str, str]:
-    """Run one ephemeral session to its end, approve each permission request, wait for the CLI exit.
-
-    Returns the outcome, the effective permission mode of the agent after its start, and the
-    session id.
-    """
-    finished = asyncio.Event()
-    captured = {}
-    complete = manager._complete_ephemeral
-
-    async def complete_and_capture(agent, state):
-        await complete(agent, state)
-        if agent.ephemeral_result_emitted and "agent" not in captured:
-            captured.update(agent=agent, state=state)
-            finished.set()
-
-    manager._complete_ephemeral = complete_and_capture
-    approvals = []
-    pids = set()
-    session_id = str(uuid.uuid4())
-    await manager.create_session(
-        session_id, PROJECTLESS_PROJECT_ID, folder, prompt, AgentSettings(permission_mode=mode), ephemeral=True
-    )
-    async with asyncio.timeout(60):
-        while not finished.is_set():
-            for agent in list(manager._agents.values()):
-                if (pid := agent.get_pid()) is not None:
-                    pids.add(pid)
-                for request_id, request in list(agent._pending_requests.items()):
-                    approvals.append(f"{request.request_type}:{request.tool_name}")
-                    agent.resolve_pending_request(request_id, PermissionResultAllow())
-            await asyncio.sleep(0.02)
-        while manager._ephemeral_cleanup_tasks or manager._agents:
-            await asyncio.sleep(0.02)
-        while not all(_process_gone(pid) for pid in pids):
-            await asyncio.sleep(0.05)
-    agent = captured["agent"]
-    assert agent.state == AgentState.DEAD
-    assert pids, "The CLI never started"
-    written = tuple(sorted(name for name in ("out.txt", "sub.txt") if os.path.exists(f"{folder}/{name}")))
-    for name in written:
-        assert Path(folder, name).read_text() == FILE_CONTENT
-    outcome = Outcome(
-        str(captured["state"]), agent.ephemeral_final_text, agent.error, tuple(approvals), written
-    )
-    return outcome, agent.agent_settings.permission_mode, session_id
 
 
 def _leftovers(homes: Homes, folder: str, session_id: str) -> list[str]:
@@ -423,46 +313,21 @@ def _leftovers(homes: Homes, folder: str, session_id: str) -> list[str]:
     return found
 
 
-def _check_trust_setting(folder: str, trusted: bool) -> None:
-    from twicc.core.models import ProjectlessFolder
-    from twicc.core.services.trust import project_is_untrusted
-
-    assert not ProjectlessFolder.objects.filter(path=folder).exists()
-    assert project_is_untrusted(PROJECTLESS_PROJECT_ID, directory=folder) is not trusted
-
-
-def _run_both(homes, local_model, trusted, mode, *, subagent=False) -> tuple[Outcome, Outcome, list[str]]:
-    """Run without a trust entry, collect the leftovers, then run with an entry in a new folder."""
+def _run_both(homes, local_model, trusted, mode) -> tuple[Outcome, Outcome, list[str]]:
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
 
-    _set_trust_by_default(trusted)
-    local_model.subagent = subagent
-    prompt = f"{PARENT_MARKER}: write the file, then answer."
-
-    async def run():
-        manager = ClaudeCodeAgentManager()
-        try:
-            folder = _new_folder()
-            await sync_to_async(_check_trust_setting)(folder, trusted)
-            local_model.folder = folder
-            without, effective, session_id = await _run(manager, folder, mode, prompt)
-            assert effective == mode
-            leftovers = await asyncio.to_thread(_leftovers, homes, folder, session_id)
-            folder = _new_folder()
-            _add_trust_entry(homes, folder)
-            local_model.folder = folder
-            with_entry, effective, _ = await _run(manager, folder, mode, prompt)
-            assert effective == mode
-            return without, with_entry, leftovers
-        finally:
-            await manager.shutdown()
-
-    return asyncio.run(run())
+    return run_both(
+        ClaudeCodeAgentManager,
+        local_model,
+        trusted,
+        mode,
+        allow=PermissionResultAllow(),
+        add_trust_entry=partial(_add_trust_entry, homes),
+        leftovers=partial(_leftovers, homes),
+    )
 
 
-@pytest.mark.parametrize(
-    ("trusted", "mode"), TOOL_CASES, ids=[f"{'trusted' if t else 'untrusted'}-{m}" for t, m in TOOL_CASES]
-)
+@pytest.mark.parametrize(("trusted", "mode"), TOOL_CASES, ids=TOOL_CASE_IDS)
 def test_claude_tool_run_without_trust_entry(homes, local_model, trusted, mode):
     without, with_entry, leftovers = _run_both(homes, local_model, trusted, mode)
     # Needs an entry: the run without one fails, refuses the tool, or asks for trust.
@@ -474,7 +339,8 @@ def test_claude_tool_run_without_trust_entry(homes, local_model, trusted, mode):
 
 
 def test_claude_subagent_run_without_trust_entry(homes, local_model):
-    without, with_entry, leftovers = _run_both(homes, local_model, True, "bypassPermissions", subagent=True)
+    local_model.subagent = True
+    without, with_entry, leftovers = _run_both(homes, local_model, True, "bypassPermissions")
     assert without == with_entry
     assert without.state == AgentState.USER_TURN
     assert without.final_text == "FINAL tool_error=False"

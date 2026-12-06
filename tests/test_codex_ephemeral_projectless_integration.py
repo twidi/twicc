@@ -4,8 +4,8 @@ Real bundled app-server through the SDK path TwiCC uses (``CodexAgentManager.cre
 with ``ephemeral=True``), a local model endpoint and temporary homes: no account, no remote
 call. Opt in with ``TWICC_CODEX_INTEGRATION=1`` (the Codex runtime must be downloaded).
 
-TwiCC writes nothing for the folder here: ``_prepare_session_folder`` and
-``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
+The shared driver is :mod:`tests.ephemeral_projectless_helpers`. TwiCC writes nothing for the
+folder here: ``_prepare_session_folder`` and ``ensure_folder_projected`` are no-ops, so the folder has no ``ProjectlessFolder`` row and no
 ``projects."<folder>"`` entry in ``config.toml``. The agent reads the global setting
 ``projectlessTrustByDefault`` for its trust clamp. Each case runs twice: without and with a
 trust entry for its folder, and the two outcomes must be equal.
@@ -26,30 +26,36 @@ the ephemeral projectless sessions plan (docs/plans/2026-12-06-projectless-ephem
 - **leftovers: none.** After the run: no ``projects."<folder>"`` entry in ``config.toml``, no
   rollout under ``<codex home>/sessions/`` or ``archived_sessions/`` (the ``auto_review``
   reviewer thread and a ``spawn_agent`` subagent included), and no other file in the Codex home
-  that names the folder.
+  that names the folder. The scan covers the Codex home only (the app-server writes its own
+  temporary files in ``<codex home>/tmp``): the process ``TMPDIR`` and the real ``HOME`` are not
+  scanned.
 """
 
-import asyncio
 import os
 import threading
 import tomllib
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 import orjson
 import pytest
-from asgiref.sync import sync_to_async
 
+from tests.ephemeral_projectless_helpers import (
+    CHILD_MARKER,
+    FILE_CONTENT,
+    PARENT_MARKER,
+    Outcome,
+    patch_folder_hooks,
+    run_both,
+    serve_model,
+    trust_cases,
+)
 from twicc import provider_homes
 from twicc.agent import AgentState
-from twicc.agent.base_manager import BaseAgentManager
-from twicc.core.services import projectless_folders
-from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.providers.codex.constants import UNTRUSTED_PERMISSION_MODES
 from twicc.providers.codex.runtime import is_runtime_ready
-from twicc.providers.helpers import AgentSettings
 
 pytestmark = [
     pytest.mark.skipif(
@@ -59,28 +65,12 @@ pytestmark = [
     pytest.mark.django_db(transaction=True),
 ]
 
-PARENT_MARKER = "PARENT_MARKER"
-CHILD_MARKER = "CHILD_MARKER"
-FILE_CONTENT = "WRITTEN_BY_THE_RUN"
 WRITE_OK = "WRITE_OK"
 
 # Modes where the tool call asks to run outside the sandbox (see the module docstring).
 ESCALATED_MODES = frozenset({"read_only", "strict", "auto_review"})
 
-TOOL_CASES = [(True, mode) for mode in sorted(UNTRUSTED_PERMISSION_MODES | {"yolo"})] + [
-    (False, mode) for mode in sorted(UNTRUSTED_PERMISSION_MODES)
-]
-
-
-class Outcome(NamedTuple):
-    """What a run did, compared between the runs without and with a trust entry."""
-
-    state: str
-    final_text: str | None
-    error: str | None
-    approvals: tuple[str, ...]
-    reviews: int
-    written: tuple[str, ...]
+TOOL_CASES, TOOL_CASE_IDS = trust_cases(UNTRUSTED_PERMISSION_MODES, "yolo")
 
 
 class LocalModel:
@@ -96,9 +86,14 @@ class LocalModel:
         self.folder: str | None = None
         self.subagent = False
         self.escalate = False
-        self.requests: list[dict] = []
         self.reviews = 0
-        self.child_requested = threading.Event()
+        # Set once the child's shell write has run: the root turn ends only after it.
+        self.child_wrote = threading.Event()
+
+    def start_run(self, folder: str) -> None:
+        self.folder = folder
+        self.reviews = 0
+        self.child_wrote.clear()
 
     def _write(self, name: str) -> dict:
         arguments = {"cmd": f"printf {FILE_CONTENT} > {name} && echo {WRITE_OK}", "workdir": self.folder}
@@ -130,13 +125,13 @@ class LocalModel:
         text = orjson.dumps(items).decode()
         outputs = [item for item in items if item.get("type") == "function_call_output"]
         is_child = CHILD_MARKER in text and PARENT_MARKER not in text
-        if is_child:
-            self.child_requested.set()
         if outputs:
-            if self.subagent and not is_child:
-                # A spawned thread can still be idle before its first request: end the root
-                # turn only once its child is active.
-                self.child_requested.wait(10)
+            if is_child:
+                self.child_wrote.set()
+            elif self.subagent:
+                # The root turn ends only once its child's write has run: at the end of the root
+                # turn the run ends, and its cleanup stops the process.
+                self.child_wrote.wait(10)
             output = outputs[-1].get("output")
             return [self._message(f"FINAL write_ok={WRITE_OK in orjson.dumps(output).decode()}")]
         if is_child:
@@ -158,6 +153,9 @@ class LocalModel:
             }
         ]
 
+    def handle(self, path: str, body: dict) -> tuple[bytes, str]:
+        return _sse(self.reply(body)), "text/event-stream"
+
 
 def _sse(items: list[dict]) -> bytes:
     events = [{"type": "response.created", "response": {"id": "r-test"}}]
@@ -174,35 +172,13 @@ def _sse(items: list[dict]) -> bytes:
 @pytest.fixture
 def local_model():
     model = LocalModel()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            body = orjson.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            model.requests.append(body)
-            payload = _sse(model.reply(body))
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            try:
-                self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    model.url = f"http://127.0.0.1:{server.server_port}"
-    try:
-        yield model
-    finally:
-        model.child_requested.set()
-        server.shutdown()
-        server.server_close()
-        worker.join()
+    with serve_model(model.handle) as url:
+        model.url = url
+        try:
+            yield model
+        finally:
+            # Release a root request still waiting, before the server joins its threads.
+            model.child_wrote.set()
 
 
 class Homes(NamedTuple):
@@ -214,9 +190,14 @@ class Homes(NamedTuple):
 def homes(tmp_path, monkeypatch, local_model):
     """Temporary data dir (so a temporary projectless root) and Codex home, local model only.
 
-    ``HOME`` stays: the Codex runtime lives in the user cache, and a new ``HOME`` would download it
-    again. The app-server writes its own temporary files in ``<codex home>/tmp``.
+    The inherited ``CODEX*`` / ``OPENAI*`` variables go: a suite run from a Codex session would pass
+    its own sandbox and thread variables to the app-server. The runtime needs only ``CODEX_HOME``,
+    set below. ``HOME`` stays: the Codex runtime lives in the user cache, and a new ``HOME`` would
+    download it again. The app-server writes its own temporary files in ``<codex home>/tmp``.
     """
+    for key in list(os.environ):
+        if key.startswith(("CODEX", "OPENAI")):
+            monkeypatch.delenv(key)
     codex = tmp_path / "codex"
     codex.mkdir()
     data = tmp_path / "data"
@@ -238,31 +219,9 @@ wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
 """)
-    # TwiCC writes nothing for the folder: no folder row, no provider trust entry.
-    async def prepare_session_folder(self, folder):
-        pass
-
-    async def ensure_folder_projected(path, provider):
-        pass
-
-    monkeypatch.setattr(BaseAgentManager, "_prepare_session_folder", prepare_session_folder)
-    monkeypatch.setattr(projectless_folders, "ensure_folder_projected", ensure_folder_projected)
+    patch_folder_hooks(monkeypatch)
     yield Homes(codex, config)
     provider_homes.reset_cache()
-
-
-def _set_trust_by_default(trusted: bool) -> None:
-    from twicc.synced_settings import read_synced_settings, write_synced_settings
-
-    write_synced_settings({**read_synced_settings(), projectless_folders.TRUST_BY_DEFAULT_SETTING: trusted})
-
-
-def _new_folder() -> str:
-    """A new empty session folder under the temporary projectless root, named by the real rule."""
-    os.makedirs(projectless_root(), exist_ok=True)
-    folder = projectless_folders.reserve_session_folder()
-    os.mkdir(folder)
-    return folder
 
 
 def _add_trust_entry(homes: Homes, folder: str) -> None:
@@ -270,72 +229,15 @@ def _add_trust_entry(homes: Homes, folder: str) -> None:
         config.write(f'\n[projects."{os.path.realpath(folder)}"]\ntrust_level = "trusted"\n')
 
 
-def _process_gone(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return True
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
-
-
-async def _run(manager, local_model, folder: str, mode: str, prompt: str) -> tuple[Outcome, str]:
-    """Run one ephemeral session to its end, approve each permission request, wait for the app-server exit.
-
-    Returns the outcome and the effective permission mode of the agent.
-    """
-    finished = asyncio.Event()
-    captured = {}
-    complete = manager._complete_ephemeral
-
-    async def complete_and_capture(agent, state):
-        await complete(agent, state)
-        if agent.ephemeral_result_emitted and "agent" not in captured:
-            captured.update(agent=agent, state=state)
-            finished.set()
-
-    manager._complete_ephemeral = complete_and_capture
-    approvals = []
-    pids = set()
-    reviews = local_model.reviews
-    await manager.create_session(
-        str(uuid.uuid4()), PROJECTLESS_PROJECT_ID, folder, prompt, AgentSettings(permission_mode=mode), ephemeral=True
-    )
-    async with asyncio.timeout(60):
-        while not finished.is_set():
-            for agent in list(manager._agents.values()):
-                if (pid := agent.get_pid()) is not None:
-                    pids.add(pid)
-                for request_id, request in list(agent._pending_requests.items()):
-                    approvals.append(f"{request.request_type}:{request.tool_name}")
-                    agent.resolve_pending_request(request_id, {"decision": "accept"})
-            await asyncio.sleep(0.02)
-        while manager._ephemeral_cleanup_tasks or manager._agents:
-            await asyncio.sleep(0.02)
-        while not all(_process_gone(pid) for pid in pids):
-            await asyncio.sleep(0.05)
-    agent = captured["agent"]
-    assert agent.state == AgentState.DEAD
-    assert pids, "The app-server never started"
-    written = tuple(sorted(name for name in ("out.txt", "sub.txt") if os.path.exists(f"{folder}/{name}")))
-    for name in written:
-        assert Path(folder, name).read_text() == FILE_CONTENT
-    outcome = Outcome(
-        str(captured["state"]),
-        agent.ephemeral_final_text,
-        agent.error,
-        tuple(approvals),
-        local_model.reviews - reviews,
-        written,
-    )
-    return outcome, agent.agent_settings.permission_mode
-
-
 def _rollouts(homes: Homes) -> list[Path]:
     return [path for name in ("sessions", "archived_sessions") for path in (homes.codex / name).rglob("*.jsonl")]
 
 
-def _leftovers(homes: Homes, folder: str) -> list[str]:
-    """Every provider trace of ``folder`` in the Codex home, the defined kinds first."""
+def _leftovers(homes: Homes, folder: str, session_id: str) -> list[str]:
+    """Every provider trace of ``folder`` in the Codex home, the defined kinds first.
+
+    ``session_id`` (the draft id) appears nowhere: Codex mints its own thread id.
+    """
     real = os.path.realpath(folder)
     projects = tomllib.loads(homes.config.read_text()).get("projects", {})
     found = [
@@ -354,48 +256,23 @@ def _leftovers(homes: Homes, folder: str) -> list[str]:
     return found
 
 
-def _check_trust_setting(folder: str, trusted: bool) -> None:
-    from twicc.core.models import ProjectlessFolder
-    from twicc.core.services.trust import project_is_untrusted
-
-    assert not ProjectlessFolder.objects.filter(path=folder).exists()
-    assert project_is_untrusted(PROJECTLESS_PROJECT_ID, directory=folder) is not trusted
-
-
-def _run_both(homes, local_model, trusted, mode, *, subagent=False) -> tuple[Outcome, Outcome, list[str]]:
-    """Run without a trust entry, collect the leftovers, then run with an entry in a new folder."""
+def _run_both(homes, local_model, trusted, mode) -> tuple[Outcome, Outcome, list[str]]:
     from twicc.providers.codex.agent.manager import CodexAgentManager
 
-    _set_trust_by_default(trusted)
-    local_model.subagent = subagent
     local_model.escalate = mode in ESCALATED_MODES
-    prompt = f"{PARENT_MARKER}: write the file, then answer."
-
-    async def run():
-        manager = CodexAgentManager()
-        try:
-            folder = _new_folder()
-            await sync_to_async(_check_trust_setting)(folder, trusted)
-            local_model.folder = folder
-            without, effective = await _run(manager, local_model, folder, mode, prompt)
-            assert effective == mode
-            leftovers = await asyncio.to_thread(_leftovers, homes, folder)
-            folder = _new_folder()
-            _add_trust_entry(homes, folder)
-            local_model.folder = folder
-            local_model.child_requested.clear()
-            with_entry, effective = await _run(manager, local_model, folder, mode, prompt)
-            assert effective == mode
-            return without, with_entry, leftovers
-        finally:
-            await manager.shutdown()
-
-    return asyncio.run(run())
+    return run_both(
+        CodexAgentManager,
+        local_model,
+        trusted,
+        mode,
+        allow={"decision": "accept"},
+        add_trust_entry=partial(_add_trust_entry, homes),
+        leftovers=partial(_leftovers, homes),
+        extras=lambda: (("reviews", local_model.reviews),),
+    )
 
 
-@pytest.mark.parametrize(
-    ("trusted", "mode"), TOOL_CASES, ids=[f"{'trusted' if t else 'untrusted'}-{m}" for t, m in TOOL_CASES]
-)
+@pytest.mark.parametrize(("trusted", "mode"), TOOL_CASES, ids=TOOL_CASE_IDS)
 def test_codex_tool_run_without_trust_entry(homes, local_model, trusted, mode):
     without, with_entry, leftovers = _run_both(homes, local_model, trusted, mode)
     # Needs an entry: the run without one fails, refuses the tool, or asks for trust.
@@ -405,16 +282,17 @@ def test_codex_tool_run_without_trust_entry(homes, local_model, trusted, mode):
     # Leaves a leftover.
     assert leftovers == []
     if mode == "auto_review":
-        assert without.reviews, "The reviewer never ran"
+        assert dict(without.extras)["reviews"], "The reviewer never ran"
         assert not _rollouts(homes)
 
 
 def test_codex_subagent_run_without_trust_entry(homes, local_model):
-    without, with_entry, leftovers = _run_both(homes, local_model, True, "yolo", subagent=True)
+    local_model.subagent = True
+    without, with_entry, leftovers = _run_both(homes, local_model, True, "yolo")
     assert without == with_entry
     assert without.state == AgentState.USER_TURN
     assert without.final_text == "FINAL write_ok=False"
     assert without.written == ("sub.txt",)
-    assert local_model.child_requested.is_set(), "No subagent ran"
+    assert local_model.child_wrote.is_set(), "No subagent wrote"
     assert leftovers == []
     assert not _rollouts(homes)
