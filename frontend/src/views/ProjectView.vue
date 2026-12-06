@@ -1868,7 +1868,7 @@ function openPeerInbox() {
                                 :color="selectedProjectColor"
                             />
                             <span v-if="isWorkspaceMode" class="project-selector-label"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWorkspace?.name }}</span>
-                            <span v-else-if="isAllProjectsMode" class="project-selector-label">{{ $t('project.selector.allProjects') }}</span>
+                            <span v-else-if="isAllProjectsMode" class="project-selector-label"><wa-icon name="cubes" auto-width></wa-icon> {{ $t('project.selector.allProjects') }}</span>
                             <span v-else class="project-selector-label"><ProjectBadge :project-id="projectId" :dot="false" gap="var(--wa-space-2xs)" :label="isProjectlessSelected ? $t('project.projectless.sessions') : null" /></span>
 
                             <wa-icon slot="end" name="chevron-down" class="project-selector-caret"></wa-icon>
@@ -1878,6 +1878,7 @@ function openPeerInbox() {
                             <!-- When no workspace is active -->
                             <template v-if="!activeWorkspaceId">
                                 <wa-dropdown-item :value="ALL_PROJECTS_ID" :class="{ 'selector-row-current': isAllProjectsMode }">
+                                    <wa-icon slot="icon" name="cubes"></wa-icon>
                                     {{ $t('project.selector.allProjects') }}
                                 </wa-dropdown-item>
                                 <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID" :class="{ 'selector-row-current': isProjectlessSelected }">
@@ -1978,6 +1979,7 @@ function openPeerInbox() {
                             <!-- When a workspace is active -->
                             <template v-else>
                                 <wa-dropdown-item :value="ALL_PROJECTS_ID">
+                                    <wa-icon slot="icon" name="cubes"></wa-icon>
                                     {{ $t('project.selector.allProjects') }}
                                 </wa-dropdown-item>
                                 <wa-dropdown-item :value="PROJECTLESS_PROJECT_ID" :class="{ 'selector-row-current': isProjectlessSelected }">
@@ -2040,6 +2042,7 @@ function openPeerInbox() {
                                     {{ $t('project.picker.workspaceProjects', { workspace: activeWorkspace?.name }) }}
                                 </wa-dropdown-item>
                                 <wa-dropdown-item value="ws-all" :class="{ 'selector-row-current': isAllProjectsMode }">
+                                    <wa-icon slot="icon" name="cubes"></wa-icon>
                                     {{ $t('session.pin.allProjects') }}
                                 </wa-dropdown-item>
                                 <template v-for="pid in workspaceSelectorProjectIds" :key="pid">
