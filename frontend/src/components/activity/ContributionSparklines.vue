@@ -10,7 +10,7 @@ const { t, locale } = useI18n()
 // Supports a "combined" mode that overlays all three curves in a single SVG
 // with distinct colors (green for messages, blue for sessions, red for cost).
 
-import { ref, computed, watch, useId } from 'vue'
+import { ref, computed, watch, useId, onBeforeUnmount } from 'vue'
 import { useSettingsStore } from '../../stores/settings'
 import { areaPoints } from '../../utils/sparklineArea.js'
 
@@ -412,22 +412,76 @@ const hoveredIndex = ref(null)
 watch(displayData, () => { hoveredIndex.value = null })
 
 /**
- * Map a mouse event to the closest data-point index.
+ * Hover the data point closest to a pointer X.
  * Works because points are evenly distributed and preserveAspectRatio="none"
  * linearly maps the SVG viewBox to the rendered CSS width.
  */
-function onSvgMouseMove(event) {
-    if (isTouchDevice.value) return
-    const svg = event.currentTarget
+function inspectAt(svg, clientX) {
     const rect = svg.getBoundingClientRect()
-    const ratio = (event.clientX - rect.left) / rect.width
+    const ratio = (clientX - rect.left) / rect.width
     const count = displayData.value.length
     hoveredIndex.value = Math.max(0, Math.min(count - 1, Math.round(ratio * (count - 1))))
 }
 
+function onSvgMouseMove(event) {
+    if (isTouchDevice.value) return
+    inspectAt(event.currentTarget, event.clientX)
+}
+
 function onSvgMouseLeave() {
+    // A touch device emits emulated mouse events: only the touch handlers drive it.
+    if (isTouchDevice.value) return
     hoveredIndex.value = null
 }
+
+// Touch: same gesture as the usage history graphs (UsageGraphDialog.vue). Holding still for
+// LONG_PRESS_MS starts the inspection, then the finger moves the cursor; releasing ends it.
+// A drag before that scrolls the page (touch-action: pan-y on the SVG).
+const LONG_PRESS_MS = 450
+let longPressTimer = null
+let isInspecting = false
+let touchStartX = 0
+let touchStartY = 0
+
+function clearLongPress() {
+    clearTimeout(longPressTimer)
+    longPressTimer = null
+}
+
+function onSvgTouchStart(event) {
+    if (event.touches.length !== 1) return
+    const svg = event.currentTarget
+    touchStartX = event.touches[0].clientX
+    touchStartY = event.touches[0].clientY
+    clearLongPress()
+    longPressTimer = setTimeout(() => {
+        longPressTimer = null
+        isInspecting = true
+        navigator.vibrate?.(10)
+        inspectAt(svg, touchStartX)
+    }, LONG_PRESS_MS)
+}
+
+function onSvgTouchMove(event) {
+    if (event.touches.length !== 1) return
+    const touch = event.touches[0]
+    if (isInspecting) {
+        event.preventDefault()
+        inspectAt(event.currentTarget, touch.clientX)
+    } else if (Math.abs(touch.clientX - touchStartX) >= 5 || Math.abs(touch.clientY - touchStartY) >= 5) {
+        clearLongPress() // a real drag, not a long press
+    }
+}
+
+function onSvgTouchEnd() {
+    clearLongPress()
+    if (isInspecting) {
+        isInspecting = false
+        hoveredIndex.value = null
+    }
+}
+
+onBeforeUnmount(clearLongPress)
 
 /** SVG x-coordinate for the vertical cursor line */
 const cursorSvgX = computed(() => {
@@ -510,6 +564,11 @@ function formatAverage(value, isCost) {
                         preserveAspectRatio="none"
                         @mousemove="onSvgMouseMove"
                         @mouseleave="onSvgMouseLeave"
+                        @touchstart="onSvgTouchStart"
+                        @touchmove="onSvgTouchMove"
+                        @touchend="onSvgTouchEnd"
+                        @touchcancel="onSvgTouchEnd"
+                        @contextmenu="isTouchDevice && $event.preventDefault()"
                     >
                         <g transform="translate(0, 2.0)">
                             <polyline
@@ -540,7 +599,7 @@ function formatAverage(value, isCost) {
 
                     <!-- Hover tooltip (combined: shows all three metrics + averages) -->
                     <div
-                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages && !isTouchDevice"
+                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages"
                         class="sparkline-tooltip glass-surface"
                         :style="{ left: `${tooltipLeftPct}%`, transform: `translateX(-${tooltipLeftPct}%)` }"
                     >
@@ -580,6 +639,11 @@ function formatAverage(value, isCost) {
                         preserveAspectRatio="none"
                         @mousemove="onSvgMouseMove"
                         @mouseleave="onSvgMouseLeave"
+                        @touchstart="onSvgTouchStart"
+                        @touchmove="onSvgTouchMove"
+                        @touchend="onSvgTouchEnd"
+                        @touchcancel="onSvgTouchEnd"
+                        @contextmenu="isTouchDevice && $event.preventDefault()"
                     >
                         <!-- Area gradient: opaque at the peaks, transparent at the baseline -->
                         <defs>
@@ -621,7 +685,7 @@ function formatAverage(value, isCost) {
 
                     <!-- Hover tooltip (separate: single metric + relevant averages) -->
                     <div
-                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages && !isTouchDevice"
+                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages"
                         class="sparkline-tooltip glass-surface"
                         :style="{ left: `${tooltipLeftPct}%`, transform: `translateX(-${tooltipLeftPct}%)` }"
                     >
@@ -688,6 +752,10 @@ function formatAverage(value, isCost) {
     width: 100%;
     height: 150px;
     overflow: visible;
+    /* Long-press inspection: vertical scroll stays native, no iOS callout, no text selection. */
+    touch-action: pan-y;
+    -webkit-touch-callout: none;
+    user-select: none;
     animation: sparkline-reveal 1100ms var(--motion-ease-out) backwards;
 }
 @keyframes sparkline-reveal {

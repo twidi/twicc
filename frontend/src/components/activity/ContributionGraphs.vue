@@ -114,6 +114,9 @@ function onRangeChange(e) {
     rangeStepIndex.value = parseInt(e.target.value, 10)
 }
 
+/** Shared horizontal scroll of the heatmaps, in pixels from the right end. */
+const heatmapScrollFromEnd = ref(0)
+
 function onViewModeChange(e) {
     isSparkline.value = e.target.checked
     viewMode.value = isSparkline.value ? 'sparkline' : 'heatmap'
@@ -341,9 +344,9 @@ useStartupPolling(requestRead)
 
     <!-- Heatmap view (default) -->
     <template v-if="viewMode === 'heatmap'">
-        <ContributionGraph :daily-activity="dailyActivity" mode="sessions" />
-        <ContributionGraph :daily-activity="dailyActivity" mode="messages" />
-        <ContributionGraph v-if="showCosts" :daily-activity="dailyActivity" mode="cost" />
+        <ContributionGraph v-model:scroll-from-end="heatmapScrollFromEnd" :daily-activity="dailyActivity" mode="sessions" />
+        <ContributionGraph v-model:scroll-from-end="heatmapScrollFromEnd" :daily-activity="dailyActivity" mode="messages" />
+        <ContributionGraph v-if="showCosts" v-model:scroll-from-end="heatmapScrollFromEnd" :daily-activity="dailyActivity" mode="cost" />
     </template>
 
     <!-- Sparkline view -->

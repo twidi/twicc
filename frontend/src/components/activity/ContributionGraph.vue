@@ -9,7 +9,8 @@ const { t, locale } = useI18n()
 // Colors come from CSS custom properties (--sparkline-project-gradient-color-0..4),
 // read reactively when the effective theme changes via settingsStore.
 
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { CalendarHeatmap } from 'vue3-calendar-heatmap'
 import 'vue3-calendar-heatmap/dist/style.css'
 import { useSettingsStore } from '../../stores/settings'
@@ -26,7 +27,50 @@ const props = defineProps({
         default: 'messages',
         validator: v => ['messages', 'sessions', 'cost'].includes(v),
     },
+    /** Horizontal scroll position, in pixels from the right end (0 = the latest weeks). */
+    scrollFromEnd: {
+        type: Number,
+        default: 0,
+    },
 })
+
+const emit = defineEmits(['update:scrollFromEnd'])
+
+// The scroll position is counted from the right end: the default (0) then shows the latest
+// weeks whatever the width, and the parent can share one value between the heatmaps.
+const scrollerRef = ref(null)
+const contentRef = ref(null)
+
+/** Largest scrollLeft; 0 when there is nothing to scroll (also while hidden or empty). */
+const maxScroll = el => Math.max(el.scrollWidth - el.clientWidth, 0)
+
+function applyScroll() {
+    const el = scrollerRef.value
+    if (!el || !maxScroll(el)) return
+    const left = Math.max(maxScroll(el) - props.scrollFromEnd, 0)
+    // The 1px tolerance absorbs fractional scroll positions, so heatmaps never ping-pong.
+    if (Math.abs(el.scrollLeft - left) > 1) el.scrollLeft = left
+}
+
+function onScroll() {
+    const el = scrollerRef.value
+    if (!el || !maxScroll(el)) return
+    const fromEnd = Math.max(maxScroll(el) - el.scrollLeft, 0)
+    if (Math.abs(fromEnd - props.scrollFromEnd) > 1) emit('update:scrollFromEnd', fromEnd)
+}
+
+watch(() => props.scrollFromEnd, applyScroll)
+// First render, panel resize, and a hidden tab shown again.
+useResizeObserver([scrollerRef, contentRef], applyScroll)
+
+// vue3-calendar-heatmap creates a cell's tooltip on `mouseover`. A tap emits that event after
+// `touchend`, where tippy.js sees an unknown cell: a tap outside, which closes the open tooltip
+// and ignores the rest of the tap. Creating the tooltip on `touchstart` makes one tap enough.
+function prepareTooltip(event) {
+    if (event.target.classList.contains('vch__day__square')) {
+        event.target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    }
+}
 
 const isCostMode = computed(() => props.mode === 'cost')
 const isSessionsMode = computed(() => props.mode === 'sessions')
@@ -123,20 +167,28 @@ const heatmapLocale = computed(() => ({
 <template>
     <div class="contribution-graph">
         <h3 class="contribution-graph-title">{{ isCostMode ? $t('activity.graph.costPerDay') : isSessionsMode ? $t('activity.graph.sessionsPerDay') : $t('activity.graph.messageTurnsPerDay') }}</h3>
-        <CalendarHeatmap
+        <div
             v-if="heatmapValues.length > 0 && rangeColor.length === 6"
-            :key="`${rangeColor.join(',')}-${mode}-${locale}`"
-            :values="heatmapValues"
-            :end-date="endDate"
-            :max="heatmapMax"
-            :range-color="rangeColor"
-            :round="2"
-            :tooltip="true"
-            :locale="heatmapLocale"
-            :no-data-text="$t('activity.heatmap.noActivity')"
-            :tooltip-formatter="tooltipFormatter"
-            :dark-mode="isDark"
-        />
+            ref="scrollerRef"
+            class="heatmap-scroll"
+            @scroll.passive="onScroll"
+        >
+            <div ref="contentRef" class="heatmap-content" @touchstart.passive="prepareTooltip">
+                <CalendarHeatmap
+                    :key="`${rangeColor.join(',')}-${mode}-${locale}`"
+                    :values="heatmapValues"
+                    :end-date="endDate"
+                    :max="heatmapMax"
+                    :range-color="rangeColor"
+                    :round="2"
+                    :tooltip="true"
+                    :locale="heatmapLocale"
+                    :no-data-text="$t('activity.heatmap.noActivity')"
+                    :tooltip-formatter="tooltipFormatter"
+                    :dark-mode="isDark"
+                />
+            </div>
+        </div>
         <div v-else-if="dailyActivity.length === 0" class="no-data">
             {{ $t('activity.noData') }}
         </div>
@@ -153,9 +205,20 @@ const heatmapLocale = computed(() => ({
     padding-inline: var(--wa-space-m);
 }
 
-.contribution-graph :deep(.vch__container) {
+.heatmap-scroll {
     width: 100%;
     max-width: 80rem;
+    overflow-x: auto;
+}
+
+/* The SVG keeps its ratio, so this minimum width is its minimum height (about 8rem). Below
+   it, the heatmap scrolls horizontally. */
+.heatmap-content {
+    min-width: 52rem;
+}
+
+.contribution-graph :deep(.vch__container) {
+    width: 100%;
 }
 
 /* The wave (visual refresh step 7a, stats motion design §5.2): the cells fade in week by

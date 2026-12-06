@@ -229,7 +229,7 @@ const periods = computed(() => {
 <template>
     <div v-if="periods.length > 0" class="activity-dashboard">
         <h3 class="dashboard-title">{{ isSessionsMode ? $t('activity.overview.sessions') : $t('activity.overview.messageTurns') }}</h3>
-        <div class="wa-cluster dashboard-grid">
+        <div class="dashboard-grid">
             <wa-card v-for="period in periods" :key="period.key">
                 <div class="wa-flank wa-align-items-start">
                     <div class="wa-stack wa-gap-l">
@@ -348,6 +348,8 @@ const periods = computed(() => {
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    box-sizing: border-box;
+    width: 100%;
     max-width: 85rem;
     margin-inline: auto;
 }
@@ -359,9 +361,15 @@ const periods = computed(() => {
     text-align: center;
 }
 
+/* Explicit 1 / 2 / 4 columns (container queries below): the four periods never wrap as 3 + 1.
+   Each column is at most 16rem wide, hence one max-width per column count. */
 .dashboard-grid {
-    justify-content: center;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--wa-space-m);
+    width: 100%;
+    max-width: 16rem;
+    margin-inline: auto;
 }
 
 h3 > span {
@@ -369,7 +377,7 @@ h3 > span {
 }
 
 wa-card {
-    min-width: 16rem;
+    --spacing: var(--wa-space-m);
     /* Lifts to level 2 on hover (rests at level 1 through --wa-shadow-s). No translate:
        the cards are not clickable. */
     &:hover {
@@ -408,19 +416,24 @@ wa-tag {
     font-size: var(--wa-font-size-s);
 }
 
-@container project-detail (width < 640px) {
-    wa-card {
-        --spacing: var(--wa-space-m);
-        min-width: 13rem;
+/* 29rem = 2 columns of 13rem + 1 gap + the 2 side paddings. */
+@container project-detail (width >= 29rem) {
+    .dashboard-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        max-width: 33rem;
     }
 }
-@container project-detail (width < 550px) {
+/* 57rem = 4 columns of 13rem + 3 gaps + the 2 side paddings. */
+@container project-detail (width >= 57rem) {
     .dashboard-grid {
-        justify-content: center;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        max-width: 67rem;
     }
+}
+/* 69rem: the 4 columns reach 16rem, so the cards get their full padding. */
+@container project-detail (width >= 69rem) {
     wa-card {
-        max-width: 100%;
-        min-width: 16rem;
+        --spacing: var(--wa-space-l);
     }
 }
 
