@@ -121,13 +121,15 @@ function handleToggleShowArchived(event) {
         <!-- Section 2: Unnamed projects (tree) -->
         <template v-if="treeRoots.length">
             <div class="section-subheader">{{ $t('project.list.otherSection') }}</div>
-            <ProjectTreeNode
-                v-for="root in treeRoots"
-                :key="root.project ? root.project.id : root.segment"
-                :node="root"
-                @select="handleSelect"
-                @menu-select="handleTreeMenuSelect"
-            />
+            <div class="project-cards">
+                <ProjectTreeNode
+                    v-for="root in treeRoots"
+                    :key="root.project ? root.project.id : root.segment"
+                    :node="root"
+                    @select="handleSelect"
+                    @menu-select="handleTreeMenuSelect"
+                />
+            </div>
         </template>
 
         <div v-if="namedProjects.length === 0 && treeRoots.length === 0 && !projectlessCardProject" class="empty-state">
