@@ -64,6 +64,16 @@ Changes to the base designs:
   longer holds for this case. TwiCC does not start Claude Code with `-p`: the SDK
   uses `--input-format stream-json`. So this measurement is only an indication.
   The checks of §4.2 and §4.3 run through the SDK path that TwiCC uses.
+- **Runs with tools in a new folder with no trust entry (SDK path, measured
+  2026-12-07).** Claude Code CLI 2.1.337 (SDK 0.2.190) and codex-cli 0.174.0
+  start and use their tools in every permission mode the trust allows, with
+  the same result with and without a trust entry: neither needs one. Codex
+  leaves nothing for the folder, subagent and review included. Claude Code
+  writes no transcript and no config entry, but leaves an empty
+  `projects/<key>/memory/` directory (auto-memory), and a subagent run also
+  leaves `projects/<key>/<session id>/subagents/agent-<id>.meta.json` (it does
+  not name the folder) and a link in the CLI's temp root
+  (`<tmp>/claude-<uid>/<key>/<session id>/tasks/`).
 - **Claude Code requires trust to move a session** (`set_cwd`), as the session
   move dialog design says (`docs/plans/2026-12-04-session-move-dialog-design.md`).
   A move is not part of this design.
@@ -181,7 +191,8 @@ removes it from the list.
 **Provider leftovers.** An ephemeral run must leave no provider-side directory
 for a temporary folder. Section 3 verifies this for a Claude Code call without
 tools. The implementation verifies it for runs with tools, for both providers.
-A leftover is a provider directory for the folder path or a path inside it, or
+A leftover is a provider directory for the folder path or a path inside it (the
+provider's temporary files in the system temp directory excepted, see below), or
 a provider configuration entry for such a path (for example `projects["<folder>"]` in
 `~/.claude.json`). When TwiCC deletes the folder, it removes the leftovers that
 hold no session transcript, only when it can prove that the leftover belongs to
@@ -189,6 +200,14 @@ the folder or a path inside it. A provider directory whose name could also
 belong to another path (Claude Code builds the name by replacing separators) is
 kept unless its content names the folder. A leftover that holds a transcript belongs to a
 recorded session: the folder is "used" (see above).
+
+Claude Code (§3): TwiCC turns off auto-memory for a run in a temporary folder,
+so no `memory/` directory appears. The run's own directory
+`projects/<key>/<session id>/` is proven by its name, the run's session id,
+used only when it is a canonical UUID.
+An empty directory needs no proof: TwiCC removes an empty `memory/` or `<key>/`
+directory. The CLI's temp root is not a provider leftover: every Claude Code
+session uses it the same way, and the system clears it. TwiCC does not touch it.
 
 ### 4.3 Trust
 
@@ -432,7 +451,7 @@ folder or project otherwise. When untrusted: Claude Code "don't ask", Codex
 
 | # | Scenario | Expected |
 |---|---|---|
-| 1 | Interface: Projectless + ephemeral, one message (Claude Code, Codex) | Answer shown. The folder is deleted after the run. No `ProjectlessFolder` row, no provider trust entry, no provider-side directory for the folder |
+| 1 | Interface: Projectless + ephemeral, one message (Claude Code, Codex) | Answer shown. The folder is deleted after the run. No `ProjectlessFolder` row, no provider trust entry, no provider-side directory for the folder (outside the system temp directory, §4.2) |
 | 2 | Same, with a task that writes files and uses tools | Same as 1 |
 | 3 | Agent of a recorded projectless session: `create-session --ephemeral --wait-reply`, NI mode, no project (CLI) | The run works in the caller's folder. The answer comes back in `reply`. The folder and its files stay |
 | 4 | Same as 3 through the MCP, with `project: "projectless"` | Same as 3 |
@@ -489,7 +508,7 @@ folder or project otherwise. When untrusted: Claude Code "don't ask", Codex
 | 55 | Case A in an interactive mode raises a permission request | The request waits in the interface, as for any interface ephemeral run |
 | 56 | Case A, case C | The addendum says the folder is temporary (A), or that files stay (C) |
 | 57 | A forged interface request: ephemeral + a folder to join | Refused, `ephemeral_join_unsupported` |
-| 58 | A Claude Code leftover whose name also matches a sibling folder | Kept, unless its content names the temporary folder |
+| 58 | A Claude Code leftover whose name also matches a sibling folder | Kept, unless its content names the temporary folder, or it is the run's own session directory, or it is empty |
 | 59 | A projectless draft: hover the ephemeral switch, open the explainer, then run case A | The tooltip, the explainer and the running callout say that the folder is deleted |
 | 60 | A creation names a temporary folder while TwiCC deletes it | Refused |
 | 61 | `create-session --ephemeral --question-widget` | Refused, as for `--hidden` |
