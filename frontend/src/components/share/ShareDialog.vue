@@ -6,6 +6,7 @@ const { t } = useI18n()
 import { ref, reactive, computed, watch, nextTick, useId, defineAsyncComponent } from 'vue'
 import { useSharesStore } from '../../stores/shares'
 import { useSettingsStore } from '../../stores/settings'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { useDataStore } from '../../stores/data'
 import { includeInlineArtifacts } from '../../inline-artifacts/shareOptions'
 import { shareAbsoluteUrl } from '../../utils/shareUrl'
@@ -216,7 +217,7 @@ function onAfterShow(e) {
         // Pin the submit button's form association (wa-button reflects `:form`, but
         // set it explicitly too — same belt-and-suspenders as ProjectEditDialog).
         submitBtnRef.value?.setAttribute('form', formId)
-        dialogRef.value?.querySelector('#share-label-input')?.focus()
+        autoFocusInput(dialogRef.value?.querySelector('#share-label-input'))
     })
 }
 // Guard bubbling wa-hide from nested wa-select/wa-switch (only the dialog's own closes).

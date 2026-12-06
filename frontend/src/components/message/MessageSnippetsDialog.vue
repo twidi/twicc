@@ -5,6 +5,7 @@ const { t } = useI18n()
 // MessageSnippetsDialog.vue - Dialog for managing message input snippets with scope grouping
 import GroupedListEditor from '../ui/GroupedListEditor.vue'
 import { isSnippetGroup, getGroupItems, flattenGroupedEntries } from '../../utils/snippetGroups'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { ref, computed, nextTick, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMessageSnippetsStore } from '../../stores/messageSnippets'
@@ -409,13 +410,10 @@ function syncFormState() {
 
 function focusFirstInput() {
     if (view.value === 'form' && groupMode.value) {
-        labelInputRef.value?.focus()
+        autoFocusInput(labelInputRef.value)
     } else if (view.value === 'form') {
         // Focus the textarea (message text) since label is optional
-        if (textareaRef.value) {
-            const inner = textareaRef.value.shadowRoot?.querySelector('textarea')
-            if (inner) inner.focus()
-        }
+        autoFocusInput(textareaRef.value?.shadowRoot?.querySelector('textarea'))
     }
 }
 

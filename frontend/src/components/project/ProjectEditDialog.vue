@@ -6,6 +6,7 @@ import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { ref, computed, watch, nextTick, onBeforeUnmount, useId } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { useSettingsStore } from '../../stores/settings'
 import { useHelpStore } from '../../stores/help'
 import { useLayoutsStore } from '../../stores/layouts'
@@ -299,16 +300,9 @@ function syncFormState() {
  */
 function focusFirstInput() {
     if (isCreateMode.value) {
-        const input = directoryInputRef.value
-        if (!input) return
-        input.focus()
+        autoFocusInput(directoryInputRef.value)
     } else {
-        const input = nameInputRef.value
-        if (!input) return
-        input.focus()
-        // Move cursor to end of text
-        const len = input.value?.length || 0
-        input.setSelectionRange(len, len)
+        autoFocusInput(nameInputRef.value, { cursorAtEnd: true })
     }
 }
 

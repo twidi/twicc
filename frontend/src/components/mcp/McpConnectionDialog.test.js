@@ -20,6 +20,7 @@ const compiled = compileScript(descriptor, {
 }).content
     .replace(/from (['"])vue\1/g, `from '${import.meta.resolve('vue')}'`)
     .replace(/from (['"])vue-i18n\1/g, `from '${import.meta.resolve('vue-i18n')}'`)
+    .replace("from '../../utils/autoFocusInput'", `from '${new URL('../../utils/autoFocusInput.js', import.meta.url)}'`)
     .replace("from '../../stores/mcp'", `from '${new URL('../../stores/mcp.js', import.meta.url)}'`)
     .replace(/from (['"])\.\.\/\.\.\/i18n\/uiMessages(?:\.js)?\1/g, `from '${new URL('../../i18n/uiMessages.js', import.meta.url)}'`)
     .replace("from '../help/HelpFeatureLink.vue'", `from '${dataModule('export default { render: () => null }')}'`)

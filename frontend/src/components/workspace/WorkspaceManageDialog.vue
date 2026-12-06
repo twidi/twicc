@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 // WorkspaceManageDialog.vue - Dialog for managing workspaces (list + create/edit form)
 import ReorderHandle from '../ui/ReorderHandle.vue'
 import { moveVisibleItems } from '../../utils/listReorder'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { ref, computed, nextTick, useId } from 'vue'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { useSettingsStore } from '../../stores/settings'
@@ -303,9 +304,7 @@ function syncFormState() {
 
 function focusFirstInput() {
     if (view.value === 'form' && nameInputRef.value) {
-        nameInputRef.value.focus()
-        const len = nameInputRef.value.value?.length || 0
-        nameInputRef.value.setSelectionRange(len, len)
+        autoFocusInput(nameInputRef.value, { cursorAtEnd: true })
     }
 }
 

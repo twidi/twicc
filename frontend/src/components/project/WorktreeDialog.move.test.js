@@ -18,6 +18,7 @@ function fixture(t, move = true, conflict = false, pendingPost = null) {
             addProject: p => { projects[p.id] = p } }) },
         '../../stores/help': { useHelpStore: () => ({ maybeAutoShow: topic => help.push(topic) }) },
         '../../stores/settings': { useSettingsStore: () => ({}) },
+        '../../utils/autoFocusInput': { autoFocusInput: () => false },
         '../../utils/worktreePath': { expandWorktreeTemplate: () => '' },
         '../../utils/api': { apiFetch: async (url, opts) => {
             calls.push([url, opts && JSON.parse(opts.body)])

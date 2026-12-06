@@ -20,6 +20,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { usePeersStore } from '../../stores/peers'
 import { apiFetch } from '../../utils/api'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { PEER_MESSAGE_TITLE_MAX_CHARS, replySubject } from '../../utils/peerReplyTarget'
 import { useProjectMark } from '../../composables/useProjectMark'
 import { usePickerScope } from '../../composables/usePickerScope'
@@ -208,8 +209,7 @@ function onShow(event) {
 function onAfterShow(event) {
     if (event.target !== dialogRef.value) return
     // With a subject already proposed, the message is what is left to write.
-    if (title.value) textInputRef.value?.focus()
-    else titleInputRef.value?.focus()
+    autoFocusInput(title.value ? textInputRef.value : titleInputRef.value)
 }
 </script>
 

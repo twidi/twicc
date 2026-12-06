@@ -2,6 +2,7 @@
 // TerminalCombosDialog.vue - Dialog for managing custom key combos
 import GroupedListEditor from '../ui/GroupedListEditor.vue'
 import { isSnippetGroup, getGroupItems, flattenGroupedEntries } from '../../utils/snippetGroups'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { useI18n } from 'vue-i18n'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { ref, computed, nextTick, useId } from 'vue'
@@ -290,9 +291,7 @@ function syncFormState() {
 }
 
 function focusFirstInput() {
-    if (view.value === 'form' && labelInputRef.value) {
-        labelInputRef.value.focus()
-    }
+    if (view.value === 'form') autoFocusInput(labelInputRef.value)
 }
 
 function open() {

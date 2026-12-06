@@ -23,6 +23,7 @@ const { t, locale } = useI18n()
  */
 import { ref, computed, onMounted } from 'vue'
 import { useMcpStore } from '../../stores/mcp'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import HelpFeatureLink from '../help/HelpFeatureLink.vue'
 
 const props = defineProps({ entry: { type: Object, required: true }, review: Boolean })
@@ -82,9 +83,7 @@ onMounted(async () => {
 })
 
 function focus() {
-    firstInput.value?.focus()
-    const length = firstInput.value?.value?.length || 0
-    firstInput.value?.setSelectionRange?.(length, length)
+    autoFocusInput(firstInput.value, { cursorAtEnd: true })
 }
 
 async function act(action) {

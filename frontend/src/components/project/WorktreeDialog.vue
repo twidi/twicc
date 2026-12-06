@@ -12,6 +12,7 @@ const { t } = useI18n()
 import { ref, computed, watch, nextTick, onBeforeUnmount, useId } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
+import { autoFocusInput } from '../../utils/autoFocusInput'
 import { useHelpStore } from '../../stores/help'
 import { apiFetch } from '../../utils/api'
 import { expandWorktreeTemplate } from '../../utils/worktreePath'
@@ -184,7 +185,7 @@ function handleDialogHide(event) {
 
 function handleDialogAfterShow(e) {
     if (e.target !== dialogRef.value) return
-    if (activeTab.value === 'new') branchInputRef.value?.focus()
+    if (activeTab.value === 'new') autoFocusInput(branchInputRef.value)
 }
 
 // Tab switch: track the active tab, lazily load the worktree list the first
