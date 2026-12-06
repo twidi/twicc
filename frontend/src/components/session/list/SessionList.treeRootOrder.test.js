@@ -103,6 +103,7 @@ function mountList(t, state, props) {
         'vue-router': { useRoute: () => ({ query: {} }) },
         '../../../stores/data': { useDataStore: () => store, ALL_PROJECTS_ID },
         '../../../stores/workspaces': { useWorkspacesStore: () => workspaces },
+        '../../../stores/settings': { useSettingsStore: () => ({ isProjectlessInAllProjects: true }) },
         '../../../stores/sessionSelection': { useSessionSelectionStore: () => ({ active: false }) },
         '../../../stores/sessionTreeExpansion': { useSessionTreeExpansionStore: () => ({ isExpanded: () => true, reconcile() {}, toggle() {}, reveal: () => [] }) },
         '../../../utils/workspaceIds': workspaceIds,

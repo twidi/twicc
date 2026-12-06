@@ -75,6 +75,8 @@ export const SETTINGS_SCHEMA = {
     showArchivedWorkspaces: false,
     showActiveAcrossFilters: true,
     showSessionsAsTree: true,
+    // Local to the device: the sidebar list of the "All projects" filter includes the projectless sessions.
+    projectlessInAllProjects: true,
     showHiddenFiles: false,
     showGitIgnoredFiles: false,
     // Whether the user dismissed the text-selection comment widget's help hint
@@ -194,6 +196,7 @@ const SETTINGS_VALIDATORS = {
     maxCachedSessions: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 50,
     autoUnpinOnArchive: (v) => typeof v === 'boolean',
     projectlessTrustByDefault: (v) => typeof v === 'boolean',
+    projectlessInAllProjects: (v) => typeof v === 'boolean',
     approvalTimeoutAction: isApprovalTimeoutAction,
     approvalTimeoutSeconds: isApprovalTimeoutSeconds,
     claudeHybridExplainerSeen: (v) => typeof v === 'boolean',
@@ -416,6 +419,7 @@ export const useSettingsStore = defineStore('settings', {
         getMaxCachedSessions: (state) => state.maxCachedSessions,
         isAutoUnpinOnArchive: (state) => state.autoUnpinOnArchive,
         isProjectlessTrustByDefault: (state) => state.projectlessTrustByDefault,
+        isProjectlessInAllProjects: (state) => state.projectlessInAllProjects,
         getApprovalTimeoutAction: (state) => state.approvalTimeoutAction,
         getApprovalTimeoutSeconds: (state) => state.approvalTimeoutSeconds,
         isAllowAgentSessionShares: (state) => state.allowAgentSessionShares === true,
@@ -720,6 +724,17 @@ export const useSettingsStore = defineStore('settings', {
         setProjectlessTrustByDefault(trusted) {
             if (SETTINGS_VALIDATORS.projectlessTrustByDefault(trusted)) {
                 this.projectlessTrustByDefault = trusted
+            }
+        },
+
+        /**
+         * Set whether the sidebar list of the "All projects" filter includes the
+         * projectless sessions.
+         * @param {boolean} included
+         */
+        setProjectlessInAllProjects(included) {
+            if (SETTINGS_VALIDATORS.projectlessInAllProjects(included)) {
+                this.projectlessInAllProjects = included
             }
         },
 
@@ -1468,6 +1483,7 @@ export function initSettings() {
             showArchivedWorkspaces: store.showArchivedWorkspaces,
             showActiveAcrossFilters: store.showActiveAcrossFilters,
             showSessionsAsTree: store.showSessionsAsTree,
+            projectlessInAllProjects: store.projectlessInAllProjects,
             showHiddenFiles: store.showHiddenFiles,
             showGitIgnoredFiles: store.showGitIgnoredFiles,
             selectionCommentHintDismissed: store.selectionCommentHintDismissed,

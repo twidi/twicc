@@ -12,6 +12,7 @@ import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount, onMounted,
 import { useRoute } from 'vue-router'
 import { useDataStore, ALL_PROJECTS_ID } from '../../../stores/data'
 import { useWorkspacesStore } from '../../../stores/workspaces'
+import { useSettingsStore } from '../../../stores/settings'
 import { useSessionSelectionStore } from '../../../stores/sessionSelection'
 import { useSessionTreeExpansionStore } from '../../../stores/sessionTreeExpansion'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../../utils/workspaceIds'
@@ -93,6 +94,7 @@ const props = defineProps({
 
 const store = useDataStore()
 const workspacesStore = useWorkspacesStore()
+const settingsStore = useSettingsStore()
 const selectionStore = useSessionSelectionStore()
 const expansion = useSessionTreeExpansionStore()
 const route = useRoute()
@@ -154,6 +156,8 @@ const { blocks: sessionBlocks } = useSidebarSessionBlocks(() => ({
     showArchivedProjects: props.showArchivedProjects,
     showActiveAcrossFilters: props.showActiveAcrossFilters,
     showAsTree: props.showAsTree,
+    // The "All projects" filter without the projectless sessions (setting off).
+    hideProjectlessInAllProjects: !settingsStore.isProjectlessInAllProjects,
 }))
 
 const extraSessionId = computed(() => sessionBlocks.value.extra?.id ?? null)
@@ -604,7 +608,8 @@ async function refreshPaginationScope() {
 }
 watch([paginationReady, () => props.projectId, () => props.searchQuery, () => props.showArchived,
     () => props.showArchivedProjects, () => props.showActiveAcrossFilters, activeWorkspaceId,
-    () => scopeProjectIds.value?.join('|')], refreshPaginationScope, { flush: 'sync' })
+    () => scopeProjectIds.value?.join('|'), () => settingsStore.isProjectlessInAllProjects],
+refreshPaginationScope, { flush: 'sync' })
 onMounted(() => { paginationMounted.value = true })
 onActivated(() => { paginationActive.value = true })
 onDeactivated(() => { paginationActive.value = false })

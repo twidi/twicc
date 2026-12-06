@@ -40,7 +40,7 @@ import HelpDialog from './components/help/HelpDialog.vue'
 import GlobalMediaPreview from './components/media/GlobalMediaPreview.vue'
 import ProjectTrustDialog from './components/project/ProjectTrustDialog.vue'
 import ProjectEditDialog from './components/project/ProjectEditDialog.vue'
-import ProjectlessFolderTrustDialog from './components/project/ProjectlessFolderTrustDialog.vue'
+import ProjectlessSessionTrustDialog from './components/project/ProjectlessSessionTrustDialog.vue'
 import WorktreeDialog from './components/project/WorktreeDialog.vue'
 import ShareManagerDialog from './components/share/ShareManagerDialog.vue'
 import PeersManagerDialog from './components/peer/PeersManagerDialog.vue'
@@ -802,12 +802,12 @@ function onPeerComposeClose() {
     }
 }
 
-// Folder trust of a projectless session (session menu): the dialog reads and saves
-// the decision of the session's folder itself.
-const folderTrustDialogRef = ref(null)
-function openFolderTrustDialog(e) {
+// Trust of a projectless session (session menu): the dialog reads and saves the
+// decision itself.
+const sessionTrustDialogRef = ref(null)
+function openSessionTrustDialog(e) {
     const sessionId = e.detail?.sessionId
-    if (sessionId) folderTrustDialogRef.value?.open(sessionId)
+    if (sessionId) sessionTrustDialogRef.value?.open(sessionId)
 }
 
 // Edit any project (current project, one picked from a palette list, or the
@@ -856,7 +856,7 @@ onMounted(() => {
     window.addEventListener('blur', handleWindowBlur)
     registerTrustDialog(trustDialogRef.value)
     window.addEventListener('twicc:open-edit-project-dialog', openEditProjectDialog)
-    window.addEventListener('twicc:open-folder-trust-dialog', openFolderTrustDialog)
+    window.addEventListener('twicc:open-session-trust-dialog', openSessionTrustDialog)
     window.addEventListener('twicc:open-session-move-dialog', openSessionMove)
     window.addEventListener('twicc:session-move-result', receiveSessionMove)
     window.addEventListener('twicc:ws-first-open', sessionMove.reconnect)
@@ -877,7 +877,7 @@ onBeforeUnmount(() => {
     document.removeEventListener('keyup', handleGlobalKeyup, { capture: true })
     window.removeEventListener('blur', handleWindowBlur)
     window.removeEventListener('twicc:open-edit-project-dialog', openEditProjectDialog)
-    window.removeEventListener('twicc:open-folder-trust-dialog', openFolderTrustDialog)
+    window.removeEventListener('twicc:open-session-trust-dialog', openSessionTrustDialog)
     window.removeEventListener('twicc:open-session-move-dialog', openSessionMove)
     window.removeEventListener('twicc:session-move-result', receiveSessionMove)
     window.removeEventListener('twicc:ws-first-open', sessionMove.reconnect)
@@ -1001,8 +1001,8 @@ const toastTheme = computed(() => {
          — new or existing — (+ a draft session in it). Reachable from home, a
          project, or a session. -->
     <ProjectEditDialog ref="globalProjectEditRef" :project="globalEditingProject" />
-    <!-- Folder trust of a projectless session (session menu). -->
-    <ProjectlessFolderTrustDialog ref="folderTrustDialogRef" />
+    <!-- Trust of a projectless session (session menu). -->
+    <ProjectlessSessionTrustDialog ref="sessionTrustDialogRef" />
     <SessionMoveDialog v-if="sessionMove.state.session" :move="sessionMove" />
     <WorktreeDialog ref="worktreeDialogRef" @resolved="handleWorktreeResolved" />
     <!-- Shared-links manager (command palette: "Manage shared links"). -->

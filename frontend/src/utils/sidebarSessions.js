@@ -40,6 +40,7 @@
 // No Pinia import: this module loads under plain `node --test`.
 
 import { computed, toRaw } from 'vue'
+import { PROJECTLESS_PROJECT_ID } from '../constants.js'
 import { sessionSortComparator } from './sessionSort.js'
 import { retainIdSet, retainSessionArray } from './retain.js'
 import { resolveSessionScope } from './sessionLists.js'
@@ -79,6 +80,12 @@ function makeArchiveFilter({ data, showArchived, showArchivedProjects, sessionId
  * sessions linked to them by a tree-parent chain (see `extendTreeCandidates`).
  * Those count as natural: never in a cross-filter block nor `extra`.
  *
+ * With `hideProjectlessInAllProjects`, the all-projects filter does not hold
+ * the projectless sessions: like the sessions of a project outside any other
+ * filter, they can still come in through the cross-filter blocks and `extra`.
+ * The scope list (and so the pagination cursor) stays the same: a page of
+ * projectless sessions only moves the cursor, and the next page follows.
+ *
  * It reads `list.members`, never `list.ordered`, so an order change does not
  * rerun it. During a startup phase (`data.inStartupPhase()`, read on each run so
  * a progress message reruns it) it reads the natural records, the roots of the
@@ -103,7 +110,12 @@ export function computeSidebarNaturalMembership(options, previous) {
     })
     const list = data.getScopeSessionList(scope)
     const passesArchiveFilter = makeArchiveFilter(options)
-    const natural = list.members.filter(session => passesArchiveFilter(read(session)))
+    // Only the all-projects scope (no project-id set) can hide the projectless sessions.
+    const hideProjectless = !!options.hideProjectlessInAllProjects && !scope.projectIds
+    const passesNaturalFilter = hideProjectless
+        ? session => session.project_id !== PROJECTLESS_PROJECT_ID && passesArchiveFilter(session)
+        : passesArchiveFilter
+    const natural = list.members.filter(session => passesNaturalFilter(read(session)))
 
     let extension = EMPTY
     if (showAsTree) {
@@ -118,7 +130,7 @@ export function computeSidebarNaturalMembership(options, previous) {
             roots,
             lookup: id => sessions[id],
             isInScope: session => !inScope || inScope.has(session.project_id),
-            passesFilter: passesArchiveFilter,
+            passesFilter: passesNaturalFilter,
         })
     }
 
@@ -289,6 +301,9 @@ function orderActive(options, crossFilterActive, previous) {
  * @param {boolean} [opts.showAsTree=false] - "Show as tree" mode: `natural`
  *     is extended with the loaded in-scope sessions linked to it by a
  *     tree-parent chain (see `extendTreeCandidates`). Flat mode is unchanged.
+ * @param {boolean} [opts.hideProjectlessInAllProjects=false] - The all-projects
+ *     filter does not hold the projectless sessions (the sidebar list only,
+ *     setting `projectlessInAllProjects` off). No effect on any other filter.
  * @param {?Object} [previous] - the previous result, returned when equal
  *
  * @returns {{

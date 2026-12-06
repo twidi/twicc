@@ -24,6 +24,9 @@ const CONTENT_METADATA = {
         "peers": {
             "titleKey": "help.entries.peers.title"
         },
+        "projectless": {
+            "titleKey": "help.entries.projectless.title"
+        },
         "projects": {
             "titleKey": "help.entries.projects.title"
         },

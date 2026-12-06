@@ -89,6 +89,7 @@ function mount(t, { initialLoading = false, height = 140, more = true, initialSe
         'vue-router': { useRoute: () => ({ query: {} }) },
         '../../../stores/data': { useDataStore: () => store, ALL_PROJECTS_ID: '__all__' },
         '../../../stores/workspaces': { useWorkspacesStore: () => ({ getVisibleProjectIds: () => ['p'] }) },
+        '../../../stores/settings': { useSettingsStore: () => ({ isProjectlessInAllProjects: true }) },
         '../../../stores/sessionSelection': { useSessionSelectionStore: () => ({}) },
         // The real module, like the real `resolveSessionScope` the harness maps below.
         '../../../utils/workspaceIds': workspaceIds,

@@ -132,8 +132,9 @@ const sections = computed(() => [
     { id: 'providers',     label: t('settings.sections.providers'), synced: true },
     ...providerSections.value.filter(s => s.enabled),
     { id: 'projects',      label: t('common.entities.projects'), synced: true },
-    { id: 'projectless',   label: t('settings.sections.projectless'), synced: true },
     { id: 'sessions',      label: t('common.entities.sessions') },
+    // Mixed like Sessions (a synced trust switch, a device-local list option): no section cloud.
+    { id: 'projectless',   label: t('settings.sections.projectless') },
     { id: 'layouts',       label: t('settings.sections.layouts'), synced: true },
     { id: 'title',         label: t('settings.sections.titleSuggestion'), navLabel: t('settings.sections.titles'), synced: true },
     { id: 'editor',        label: t('settings.sections.editor') },

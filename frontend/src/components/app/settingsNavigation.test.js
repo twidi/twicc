@@ -11,8 +11,8 @@ test('opens Display by default and orders the main sections through Other', () =
         "id: 'providers'",
         '...providerSections.value.filter(s => s.enabled)',
         "id: 'projects'",
-        "id: 'projectless'",
         "id: 'sessions'",
+        "id: 'projectless'",
         "id: 'layouts'",
         "id: 'title'",
         "id: 'editor'",
@@ -62,10 +62,10 @@ test('keeps the Tips and Help entries always in the menu', () => {
     }
 })
 
-// The projectless section holds the trust setting of new projectless folders and the
-// agent defaults of the projectless project, in its own component.
+// The projectless section holds the trust of new projectless sessions (synced) and the
+// "All projects" list option (device-local), in its own component, right after Sessions.
 test('renders the Projectless section from its own component', () => {
-    assert.match(source, /\{ id: 'projectless',\s+label: t\('settings\.sections\.projectless'\)/)
+    assert.match(source, /\{ id: 'projectless',\s+label: t\('settings\.sections\.projectless'\) \}/)
     assert.match(source, /import ProjectlessSettings from '\.\.\/settings\/ProjectlessSettings\.vue'/)
     assert.match(source, /<ProjectlessSettings v-if="activeSection === 'projectless'" \/>/)
 })

@@ -927,3 +927,30 @@ test('drafts and ephemeral roots keep their place and stay out of Active elsewhe
         }
     }
 })
+
+test('the all-projects filter hides the projectless sessions only when asked, and only there', () => {
+    const context = setup({ prepare: state => {
+        addRoot(state, 'pl-1', 'projectless')
+        addRoot(state, 'pl-2', 'projectless', { unread: true })
+    } })
+    const natural = (scope, overrides) => ids(computeSidebarSessionBlocks(blockOptions(context, scope, overrides)).natural)
+
+    const shown = natural(ALL)
+    assert.ok(shown.includes('pl-1') && shown.includes('pl-2'))
+    const hidden = natural(ALL, { hideProjectlessInAllProjects: true })
+    assert.equal(hidden.includes('pl-1') || hidden.includes('pl-2'), false)
+    assert.equal(hidden.length, shown.length - 2)
+    assert.equal(natural(ALL, { hideProjectlessInAllProjects: true, showAsTree: true }).includes('pl-1'), false)
+
+    // Out of the filter like any session of another project: the selected one is `extra`,
+    // an unread one comes in through the cross-filter block.
+    const blocks = computeSidebarSessionBlocks(blockOptions(context, ALL, { hideProjectlessInAllProjects: true, sessionId: 'pl-1' }))
+    assert.equal(blocks.extra?.id, 'pl-1')
+    assert.deepEqual(ids(blocks.crossFilterActive), ['pl-2'])
+    const quiet = computeSidebarSessionBlocks(blockOptions(context, ALL, { hideProjectlessInAllProjects: true, showActiveAcrossFilters: false }))
+    assert.equal(quiet.crossFilterActive.length, 0)
+
+    // Every other filter ignores the option.
+    assert.ok(natural('projectless', { hideProjectlessInAllProjects: true }).includes('pl-1'))
+    assert.equal(natural('p0', { hideProjectlessInAllProjects: true }).join(), natural('p0').join())
+})
