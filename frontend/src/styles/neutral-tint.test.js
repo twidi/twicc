@@ -30,7 +30,7 @@ test('1. the neutral steps are tinted: one :root rule, accent hue, original ligh
         '--wa-color-neutral-10: oklch(23.28% 0.037 var(--neutral-tint-hue))',
         '--wa-color-neutral-05: oklch(18.34% 0.03 var(--neutral-tint-hue))',
         // Dividers and the empty track of progress bars and rings: the same greys with less chroma.
-        '--divider-color: oklch(from var(--wa-color-surface-border) l calc(c * 0.5) h)',
+        '--divider-color: oklch(from color-mix(in oklab, var(--wa-color-brand-border-normal), var(--wa-color-brand-border-loud)) l calc(c * 0.5) h)',
         '--progress-track: oklch(from var(--wa-color-neutral-fill-normal) l calc(c * 0.4) h)',
         // The pressed state of every button (Web Awesome mixes its fill with this): a tinted
         // near-black instead of pure black, so the press is not a flat grey.

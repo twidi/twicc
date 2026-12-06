@@ -22,9 +22,10 @@
     --wa-color-neutral-20: oklch(31.97% 0.043 var(--neutral-tint-hue));
     --wa-color-neutral-10: oklch(23.28% 0.037 var(--neutral-tint-hue));
     --wa-color-neutral-05: oklch(18.34% 0.03 var(--neutral-tint-hue));
-    /* Dividers (wa-divider, the settings and dialog separators): half the chroma of the surface
-       border they would otherwise read, so they stay discreet. */
-    --divider-color: oklch(from var(--wa-color-surface-border) l calc(c * 0.5) h);
+    /* Dividers (wa-divider, the settings and dialog separators, the sidebar and rail separators):
+       one accent-based color, the brand border (normal/loud mix) at half its chroma. Same formula
+       in light and dark; the brand tokens adapt to the scheme. */
+    --divider-color: oklch(from color-mix(in oklab, var(--wa-color-brand-border-normal), var(--wa-color-brand-border-loud)) l calc(c * 0.5) h);
     /* The empty track of a progress bar or ring: the neutral fill it would otherwise read, at
        40% of its chroma, so a strongly tinted fill does not make a coloured band. */
     --progress-track: oklch(from var(--wa-color-neutral-fill-normal) l calc(c * 0.4) h);
