@@ -38,7 +38,8 @@ _READ_FIELDS = ("session_id", "provider", "agent_state", "pending_requests")
 
 # Present on some results, absent on others; never invented as ``null``.
 # ``cancelled`` is ``update-session cancel-auto-resume``'s: whether a series existed.
-_OPTIONAL_FIELDS = ("last_line", "wait_token", "cancelled")
+# ``copy`` is ``session move --copy-files``'s report, also on a rejection.
+_OPTIONAL_FIELDS = ("last_line", "wait_token", "cancelled", "copy")
 
 
 def build_final(outcome, *, request_uuid: str, timeout: int) -> dict:
@@ -94,11 +95,14 @@ def build_final(outcome, *, request_uuid: str, timeout: int) -> dict:
         return payload
     if outcome.status == "rejected":
         d = outcome.data
-        return {
+        payload = {
             "status": "rejected",
             "errors": d.get("errors", []),
             "request_uuid": request_uuid,
         }
+        if "copy" in d:
+            payload["copy"] = d["copy"]
+        return payload
     if outcome.status == "failed":
         d = outcome.data
         return {

@@ -14,7 +14,7 @@ from twicc.core.services.session_move_targets import MoveTargetError, require_mo
 from twicc.core.services.session_update import UpdateSessionError, UpdateSessionResult
 from twicc.paths import project_id_for_move
 from twicc.projectless import is_at_or_inside_root, is_projectless
-from twicc.request_origin import ACTOR_AGENT, current_origin
+from twicc.request_origin import ACTOR_AGENT, ACTOR_USER, VIA_CLI, current_origin
 from twicc.trust import resolve_project
 
 
@@ -35,7 +35,13 @@ _MESSAGES = {
     "move_cancelled": "The move was cancelled.",
     "move_send_retained": "A previous move holds pending messages. Review them in the TwiCC move dialog.",
     "move_recovery_unavailable": "TwiCC could not verify the session location. Check the move dialog before retrying.",
+    "copy_not_allowed": "Only a person at the TwiCC command line can copy files. Move the session without copy options.",
+    "copy_not_available": "Only a projectless session has files to copy.",
+    "copy_target_outside": "The copy folder must be inside the destination directory.",
+    "copy_target_invalid": "The copy folder is not a usable folder inside the destination directory.",
+    "copy_failed": "TwiCC could not copy the files. The session was not moved.",
 }
+_PAYLOAD_KEYS = {"kind", "session_id", "project", "after_turn", "copy_files", "copy_to", "overwrite"}
 
 
 def _reject(code, message=None, *, field="session_id"):
@@ -58,6 +64,36 @@ async def _is_projectless_destination(project):
     return os.path.isabs(project) and is_at_or_inside_root(await asyncio.to_thread(os.path.realpath, project))
 
 
+def _copy_request(payload):
+    """The copy request of the payload, ``None`` without one, or a refusal result.
+
+    The copy is human-only (spec §4.5): a TwiCC tool is not a way for an agent to
+    write project files. The origin is an audit value, not a security boundary
+    (``twicc.request_origin``); this check stops every honest caller.
+    """
+    copy_files = payload.get("copy_files", False)
+    copy_to = payload.get("copy_to")
+    overwrite = payload.get("overwrite", False)
+    if type(copy_files) is not bool or type(overwrite) is not bool or (copy_to is not None and type(copy_to) is not str):
+        return _reject("invalid_move", "Use --copy-files and --overwrite as flags and --copy-to as a folder path.")
+    if not (copy_files or overwrite or copy_to is not None):
+        return None
+    origin = current_origin()
+    if origin is None or origin.actor != ACTOR_USER or origin.via != VIA_CLI:
+        return _reject("copy_not_allowed")
+    if not copy_files:
+        return _reject("invalid_move", "--copy-to and --overwrite need --copy-files.")
+    return moves.CopyRequest(copy_to, overwrite_all=overwrite)
+
+
+def _copy_extra(op):
+    """The full copy report for the command output; ``None`` when no copy ran."""
+    report = op.copy_report if op is not None else None
+    if report is None:
+        return None
+    return {"copy": {name: list(getattr(report, name)) for name in ("copied", "overwritten", "skipped", "excluded")}}
+
+
 def _trust_required(directory):
     return _reject("needs_trust", f"Claude Code requires a trusted destination. Review trust for {directory!r} "
                    "in the TwiCC move dialog before retrying.", field="project")
@@ -69,11 +105,15 @@ async def move_session_from_payload(payload: dict) -> UpdateSessionResult:
     after_turn = payload.get("after_turn", False)
     if not isinstance(project, str) or not project.strip():
         return _reject("invalid_target", field="project")
-    if type(after_turn) is not bool or set(payload) - {"kind", "session_id", "project", "after_turn"}:
+    if type(after_turn) is not bool or set(payload) - _PAYLOAD_KEYS:
         return _reject("invalid_move", "Use a session ID, an existing destination, and an optional after_turn flag.")
+    copy = _copy_request(payload)
+    if isinstance(copy, UpdateSessionResult):
+        return copy
     if await _is_projectless_destination(project):
         return _reject("projectless_destination", field="project")
 
+    op = None
     try:
         source_id, provider = await visible_move_source(session_id)
         # Directory keys differ between providers for long paths and some Unicode characters.
@@ -94,11 +134,15 @@ async def move_session_from_payload(payload: dict) -> UpdateSessionResult:
 
         if gate.unconfirmed_destination(session_id) is not None:
             return _reject("move_location_unconfirmed")
-        op = moves.start_move("command", str(uuid4()), preview, None, after_turn=after_turn)
+        op = moves.start_move("command", str(uuid4()), preview, None, after_turn=after_turn, copy=copy)
         await asyncio.shield(op.task)
     except (MoveTargetError, moves.MoveError, gate.GateError) as exc:
-        return await _move_error(session_id, exc.code)
+        return (await _move_error(session_id, exc.code))._replace(status_extra=_copy_extra(op))
+    return (await _settled_result(op, target, provider, destination_id))._replace(status_extra=_copy_extra(op))
 
+
+async def _settled_result(op, target, provider, destination_id):
+    session_id = target.session_id
     if op.phase == "succeeded":
         return UpdateSessionResult(True, session_id, provider.value, destination_id, None)
     if op.phase == "needs_trust":

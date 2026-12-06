@@ -291,17 +291,19 @@ async def execute_drop_payload(payload: dict, kind: str | None) -> dict:
         logger.exception("[drop-request] service raised for kind %s", kind)
         return stamp_status_times({"status": "failed", "error": f"{type(e).__name__}: {e}"})
 
+    extra = getattr(result, "status_extra", None)
     if result.success:
         status_data: dict = {"status": success_status}
         for attr in _RESULT_ID_FIELDS:
             value = getattr(result, attr, None)
             if value is not None:
                 status_data[attr] = value
-        extra = getattr(result, "status_extra", None)
         if isinstance(extra, dict):
             status_data.update(extra)
         return stamp_status_times(status_data)
+    # A rejection can carry facts too (the files a failed ``session move`` already copied).
     return stamp_status_times({
+        **(extra if isinstance(extra, dict) else {}),
         "status": "rejected",
         "errors": [_error_payload(e) for e in (result.errors or [])],
     })

@@ -1,6 +1,7 @@
 """Private move protocol on the same accepted socket used by the browser."""
 
 import asyncio
+import os
 import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -595,3 +596,127 @@ async def test_projectless_is_never_a_destination(setup, tabs):
     assert (await a.result())["code"] == "invalid_target"
     assert not moves._operations
     s.adapter.move_session.assert_not_awaited()
+    await a.send("copy_preview", "copy", destination_id=PROJECTLESS_PROJECT_ID, target=None)
+    assert (await a.result())["code"] == "invalid_target"
+
+
+# --- copy of the session folder (spec §4.5) ---
+
+projectless = test_session_move_service.projectless
+_write = test_session_move_service._write
+_read = test_session_move_service._read
+
+
+async def test_preview_reports_copy_available(setup, tabs, projectless):
+    s = setup
+    a, _ = tabs
+    await a.send("preview", "lookup", destination_id=s.dst.pk)
+    assert (await a.result("preview"))["copy"] == {"available": False}  # empty session folder
+    _write(projectless.folder, "notes.md")
+    await a.send("preview", "lookup", destination_id=s.dst.pk)
+    assert (await a.result("preview"))["copy"] == {"available": True}
+    # An ordinary source has no session folder.
+    await Session.objects.filter(pk=s.sid).aupdate(project=s.src, projectless_folder=None, file_path="saved.jsonl")
+    await a.send("preview", "lookup", destination_id=s.dst.pk)
+    assert (await a.result("preview"))["copy"] == {"available": False}
+    await a.send("copy_preview", "copy", destination_id=s.dst.pk, target=None)
+    failure = await a.result()
+    assert (failure["phase"], failure["code"]) == ("failed", "copy_not_available")
+    assert failure["ui_message"]["key"] == "backend.sessionMove.nocopy"
+
+
+async def test_copy_preview_frame(setup, tabs, projectless):
+    s = setup
+    a, _ = tabs
+    _write(projectless.folder, "docs/new.md")
+    _write(projectless.folder, "docs/both.md")
+    _write(s.dst.directory, "sub/docs/both.md")
+    token = await a.preview(s.dst.pk)
+
+    await a.send("copy_preview", "copy", destination_id=s.dst.pk, target="sub")
+    frame = await a.result()
+    assert frame == {
+        "type": "session_move_result", "request_id": "copy", "session_id": s.sid, "phase": "copy_preview",
+        "destination_id": s.dst.pk, "target": "sub", "new_count": 1, "truncated": False,
+        "entries": [{"path": "docs", "kind": "directory", "status": "new", "reason": None},
+                    {"path": "docs/both.md", "kind": "file", "status": "conflict", "reason": None},
+                    {"path": "docs/new.md", "kind": "file", "status": "new", "reason": None}],
+    }
+    await a.send("copy_preview", "copy", destination_id=s.dst.pk, target="../elsewhere")
+    failure = await a.result()
+    assert (failure["phase"], failure["code"]) == ("failed", "copy_target_outside")
+    assert failure["ui_message"]["key"] == "backend.sessionMove.outside"
+    for bad in ({"target": 3}, {"target": None, "extra": 1}, {}):
+        await a.send("copy_preview", "copy", destination_id=s.dst.pk, **bad)
+        if "target" in bad:
+            assert (await a.result())["code"] == "invalid_move"
+        else:
+            # A missing target is the destination root.
+            assert (await a.result())["phase"] == "copy_preview"
+    # A copy preview never replaces the move selection.
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    await a.send("start", "op", preview_id=token, receipt=secrets.token_hex(32), after_turn=False)
+    assert (await a.result("changed"))["code"] == "move_busy"
+
+
+async def test_start_with_copy(setup, tabs, projectless):
+    s = setup
+    a, _ = tabs
+    _write(projectless.folder, "docs/new.md", "new")
+    _write(projectless.folder, "docs/both.md", "source")
+    _write(projectless.folder, "docs/kept.md", "source")
+    _write(s.dst.directory, "sub/docs/both.md", "destination")
+    _write(s.dst.directory, "sub/docs/kept.md", "destination")
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    token = await a.preview(s.dst.pk)
+    await a.send("start", "op", preview_id=token, receipt=secrets.token_hex(32), after_turn=False,
+                 copy={"target": "sub", "overwrite": ["docs/both.md"]})
+    frame = await a.result("changed")
+
+    assert frame["copy_report"] == {
+        "copied": ["docs/new.md"], "copied_count": 1, "overwritten": ["docs/both.md"], "overwritten_count": 1,
+        "skipped": ["docs/kept.md"], "skipped_count": 1, "excluded": [], "excluded_count": 0,
+    }
+    assert _read(s.dst.directory, "sub/docs/both.md") == "source"
+    assert _read(s.dst.directory, "sub/docs/kept.md") == "destination"
+    s.adapter.move_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize("copy", [
+    "sub", [], {"target": None}, {"overwrite": []}, {"target": 1, "overwrite": []},
+    {"target": None, "overwrite": "docs/both.md"}, {"target": None, "overwrite": [1]},
+    {"target": None, "overwrite": [], "all": True},
+])
+async def test_start_rejects_bad_copy_shape(setup, tabs, projectless, copy):
+    s = setup
+    a, _ = tabs
+    _write(projectless.folder, "notes.md")
+    token = await a.preview(s.dst.pk)
+    await a.send("start", "op", preview_id=token, receipt=secrets.token_hex(32), after_turn=False, copy=copy)
+    failure = await a.result()
+    assert (failure["phase"], failure["code"]) == ("failed", "invalid_move")
+    assert not moves._operations
+    assert not os.path.exists(f"{s.dst.directory}/notes.md")
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_snapshot_report_lists_and_counts(setup):
+    from twicc.core.services.projectless_copy import CopyReport
+    from twicc.core.services.session_move_socket import REPORT_LIST_LIMIT, MoveSocket
+
+    s = setup
+    copied = tuple(f"file-{index:03}.txt" for index in range(250))
+    op = SimpleNamespace(phase="failed", settled=True, edit_saved=False, error="copy_failed",
+                         preview=SimpleNamespace(target=SimpleNamespace(session_id=s.sid, destination_id=s.dst.pk)),
+                         copy_report=CopyReport(copied, ("a",), (), ("link",), "[Errno 5] Input/output error"))
+    body = MoveSocket(AsyncMock()).snapshot(op)
+
+    assert REPORT_LIST_LIMIT == 200
+    report = body["copy_report"]
+    assert (report["copied"], report["copied_count"]) == (list(copied[:200]), 250)
+    assert (report["overwritten"], report["overwritten_count"]) == (["a"], 1)
+    assert (report["skipped"], report["skipped_count"], report["excluded"], report["excluded_count"]) == (
+        [], 0, ["link"], 1)
+    # The raw OS error text never reaches the frame: the message comes from the code.
+    assert "Input/output" not in str(body)
+    assert (body["code"], body["ui_message"]["key"]) == ("copy_failed", "backend.sessionMove.copy")

@@ -946,8 +946,25 @@ def _session_move(
     timeout: int = typer.Option(
         90, "--timeout", min=1, help="Seconds to wait for the result. An accepted move can finish after a timeout.",
     ),
+    copy_files: bool = typer.Option(
+        False, "--copy-files",
+        help=("Human CLI only: copy the files of a projectless session into the destination before the move. "
+              "Refused from a session, RPC or MCP. Raise --timeout for a large folder."),
+    ),
+    copy_to: str = typer.Option(
+        None, "--copy-to",
+        help=("Human CLI only, with --copy-files: target folder relative to the destination directory, "
+              "created when absent (default: its root)."),
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite",
+        help="Human CLI only, with --copy-files: overwrite every conflicting file (default: skip conflicts).",
+    ),
 ) -> None:
-    """Move a saved session to an existing project or worktree. A required trust decision must be made in TwiCC."""
+    """Move a saved session to an existing project or worktree. A required trust decision must be made in TwiCC.
+
+    With --copy-files, the result lists the copied, overwritten, skipped and excluded files, also on a failure.
+    """
     from twicc.cli._drop_request import transport
     from twicc.cli._drop_request.discovery import ServerDownError
     from twicc.cli._drop_request.output import emit_final
@@ -959,9 +976,15 @@ def _session_move(
         transport.ensure_server_available()
     except ServerDownError as exc:
         emit_error(str(exc), code=2)
-    submission = transport.submit(
-        {"session_id": ctx.obj, "project": directory or project_id, "after_turn": after_turn}, kind="session:move",
-    )
+    payload = {"session_id": ctx.obj, "project": directory or project_id, "after_turn": after_turn}
+    # Copy options travel only when set: the service refuses them from any caller but a person at the CLI.
+    if copy_files:
+        payload["copy_files"] = True
+    if copy_to is not None:
+        payload["copy_to"] = copy_to
+    if overwrite:
+        payload["overwrite"] = True
+    submission = transport.submit(payload, kind="session:move")
     try:
         outcome = transport.wait(submission, timeout_seconds=timeout)
     finally:

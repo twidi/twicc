@@ -15,7 +15,10 @@ from twicc.agent import session_move_gate as gate
 from twicc.core.enums import Provider
 from twicc.core.models import Session
 from twicc.core.services import session_move as moves
-from twicc.core.services.session_move_targets import MoveTarget, MoveTargetError, move_targets
+from twicc.core.services.projectless_copy import CopyError, folder_has_entries, preview_copy
+from twicc.core.services.session_move_targets import (
+    MoveTarget, MoveTargetError, move_targets, require_move_target, visible_move_source,
+)
 from twicc.core.ui_messages import ui_message
 from twicc.paths import get_db_dir
 from twicc.projectless import is_projectless
@@ -25,9 +28,11 @@ from twicc.projectless import is_projectless
 CREDENTIAL_SECONDS = 600
 RECEIPT_SECONDS = 30 * 24 * 3600
 MAX_RECEIPTS = 16384
+# Paths per list of a copy report in a frame. The counts stay exact.
+REPORT_LIST_LIMIT = 200
 FIELDS = {
-    "targets": set(), "preview": {"destination_id"},
-    "start": {"preview_id", "receipt", "edit", "after_turn", "challenge_id"},
+    "targets": set(), "preview": {"destination_id"}, "copy_preview": {"destination_id", "target"},
+    "start": {"preview_id", "receipt", "edit", "after_turn", "challenge_id", "copy"},
     "status": {"receipt", "destination_id"}, "cancel": set(),
     "reconcile": {"receipt", "destination_id", "confirm_policy", "after_turn", "reconciliation_id"},
     "release_send": {"ticket_id", "project_id"},
@@ -40,6 +45,8 @@ ERROR_KEYS = {
     "session_hybrid": "unavailable", "session_unavailable": "unavailable", "provider_unsupported": "unavailable",
     "provider_disabled": "unavailable", "move_location_unconfirmed": "pending", "move_cancelled": "cancelled",
     "move_send_retained": "held", "move_recovery_unavailable": "recovery",
+    "copy_target_outside": "outside", "copy_target_invalid": "folder", "copy_failed": "copy",
+    "copy_not_available": "nocopy",
 }
 
 
@@ -113,6 +120,34 @@ def _receipt(request, binding=None):
 
 def _visible(session):
     return Session.objects.filter(pk=session, hidden=False, parent_session_id__isnull=True)
+
+
+def _copy_target(value):
+    """A copy target relative to the destination directory, or ``None`` for its root."""
+    if value is not None and (not isinstance(value, str) or not value.isprintable()):
+        raise moves.MoveError("invalid_move")
+    return value
+
+
+def _copy(frame):
+    """The copy request of a ``start`` frame: ``{"target": str | None, "overwrite": [str]}``."""
+    copy = frame.get("copy")
+    if copy is None:
+        return None
+    if not isinstance(copy, dict) or set(copy) != {"target", "overwrite"} or not isinstance(copy["overwrite"], list):
+        raise moves.MoveError("invalid_move")
+    if any(not isinstance(path, str) for path in copy["overwrite"]):
+        raise moves.MoveError("invalid_move")
+    return moves.CopyRequest(_copy_target(copy["target"]), frozenset(copy["overwrite"]))
+
+
+def _report_lists(report):
+    body = {}
+    for name in ("copied", "overwritten", "skipped", "excluded"):
+        paths = getattr(report, name)
+        body[name] = list(paths[:REPORT_LIST_LIMIT])
+        body[name + "_count"] = len(paths)
+    return body
 
 
 def _edit(frame, preview):
@@ -235,6 +270,9 @@ class MoveSocket:
             body.update(directory=op.directory, trust_root=op.trust_root)
             if (self.challenge and self.challenge.op is op and self.challenge.expires > time.monotonic()):
                 body["challenge_id"] = self.challenge.token
+        if op.copy_report is not None:
+            # Never the report's own error text: the UI message comes from the error code.
+            body["copy_report"] = _report_lists(op.copy_report)
         return body
 
     def changed(self, op):
@@ -272,6 +310,9 @@ class MoveSocket:
         self.select((session, destination))
         epoch = self.epoch
         preview = await moves.preview_move(session, destination)
+        target = preview.target
+        copy_available = (is_projectless(target.source_id) and bool(target.source_directory)
+                          and await asyncio.to_thread(folder_has_entries, target.source_directory))
         if self.epoch != epoch:
             raise moves.MoveError("move_changed")
         if self.challenge and self.challenge.op.challenge != preview:
@@ -283,7 +324,23 @@ class MoveSocket:
                 "destination_id": destination, "preview_id": token, "source_trust": preview.source_trust._asdict(),
                 "destination_trust": preview.destination_trust._asdict(), "inherited_trust": preview.inherited_trust._asdict(),
                 "trusted": preview.destination.trust, "propagation": preview.destination.trust_propagation,
-                "allows_edit": preview.allows_edit, "busy": moves.session_is_busy(session)}
+                "allows_edit": preview.allows_edit, "busy": moves.session_is_busy(session),
+                "copy": {"available": copy_available}}
+
+    async def copy_preview(self, session, destination, target):
+        """What a copy of the session folder into ``destination`` would do. Never changes the selection."""
+        source_id, _provider = await visible_move_source(session)
+        move = await require_move_target(session, source_id, destination)
+        if not is_projectless(move.source_id) or not move.source_directory:
+            raise moves.MoveError("copy_not_available")
+        try:
+            # A walk of any size: never on the event loop.
+            preview = await asyncio.to_thread(preview_copy, move.source_directory, move.destination_directory, target)
+        except CopyError as error:
+            raise moves.MoveError(error.code) from error
+        return {"phase": "copy_preview", "destination_id": destination, "target": target,
+                "entries": [entry._asdict() for entry in preview.entries],
+                "new_count": preview.new_count, "truncated": preview.truncated}
 
     async def handle(self, frame):
         session = request = ""
@@ -305,7 +362,7 @@ class MoveSocket:
     async def dispatch(self, action, frame, session, request):
         if action == "check_send":
             return {"phase": "send_status", "send_state": gate.browser_send_state(session, _wire_id(frame.get("send_id")))}
-        if action in ("preview", "reconcile") and is_projectless(frame.get("destination_id")):
+        if action in ("preview", "copy_preview", "reconcile") and is_projectless(frame.get("destination_id")):
             # Never a move destination (spec §4.5). ``start`` uses the destination of its preview.
             raise MoveTargetError("invalid_target")
         if action == "targets":
@@ -321,6 +378,9 @@ class MoveSocket:
                     "held_sends": gate.held_sends(session)}
         if action == "preview":
             return await self.preview(session, request, _identifier(frame.get("destination_id")))
+        if action == "copy_preview":
+            return await self.copy_preview(session, _identifier(frame.get("destination_id")),
+                                           _copy_target(frame.get("target")))
         if action == "status":
             return await self.status(frame, session, request)
         if action == "release_send":
@@ -416,6 +476,7 @@ class MoveSocket:
             preview = selection.preview
             target = preview.target
             edit = _edit(frame, preview)
+            copy = _copy(frame)
             reapply = "challenge_id" in frame
             if reapply:
                 challenge = self.challenge
@@ -446,7 +507,7 @@ class MoveSocket:
                                                       after_turn=after, on_change=feed, admit=register)
             else:
                 op = moves.start_move(self.owner, request, preview, edit, reapply=reapply, after_turn=after,
-                                      on_change=feed, admit=register)
+                                      on_change=feed, admit=register, copy=copy)
         except BaseException:
             _admissions.pop(request, None)
             registered.set()

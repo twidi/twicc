@@ -1,5 +1,6 @@
 import asyncio
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -12,13 +13,17 @@ from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder, Session, SessionMoveIntent, TimelineEvent, TimelineKind
 from twicc.core.services import projectless_folders, session_move as moves, session_rehome, trust
+from twicc.core.services.projectless_copy import CopyError, CopyReport, execute_copy
 from twicc.paths import project_id_for_move
 from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.projects import ensure_projectless_project_sync
 from twicc.providers import state
 from twicc.providers.claude_code.agent import move_recovery
 from twicc.providers.session_move import ProviderMoveResult
-from twicc.request_origin import UI_ORIGIN, mcp_external_origin
+from twicc.request_origin import (
+    ORIGIN_PAYLOAD_KEY, UI_ORIGIN, agent_cli_origin, human_cli_origin, mcp_external_origin, mcp_session_origin,
+    origin_to_payload, rpc_origin,
+)
 from twicc.trust import ProjectTrustRow, TrustResolution
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
@@ -834,3 +839,282 @@ async def test_command_moves_projectless_source(setup, projectless):
 
     assert response["status"] == "updated", response
     assert await Session.objects.values_list("project_id", "projectless_folder").aget(pk=s.sid) == (s.dst.pk, None)
+
+
+# --- copy of the session folder (spec §4.5) ---
+
+
+def _write(directory, relative, text="data"):
+    path = os.path.join(directory, relative)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
+def _read(*parts):
+    with open(os.path.join(*parts)) as handle:
+        return handle.read()
+
+
+def _rehome_on_apply(s, check=None):
+    async def control(target, agent, **kwargs):
+        if check:
+            check()
+        await kwargs["before_dispatch"](target)
+        await sync_to_async(session_rehome.rehome_session_sync)(
+            s.sid, s.dst.pk, new_file_path=f"{s.dst.pk}/{s.sid}.jsonl")
+        return ProviderMoveResult("applied")
+    return control
+
+
+async def test_copy_runs_before_provider_move(setup, projectless):
+    s = setup
+    _write(projectless.folder, "notes/plan.md", "hello")
+    seen = []
+    s.adapter.move_session.side_effect = _rehome_on_apply(s, lambda: seen.append(
+        _read(s.dst.directory, "notes", "plan.md")))
+
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None,
+                          copy=moves.CopyRequest(None))
+    await op.task
+
+    assert op.phase == "succeeded"
+    assert seen == ["hello"]
+    assert op.copy_report.copied == ("notes/plan.md",)
+    # The session folder is never changed.
+    assert _read(projectless.folder, "notes", "plan.md") == "hello"
+
+
+async def test_copy_failure_stops_move(setup, projectless, monkeypatch):
+    s = setup
+    partial = CopyReport(("a.txt",), ("b.txt",), (), (), "[Errno 28] No space left on device")
+
+    def fail(*args, **kwargs):
+        raise CopyError("copy_failed", partial)
+
+    monkeypatch.setattr(moves, "execute_copy", fail)
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None,
+                          copy=moves.CopyRequest(None))
+    await op.task
+
+    assert (op.phase, op.error, op.settled) == ("failed", "copy_failed", True)
+    assert op.copy_report == partial
+    s.adapter.move_session.assert_not_awaited()
+    assert gate.unconfirmed_destination(s.sid) is None
+    assert await Session.objects.filter(pk=s.sid, project_id=PROJECTLESS_PROJECT_ID).aexists()
+
+
+async def test_other_move_errors_keep_their_phase(setup, projectless, monkeypatch):
+    s = setup
+    copies = Mock()
+    monkeypatch.setattr(moves, "execute_copy", copies)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+    await _set_folder_trust(projectless.folder, True)
+    op = moves.start_move("owner", "id", preview, None, copy=moves.CopyRequest(None))
+    await op.task
+
+    assert (op.phase, op.error, op.copy_report) == ("changed", "move_changed", None)
+    copies.assert_not_called()
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_copy_after_turn_includes_late_files(setup, projectless):
+    s = setup
+    _write(projectless.folder, "early.txt")
+    await _set_folder_trust(projectless.folder, True)
+    s.live[0] = SimpleNamespace(state=AgentState.ASSISTANT_TURN)
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None, after_turn=True,
+                          copy=moves.CopyRequest(None))
+    await asyncio.sleep(0.05)
+    assert op.phase == "waiting"
+    # The agent writes a file during its turn, after the preview.
+    _write(projectless.folder, "late.txt")
+    s.live[0].state = AgentState.USER_TURN
+    gate.state_changed(s.sid)
+    await op.task
+
+    assert op.copy_report.copied == ("early.txt", "late.txt")
+    assert os.path.isfile(os.path.join(s.dst.directory, "late.txt"))
+    s.adapter.move_session.assert_awaited_once()
+
+
+async def test_copy_refused_for_project_source(setup, monkeypatch):
+    s = setup
+    copies = Mock()
+    monkeypatch.setattr(moves, "execute_copy", copies)
+    preview = await moves.preview_move(s.sid, s.dst.pk)
+
+    with pytest.raises(moves.MoveError, match="copy_not_available"):
+        moves.start_move("owner", "id", preview, None, copy=moves.CopyRequest(None))
+
+    assert not moves._operations
+    assert gate.unconfirmed_destination(s.sid) is None
+    copies.assert_not_called()
+    # The same move without the copy runs.
+    s.adapter.move_session.return_value = ProviderMoveResult("busy")
+    op = moves.start_move("owner", "id", preview, None)
+    await op.task
+    s.adapter.move_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize("copy", [
+    "all", moves.CopyRequest(1), moves.CopyRequest(None, {"a"}), moves.CopyRequest(None, frozenset({1})),
+    moves.CopyRequest(None, frozenset(), 1),
+])
+async def test_copy_request_shape_is_checked(setup, projectless, copy):
+    s = setup
+    with pytest.raises(moves.MoveError, match="invalid_move"):
+        moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None, copy=copy)
+    assert not moves._operations
+
+
+async def test_reapply_never_copies_and_keeps_report(setup, projectless, monkeypatch):
+    from twicc.core.services.session_move_socket import MoveSocket
+
+    s = setup
+    _write(projectless.folder, "notes.md")
+    copies = Mock(wraps=execute_copy)
+    monkeypatch.setattr(moves, "execute_copy", copies)
+    monkeypatch.setattr(trust, "_claude_write", Mock())
+    s.adapter.move_session.return_value = ProviderMoveResult("needs_trust", s.dst.directory, s.dst.directory)
+    first = moves.start_move("owner", "first", await moves.preview_move(s.sid, s.dst.pk), None,
+                             copy=moves.CopyRequest(None))
+    await first.task
+    assert first.phase == "needs_trust"
+    assert first.copy_report.copied == ("notes.md",)
+
+    s.adapter.move_session.return_value = None
+    s.adapter.move_session.side_effect = _rehome_on_apply(s)
+    # The dialog sends its copy request again with the answer: it is ignored.
+    retry = moves.start_move("owner", "retry", await moves.preview_move(s.sid, s.dst.pk), None, reapply=True,
+                             copy=moves.CopyRequest(None, overwrite_all=True))
+    await retry.task
+
+    assert retry.phase == "succeeded"
+    copies.assert_called_once()
+    assert retry.copy is None and retry.copy_report is first.copy_report
+    snapshot = MoveSocket(AsyncMock()).snapshot(retry)
+    assert snapshot["copy_report"]["copied"] == ["notes.md"]
+
+
+async def test_revalidation_after_copy(setup, projectless, monkeypatch):
+    s = setup
+    _write(projectless.folder, "notes.md")
+    started, release = threading.Event(), threading.Event()
+
+    def slow_copy(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return execute_copy(*args, **kwargs)
+
+    monkeypatch.setattr(moves, "execute_copy", slow_copy)
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None,
+                          copy=moves.CopyRequest(None))
+    assert await asyncio.to_thread(started.wait, 2)
+    # The copy runs off the event loop: the loop serves this change meanwhile.
+    await Project.objects.filter(pk=s.dst.pk).aupdate(trust=False)
+    release.set()
+    await op.task
+
+    assert (op.phase, op.error) == ("changed", "move_changed")
+    assert op.copy_report.copied == ("notes.md",)
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_cancel_during_copy_keeps_partial_report(setup, projectless, monkeypatch):
+    s = setup
+    started = threading.Event()
+
+    def stoppable(*args, cancelled, **kwargs):
+        started.set()
+        assert cancelled.wait(5)
+        return CopyReport(("a.txt",), (), (), (), "cancelled")
+
+    monkeypatch.setattr(moves, "execute_copy", stoppable)
+    op = moves.start_move("owner", "id", await moves.preview_move(s.sid, s.dst.pk), None,
+                          copy=moves.CopyRequest(None))
+    assert await asyncio.to_thread(started.wait, 2)
+    op.task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await op.task
+
+    assert (op.phase, op.error) == ("cancelled", "move_cancelled")
+    assert op.copy_report == CopyReport(("a.txt",), (), (), (), "cancelled")
+    s.adapter.move_session.assert_not_awaited()
+
+
+@pytest.mark.parametrize("origin", [
+    agent_cli_origin("caller"), mcp_session_origin("caller"), mcp_external_origin("connection", "Client"),
+    rpc_origin("token"), None,
+])
+async def test_command_copy_human_cli_only(setup, projectless, origin):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    _write(projectless.folder, "notes.md")
+    _write(s.dst.directory, "kept.md", "destination")
+    _write(projectless.folder, "kept.md", "source")
+    s.adapter.move_session.side_effect = _rehome_on_apply(s)
+    caller = {} if origin is None else {ORIGIN_PAYLOAD_KEY: origin_to_payload(origin)}
+
+    for options in ({"copy_files": True}, {"copy_to": "sub"}, {"overwrite": True}):
+        payload = {"session_id": s.sid, "project": s.dst.pk, **options, **caller}
+        response = await execute_drop_payload(payload, "session:move")
+        assert response["status"] == "rejected", response
+        assert [error["code"] for error in response["errors"]] == ["copy_not_allowed"]
+        assert "copy" not in response
+    s.adapter.move_session.assert_not_awaited()
+    assert not os.path.exists(os.path.join(s.dst.directory, "notes.md"))
+
+    # A person at the CLI.
+    payload = {"session_id": s.sid, "project": s.dst.pk, "copy_files": True,
+               ORIGIN_PAYLOAD_KEY: origin_to_payload(human_cli_origin())}
+    response = await execute_drop_payload(payload, "session:move")
+    assert response["status"] == "updated", response
+    assert response["copy"] == {"copied": ["notes.md"], "overwritten": [], "skipped": ["kept.md"], "excluded": []}
+    assert _read(s.dst.directory, "kept.md") == "destination"
+
+
+@pytest.mark.parametrize("options", [{"copy_to": "sub"}, {"overwrite": True}, {"copy_files": "yes"},
+                                     {"copy_files": True, "copy_to": 3}])
+async def test_command_copy_options_need_copy_files(setup, projectless, options):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    payload = {"session_id": s.sid, "project": s.dst.pk, **options,
+               ORIGIN_PAYLOAD_KEY: origin_to_payload(human_cli_origin())}
+    response = await execute_drop_payload(payload, "session:move")
+    assert [error["code"] for error in response["errors"]] == ["invalid_move"]
+    s.adapter.move_session.assert_not_awaited()
+
+
+async def test_command_reports_copy_after_provider_failure(setup, projectless):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    _write(projectless.folder, "notes.md")
+    _write(projectless.folder, "kept.md", "source")
+    _write(os.path.join(s.dst.directory, "sub"), "kept.md", "destination")
+    s.adapter.move_session.return_value = ProviderMoveResult("failed")
+    payload = {"session_id": s.sid, "project": s.dst.pk, "copy_files": True, "copy_to": "sub", "overwrite": True,
+               ORIGIN_PAYLOAD_KEY: origin_to_payload(human_cli_origin())}
+    response = await execute_drop_payload(payload, "session:move")
+
+    assert response["status"] == "rejected", response
+    assert [error["code"] for error in response["errors"]] == ["move_failed"]
+    # The copied files stay: no rollback.
+    assert response["copy"] == {"copied": ["notes.md"], "overwritten": ["kept.md"], "skipped": [], "excluded": []}
+    assert _read(s.dst.directory, "sub", "kept.md") == "source"
+
+
+async def test_command_copy_refused_for_project_source(setup):
+    from twicc.drop_requests_watcher import execute_drop_payload
+
+    s = setup
+    payload = {"session_id": s.sid, "project": s.dst.pk, "copy_files": True,
+               ORIGIN_PAYLOAD_KEY: origin_to_payload(human_cli_origin())}
+    response = await execute_drop_payload(payload, "session:move")
+    assert [error["code"] for error in response["errors"]] == ["copy_not_available"]
+    assert "copy" not in response
+    s.adapter.move_session.assert_not_awaited()

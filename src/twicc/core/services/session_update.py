@@ -102,6 +102,8 @@ class UpdateSessionResult(NamedTuple):
     provider: str | None
     project_id: str | None
     errors: list[UpdateSessionError] | None
+    # Extra keys of the status payload, on success and on rejection (``session move`` copy report).
+    status_extra: dict | None = None
 
 
 async def read_session_row(session_id: str):

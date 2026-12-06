@@ -7,6 +7,7 @@ watcher witness have independent lifetimes.
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -22,6 +23,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionType, TimelineEvent, TimelineKind
 from twicc.core.session_availability import session_unavailable_reason
 from twicc.core.services import trust
+from twicc.core.services.projectless_copy import COPY_ERROR_CODES, CopyError, CopyReport, execute_copy
 from twicc.core.services.session_move_attribution import note_move_dispatch, settle_move_request
 from twicc.core.services.session_move_targets import (
     MoveTarget, MoveTargetError, _candidate_projects, recorded_move_target, require_move_target,
@@ -60,6 +62,28 @@ class MovePreview(NamedTuple):
         return self.destination_trust.state is not True and (
             self.target.provider == Provider.CLAUDE_CODE or self.source_trust.state is True
         )
+
+
+class CopyRequest(NamedTuple):
+    """Copy the session folder of a projectless source when the move takes effect (spec §4.5).
+
+    ``target`` is relative to the destination directory (``None``: its root). A
+    conflicting file is overwritten when its path is in ``overwrite``, or for
+    every conflict with ``overwrite_all``; else it is skipped.
+    """
+
+    target: str | None
+    overwrite: frozenset[str] = frozenset()
+    overwrite_all: bool = False
+
+
+def _validate_copy(copy):
+    if copy is None:
+        return
+    if (not isinstance(copy, CopyRequest) or (copy.target is not None and type(copy.target) is not str)
+            or type(copy.overwrite) is not frozenset or any(type(path) is not str for path in copy.overwrite)
+            or type(copy.overwrite_all) is not bool):
+        raise MoveError("invalid_move")
 
 
 class MoveError(Exception):
@@ -235,6 +259,8 @@ class MoveOperation:
     requires_response: bool = False
     task: asyncio.Task | None = None
     on_change: Callable | None = None
+    copy: CopyRequest | None = None
+    copy_report: CopyReport | None = None
 
     def waiting_changed(self, queued, needs_response):
         if self.phase == "waiting" and (queued, needs_response) != (self.queued_count, self.requires_response):
@@ -262,8 +288,14 @@ def cancel_move(owner, request_id):
     return bool(op and op.reservation and gate.cancel_wait(op.reservation))
 
 
-def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=False, on_change=None, admit=None):
-    """Reserve synchronously. The owner can detach the listener while the task continues."""
+def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=False, on_change=None, admit=None,
+               copy: CopyRequest | None = None):
+    """Reserve synchronously. The owner can detach the listener while the task continues.
+
+    ``copy`` asks for the copy of a projectless source's session folder. A
+    ``reapply`` run never copies: it answers a provider trust challenge given
+    after the copy of the operation it answers, and inherits that copy report.
+    """
     key = owner, request_id
     if existing := _operations.get(key):
         if preview.target != existing.preview.target:
@@ -271,23 +303,33 @@ def start_move(owner, request_id, preview, edit, *, reapply=False, after_turn=Fa
         return existing
     if type(reapply) is not bool or type(after_turn) is not bool:
         raise MoveError("invalid_move")
+    _validate_copy(copy)
     _validate_edit(preview, edit)
     target = preview.target
     _check_runtime(target.provider)
     challenges = [op for op in _operations.values()
                   if op.owner == owner and op.preview.target.session_id == target.session_id and op.challenge]
-    if reapply and (edit is not None or not any(op.challenge == preview for op in challenges)):
+    answered = next((op for op in challenges if op.challenge == preview), None)
+    if reapply and (edit is not None or answered is None):
         raise MoveError("invalid_challenge")
-    op = _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, reconciliation_only=False)
+    copy_report = None
+    if reapply:
+        copy, copy_report = None, answered.copy_report
+    elif copy is not None and not (is_projectless(target.source_id) and target.source_directory):
+        raise MoveError("copy_not_available")
+    op = _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, reconciliation_only=False,
+                copy=copy, copy_report=copy_report)
     for previous in challenges:
         previous.challenge = None
     return op
 
 
-def _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, *, reconciliation_only):
+def _track(owner, request_id, preview, edit, reapply, after_turn, on_change, admit, *, reconciliation_only,
+           copy=None, copy_report=None):
     target = preview.target
     reservation = gate.reserve(target.session_id, request_id, destination_project_id=target.destination_id)
-    op = MoveOperation(owner, request_id, preview, reservation, on_change=on_change)
+    op = MoveOperation(owner, request_id, preview, reservation, on_change=on_change, copy=copy,
+                       copy_report=copy_report)
     _operations[owner, request_id] = op
     reservation.on_wait_change = op.waiting_changed
     gate.state_changed(target.session_id)
@@ -461,6 +503,46 @@ async def _reconcile(reservation, target, *, repair):
     return _PENDING
 
 
+async def _require_unchanged(target, current, agent):
+    """The trust snapshot, the target and the live agent are still the ones this move checked."""
+    if (await sync_to_async(_snapshot)(target) != current
+            or await require_move_target(target.session_id, target.source_id, target.destination_id) != target
+            or gate._live_agent(target.session_id) is not agent):
+        raise MoveError("move_changed")
+    _check_runtime(target.provider)
+
+
+async def _copy_files(op, target):
+    """Copy the session folder into the destination, in a worker thread.
+
+    The walk is file I/O of any size: never on the event loop, never on the
+    shared asgiref thread. A cancellation stops the copy before its next entry
+    and waits for the thread, so the partial report is kept. A
+    :class:`CopyError` keeps its report and becomes a ``MoveError`` with its code.
+    """
+    request = op.copy
+    cancelled = threading.Event()
+    work = asyncio.ensure_future(asyncio.to_thread(
+        execute_copy, target.source_directory, target.destination_directory, request.target,
+        overwrite=request.overwrite, overwrite_all=request.overwrite_all, cancelled=cancelled,
+    ))
+    cancellation = None
+    while not work.done():
+        try:
+            await asyncio.wait((work,))
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+            cancelled.set()
+    try:
+        op.copy_report = work.result()
+    except CopyError as error:
+        op.copy_report = error.report
+        if cancellation is None:
+            raise MoveError(error.code) from error
+    if cancellation is not None:
+        raise cancellation
+
+
 async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     reservation = op.reservation
     target = op.preview.target
@@ -518,11 +600,12 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     witness = op.witness = _Witness(target, agent, suppressed_claude_mode=suppressed_mode)
     try:
         await gate.arm_location_change(reservation, target)
-        if (await sync_to_async(_snapshot)(target) != current
-                or await require_move_target(target.session_id, target.source_id, target.destination_id) != target
-                or gate._live_agent(target.session_id) is not agent):
-            raise MoveError("move_changed")
-        _check_runtime(target.provider)
+        await _require_unchanged(target, current, agent)
+        if op.copy is not None:
+            # The turn is over: files written during it are copied too.
+            await _copy_files(op, target)
+            # A copy can be long. The provider moves only the session this move checked.
+            await _require_unchanged(target, current, agent)
         _witnesses[target.session_id] = witness
         if agent is not None:
             agent._session_move_witness = witness
@@ -581,7 +664,9 @@ async def _run(op, edit, reapply, after_turn, reconciliation_only, admit):
         result = await _execute(op, edit, reapply, after_turn, reconciliation_only)
     except (MoveError, MoveTargetError, gate.GateError) as exc:
         known = not op.control_started and not op.reservation.reconciliation_required
-        phase = "cancelled" if exc.code == "move_cancelled" else "changed"
+        # A copy error is a failure of this move, not a change of its context.
+        phase = ("cancelled" if exc.code == "move_cancelled"
+                 else "failed" if exc.code in COPY_ERROR_CODES else "changed")
         result = _Result(phase if admitted else "failed", known, exc.code)
     except asyncio.CancelledError:
         if not op.control_started and not op.reservation.reconciliation_required:
