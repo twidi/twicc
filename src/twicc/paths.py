@@ -461,6 +461,15 @@ def get_session_scratch_dir(session_id: str) -> Path:
     return get_scratch_dir() / session_id
 
 
+def get_projectless_root() -> Path:
+    """Return the projectless root (``<data_dir>/projectless/``), path only.
+
+    Each direct child is the session folder of projectless sessions. TwiCC
+    never deletes it nor its children. Membership rule: ``twicc.projectless``.
+    """
+    return get_data_dir() / "projectless"
+
+
 def get_hybrid_dir() -> Path:
     """Return the hybrid CLI mode root (``<data_dir>/hybrid/``), one folder per session."""
     return get_data_dir() / "hybrid"
@@ -556,12 +565,22 @@ def path_to_project_id(path: str) -> str:
 CLAUDE_FOLDER_NAME_MAX = 200
 
 
-def _claude_folder_stem(cwd: str) -> str:
+def claude_folder_stem(cwd: str) -> str:
     """Replace each non-ASCII-alphanumeric UTF-16 unit with one dash."""
     return "".join(
         ch if ch.isascii() and ch.isalnum() else "-" * (2 if ord(ch) > 0xFFFF else 1)
         for ch in cwd
     )
+
+
+def claude_transcript_folder(file_path: str) -> str:
+    """Return the transcript folder of a provider-relative Claude Code path.
+
+    It is the first part of ``Session.file_path``: the directory under
+    ``<claude home>/projects/`` that holds the transcript. It equals the
+    project id of an ordinary session, never that of a projectless one.
+    """
+    return file_path.split(os.sep, 1)[0]
 
 
 def project_id_for_move(provider: Provider, directory: str) -> str:
@@ -571,7 +590,7 @@ def project_id_for_move(provider: Provider, directory: str) -> str:
     if provider != Provider.CLAUDE_CODE:
         raise ValueError(f"Unknown provider: {provider}")
 
-    stem = _claude_folder_stem(directory)
+    stem = claude_folder_stem(directory)
     if len(stem) <= CLAUDE_FOLDER_NAME_MAX:
         return stem
 
@@ -596,7 +615,7 @@ def cwd_encodes_to_project(cwd: str, project_id: str) -> bool:
     """Match a cwd against a TwiCC project ID or a Claude Code folder name."""
     if path_to_project_id(cwd) == project_id:
         return True
-    stem = _claude_folder_stem(cwd)
+    stem = claude_folder_stem(cwd)
     if len(stem) <= CLAUDE_FOLDER_NAME_MAX:
         return stem == project_id
     # Claude Code appends a hash to the truncated stem. Treat the hash as opaque.
