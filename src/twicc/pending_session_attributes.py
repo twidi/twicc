@@ -64,6 +64,9 @@ class PendingSessionAttributes(NamedTuple):
     # Spawned session shown detached from its spawner in the sidebar tree
     # (``Session.tree_detached``); display only.
     tree_detached: bool = False
+    # Session folder of a new projectless session (``Session.projectless_folder``),
+    # None for any other session.
+    projectless_folder: str | None = None
 
 
 # session_id -> PendingSessionAttributes
@@ -84,6 +87,7 @@ def set_pending_session_attributes(
     ephemeral: bool = False,
     origin: RequestOrigin | None = None,
     tree_detached: bool = False,
+    projectless_folder: str | None = None,
 ) -> None:
     """Store pending structural attributes to be applied at row creation."""
     _pending[session_id] = PendingSessionAttributes(
@@ -98,6 +102,7 @@ def set_pending_session_attributes(
         ephemeral=ephemeral,
         origin=origin,
         tree_detached=tree_detached,
+        projectless_folder=projectless_folder,
     )
     logger.debug(
         "Set pending session attributes for %s: hidden=%s mute_on_user_turn=%s spawned_by_id=%s "

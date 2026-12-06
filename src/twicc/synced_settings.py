@@ -177,6 +177,10 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     # ``twicc.approval_timeout``.
     APPROVAL_TIMEOUT_ACTION_KEY: DEFAULT_APPROVAL_TIMEOUT_ACTION,
     APPROVAL_TIMEOUT_SECONDS_KEY: DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+    # Initial trust decision of a new projectless session folder. A later
+    # change has no effect on existing folders. Human-only: trust is never an
+    # agent action (docs/plans/2026-12-05-projectless-sessions-design.md §4.3).
+    "projectlessTrustByDefault": False,
 }
 
 # Note: `disabledProviders` (list[str]) is intentionally NOT listed here.

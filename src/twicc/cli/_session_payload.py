@@ -46,7 +46,12 @@ def cli_session_payloads(
     payloads = []
     for session in sessions:
         data = serialize_session(session, artifacts_root=artifacts_root)
-        data["project_directory"] = directories.get(session.project_id) if session.project_id else None
+        # Where the session runs: the session folder of a projectless session
+        # (its project has no directory), else the project directory.
+        if session.projectless_folder:
+            data["project_directory"] = session.projectless_folder
+        else:
+            data["project_directory"] = directories.get(session.project_id) if session.project_id else None
         data["scratch_dir"] = str(scratch_root / session.id)  # == paths.get_session_scratch_dir(session.id)
         data["orchestration_scratch_dir"] = (session.annotations or {}).get("scratch_dir") or None
         settings = AgentSettings.from_session(session)

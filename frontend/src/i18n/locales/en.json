@@ -4735,6 +4735,7 @@
     "backend.workspaces.browser_label_length": "--browser-url-label must be ≤ {maximum} characters (got {length}).",
     "backend.workspaces.id_missing": "Workspace {id} not found.",
     "backend.workspaces.saved_url_missing": "URL {url} is not in the workspace's saved browser URLs.",
+    "backend.workspaces.projectless_project": "The projectless project cannot belong to a workspace.",
     "backend.workspaces.clear_urls_boolean": "clear_browser_urls must be a boolean.",
     "backend.workspaces.add_url_object": "add_browser_url must be an object or null.",
     "backend.workspaces.add_url_string": "add_browser_url.url must be a string.",

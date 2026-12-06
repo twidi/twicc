@@ -227,12 +227,19 @@ class ParsedSessionFile:
     ``title`` is an optional initial title supplied by the provider's
     parse step (e.g. read from Codex's state DB) — used only when the
     session is created for the first time, ignored on later events.
+
+    ``projectless_folder`` is the session folder of a projectless session
+    (``twicc.projectless``), None otherwise. ``row_ready`` False means the
+    event must not create a session row yet: the file does not say its
+    project (a Claude Code transcript with header lines and no ``cwd``).
     """
     __slots__ = (
         'compute_ready_on_create',
         'file_path',
         'parent_session_id',
         'project_id',
+        'projectless_folder',
+        'row_ready',
         'session_id',
         'title',
         'type',
@@ -247,6 +254,8 @@ class ParsedSessionFile:
         parent_session_id: str | None = None,
         title: str | None = None,
         compute_ready_on_create: bool = True,
+        projectless_folder: str | None = None,
+        row_ready: bool = True,
     ):
         self.project_id = project_id
         self.session_id = session_id
@@ -256,6 +265,8 @@ class ParsedSessionFile:
         self.file_path = file_path
         self.title = title
         self.compute_ready_on_create = compute_ready_on_create
+        self.projectless_folder = projectless_folder
+        self.row_ready = row_ready
 
 
 class IndexingRequest(NamedTuple):

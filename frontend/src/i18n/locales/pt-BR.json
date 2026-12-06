@@ -4735,6 +4735,7 @@
     "backend.workspaces.browser_label_length": "--browser-url-label deve ter no máximo {maximum} caracteres (tem {length}).",
     "backend.workspaces.id_missing": "Espaço de trabalho {id} não encontrado.",
     "backend.workspaces.saved_url_missing": "A URL {url} não está nas URLs salvas do Navegador do espaço de trabalho.",
+    "backend.workspaces.projectless_project": "O projeto “Sem projeto” não pode pertencer a um espaço de trabalho.",
     "backend.workspaces.clear_urls_boolean": "clear_browser_urls deve ser um booleano.",
     "backend.workspaces.add_url_object": "add_browser_url deve ser um objeto ou null.",
     "backend.workspaces.add_url_string": "add_browser_url.url deve ser uma string.",

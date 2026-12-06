@@ -4735,6 +4735,7 @@
     "backend.workspaces.browser_label_length": "--browser-url-label darf höchstens {maximum} Zeichen lang sein (erhalten: {length}).",
     "backend.workspaces.id_missing": "Arbeitsbereich {id} nicht gefunden.",
     "backend.workspaces.saved_url_missing": "Die URL {url} gehört nicht zu den gespeicherten Browser-URLs des Arbeitsbereichs.",
+    "backend.workspaces.projectless_project": "Das Projekt „Ohne Projekt“ kann keinem Arbeitsbereich angehören.",
     "backend.workspaces.clear_urls_boolean": "clear_browser_urls muss ein Boolean sein.",
     "backend.workspaces.add_url_object": "add_browser_url muss ein Objekt oder null sein.",
     "backend.workspaces.add_url_string": "add_browser_url.url muss ein String sein.",

@@ -24,6 +24,7 @@ from channels.layers import get_channel_layer
 from twicc.core.ui_messages import ui_message_text
 from twicc.atomic_json import locked_json_file
 from twicc.paths import get_workspaces_path
+from twicc.projectless import is_projectless
 
 logger = logging.getLogger(__name__)
 
@@ -423,6 +424,17 @@ def validate_pattern(pattern: str, *, field: str = "pattern") -> list[WorkspaceM
     return []
 
 
+def _projectless_project_errors(project_ids: list[str]) -> list[WorkspaceMutationError]:
+    """Reject the projectless project: it stays outside every workspace."""
+    if not any(is_projectless(pid) for pid in project_ids):
+        return []
+    return [WorkspaceMutationError(
+        "--add-project", "projectless_project",
+        ui_message_text("The projectless project cannot belong to a workspace.",
+                        'backend.workspaces.projectless_project'),
+    )]
+
+
 def slugify_workspace_id(name: str, *, existing_ids: set[str]) -> str:
     """Generate a workspace ID slug from a name, appending -2/-3/... on collision.
 
@@ -463,8 +475,12 @@ async def auto_add_project_to_workspaces(project_id: str, directory: str) -> Non
     the lock.
 
     Idempotent: a workspace that already lists the project is skipped, no
-    write, no broadcast.
+    write, no broadcast. The projectless project is never added: it stays
+    outside every workspace.
     """
+    if is_projectless(project_id):
+        return
+
     def _read_modify_write() -> list[dict] | None:
         with locked_json_file(get_workspaces_path(), default={}) as txn:
             workspaces = txn.data.get("workspaces", [])
@@ -506,7 +522,10 @@ async def add_project_to_workspaces(project_id: str, workspace_ids: list[str]) -
     Idempotent: a workspace that already lists the project, or an id that
     matches no workspace, is silently skipped. Broadcasts
     ``workspaces_updated`` once, outside the lock, only if something changed.
+    The projectless project is never added: it stays outside every workspace.
     """
+    if is_projectless(project_id):
+        return
     wanted = [wid for wid in dict.fromkeys(workspace_ids) if wid]
     if not wanted:
         return
@@ -577,6 +596,7 @@ async def create_workspace_atomic(
             errors.extend(validate_color(color))
             for p in auto_project_patterns:
                 errors.extend(validate_pattern(p))
+            errors.extend(_projectless_project_errors(project_ids))
             if errors:
                 return WorkspaceMutationResult(False, None, None, errors)
 
@@ -686,6 +706,7 @@ async def update_workspace_atomic(
                 errors.extend(validate_color(color, field="--color"))
             for p in add_patterns:
                 errors.extend(validate_pattern(p, field="--add-pattern"))
+            errors.extend(_projectless_project_errors(add_projects))
             if errors:
                 return WorkspaceMutationResult(False, workspace_id, None, errors)
 

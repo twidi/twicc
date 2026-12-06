@@ -6,8 +6,9 @@ from twicc.approval_timeout import ACTION_KEY, SECONDS_KEY
 # Keys excluded from CLI mutation (visual-only or internal).
 EXCLUDED_KEYS = frozenset({"defaultLayoutId", "_version"})
 # Keys only a human may change, in the settings UI: an agent must not change
-# the rule applied to its own approval requests. Refused by `get`/`set`/`unset`.
-HUMAN_ONLY_KEYS = frozenset({ACTION_KEY, SECONDS_KEY})
+# the rule applied to its own approval requests, nor a trust decision.
+# Refused by `get`/`set`/`unset`.
+HUMAN_ONLY_KEYS = frozenset({ACTION_KEY, SECONDS_KEY, "projectlessTrustByDefault"})
 # Keys owned by dedicated sub-commands.
 PROVIDER_KEYS = frozenset({"defaultProvider", "disabledProviders",
                            "orchestrationDisabledProviders"})

@@ -31,6 +31,7 @@ from twicc.core.serializers import serialize_project
 from twicc.git import resolve_git_from_path, resolve_worktree_main_repo
 from twicc.paths import cwd_encodes_to_project, path_to_project_id
 from twicc.project_color import color_for_project
+from twicc.projectless import PROJECTLESS_PROJECT_ID, is_projectless
 from twicc.workspaces import (
     add_browser_url_entry,
     auto_add_project_to_workspaces,
@@ -262,10 +263,15 @@ def ensure_project_git_root(project_id: str, directory: str | None = None) -> st
     serialiser running off the returned object would otherwise report a stale
     ``git_root``.
 
+    The projectless project never has a git root: return None at once, with
+    no resolution and no write, even when a caller passes a directory.
+
     Args:
         project_id: The project ID
         directory: The project directory to resolve from. If None, uses cached/DB value.
     """
+    if is_projectless(project_id):
+        return None
     if directory is None:
         directory = _project_directories.get(project_id)
         if directory is None:
@@ -582,7 +588,15 @@ def register_project_db_only(
     that does exactly that; the DB writer
     (:mod:`twicc.providers.db_writer`) calls this directly so a project is
     never announced from inside — or despite a rollback of — its transaction.
+
+    The projectless project never gets a directory, a stale flag or a
+    worktree link, whatever the caller passes. So the directory-keyed hooks
+    (workspace auto-add, worktree link, color, icon) never run for it.
     """
+    if is_projectless(project_id):
+        directory = None
+        stale = None
+        worktree_of_id = None
     project, created = _create_or_get_project(
         project_id, directory=directory, name=name, color=color, stale=stale,
         worktree_of_id=worktree_of_id,
@@ -604,6 +618,15 @@ def register_project_db_only(
     if directory and (created or adopted):
         project.git_root = ensure_project_git_root(project_id, directory)
     return project, created, adopted
+
+
+def ensure_projectless_project_sync() -> Project:
+    """Get or create the projectless project row (no broadcast, no hook).
+
+    Run at boot, under the DB write lock, so the row exists before any
+    client connects.
+    """
+    return register_project_db_only(PROJECTLESS_PROJECT_ID)[0]
 
 
 async def register_project(

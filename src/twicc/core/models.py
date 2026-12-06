@@ -481,6 +481,10 @@ class Session(models.Model):
     # Runtime environment fields (last known values from JSONL)
     stated_cwd = models.CharField(max_length=500, null=True, blank=True)
     cwd = models.CharField(max_length=500, null=True, blank=True)  # Current working directory
+    # Absolute session folder (``<data_dir>/projectless/<name>``) of a session of
+    # the projectless project, NULL for any other session. Derived from the
+    # provider files (``twicc.projectless``). No index: always read with its row.
+    projectless_folder = models.CharField(max_length=500, null=True, blank=True)
     cwd_git_branch = models.CharField(max_length=255, null=True, blank=True)  # Git branch from cwd (unreliable for worktrees)
     model = models.CharField(max_length=100, null=True, blank=True)  # Last model identifier seen on the session (provider-specific format, e.g. "claude-opus-4-5-20251101" for Claude Code)
     slug = models.CharField(max_length=255, null=True, blank=True)  # Last session slug (e.g., "gleaming-marinating-twilight")
@@ -818,6 +822,25 @@ class SessionMoveIntent(models.Model):
     origin = models.JSONField(default=dict)
     awaiting_reply = models.BooleanField(default=True)
     observed_at = models.DateTimeField(null=True)
+
+
+class ProjectlessFolder(models.Model):
+    """The trust decision of one projectless session folder.
+
+    One row per session folder (``<data_dir>/projectless/<name>``). Every
+    session of the folder uses ``trusted``. The ``projected_*`` flags record
+    the provider trust entries TwiCC wrote for the folder. Design:
+    docs/plans/2026-12-05-projectless-sessions-design.md.
+    """
+
+    path = models.CharField(max_length=500, primary_key=True)  # absolute session folder path
+    trusted = models.BooleanField()
+    projected_claude = models.BooleanField(default=False)  # Claude Code entry written by TwiCC
+    projected_codex = models.BooleanField(default=False)  # Codex entry written by TwiCC
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.path
 
 
 class ArtifactBookmark(models.Model):

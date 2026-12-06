@@ -42,6 +42,7 @@ from twicc.agent_settings_presets import (
     write_agent_settings_presets,
 )
 from twicc.core.enums import Provider
+from twicc.projectless import PROJECTLESS_DISPLAY_NAME, is_projectless
 from twicc.core.services.attachments import lifecycle as attachment_lifecycle
 from twicc.core.services.attachments import planner as attachment_planner
 from twicc.core.services.attachments.staging import AttachmentError
@@ -186,7 +187,12 @@ def _get_project_display_name(project) -> str:
     1. User-defined name (project.name) takes priority
     2. Last component of the directory path
     3. Last component of the project ID (after dashes)
+
+    The projectless project always shows its fixed English name: it has no
+    directory, and its ``name`` column is never used.
     """
+    if is_projectless(project.id):
+        return PROJECTLESS_DISPLAY_NAME
     if project.name:
         return project.name
     if project.directory:

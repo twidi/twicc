@@ -406,6 +406,17 @@ async def run_server(port: int):
             "Boot project directory sweep failed: %s", exc, exc_info=True,
         )
 
+    # The projectless project row always exists before any client connects
+    # (design 2026-12-05-projectless-sessions §4.1). No broadcast: no client yet.
+    from asgiref.sync import sync_to_async
+
+    from twicc.projects import ensure_projectless_project_sync
+    from twicc.providers.db_writer import run_under_db_write_lock
+    try:
+        await run_under_db_write_lock(lambda: sync_to_async(ensure_projectless_project_sync)())
+    except Exception as exc:
+        logger.error("Boot projectless project creation failed: %s", exc, exc_info=True)
+
     # The in-memory question live set (design 2026-11-24-codex-question-state §5.4): built
     # before the watcher, the initial sync and the timeline tasks start, so the first source
     # line already finds every question session and pending structured send. No fallback: a

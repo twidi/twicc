@@ -16,6 +16,7 @@ from twicc.core.prepared_queries import PreparedList, PreparedValues
 from twicc.core.session_availability import row_unavailable_reason
 from twicc.inline_artifacts.publications import latest_publications
 from twicc.project_icons import project_own_icon_url, project_repo_icon_url
+from twicc.projectless import is_projectless, projectless_root
 from twicc.providers.helpers import AGENT_SETTINGS_HIDDEN_FROM_FRONTEND, AgentSettings, get_provider_helpers
 
 
@@ -76,6 +77,11 @@ def serialize_project(project):
         # The git root feeding ``repo_icon_url`` when it differs from ``git_root``
         # (worktree main repo / umbrella).
         "icon_anchor": project.icon_anchor,
+        # The special project of projectless sessions (it has no directory).
+        "projectless": is_projectless(project.id),
+        # An ordinary project whose directory is the projectless root itself:
+        # read-only, never a new-session target nor a move destination.
+        "projectless_root": project.directory is not None and project.directory == projectless_root(),
     }
 
 
@@ -157,7 +163,7 @@ SESSION_LISTING_FIELDS = (
     # scratch_dir, orchestration_scratch_dir, question_widget) come from the
     # CLI enrichment (twicc/cli/_session_payload.py), which runs before this
     # projection.
-    "last_line", "cwd", "git_directory", "project_directory", "artifacts_dir",
+    "last_line", "cwd", "projectless_folder", "git_directory", "project_directory", "artifacts_dir",
     "scratch_dir", "orchestration_scratch_dir", "compacted", "hybrid",
     "permission_mode", "selected_model", "effort", "thinking_enabled",
     "claude_in_chrome", "fast_mode", "question_widget",
@@ -252,6 +258,8 @@ def serialize_session(session, *, artifacts_root=None):
         "total_cost": float(session.total_cost) if session.total_cost else None,  # Total cost in USD
         # Runtime environment fields
         "cwd": session.cwd,  # Current working directory
+        # Session folder of a projectless session (where it runs), None otherwise
+        "projectless_folder": session.projectless_folder,
         "git_branch": session.git_branch or (session.cwd_git_branch if session.git_directory else None),  # Resolved branch, fallback to cwd
         "git_directory": session.git_directory,  # Resolved git root directory
         "model": provider_helpers.serialize_model(session.model),  # Model info object
