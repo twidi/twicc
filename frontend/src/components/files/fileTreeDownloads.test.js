@@ -10,6 +10,7 @@ import { isRenderableArtifactPath } from '../../utils/artifactBookmark.js'
 import { collapseLeadingSlashes } from '../../utils/uploads/paths.js'
 import { takePickedFiles } from '../../utils/uploads/display.js'
 import * as downloads from '../../utils/download.js'
+import * as projectIconFile from '../../utils/projectIconFile.js'
 
 // Keep Vue's real Teleport lifecycle, with the renderer container as its body target.
 const FixtureTeleport = {
@@ -26,6 +27,7 @@ const Menu = compileComponent(new URL('./FileTreeContextMenu.vue', import.meta.u
     '../ui/ContextMenu.vue': ContextMenu,
     '../../utils/composerAttachments': { formatAttachmentSize },
     '../../utils/date': { formatFullDateTime },
+    '../../utils/projectIconFile': projectIconFile,
 })
 
 function mount(component, props = {}, locale = 'en') {
@@ -148,6 +150,9 @@ function panel() {
         // Only metadata lookup is external. Downloads use the real URL and anchor code.
         '../../utils/api': { apiFetch: async () => ({ ok: true, json: async () => ({ writable: false, type: 'directory' }) }) },
         '../../utils/download': downloads,
+        '../../utils/projectIconFile': projectIconFile,
+        '../../composables/useToast': { toast: { success: () => {}, error: () => {} } },
+        '../../i18n/remoteMessages.js': { remoteUiMessage: (data, fallback) => fallback },
         './FileTree.vue': Tree,
         './FileTreeContextMenu.vue': Menu,
         './FileRenameDialog.vue': row,
@@ -165,6 +170,29 @@ function panel() {
         '../../utils/uploads/display': { takePickedFiles },
     })
 }
+
+test('"Use as project icon" shows only for image files when the panel allows it', () => {
+    for (const [props, shown] of [
+        [{ canSetProjectIcon: true, nodeType: 'file', nodeName: 'logo.png' }, true],
+        [{ canSetProjectIcon: true, nodeType: 'file', nodeName: 'Logo.SVG' }, true],
+        [{ canSetProjectIcon: false, nodeType: 'file', nodeName: 'logo.png' }, false],
+        [{ canSetProjectIcon: true, nodeType: 'file', nodeName: 'readme.md' }, false],
+        [{ canSetProjectIcon: true, nodeType: 'directory', nodeName: 'logo.png' }, false],
+        [{ canSetProjectIcon: true, nodeType: 'file', nodeName: 'logo.png', mode: 'git-index' }, false],
+        [{ canSetProjectIcon: true, nodeType: 'file', nodeName: 'logo.png', createOnly: true }, false],
+    ]) {
+        const events = []
+        const fixture = mount(Menu, { fullPath: '/repo/x', ...props, onSetProjectIcon: () => events.push('icon') })
+        try {
+            assert.equal(actions(fixture.root, 'set-project-icon').length, shown ? 1 : 0, JSON.stringify(props))
+            if (shown) {
+                assert.equal(text(actions(fixture.root, 'set-project-icon')[0]).trim(), 'Use as project icon')
+                select(fixture.root, 'set-project-icon')
+                assert.deepEqual(events, ['icon'])
+            }
+        } finally { fixture.close() }
+    }
+})
 
 test('panel dispatch selects file or directory download synchronously', async (context) => {
     const navigation = []
