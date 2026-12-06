@@ -416,15 +416,16 @@ wa-tag {
     font-size: var(--wa-font-size-s);
 }
 
-/* 29rem = 2 columns of 13rem + 1 gap + the 2 side paddings. */
-@container project-detail (width >= 29rem) {
+/* 24rem = 2 columns of 10rem + 1 gap + the 2 side paddings + 1rem for the panel's scrollbar
+   and border. At 10rem the cards still fit: a trend tag wraps below its number. */
+@container project-detail (width >= 24rem) {
     .dashboard-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         max-width: 33rem;
     }
 }
-/* 57rem = 4 columns of 13rem + 3 gaps + the 2 side paddings. */
-@container project-detail (width >= 57rem) {
+/* 46rem = 4 columns of 10rem + 3 gaps + the 2 side paddings + 1rem (scrollbar, border). */
+@container project-detail (width >= 46rem) {
     .dashboard-grid {
         grid-template-columns: repeat(4, minmax(0, 1fr));
         max-width: 67rem;
