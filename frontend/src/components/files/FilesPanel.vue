@@ -12,7 +12,6 @@ import FilePane from './FilePane.vue'
 import UploadStrip from './UploadStrip.vue'
 import ArtifactBookmarkTree from '../artifacts/ArtifactBookmarkTree.vue'
 import ProjectBadge from '../project/ProjectBadge.vue'
-import ProjectlessPathText from '../project/ProjectlessPathText.vue'
 import { useCodeCommentsStore, buildCommentedPathsSet } from '../../stores/codeComments'
 import { useSettingsStore } from '../../stores/settings'
 import { useDataStore } from '../../stores/data'
@@ -1191,7 +1190,7 @@ defineExpose({ revealFile, setRootByPath, onArtifactFilesChanged, reloadAll })
                                 <ProjectBadge :project-id="root.projectId" />
                             </div>
                             <div v-else>{{ root.label }}</div>
-                            <div class="root-path"><ProjectlessPathText :path="root.path" /></div>
+                            <div class="root-path">{{ root.path }}</div>
                             <div v-if="missingRoots.has(root.key)" class="root-missing">{{ $t('files.roots.missing') }}</div>
                         </wa-dropdown-item>
                     </template>

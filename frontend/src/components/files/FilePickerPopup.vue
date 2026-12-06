@@ -25,7 +25,6 @@ import { useSettingsStore } from '../../stores/settings'
 import { apiFetch } from '../../utils/api'
 import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from './FileTreePanel.vue'
-import ProjectlessPathText from '../project/ProjectlessPathText.vue'
 import { deriveFileRoots, getWorktreeParent } from '../../utils/projectRoots'
 import { usePopupMotion } from '../../composables/usePopupMotion'
 import { isProjectlessSession } from '../../utils/projectless'
@@ -358,7 +357,7 @@ defineExpose({ open, close, isOpen })
         <div ref="panelRef" class="picker-panel glass-surface" @keydown.capture="onPickerKeydown">
             <!-- Header: current root path -->
             <div class="picker-header">
-                <span class="picker-path" :title="directory"><ProjectlessPathText v-if="directory" :path="directory" /><template v-else>{{ '...' }}</template></span>
+                <span class="picker-path" :title="directory">{{ directory || '...' }}</span>
             </div>
 
             <!-- File tree with search and options -->
@@ -411,7 +410,7 @@ defineExpose({ open, close, isOpen })
                             :data-root-selected="selectedRootKey === root.key ? 'true' : 'false'"
                         >
                             <div>{{ root.label }}</div>
-                            <div class="root-path"><ProjectlessPathText :path="root.path" /></div>
+                            <div class="root-path">{{ root.path }}</div>
                         </wa-dropdown-item>
                     </template>
                     <wa-divider></wa-divider>

@@ -24,7 +24,6 @@ import { stopSessionProcess, hardKillSessionProcess } from '../../../composables
 import ScrollableText from '../../ui/ScrollableText.vue'
 import ProjectBadge from '../../project/ProjectBadge.vue'
 import ProjectMark from '../../project/ProjectMark.vue'
-import ProjectlessPathText from '../../project/ProjectlessPathText.vue'
 import { useProjectMark } from '../../../composables/useProjectMark'
 import OrchestrationAnnotations from '../../orchestration/OrchestrationAnnotations.vue'
 import ProcessIndicator from '../../ui/ProcessIndicator.vue'
@@ -226,12 +225,12 @@ const contextUsageColor = computed(() => {
 // Display directory: git_directory if available, otherwise cwd. For a draft
 // session — which has neither yet — fall back to the target project's path
 // (git root if known, else its directory), i.e. where the session will run.
-// A projectless draft has no project path: its session folder when it already
-// has one (it joins an existing folder), else nothing.
+// A projectless session shows no directory at all: its session folder is an
+// internal detail (the project badge names it).
 const displayDirectory = computed(() => {
+    if (isProjectlessSession(session.value)) return null
     if (session.value?.git_directory) return session.value.git_directory
     if (session.value?.cwd) return session.value.cwd
-    if (session.value?.draft && isProjectlessSession(session.value)) return session.value.projectless_folder || null
     if (session.value?.draft) {
         const project = store.getProject(session.value?.project_id)
         return project?.git_root || project?.directory || null
@@ -246,12 +245,21 @@ function copyToClipboard(value, label) {
     toast.success(t(label), { duration: 2000 })
 }
 
+// Directory split in "parent folders" + "last folder" so the template can emphasise the folder
+// that identifies the checkout (the last one, e.g. the worktree name).
+const displayDirectoryParts = computed(() => {
+    const dir = displayDirectory.value
+    if (!dir) return null
+    const trimmed = dir.length > 1 ? dir.replace(/\/+$/, '') : dir
+    const cut = trimmed.lastIndexOf('/') + 1
+    return { head: trimmed.slice(0, cut), last: trimmed.slice(cut) }
+})
+
 // Tooltip for directory: indicate whether it's the resolved git directory, the
 // cwd fallback, or — for a draft — the target project's git root / directory.
 const displayDirectoryTooltip = computed(() => {
     if (session.value?.git_directory) return t('session.directory.gitWorktree')
     if (session.value?.cwd) return t('session.directory.cwd')
-    if (session.value?.draft && isProjectlessSession(session.value)) return t('session.directory.cwd')
     if (session.value?.draft) {
         const project = store.getProject(session.value?.project_id)
         return project?.git_root ? t('session.directory.projectGitRoot') : t('session.directory.project')
@@ -790,12 +798,11 @@ defineExpose({
 
             <!-- Identity: directory (truncated from the left, so the last folder always stays visible) and
                  branch. For a draft, displayDirectory falls back to the project path and there is no
-                 branch yet, so only the folder shows. A path inside the projectless root shows as
-                 `projectless/<folder>/…`; the copy action still copies the absolute path. -->
+                 branch yet, so only the folder shows. A projectless session shows no directory. -->
             <div v-if="displayDirectory || session.git_branch" class="session-git-info">
                 <span v-if="displayDirectory" :id="`session-header-${sessionId}-git-directory`" class="git-info-item git-directory" @click="copyToClipboard(displayDirectory, 'session.directory.copied')">
                     <wa-icon auto-width name="folder-open" variant="regular"></wa-icon>
-                    <span class="git-directory-text"><span class="git-directory-inner"><ProjectlessPathText :path="displayDirectory" emphasize-last /></span></span>
+                    <span class="git-directory-text"><span class="git-directory-inner">{{ displayDirectoryParts.head }}<strong>{{ displayDirectoryParts.last }}</strong></span></span>
                 </span>
                 <AppTooltip v-if="displayDirectory" :for="`session-header-${sessionId}-git-directory`">{{ displayDirectoryTooltip }}</AppTooltip>
 
@@ -1430,6 +1437,11 @@ defineExpose({
 .git-directory-inner {
     direction: ltr;
     unicode-bidi: embed;
+}
+
+.git-directory-inner strong {
+    color: var(--wa-color-text-normal);
+    font-weight: 650;
 }
 
 .git-branch {

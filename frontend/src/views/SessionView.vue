@@ -524,9 +524,10 @@ const hasGitRepo = computed(() =>
     || !!store.getProject(session.value?.project_id)?.git_root
 )
 
-// A projectless draft has no session folder of its own yet (the server creates it on the
-// first send): its Files and Terminal tabs show an empty state instead of their panel.
-const isProjectlessDraft = computed(() => session.value?.draft === true && isProjectlessSession(session.value))
+// A projectless session without its session folder yet (a draft before its first send: the
+// server creates the folder then) shows the Chat tab only. The row update that brings the
+// folder makes the tool tabs present again.
+const isChatOnly = computed(() => isProjectlessSession(session.value) && !session.value.projectless_folder)
 
 // Whether the session belongs to a spawned-session orchestration tree.
 // ``spawn_root`` is set as soon as a session spawns its first child (it points
@@ -660,7 +661,8 @@ const activeTabId = computed(() => {
 // The dockable tool tabs — single source for the tool-tab roster (id, label, FA icon) and its
 // presence condition. `present` gates everything downstream: the resolver input, the ←/→ order,
 // the keyboard shortcuts, the template, and the redirect guard. Files, Terminal and Browser are
-// always present; Artifacts (real sessions only), Git/Orchestration/Plan/Tasks/Workflows are conditional (future tabs may be too). `redirectReady` is
+// present except in a chat-only session (`isChatOnly`, which hides every tool tab); Artifacts
+// (real sessions only), Git/Orchestration/Plan/Tasks/Workflows are conditional (future tabs may be too). `redirectReady` is
 // "enough data is loaded to safely redirect away from an absent tab's URL" — git needs the project
 // row (its repo-ness depends on it), the others just the session row. Chat + subagents are
 // center-only, so they're not in here.
@@ -674,7 +676,7 @@ const TOOL_TABS = [
     { id: 'orchestration', labelKey: 'session.tabs.orchestration', icon: 'diagram-project', present: () => hasSpawnRoot.value || hasSubagents.value, redirectReady: () => !!session.value && subagentsResolved.value },
     { id: 'workflows', labelKey: 'session.tabs.workflows', icon: 'sitemap', present: () => hasWorkflows.value, redirectReady: () => !!session.value },
     { id: 'browser', labelKey: 'session.tabs.browser', icon: 'globe', present: () => true },
-]
+].map((tab) => ({ ...tab, present: () => !isChatOnly.value && tab.present() }))
 function toolTabById(tabId) { return TOOL_TABS.find((t) => t.id === tabId) || null }
 // Non-tool tabs (main, agent-*) are never gated → treated as present.
 function isToolTabPresent(tabId) { const t = toolTabById(tabId); return t ? t.present() : true }
@@ -2536,13 +2538,13 @@ onBeforeUnmount(() => {
             </wa-tab-panel>
 
             <!-- Tool panels live in the host below (teleported); here are only their center targets -->
-            <wa-tab-panel v-if="showInCenter('files')" name="files">
+            <wa-tab-panel v-if="isToolTabPresent('files') && showInCenter('files')" name="files">
                 <div :ref="centerTargetSetters.files" class="layout-center-target"></div>
             </wa-tab-panel>
             <wa-tab-panel v-if="isToolTabPresent('git') && showInCenter('git')" name="git">
                 <div :ref="centerTargetSetters.git" class="layout-center-target"></div>
             </wa-tab-panel>
-            <wa-tab-panel v-if="showInCenter('terminal')" name="terminal">
+            <wa-tab-panel v-if="isToolTabPresent('terminal') && showInCenter('terminal')" name="terminal">
                 <div :ref="centerTargetSetters.terminal" class="layout-center-target"></div>
             </wa-tab-panel>
             <wa-tab-panel v-if="isToolTabPresent('tasks') && showInCenter('tasks')" name="tasks">
@@ -2560,7 +2562,7 @@ onBeforeUnmount(() => {
             <wa-tab-panel v-if="isToolTabPresent('workflows') && showInCenter('workflows')" name="workflows">
                 <div :ref="centerTargetSetters.workflows" class="layout-center-target"></div>
             </wa-tab-panel>
-            <wa-tab-panel v-if="showInCenter('browser')" name="browser">
+            <wa-tab-panel v-if="isToolTabPresent('browser') && showInCenter('browser')" name="browser">
                 <div :ref="centerTargetSetters.browser" class="layout-center-target"></div>
             </wa-tab-panel>
         </TabBar>
@@ -2572,9 +2574,11 @@ onBeforeUnmount(() => {
              tabs and scroll chevrons stop before it, and the bar's measured height sizes it so
              its bottom border continues the tabs' track. The layout menu (Save + Select) shows
              whenever docking is available; Maximize only when not single pane. Hidden entirely in
-             the mobile tab strip — no layout there. -->
+             the mobile tab strip — no layout there — and while the session is chat-only (a
+             projectless draft before its session files exist): with the Chat tab alone there is
+             nothing to lay out. -->
         <div
-            v-if="!layoutTabsMode"
+            v-if="!layoutTabsMode && !isChatOnly"
             ref="layoutNavClusterEl"
             class="layout-nav-cluster"
             :class="{ 'tabnav-dimmed': !isCenterRouteActive }"
@@ -2630,11 +2634,9 @@ onBeforeUnmount(() => {
         <!-- Tool panels: mounted once here, teleported to their center slot, dock region, or overlay.
              Moving a tab between docks just retargets its Teleport — the instance is never re-mounted. -->
         <div v-if="session && !isLaunchedEphemeral(session)" class="layout-panel-host" aria-hidden="true">
-            <Teleport :to="toolTarget('files')" :disabled="!toolTarget('files')">
+            <Teleport v-if="isToolTabPresent('files')" :to="toolTarget('files')" :disabled="!toolTarget('files')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('files')">
-                    <div v-if="isProjectlessDraft" class="tool-empty-state">{{ $t('session.projectless.noFolderYet') }}</div>
                     <FilesPanel
-                        v-else
                         ref="filesPanelRef"
                         :project-id="session?.project_id"
                         :session-id="session?.id"
@@ -2680,11 +2682,9 @@ onBeforeUnmount(() => {
                 </div>
             </Teleport>
 
-            <Teleport :to="toolTarget('terminal')" :disabled="!toolTarget('terminal')">
+            <Teleport v-if="isToolTabPresent('terminal')" :to="toolTarget('terminal')" :disabled="!toolTarget('terminal')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('terminal')">
-                    <div v-if="isProjectlessDraft" class="tool-empty-state">{{ $t('session.projectless.noFolderYet') }}</div>
                     <TerminalPanel
-                        v-else
                         ref="terminalPanelRef"
                         :context-key="`s:${session.id}`"
                         :session-id="session.id"
@@ -2776,7 +2776,7 @@ onBeforeUnmount(() => {
                 </div>
             </Teleport>
 
-            <Teleport :to="toolTarget('browser')" :disabled="!toolTarget('browser')">
+            <Teleport v-if="isToolTabPresent('browser')" :to="toolTarget('browser')" :disabled="!toolTarget('browser')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('browser')">
                     <BrowserPane
                         :session-id="session.id"
@@ -2833,16 +2833,6 @@ onBeforeUnmount(() => {
     overflow: hidden;
 }
 
-/* Files / Terminal tab of a projectless draft: no session folder yet. */
-.tool-empty-state {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--wa-space-l);
-    text-align: center;
-    color: var(--wa-color-text-quiet);
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    Tab group styles

@@ -73,8 +73,8 @@ async function mount(t, { autoSubmit = true, targetIds = ['branch'], hostIds = [
         vue: { ...await import('vue'), Teleport: 'teleport-body' },
         '../project/sessionMoveOptions.js': options,
         './SessionMoveCopySection.vue': {
-            props: ['move', 'sourcePath', 'destination'],
-            render() { return h('copy-section', { sourcePath: this.sourcePath, destinationId: this.destination?.id }) },
+            props: ['move', 'destination'],
+            render() { return h('copy-section', { destinationId: this.destination?.id }) },
         },
     })
     move.open(row)
@@ -401,7 +401,8 @@ test('the copy section follows the preview and a failed move lists what it copie
     move.selectDestination('branch')
     await reply(sent.at(-1), { ...previewFrame, copy: { available: true } })
     const section = find('copy-section')
-    assert.equal(section.props.sourcePath, '/data/projectless/abc123')
+    // The section shows no source path: the checkbox alone names the copy.
+    assert.equal('sourcePath' in section.props, false)
     assert.equal(section.props.destinationId, 'branch')
 
     move.setCopyEnabled(true)

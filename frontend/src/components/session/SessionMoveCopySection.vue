@@ -20,13 +20,10 @@ import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { apiFetch } from '../../utils/api'
 import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from '../files/FileTreePanel.vue'
-import ProjectlessPathText from '../project/ProjectlessPathText.vue'
 import CopyPreviewTree from './CopyPreviewTree.vue'
 
 const props = defineProps({
     move: { type: Object, required: true },
-    // Absolute path of the session folder.
-    sourcePath: { type: String, default: '' },
     // The destination project (`id`, `directory`).
     destination: { type: Object, default: null },
 })
@@ -125,11 +122,6 @@ function onSubfolderInput(event) {
         <wa-checkbox :checked="s.copy.enabled" @change.stop="move.setCopyEnabled($event.target.checked)">
             {{ $t('session.move.copy.enable') }}
         </wa-checkbox>
-        <div v-if="sourcePath" class="copy-line">
-            <i18n-t keypath="session.move.copy.from" scope="global">
-                <template #path><ProjectlessPathText :path="sourcePath" class="copy-path" /></template>
-            </i18n-t>
-        </div>
         <template v-if="s.copy.enabled">
             <div class="copy-line copy-target">
                 <i18n-t keypath="session.move.copy.target" scope="global">

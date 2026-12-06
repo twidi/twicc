@@ -85,5 +85,8 @@ test('the projectless settings texts never speak of a folder, in any catalog', a
         }
         assert.equal(i18n.te('settings.projectless.agentDefaults.title', locale), false)
         assert.equal(i18n.te('session.projectless.folderTrustSessions', locale), false)
+        for (const removed of ['session.projectless.noFolderYet', 'session.move.copy.from', 'project.projectless.pathPrefixTooltip']) {
+            assert.equal(i18n.te(removed, locale), false, `${locale}: ${removed}`)
+        }
     }
 })

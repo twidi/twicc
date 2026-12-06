@@ -268,7 +268,7 @@ function submit() {
                 </wa-button>
             </wa-callout>
             <SessionMoveCopySection
-                v-if="showCopy" :move="move" :source-path="liveSession?.projectless_folder || ''" :destination="destination"
+                v-if="showCopy" :move="move" :destination="destination"
             />
             <wa-callout v-if="s.error && s.error !== s.challenge" variant="danger">
                 {{ resolveUiMessage(remoteUiMessage(s.error, localUiMessage('backend.sessionMove.failed'))) }}
