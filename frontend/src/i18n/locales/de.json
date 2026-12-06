@@ -4774,6 +4774,7 @@
     "backend.projects.trust.required": "'trusted' ist erforderlich (true, false oder null)",
     "backend.projects.trust.invalid": "'trusted' muss true, false oder null sein",
     "backend.projects.trust.failed": "Vertrauensentscheidung fehlgeschlagen",
+    "backend.projects.projectless_read_only": "Für das Projekt „Ohne Projekt“ nicht verfügbar.",
     "backend.request.provider_required": "provider ist erforderlich.",
     "backend.commands.activation_required": "activation_char ist erforderlich.",
     "backend.commands.activation_single_character": "activation_char muss ein einzelnes Zeichen sein.",

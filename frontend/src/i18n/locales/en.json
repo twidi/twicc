@@ -4774,6 +4774,7 @@
     "backend.projects.trust.required": "'trusted' is required (true, false or null)",
     "backend.projects.trust.invalid": "'trusted' must be true, false or null",
     "backend.projects.trust.failed": "Trust decision failed",
+    "backend.projects.projectless_read_only": "Not available for the projectless project.",
     "backend.request.provider_required": "provider is required.",
     "backend.commands.activation_required": "activation_char is required.",
     "backend.commands.activation_single_character": "activation_char must be a single character.",

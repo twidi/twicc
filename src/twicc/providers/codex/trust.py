@@ -74,26 +74,31 @@ def _key_path(root: str) -> str:
     return f'projects."{escaped}".trust_level'
 
 
-async def write_trust(root: str, trusted: bool) -> None:
-    """Set the project root's ``trust_level`` via ``config/batchWrite`` (upsert)."""
-    await _write_value(root, "trusted" if trusted else "untrusted")
+async def write_trust(root: str, trusted: bool) -> bool:
+    """Set the project root's ``trust_level`` via ``config/batchWrite`` (upsert).
+
+    True when the write succeeded.
+    """
+    return await _write_value(root, "trusted" if trusted else "untrusted")
 
 
-async def clear_trust(root: str) -> None:
+async def clear_trust(root: str) -> bool:
     """Remove the project root's ``trust_level`` entry (reset to inherit).
 
-    A ``null`` value deletes the key on the Codex side.
+    A ``null`` value deletes the key on the Codex side. True when the write
+    succeeded.
     """
-    await _write_value(root, None)
+    return await _write_value(root, None)
 
 
-async def _write_value(root: str, value: str | None) -> None:
+async def _write_value(root: str, value: str | None) -> bool:
     """Write (or delete, when *value* is ``None``) ``trust_level`` for *root*.
 
     Spawns a short-lived app-server client (same pattern as ``plugin_install``).
     Failures are logged, not raised: the DB stays the source of truth, so a
     failed projection degrades (Codex won't load project layers) but never
-    blocks the session.
+    blocks the session. Returns True on success, False on a failure, so a
+    caller that records the projection can retry it.
     """
     from twicc.providers.codex.sdk_wrappers import TwiccAsyncCodexClient
     from openai_codex.generated.v2_all import ConfigWriteResponse
@@ -120,3 +125,5 @@ async def _write_value(root: str, value: str | None) -> None:
         logger.info("Codex trust for %s -> %s", root, value)
     except Exception:
         logger.exception("Failed to write Codex trust for %s", root)
+        return False
+    return True

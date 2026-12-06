@@ -4774,6 +4774,7 @@
     "backend.projects.trust.required": "'trusted' é obrigatório (true, false ou null)",
     "backend.projects.trust.invalid": "'trusted' deve ser true, false ou null",
     "backend.projects.trust.failed": "Falha ao registrar a decisão de confiança",
+    "backend.projects.projectless_read_only": "Não disponível para o projeto “Sem projeto”.",
     "backend.request.provider_required": "provider é obrigatório.",
     "backend.commands.activation_required": "activation_char é obrigatório.",
     "backend.commands.activation_single_character": "activation_char deve ter um único caractere.",

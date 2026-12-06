@@ -21,6 +21,7 @@ from weakref import WeakValueDictionary
 from asgiref.sync import sync_to_async
 from django.db import transaction
 
+from twicc.projectless import PROJECTLESS_PROJECT_ID, is_projectless, projectless_root, session_folder_of
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.thread_lanes import thread_lane_task
 from twicc.trust import TrustResolution, effective_trust, load_trust_rows
@@ -80,22 +81,44 @@ def _codex_root_key(directory: str) -> str:
 # --- provider IO wrappers -------------------------------------------------
 
 
+def _is_projectless_root(path: str | None) -> bool:
+    """True for the projectless root itself (after symlink resolution)."""
+    return bool(path) and os.path.realpath(path) == projectless_root()
+
+
+def _refuse_projectless_root(path: str) -> bool:
+    """True, with a warning, when *path* is the projectless root.
+
+    A trust entry for the root would cover every session folder in Claude
+    Code: TwiCC never writes nor clears one, whatever the flow.
+    """
+    if not _is_projectless_root(path):
+        return False
+    logger.warning("Refusing to write a provider trust entry for the projectless root %s", path)
+    return True
+
+
 def _claude_write(directory: str, trusted: bool) -> None:
     from twicc.core.enums import Provider
     from twicc.logging_context import provider_log_context
     from twicc.providers.claude_code import trust as claude_trust
 
+    if _refuse_projectless_root(directory):
+        return
     with provider_log_context(Provider.CLAUDE_CODE):
         claude_trust.write_trust(directory, trusted)
 
 
-async def _codex_write(root_key: str, trusted: bool) -> None:
+async def _codex_write(root_key: str, trusted: bool) -> bool:
+    """Write the Codex entry. True when the write succeeded."""
     from twicc.core.enums import Provider
     from twicc.logging_context import provider_log_context
     from twicc.providers.codex import trust as codex_trust
 
+    if _refuse_projectless_root(root_key):
+        return False
     with provider_log_context(Provider.CODEX):
-        await codex_trust.write_trust(root_key, trusted)
+        return await codex_trust.write_trust(root_key, trusted)
 
 
 def _claude_clear(directory: str) -> None:
@@ -103,17 +126,22 @@ def _claude_clear(directory: str) -> None:
     from twicc.logging_context import provider_log_context
     from twicc.providers.claude_code import trust as claude_trust
 
+    if _refuse_projectless_root(directory):
+        return
     with provider_log_context(Provider.CLAUDE_CODE):
         claude_trust.clear_trust(directory)
 
 
-async def _codex_clear(root_key: str) -> None:
+async def _codex_clear(root_key: str) -> bool:
+    """Clear the Codex entry. True when the write succeeded."""
     from twicc.core.enums import Provider
     from twicc.logging_context import provider_log_context
     from twicc.providers.codex import trust as codex_trust
 
+    if _refuse_projectless_root(root_key):
+        return False
     with provider_log_context(Provider.CODEX):
-        await codex_trust.clear_trust(root_key)
+        return await codex_trust.clear_trust(root_key)
 
 
 def _seed_read(directory: str) -> bool | None:
@@ -262,11 +290,18 @@ def _load_resolution(project_id: str):
 # See docs/archives/plans/2026-06-09-project-trust-design.md §13.
 
 
-def project_is_untrusted(project_id: str) -> bool:
+def project_is_untrusted(project_id: str, *, directory: str | None = None) -> bool:
     """True when the project's effective trust is NOT trusted (sync, DB reads).
 
     Pure resolution — no provider-config seeding (the gate already did it).
+    For the projectless project, the answer is the decision of the session
+    folder that contains *directory* (untrusted with no folder).
     """
+    if is_projectless(project_id):
+        from twicc.core.services.projectless_folders import folder_trusted
+
+        return not folder_trusted(session_folder_of(directory))
+
     from twicc.trust import resolve_project
 
     return resolve_project(project_id).state is not True
@@ -381,9 +416,20 @@ def _finish_import(project_id, directory, seed, propagation):
     return resolution, None
 
 
-async def resolve_project_trust(project_id: str) -> dict:
-    """Import once. Recheck effective trust under the writer lease after provider I/O."""
+async def resolve_project_trust(project_id: str, *, directory: str | None = None) -> dict:
+    """Import once. Recheck effective trust under the writer lease after provider I/O.
+
+    For the projectless project, return the decision of the session folder
+    that contains *directory*, as an own decision. No provider file is read:
+    a session folder never imports trust.
+    """
     from twicc.core.models import Project
+
+    if is_projectless(project_id):
+        from twicc.core.services.projectless_folders import folder_trusted
+
+        state = await sync_to_async(folder_trusted)(session_folder_of(directory))
+        return TrustResolution(state, PROJECTLESS_PROJECT_ID, "self")._asdict()
 
     target, resolution, _ = await sync_to_async(_load_resolution)(project_id)
     if target is None:
@@ -423,13 +469,22 @@ async def project_saved_decision(project_id, directory):
 
 
 async def decide_project_trust(project_id: str, trusted: bool | None, propagation: bool | None = None) -> dict:
-    """Persist a human decision or reset to inheritance. Project the latest decision asynchronously."""
+    """Persist a human decision or reset to inheritance. Project the latest decision asynchronously.
+
+    Refused for the projectless project (its trust is per session folder) and
+    for a project at the projectless root (its trust entry would cover every
+    session folder).
+    """
     from twicc.core.models import Project
 
+    if is_projectless(project_id):
+        return {"ok": False, "error": "projectless_project"}
     row = await Project.objects.filter(id=project_id).values_list("directory").afirst()
     if row is None:
         return {"ok": False, "error": "project_not_found"}
     directory, = row
+    if _is_projectless_root(directory):
+        return {"ok": False, "error": "projectless_project"}
     if trusted is not None and propagation is None:
         propagation = bool(directory) and await asyncio.to_thread(_is_git, directory)
     if not await run_under_db_write_lock(lambda: sync_to_async(save_decision_sync)(project_id, trusted, propagation)):

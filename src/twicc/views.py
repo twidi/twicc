@@ -54,6 +54,7 @@ from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_s
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
 from twicc.http_streams import AsyncFileResponse, prepare_download_response
 from twicc.paths import path_to_project_id
+from twicc.projectless import is_projectless
 from twicc.projects import register_project
 from twicc.providers.db_writer import run_under_db_write_lock
 from twicc.providers.state import ProviderDisabledError, ensure_provider_running
@@ -981,6 +982,17 @@ def _decode_image_data_uri(spec) -> tuple[str, bytes] | None:
     return (mime, raw) if raw else None
 
 
+def _projectless_read_only() -> JsonResponse:
+    """400 for a project-level trust or icon action on the projectless project.
+
+    Its trust is per session folder, and it has no directory to hold an icon.
+    """
+    return JsonResponse(
+        ui_error("Not available for the projectless project", 'backend.projects.projectless_read_only'),
+        status=400,
+    )
+
+
 async def project_icon_manage(request, project_id):
     """POST /api/projects/<id>/icon/ — set/clear THIS project's icon, or scan.
 
@@ -997,6 +1009,8 @@ async def project_icon_manage(request, project_id):
     """
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
+    if is_projectless(project_id):
+        return _projectless_read_only()
     try:
         project = await Project.objects.aget(id=project_id)
     except Project.DoesNotExist:
@@ -1056,6 +1070,8 @@ async def project_trust_resolve(request, project_id):
     """
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
+    if is_projectless(project_id):
+        return _projectless_read_only()
     if not await Project.objects.filter(id=project_id).aexists():
         raise Http404("Project not found")
     from twicc.core.services.trust import resolve_project_trust
@@ -1080,6 +1096,8 @@ async def project_trust_decide(request, project_id):
     """
     if request.method != "POST":
         return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
+    if is_projectless(project_id):
+        return _projectless_read_only()
     if not await Project.objects.filter(id=project_id).aexists():
         raise Http404("Project not found")
     try:

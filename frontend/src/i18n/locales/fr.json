@@ -4774,6 +4774,7 @@
     "backend.projects.trust.required": "'trusted' est obligatoire (true, false ou null)",
     "backend.projects.trust.invalid": "'trusted' doit valoir true, false ou null",
     "backend.projects.trust.failed": "Échec de la décision de confiance",
+    "backend.projects.projectless_read_only": "Non disponible pour le projet « Hors projet ».",
     "backend.request.provider_required": "provider est obligatoire.",
     "backend.commands.activation_required": "activation_char est obligatoire.",
     "backend.commands.activation_single_character": "activation_char doit être un caractère unique.",
