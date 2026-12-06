@@ -2314,7 +2314,7 @@
     "session.list.expandChildren": "Expandir sesiones hijas",
     "session.list.filterPlaceholder": "Filtrar sesiones...",
     "session.list.fromParent": "↰ desde {parent}",
-    "session.list.insertLink": "Insertar enlace en el mensaje",
+    "session.list.insertLink": "Mencionar en el mensaje",
     "session.list.interrupt": "Interrumpir el turno en curso",
     "session.list.loadMoreFailed": "No se pudieron cargar más sesiones",
     "session.list.multiSelect": "Modo de selección múltiple",

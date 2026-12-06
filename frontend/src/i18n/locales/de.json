@@ -2314,7 +2314,7 @@
     "session.list.expandChildren": "Untergeordnete Sitzungen ausklappen",
     "session.list.filterPlaceholder": "Sitzungen filtern...",
     "session.list.fromParent": "↰ von {parent}",
-    "session.list.insertLink": "Link in Nachricht einfügen",
+    "session.list.insertLink": "In der Nachricht erwähnen",
     "session.list.interrupt": "Den aktuellen Durchgang unterbrechen",
     "session.list.loadMoreFailed": "Weitere Sitzungen konnten nicht geladen werden",
     "session.list.multiSelect": "Mehrfachauswahl-Modus",
