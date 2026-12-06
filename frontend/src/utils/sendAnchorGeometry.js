@@ -6,8 +6,10 @@
  * be negative after a content shrink. Null means no position needs a tail.
  */
 export function contentBelowReadingPosition({ contentHeight, anchorTop, restingTop }) {
-    const top = Math.max(anchorTop ?? -Infinity, restingTop ?? -Infinity)
-    return top === -Infinity ? null : contentHeight - top
+    // The top is already reachable. Filling a short transcript to preserve
+    // scrollTop zero would make its bottom padding scroll the first row away.
+    if (anchorTop == null && !(restingTop > 0)) return null
+    return contentHeight - Math.max(anchorTop ?? 0, restingTop ?? 0)
 }
 
 /**

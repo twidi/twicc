@@ -466,6 +466,15 @@ test('with no anchor, approaching the content end never creates a tail', () => {
     }
 })
 
+test('opening a short transcript without a local send leaves its first message fully visible', () => {
+    const env = setup({ attach: false, scroller: { total: 132, pad: 40, positions: layout([[1, 84], [2, 48]]) } })
+    env.scrollerRef.value = env.scroller
+    env.sa.onResume()
+    assert.equal(env.sa.tailContentBelow.value, null)
+    assert.equal(env.sa.tailHeight.value, 0)
+    assert.equal(Math.max(0, env.domMax()), 0)
+})
+
 // No anchor, clientHeight 600, bottom padding 20; the user sits at the DOM max (920) of 1500 of content.
 function atContentEnd() {
     const env = setup({ scroller: { total: 1500, pad: 20 } })
