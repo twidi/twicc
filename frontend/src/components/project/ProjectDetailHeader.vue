@@ -16,6 +16,7 @@ import { useDataStore, ALL_PROJECTS_ID } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds'
+import { isProjectlessProjectId } from '../../utils/projectless'
 import { aggregateWeeklyActivity } from '../../utils/activityAggregation'
 import { formatDate } from '../../utils/date'
 import { compactHeight, rootFontSizePx } from '../../utils/compactHeight'
@@ -70,6 +71,8 @@ function timestampToDate(timestamp) {
 const isAllProjectsMode = computed(() => props.projectId === ALL_PROJECTS_ID)
 const isWorkspaceMode = computed(() => isWorkspaceProjectId(props.projectId))
 const isSingleProjectMode = computed(() => !isAllProjectsMode.value && !isWorkspaceMode.value)
+// The projectless project: no directory, nothing to edit or archive.
+const isProjectless = computed(() => isSingleProjectMode.value && isProjectlessProjectId(props.projectId))
 
 // Workspace data
 const workspaceId = computed(() => isWorkspaceMode.value ? extractWorkspaceId(props.projectId) : null)
@@ -274,7 +277,7 @@ function handleUnarchive() {
         <div class="detail-collapsible-rows" :class="{ 'glass-surface': compactHeight }">
             <!-- Identity: directory (single project only; cut from the left so the last folder stays
                  visible) -->
-            <div v-if="isSingleProjectMode && directory" class="detail-identity">
+            <div v-if="isSingleProjectMode && !isProjectless && directory" class="detail-identity">
                 <div class="detail-directory">
                     <wa-icon name="folder" class="detail-icon"></wa-icon>
                     <ProjectDirectoryPath :project-id="projectId" emphasize-last class="detail-directory-path" />
@@ -285,8 +288,8 @@ function handleUnarchive() {
             </div>
 
             <!-- Action buttons (a project or a workspace): part of the compact panel, always visible at full
-                 height. -->
-            <div v-if="!isAllProjectsMode" ref="actionsRef" class="detail-actions">
+                 height. None for the projectless project. -->
+            <div v-if="!isAllProjectsMode && !isProjectless" ref="actionsRef" class="detail-actions">
                 <wa-button
                     v-if="!isArchived"
                     id="detail-archive-button"
@@ -377,7 +380,7 @@ function handleUnarchive() {
         </div>
 
         <!-- Edit dialog (single project only) -->
-        <ProjectEditDialog v-if="isSingleProjectMode" ref="editDialogRef" :project="project" />
+        <ProjectEditDialog v-if="isSingleProjectMode && !isProjectless" ref="editDialogRef" :project="project" />
         <!-- Workspace manage dialog -->
         <WorkspaceManageDialog v-if="isWorkspaceMode" ref="manageDialogRef" />
     </header>

@@ -8,6 +8,9 @@
  *
  * Provides a `title-prefix` slot for injecting extra content before the
  * project badge (used by ProjectTreeNode for the tree chevron).
+ *
+ * The projectless project has no menu (nothing to edit or archive) and no
+ * directory.
  */
 import { computed, ref } from 'vue'
 import { useHomeCardEntrance } from '../../composables/useHomeCardCascade'
@@ -16,6 +19,7 @@ import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { formatDate } from '../../utils/date'
 import { SESSION_TIME_FORMAT } from '../../constants'
+import { isProjectlessProjectId } from '../../utils/projectless'
 import ProjectBadge from './ProjectBadge.vue'
 import ProjectDirectoryPath from './ProjectDirectoryPath.vue'
 import ProjectMissingDirectoryNote from './ProjectMissingDirectoryNote.vue'
@@ -38,6 +42,7 @@ const store = useDataStore()
 const settingsStore = useSettingsStore()
 
 const lastActivity = computed(() => store.getProjectActivity(props.project.id))
+const isProjectless = computed(() => isProjectlessProjectId(props.project.id))
 
 // Match detail totals: include every worktree, regardless of archive visibility.
 const totalCost = computed(() => {
@@ -97,7 +102,7 @@ function handleMenuSelect(event) {
                 <CodeCommentsIndicator :project-ids="[project.id]" />
                 <AggregatedProcessIndicator :project-ids="[project.id]" size="small" />
                 <wa-tag v-if="project.archived" variant="neutral" size="small" class="archived-tag">{{ $t('common.status.archived') }}</wa-tag>
-                <div class="project-menu" @click.stop>
+                <div v-if="!isProjectless" class="project-menu" @click.stop>
                     <wa-dropdown
                         placement="bottom-end"
                         @wa-select="handleMenuSelect"
@@ -127,7 +132,7 @@ function handleMenuSelect(event) {
                     <AppTooltip :for="`project-menu-trigger-${project.id}`">{{ $t('project.card.actionsTooltip') }}</AppTooltip>
                 </div>
             </div>
-            <div v-if="project.directory" class="project-directory">
+            <div v-if="project.directory && !isProjectless" class="project-directory">
                 <ProjectDirectoryPath :project-id="project.id" />
             </div>
             <ProjectMissingDirectoryNote :project-id="project.id" />

@@ -17,6 +17,7 @@ import { splitProjectsByPriority } from '../../utils/projectSort.js'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds.js'
 import { getArchivedProjectIds, getWorktreeIdsByParent } from '../../utils/projectScopes.js'
 import { getProjectLists, paletteProjects } from '../../utils/projectLists.js'
+import { isProjectlessProjectId } from '../../utils/projectless.js'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 // Execute production getters with real Pinia reactivity. The full store imports browser dependencies.
@@ -49,7 +50,7 @@ function setup(file, fixture, bindings, props = {}, extras = {}) {
     const { descriptor } = parse(read(file))
     return runInNewContext(`${descriptor.scriptSetup.content.replace(/^import .*$/gm, '')}; ({ ${bindings} })`, {
         useI18n: () => createAppI18n().global, ...Vue, buildProjectTree, flattenProjectTree, splitProjectsByPriority, isWorkspaceProjectId, extractWorkspaceId,
-        ALL_PROJECTS_ID: '__all__', PROJECTLESS_PROJECT_ID: 'projectless', defineProps: () => props, defineEmits: () => () => {}, defineOptions: () => {},
+        ALL_PROJECTS_ID: '__all__', PROJECTLESS_PROJECT_ID: 'projectless', isProjectlessProjectId, defineProps: () => props, defineEmits: () => () => {}, defineOptions: () => {},
         useDataStore: () => fixture.data, useSettingsStore: () => fixture.settings,
         useWorkspacesStore: () => fixture.workspaces, useRoute: () => ({ query: {} }),
         useDeferredBody: () => ({ bodyMounted: Vue.ref(true), mountBody: () => {} }), ...extras,

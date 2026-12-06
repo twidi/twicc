@@ -9,6 +9,7 @@
 // every state indicator.
 import { computed, inject } from 'vue'
 import { useDataStore } from '../../stores/data'
+import { isProjectlessProjectId } from '../../utils/projectless'
 import ProjectBadge from './ProjectBadge.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
@@ -42,6 +43,8 @@ const isArchived = computed(() => !!project.value?.archived)
 const isStale = computed(() => !!project.value?.stale)
 // The project at the projectless root is read-only: no "New session" entry.
 const canCreateSession = computed(() => store.isSessionTargetProject(project.value))
+// The projectless project has nothing to edit or archive: no row menu.
+const isProjectless = computed(() => isProjectlessProjectId(props.projectId))
 
 // Row "…" menu actions. In the template the child dropdown's wa-select is
 // `.stop`ped, so it never bubbles to the selector's own selection handler (which
@@ -84,7 +87,7 @@ function onRowMenuSelect(event) {
                  click handler (which would navigate to the project). The child
                  dropdown's own trigger toggle still fires (it is wired one level
                  deeper, inside the dropdown's shadow slot). -->
-            <span class="row-menu" @click.stop>
+            <span v-if="!isProjectless" class="row-menu" @click.stop>
                 <wa-dropdown placement="bottom-end" @wa-select.stop="onRowMenuSelect">
                     <wa-button slot="trigger" appearance="plain" size="small" class="row-menu-trigger">
                         <wa-icon name="ellipsis-v" :label="$t('project.card.actionsTooltip')"></wa-icon>

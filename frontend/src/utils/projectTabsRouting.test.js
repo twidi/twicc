@@ -70,8 +70,8 @@ test('the scope page mounts the Timeline first, takes its tabs, numbering and ro
     const source = read('../components/project/ProjectDetailPanel.vue')
     assert.ok(source.indexOf('<wa-tab-panel name="timeline">') < source.indexOf('<wa-tab-panel name="stats">'))
     assert.match(source, /<TimelinePanel :project-id="projectId" :active="isActive && activeTab === 'timeline'" \/>/)
-    assert.match(source, /visibleProjectTabs\(\{ hasGitRepo: hasGitRepo\.value \}\)/)
-    assert.match(source, /directTab\(index, \{ hasGitRepo: hasGitRepo\.value \}\)/)
+    assert.match(source, /visibleProjectTabs\(\{ hasGitRepo: hasGitRepo\.value, projectless: isProjectless\.value \}\)/)
+    assert.match(source, /directTab\(index, \{ hasGitRepo: hasGitRepo\.value, projectless: isProjectless\.value \}\)/)
     assert.match(source, /tabForRouteName\(route\.name\)/)
     assert.match(source, /routeNameForTab\(tabId, \{ isAllProjectsMode: isAllProjectsMode\.value \}\)/)
     assert.ok(!source.includes('DIRECT_TAB_MAP'), 'the numbering lives in projectTabs.js only')
@@ -96,6 +96,17 @@ test('a scope page without a git root leaves the Git tab for the scope home, whi
     assert.equal(routeNameForTab('timeline', { isAllProjectsMode: false }), 'project')
     assert.equal(tabForRouteName('project'), 'timeline')
     assert.ok(source.includes('which is now the Timeline'))
+})
+
+test('the projectless page leaves a Files, Git or Terminal route for its Timeline', () => {
+    const source = read('../components/project/ProjectDetailPanel.vue')
+    assert.match(source, /const isProjectless = computed\(\(\) => isSingleProjectMode\.value && isProjectlessProjectId\(props\.projectId\)\)/)
+    const watcher = source.slice(source.indexOf('watch([activeTab, isProjectless, isActive]'))
+    const body = watcher.slice(0, watcher.indexOf('}, { immediate: true })'))
+    assert.match(body, /tabId !== 'files' && tabId !== 'git' && tabId !== 'terminal'/)
+    assert.match(body, /router\.replace\(\{ name: buildProjectBaseRouteName\(false\), params: \{ projectId: props\.projectId \}/)
+    assert.match(source, /<wa-tab-panel v-if="!isProjectless" name="files">/)
+    assert.match(source, /<wa-tab-panel v-if="!isProjectless" name="terminal">/)
 })
 
 // ── Scope memory and the rail ──────────────────────────────────────────────────────────────────────────────

@@ -151,6 +151,10 @@ const resolvedTrust = computed(() =>
     props.project ? resolveProjectTrust(props.project.id, store.projects) : null
 )
 
+// The project whose directory is the projectless root takes no trust decision (the
+// server refuses it): its trust fields are hidden and never saved.
+const showTrustFields = computed(() => !isCreateMode.value && props.project?.projectless_root !== true)
+
 // -- Workspace membership -----------------------------------------------------
 const allWorkspaces = computed(() => workspacesStore.getAllWorkspaces)
 const hasArchivedWorkspaces = computed(() => allWorkspaces.value.some(w => w.archived))
@@ -672,7 +676,7 @@ async function submitCreate({ createDirectory = false } = {}) {
  * store. ``trusted`` is true / false / null (null = reset to inherit).
  */
 async function saveTrustIfChanged() {
-    if (!props.project) return
+    if (!props.project || props.project.projectless_root === true) return
     const currentChoice = trustChoiceFromValue(props.project.trust)
     const choiceChanged = localTrustChoice.value !== currentChoice
     const propChanged = localTrustChoice.value !== 'inherit'
@@ -1025,16 +1029,16 @@ defineExpose({
 
                             <wa-divider v-if="showWorktreeDirectory"></wa-divider>
 
-                            <!-- Trust (edit mode only) -->
+                            <!-- Trust (edit mode only, never for the projectless root) -->
                             <ProjectTrustFields
-                                v-if="!isCreateMode"
+                                v-if="showTrustFields"
                                 v-model:choice="localTrustChoice"
                                 v-model:propagation="localTrustPropagation"
                                 :project="project"
                                 :resolved-trust="resolvedTrust"
                             />
 
-                            <wa-divider v-if="!isCreateMode"></wa-divider>
+                            <wa-divider v-if="showTrustFields"></wa-divider>
 
                             <!-- Default layout (edit mode) -->
                             <div v-if="!isCreateMode" class="form-group">

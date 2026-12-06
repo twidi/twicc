@@ -56,3 +56,17 @@ test('every tab round-trips through its route name', () => {
         }
     }
 })
+
+test('the projectless project shows only Timeline and Stats', () => {
+    for (const hasGitRepo of [true, false]) {
+        assert.deepEqual(visibleProjectTabs({ hasGitRepo, projectless: true }).map((tab) => tab.id), ['timeline', 'stats'])
+    }
+})
+
+test('for the projectless project no shortcut opens Files, Git or Terminal', () => {
+    for (const hasGitRepo of [true, false]) {
+        assert.equal(directTab(1, { hasGitRepo, projectless: true }), 'timeline')
+        assert.equal(directTab(2, { hasGitRepo, projectless: true }), 'stats')
+        for (const key of [3, 4, 5]) assert.equal(directTab(key, { hasGitRepo, projectless: true }), null)
+    }
+})

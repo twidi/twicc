@@ -21,6 +21,13 @@ const namedProjects = computed(() =>
     store.getListableProjects.filter(p => p.name !== null && (showArchivedProjects.value || !p.archived))
 )
 
+// The projectless project: one card above the named projects, once it holds a session.
+// It is never listable (see utils/projectLists.js), so it is read on its own.
+const projectlessCardProject = computed(() => {
+    const project = store.projectlessProject
+    return project && project.sessions_count > 0 ? project : null
+})
+
 // Unnamed projects organized as a directory tree
 const treeRoots = computed(() => {
     const unnamed = store.getListableProjects.filter(p => p.name === null && (showArchivedProjects.value || !p.archived))
@@ -88,6 +95,11 @@ function handleToggleShowArchived(event) {
             </div>
         </div>
 
+        <!-- Projectless sessions: their own card, above the named projects (no menu, no directory) -->
+        <div v-if="projectlessCardProject" class="project-cards">
+            <ProjectCard :project="projectlessCardProject" @select="handleSelect" />
+        </div>
+
         <!-- Section 1: Named projects (flat, by effective activity) -->
         <div class="section-subheader">{{ $t('project.list.namedSection') }}</div>
         <div v-if="namedProjects.length" class="project-cards">
@@ -118,7 +130,7 @@ function handleToggleShowArchived(event) {
             />
         </template>
 
-        <div v-if="namedProjects.length === 0 && treeRoots.length === 0" class="empty-state">
+        <div v-if="namedProjects.length === 0 && treeRoots.length === 0 && !projectlessCardProject" class="empty-state">
             {{ $t('project.list.empty') }}
         </div>
     </div>

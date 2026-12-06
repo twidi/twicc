@@ -8,6 +8,7 @@ import { renderToString } from '@vue/server-renderer'
 import { createAppI18n } from '../../i18n/index.js'
 import { createWorkspaceMembership, getWorktreeIdsByParent } from '../../utils/projectScopes.js'
 import { isWorkspaceProjectId } from '../../utils/workspaceIds.js'
+import { isProjectlessProjectId } from '../../utils/projectless.js'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const source = read('../../stores/data.js')
@@ -42,7 +43,7 @@ function costCard(file, f, props) {
         ...Vue, defineProps: () => props, defineEmits: () => () => {},
         useDataStore: () => f.data, useSettingsStore: () => f.settings, useWorkspacesStore: () => f.workspaces,
         useHomeCardEntrance: () => {}, useProjectMark: () => ({ dotColor: Vue.ref(null) }),
-        aggregateWeeklyActivity: () => [], SESSION_TIME_FORMAT: {}, formatDate: () => '',
+        aggregateWeeklyActivity: () => [], SESSION_TIME_FORMAT: {}, formatDate: () => '', isProjectlessProjectId,
     })
     const compiled = compileTemplate({ source: descriptor.template.content, filename: file, id: 'cost-test',
         compilerOptions: { mode: 'function', isCustomElement: tag => tag.startsWith('wa-') } })

@@ -127,6 +127,16 @@ test('a projectless draft never becomes ephemeral', () => {
     assert.equal(store.sessions.draft.ephemeral, true)
 })
 
+test('a creation frame keeps the folder of a projectless draft', () => {
+    const { store } = fixture()
+    const folder = '/home/dev/.twicc/projectless/ab12cd'
+    store.sessions.joined = { id: 'joined', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: folder }
+    assert.equal(store.applyCreationSendMode({ session_id: 'joined' }).projectless_folder, folder)
+    store.sessions.fresh = { id: 'fresh', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: null }
+    assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'fresh' }), false)
+    assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'draft' }), false)
+})
+
 test('failure recovery creates a fresh ephemeral draft and leaves sent ids readonly', () => {
     const { store } = fixture()
     store.sessions.draft.title = 'Original title'

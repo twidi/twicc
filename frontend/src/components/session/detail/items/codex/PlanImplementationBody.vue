@@ -107,6 +107,10 @@ function implementInNewSession() {
     //    values that actually create the session).
     const projectId = current.project_id
     const draftId = dataStore.createDraftSession(projectId)
+    // A projectless source: the new session joins the source's session folder,
+    // because the plan names files of that folder. No-op for other projects.
+    // The folder also rides on the draft row, so a retry keeps it.
+    dataStore.setDraftProjectlessFolder(draftId, current.projectless_folder)
     dataStore.setDraftProvider(draftId, PROVIDER.CODEX)
     dataStore.setDraftAgentSettings(draftId, current)
 
@@ -127,6 +131,8 @@ function implementInNewSession() {
         context_max: current.context_max ?? null,
         hybrid: false,
         layout: dataStore.getSession(draftId)?.layout || {},
+        // Projectless only: the folder to join; null (no folder yet) gives a new one.
+        projectless_folder: current.projectless_folder ?? null,
         request_id: requestId,
     })
     if (!sent) {

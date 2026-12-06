@@ -170,6 +170,9 @@ export function createEphemeralActions({ saveControl, deleteControl, deleteSessi
             if (payload.ephemeral) delete payload.layout
             else payload.layout = session.layout || {}
             if (session.title) payload.title = session.title
+            // A projectless draft that joins an existing folder (plan implementation) keeps it on
+            // every creation frame, retries included. Without it the server gives a new folder.
+            if (session.projectless_folder) payload.projectless_folder = session.projectless_folder
             return payload
         },
         promoteEphemeralSession(id, { text, attachments = [], medias = [] }) {

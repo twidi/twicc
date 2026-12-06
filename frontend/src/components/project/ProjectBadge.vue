@@ -12,11 +12,15 @@
 // has one, else just the final folder name of its directory (see worktreeLabel).
 // When the parent project can't be resolved, or `hideParent` is set, only the
 // folder is shown.
+//
+// The projectless project has no directory: no directory tooltip, no lock icon
+// (trust is per session folder), no parent.
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useDataStore } from '../../stores/data'
 import { worktreeLabel } from '../../utils/worktree'
 import { projectPathTitle } from '../../utils/projectName'
+import { isProjectlessProjectId } from '../../utils/projectless'
 import { useProjectMark } from '../../composables/useProjectMark'
 import ProjectMark from './ProjectMark.vue'
 import ProjectMissingDirectoryIcon from './ProjectMissingDirectoryIcon.vue'
@@ -82,9 +86,10 @@ const props = defineProps({
 const store = useDataStore()
 
 const project = computed(() => store.getProject(props.projectId))
-const isWorktree = computed(() => !!project.value?.worktree_of)
+const isProjectless = computed(() => isProjectlessProjectId(props.projectId))
+const isWorktree = computed(() => !isProjectless.value && !!project.value?.worktree_of)
 const parent = computed(() => {
-    const pid = project.value?.worktree_of
+    const pid = isWorktree.value ? project.value.worktree_of : null
     return pid ? store.getProject(pid) : null
 })
 const showParent = computed(() => !props.hideParent && !!parent.value)
@@ -100,7 +105,7 @@ const displayName = computed(() => {
     if (isWorktree.value) {
         return worktreeLabel(project.value) || store.getProjectDisplayName(props.projectId)
     }
-    if (props.useDirectoryForUnnamed && project.value && !project.value.name) {
+    if (props.useDirectoryForUnnamed && !isProjectless.value && project.value && !project.value.name) {
         return project.value.directory || store.getProjectDisplayName(props.projectId)
     }
     return store.getProjectDisplayName(props.projectId)
@@ -109,6 +114,7 @@ const displayName = computed(() => {
 // full directory path on hover. Suppressed when the displayed name already is
 // the full path (e.g. `useDirectoryForUnnamed`).
 const nameTitle = computed(() => {
+    if (isProjectless.value) return null
     const path = projectPathTitle(project.value)
     return path && path !== displayName.value ? path : null
 })
@@ -118,7 +124,7 @@ const { iconUrl, dotColor } = useProjectMark(toRef(props, 'projectId'), {
 // Whether to flag this project as untrusted (effective trust ≠ trusted, i.e.
 // explicitly untrusted OR unknown). Resolved from the store's cached set; a
 // worktree already inherits its main repository's trust there.
-const untrusted = computed(() => store.untrustedProjectIds.has(props.projectId))
+const untrusted = computed(() => !isProjectless.value && store.untrustedProjectIds.has(props.projectId))
 </script>
 
 <template>

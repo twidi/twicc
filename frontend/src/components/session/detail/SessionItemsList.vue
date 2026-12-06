@@ -244,6 +244,9 @@ const ephemeralNotice = computed(() => {
     }
 })
 const project = computed(() => store.getProject(props.projectId))
+// The project whose directory is the projectless root: no session can run in it (the server
+// refuses sends with `project_read_only`), so a main session shows a banner instead of the composer.
+const isProjectlessRootProject = computed(() => project.value?.projectless_root === true)
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const settingsStore = useSettingsStore()
 
@@ -2989,6 +2992,16 @@ defineExpose({
                     <div class="stale-banner-content">
                         <strong>{{ $t('session.history.readOnly') }}</strong>
                         <span>{{ $t('session.history.cleanedUp', { provider: providerLabel }) }}</span>
+                    </div>
+                </wa-callout>
+            </div>
+            <!-- Projectless root banner (replaces message input for main sessions of the root project) -->
+            <div v-else-if="isProjectlessRootProject && !parentSessionId" v-footer-enter class="stale-banner">
+                <wa-callout variant="warning">
+                    <wa-icon slot="icon" name="lock"></wa-icon>
+                    <div class="stale-banner-content">
+                        <strong>{{ $t('session.history.readOnly') }}</strong>
+                        <span>{{ $t('session.projectless.rootReadOnly') }}</span>
                     </div>
                 </wa-callout>
             </div>

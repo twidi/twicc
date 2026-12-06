@@ -25,8 +25,10 @@ import { useSettingsStore } from '../../stores/settings'
 import { apiFetch } from '../../utils/api'
 import { readDirectoryListing } from '../../utils/directoryListing'
 import FileTreePanel from './FileTreePanel.vue'
+import ProjectlessPathText from '../project/ProjectlessPathText.vue'
 import { deriveFileRoots, getWorktreeParent } from '../../utils/projectRoots'
 import { usePopupMotion } from '../../composables/usePopupMotion'
+import { isProjectlessSession } from '../../utils/projectless'
 
 const props = defineProps({
     sessionId: {
@@ -87,11 +89,14 @@ function optionsQuery() {
 
 // ─── Root directory selection ─────────────────────────────────────────────
 // Canonical derivation shared with FilesPanel (utils/projectRoots.js),
-// including the worktree main-repo roots.
+// including the worktree main-repo roots. A projectless draft lists nothing:
+// its session folder does not exist yet (or is not its own until the first send).
 
 const availableRoots = computed(() => {
+    if (isDraft.value && isProjectlessSession(session.value)) return []
     const parent = getWorktreeParent(project.value, store)
     return deriveFileRoots({
+        projectlessFolder: session.value?.projectless_folder,
         gitDirectory: session.value?.git_directory,
         cwd: session.value?.cwd,
         projectDirectory: project.value?.directory,
@@ -353,7 +358,7 @@ defineExpose({ open, close, isOpen })
         <div ref="panelRef" class="picker-panel glass-surface" @keydown.capture="onPickerKeydown">
             <!-- Header: current root path -->
             <div class="picker-header">
-                <span class="picker-path" :title="directory">{{ directory || '...' }}</span>
+                <span class="picker-path" :title="directory"><ProjectlessPathText v-if="directory" :path="directory" /><template v-else>{{ '...' }}</template></span>
             </div>
 
             <!-- File tree with search and options -->
@@ -406,7 +411,7 @@ defineExpose({ open, close, isOpen })
                             :data-root-selected="selectedRootKey === root.key ? 'true' : 'false'"
                         >
                             <div>{{ root.label }}</div>
-                            <div class="root-path">{{ root.path }}</div>
+                            <div class="root-path"><ProjectlessPathText :path="root.path" /></div>
                         </wa-dropdown-item>
                     </template>
                     <wa-divider></wa-divider>

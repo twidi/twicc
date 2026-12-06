@@ -20,6 +20,7 @@ import { formatDate } from '../../../utils/date'
 import { getSessionDisplayName } from '../../../utils/sessionTitle'
 import { sessionRouteLocation } from '../../../utils/sessionRoute'
 import { projectPathTitle } from '../../../utils/projectName'
+import { isProjectlessSession } from '../../../utils/projectless.js'
 import { canToggleSessionReadState, isSessionUnread } from '../../../utils/sessions'
 import { TREE_MAX_INDENT_LEVEL, treeGuides } from '../../../utils/sessionTree'
 import { processActivityDisplayMode } from '../../../utils/processActivity'
@@ -721,6 +722,8 @@ const showRemoveSidebarParentEntry = computed(() =>
     props.linkSource && isGroupingSession.value
     && (props.session.sidebar_parent_id != null || !!props.session.sidebar_tree_root))
 const showMoveEntry = computed(() => canOfferSessionMove(props.session, store))
+// A projectless session has no project to edit (its folder trust lives elsewhere).
+const isProjectless = computed(() => isProjectlessSession(props.session))
 
 /**
  * Handle dropdown menu selection for a session.
@@ -886,6 +889,7 @@ function handleMenuSelect(event) {
                 />
                 <AppTooltip deferred :hoist="!!idPrefix" v-if="compactView && effectiveShowProjectName" :for="rowId('compact-project-dot')">
                     <ProjectBadge v-if="isProjectWorktree" :project-id="session.project_id" :dot="false" />
+                    <template v-else-if="isProjectless">{{ store.getProjectDisplayName(session.project_id) }}</template>
                     <template v-else>{{ projectPathTitle(store.getProject(session.project_id)) || store.getProjectDisplayName(session.project_id) }}</template>
                 </AppTooltip>
                 <!-- Marker icons: tighter gap among themselves; the gaps to the project mark and to the title are the row's -->
@@ -1127,9 +1131,10 @@ function handleMenuSelect(event) {
                     {{ $t('session.actions.discard') }}
                 </wa-dropdown-item>
             </template>
-            <!-- Edit project is available even for a draft or an ephemeral session. -->
-            <wa-divider></wa-divider>
-            <wa-dropdown-item value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
+            <!-- Edit project is available even for a draft or an ephemeral session, never for a
+                 projectless one (no project to edit). -->
+            <wa-divider v-if="!isProjectless || showMoveEntry"></wa-divider>
+            <wa-dropdown-item v-if="!isProjectless" value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 <!-- The project is named with the same badge as everywhere else
                      (color dot / icon, and the main repo ▸ folder pair when the

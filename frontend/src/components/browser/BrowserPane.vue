@@ -44,6 +44,7 @@ import {
     setDefaultBrowserUrlEntry,
 } from '../../utils/browserUrlEntries'
 import { debounce } from '../../utils/debounce'
+import { isProjectlessProjectId } from '../../utils/projectless'
 import { showHelp } from '../help/showHelp'
 import PersistentFrame from '../frames/PersistentFrame.vue'
 import SelectAreaNav from '../frames/SelectAreaNav.vue'
@@ -847,16 +848,16 @@ const memberWorkspaces = computed(() =>
         (w) => !w.archived && workspacesStore.workspaceContainsProject(w.id, props.projectId)
     )
 )
-const canSave = computed(() => !!currentUrl.value && !!project.value)
 const saveError = ref('')
 
 // The levels that can hold saved URLs, each with its current entry list —
 // the worktree/project itself, its main repo (worktree case), and each
 // member workspace. Feeds both the save dialog's target picker and the
-// Home dropdown below.
+// Home dropdown below. The projectless project offers no `project` level:
+// its sessions share no directory, so a URL saved there would mean nothing.
 const saveLevels = computed(() => {
     const levels = []
-    if (project.value) {
+    if (project.value && !isProjectlessProjectId(props.projectId)) {
         levels.push({ key: 'project', entries: project.value.browser_urls || [] })
     }
     if (mainRepoProject.value) {
@@ -867,6 +868,7 @@ const saveLevels = computed(() => {
     }
     return levels
 })
+const canSave = computed(() => !!currentUrl.value && saveLevels.value.length > 0)
 
 async function putProjectBrowserUrls(projectId, entries) {
     const response = await apiFetch(`/api/projects/${projectId}/`, {
@@ -912,7 +914,7 @@ function openSaveDialog() {
     if (!canSave.value) return
     saveError.value = ''
     saveLabel.value = ''
-    saveTarget.value = 'project'
+    saveTarget.value = saveLevels.value[0]?.key ?? 'project'
     saveMakeDefault.value = false
     if (saveDialogRef.value) saveDialogRef.value.open = true
 }

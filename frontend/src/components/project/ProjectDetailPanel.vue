@@ -35,6 +35,7 @@ import {
     parseRouteTermIndex,
 } from '../../utils/granularRoutes'
 import { directTab, routeNameForTab, tabForRouteName, visibleProjectTabs } from '../../utils/projectTabs'
+import { isProjectlessProjectId } from '../../utils/projectless'
 
 const props = defineProps({
     /** Project ID or ALL_PROJECTS_ID for aggregate view */
@@ -221,6 +222,7 @@ const filesAvailableRoots = computed(() => {
     // Single project mode — canonical derivation, including worktree main-repo
     // roots (utils/projectRoots.js). The project view passes these as
     // externalRoots, so FilesPanel's own worktree lookup is bypassed here.
+    // No `projectlessFolder`: the projectless page has no Files tab.
     const project = dataStore.getProject(props.projectId)
     if (!project?.directory) return []
     const parent = getWorktreeParent(project, dataStore)
@@ -244,8 +246,11 @@ const hasGitRepo = computed(() => {
     return !!dataStore.getProject(props.projectId)?.git_root
 })
 
+// The projectless project has no directory: only the Timeline and Stats tabs.
+const isProjectless = computed(() => isSingleProjectMode.value && isProjectlessProjectId(props.projectId))
+
 // Timeline, Stats, Files, Git (only with a git root), Terminal — see utils/projectTabs.js.
-const TABS = computed(() => visibleProjectTabs({ hasGitRepo: hasGitRepo.value }))
+const TABS = computed(() => visibleProjectTabs({ hasGitRepo: hasGitRepo.value, projectless: isProjectless.value }))
 
 // Active tab derived from the route name; the bare routes are the Timeline.
 const activeTab = computed(() => tabForRouteName(route.name))
@@ -261,6 +266,13 @@ const gitRouteFilePath = computed(() => {
     return decoded === null ? null : decoded
 })
 const terminalRouteTermIndex = computed(() => parseRouteTermIndex(route.params.termIndex))
+
+// A files/git/terminal route on the projectless project (old link, typed URL): its Timeline instead.
+watch([activeTab, isProjectless, isActive], ([tabId, projectless, active]) => {
+    if (!projectless || !active) return
+    if (tabId !== 'files' && tabId !== 'git' && tabId !== 'terminal') return
+    router.replace({ name: buildProjectBaseRouteName(false), params: { projectId: props.projectId }, query: route.query })
+}, { immediate: true })
 
 watch([activeTab, hasGitRepo], ([tabId, hasGit]) => {
     if (tabId === 'git' && !hasGit) {
@@ -417,7 +429,7 @@ function handleTabShortcut(event) {
 
     if (type === 'direct') {
         // Alt+Shift+{1..5} → fixed tabs; 4 (Git) does nothing without a git root, 5 stays the Terminal.
-        targetTab = directTab(index, { hasGitRepo: hasGitRepo.value })
+        targetTab = directTab(index, { hasGitRepo: hasGitRepo.value, projectless: isProjectless.value })
         if (!targetTab) return
     } else if (type === 'prev' || type === 'next') {
         const tabs = orderedTabs.value
@@ -494,7 +506,7 @@ onBeforeUnmount(() => {
                 />
             </wa-tab-panel>
 
-            <wa-tab-panel name="files">
+            <wa-tab-panel v-if="!isProjectless" name="files">
                 <FilesPanel
                     ref="filesPanelRef"
                     :api-prefix="filesApiPrefix"
@@ -524,7 +536,7 @@ onBeforeUnmount(() => {
                 />
             </wa-tab-panel>
 
-            <wa-tab-panel name="terminal">
+            <wa-tab-panel v-if="!isProjectless" name="terminal">
                 <TerminalPanel
                     ref="terminalPanelRef"
                     :context-key="terminalContextKey"

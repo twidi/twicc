@@ -25,6 +25,7 @@ export function getWorktreeParent(project, store) {
  */
 function buildFileRootLabel(roles) {
     const has = (r) => roles.has(r)
+    if (has('session_folder')) return i18n.global.t('project.roots.sessionFolder')
     if (has('parent_dir') && has('parent_git')) return i18n.global.t('project.roots.mainDirectoryGit')
     if (has('parent_dir')) return i18n.global.t('project.roots.mainDirectory')
     if (has('parent_git')) return i18n.global.t('project.roots.mainGit')
@@ -43,9 +44,14 @@ function buildFileRootLabel(roles) {
  * root and directory. Same-path candidates merge into a single descriptor;
  * later duplicates are dropped (so the worktree keeps priority over the parent).
  *
+ * A projectless session (``projectlessFolder`` set) puts its session folder
+ * first, keyed ``projectless-folder``; its git root and cwd follow when they
+ * differ. A same-path git root or cwd merges into the folder root.
+ *
  * @returns {Array<{ key: string, label: string, path: string, roles: string[] }>}
  */
 export function deriveFileRoots({
+    projectlessFolder = null,
     gitDirectory = null,
     cwd = null,
     projectDirectory = null,
@@ -65,6 +71,7 @@ export function deriveFileRoots({
         }
     }
 
+    register(projectlessFolder, 'session_folder', 'projectless-folder')
     if (sessionGit) {
         register(sessionGit, 'git_root', 'git-root')
     }
@@ -80,7 +87,7 @@ export function deriveFileRoots({
     const base = sessionGit
         ? [sessionGit, cwd, projectDirectory]
         : [projectDirectory, cwd, projectGitRoot]
-    const order = [...base, parentGitRoot, parentDirectory]
+    const order = [projectlessFolder, ...base, parentGitRoot, parentDirectory]
 
     const roots = []
     const seen = new Set()
@@ -134,6 +141,7 @@ export function deriveGitRoots({ gitDirectory = null, projectGitRoot = null, par
 export function fileRootsFromStore(project, session, store) {
     const parent = getWorktreeParent(project, store)
     return deriveFileRoots({
+        projectlessFolder: session?.projectless_folder,
         gitDirectory: session?.git_directory,
         cwd: session?.cwd,
         projectDirectory: project?.directory,

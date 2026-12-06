@@ -11,6 +11,7 @@ import FilePane from './FilePane.vue'
 import UploadStrip from './UploadStrip.vue'
 import ArtifactBookmarkTree from '../artifacts/ArtifactBookmarkTree.vue'
 import ProjectBadge from '../project/ProjectBadge.vue'
+import ProjectlessPathText from '../project/ProjectlessPathText.vue'
 import { useCodeCommentsStore, buildCommentedPathsSet } from '../../stores/codeComments'
 import { useSettingsStore } from '../../stores/settings'
 import { useDataStore } from '../../stores/data'
@@ -27,6 +28,11 @@ const props = defineProps({
         default: null,
     },
     sessionId: {
+        type: String,
+        default: null,
+    },
+    // Session folder of a projectless session: the first root (see utils/projectRoots.js).
+    projectlessFolder: {
         type: String,
         default: null,
     },
@@ -209,6 +215,7 @@ const availableRoots = computed(() => {
     if (props.externalRoots) return props.externalRoots
     const parent = getWorktreeParent(dataStore.getProject(props.projectId), dataStore)
     return deriveFileRoots({
+        projectlessFolder: props.projectlessFolder,
         gitDirectory: props.gitDirectory,
         cwd: props.sessionCwd,
         projectDirectory: props.projectDirectory,
@@ -1175,7 +1182,7 @@ defineExpose({ revealFile, setRootByPath, onArtifactFilesChanged, reloadAll })
                                 <ProjectBadge :project-id="root.projectId" />
                             </div>
                             <div v-else>{{ root.label }}</div>
-                            <div class="root-path">{{ root.path }}</div>
+                            <div class="root-path"><ProjectlessPathText :path="root.path" /></div>
                             <div v-if="missingRoots.has(root.key)" class="root-missing">{{ $t('files.roots.missing') }}</div>
                         </wa-dropdown-item>
                     </template>

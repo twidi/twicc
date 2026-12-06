@@ -79,6 +79,7 @@ import { focusChatPrimary, gotoChatFooterPanel, runOnChatTab } from '../utils/fo
 import { toggleSessionMute } from '../composables/useSessionMute'
 import { canToggleSessionReadState, hasUnreadContent } from '../utils/sessions'
 import { fileRootsFromStore } from '../utils/projectRoots'
+import { isProjectlessSession } from '../utils/projectless.js'
 import { normalizePosixPath } from '../utils/worktreePath'
 import { computeSessionArtifactBookmarks } from '../utils/sessionArtifactBookmarks'
 import { runViewTransition } from '../utils/viewTransition'
@@ -522,6 +523,10 @@ const hasGitRepo = computed(() =>
     (!!session.value?.git_directory && !!session.value?.git_branch)
     || !!store.getProject(session.value?.project_id)?.git_root
 )
+
+// A projectless draft has no session folder of its own yet (the server creates it on the
+// first send): its Files and Terminal tabs show an empty state instead of their panel.
+const isProjectlessDraft = computed(() => session.value?.draft === true && isProjectlessSession(session.value))
 
 // Whether the session belongs to a spawned-session orchestration tree.
 // ``spawn_root`` is set as soon as a session spawns its first child (it points
@@ -2627,10 +2632,13 @@ onBeforeUnmount(() => {
         <div v-if="session && !isLaunchedEphemeral(session)" class="layout-panel-host" aria-hidden="true">
             <Teleport :to="toolTarget('files')" :disabled="!toolTarget('files')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('files')">
+                    <div v-if="isProjectlessDraft" class="tool-empty-state">{{ $t('session.projectless.noFolderYet') }}</div>
                     <FilesPanel
+                        v-else
                         ref="filesPanelRef"
                         :project-id="session?.project_id"
                         :session-id="session?.id"
+                        :projectless-folder="session?.projectless_folder"
                         :git-directory="session?.git_directory"
                         :session-cwd="session?.cwd"
                         :project-git-root="store.getProject(session?.project_id)?.git_root"
@@ -2673,7 +2681,9 @@ onBeforeUnmount(() => {
 
             <Teleport :to="toolTarget('terminal')" :disabled="!toolTarget('terminal')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('terminal')">
+                    <div v-if="isProjectlessDraft" class="tool-empty-state">{{ $t('session.projectless.noFolderYet') }}</div>
                     <TerminalPanel
+                        v-else
                         ref="terminalPanelRef"
                         :context-key="`s:${session.id}`"
                         :session-id="session.id"
@@ -2820,6 +2830,17 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+}
+
+/* Files / Terminal tab of a projectless draft: no session folder yet. */
+.tool-empty-state {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--wa-space-l);
+    text-align: center;
+    color: var(--wa-color-text-quiet);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
