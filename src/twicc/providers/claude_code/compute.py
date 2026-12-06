@@ -35,7 +35,13 @@ from twicc.core.models import (
     SessionType,
     ToolResultLink,
 )
-from twicc.paths import get_artifacts_dir
+from twicc.paths import claude_transcript_folder, get_artifacts_dir
+from twicc.projectless import (
+    PROJECTLESS_PROJECT_ID,
+    claude_folder_may_be_projectless,
+    is_projectless,
+    session_folder_of,
+)
 from twicc.pricing import calculate_line_context_usage
 from twicc.provider_homes import claude_plans_dir, claude_projects_dir
 from twicc.providers.history_facts import (
@@ -2588,6 +2594,30 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         if command.args:
             formatted += f' {strip_markdown(command.args)}'
         return formatted
+
+    def detect_stated_cwd_change(self, session: Session, stated_cwd: str | None) -> str | None:
+        """Follow a stated cwd into a session folder: the project of a ``relocated`` line.
+
+        Only for a root row that is projectless or whose transcript folder can hold
+        projectless transcripts. It repairs what the watcher cannot see: a rename processed
+        before its ``relocated`` line, and a ``relocated`` line with no rename. One-way: a
+        stated cwd outside the projectless root moves nothing (the project follows the
+        transcript folder). A projectless row that changes session folder stays in its
+        project: the re-home records no move and this returns None.
+        """
+        if session.type != SessionType.SESSION:
+            return None
+        in_projectless = is_projectless(session.project_id)
+        if not (in_projectless or claude_folder_may_be_projectless(claude_transcript_folder(session.file_path))):
+            return None
+        folder = session_folder_of(stated_cwd)
+        if folder is None or (in_projectless and folder == session.projectless_folder):
+            return None
+        from twicc.core.services.session_rehome import rehome_session_sync
+
+        rehome_session_sync(session.id, PROJECTLESS_PROJECT_ID, projectless_folder=folder)
+        session.projectless_folder = folder
+        return None if in_projectless else PROJECTLESS_PROJECT_ID
 
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
         if parsed_json.get("type") == "relocated" and isinstance(value := parsed_json.get("relocatedCwd"), str):

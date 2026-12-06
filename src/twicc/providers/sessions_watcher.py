@@ -976,6 +976,9 @@ class BaseSessionsWatcher:
         from twicc.providers.live_aggregates import apply_contribution_changes, session_contribution
 
         compute = self.get_compute()
+        # A provider can give the row another project than the parsed one (Claude Code: the
+        # parent's): the row stores a session folder only when its project is projectless.
+        projectless_folder = parsed.projectless_folder if is_projectless(project.id) else None
         if parsed.type == SessionType.SUBAGENT:
             if parent_session is None:
                 raise ValueError("parent_session is required for subagents")
@@ -986,13 +989,13 @@ class BaseSessionsWatcher:
                 file_path=parsed.file_path,
                 type=SessionType.SUBAGENT,
                 parent_session=parent_session,
-                projectless_folder=parsed.projectless_folder,
+                projectless_folder=projectless_folder,
                 content_storage_version=CONTENT_STORAGE_VERSION,
                 compute_version=(
                     compute.compute_version if parsed.compute_ready_on_create else None
                 ),
             )
-            _ensure_projectless_folder(parsed.projectless_folder)
+            _ensure_projectless_folder(projectless_folder)
             initialize_ingestion_session(session, invalidate=True, invalidate_mappings=True)
             apply_contribution_changes([], [], before_sessions=[], after_sessions=[session_contribution(session)])
             return session
@@ -1009,8 +1012,8 @@ class BaseSessionsWatcher:
         if parsed.title:
             kwargs["title"] = parsed.title
             kwargs["title_origin"] = "auto"
-        if parsed.projectless_folder is not None:
-            kwargs["projectless_folder"] = parsed.projectless_folder
+        if projectless_folder is not None:
+            kwargs["projectless_folder"] = projectless_folder
         if agent_settings is not None:
             for field, value in agent_settings._asdict().items():
                 if value is not None:
@@ -1039,7 +1042,7 @@ class BaseSessionsWatcher:
             if pending.layout:
                 kwargs["layout"] = pending.layout
         session = Session.objects.create(**kwargs)
-        _ensure_projectless_folder(parsed.projectless_folder)
+        _ensure_projectless_folder(projectless_folder)
         initialize_ingestion_session(session, invalidate=True, invalidate_mappings=True)
         apply_contribution_changes([], [], before_sessions=[], after_sessions=[session_contribution(session)])
         from twicc.core.models import ProcessRun
@@ -1204,6 +1207,10 @@ class BaseSessionsWatcher:
         session = locked.session
 
         if session is None:
+            # The file does not say its project yet (a Claude Code transcript with header lines
+            # only): no row, as for an empty file. The next event of the file resolves again.
+            if not parsed.row_ready:
+                return SessionChangeResult('failed')
             row_project_id = await self._new_row_project_id(parsed, parent_session)
             if row_project_id is None:
                 return self._discard_source(path)

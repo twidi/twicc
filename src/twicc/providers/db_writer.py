@@ -59,7 +59,7 @@ from twicc.sync_diagnostics import log_slow, sync_timing_context
 
 from twicc.core.enums import Provider
 from twicc.logging_context import provider_log_context
-from twicc.paths import select_project_directory
+from twicc.paths import claude_transcript_folder, select_project_directory
 from twicc.providers.compute_executor import (
     close_compute_application_connection, run_compute_application_sync, run_compute_sync,
     start_compute_application_executor, start_compute_executor,
@@ -3447,10 +3447,12 @@ def _apply_upsert_workflow_payload(payload: UpsertWorkflowPayload) -> None:
     """
     from twicc.core.models import Session
 
-    project_id = (
-        Session.objects.filter(id=payload.session_id).values_list("project_id", flat=True).first()
+    # The run files live under the transcript folder, which is not the project id of a
+    # projectless session.
+    file_path = (
+        Session.objects.filter(id=payload.session_id).values_list("file_path", flat=True).first()
     )
-    if project_id is None:
+    if file_path is None:
         logger.warning(
             "Skipping workflow %s: session %s does not exist",
             payload.run_id, payload.session_id,
@@ -3473,7 +3475,7 @@ def _apply_upsert_workflow_payload(payload: UpsertWorkflowPayload) -> None:
             envelope = orjson.loads(payload.raw_json)
         except orjson.JSONDecodeError:
             envelope = {}
-        enrich_previews(envelope, project_id, payload.session_id, payload.run_id)
+        enrich_previews(envelope, claude_transcript_folder(file_path), payload.session_id, payload.run_id)
         stamp_phase_states(envelope)
         from twicc.providers.live_aggregates import upsert_workflow_run
 

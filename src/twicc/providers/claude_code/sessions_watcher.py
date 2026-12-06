@@ -25,6 +25,14 @@ from twicc.core.services.session_rehome import rehome_session_sync, update_subag
 from twicc.providers.compute_executor import run_compute_sync
 from twicc.core.models import Session, SessionType, Workflow
 from twicc.core.serializers import serialize_project, serialize_session
+from twicc.paths import claude_transcript_folder
+from twicc.pending_session_attributes import get_pending_session_attributes
+from twicc.projectless import (
+    PROJECTLESS_PROJECT_ID,
+    claude_folder_may_be_projectless,
+    claude_transcript_membership,
+    is_projectless,
+)
 from twicc.projects import compute_project_stale
 
 from .compute import (
@@ -355,14 +363,43 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         return session.file_path != parsed.file_path
 
     async def _new_row_project_id(self, parsed: ParsedSessionFile, parent_session: Session | None) -> str | None:
+        """The project of a new row. Runs under the DB write lock: it never reads a transcript.
+
+        A root takes the membership :meth:`_existing_session` resolved before the lock. A
+        subagent takes the project and the session folder of its parent.
+        """
         if parent_session is None:
-            return parsed.project_id
-        if parent_session.project_id != parsed.project_id:
+            return PROJECTLESS_PROJECT_ID if parsed.projectless_folder is not None else parsed.project_id
+        # ``parsed.project_id`` is the transcript folder of the event, not a project id.
+        if claude_transcript_folder(parent_session.file_path) != parsed.project_id:
             root = self.projects_dir / parsed.project_id / f"{parent_session.id}.jsonl"
             if not await asyncio.to_thread(self._root_allows_sidecar, root, parent_session.file_path,
                                            parent_session.last_offset, allow_missing=True):
                 return None
+        parsed.projectless_folder = parent_session.projectless_folder
         return parent_session.project_id
+
+    async def _resolve_new_root_membership(self, path: Path, parsed: ParsedSessionFile) -> None:
+        """Say whether a new root transcript of a candidate folder is projectless, before the lock.
+
+        A session TwiCC just created carries its folder in its pending attributes. Otherwise
+        the stated cwd decides: none yet (header lines only) or an unreadable file means
+        ``row_ready`` False, and the next event of the file resolves again.
+        """
+        pending = get_pending_session_attributes(parsed.session_id)
+        if pending is not None and pending.projectless_folder is not None:
+            parsed.projectless_folder = pending.projectless_folder
+            return
+        try:
+            membership = await asyncio.to_thread(claude_transcript_membership, path)
+        except OSError:
+            logger.warning("Cannot read %s to resolve its projectless membership", path, exc_info=True)
+            parsed.row_ready = False
+            return
+        if not membership.known:
+            parsed.row_ready = False
+            return
+        parsed.projectless_folder = membership.folder
 
     def _ignores_source(self, path: Path) -> bool:
         if self._relocations.get(path) == "copy":
@@ -423,6 +460,8 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         session = await super()._existing_session(path, parsed)
         self._relocations.pop(path, None)
         if session is None:
+            if parsed.type == SessionType.SESSION and claude_folder_may_be_projectless(parsed.project_id):
+                await self._resolve_new_root_membership(path, parsed)
             return None
 
         if parsed.type == SessionType.SUBAGENT:
@@ -436,7 +475,13 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         else:
             from twicc.agent.session_move_gate import is_move_destination, unconfirmed_destination
 
-            relocated = getattr(session, "project_id", parsed.project_id) != parsed.project_id
+            project_id = getattr(session, "project_id", parsed.project_id)
+            if is_projectless(project_id) or claude_folder_may_be_projectless(parsed.project_id):
+                # The project id of such a row is not its transcript folder. The row is the
+                # authority for its recorded path: an event there is never a relocation.
+                relocated = claude_transcript_folder(session.file_path) != parsed.project_id
+            else:
+                relocated = project_id != parsed.project_id
             if relocated and await asyncio.to_thread((self.projects_dir / session.file_path).exists):
                 self._relocations[path] = "copy"
                 return session
@@ -449,9 +494,27 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             ):
                 self._relocations[path] = "copy"
             elif relocated:
-                self._relocations[path] = "move"
-                self._replaced_paths.discard(path)
+                self._relocations[path] = await self._move_membership(path, parsed)
+                if self._relocations[path] == "move":
+                    self._replaced_paths.discard(path)
         return session
+
+    async def _move_membership(self, path: Path, parsed: ParsedSessionFile) -> str:
+        """Resolve the projectless membership of a transcript accepted as moved to ``path``.
+
+        Returns the relocation to apply: ``"move"``, or ``"copy"`` (skip this event) when the
+        transcript cannot be read, so an I/O error never re-homes the session. A transcript
+        that states no cwd is not projectless.
+        """
+        if not claude_folder_may_be_projectless(parsed.project_id):
+            return "move"
+        try:
+            membership = await asyncio.to_thread(claude_transcript_membership, path)
+        except OSError:
+            logger.warning("Cannot read %s to resolve its projectless membership", path, exc_info=True)
+            return "copy"
+        parsed.projectless_folder = membership.folder
+        return "move"
 
     async def sync_and_broadcast(
         self,
@@ -470,8 +533,10 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         relocation = self._relocations.pop(path, None)
         if change_type != Change.deleted:
             if relocation == "move":
-                await run_compute_sync(rehome_session_sync, parsed.session_id, parsed.project_id,
-                                       new_file_path=parsed.file_path)
+                folder = parsed.projectless_folder
+                destination = PROJECTLESS_PROJECT_ID if folder is not None else parsed.project_id
+                await run_compute_sync(rehome_session_sync, parsed.session_id, destination,
+                                       new_file_path=parsed.file_path, projectless_folder=folder)
             elif relocation == "path_update":
                 await run_compute_sync(update_subagent_path_sync, parsed.session_id, parsed.file_path)
         indexing = await super().sync_and_broadcast(path, parsed, change_type, channel_layer)
@@ -514,7 +579,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         if session is None:
             return
         await self._latch_session_workflows(session, channel_layer)
-        saved = await self._upsert_workflow_run(session.id, session.project_id, path)
+        saved = await self._upsert_workflow_run(session.id, claude_transcript_folder(session.file_path), path)
         # The real envelope landed (STATE 2) — the run is no longer a live STATE 1,
         # so drop its surfaced-agent tracking (a resume repopulates it on rebuild).
         self._workflow_surfaced.pop(path.stem, None)
@@ -618,7 +683,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
                 "session": serialize_session(session),
             })
 
-    async def _upsert_workflow_run(self, session_id: str, project_id: str, path: Path) -> bool:
+    async def _upsert_workflow_run(self, session_id: str, transcript_folder: str, path: Path) -> bool:
         """Mirror a ``wf_*.json`` file into its :class:`Workflow` row (upsert by run_id).
 
         ``run_id`` is the filename stem (``wf_<hex>``). The file is read off the
@@ -636,12 +701,12 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             orjson.loads(raw)
         except orjson.JSONDecodeError:
             return False
-        await sync_to_async(self._save_workflow_run)(session_id, project_id, run_id, raw)
+        await sync_to_async(self._save_workflow_run)(session_id, transcript_folder, run_id, raw)
         return True
 
     @staticmethod
     @transaction.atomic
-    def _save_workflow_run(session_id: str, project_id: str, run_id: str, raw: str) -> None:
+    def _save_workflow_run(session_id: str, transcript_folder: str, run_id: str, raw: str) -> None:
         # The real envelope (STATE 2) supersedes any synthesized STATE 0/1, but we
         # KEEP the synthesis bundle (templates): the same runId can resume, and the
         # retained templates let us re-synthesize a live STATE 1 then without a
@@ -654,7 +719,7 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
             envelope = orjson.loads(raw)
         except orjson.JSONDecodeError:
             envelope = {}
-        enrich_previews(envelope, project_id, session_id, run_id)
+        enrich_previews(envelope, transcript_folder, session_id, run_id)
         stamp_phase_states(envelope)
         from twicc.providers.live_aggregates import upsert_workflow_run
 

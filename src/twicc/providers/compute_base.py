@@ -1631,6 +1631,14 @@ class BaseSessionCompute:
         """Return the destination project when the provider moves this session."""
         return None
 
+    def detect_stated_cwd_change(self, session: Session, stated_cwd: str | None) -> str | None:
+        """Follow a changed stated cwd; return the destination project when the session moved.
+
+        Called only when the stated cwd changed, after :meth:`detect_project_change` gave None.
+        ``session`` is the row before the change.
+        """
+        return None
+
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
         cwd = runtime.get('cwd')
         if cwd and (cwd != state.last or not state.first):
@@ -4669,6 +4677,9 @@ class BaseSessionCompute:
 
             published_compute = _compute(session.provider)
             moved_project = published_compute.detect_project_change(session, session_fields.get('cwd'))
+            if moved_project is None and 'stated_cwd' in session_fields:
+                # ``session_fields`` carries the stated cwd only when it changed.
+                moved_project = published_compute.detect_stated_cwd_change(session, session_fields['stated_cwd'])
 
             # Remap private snapshot anchors before advancing outside this atomic
             # metadata apply. The greatest matching line includes every canonical
@@ -5362,6 +5373,11 @@ class BaseSessionCompute:
         moved_project = None
         if cwd_state.last is not None:
             moved_project = self.detect_project_change(session, cwd_state.last)
+            if moved_project is not None:
+                session.project_id = moved_project
+                session.plan_paths = _session_value(session.id, "plan_paths")
+        if moved_project is None and cwd_state.stated != session.stated_cwd:
+            moved_project = self.detect_stated_cwd_change(session, cwd_state.stated)
             if moved_project is not None:
                 session.project_id = moved_project
                 session.plan_paths = _session_value(session.id, "plan_paths")

@@ -29,6 +29,7 @@ from django.db import transaction
 
 from twicc.core.content_storage.readers import effective_current, iter_matching_items
 from twicc.core.enums import Provider
+from twicc.paths import claude_transcript_folder
 from twicc.provider_homes import claude_projects_dir
 
 
@@ -69,11 +70,11 @@ def detect_phase(prompt: str, templates: list[dict]) -> str | None:
     return best_phase
 
 
-def _journal_path(project_id: str, session_id: str, run_id: str):
+def _journal_path(transcript_folder: str, session_id: str, run_id: str):
     """Path of a run's live resume journal (read-only; the watcher owns writes)."""
     return (
         claude_projects_dir()
-        / project_id
+        / transcript_folder
         / session_id
         / "subagents"
         / "workflows"
@@ -82,10 +83,10 @@ def _journal_path(project_id: str, session_id: str, run_id: str):
     )
 
 
-def _wf_json_path(project_id: str, session_id: str, run_id: str):
+def _wf_json_path(transcript_folder: str, session_id: str, run_id: str):
     """Path of a run's completion envelope (``wf_<runId>.json``)."""
     return (
-        claude_projects_dir() / project_id / session_id / "workflows" / f"{run_id}.json"
+        claude_projects_dir() / transcript_folder / session_id / "workflows" / f"{run_id}.json"
     )
 
 
@@ -97,7 +98,7 @@ def _mtime(path) -> float | None:
         return None
 
 
-def _script_start_time_ms(project_id: str, session_id: str, run_id: str) -> int | None:
+def _script_start_time_ms(transcript_folder: str, session_id: str, run_id: str) -> int | None:
     """Best-effort launch time of a live run: the mtime of its launch script.
 
     The engine writes ``workflows/scripts/<name>-<run_id>.js`` once, at launch, so
@@ -107,7 +108,7 @@ def _script_start_time_ms(project_id: str, session_id: str, run_id: str) -> int 
     finished run reads ``startTime``/``durationMs`` straight from its wf_*.json.
     """
     scripts_dir = (
-        claude_projects_dir() / project_id / session_id / "workflows" / "scripts"
+        claude_projects_dir() / transcript_folder / session_id / "workflows" / "scripts"
     )
     try:
         matches = sorted(scripts_dir.glob(f"*-{run_id}.js"))
@@ -121,14 +122,14 @@ def _script_start_time_ms(project_id: str, session_id: str, run_id: str) -> int 
     return None
 
 
-def _read_journal(project_id: str, session_id: str, run_id: str) -> list[dict]:
+def _read_journal(transcript_folder: str, session_id: str, run_id: str) -> list[dict]:
     """Parse the run journal into ``{type, key, agentId, result?}`` events.
 
     Missing file → ``[]`` (the run may not have spawned an agent yet). A partial
     last line caught mid-write fails to parse and is skipped, like the wf_*.json
     upsert path.
     """
-    path = _journal_path(project_id, session_id, run_id)
+    path = _journal_path(transcript_folder, session_id, run_id)
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError:
@@ -218,7 +219,7 @@ def _launch_args(session_id: str, run_id: str):
 
 def build_state1(
     run_id: str,
-    project_id: str,
+    transcript_folder: str,
     session_id: str,
     synthesis: dict,
     script: str | None,
@@ -254,7 +255,7 @@ def build_state1(
     # and its structured ``result``. NOT used to *discover* agents — the journal
     # lags in bursts, which made agents appear all at once in a block.
     journal_state: dict[str, dict] = {}
-    for event in _read_journal(project_id, session_id, run_id):
+    for event in _read_journal(transcript_folder, session_id, run_id):
         agent_id = event.get("agentId")
         if not agent_id:
             continue
@@ -343,7 +344,7 @@ def build_state1(
         # Launch time (script mtime) so the front can show a start time + a live
         # duration for a run still in flight. STATE 2 overwrites this with the
         # wf_*.json's own startTime/durationMs.
-        "startTime": _script_start_time_ms(project_id, session_id, run_id),
+        "startTime": _script_start_time_ms(transcript_folder, session_id, run_id),
         "phases": phases,
         "script": script,
         # Surfaced agents only (prompt-less ones are skipped above) — so the header
@@ -360,7 +361,7 @@ def build_state1(
     return stamp_phase_states(envelope)
 
 
-def _run_resumed(project_id: str, session_id: str, run_id: str) -> bool:
+def _run_resumed(transcript_folder: str, session_id: str, run_id: str) -> bool:
     """True if a completed run (STATE 2) has **resumed** — its live journal is
     newer than its ``wf_*.json`` (or the envelope file is gone while the journal
     lives). Claude reuses the ``runId`` and the **same** ``journal.jsonl`` on
@@ -369,10 +370,10 @@ def _run_resumed(project_id: str, session_id: str, run_id: str) -> bool:
     STATE 1 until the final ``wf_*.json`` is rewritten (which makes the envelope
     newer again). Compares the two files' mtimes (one filesystem, one clock) — a
     deleted envelope counts as "resumed" too (a moving journal wins)."""
-    journal_mtime = _mtime(_journal_path(project_id, session_id, run_id))
+    journal_mtime = _mtime(_journal_path(transcript_folder, session_id, run_id))
     if journal_mtime is None:
         return False  # no journal → nothing live to show
-    wf_mtime = _mtime(_wf_json_path(project_id, session_id, run_id))
+    wf_mtime = _mtime(_wf_json_path(transcript_folder, session_id, run_id))
     return wf_mtime is None or journal_mtime > wf_mtime
 
 
@@ -401,14 +402,15 @@ def rebuild_state1(run_id: str) -> dict | None:
         prior = orjson.loads(workflow.raw_json)
     except orjson.JSONDecodeError:
         prior = {}
+    transcript_folder = claude_transcript_folder(workflow.session.file_path)
     if not prior.get("synthetic") and not _run_resumed(
-        workflow.session.project_id, workflow.session_id, run_id
+        transcript_folder, workflow.session_id, run_id
     ):
         return None  # STATE 2 and not resumed — never regress a completed run
 
     envelope = build_state1(
         run_id,
-        workflow.session.project_id,
+        transcript_folder,
         workflow.session_id,
         workflow.synthesis,
         prior.get("script"),
@@ -592,7 +594,7 @@ def apply_orphan_status(envelope: dict, workflow_updated_at, session_cutoff) -> 
     return envelope
 
 
-def enrich_previews(envelope: dict, project_id: str, session_id: str, run_id: str) -> dict:
+def enrich_previews(envelope: dict, transcript_folder: str, session_id: str, run_id: str) -> dict:
     """Enrich each agent: full promptPreview/resultPreview (vs the engine's
     truncated ones) + its per-agent cost. Mutates and returns ``envelope``
     (STATE 2 ingestion).
@@ -614,7 +616,7 @@ def enrich_previews(envelope: dict, project_id: str, session_id: str, run_id: st
         return envelope
     results = {
         event["agentId"]: event.get("result")
-        for event in _read_journal(project_id, session_id, run_id)
+        for event in _read_journal(transcript_folder, session_id, run_id)
         if event.get("type") == "result" and event.get("agentId")
     }
     sessions = _agent_sessions(run_id)
