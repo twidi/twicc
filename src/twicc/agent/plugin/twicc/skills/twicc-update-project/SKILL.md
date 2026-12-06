@@ -93,6 +93,7 @@ Fields the provider doesn't support are silently ignored (`{"status":"noop"}` if
 - `conflicting_flags` — mutually exclusive flags passed together.
 - `no_op` — no patch flag passed.
 - `project_not_found` — PROJECT doesn't resolve to an existing project.
+- `projectless_project` — PROJECT is the projectless project (`projectless`, or a path at or inside its root), refused for the flat patch and `settings`; a human edits its defaults in the TwiCC settings.
 - `invalid_name` — name exceeds 25 characters after trim.
 - `duplicate_name`
 - `invalid_color`

@@ -39,6 +39,7 @@ $TWICC search '<query>' [OPTIONS]
 - `--limit N` — max hits (default: 20).
 - `--offset N` — skip first N for pagination (default: 0).
 - `--project <PROJECT>` — scope hits to a project (path or id; **drop the leading dash** on ids). A normal project also includes its git worktrees' sessions (a worktree's sessions belong to its main repository); a worktree project is scoped to its own only. Mutually exclusive with `--workspace`. Combines (AND) with the query and every other filter. For an arbitrary set of unrelated projects, use `project_id:` query terms instead.
+- `--project projectless` — scope hits to the projectless sessions (a path at or inside the projectless root works too).
 - `--workspace ID` — scope hits to all projects in the given workspace, each member project's git worktrees included. Mutually exclusive with `--project`.
 - `--include-hidden` — include hits from hidden sessions (excluded by default).
 - `--only-hidden` — hits only from hidden sessions. Mutually exclusive with `--include-hidden`.

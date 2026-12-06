@@ -32,7 +32,7 @@ Then run `$TWICC <args>` — **never quote `$TWICC`** (use `$TWICC args`, never 
 $TWICC project <PROJECT>
 ```
 
-- `PROJECT` — directory path (absolute or relative) or project ID. **Drop the leading dash** on ids — the CLI re-adds it. Prefer paths.
+- `PROJECT` — directory path (absolute or relative) or project ID. **Drop the leading dash** on ids — the CLI re-adds it. Prefer paths. The reserved id `projectless`, or a path at or inside the projectless root (`<data_dir>/projectless/`), names the projectless project.
 
 ## Output format
 
@@ -55,7 +55,9 @@ $TWICC project <PROJECT>
   "default_provider": null,
   "default_agent_settings": {"claude_code": {"permission_mode": "acceptEdits", "effort": "high"}},
   "workspaces": ["backend", "home-side-projects"],
-  "worktrees": ["-home-twidi-dev-myproject--worktrees-feature-x"]
+  "worktrees": ["-home-twidi-dev-myproject--worktrees-feature-x"],
+  "projectless": false,
+  "projectless_root": false
 }
 ```
 
@@ -74,6 +76,8 @@ $TWICC project <PROJECT>
 - `default_provider` — provider a NEW session in this project defaults to; `null` = inherit from the parent chain (worktree main repo / path ancestors), ultimately the global default. Editable via `$TWICC update-project <PROJECT> --default-provider X`.
 - `default_agent_settings` — per-provider agent-settings defaults that seed NEW sessions created here (`{"<provider>": {"<field>": value}}` or `null`); a missing field inherits from the parent chain, then the global default. Includes the optional `permission_mode_if_untrusted` key (the permission mode seeded instead of `permission_mode` when the project resolves untrusted). Creation-time only: changing these never affects existing sessions. Editable via `$TWICC update-project <PROJECT> settings`.
 - `workspaces` — workspace IDs this project belongs to (empty if none).
+- `projectless` — `true` only for the project of the projectless sessions: id `projectless`, no directory, never in a workspace; each of its sessions runs in its own session folder, whose trust only a human decides in TwiCC.
+- `projectless_root` — `true` for an ordinary project whose directory is the projectless root itself: read-only, never a new-session target or a move destination.
 
 ## Examples
 
@@ -81,6 +85,7 @@ $TWICC project <PROJECT>
 $TWICC project .
 $TWICC project /home/twidi/dev/myproject
 $TWICC project 'home-twidi-dev-myproject-abc123'  # by id, dash dropped
+$TWICC project projectless
 ```
 
 ## Related commands

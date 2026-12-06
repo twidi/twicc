@@ -16,6 +16,7 @@ $TWICC sessions [OPTIONS]
 `wait-reply` and `stop` reuse these; their files say which ones they accept and what they change.
 
 - `--project <PROJECT>` — path or id (**drop the leading dash** on ids). A normal project also returns its git worktrees' sessions (a worktree's sessions belong to its main repository); a worktree project returns only its own. A non-existent project returns empty, no error.
+- `--project projectless` — the projectless sessions (a path at or inside the projectless root works too).
 - `--workspace ID` — sessions of projects in that workspace, each member project's git worktrees included. Mutually exclusive with `--project`.
 - `--provider claude_code|codex` — an ordinary column filter, unrelated to state.
 - `--state <VALUE>` — keep one `process.state` bucket. **Repeatable, OR-combined** (a session holds a single state): `--state assistant_turn --state awaiting_user_input` = "busy or blocked"; naming all five = the unfiltered listing. `dead` is accepted: "no TwiCC-managed process".
@@ -62,7 +63,8 @@ The default reduced projection:
     "git_branch": "feature/auth", "archived": false, "hidden": false, "pinned": null, "stale": false,
     "unavailable_reason": null, "mute_on_user_turn": false, "tree_detached": false, "auto_resume": null,
     "has_artifacts": false, "has_plan": true, "has_workflows": false, "has_tasks": true, "has_goals": false,
-    "last_line": 245, "cwd": "/home/twidi/dev/myproject", "git_directory": "/home/twidi/dev/myproject",
+    "last_line": 245, "cwd": "/home/twidi/dev/myproject", "projectless_folder": null,
+    "git_directory": "/home/twidi/dev/myproject",
     "project_directory": "/home/twidi/dev/myproject",
     "artifacts_dir": "/home/twidi/.twicc/artifacts/abc123-def456",
     "scratch_dir": "/home/twidi/.twicc/scratch/abc123-def456",
@@ -95,7 +97,8 @@ With `--full`, each row is the full payload (`session <ID> --full`): the fields 
 - `model` — `{"raw", "family", "version"}`.
 - `context_max` / `context_usage` — context window and current usage, in tokens.
 - `compacted` — compacted at least once.
-- `project_directory` — the project's directory; `null` for a project with none.
+- `project_directory` — the project's directory, or the session folder of a projectless session; `null` for a project with none.
+- `projectless_folder` — the absolute path of the session folder of a projectless session (`project_id` `projectless`), else `null`.
 - `artifacts_dir` — **always** the session's artifacts folder, the place to write, even while empty. `has_artifacts` says whether it holds anything over MCP / RPC; from a terminal it is always `false`, so check the folder.
 - `scratch_dir` — the session's own scratch folder. `orchestration_scratch_dir` — the orchestration tree's shared one (the `scratch_dir` annotation), `null` outside one.
 - Agent settings (`permission_mode`, `selected_model`, `effort`, `thinking_enabled`, `claude_in_chrome`, `fast_mode`, `context_max`, `question_widget`) — **effective**: stored, else the current default (`question_widget`: `true` when not chosen). A subagent row keeps its stored values, mostly `null`.

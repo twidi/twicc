@@ -12,6 +12,7 @@ Spawn a new agent session; it appears in TwiCC exactly as if started from the UI
 
 - You or the user want to start a new session in a project.
 - You want to kick off work on a sub-task or separate project.
+- You or the user want a session outside any project (`--projectless`).
 - A script needs to queue work into TwiCC programmatically.
 
 ## How to invoke
@@ -35,6 +36,11 @@ $TWICC create-session [OPTIONS] '<PROMPT>'
 
 - `PROMPT` — the first user message: inline text or a path to a UTF-8 file. Over `--remote` the file is read locally; prefix an absolute path with `remote:` to read it on the remote server instead. `@@` include markers are expanded (see `--no-expand`). Available slash/dollar commands: `$TWICC info commands` (skill: `twicc-info`).
 - `--project PATH-OR-ID` — directory path or project id (**drop the leading dash** on ids). A non-existent directory is auto-created as a project. Default: the current working directory.
+- `--projectless` — create the session without a project, in a new session folder under the projectless root (`<data_dir>/projectless/`). Cannot be combined with `--project`, `--worktree-branch` or `--worktree-path` (exit 2).
+- Joining a session folder (no `--projectless`):
+  - A `--project` path inside an existing session folder joins that folder and its trust decision.
+  - `--project projectless`, or the projectless root path, joins your own folder when you are a projectless session, else creates a new folder.
+  - Without `--project` (CLI only; MCP requires a project), the current directory applies the same rules: a child of a projectless session joins its folder.
 - `--provider claude_code|codex` — falls back to the target project's `default_provider` (inherited through parent projects / git worktree main repo), then the user's global default. `$TWICC info` shows the available providers, the default, and the disabled ones (skill: `twicc-info`). When orchestrating and choosing the provider **yourself**, prefer providers flagged `orchestration: true` there; an explicit user choice prevails for any enabled provider (see `twicc-orchestration`).
 - `--preset NAME` — saved agent-settings preset; per-flag options override its values. `__defaults__` forces the user-configured defaults explicitly. List them with `$TWICC info presets` (skill: `twicc-info`).
 - `--title TEXT` — **always pass this**: a concise 5–7 word title derived from the prompt. Supplied titles are validated (`title_origin: "user"`) and freeze automatic updates. Human or other clients that omit a title use backend automation when enabled. Eligible agent-created sessions without a supplied title also use it.
@@ -76,6 +82,7 @@ The `reply` block comes only with `--wait-reply` (file: `wait-reply.md`). A `cre
 - Server (exit 3):
   - `provider_disabled` — enable the provider from the UI.
   - `project_not_found` / `project_no_directory` — `--project` did not resolve.
+  - `projectless_folder_not_found` — the `--project` path points inside a session folder that does not exist.
   - `manager_busy` — transient; retry.
   - `agent_start_failed` — the agent did not start, and the message was not delivered: a new send is safe. `reason` is `working_directory_missing`, `cli_not_found`, `permission_denied` or `start_failed`.
 
@@ -87,6 +94,7 @@ Codes specific to a topic (annotations, `--hidden`, worktree) are in its file.
 $TWICC create-session 'Run the tests and fix the failing ones'
 $TWICC create-session --project /home/twidi/dev/myproj --provider claude_code 'Add a /healthz endpoint'
 $TWICC create-session --project /home/twidi/dev/myproj --preset 'deep think' /home/twidi/prompts/audit.md
+$TWICC create-session --projectless --title 'Draft a release note' 'Draft a release note for 2.0'
 $TWICC create-session --provider claude_code 'Hello'
 # → {"status":"created","session_id":"...","provider":"claude_code","project_id":"...","request_uuid":"..."}
 ```

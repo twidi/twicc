@@ -26,7 +26,7 @@ Use at most one primary scope. No primary scope means all projects.
 
 | Option | Selection |
 |---|---|
-| `--project PROJECT` | Project ID or existing directory. A main project includes its worktrees. A worktree selects only itself. |
+| `--project PROJECT` | Project ID or existing directory. A main project includes its worktrees. A worktree selects only itself. `projectless` selects the projectless sessions. |
 | `--workspace ID` | Workspace members and their worktrees. An empty workspace returns no events. |
 | `--session ID` | Exactly one known session, including a native subagent. No implicit descendants. |
 

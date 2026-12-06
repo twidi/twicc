@@ -70,6 +70,7 @@ All patch flags are optional but at least one is required. Reordering of project
 - `invalid_color`
 - `invalid_pattern` — an `--add-pattern` value is empty after trim.
 - `project_not_found` — an `--add-project` value doesn't resolve to an existing project.
+- `projectless_project` — an `--add-project` or `--remove-project` value is the projectless project, which never belongs to a workspace.
 - `invalid_value` — an empty or non-http(s) browser-URL flag.
 - `url_not_found` — `--set-default-browser-url` on a URL that is not saved (server-side, exit 3).
 

@@ -44,7 +44,7 @@ $TWICC share [--kind session|artifact] [--session ID|self|parent] [--project PRO
 
 - `--kind session|artifact` — filter by share kind.
 - `--session ID|self|parent` — filter both session and artifact shares by their owning session.
-- `--project PROJECT` — filter both kinds by project, with worktree-aware scope.
+- `--project PROJECT` — filter both kinds by project, with worktree-aware scope. `--project projectless` selects the projectless sessions.
 - `--include-revoked` — include revoked rows.
 - `--limit N` — maximum rows, default 20.
 - `--offset N` — rows to skip, default 0.

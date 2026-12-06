@@ -53,6 +53,7 @@ $TWICC create-workspace '<NAME>' [OPTIONS]
 - `invalid_color`
 - `invalid_pattern` — an `--add-pattern` value is empty after trim.
 - `project_not_found` — an `--add-project` value doesn't resolve to an existing project.
+- `projectless_project` — an `--add-project` value is the projectless project, which never belongs to a workspace.
 - `invalid_value` — non-http(s) `--browser-url`.
 
 ### Server (exit 3)

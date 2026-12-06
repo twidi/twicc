@@ -37,6 +37,7 @@ $TWICC artifacts [OPTIONS]
 Results are ordered by most recently updated. Read-only: works without the server running.
 
 - `--project <PROJECT>` — filter by project (path or id; **drop the leading dash** on ids). A normal project also returns its git worktrees' bookmarks; a worktree project returns only its own. Mutually exclusive with `--workspace`.
+- `--project projectless` — bookmarks of the projectless sessions (a path at or inside the projectless root works too).
 - `--workspace ID` — filter to bookmarks of projects in the given workspace, each member's git worktrees included. Mutually exclusive with `--project`.
 - `--scope <project|workspace|all>` — filter by each bookmark's own visibility scope (independent of `--project` / `--workspace`). `--scope all` lists only the ones bookmarked everywhere.
 - `--limit N` — max results (default: 20).

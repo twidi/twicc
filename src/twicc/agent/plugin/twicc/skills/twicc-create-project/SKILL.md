@@ -49,6 +49,7 @@ $TWICC create-project '<DIRECTORY>' [OPTIONS]
 
 - `invalid_directory` — path not absolute, or exists but is not a directory.
 - `directory_not_found` — directory doesn't exist and `--create-directory` was not passed.
+- `projectless_directory` — the directory is the projectless root (`<data_dir>/projectless/`) or inside it.
 - `project_already_exists`
 - `invalid_name` — name exceeds 25 characters after trim.
 - `duplicate_name`

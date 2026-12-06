@@ -45,7 +45,7 @@ $TWICC projects [OPTIONS]
 $TWICC projects get <PROJECT> [<PROJECT>...]
 ```
 
-Each `PROJECT` is a directory path or a project ID (**drop the leading dash** on ids — the CLI re-adds it). Returns one entry per value in input order (duplicates collapsed). No filter flags — archived projects are returned like active ones.
+Each `PROJECT` is a directory path or a project ID (**drop the leading dash** on ids — the CLI re-adds it). The reserved id `projectless`, or a path at or inside the projectless root (`<data_dir>/projectless/`), names the projectless project. Returns one entry per value in input order (duplicates collapsed). No filter flags — archived projects are returned like active ones.
 
 - The result is `{"items": [...]}` with **no `pagination`**: one entry per value asked, nothing to page.
 
@@ -73,7 +73,9 @@ Each `PROJECT` is a directory path or a project ID (**drop the leading dash** on
     "default_provider": null,
     "default_agent_settings": {"claude_code": {"permission_mode": "acceptEdits", "effort": "high"}},
     "workspaces": ["backend", "home-side-projects"],
-    "worktrees": ["-home-twidi-dev-myproject--worktrees-feature-x"]
+    "worktrees": ["-home-twidi-dev-myproject--worktrees-feature-x"],
+    "projectless": false,
+    "projectless_root": false
   }
 ], "pagination": {"limit": 20, "offset": 0, "total": 1, "has_more": false}}
 ```
@@ -106,6 +108,8 @@ The entries sit under `items` (no `pagination`):
 - `default_provider` — provider a NEW session in this project defaults to; `null` = inherit from the parent chain (worktree main repo / path ancestors), ultimately the global default. Editable via `$TWICC update-project <PROJECT> --default-provider X`.
 - `default_agent_settings` — per-provider agent-settings defaults that seed NEW sessions created here (`{"<provider>": {"<field>": value}}` or `null`); a missing field inherits from the parent chain, then the global default. Includes the optional `permission_mode_if_untrusted` key (the permission mode seeded instead of `permission_mode` when the project resolves untrusted). Creation-time only: changing these never affects existing sessions. Editable via `$TWICC update-project <PROJECT> settings`.
 - `workspaces` — workspace IDs this project belongs to (empty if none).
+- `projectless` — `true` only for the project of the projectless sessions: id `projectless`, no directory, never in a workspace; each of its sessions runs in its own session folder, whose trust only a human decides in TwiCC.
+- `projectless_root` — `true` for an ordinary project whose directory is the projectless root itself: read-only, never a new-session target or a move destination.
 
 ## Examples
 
@@ -117,6 +121,7 @@ $TWICC projects get .
 $TWICC projects get /home/twidi/dev/myproj
 $TWICC projects get /home/twidi/dev/a /home/twidi/dev/b
 $TWICC projects get home-twidi-dev-myproj  # by id, dash dropped
+$TWICC projects get projectless
 ```
 
 ## Related commands
