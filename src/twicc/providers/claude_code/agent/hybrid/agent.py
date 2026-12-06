@@ -299,7 +299,7 @@ class HybridClaudeAgent(BaseAgent):
                 project_is_untrusted,
             )
 
-            untrusted = project_is_untrusted(self.project_id)
+            untrusted = project_is_untrusted(self.project_id, directory=self.cwd)
             mode = self.agent_settings.permission_mode
             if untrusted:
                 mode = clamp_permission_mode_for_untrusted(Provider.CLAUDE_CODE, mode)
@@ -853,7 +853,7 @@ class HybridClaudeAgent(BaseAgent):
             if self._targets_only_work_dirs(paths, fully_known):
                 from twicc.core.services.trust import project_is_untrusted
 
-                if not await sync_to_async(project_is_untrusted)(self.project_id):
+                if not await sync_to_async(project_is_untrusted)(self.project_id, directory=self.cwd):
                     logger.info(
                         "Auto-approving hybrid %s for session %s — targets only "
                         "system work dirs", tool_name, self.session_id,

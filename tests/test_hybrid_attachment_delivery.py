@@ -364,7 +364,7 @@ def launchable(hybrid_dir, tmux, monkeypatch):
     from twicc.core.services import trust
     from twicc.providers.claude_code import sessions_watcher
 
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
     monkeypatch.setattr(hybrid_module, "write_addendum_file", lambda session_id, addendum: None)
     monkeypatch.setattr(hybrid_module, "build_argv", lambda **kwargs: ["claude"])

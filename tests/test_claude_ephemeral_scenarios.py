@@ -148,7 +148,7 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
             "CLAUDECODE": "",
         },
     )
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(
         sessions_watcher, "get_watcher", lambda: type("Watcher", (), {"request_fast_poll": lambda self: None})()
     )

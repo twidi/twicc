@@ -1248,7 +1248,7 @@ class ClaudeCodeAgent(BaseAgent):
                     project_is_untrusted,
                 )
 
-                untrusted = project_is_untrusted(self.project_id)
+                untrusted = project_is_untrusted(self.project_id, directory=self.cwd)
                 mode = self.agent_settings.permission_mode
                 if untrusted:
                     mode = clamp_permission_mode_for_untrusted(Provider.CLAUDE_CODE, mode)
@@ -1581,7 +1581,7 @@ class ClaudeCodeAgent(BaseAgent):
         """
         from twicc.core.services.trust import project_is_untrusted
 
-        return await sync_to_async(project_is_untrusted)(self.project_id)
+        return await sync_to_async(project_is_untrusted)(self.project_id, directory=self.cwd)
 
     async def set_permission_mode(self, mode: str) -> None:
         """Change permission mode on the live SDK client.

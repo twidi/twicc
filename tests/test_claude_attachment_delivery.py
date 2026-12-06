@@ -226,7 +226,7 @@ def test_start_uses_the_content_and_never_invokes_on_delivered(monkeypatch):
     monkeypatch.setattr(agent_module, "patch_client_for_logging", lambda *args: None)
     monkeypatch.setattr(agent_module, "attach_elicitation_handler", lambda *args: None)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     agent = ClaudeCodeAgent(
         "id", "project", "/project", AgentSettings(permission_mode="default"),
         AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=True,

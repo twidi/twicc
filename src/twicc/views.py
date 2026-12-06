@@ -1167,7 +1167,9 @@ async def commands(request, project_id):
     )
     # Untrusted (or unknown-trust) projects only get the global (user/managed)
     # commands — project-scoped ones are repo-controlled (trust design §13.4).
-    if await sync_to_async(project_is_untrusted)(project_id):
+    # The projectless project gets the global commands only, whatever the
+    # trust of a session folder: TwiCC never scans a session folder.
+    if is_projectless(project_id) or await sync_to_async(project_is_untrusted)(project_id):
         qs = qs.filter(project__isnull=True)
     else:
         qs = qs.filter(Q(project__isnull=True) | Q(project_id=project_id))

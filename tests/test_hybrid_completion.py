@@ -226,7 +226,7 @@ def test_hybrid_start_before_first_paste_stages_input(monkeypatch, tmp_path):
         agent._start_needs_code_mode = AsyncMock(return_value=False)
         agent._start_liveness_monitor = lambda: None
         monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: Mock())
-        monkeypatch.setattr(trust, "project_is_untrusted", lambda _: False)
+        monkeypatch.setattr(trust, "project_is_untrusted", lambda _, directory=None: False)
         monkeypatch.setattr(module, "write_addendum_file", lambda *args: tmp_path / "addendum")
         monkeypatch.setattr(module, "get_session_hybrid_dir", lambda _: tmp_path)
         monkeypatch.setattr(module.hybrid_tmux, "session_exists", lambda _: False)

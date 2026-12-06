@@ -130,7 +130,7 @@ def _saved_settings(target: MoveTarget) -> AgentSettings:
     settings = helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(settings))
     # A stopped session stores the configured mode, including any mode its source
     # trust floor suppressed. Reconstruct that floor before applying the destination's.
-    if project_is_untrusted(target.source_id):
+    if project_is_untrusted(target.source_id, directory=target.source_directory):
         mode = clamp_permission_mode_for_untrusted(Provider.CODEX, settings.permission_mode)
         settings = settings._replace(permission_mode=mode)
     return settings

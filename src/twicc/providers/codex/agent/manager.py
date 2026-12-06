@@ -1194,7 +1194,7 @@ class CodexAgentManager(BaseAgentManager):
                     project_is_untrusted,
                 )
 
-                untrusted = project_is_untrusted(project_id)
+                untrusted = project_is_untrusted(project_id, directory=cwd)
                 mode = settings.permission_mode
                 if untrusted:
                     mode = clamp_permission_mode_for_untrusted(Provider.CODEX, mode)

@@ -1230,7 +1230,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         def _clamp() -> str | None:
             from twicc.core.services.trust import clamp_permission_mode_for_untrusted, project_is_untrusted
 
-            if not project_is_untrusted(agent.project_id):
+            if not project_is_untrusted(agent.project_id, directory=agent.cwd):
                 return settings.permission_mode
             return clamp_permission_mode_for_untrusted(Provider.CLAUDE_CODE, settings.permission_mode)
 

@@ -4633,7 +4633,7 @@ class CodexAgent(BaseAgent):
         # Imported here: tests patch ``trust.project_is_untrusted``.
         from twicc.core.services.trust import project_is_untrusted
 
-        return await sync_to_async(project_is_untrusted)(self.project_id)
+        return await sync_to_async(project_is_untrusted)(self.project_id, directory=self.cwd)
 
     async def _armable_values_for(
         self, method: str, params: dict | None, request: PendingRequest,

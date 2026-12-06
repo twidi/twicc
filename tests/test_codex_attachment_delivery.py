@@ -620,7 +620,7 @@ def _install_creation_fakes(monkeypatch, events: list, thread_id: str, *, start_
     from twicc.mcp import identity
 
     monkeypatch.setattr(mcp, "mcp_enabled", lambda: False)
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(identity, "register_draft_alias", lambda *args: None)
     return codex
 

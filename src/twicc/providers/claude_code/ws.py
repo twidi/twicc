@@ -152,7 +152,8 @@ async def _clamp_setmode_permissions_for_trust(session_id: str, raw_permissions:
     up displaying ``bypassPermissions`` while the agent stays clamped (the bug this
     closes), nor have a forged/stale payload escalate past the floor.
 
-    Trust is re-resolved live, so a project trusted mid-run is honored.
+    Trust is re-resolved live, so a project trusted mid-run is honored. A
+    projectless session reads the decision of the session folder of its row.
     """
     from twicc.core.models import Session
     from twicc.core.services.trust import clamp_permission_mode_for_untrusted, project_is_untrusted
@@ -164,10 +165,13 @@ async def _clamp_setmode_permissions_for_trust(session_id: str, raw_permissions:
     if setmode is None:
         return
 
-    project_id = await sync_to_async(
-        lambda: Session.objects.filter(id=session_id).values_list("project_id", flat=True).first()
+    row = await sync_to_async(
+        lambda: Session.objects.filter(id=session_id).values_list("project_id", "projectless_folder").first()
     )()
-    if project_id is None or not await sync_to_async(project_is_untrusted)(project_id):
+    if row is None:
+        return
+    project_id, projectless_folder = row
+    if not await sync_to_async(project_is_untrusted)(project_id, directory=projectless_folder):
         return
 
     clamped = await sync_to_async(clamp_permission_mode_for_untrusted)(

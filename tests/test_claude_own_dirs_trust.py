@@ -88,7 +88,7 @@ def test_a_hybrid_start_trusts_the_roots_of_its_add_dirs(config, monkeypatch, tm
     monkeypatch.setattr("twicc.paths.get_data_dir", lambda: data)
     # An add-dir outside the data dir never makes its parent trusted.
     work_dirs = [str(data / "artifacts" / "s"), str(data / "scratch" / "s"), str(tmp_path / "user" / "project")]
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
     monkeypatch.setattr(hybrid_module, "write_addendum_file", lambda session_id, addendum: None)
     monkeypatch.setattr(hybrid_module, "get_session_hybrid_dir", lambda session_id: data / "hybrid" / "s")

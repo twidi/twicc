@@ -209,7 +209,7 @@ def test_claude_start_options_exclude_persistence_crons_mcp_and_work_dirs(monkey
     monkeypatch.setattr(module, "patch_client_for_logging", MagicMock(side_effect=AssertionError("SDK log")))
     monkeypatch.setattr(module, "attach_elicitation_handler", lambda *args: None)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     agent = module.ClaudeCodeAgent(
         "id",
         "project",

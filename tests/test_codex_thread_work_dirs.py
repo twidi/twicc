@@ -84,7 +84,7 @@ def _install_factory_fakes(monkeypatch, work_dirs: list[str]):
     from twicc.mcp import identity
 
     monkeypatch.setattr(mcp, "mcp_enabled", lambda: False)
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(identity, "register_draft_alias", lambda *args: None)
     return codex, resolved
 

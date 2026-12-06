@@ -261,6 +261,7 @@ class _Agent:
     def __init__(self, mode, hybrid=True):
         self.is_hybrid = hybrid
         self.project_id = "p"
+        self.cwd = "/p"
         self.agent_settings = AgentSettings(permission_mode=mode)
 
 
@@ -276,7 +277,7 @@ def trust(monkeypatch):
 
     state = {"untrusted": True, "calls": 0}
 
-    def untrusted(project_id):
+    def untrusted(project_id, directory=None):
         state["calls"] += 1
         return state["untrusted"]
 
@@ -348,6 +349,7 @@ def test_deferred_settings_of_an_untrusted_hybrid_keep_the_clamped_mode(trust):
         is_hybrid = True
         session_id = "hybrid-1"
         project_id = "untrusted-hybrid"
+        cwd = "/untrusted-hybrid"
         state = AgentState.USER_TURN
         agent_settings = running
         apply_live_settings = AsyncMock()

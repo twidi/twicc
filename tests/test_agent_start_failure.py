@@ -270,7 +270,7 @@ def make_started_claude_agent(monkeypatch, directory, connect=None, query=None, 
     # the pytest process: the compute workers' forkserver, started later, would then fail its preload.
     monkeypatch.setattr(agent_module, "strip_django_settings_env", lambda env: None)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     agent = agent_module.ClaudeCodeAgent(
         "id", "project", directory, AgentSettings(permission_mode="default"),
         AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=False,
@@ -348,7 +348,7 @@ def make_hybrid_agent(monkeypatch, directory, create=None, argv=None, real_tmux=
     from twicc.providers.claude_code.agent.hybrid import agent as agent_module
 
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     if not real_tmux:
         monkeypatch.setattr(agent_module.hybrid_tmux, "session_exists", lambda session_id: False)
         monkeypatch.setattr(agent_module.hybrid_tmux, "pane_status", MagicMock(return_value=(1, False)))

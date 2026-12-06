@@ -808,7 +808,7 @@ def test_resume_publishes_exact_existing_title_without_reclassification(setup, m
     monkeypatch.setattr(sdk_agent, 'ClaudeSDKClient', lambda **kwargs: client)
     monkeypatch.setattr(sdk_agent, 'patch_client_for_logging', lambda *args: None)
     monkeypatch.setattr(sdk_agent, 'attach_elicitation_handler', lambda *args: None)
-    monkeypatch.setattr(trust, 'project_is_untrusted', lambda project: False)
+    monkeypatch.setattr(trust, 'project_is_untrusted', lambda project, directory=None: False)
     monkeypatch.setattr('twicc.mcp.mcp_enabled', lambda: False)
     async def scenario():
         manager = ClaudeCodeAgentManager()

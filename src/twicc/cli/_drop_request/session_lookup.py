@@ -40,6 +40,8 @@ class ResolvedSession(NamedTuple):
     project_id: str
     directory: str
     """Where the session runs: its session folder when projectless, else its project directory."""
+    projectless_folder: str | None
+    """The session folder of a projectless session (``Session.projectless_folder``); its trust decision applies."""
     hidden: bool
     stale: bool
     """The session's JSONL file no longer exists on disk (``Session.stale``)."""
@@ -119,6 +121,7 @@ def lookup_session(session_id: str) -> ResolvedSession:
         provider=session.provider,
         project_id=session.project_id,
         directory=directory,
+        projectless_folder=session.projectless_folder,
         hidden=bool(session.hidden),
         stale=bool(session.stale),
         spawned_by_id=session.spawned_by_id,

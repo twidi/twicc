@@ -111,7 +111,7 @@ def test_hybrid_start_passes_code_mode_to_argv(monkeypatch, tmp_path, resume, ne
     from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
 
     seen = {}
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id: False)
+    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
     monkeypatch.setattr(hybrid_module, "write_addendum_file", lambda session_id, addendum: None)
     monkeypatch.setattr(hybrid_module, "get_session_hybrid_dir", lambda session_id: tmp_path)

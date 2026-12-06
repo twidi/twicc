@@ -27,6 +27,7 @@ import orjson
 from asgiref.sync import sync_to_async
 
 from twicc.core.services.attachments.types import PlanTarget
+from twicc.projectless import session_folder_of
 from twicc.providers.helpers import AgentSettings
 
 if TYPE_CHECKING:
@@ -95,11 +96,16 @@ def _project_is_trusted(directory: str) -> bool:
     """True when the project at *directory* resolves trusted (sync, DB reads).
 
     Unknown trust and a directory with no project count as untrusted, as at agent launch.
+    A directory inside a session folder answers the decision of that folder.
     """
     from twicc.trust import effective_trust, load_trust_rows
 
     if not directory:
         return False
+    if (folder := session_folder_of(directory)) is not None:
+        from twicc.core.services.projectless_folders import folder_trusted
+
+        return folder_trusted(folder)
     candidates = {directory, os.path.realpath(directory)}
     rows = load_trust_rows()
     row = next((r for r in rows if r.directory in candidates), None)

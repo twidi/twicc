@@ -183,7 +183,7 @@ def prepare_settings(
     # Whether the session's project is untrusted (unknown trust counts as
     # untrusted): routes permission_mode alias resolution + the clamp, so an
     # update in an untrusted project lands inside the restricted set.
-    untrusted = project_is_untrusted(resolved.project_id)
+    untrusted = project_is_untrusted(resolved.project_id, directory=resolved.projectless_folder)
 
     # Silent no-op: drop ``--unset`` tokens for fields this provider doesn't
     # support (symmetric with the set-field drop done by ``resolve_overrides``).
