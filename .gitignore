@@ -318,6 +318,7 @@ message-snippets.json
 tts.json
 workspaces.json
 layouts.json
+homes.json
 seen-tips.json
 seen-help.json
 providers-status.json

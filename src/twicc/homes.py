@@ -1,0 +1,140 @@
+"""
+Read and sanitize the home-pages configuration (``<data_dir>/homes.json``).
+
+The home page shows one "home": an ordered list of modules placed on an
+adaptive grid. Official homes are defined in the frontend code
+(``frontend/src/homes/officialHomes.js``) and are never stored. This file holds
+the user's side only:
+
+- ``homes``: the custom homes, each ``{"id", "name", "width", "modules"}``,
+  where ``modules`` is an ordered list of ``{"key", "type", "span"}``;
+- ``defaultHomeId``: the home shown when the home page opens (an official or a
+  custom id, ``None`` = the frontend's built-in default);
+- ``hiddenHomeIds``: homes left out of the home switcher;
+- ``order``: the display order of the homes in the switcher (ids; unknown ids
+  are ignored and missing ones are appended by the frontend).
+
+The configuration is user-global config (like ``layouts.json``), synced across
+devices over the websocket and written WHOLE-BLOB from the frontend (see
+``UpdatesConsumer._handle_update_homes``). The backend does not know the module
+types: an unknown type is kept, so a newer frontend's module survives a round
+trip through an older one. Only the shape is checked.
+
+Design: docs/plans/2026-12-06-home-modules-design.md.
+"""
+
+import orjson
+
+from twicc.paths import get_homes_path
+
+MAX_HOMES = 50
+MAX_MODULES_PER_HOME = 100
+MAX_NAME_LENGTH = 100
+MAX_ID_LENGTH = 100
+HOME_WIDTHS = frozenset({"narrow", "wide"})
+FULL_SPAN = "full"
+MAX_SPAN = 6
+
+
+def _clean_id(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > MAX_ID_LENGTH:
+        return None
+    return value
+
+
+def _clean_span(value: object) -> int | str:
+    if value == FULL_SPAN:
+        return FULL_SPAN
+    # bool is an int subclass: reject it explicitly.
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_SPAN:
+        return value
+    return 1
+
+
+def _clean_module(module: object) -> dict | None:
+    if not isinstance(module, dict):
+        return None
+    key = _clean_id(module.get("key"))
+    module_type = _clean_id(module.get("type"))
+    if key is None or module_type is None:
+        return None
+    return {"key": key, "type": module_type, "span": _clean_span(module.get("span"))}
+
+
+def _clean_home(home: object) -> dict | None:
+    if not isinstance(home, dict):
+        return None
+    home_id = _clean_id(home.get("id"))
+    name = home.get("name")
+    if home_id is None or not isinstance(name, str) or not name.strip():
+        return None
+    modules: list[dict] = []
+    seen_keys: set[str] = set()
+    raw_modules = home.get("modules")
+    for raw in raw_modules if isinstance(raw_modules, list) else []:
+        module = _clean_module(raw)
+        if module is None or module["key"] in seen_keys:
+            continue
+        seen_keys.add(module["key"])
+        modules.append(module)
+        if len(modules) >= MAX_MODULES_PER_HOME:
+            break
+    width = home.get("width")
+    return {
+        "id": home_id,
+        "name": name.strip()[:MAX_NAME_LENGTH],
+        "width": width if width in HOME_WIDTHS else "wide",
+        "modules": modules,
+    }
+
+
+def _clean_id_list(value: object) -> list[str]:
+    ids: list[str] = []
+    for raw in value if isinstance(value, list) else []:
+        cleaned = _clean_id(raw)
+        if cleaned is not None and cleaned not in ids:
+            ids.append(cleaned)
+    return ids
+
+
+def sanitize_homes_config(config: object) -> dict:
+    """Return a well-formed copy of a homes configuration.
+
+    Invalid entries are dropped one by one (a bad module does not drop its
+    home, a bad home does not drop the others). Duplicate home ids and module
+    keys keep their first occurrence.
+    """
+    data = config if isinstance(config, dict) else {}
+    homes: list[dict] = []
+    seen_ids: set[str] = set()
+    raw_homes = data.get("homes")
+    for raw in raw_homes if isinstance(raw_homes, list) else []:
+        home = _clean_home(raw)
+        if home is None or home["id"] in seen_ids:
+            continue
+        seen_ids.add(home["id"])
+        homes.append(home)
+        if len(homes) >= MAX_HOMES:
+            break
+    return {
+        "homes": homes,
+        "defaultHomeId": _clean_id(data.get("defaultHomeId")),
+        "hiddenHomeIds": _clean_id_list(data.get("hiddenHomeIds")),
+        "order": _clean_id_list(data.get("order")),
+    }
+
+
+def read_homes_config() -> dict:
+    """Read the homes configuration from homes.json, sanitized.
+
+    A missing or invalid file gives the empty configuration (no custom home,
+    built-in default).
+    """
+    try:
+        raw = orjson.loads(get_homes_path().read_bytes())
+    except (FileNotFoundError, orjson.JSONDecodeError):
+        raw = {}
+    return sanitize_homes_config(raw)

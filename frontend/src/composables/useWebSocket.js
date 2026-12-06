@@ -592,6 +592,15 @@ export function sendLayouts(layouts) {
 }
 
 /**
+ * Send the home-pages configuration to the backend for persistence.
+ * The backend sanitizes it, overwrites homes.json and broadcasts it to all clients.
+ * @param {Object} config - { homes, defaultHomeId, hiddenHomeIds, order }
+ */
+export function sendHomes(config) {
+    sendWsMessage({ type: 'update_homes', config })
+}
+
+/**
  * Send terminal config to the backend for persistence.
  * The backend will broadcast the updated config to all connected clients.
  * @param {Object} config - The terminal config key-value pairs
@@ -1963,6 +1972,12 @@ export function useWebSocket() {
                 // Apply the named-layouts catalog from backend (connect push / another client's update)
                 import('../stores/layouts').then(({ useLayoutsStore }) => {
                     useLayoutsStore().applyLayouts(msg.layouts)
+                })
+                break
+            case 'homes_updated':
+                // Apply the home-pages configuration from backend (connect push / another client's update)
+                import('../stores/homes').then(({ useHomesStore }) => {
+                    useHomesStore().applyConfig(msg.config)
                 })
                 break
             case 'terminal_config_updated':

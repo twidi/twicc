@@ -1,0 +1,73 @@
+// Registry of the home modules (design: docs/plans/2026-12-06-home-modules-design.md).
+//
+// A module type is a block of the home page. A home stores only references:
+// `{ key, type, span }`. This registry gives each type its label, icon, allowed
+// spans and component. A type missing here (a module from a newer TwiCC, or a
+// removed one) is not shown, but it stays in the stored home.
+//
+// To add a module: write its component in `components/home/modules/`, add an
+// entry here, and add its `home.modules.<type>.label` message to every catalog.
+
+import { FULL_SPAN } from './masonry.js'
+
+const ALL_SPANS = [1, 2, 3, FULL_SPAN]
+
+/**
+ * @typedef {Object} HomeModuleType
+ * @property {string} type - Stable identifier, stored in homes.json.
+ * @property {string} icon - Font Awesome icon name.
+ * @property {Array<number|'full'>} spans - Spans the user can choose.
+ * @property {number|'full'} defaultSpan - Span of a newly added module.
+ * @property {() => Promise} load - Lazy import of the component.
+ */
+
+/** @type {HomeModuleType[]} */
+export const HOME_MODULE_TYPES = [
+    {
+        type: 'projectless',
+        icon: 'comment-dots',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/ProjectlessModule.vue'),
+    },
+    {
+        type: 'workspaces',
+        icon: 'layer-group',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/WorkspacesModule.vue'),
+    },
+    {
+        type: 'projects',
+        icon: 'folder',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/ProjectsModule.vue'),
+    },
+    {
+        type: 'timeline',
+        icon: 'clock-rotate-left',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/TimelineModule.vue'),
+    },
+    {
+        type: 'statistics',
+        icon: 'chart-simple',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/StatisticsModule.vue'),
+    },
+]
+
+const BY_TYPE = new Map(HOME_MODULE_TYPES.map((entry) => [entry.type, entry]))
+
+/** The registry entry of a module type, or null for an unknown type. */
+export function getHomeModuleType(type) {
+    return BY_TYPE.get(type) || null
+}
+
+/** i18n key of a module type's label. */
+export function homeModuleLabelKey(type) {
+    return `home.modules.${type}.label`
+}

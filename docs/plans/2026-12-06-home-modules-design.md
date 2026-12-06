@@ -1,0 +1,171 @@
+# Home modules — design
+
+The home page shows one **home** at a time. A home is an ordered list of
+**modules** on an adaptive grid. Several homes exist. The user switches between
+them, copies them, and arranges the modules of their own homes.
+
+This document describes the technical base. The modules shipped with it only
+wrap existing components. New modules plug into the same registry later.
+
+## Vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| Home | One arrangement of modules: `{ id, name, width, modules }`. |
+| Official home | A home defined in code. Read-only. Never stored. |
+| Custom home | A home the user created or copied. Stored in `homes.json`. |
+| Module | One block of a home: `{ key, type, span }`. |
+| Module type | An entry of the module registry: component, icon, allowed spans. |
+| Span | Number of grid columns a module covers: `1`..`6` or `"full"`. |
+
+## Data
+
+### `homes.json` (data dir, synced)
+
+```json
+{
+  "homes": [
+    {
+      "id": "custom-my-home",
+      "name": "My home",
+      "width": "wide",
+      "modules": [
+        { "key": "projects", "type": "projects", "span": 2 },
+        { "key": "timeline", "type": "timeline", "span": 1 }
+      ]
+    }
+  ],
+  "defaultHomeId": "custom-my-home",
+  "hiddenHomeIds": ["overview"],
+  "order": ["custom-my-home", "classic", "overview"]
+}
+```
+
+- `homes`: custom homes only.
+- `defaultHomeId`: the home shown when the page opens. `null` = `classic`.
+- `hiddenHomeIds`: homes left out of the home menu.
+- `order`: home menu order. Unknown ids are ignored. Missing homes are appended: official homes in code order, then custom homes in stored order.
+- `width`: `narrow` (a 900px column, like the historical home) or `wide` (up to 1800px).
+
+### Backend
+
+- `src/twicc/paths.py`: `get_homes_path()`.
+- `src/twicc/homes.py`: `read_homes_config()` and `sanitize_homes_config()`.
+  - The sanitizer checks the shape only. It drops bad entries one by one, and duplicate ids and keys.
+  - It does not know module types. An unknown type survives a round trip, so a newer frontend's module is not lost by an older one.
+  - Limits: 50 homes, 100 modules per home, 100-character names and ids.
+- `src/twicc/asgi.py`:
+  - On connect: `{"type": "homes_updated", "config": …}`.
+  - `{"type": "update_homes", "config": …}` from a client: sanitize, write under `file_lock` with `atomic_write_json`, broadcast `homes_updated`.
+- `src/twicc/data_backups.py` covers `homes.json`.
+
+The design copies the named-layouts catalog (`layouts.json`): whole-blob writes,
+no per-entry CLI.
+
+### Frontend
+
+| File | Role |
+| --- | --- |
+| `frontend/src/homes/officialHomes.js` | Official homes, `DEFAULT_HOME_ID`, `CUSTOM_HOME_ID_PREFIX`. |
+| `frontend/src/homes/moduleRegistry.js` | Module types. |
+| `frontend/src/homes/homeConfig.js` | Pure helpers: normalize, list, default resolution, ids, copy names. |
+| `frontend/src/homes/masonry.js` | Pure grid layout and drop-index computation. |
+| `frontend/src/homes/dragGesture.js` | Pointer gesture: mouse threshold, touch long press, auto-scroll. |
+| `frontend/src/stores/homes.js` | Pinia store: configuration, actions, `homes_updated` / `update_homes`. |
+| `frontend/src/components/home/` | Grid, home menu, name dialog, module components. |
+| `frontend/src/components/settings/HomeSettings.vue` | Settings → Home. |
+
+The store caches the last configuration in `localStorage` (`twicc-homes`). The
+page shows the right home at once on the next load, before the websocket push.
+
+The home shown right now (`currentHomeId`) lives in memory. A new page load
+shows the default home. The home menu has "Make it the default home".
+
+## Official homes
+
+| Id | Width | Modules |
+| --- | --- | --- |
+| `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. |
+| `overview` | wide | projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
+
+Official ids never start with `custom-`. Custom ids always do. A future official
+home cannot collide with a home a user already created.
+
+## Modules
+
+| Type | Component | Default span |
+| --- | --- | --- |
+| `projectless` | `ProjectlessHomeSection` | full |
+| `workspaces` | `WorkspaceList` | full |
+| `projects` | `ProjectList` | full |
+| `timeline` | `TimelinePanel` for all projects, 520px box | 1 |
+| `statistics` | `ContributionGraphs` for all projects | full |
+
+- Each type appears once per home in this version. The "Add a module" menu offers the missing types.
+- A module asks the page for the project and workspace dialogs with the existing window events (`twicc:open-new-project-dialog`, `twicc:open-manage-workspaces-dialog`, …).
+- A type unknown to the registry is not shown. It stays in the stored home.
+
+### Adding a module
+
+1. Write the component in `frontend/src/components/home/modules/`.
+2. Add an entry to `HOME_MODULE_TYPES` (type, icon, spans, default span, lazy `load`).
+3. Add `home.modules.<type>.label` to every catalog.
+4. Optionally add it to an official home.
+
+`homeConfig.test.js` checks the catalog keys and the official homes.
+
+## Grid
+
+- Columns: `clamp(floor((width + gap) / (300 + gap)), 1, 6)`. Gap: 24px.
+- A span is clamped to the column count. `"full"` covers every column.
+- Masonry: in list order, each module goes to the lowest run of `span` adjacent columns, the leftmost on a tie.
+- In one column (phone), the list order is the vertical order.
+- A module that renders nothing (height 0) takes no room. Example: projectless without a projectless session.
+- The grid measures its width and each module with `ResizeObserver`. Modules are absolutely positioned and move with transforms. Transitions are off with reduced motion.
+
+## Edit mode
+
+- Official home: "Customize a copy" opens the copy dialog. The copy opens in edit mode.
+- Custom home: the pen button or "Edit this home" in the home menu.
+- In edit mode each module shows a toolbar: drag handle, name, size menu, remove button. The content is inert and clipped to 220px, so long modules stay easy to move.
+- The edit bar (sticky): "Add a module", width (narrow / wide), "Done".
+- Every change is saved at once (`update_homes`).
+
+### Drag and drop
+
+One Pointer Events gesture (`dragGesture.js`):
+
+| Pointer | Start |
+| --- | --- |
+| Mouse | After a 4px move. |
+| Touch, pen | After a 400ms press that stays within 8px. A move before that scrolls the page and cancels the drag. |
+
+- An active touch drag cancels `touchmove`, so the page does not scroll under the finger. The long press does not open the context menu.
+- The page auto-scrolls near the viewport edges.
+- Escape cancels.
+- During the drag the other modules move to the preview order. A dashed placeholder marks the drop slot.
+- Drop index (`pickDropIndex`): every index is tried. The slot whose center is the closest to the dragged module's center wins. The current index wins unless another one is 12px closer. The result is a pure function of the pointer, so it does not flicker.
+
+### Keyboard
+
+The drag handle is a button. Arrow keys move the module by one, Home and End to
+the ends. An `aria-live` region announces the new position.
+
+## Settings → Home
+
+- **Default home**: any home. A hidden home becomes visible when chosen.
+- **Available homes**: every home in menu order.
+  - Reorder handle (drag or keyboard).
+  - Visible switch. The default home is always visible.
+  - Copy (any home), rename and delete (custom homes). Delete asks for an inline confirmation.
+- "New home" creates an empty custom home.
+
+The home menu's "Manage homes" opens the settings on this section
+(`twicc:open-settings-section`, `detail.section = 'home'`).
+
+## Not in this version
+
+- Module options (for example a timeline limited to one workspace) and several modules of one type.
+- Per-device arrangements.
+- A help page for homes.
+- New-concept modules (active sessions, quotas, bookmarks…). They plug into the registry.

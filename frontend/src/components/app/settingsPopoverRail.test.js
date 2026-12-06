@@ -65,6 +65,7 @@ test('opening Settings bounds the whole popup to the available anchor space', ()
         mobileShowContent: { value: true }, afterSwap: () => {},
         worktreeDirInput: { value: '' }, worktreeDirectoryTemplate: { value: '' },
         seedOriginField() {}, activeSection: { value: 'display' },
+        pendingSection: null, selectSection() {},
     }
     runInNewContext(`${fn('onPopoverShow')}; onPopoverShow()`, context)
     assert.equal(popup.autoSize, 'vertical')

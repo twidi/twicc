@@ -1,0 +1,111 @@
+"""Home-pages configuration (``twicc.homes``): sanitizing and reading homes.json.
+
+Design: docs/plans/2026-12-06-home-modules-design.md.
+"""
+
+import orjson
+import pytest
+
+from twicc import homes, paths
+
+EMPTY = {"homes": [], "defaultHomeId": None, "hiddenHomeIds": [], "order": []}
+
+
+def test_non_dict_gives_the_empty_configuration():
+    assert homes.sanitize_homes_config(None) == EMPTY
+    assert homes.sanitize_homes_config([1, 2]) == EMPTY
+
+
+def test_valid_configuration_is_kept():
+    config = {
+        "homes": [{
+            "id": "mine",
+            "name": "Mine",
+            "width": "narrow",
+            "modules": [
+                {"key": "a", "type": "projects", "span": "full"},
+                {"key": "b", "type": "timeline", "span": 2},
+            ],
+        }],
+        "defaultHomeId": "mine",
+        "hiddenHomeIds": ["overview"],
+        "order": ["mine", "classic"],
+    }
+    assert homes.sanitize_homes_config(config) == config
+
+
+def test_bad_entries_are_dropped_one_by_one():
+    config = {
+        "homes": [
+            "not a dict",
+            {"id": "", "name": "No id"},
+            {"id": "no-name", "name": "  "},
+            {
+                "id": "ok",
+                "name": "  Spaced  ",
+                "width": "huge",
+                "modules": [
+                    {"key": "a", "type": "projects", "span": 0},
+                    {"key": "a", "type": "timeline"},
+                    {"key": "b", "type": "x", "span": True},
+                    {"type": "missing-key"},
+                    "nope",
+                ],
+            },
+            {"id": "ok", "name": "Duplicate id"},
+        ],
+        "defaultHomeId": 3,
+        "hiddenHomeIds": ["a", "a", 1, ""],
+        "order": "nope",
+    }
+    assert homes.sanitize_homes_config(config) == {
+        "homes": [{
+            "id": "ok",
+            "name": "Spaced",
+            "width": "wide",
+            "modules": [
+                {"key": "a", "type": "projects", "span": 1},
+                {"key": "b", "type": "x", "span": 1},
+            ],
+        }],
+        "defaultHomeId": None,
+        "hiddenHomeIds": ["a"],
+        "order": [],
+    }
+
+
+def test_unknown_module_types_survive():
+    config = {"homes": [{"id": "h", "name": "H", "modules": [{"key": "k", "type": "future-module", "span": 3}]}]}
+    assert homes.sanitize_homes_config(config)["homes"][0]["modules"] == [
+        {"key": "k", "type": "future-module", "span": 3},
+    ]
+
+
+def test_limits_are_applied():
+    config = {"homes": [
+        {"id": f"h{i}", "name": "x" * 500, "modules": [{"key": f"m{j}", "type": "t"} for j in range(300)]}
+        for i in range(80)
+    ]}
+    clean = homes.sanitize_homes_config(config)
+    assert len(clean["homes"]) == homes.MAX_HOMES
+    assert len(clean["homes"][0]["name"]) == homes.MAX_NAME_LENGTH
+    assert len(clean["homes"][0]["modules"]) == homes.MAX_MODULES_PER_HOME
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+def test_read_missing_or_invalid_file_gives_the_empty_configuration():
+    path = paths.get_homes_path()
+    assert homes.read_homes_config() == EMPTY
+    path.write_bytes(b"{not json")
+    assert homes.read_homes_config() == EMPTY
+
+
+@pytest.mark.usefixtures("fresh_data_dir")
+def test_read_sanitizes_the_file():
+    paths.get_homes_path().write_bytes(orjson.dumps({"homes": [{"id": "a", "name": "A"}], "defaultHomeId": "a"}))
+    assert homes.read_homes_config() == {
+        "homes": [{"id": "a", "name": "A", "width": "wide", "modules": []}],
+        "defaultHomeId": "a",
+        "hiddenHomeIds": [],
+        "order": [],
+    }

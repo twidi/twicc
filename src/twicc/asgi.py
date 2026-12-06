@@ -83,6 +83,7 @@ from twicc.external_notifications import note_agent_state, notify_agent_event
 from twicc.title_transcript import clip_message, has_title_content
 from twicc.synced_settings import _settings_lock, prepare_settings_for_client, read_synced_settings, write_synced_settings
 from twicc.workspaces import read_workspaces
+from twicc.homes import read_homes_config, sanitize_homes_config
 from twicc.layouts import read_layouts
 from twicc.message_snippets import read_message_snippets_config, write_message_snippets_config
 from twicc.tts.native_consumer import NativeTtsConsumer
@@ -848,6 +849,10 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             layouts = await sync_to_async(read_layouts)()
             await self.send_json({"type": "layouts_updated", "layouts": layouts.get("layouts", [])})
 
+        if self._should_send("homes_updated"):
+            homes_config = await sync_to_async(read_homes_config)()
+            await self.send_json({"type": "homes_updated", "config": homes_config})
+
         # Re-push the full artifact-bookmark set on every WS connect (including
         # reconnects) so the client store stays in sync without re-fetching, the
         # same way workspaces/settings/presets do above. Bookmarks are a small
@@ -1000,6 +1005,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         - interrupt_session: interrupt the current turn, keeping the session alive
         - suggest_title: request a title suggestion for a session
         - update_synced_settings: update synced settings and broadcast to all clients
+        - update_homes: replace the home-pages configuration and broadcast it to all clients
         - session_viewed: mark a session as viewed by the user (updates last_viewed_at)
         - mark_session_read_state: explicitly mark a session as read or unread
         - list_terminals: list active tmux terminal indices for a terminal context
@@ -1086,6 +1092,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
         elif msg_type == "update_layouts":
             await self._handle_update_layouts(content)
+
+        elif msg_type == "update_homes":
+            await self._handle_update_homes(content)
 
         elif msg_type == "update_terminal_config":
             await self._handle_update_terminal_config(content)
@@ -2409,6 +2418,36 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             {
                 "type": "broadcast",
                 "data": {"type": "layouts_updated", "layouts": layouts},
+            },
+        )
+
+    async def _handle_update_homes(self, content: dict) -> None:
+        """Handle the home-pages configuration update from a client (whole-blob).
+
+        The frontend sends the full configuration (custom homes, default home,
+        hidden homes, order). It is sanitized, written to ``homes.json`` under
+        the cross-process file lock, then broadcast so every client converges.
+        """
+        config = content.get("config")
+        if not isinstance(config, dict):
+            return
+
+        from twicc.atomic_json import atomic_write_json, file_lock
+        from twicc.paths import get_homes_path
+
+        clean = sanitize_homes_config(config)
+
+        def _write():
+            with file_lock(get_homes_path()):
+                atomic_write_json(get_homes_path(), clean)
+
+        await sync_to_async(_write)()
+
+        await self.channel_layer.group_send(
+            "updates",
+            {
+                "type": "broadcast",
+                "data": {"type": "homes_updated", "config": clean},
             },
         )
 

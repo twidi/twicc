@@ -34,11 +34,14 @@ test('the catalogs hold the three names in every locale', () => {
 })
 
 test('the home shows the projectless block before the workspaces, not in the project list', () => {
-    const home = read('../../views/HomeView.vue')
-    const block = home.indexOf('<ProjectlessHomeSection @select="handleProjectSelect" />')
-    assert.ok(block > 0, 'the home renders the projectless block')
-    assert.ok(block < home.indexOf('<WorkspaceList'), 'the block comes before the workspaces')
-    assert.ok(home.indexOf('<WorkspaceList') < home.indexOf('<ProjectList '))
+    // The home is made of modules: the default (classic) home lists the projectless
+    // module before the workspaces, and the workspaces before the projects.
+    const official = read('../../homes/officialHomes.js')
+    const classic = official.slice(official.indexOf('id: DEFAULT_HOME_ID'), official.indexOf("id: 'overview'"))
+    const order = ['projectless', 'workspaces', 'projects'].map((type) => classic.indexOf(`type: '${type}'`))
+    assert.ok(order.every((index) => index > 0), 'the classic home has the three modules')
+    assert.deepEqual([...order].sort((a, b) => a - b), order, 'projectless, then workspaces, then projects')
+    assert.match(read('../home/modules/ProjectlessModule.vue'), /<ProjectlessHomeSection @select="handleSelect" \/>/)
 
     const list = read('./ProjectList.vue')
     assert.doesNotMatch(list, /projectless/i)

@@ -1,0 +1,113 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+    cloneModules,
+    copyName,
+    emptyHomesConfig,
+    generateCustomHomeId,
+    listHomes,
+    newModuleKey,
+    normalizeHomesConfig,
+    resolveDefaultHomeId,
+    visibleHomes,
+} from './homeConfig.js'
+import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
+import { HOME_MODULE_TYPES, getHomeModuleType, homeModuleLabelKey } from './moduleRegistry.js'
+
+const translate = (key) => `t:${key}`
+const custom = (id, extra = {}) => ({ id, name: id.toUpperCase(), width: 'wide', modules: [], ...extra })
+
+test('normalize keeps a valid configuration and drops bad entries', () => {
+    assert.deepEqual(normalizeHomesConfig(null), emptyHomesConfig())
+    const config = normalizeHomesConfig({
+        homes: [
+            { id: 'custom-a', name: ' A ', width: 'narrow', modules: [{ key: 'p', type: 'projects', span: 'full' }, { key: 'p', type: 'timeline' }] },
+            { id: 'custom-a', name: 'Duplicate' },
+            { id: '', name: 'No id' },
+            { id: 'custom-b', name: 'B', width: 'huge', modules: [{ key: 'x', type: 'x', span: 9 }, 'bad'] },
+        ],
+        defaultHomeId: 4,
+        hiddenHomeIds: ['overview', 'overview', ''],
+        order: 'bad',
+    })
+    assert.deepEqual(config, {
+        homes: [
+            { id: 'custom-a', name: 'A', width: 'narrow', modules: [{ key: 'p', type: 'projects', span: 'full' }] },
+            { id: 'custom-b', name: 'B', width: 'wide', modules: [{ key: 'x', type: 'x', span: 1 }] },
+        ],
+        defaultHomeId: null,
+        hiddenHomeIds: ['overview'],
+        order: [],
+    })
+})
+
+test('the list puts the ordered ids first, then official homes, then custom homes', () => {
+    const config = normalizeHomesConfig({ homes: [custom('custom-a'), custom('custom-b')], order: ['custom-b', 'gone', 'overview'] })
+    const homes = listHomes(config, translate)
+    const officialRest = OFFICIAL_HOMES.map((home) => home.id).filter((id) => id !== 'overview')
+    assert.deepEqual(homes.map((home) => home.id), ['custom-b', 'overview', ...officialRest, 'custom-a'])
+    const classic = homes.find((home) => home.id === DEFAULT_HOME_ID)
+    assert.equal(classic.official, true)
+    assert.equal(classic.name, `t:${OFFICIAL_HOMES[0].nameKey}`)
+    assert.equal(homes.find((home) => home.id === 'custom-a').official, false)
+})
+
+test('the default home is the chosen visible one, else the first visible home', () => {
+    let config = normalizeHomesConfig({ homes: [custom('custom-a')], defaultHomeId: 'custom-a' })
+    assert.equal(resolveDefaultHomeId(config, listHomes(config, translate)), 'custom-a')
+
+    config = normalizeHomesConfig({ homes: [custom('custom-a')], defaultHomeId: 'custom-gone' })
+    assert.equal(resolveDefaultHomeId(config, listHomes(config, translate)), DEFAULT_HOME_ID)
+
+    config = normalizeHomesConfig({ homes: [custom('custom-a')], hiddenHomeIds: [DEFAULT_HOME_ID], order: ['custom-a'] })
+    assert.equal(resolveDefaultHomeId(config, listHomes(config, translate)), 'custom-a')
+})
+
+test('the switcher is never empty', () => {
+    const ids = OFFICIAL_HOMES.map((home) => home.id)
+    const config = normalizeHomesConfig({ hiddenHomeIds: ids })
+    const homes = listHomes(config, translate)
+    const defaultId = resolveDefaultHomeId(config, homes)
+    assert.deepEqual(visibleHomes(homes, defaultId).map((home) => home.id), [DEFAULT_HOME_ID])
+})
+
+test('custom home ids are prefixed, slugged and unique', () => {
+    assert.equal(generateCustomHomeId('My Home', []), `${CUSTOM_HOME_ID_PREFIX}my-home`)
+    assert.equal(generateCustomHomeId('Écran  principal!', []), `${CUSTOM_HOME_ID_PREFIX}ecran-principal`)
+    assert.equal(generateCustomHomeId('!!!', []), `${CUSTOM_HOME_ID_PREFIX}home`)
+    assert.equal(generateCustomHomeId('x', ['custom-x', 'custom-x-2']), 'custom-x-3')
+    for (const home of OFFICIAL_HOMES) assert.ok(!home.id.startsWith(CUSTOM_HOME_ID_PREFIX), home.id)
+})
+
+test('module keys and copy names are unique', () => {
+    assert.equal(newModuleKey('projects', []), 'projects')
+    assert.equal(newModuleKey('projects', ['projects', 'projects-2']), 'projects-3')
+    const format = (name, number) => (number === 1 ? `${name} (copy)` : `${name} (copy ${number})`)
+    assert.equal(copyName('Home', ['Home'], format), 'Home (copy)')
+    assert.equal(copyName('Home', ['Home', 'home (COPY)'], format), 'Home (copy 2)')
+})
+
+test('cloneModules returns independent entries', () => {
+    const source = [{ key: 'a', type: 'projects', span: 2 }]
+    const copy = cloneModules(source)
+    copy[0].span = 3
+    assert.equal(source[0].span, 2)
+})
+
+test('official homes only use known module types, with unique keys', () => {
+    for (const home of OFFICIAL_HOMES) {
+        const keys = home.modules.map((module) => module.key)
+        assert.equal(new Set(keys).size, keys.length, home.id)
+        for (const module of home.modules) assert.ok(getHomeModuleType(module.type), `${home.id}: ${module.type}`)
+    }
+})
+
+test('every module type and official home has its message in the English catalog', () => {
+    const catalog = JSON.parse(readFileSync(new URL('../i18n/locales/en.json', import.meta.url), 'utf8'))
+    for (const entry of HOME_MODULE_TYPES) {
+        assert.ok(catalog[homeModuleLabelKey(entry.type)], entry.type)
+        assert.ok(entry.spans.includes(entry.defaultSpan), entry.type)
+    }
+    for (const home of OFFICIAL_HOMES) assert.ok(catalog[home.nameKey], home.id)
+})

@@ -1,17 +1,20 @@
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
 import { useDataStore } from '../stores/data'
-import { useWorkspacesStore } from '../stores/workspaces'
 import { usePeersStore } from '../stores/peers'
 import { usePeerSystemConfigured } from '../composables/usePeerSystemConfigured'
 import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
-import ProjectList from '../components/project/ProjectList.vue'
-import ProjectlessHomeSection from '../components/project/ProjectlessHomeSection.vue'
-import WorkspaceList from '../components/workspace/WorkspaceList.vue'
+import { useHomesStore } from '../stores/homes'
+import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
+import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
+import HomeSwitcher from '../components/home/HomeSwitcher.vue'
+import HomeNameDialog from '../components/home/HomeNameDialog.vue'
+import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import FetchErrorPanel from '../components/ui/FetchErrorPanel.vue'
 import SidebarRail from '../components/sidebar/SidebarRail.vue'
 import ActivitySparkline from '../components/activity/ActivitySparkline.vue'
@@ -23,9 +26,10 @@ import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog
 import { ARTIFACT_ICON } from '../utils/artifactBookmark'
 
 const router = useRouter()
+const { t } = useI18n()
+const homesStore = useHomesStore()
 const handleNewSession = useNewSessionCreation()
 const store = useDataStore()
-const workspacesStore = useWorkspacesStore()
 const peersStore = usePeersStore()
 const peerSystemConfigured = usePeerSystemConfigured()
 const { openPalette } = useCommandRegistry()
@@ -59,38 +63,81 @@ const isLoading = computed(() =>
 )
 const hasError = computed(() => store.didProjectsListFailToLoad)
 
-function handleProjectSelect(project) {
-    router.push({ name: 'project', params: { projectId: project.id } })
-}
-
 const createDialogRef = ref(null)
 const manageDialogRef = ref(null)
-
-function openCreateDialog() {
-    createDialogRef.value?.open()
-}
 
 function handleProjectCreated(project) {
     router.push({ name: 'project', params: { projectId: project.id } })
 }
 
-// Workspaces
-function handleWorkspaceSelect(workspace) {
-    router.push({ name: 'projects-all', query: { workspace: workspace.id } })
+// --- Homes (design: docs/plans/2026-12-06-home-modules-design.md) ---------
+// The page shows one home: its modules on an adaptive grid. The modules ask
+// for the project and workspace dialogs with the window events below.
+const currentHome = computed(() => homesStore.currentHome)
+const isWide = computed(() => currentHome.value?.width !== 'narrow')
+
+// Modules of a type this build does not know (a newer TwiCC, a removed module)
+// are not shown; they stay in the stored home.
+const shownModules = computed(() => (currentHome.value?.modules || []).filter((module) => getHomeModuleType(module.type)))
+
+const editing = ref(false)
+const nameDialogRef = ref(null)
+
+// Edit the shown home. An official home is read-only: the user edits a copy.
+function startEditing() {
+    if (!currentHome.value) return
+    if (currentHome.value.official) {
+        nameDialogRef.value?.openCopy(currentHome.value.id)
+        return
+    }
+    editing.value = true
 }
 
-function handleWorkspaceMenuSelect(event, workspace) {
-    const item = event.detail?.item
-    if (!item) return
-    if (item.value === 'manage') {
-        manageDialogRef.value?.openForWorkspace(workspace.id)
-    } else if (item.value === 'archive') {
-        workspacesStore.updateWorkspace(workspace.id, { archived: true })
-    } else if (item.value === 'unarchive') {
-        workspacesStore.updateWorkspace(workspace.id, { archived: false })
-    } else if (item.value === 'delete') {
-        workspacesStore.deleteWorkspace(workspace.id)
-    }
+function stopEditing() {
+    editing.value = false
+}
+
+function handleHomeSaved({ id, mode }) {
+    if (mode === 'rename') return
+    homesStore.showHome(id)
+    // After the home-change watcher below, which leaves the edit mode.
+    nextTick(() => { editing.value = true })
+}
+
+function openHomeSettings() {
+    window.dispatchEvent(new CustomEvent('twicc:open-settings-section', { detail: { section: 'home' } }))
+}
+
+// Another home, or the shown one deleted elsewhere: leave the edit mode.
+watch(() => currentHome.value?.id, () => { editing.value = false })
+watch(() => currentHome.value?.official, (official) => { if (official) editing.value = false })
+
+// Module types the shown home does not have yet (each type appears once).
+const addableModuleTypes = computed(() => {
+    const present = new Set((currentHome.value?.modules || []).map((module) => module.type))
+    return HOME_MODULE_TYPES.filter((entry) => !present.has(entry.type))
+})
+
+function onAddModule(event) {
+    const type = event.detail?.item?.value
+    if (type && currentHome.value) homesStore.addModule(currentHome.value.id, type)
+}
+
+const widthOptions = computed(() => [
+    { value: 'narrow', label: t('home.edit.widthNarrow'), icon: 'down-left-and-up-right-to-center' },
+    { value: 'wide', label: t('home.edit.widthWide'), icon: 'up-right-and-down-left-from-center' },
+])
+
+function onModuleMove(from, to) {
+    homesStore.moveModule(currentHome.value.id, from, to)
+}
+
+function onModuleRemove(key) {
+    homesStore.removeModule(currentHome.value.id, key)
+}
+
+function onModuleSpan(key, span) {
+    homesStore.setModuleSpan(currentHome.value.id, key, span)
 }
 
 // Global weekly activity from the store
@@ -147,7 +194,7 @@ onBeforeUnmount(() => {
             @palette="openPalette"
             @inbox="openPeerInbox"
         />
-        <div class="home-view">
+        <div class="home-view" :class="{ 'home-view--wide': isWide }">
             <header class="home-header">
                 <BrandLogo :size="36" animated />
                 <h1>{{ $t('home.welcome') }}</h1>
@@ -155,6 +202,25 @@ onBeforeUnmount(() => {
                     <ActivitySparkline reveal :data="globalWeeklyActivity" />
                 </span>
                 <AppTooltip for="home-global-sparkline">{{ $t('home.activity.tooltip') }}</AppTooltip>
+                <div class="home-switcher-group">
+                    <HomeSwitcher
+                        @edit="startEditing"
+                        @create="nameDialogRef?.openCreate()"
+                        @copy="(id) => nameDialogRef?.openCopy(id)"
+                        @rename="(id) => nameDialogRef?.openRename(id)"
+                        @manage="openHomeSettings"
+                    />
+                    <wa-button
+                        v-if="currentHome && !editing"
+                        id="home-edit-button"
+                        size="small"
+                        appearance="plain"
+                        variant="neutral"
+                        :aria-label="currentHome.official ? $t('home.switcher.customize') : $t('home.switcher.edit')"
+                        @click="startEditing"
+                    ><wa-icon name="pen"></wa-icon></wa-button>
+                    <AppTooltip v-if="currentHome && !editing" for="home-edit-button">{{ currentHome.official ? $t('home.switcher.customize') : $t('home.switcher.edit') }}</AppTooltip>
+                </div>
                 <div class="home-header-actions">
                     <wa-button v-if="totalSessionsCount > 0" variant="brand" appearance="filled-outlined" size="small" @click="router.push({ name: 'projects-all' })">
                         {{ $t('home.allSessions', { count: totalSessionsCount }, totalSessionsCount) }} <wa-icon slot="end" name="arrow-right"></wa-icon>
@@ -168,6 +234,37 @@ onBeforeUnmount(() => {
 
             <!-- Startup progress (initial sync / background compute) -->
             <StartupProgressCallout />
+
+            <!-- Edit mode toolbar -->
+            <div v-if="editing && currentHome" class="home-edit-bar" role="toolbar" :aria-label="$t('home.edit.toolbar')">
+                <span class="home-edit-title">
+                    <wa-icon name="pen"></wa-icon>
+                    {{ $t('home.edit.editing', { name: currentHome.name }) }}
+                </span>
+                <span class="home-edit-hint">{{ $t('home.edit.hint') }}</span>
+                <div class="home-edit-actions">
+                    <wa-dropdown @wa-select="onAddModule">
+                        <wa-button slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
+                            <wa-icon slot="start" name="plus"></wa-icon>
+                            {{ $t('home.edit.addModule') }}
+                        </wa-button>
+                        <wa-dropdown-item v-for="entry in addableModuleTypes" :key="entry.type" :value="entry.type">
+                            <wa-icon slot="icon" :name="entry.icon"></wa-icon>
+                            {{ $t(homeModuleLabelKey(entry.type)) }}
+                        </wa-dropdown-item>
+                    </wa-dropdown>
+                    <SegmentedControl
+                        :label="$t('home.edit.width')"
+                        :model-value="currentHome.width"
+                        :options="widthOptions"
+                        @update:model-value="homesStore.setHomeWidth(currentHome.id, $event)"
+                    />
+                    <wa-button size="small" variant="brand" @click="stopEditing">
+                        <wa-icon slot="start" name="check"></wa-icon>
+                        {{ $t('home.edit.done') }}
+                    </wa-button>
+                </div>
+            </div>
 
             <main class="home-content">
                 <!-- Error state -->
@@ -187,24 +284,32 @@ onBeforeUnmount(() => {
 
                 <!-- Normal content -->
                 <template v-else>
-                    <!-- Projectless sessions: their own block, before the workspaces,
-                         once the projectless project holds a session -->
-                    <ProjectlessHomeSection @select="handleProjectSelect" />
+                    <!-- Empty home -->
+                    <div v-if="!shownModules.length" class="home-empty">
+                        <wa-icon name="table-cells-large" class="home-empty-icon"></wa-icon>
+                        <p>{{ $t('home.empty.message') }}</p>
+                        <wa-button v-if="!editing" size="small" variant="brand" appearance="outlined" @click="startEditing">
+                            <wa-icon slot="start" name="pen"></wa-icon>
+                            {{ currentHome?.official ? $t('home.switcher.customize') : $t('home.switcher.edit') }}
+                        </wa-button>
+                    </div>
 
-                    <!-- Workspaces section -->
-                    <WorkspaceList
-                        @select="handleWorkspaceSelect"
-                        @menu-select="handleWorkspaceMenuSelect"
-                        @manage="manageDialogRef?.open()"
-                        @create="manageDialogRef?.openNew()"
+                    <!-- The home's modules -->
+                    <HomeModuleGrid
+                        v-else
+                        :key="currentHome.id"
+                        :modules="shownModules"
+                        :editing="editing"
+                        @move="onModuleMove"
+                        @remove="onModuleRemove"
+                        @span="onModuleSpan"
                     />
-
-                    <ProjectList @select="handleProjectSelect" @create="openCreateDialog" />
                 </template>
             </main>
 
             <ProjectEditDialog ref="createDialogRef" @saved="handleProjectCreated" />
             <WorkspaceManageDialog ref="manageDialogRef" />
+            <HomeNameDialog ref="nameDialogRef" @saved="handleHomeSaved" />
         </div>
     </div>
 </template>
@@ -225,6 +330,7 @@ onBeforeUnmount(() => {
 .home-view {
     padding: var(--wa-space-l);
     max-width: 900px;
+    box-sizing: border-box;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -247,6 +353,76 @@ onBeforeUnmount(() => {
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--wa-color-text-normal);
+}
+
+/* A wide home uses the whole screen (up to a comfortable limit). */
+.home-view--wide {
+    max-width: 1800px;
+}
+
+.home-switcher-group {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-3xs);
+}
+
+.home-edit-bar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-s) var(--wa-space-m);
+    margin-bottom: var(--wa-space-l);
+    padding: var(--wa-space-s) var(--wa-space-m);
+    border: 1px solid var(--wa-color-brand-border-normal, var(--wa-color-brand));
+    border-radius: var(--wa-border-radius-l);
+    background: var(--wa-color-surface-raised, var(--wa-color-surface-default));
+    box-shadow: var(--wa-shadow-s);
+}
+
+.home-edit-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    font-weight: 600;
+}
+
+.home-edit-hint {
+    flex: 1;
+    min-width: 12rem;
+    font-size: var(--wa-font-size-s);
+    color: var(--wa-color-text-quiet);
+}
+
+.home-edit-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-s);
+}
+
+.home-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--wa-space-s);
+    min-height: 30dvh;
+    padding: var(--wa-space-xl);
+    border: 1px dashed var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-l);
+    color: var(--wa-color-text-quiet);
+    text-align: center;
+}
+
+.home-empty p {
+    margin: 0;
+}
+
+.home-empty-icon {
+    font-size: var(--wa-font-size-2xl);
 }
 
 .home-header-actions {

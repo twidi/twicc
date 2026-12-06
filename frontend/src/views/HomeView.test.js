@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 
 const source = readFileSync(new URL('./HomeView.vue', import.meta.url), 'utf8')
@@ -15,16 +15,30 @@ const [root] = elements(descriptor.template.ast)
 const rail = elements(root).find(node => node.tag === 'SidebarRail')
 
 // Compile the actual setup. Replace browser/store dependencies at their boundaries.
-function setup(storeState = {}) {
+function setup(storeState = {}, homesState = {}) {
     const routes = []
     const events = []
+    const homes = {
+        currentHome: { id: 'classic', official: true, width: 'narrow', modules: [] },
+        calls: [],
+        showHome(id) { this.calls.push(['showHome', id]) },
+        addModule(...args) { this.calls.push(['addModule', ...args]) },
+        moveModule(...args) { this.calls.push(['moveModule', ...args]) },
+        removeModule(...args) { this.calls.push(['removeModule', ...args]) },
+        setModuleSpan(...args) { this.calls.push(['setModuleSpan', ...args]) },
+        ...homesState,
+    }
     const newSessions = []
     let paletteOpens = 0
     const hooks = { mounted: [], unmounted: [] }
     const weeklyReaders = { registered: 0, unregistered: 0 }
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
-        computed, ref,
+        computed, ref, nextTick, watch() {},
+        useI18n: () => ({ t: key => key }),
+        useHomesStore: () => homes,
+        getHomeModuleType: type => (['projects', 'timeline'].includes(type) ? { type } : null),
+        HOME_MODULE_TYPES: [{ type: 'projects' }, { type: 'timeline' }, { type: 'statistics' }],
         onMounted: fn => hooks.mounted.push(fn),
         onUnmounted: fn => hooks.unmounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn),
         provideHomeCardCascade() {}, useStartupPolling() {},
@@ -45,7 +59,7 @@ function setup(storeState = {}) {
     })
     const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const state = runInNewContext(`${executable}; component.setup({}, { expose() {} })`, bindings)
-    return { state, routes, events, newSessions, hooks, weeklyReaders, paletteOpens: () => paletteOpens }
+    return { state, routes, events, newSessions, hooks, weeklyReaders, homes, paletteOpens: () => paletteOpens }
 }
 
 test('Home always mounts the existing rail in Home mode without a sidebar', () => {
@@ -116,4 +130,47 @@ test('Home registers one weekly reader on mount and unregisters it on unmount', 
     assert.deepEqual(weeklyReaders, { registered: 1, unregistered: 0 })
     for (const fn of hooks.unmounted) fn()
     assert.deepEqual(weeklyReaders, { registered: 1, unregistered: 1 })
+})
+
+test('Home shows the modules of the current home whose type is known', () => {
+    const modules = [
+        { key: 'p', type: 'projects', span: 'full' },
+        { key: 'f', type: 'future-module', span: 1 },
+        { key: 't', type: 'timeline', span: 1 },
+    ]
+    const { state } = setup({}, { currentHome: { id: 'custom-a', official: false, width: 'wide', modules } })
+    assert.deepEqual(state.shownModules.value.map(module => module.key), ['p', 't'])
+    assert.equal(state.isWide.value, true)
+    assert.deepEqual(state.addableModuleTypes.value.map(entry => entry.type), ['statistics'])
+})
+
+test('Editing an official home asks for a copy; a custom home enters the edit mode', () => {
+    const official = setup()
+    const copies = []
+    official.state.nameDialogRef.value = { openCopy: id => copies.push(id) }
+    official.state.startEditing()
+    assert.deepEqual(copies, ['classic'])
+    assert.equal(official.state.editing.value, false)
+
+    const custom = setup({}, { currentHome: { id: 'custom-a', official: false, width: 'wide', modules: [] } })
+    custom.state.startEditing()
+    assert.equal(custom.state.editing.value, true)
+    custom.state.onModuleMove(0, 1)
+    custom.state.onModuleRemove('p')
+    custom.state.onModuleSpan('t', 2)
+    custom.state.onAddModule({ detail: { item: { value: 'statistics' } } })
+    assert.deepEqual(custom.homes.calls, [
+        ['moveModule', 'custom-a', 0, 1],
+        ['removeModule', 'custom-a', 'p'],
+        ['setModuleSpan', 'custom-a', 't', 2],
+        ['addModule', 'custom-a', 'statistics'],
+    ])
+    custom.state.stopEditing()
+    assert.equal(custom.state.editing.value, false)
+})
+
+test('Home opens the Home settings section from the home menu', () => {
+    const { state, events } = setup()
+    state.openHomeSettings()
+    assert.deepEqual(events, ['twicc:open-settings-section'])
 })

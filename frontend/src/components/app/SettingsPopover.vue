@@ -44,6 +44,7 @@ import HelpSettings from '../settings/HelpSettings.vue'
 import TextToSpeechSettings from '../settings/TextToSpeechSettings.vue'
 import SummarySettings from '../settings/SummarySettings.vue'
 import ProjectlessSettings from '../settings/ProjectlessSettings.vue'
+import HomeSettings from '../settings/HomeSettings.vue'
 import HelpIconButton from '../help/HelpIconButton.vue'
 import PeerHelpLink from '../peer/PeerHelpLink.vue'
 import PeerInboxBadge from '../peer/PeerInboxBadge.vue'
@@ -128,6 +129,7 @@ const providerSections = computed(() =>
 
 const sections = computed(() => [
     { id: 'display',       label: t('settings.sections.display') },
+    { id: 'home',          label: t('settings.sections.home'), synced: true },
     { id: 'notifications', label: t('settings.sections.notifications') },
     { id: 'providers',     label: t('settings.sections.providers'), synced: true },
     ...providerSections.value.filter(s => s.enabled),
@@ -222,12 +224,29 @@ function handleCloseRequest() {
     }
 }
 
+// Open the popover on a given section: `twicc:open-settings-section` with
+// `detail.section` (a section id). The section is applied once the popover
+// shows, after onPopoverShow resets the mobile view.
+let pendingSection = null
+function handleOpenSectionRequest(event) {
+    const section = event.detail?.section
+    if (!sections.value.some((entry) => entry.id === section)) return
+    if (popoverOpen) {
+        selectSection(section)
+        return
+    }
+    pendingSection = section
+    document.getElementById('settings-trigger')?.click()
+}
+
 onMounted(() => {
     window.addEventListener('twicc:close-settings-popover', handleCloseRequest)
+    window.addEventListener('twicc:open-settings-section', handleOpenSectionRequest)
 })
 
 onBeforeUnmount(() => {
     window.removeEventListener('twicc:close-settings-popover', handleCloseRequest)
+    window.removeEventListener('twicc:open-settings-section', handleOpenSectionRequest)
 })
 
 const activeSectionObj = computed(() =>
@@ -1292,6 +1311,10 @@ function onPopoverShow() {
     if (activeSection.value === 'notifications') {
         nextTick(() => notificationSettingsRef.value?.sync())
     }
+    if (pendingSection) {
+        selectSection(pendingSection)
+        pendingSection = null
+    }
 }
 
 function openChangelog(options) {
@@ -1869,6 +1892,8 @@ function onChangelogClose() {
 
                     <!-- Projectless Section -->
                     <ProjectlessSettings v-if="activeSection === 'projectless'" />
+
+                    <HomeSettings v-if="activeSection === 'home'" />
 
                     <!-- Sessions Section -->
                     <section v-if="activeSection === 'sessions'" class="settings-section">

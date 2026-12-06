@@ -1,6 +1,6 @@
 """Versioned backups of the user-data files at the root of the data dir.
 
-Each covered file (synced settings, workspaces, layouts, presets, tokens,
+Each covered file (synced settings, workspaces, layouts, homes, presets, tokens,
 ``.env``, ``secret-key``…) gets a dated copy under
 ``<data_dir>/backups/<file name>/`` each time its content really changes. The
 comparison ignores the values that change on writes without carrying user data,
@@ -31,6 +31,7 @@ COVERED_FILENAMES: frozenset[str] = frozenset({
     "settings.json",
     "workspaces.json",
     "layouts.json",
+    "homes.json",
     "message-snippets.json",
     "terminal-config.json",
     "seen-tips.json",

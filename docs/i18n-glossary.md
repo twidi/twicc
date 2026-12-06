@@ -41,6 +41,8 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | project | A registered directory with its own defaults | projet | proyecto | Projekt | projeto | - |
 | projectless | The special project of sessions that run in their own folder, outside any project | Hors projet | Sin proyecto | Ohne Projekt | Sem projeto | Sidebar entry (plural): Projectless sessions = Sessions hors projet, Sesiones sin proyecto, Sitzungen ohne Projekt, Sessões sem projeto. The directory name and the path prefix `projectless/` stay in English. |
 | workspace | A named group of projects | espace de travail | espacio de trabajo | Arbeitsbereich | espaço de trabalho | Do not keep "workspace" in prose. Avoid pt-BR "área de trabalho". |
+| home | One arrangement of modules shown on the home page; the user switches between several | accueil | inicio | Startseite | página inicial | fr: "accueil" (pl. "accueils"); "page d'accueil" names the page itself. es: "inicio" (pl. "inicios"). de: "Startseite" (pl. "Startseiten"). pt-BR: "página inicial" (pl. "páginas iniciais"). |
+| module (home) | One block of a home (projects, timeline, statistics…) | module | módulo | Modul | módulo | Not a code module: only the blocks of a home. |
 | worktree | A Git worktree that TwiCC creates for a project | worktree | worktree | Worktree | worktree | Keep the English word in all languages. Plural: worktrees. Do not translate. |
 | provider | An AI backend that TwiCC drives (Claude Code, Codex) | fournisseur | proveedor | Anbieter | provedor | Keep `provider` only as a literal API field name. Avoid pt-BR "fornecedor". |
 | agent | The AI that works in a session | agent | agente | Agent | agente | de plural: Agenten. |
