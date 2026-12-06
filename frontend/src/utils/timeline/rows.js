@@ -17,15 +17,15 @@ import { isStopSpeechRow } from './stopSpeech.js'
  *     the card (1px border, 0.5rem padding) and the header line (title, project, 1.75rem) above its event line.
  *   - `blockEnd`: ADDED to the row that ends a session block: the bottom of the card (0.5rem padding, 1px
  *     border) and the other half of the gap (0.5rem).
- *   - `band`, `nav`: the room the top row of the list keeps for the "Timeline" band and, in compact-height
- *     mode, for the navigation list above it (both are drawn over that room, see TimelinePanel.vue).
+ *   - `band`: the room the top row of the list keeps for the "Timeline" band (drawn over that room, see
+ *     TimelinePanel.vue).
  *   - `turnEnd`, `turnStart`: the two ends of a turn drawn as a rail (a sentence line with room above it, a short curved stub with room under it): they
  *     replace the event line (the same card padding applies around them).
  *   - `state`: the one item that replaces the event rows while the list is loading, empty, not found, failed or
  *     matches nothing: the padding of the block (2.5rem above and below) and one or two lines of content.
  * rows.test.js reads `head - event` and `blockEnd` from the rules of TimelineEventRow.vue: change them together.
  */
-export const ROW_HEIGHT_ESTIMATES = { day: 40, event: 34, head: 79, blockEnd: 17, band: 48, nav: 96, state: 128, turnEnd: 30, turnStart: 21 }
+export const ROW_HEIGHT_ESTIMATES = { day: 40, event: 34, head: 79, blockEnd: 17, band: 48, state: 128, turnEnd: 30, turnStart: 21 }
 
 /**
  * @typedef {Object} DayRow
@@ -299,11 +299,11 @@ function annotateTurns(rows, turnsBelow) {
 }
 
 /**
- * @param {DayRow|EventRow|{type: 'top', withNav: boolean}|{type: 'state', state: string}} row
+ * @param {DayRow|EventRow|{type: 'top'}|{type: 'state', state: string}} row
  * @returns {number} The height the scroller assumes until it measures the row.
  */
 export function estimateRowHeight(row) {
-    if (row.type === 'top') return ROW_HEIGHT_ESTIMATES.band + (row.withNav ? ROW_HEIGHT_ESTIMATES.nav : 0)
+    if (row.type === 'top') return ROW_HEIGHT_ESTIMATES.band
     if (row.type === 'event') {
         // A turn end or start replaces the event line; a head keeps its header above it.
         const line = row.rail?.role === 'end' ? ROW_HEIGHT_ESTIMATES.turnEnd : row.rail?.role === 'start' ? ROW_HEIGHT_ESTIMATES.turnStart : ROW_HEIGHT_ESTIMATES.event

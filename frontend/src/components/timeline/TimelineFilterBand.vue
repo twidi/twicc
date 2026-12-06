@@ -126,8 +126,8 @@ function onPopoverShow(event) {
 
 // The room under the button, measured when the panel opens and each time the popup is placed again while it is
 // open: the panel scrolls inside it instead of running past the viewport. The popup places itself again (and fires
-// `wa-reposition`, which crosses its shadow root) whenever the button moves or the window resizes: a timeline
-// scroll that brings the navigation list back pushes the sticky band, and its button, down. A room measured once
+// `wa-reposition`, which crosses its shadow root) whenever the button moves or the window resizes: a scroll or a
+// layout change can move the sticky band, and its button, down. A room measured once
 // would then be too tall, and the panel would run past the viewport: the popup sits in the top layer with an
 // absolute position, so it would grow the page, and a scroll inside the panel would move the whole app.
 const panelRoom = ref(null)

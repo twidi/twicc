@@ -11,7 +11,6 @@ import { useWorkspacesStore } from '../../stores/workspaces'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds'
 import ProjectDetailHeader from './ProjectDetailHeader.vue'
 import { apiFetch } from '../../utils/api'
-import ProjectTabNavList from './ProjectTabNavList.vue'
 import ContributionGraphs from '../activity/ContributionGraphs.vue'
 import FilesPanel from '../files/FilesPanel.vue'
 import GitPanel from '../git/GitPanel.vue'
@@ -498,7 +497,6 @@ onBeforeUnmount(() => {
             </wa-tab-panel>
 
             <wa-tab-panel name="stats">
-                <ProjectTabNavList :project-id="projectId" />
                 <ContributionGraphs
                     :project-id="projectId"
                     :project-ids="statsProjectIds"

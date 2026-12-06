@@ -4,16 +4,13 @@ const { t, locale } = useI18n()
 // TimelinePanel.vue - The Timeline tab of a scope page (global, workspace, project, worktree).
 // Design: docs/plans/2026-10-15-timeline-display-design.md.
 //
-// The Stats tab's structure: in compact-height mode the navigation list of the scope first (the page header
-// drops its own copy then), then the "Timeline" band (StickyBand.vue, the band of Stats' provider filter), then
-// the newest-first list. The list and the band scroll together: the navigation list scrolls away, the band
-// stays at the top of the list (position: sticky).
+// The Stats tab's structure: the "Timeline" band (StickyBand.vue, the band of Stats' provider filter), then the
+// newest-first list. The band stays at the top of the list (position: sticky).
 //
-// The list lives in the simple virtual scroller, its own scroll container, so the band and the navigation list
-// sit in the scroller's `before` slot (a sticky element must be in the container it sticks to). The scroller
-// knows nothing of that slot: it lays its rows out from 0. So the two take no room in the flow (the band's
-// negative bottom margin) and the first row of the list (`top`) keeps the room under them, its height measured
-// from them.
+// The list lives in the simple virtual scroller, its own scroll container, so the band sits in the scroller's
+// `before` slot (a sticky element must be in the container it sticks to). The scroller knows nothing of that
+// slot: it lays its rows out from 0. So the band takes no room in the flow (its negative bottom margin) and the
+// first row of the list (`top`) keeps the room under it, its height measured from it.
 //
 // The scroller and its ONE band stay mounted through every state (filters design section 3.1): the band holds
 // the filter controls (TimelineFilterBand.vue), and swapping it would close their open panel and lose the
@@ -30,7 +27,6 @@ import { ALL_PROJECTS_ID, useDataStore } from '../../stores/data'
 import { useTimelineFiltersStore } from '../../stores/timelineFilters'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { getProviderHelpers } from '../../providers'
-import { compactHeight } from '../../utils/compactHeight'
 import { bindTimelineEvents, bindSessionRehomed } from '../../utils/timeline/liveEvents'
 import { timeColumnSizer } from '../../utils/timeline/eventTime'
 import { VIEWS, queryKey, showsTurnRail, toQuery } from '../../utils/timeline/filters'
@@ -38,7 +34,6 @@ import { buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd } from '
 import { createLabelsFor } from '../../utils/timeline/providerLabels'
 import { resolveTimelineScope } from '../../utils/timeline/scope'
 import { createScrollKeeper } from '../../utils/timeline/scrollKeeper'
-import ProjectTabNavList from '../project/ProjectTabNavList.vue'
 import DaySeparator from '../session/detail/items/DaySeparator.vue'
 import StickyBand from '../ui/StickyBand.vue'
 import VirtualScroller from '../virtual-scroller/VirtualScroller.vue'
@@ -166,14 +161,13 @@ const view = computed(() => {
     return filterQueryKey.value !== UNFILTERED_QUERY_KEY ? 'no-match' : 'empty'
 })
 
-// The room kept under the navigation list and the band (see the top of the file), then the event rows or the
+// The room kept under the band (see the top of the file), then the event rows or the
 // one state item. Every item is a constant per shape: the scroller sees the same objects while nothing changed.
-const TOP_ROW = Object.freeze({ key: 'timeline-top', type: 'top', withNav: false })
-const TOP_ROW_WITH_NAV = Object.freeze({ key: 'timeline-top', type: 'top', withNav: true })
+const TOP_ROW = Object.freeze({ key: 'timeline-top', type: 'top' })
 const STATE_ITEMS = Object.freeze(Object.fromEntries(['loading', 'empty', 'not-found', 'error', 'no-match']
     .map((name) => [name, Object.freeze({ key: 'timeline-state', type: 'state', state: name })])))
 const items = computed(() => [
-    compactHeight.value ? TOP_ROW_WITH_NAV : TOP_ROW,
+    TOP_ROW,
     ...(view.value === 'list' ? eventRows.value : [STATE_ITEMS[view.value]]),
 ])
 
@@ -209,10 +203,9 @@ async function toggleSession({ id, title }) {
 
 const itemKey = (item) => item.key
 
-// ── The room under the navigation list and the band ───────────────────────────────────────────────────────
-// Their height together, measured, as `--timeline-top-height` on the panel: the height of the top row and the
+// ── The room under the band ───────────────────────────────────────────────────────────────────────────────
+// Its height, measured, as `--timeline-top-height` on the panel: the height of the top row and the
 // band's negative bottom margin. A band of no height is a hidden tab (display: none): the last room is kept.
-const topNavRef = ref(null)
 const bandRef = ref(null)
 const topHeight = ref(0)
 // The widest times of the locale, for the time column of every row (TimelineEventRow.vue): computed once, with the
@@ -228,11 +221,10 @@ function measureTop() {
     const band = bandRef.value?.$el
     const bandHeight = band?.getBoundingClientRect?.().height ?? 0
     if (!bandHeight) return
-    const navHeight = topNavRef.value?.$el?.getBoundingClientRect?.().height ?? 0
-    topHeight.value = bandHeight + navHeight
+    topHeight.value = bandHeight
 }
 
-watch([bandRef, topNavRef], ([band, nav]) => {
+watch(bandRef, (band) => {
     topObserver?.disconnect()
     topObserver = null
     if (!band) return
@@ -240,7 +232,6 @@ watch([bandRef, topNavRef], ([band, nav]) => {
     if (typeof ResizeObserver === 'undefined') return
     topObserver = new ResizeObserver(measureTop)
     topObserver.observe(band.$el)
-    if (nav) topObserver.observe(nav.$el)
 }, { flush: 'post' })
 onBeforeUnmount(() => topObserver?.disconnect())
 
@@ -341,7 +332,6 @@ watch(() => state.events.length, async () => {
                 @became-visible="onBecameVisible"
             >
                 <template #before>
-                    <ProjectTabNavList v-if="compactHeight" ref="topNavRef" :project-id="projectId" class="timeline-top-nav" />
                     <StickyBand ref="bandRef" class="timeline-band--over-list">
                         <TimelineFilterBand ref="filterBandRef" :page-id="projectId" :active="active" />
                     </StickyBand>
@@ -416,15 +406,9 @@ watch(() => state.events.length, async () => {
     flex-direction: column;
 }
 
-/* In the list, the navigation list and the band take no room in the flow: the top row keeps it (see the top of
-   the script). The navigation list is positioned, so its links stay above that empty row. */
+/* In the list, the band takes no room in the flow: the top row keeps it (see the top of the script). */
 .timeline-band--over-list {
     margin-block-end: calc(-1 * var(--timeline-top-height));
-}
-
-.timeline-top-nav {
-    position: relative;
-    z-index: 1;
 }
 
 .timeline-top-room {

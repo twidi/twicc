@@ -31,8 +31,7 @@ const listenerCounts = () => Object.fromEntries(TIMELINE_EVENT_TYPES.map((type) 
 const RouterLink = { props: ['to'], setup: (props, { slots }) => () => Vue.h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.()) }
 const stub = (tag, textProp) => ({ props: ['projectId', 'label', 'row', 'dayKey'], setup: (props) => () => Vue.h(tag, { 'data-id': props.row?.key ?? props.projectId }, textProp ? props[textProp] : undefined) })
 
-// The two shared pieces of the Stats structure, real (only the navigation list itself is a stub).
-const TabNavList = compileComponent(new URL('../project/ProjectTabNavList.vue', import.meta.url), { './ProjectDetailNavList.vue': stub('nav') })
+// The shared band of the Stats structure, real.
 const StickyBand = compileComponent(new URL('../ui/StickyBand.vue', import.meta.url))
 
 /**
@@ -123,7 +122,7 @@ function createFakeScroller() {
  * `pinia`: share the filters memory between two fixtures (two panels of the app). `filtersStore` is the real store
  * of that memory; `filterActions` records every action called on it (`[name, ...args]`).
  */
-function fixture({ events = [event(3), event(2), event(1)], hasMore = false, projectsLoaded = true, compact = false, projects = { p1: { id: 'p1' } }, workspaces = {}, fakeScroller = false, pinia = createPinia() } = {}) {
+function fixture({ events = [event(3), event(2), event(1)], hasMore = false, projectsLoaded = true, projects = { p1: { id: 'p1' } }, workspaces = {}, fakeScroller = false, pinia = createPinia() } = {}) {
     const calls = []
     const state = Vue.reactive(createFeedState())
     const server = {
@@ -154,7 +153,6 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
         getWorkspaceById: (id) => workspacesStore.workspaces[id] ?? null,
         getAllProjectIds: (id) => workspacesStore.workspaces[id].projectIds,
     })
-    const compactHeight = Vue.ref(compact)
     const scroller = fakeScroller ? createFakeScroller() : null
     const filtersStore = useTimelineFiltersStore(pinia)
     const filterActions = []
@@ -166,7 +164,6 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
         '../../stores/data': { ALL_PROJECTS_ID: '__all__', useDataStore: () => dataStore },
         '../../stores/workspaces': { useWorkspacesStore: () => workspacesStore },
         '../../providers': { getProviderHelpers: () => null },
-        '../../utils/compactHeight': { compactHeight },
         '../../stores/timelineFilters': { useTimelineFiltersStore: () => filtersStore },
         '../../utils/timeline/filters': filtersModule,
         '../../utils/timeline/rows': rowsModule,
@@ -175,7 +172,6 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
         '../../utils/timeline/scrollKeeper': scrollKeeperModule,
         '../../utils/timeline/providerLabels': providerLabels,
         '../../utils/timeline/scope': scopeModule,
-        '../project/ProjectTabNavList.vue': TabNavList,
         '../ui/StickyBand.vue': StickyBand,
         '../session/detail/items/DaySeparator.vue': { props: ['label', 'dayKey'], setup: (props) => () => Vue.h('div', { class: 'day', 'data-day': props.dayKey }, props.label) },
         '../virtual-scroller/VirtualScroller.vue': scroller ? scroller.component : virtualScroller(),
@@ -183,7 +179,7 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
         './TimelineEventRow.vue': EventRow,
         './TimelineFilterBand.vue': createFilterBand(bandCalls, filtersStore),
     })
-    return { Panel, feed, state, calls, server, dataStore, workspacesStore, compactHeight, scroller, pinia, filtersStore, filterActions, bandCalls }
+    return { Panel, feed, state, calls, server, dataStore, workspacesStore, scroller, pinia, filtersStore, filterActions, bandCalls }
 }
 
 const settle = async () => {
@@ -429,11 +425,11 @@ test('unmounting the page disposes its feed', async (t) => {
 const seedsOf = (f) => f.scroller.log.calls.filter(([name]) => name === 'seed')
 
 test('every row gets a height estimate once the scroller exists, the top room and the state item included', async (t) => {
-    const f = fixture({ fakeScroller: true, compact: true })
+    const f = fixture({ fakeScroller: true })
     await mount(t, f)
     const seeds = Object.fromEntries(seedsOf(f).map(([, key, height]) => [key, height]))
     const { ROW_HEIGHT_ESTIMATES: H } = rowsModule
-    assert.equal(seeds['timeline-top'], H.band + H.nav, 'compact height: the band and the navigation list')
+    assert.equal(seeds['timeline-top'], H.band, 'the band')
     assert.equal(seeds['timeline-state'], H.state, 'the loading state of the first page')
     assert.equal(seeds['event-3'], H.head, 'the block head: top of the card, header line, event line')
     assert.equal(seeds['event-2'], H.event)
@@ -529,49 +525,29 @@ test('a row that left the list is seeded again when it returns (the scroller sta
     assert.ok(seedsOf(f).every(([, , , wasRendered]) => wasRendered), 'every seed comes after the row is rendered')
 })
 
-/** The parts of the page in document order: navigation list, band, top room, day separators, event rows. */
-const structure = (root) => descendants(root, (n) => n.type === 'nav' || ['sticky-band', 'timeline-top-room', 'day', 'timeline-state'].some((name) => String(n.props.class ?? '').split(' ').includes(name)) || n.type === 'article')
-    .map((n) => (n.type === 'nav' || n.type === 'article' ? n.type : ['sticky-band', 'timeline-top-room', 'day', 'timeline-state'].find((name) => String(n.props.class).split(' ').includes(name))))
+/** The parts of the page in document order: band, top room, day separators, event rows or state item. */
+const PARTS = ['sticky-band', 'timeline-top-room', 'day', 'timeline-state']
+const partOf = (n) => PARTS.find((name) => String(n.props.class ?? '').split(' ').includes(name))
+const structure = (root) => descendants(root, (n) => partOf(n) || n.type === 'article').map((n) => partOf(n) ?? n.type)
 
-test('the Stats structure in the list: the navigation list (compact height), then the band, both inside the scroller, then the rows', async (t) => {
-    const compact = await mount(t, fixture({ compact: true }))
-    assert.deepEqual(structure(compact), ['nav', 'sticky-band', 'timeline-top-room', 'day', 'article', 'article', 'article'])
-    const [scroller] = byClass(compact, 'timeline-scroller')
+test('the Stats structure in the list: the band inside the scroller, then the rows', async (t) => {
+    const root = await mount(t, fixture())
+    assert.deepEqual(structure(root), ['sticky-band', 'timeline-top-room', 'day', 'article', 'article', 'article'])
+    const [scroller] = byClass(root, 'timeline-scroller')
     assert.equal(byClass(scroller, 'sticky-band').length, 1, 'the band sticks inside the scroll container of the list')
-    assert.equal(byClass(scroller, 'project-tab-nav').length, 1, 'the navigation list scrolls away with the list')
-    assert.equal(byClass(compact, 'project-tab-nav-divider').length, 1)
-    const normal = await mount(t, fixture({ compact: false }))
-    assert.deepEqual(structure(normal), ['sticky-band', 'timeline-top-room', 'day', 'article', 'article', 'article'])
+    const loading = await mount(t, fixture({ projectsLoaded: false }), 'p1')
+    assert.deepEqual(structure(loading), ['sticky-band', 'timeline-top-room', 'timeline-state'])
 })
 
-test('the top room is the measured height of the navigation list and the band together', async (t) => {
-    // The test renderer gives every element the same height (600): band alone 600, with the navigation list 1200.
-    const compact = await mount(t, fixture({ compact: true }))
-    assert.equal(compact.children[0].props.style['--timeline-top-height'], '1200px')
-    const normal = await mount(t, fixture({ compact: false }))
-    assert.equal(normal.children[0].props.style['--timeline-top-height'], '600px')
+test('the top room is the measured height of the band', async (t) => {
+    // The test renderer gives every element the same height (600).
+    const root = await mount(t, fixture())
+    assert.equal(root.children[0].props.style['--timeline-top-height'], '600px')
 })
 
 test('the panel sets the time column sizer once, from the clock format of the rows', async (t) => {
     const root = await mount(t, fixture())
     assert.equal(root.children[0].props.style['--timeline-time-sizer'], eventTimeModule.timeColumnSizer())
-})
-
-test('compact-height mode: every state (loading, empty, not found, error) carries the navigation list and its divider above the band; normal mode none', async (t) => {
-    const navigation = (root) => [byClass(root, 'project-tab-nav-list').length, byClass(root, 'project-tab-nav-divider').length]
-    const loading = await mount(t, fixture({ compact: true, projectsLoaded: false }), 'p1')
-    assert.deepEqual(navigation(loading), [1, 1])
-    const empty = await mount(t, fixture({ compact: true, workspaces: { w: { projectIds: [] } } }), 'ws:w')
-    assert.deepEqual(navigation(empty), [1, 1])
-    const missing = await mount(t, fixture({ compact: true, projects: {} }), 'ghost')
-    assert.deepEqual(navigation(missing), [1, 1])
-    const broken = fixture({ compact: true })
-    broken.server.fail = true
-    assert.deepEqual(navigation(await mount(t, broken)), [1, 1])
-    const normal = await mount(t, fixture({ compact: false, projectsLoaded: false }), 'p1')
-    assert.deepEqual(navigation(normal), [0, 0])
-    assert.deepEqual(structure(loading), ['nav', 'sticky-band', 'timeline-top-room', 'timeline-state'])
-    assert.deepEqual(structure(normal), ['sticky-band', 'timeline-top-room', 'timeline-state'])
 })
 
 test('no timeline module imports the router statically (circular imports break the hot reload)', () => {
@@ -585,14 +561,13 @@ test('no timeline module imports the router statically (circular imports break t
     }
 })
 
-test('source pins: the band and the navigation list take no room over the list, the router is not imported, the bottom pin is off', () => {
+test('source pins: the band takes no room over the list, the router is not imported, the bottom pin is off', () => {
     const source = readFileSync(new URL('./TimelinePanel.vue', import.meta.url), 'utf8')
-    assert.match(source, /<template #before>\s*<ProjectTabNavList v-if="compactHeight" ref="topNavRef"[^>]*\/>\s*<StickyBand ref="bandRef" class="timeline-band--over-list">/)
+    assert.match(source, /<template #before>\s*<StickyBand ref="bandRef" class="timeline-band--over-list">/)
     // The band is found by StickyBand's own class: no Timeline class without a rule of its own.
     assert.ok(!/class="[^"]*\btimeline-band(?![-\w])/.test(source), 'no timeline-band class')
     assert.match(source, /\.timeline-band--over-list \{\s*margin-block-end: calc\(-1 \* var\(--timeline-top-height\)\);/)
     assert.match(source, /\.timeline-top-room \{\s*height: var\(--timeline-top-height\);/)
-    assert.match(source, /\.timeline-top-nav \{\s*position: relative;\s*z-index: 1;/)
     // No second sticky implementation: the band is the shared one.
     assert.ok(!/position: sticky/.test(source.slice(source.indexOf('<style'))))
     assert.ok(!/from '\.\.\/\.\.\/router/.test(source) && !/from 'vue-router'.*useRouter/.test(source))
@@ -605,12 +580,9 @@ test('source pins: the band and the navigation list take no room over the list, 
     assert.match(source, /prevent-auto-scroll-to-bottom/)
 })
 
-test('source pins: Stats uses the same two pieces, the navigation list above its sticky provider filter', () => {
+test('source pins: Stats uses the same sticky band for its provider filter', () => {
     const detail = readFileSync(new URL('../project/ProjectDetailPanel.vue', import.meta.url), 'utf8')
-    assert.match(detail, /<wa-tab-panel name="stats">\s*<ProjectTabNavList :project-id="projectId" \/>\s*<ContributionGraphs/)
-    assert.ok(!detail.includes('stats-nav-list'))
-    const nav = readFileSync(new URL('../project/ProjectTabNavList.vue', import.meta.url), 'utf8')
-    assert.match(nav, /\.project-tab-nav \{[^}]*flex-shrink: 0;/, 'a flex parent must not squash the navigation list')
+    assert.match(detail, /<wa-tab-panel name="stats">\s*<ContributionGraphs/)
     const graphs = readFileSync(new URL('../activity/ContributionGraphs.vue', import.meta.url), 'utf8')
     assert.match(graphs, /<template>\s*(?:<!--[\s\S]*?-->\s*)?<StickyBand v-if="showProviderSelect" class="provider-filter">/)
     assert.ok(!/position: sticky/.test(graphs.slice(graphs.indexOf('<style'))))
