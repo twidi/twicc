@@ -54,6 +54,7 @@ from twicc.core.serializers import (
 )
 from twicc.core.prepared_models import prepared_first_only, prepared_get, prepared_refresh, prepared_reload
 from twicc.logging_context import current_provider
+from twicc.projectless import is_projectless
 from twicc.projects import (
     announce_registered_project,
     ensure_worktree_link,
@@ -500,6 +501,15 @@ class LockedSlice(NamedTuple):
     parent_failure: ParentFailure | None = None
 
 
+def _waits_for_directory(project: Project) -> bool:
+    """Whether a session event may still set the project directory.
+
+    Never for the projectless project: it has no directory, and every event
+    of its sessions would refresh the project row for nothing.
+    """
+    return not project.directory and not is_projectless(project.id)
+
+
 def _locked_slice(
     compute: BaseSessionCompute, session_id: str, project_id: str, path: Path, line_limit: int,
     timeline_since, verified_final_refs, get_input_origins, read_path: Path | None,
@@ -537,7 +547,7 @@ def _locked_slice(
         return LockedSlice(None, parent_root_id=root_id,
                            parent_session=None if parent is None else prepared_get(Session, parent.pk))
     project, project_created, _adopted = register_project_db_only(session.project_id)
-    project_had_no_directory = not project.directory
+    project_had_no_directory = _waits_for_directory(project)
     if project_created:
         return LockedSlice(session, project, True, project_had_no_directory,
                            parent_root_id=root_id, parent_session=parent)
@@ -563,6 +573,14 @@ def _locked_slice(
                            read_error=error, parent_root_id=root_id, parent_session=parent)
     return LockedSlice(session, project, False, project_had_no_directory, old_title, bounded, limit, result, reads,
                        parent_root_id=root_id, parent_session=parent)
+
+
+def _ensure_projectless_folder(folder: str | None) -> None:
+    """Give the session folder of a new projectless row its trust row, in the row's transaction."""
+    if folder is not None:
+        from twicc.core.services.projectless_folders import ensure_folder_sync
+
+        ensure_folder_sync(folder)
 
 
 async def broadcast_message(channel_layer, message: dict) -> None:
@@ -968,11 +986,13 @@ class BaseSessionsWatcher:
                 file_path=parsed.file_path,
                 type=SessionType.SUBAGENT,
                 parent_session=parent_session,
+                projectless_folder=parsed.projectless_folder,
                 content_storage_version=CONTENT_STORAGE_VERSION,
                 compute_version=(
                     compute.compute_version if parsed.compute_ready_on_create else None
                 ),
             )
+            _ensure_projectless_folder(parsed.projectless_folder)
             initialize_ingestion_session(session, invalidate=True, invalidate_mappings=True)
             apply_contribution_changes([], [], before_sessions=[], after_sessions=[session_contribution(session)])
             return session
@@ -989,6 +1009,8 @@ class BaseSessionsWatcher:
         if parsed.title:
             kwargs["title"] = parsed.title
             kwargs["title_origin"] = "auto"
+        if parsed.projectless_folder is not None:
+            kwargs["projectless_folder"] = parsed.projectless_folder
         if agent_settings is not None:
             for field, value in agent_settings._asdict().items():
                 if value is not None:
@@ -1017,6 +1039,7 @@ class BaseSessionsWatcher:
             if pending.layout:
                 kwargs["layout"] = pending.layout
         session = Session.objects.create(**kwargs)
+        _ensure_projectless_folder(parsed.projectless_folder)
         initialize_ingestion_session(session, invalidate=True, invalidate_mappings=True)
         apply_contribution_changes([], [], before_sessions=[], after_sessions=[session_contribution(session)])
         from twicc.core.models import ProcessRun
@@ -1203,7 +1226,7 @@ class BaseSessionsWatcher:
             # line lands on a later event. Track the directory-less state so the
             # workspace auto-add at the end of this method retries on every event
             # until the directory is known, not just on the creation event.
-            project_had_no_directory = not project.directory
+            project_had_no_directory = _waits_for_directory(project)
         else:
             # ``_locked_slice`` registered the project (its database half) and read its
             # directory before the slice, as above.

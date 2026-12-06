@@ -3185,6 +3185,10 @@ def _apply_create_session_payload(
             # The creation row of an initial-sync session is written by its first compute (spec 2026-10-18).
         else:
             payload.session.refresh_from_db()
+        if payload.session.projectless_folder is not None:
+            from twicc.core.services.projectless_folders import ensure_folder_sync
+
+            ensure_folder_sync(payload.session.projectless_folder)
         initialize_ingestion_session(payload.session, invalidate=is_new, invalidate_mappings=is_new)
         before_session = session_contribution(payload.session)
         if payload.items:

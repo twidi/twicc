@@ -12,8 +12,9 @@ Codex uses a date-based layout — ``<codex home>/sessions/YYYY/MM/DD/rollout-*.
 the path itself. :meth:`CodexSessionsWatcher.parse_session_file` instead
 reads the first JSONL line (the ``session_meta`` event) to recover the
 session UUID and the working directory, then maps that ``cwd`` to the
-canonical TwiCC project id via :func:`twicc.paths.path_to_project_id` —
-matching exactly what :func:`twicc.providers.codex.initial_sync.sync_all`
+canonical TwiCC project id via :func:`twicc.projectless.project_id_for_cwd` —
+the projectless project for a cwd inside a session folder — matching
+exactly what :func:`twicc.providers.codex.initial_sync.sync_all`
 does for brand-new files. The same first-line read also surfaces a
 parent session id when ``payload.source.subagent.thread_spawn`` is set,
 so we can mark the file as a :class:`SessionType.SUBAGENT` and let the
@@ -43,7 +44,7 @@ from twicc.core.content_storage.readers import effective_current, iter_current_i
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.providers.helpers import AgentSettings
-from twicc.paths import path_to_project_id
+from twicc.projectless import is_projectless, project_id_for_cwd, session_folder_of
 from twicc.provider_homes import codex_sessions_dir
 from twicc.providers.compute_base import BaseSessionCompute
 from twicc.providers.db_writer import submit_async_job
@@ -759,7 +760,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
             # sync_and_broadcast won't be called for any of these cases.
             return None
 
-        project_id = path_to_project_id(meta.cwd)
+        project_id = project_id_for_cwd(meta.cwd)
         session_type = (
             SessionType.SUBAGENT if meta.parent_session_id else SessionType.SESSION
         )
@@ -770,6 +771,7 @@ class CodexSessionsWatcher(BaseSessionsWatcher):
             file_path=str(relative),
             parent_session_id=meta.parent_session_id,
             compute_ready_on_create=meta.history_mode == HistoryMode.PAGINATED,
+            projectless_folder=session_folder_of(meta.cwd) if is_projectless(project_id) else None,
         )
 
     async def _fetch_initial_title(self, parsed: ParsedSessionFile) -> str | None:

@@ -26,7 +26,7 @@ import orjson
 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
-from twicc.paths import path_to_project_id
+from twicc.projectless import is_projectless, project_id_for_cwd, session_folder_of
 from twicc.projects import compute_project_stale
 from twicc.provider_homes import codex_sessions_dir
 from twicc.providers.db_writer import (
@@ -240,7 +240,8 @@ def _build_create_payload(
     ``new_project_directory``: the DB writer's ``register_project`` is
     idempotent (no-op when the project already exists), and a cross-project
     subagent may be the first session the DB writer ever sees for its own
-    project.
+    project. The projectless project is the exception: it never takes a
+    directory from a session cwd, and its rows carry their session folder.
     """
     if entry.file_path.suffix != ".zst":
         payload = _build_plain_create_payload(entry, project_id, is_subagent, stats)
@@ -280,6 +281,8 @@ def _select_content_entry(entry: _NewEntry) -> _NewEntry | None:
 
 def _build_plain_create_payload(entry, project_id, is_subagent, stats, *, read_path=None):
     relative_path = entry.file_path.relative_to(codex_sessions_dir())
+    projectless = is_projectless(project_id)
+    projectless_folder = session_folder_of(entry.cwd) if projectless else None
     if is_subagent:
         session = Session(
             id=entry.session_id,
@@ -288,6 +291,7 @@ def _build_plain_create_payload(entry, project_id, is_subagent, stats, *, read_p
             file_path=str(relative_path),
             type=SessionType.SUBAGENT,
             parent_session_id=entry.parent_session_id,
+            projectless_folder=projectless_folder,
         )
     else:
         session = Session(
@@ -296,6 +300,7 @@ def _build_plain_create_payload(entry, project_id, is_subagent, stats, *, read_p
             provider=Provider.CODEX,
             file_path=str(relative_path),
             type=SessionType.SESSION,
+            projectless_folder=projectless_folder,
         )
 
     to_insert = read_session_items_from_file(session, read_path if read_path is not None else entry.file_path)
@@ -308,8 +313,8 @@ def _build_plain_create_payload(entry, project_id, is_subagent, stats, *, read_p
     return CreateSessionPayload(
         provider=Provider.CODEX,
         project_id=project_id,
-        new_project_directory=entry.cwd,
-        new_project_stale=compute_project_stale(entry.cwd),
+        new_project_directory=None if projectless else entry.cwd,
+        new_project_stale=False if projectless else compute_project_stale(entry.cwd),
         session=session,
         items=to_insert.items,
         last_offset=to_insert.last_offset,
@@ -385,7 +390,7 @@ def _sync_subagents(
                 next_remaining.append(entry)
                 continue
             payload = _build_create_payload(
-                entry._replace(parent_session_id=root_id), path_to_project_id(entry.cwd), True, stats,
+                entry._replace(parent_session_id=root_id), project_id_for_cwd(entry.cwd), True, stats,
                 stop_event=stop_event,
             )
             if payload is None:
@@ -770,7 +775,7 @@ def sync_all(
             if known is not None and (file_path.suffix == ".zst" or known.file_path.endswith(".zst")):
                 stats["inventory_complete"] = 0
                 continue
-            project_id = path_to_project_id(meta.cwd)
+            project_id = project_id_for_cwd(meta.cwd)
             new_by_project.setdefault(project_id, []).append(
                 _NewEntry(
                     file_path=file_path,

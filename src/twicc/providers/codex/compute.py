@@ -217,7 +217,8 @@ from twicc.core.models import (
 )
 from twicc.core.services import question_live_set
 from twicc.core.services.attachments.types import UserTextSlot
-from twicc.paths import get_artifacts_dir, path_to_project_id
+from twicc.paths import get_artifacts_dir
+from twicc.projectless import is_projectless, project_id_for_cwd, session_folder_of
 from twicc.pricing import calculate_line_context_usage
 from twicc.providers.goals import GOAL_STATE_ACTIVE, GOAL_STATE_COMPLETED, GoalEvent
 from twicc.providers.helpers import humanize_identifier
@@ -4816,14 +4817,28 @@ class CodexSessionCompute(BaseSessionCompute):
         }
 
     def detect_project_change(self, session: Session, cwd: str | None) -> str | None:
-        if session.type == SessionType.SESSION and cwd:
-            project_id = path_to_project_id(cwd)
-            if project_id != session.project_id:
-                from twicc.core.services.session_rehome import rehome_session_sync
+        """Follow the thread cwd into another project or another session folder.
 
-                rehome_session_sync(session.id, project_id, directory=cwd)
-                return project_id
-        return None
+        A projectless session that changes session folder stays in its project:
+        the re-home records no move and this returns None.
+        """
+        if session.type != SessionType.SESSION or not cwd:
+            return None
+        project_id = project_id_for_cwd(cwd)
+        if not is_projectless(project_id):
+            if project_id == session.project_id:
+                return None
+            from twicc.core.services.session_rehome import rehome_session_sync
+
+            rehome_session_sync(session.id, project_id, directory=cwd)
+            return project_id
+        folder = session_folder_of(cwd)
+        if project_id == session.project_id and folder == session.projectless_folder:
+            return None
+        from twicc.core.services.session_rehome import rehome_session_sync
+
+        rehome_session_sync(session.id, project_id, projectless_folder=folder)
+        return None if project_id == session.project_id else project_id
 
     def fold_cwd(self, state: CwdState, parsed_json: dict, runtime: dict, session_id: str) -> CwdState:
         settings_cwd = runtime.get("settings_cwd")
