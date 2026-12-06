@@ -336,6 +336,7 @@ class CodexAgentManager(BaseAgentManager):
         completion_kwargs = {}
         input_admission = {"entered": False}
         await self._wait_for_rehome_stop(session_id)
+        await self._restore_session_folder(project_id, cwd)
         before_provider_admission(session_id)
         staged_agent = self._agents.get(session_id)
         has_input = (parse_hardcoded_command(text) is None and (

@@ -595,6 +595,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             auto_resume.cancel_for_send(session_id)
 
         await self._wait_for_rehome_stop(session_id)
+        await self._restore_session_folder(project_id, cwd)
         session_move_gate.before_provider_admission(session_id)
         staged_agent = self._agents.get(session_id)
         ticket = session_move_gate.current_ticket(session_id)

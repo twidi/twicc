@@ -679,6 +679,21 @@ class BaseAgentManager:
             return
         await ensure_folder_projected(folder, self.provider)
 
+    async def _restore_session_folder(self, project_id: str, cwd: str) -> None:
+        """Re-create a projectless session folder deleted by hand, before a send.
+
+        A launch prepares the folder itself (:meth:`_start_agent`). A live
+        process keeps working on the folder path: without this, the tools of
+        the next turn fail on a missing directory. The cost is one ``stat``
+        when the folder exists. Same lock rule as :meth:`_prepare_session_folder`.
+        """
+        if not is_projectless(project_id):
+            return
+        folder = session_folder_of(cwd)
+        if folder is None or os.path.isdir(folder):
+            return
+        await self._prepare_session_folder(folder)
+
     async def _check_launch_directory(self, session_id: str, directory: str, *, ephemeral: bool) -> None:
         """Refuse a launch whose directory is unusable, before any provider work."""
         failure = await asyncio.to_thread(

@@ -273,6 +273,42 @@ def test_folder_recreated_before_launch(monkeypatch, session, folder):
     assert launch.await_args.args[2] == folder
 
 
+def test_folder_recreated_before_a_send_to_a_live_agent(provider_writes, session, folder):
+    # A live process keeps the folder path: the send re-creates the folder and projects its trust.
+    shutil.rmtree(folder)
+
+    run(lambda: ClaudeCodeAgentManager()._restore_session_folder(PROJECTLESS_PROJECT_ID, folder))
+
+    assert os.path.isdir(folder)
+    assert (Provider.CLAUDE_CODE, folder, False) in provider_writes
+
+
+def test_folder_restore_ignores_other_projects(tmp_path):
+    missing = os.path.join(projectless_root(), "zz9zz9")
+
+    run(lambda: ClaudeCodeAgentManager()._restore_session_folder("-some-project", missing))
+
+    assert not os.path.exists(missing)
+
+
+@pytest.mark.parametrize("manager_class", ["claude", "codex"])
+def test_send_to_session_restores_the_folder_first(monkeypatch, session, folder, manager_class):
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+
+    manager = ClaudeCodeAgentManager() if manager_class == "claude" else CodexAgentManager()
+
+    class Stop(Exception):
+        pass
+
+    restore = AsyncMock(side_effect=Stop)
+    monkeypatch.setattr(manager, "_restore_session_folder", restore)
+
+    with pytest.raises(Stop):
+        run(lambda: manager.send_to_session(SESSION_ID, PROJECTLESS_PROJECT_ID, folder, "hi", AgentSettings()))
+
+    restore.assert_awaited_once_with(PROJECTLESS_PROJECT_ID, folder)
+
+
 def test_cron_cwd_in_subdirectory(monkeypatch, session, folder):
     subdirectory = os.path.join(folder, "sub")
     Session.objects.filter(pk=SESSION_ID).update(cwd=subdirectory)
