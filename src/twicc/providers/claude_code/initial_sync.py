@@ -13,6 +13,7 @@ their existence/diff checks via ``Session.objects.filter`` reads, and emit
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import queue
@@ -39,6 +40,14 @@ from twicc.providers.db_writer import (
     UpdateSessionPayload,
     UpdateSubagentPathPayload,
     UpsertWorkflowPayload,
+)
+from twicc.paths import claude_transcript_folder
+from twicc.projectless import (
+    PROJECTLESS_PROJECT_ID,
+    TranscriptMembership,
+    claude_folder_may_be_projectless,
+    claude_transcript_membership,
+    is_projectless,
 )
 from twicc.provider_homes import claude_projects_dir
 from twicc.sync_helpers import BackpressureSyncQueue, check_file_has_content, read_session_items_from_file
@@ -82,13 +91,13 @@ def scan_projects() -> set[str]:
     return {d.name for d in projects_dir.iterdir() if d.is_dir()}
 
 
-def scan_sessions(project_id: str) -> dict[str, Path]:
+def scan_sessions(folder: str) -> dict[str, Path]:
     """
-    Scan a project folder and return session files.
+    Scan a transcript folder and return session files.
 
     Returns a dict mapping session id (filename without extension) to Path.
     """
-    project_dir = claude_projects_dir() / project_id
+    project_dir = claude_projects_dir() / folder
     if not project_dir.exists():
         return {}
     return {
@@ -113,9 +122,34 @@ class FolderMoves(NamedTuple):
     stale_without_folder: tuple[str, ...]
 
 
-def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threading.Event | None = None) -> FolderMoves:
+def _continues_recorded_history(
+    candidate: Path,
+    session_id: str,
+    destination: str,
+    offset: int,
+    last_line: int,
+    stop_event: threading.Event | None,
+) -> bool:
+    """Return whether a moved transcript can continue the recorded cursor.
+
+    A file shorter than the recorded offset cannot. When a TwiCC move relies
+    on ``destination``, the restored prefix must also match the recorded lines.
+    """
     from twicc.agent.session_move_gate import is_move_destination
 
+    try:
+        eligible = candidate.stat().st_size >= offset
+    except FileNotFoundError:
+        eligible = False
+    if eligible and is_move_destination(session_id, destination):
+        try:
+            eligible = restored_prefix_matches(candidate, session_id, offset, last_line, stop_event)
+        except OSError:
+            eligible = False
+    return eligible
+
+
+def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threading.Event | None = None) -> FolderMoves:
     locations = defaultdict(list)
     for folder, files in inventory.items():
         for session_id in files:
@@ -135,16 +169,7 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threa
         if len(folders) == 1 and folders[0] != old_folder and not (projects_dir / recorded_path).exists():
             folder = folders[0]
             candidate = inventory[folder][session_id]
-            try:
-                eligible = candidate.stat().st_size >= offset
-            except FileNotFoundError:
-                eligible = False
-            if eligible and is_move_destination(session_id, folder):
-                try:
-                    eligible = restored_prefix_matches(candidate, session_id, offset, last_line, stop_event)
-                except OSError:
-                    eligible = False
-            if eligible:
+            if _continues_recorded_history(candidate, session_id, folder, offset, last_line, stop_event):
                 relative_path = candidate.relative_to(projects_dir)
                 moved.append(MovedSession(session_id, old_folder, folder, str(relative_path)))
                 moved_in[folder].add(session_id)
@@ -166,7 +191,157 @@ def find_moved_sessions(inventory: dict[str, dict[str, Path]], stop_event: threa
     )
 
 
-def scan_subagents(project_id: str, session_id: str) -> dict[str, Path]:
+class ProjectlessRemap(NamedTuple):
+    """The boot inventory with the projectless transcripts grouped under one key."""
+
+    inventory: dict[str, dict[str, Path]]  # same shape; projectless files moved under the key "projectless"
+    folders: dict[str, str]  # session id -> session folder, for the files under that key
+    path_updates: tuple[tuple[str, str, str], ...]  # (session id, new relative file path, folder)
+
+
+class _RecordedRoot(NamedTuple):
+    project_id: str
+    file_path: str
+    projectless_folder: str | None
+    last_offset: int
+    last_line: int
+
+
+# Session ids per query: below the SQLite bound on query parameters.
+_ROOT_QUERY_CHUNK = 500
+
+
+def _recorded_roots(session_ids: set[str]) -> dict[str, _RecordedRoot]:
+    """Load the Claude Code root rows of ``session_ids``, whatever their project."""
+    roots = Session.objects.filter(provider=Provider.CLAUDE_CODE, type=SessionType.SESSION)
+    recorded = {}
+    for chunk in itertools.batched(sorted(session_ids), _ROOT_QUERY_CHUNK):
+        for session_id, *fields in roots.filter(id__in=chunk).values_list(
+            "id", "project_id", "file_path", "projectless_folder", "last_offset", "last_line",
+        ):
+            recorded[session_id] = _RecordedRoot(*fields)
+    return recorded
+
+
+def _membership(transcript: Path) -> TranscriptMembership:
+    """Read the projectless membership of a transcript; an unreadable one is unknown."""
+    try:
+        return claude_transcript_membership(transcript)
+    except OSError as error:
+        logger.warning("Cannot read %s to find its session folder: %s", transcript, error)
+        return TranscriptMembership(known=False, folder=None)
+
+
+def remap_projectless_inventory(
+    inventory: dict[str, dict[str, Path]],
+    stop_event: threading.Event | None = None,
+) -> ProjectlessRemap:
+    """Group the transcripts of session folders under the projectless key.
+
+    Looks only at the folders whose name can hold projectless transcripts. A
+    row is the authority for its recorded path, with no file read. Any other
+    file of these folders is resolved from its stated cwd:
+
+    - a session folder: the file goes under the projectless key;
+    - known, no session folder: the file stays under its folder key;
+    - not known yet (no cwd line, or unreadable) and no row: the file leaves
+      the inventory, so boot creates no row for it (the live watcher creates
+      the row at the first event with a cwd);
+    - not known yet and a row: the file stays (the move and foreign rules of
+      :func:`find_moved_sessions` decide).
+
+    A file whose row has its recorded file elsewhere in the inventory is a copy:
+    it stays under its folder key with no read, where the foreign rule skips
+    it. A projectless row whose recorded file is gone and whose transcript is
+    now in one other session folder gives a path update (a move between two
+    session folders while TwiCC was stopped). Two session folders that claim
+    one id are ambiguous: with a row, the files stay under their folder keys
+    and the row goes stale; with no row, the first path wins and the others
+    leave the inventory.
+
+    The normal path costs nothing: with no candidate folder, no query and no
+    file read.
+    """
+    candidates = [
+        name for name in inventory
+        if name != PROJECTLESS_PROJECT_ID and claude_folder_may_be_projectless(name)
+    ]
+    if not candidates:
+        return ProjectlessRemap(inventory, {}, ())
+
+    projects_dir = claude_projects_dir()
+    rows = _recorded_roots({session_id for name in candidates for session_id in inventory[name]})
+    remapped = dict(inventory)
+    for name in candidates:
+        remapped[name] = dict(inventory[name])
+    projectless_files: dict[str, Path] = {}
+    folders: dict[str, str] = {}
+    claims: dict[str, list[tuple[str, str, Path, str]]] = defaultdict(list)
+
+    def recorded_file_scanned(row: _RecordedRoot, session_id: str) -> bool:
+        scanned = inventory.get(claude_transcript_folder(row.file_path), {}).get(session_id)
+        return scanned is not None and str(scanned.relative_to(projects_dir)) == row.file_path
+
+    def to_projectless(name: str, session_id: str, path: Path, folder: str | None) -> None:
+        del remapped[name][session_id]
+        projectless_files[session_id] = path
+        if folder is not None:
+            folders[session_id] = folder
+
+    for name in candidates:
+        for session_id, path in inventory[name].items():
+            if stop_event is not None and stop_event.is_set():
+                return ProjectlessRemap(remapped, folders, ())
+            relative_path = str(path.relative_to(projects_dir))
+            row = rows.get(session_id)
+            if row is not None:
+                if row.file_path == relative_path:
+                    if is_projectless(row.project_id):
+                        to_projectless(name, session_id, path, row.projectless_folder)
+                    continue
+                if recorded_file_scanned(row, session_id):
+                    continue
+            membership = _membership(path)
+            if membership.folder is not None:
+                claims[session_id].append((relative_path, name, path, membership.folder))
+            elif not membership.known and row is None:
+                del remapped[name][session_id]
+
+    path_updates = []
+    for session_id, found in claims.items():
+        row = rows.get(session_id)
+        if row is None:
+            found.sort()
+            for _, name, _, _ in found[1:]:
+                del remapped[name][session_id]
+            _, name, path, folder = found[0]
+            to_projectless(name, session_id, path, folder)
+            continue
+        if len(found) > 1:
+            continue
+        relative_path, name, path, folder = found[0]
+        if not is_projectless(row.project_id):
+            # A move into projectless: find_moved_sessions checks it.
+            to_projectless(name, session_id, path, folder)
+            continue
+        # A copy anywhere else makes the move ambiguous.
+        if session_id in projectless_files or sum(session_id in files for files in remapped.values()) > 1:
+            continue
+        if _continues_recorded_history(
+            path, session_id, PROJECTLESS_PROJECT_ID, row.last_offset, row.last_line, stop_event,
+        ):
+            to_projectless(name, session_id, path, folder)
+            path_updates.append((session_id, relative_path, folder))
+
+    for name in candidates:
+        if inventory[name] and not remapped[name]:
+            del remapped[name]
+    if projectless_files:
+        remapped[PROJECTLESS_PROJECT_ID] = projectless_files
+    return ProjectlessRemap(remapped, folders, tuple(path_updates))
+
+
+def scan_subagents(transcript_folder: str, session_id: str) -> dict[str, Path]:
     """
     Scan a session's subagents folder and return subagent files.
 
@@ -177,7 +352,7 @@ def scan_subagents(project_id: str, session_id: str) -> dict[str, Path]:
     Keying by the eventual ``Session.id`` lets the caller diff against the DB
     rows uniformly, whatever their kind.
     """
-    subagents_dir = claude_projects_dir() / project_id / session_id / "subagents"
+    subagents_dir = claude_projects_dir() / transcript_folder / session_id / "subagents"
     if not subagents_dir.exists():
         return {}
     result = {
@@ -200,14 +375,14 @@ def scan_subagents(project_id: str, session_id: str) -> dict[str, Path]:
     return result
 
 
-def scan_workflow_files(project_id: str, session_id: str) -> dict[str, Path]:
+def scan_workflow_files(transcript_folder: str, session_id: str) -> dict[str, Path]:
     """Scan a session's ``workflows/`` folder and return run files.
 
     Returns a dict mapping ``run_id`` (the filename stem, e.g.
     ``"wf_cd590ff1-f54"``) to the ``wf_*.json`` Path. The ``workflows/scripts/``
     subdirectory is skipped (only files at the root, ``is_file()``).
     """
-    workflows_dir = claude_projects_dir() / project_id / session_id / "workflows"
+    workflows_dir = claude_projects_dir() / transcript_folder / session_id / "workflows"
     if not workflows_dir.is_dir():
         return {}
     return {
@@ -223,6 +398,8 @@ def _sync_session_subagents(
     stats: dict[str, int],
     sync_queue: BackpressureSyncQueue,
     *,
+    transcript_folder: str,
+    projectless_folder: str | None = None,
     parent_moved: bool = False,
 ) -> None:
     """Push initial-sync payloads for a session's subagents.
@@ -230,8 +407,13 @@ def _sync_session_subagents(
     Producer-side: reads filesystem + DB but performs no writes. Every write
     is delegated to the DB writer via :class:`CreateSessionPayload`,
     :class:`UpdateSessionPayload`, and :class:`MarkSessionsStalePayload`.
+
+    ``transcript_folder`` is the folder of the parent transcript found on disk
+    (not the project id: they differ for a projectless session).
+    ``projectless_folder`` is the session folder the parent has once the
+    queued payloads apply; a new subagent row copies it.
     """
-    subagent_files = scan_subagents(project.id, session.id)
+    subagent_files = scan_subagents(transcript_folder, session.id)
     if not subagent_files:
         return
 
@@ -289,6 +471,7 @@ def _sync_session_subagents(
                 file_path=str(file_path.relative_to(claude_projects_dir())),
                 type=SessionType.SUBAGENT,
                 parent_session_id=session.id,
+                projectless_folder=projectless_folder,
             )
             to_insert = read_session_items_from_file(subagent, file_path, on_error=lambda error: stats.__setitem__("inventory_complete", 0))
             if to_insert is None:
@@ -328,6 +511,7 @@ def _sync_session_subagents(
 def _sync_session_workflows(
     session: Session,
     sync_queue: BackpressureSyncQueue,
+    transcript_folder: str,
 ) -> None:
     """Push ``UpsertWorkflowPayload``s for a session's not-yet-persisted runs.
 
@@ -338,7 +522,7 @@ def _sync_session_workflows(
     envelopes are not re-read on every sync (the live watcher keeps a stored
     run fresh while it is still being written).
     """
-    wf_files = scan_workflow_files(session.project_id, session.id)
+    wf_files = scan_workflow_files(transcript_folder, session.id)
     if not wf_files:
         return
     existing_run_ids = set(
@@ -370,16 +554,20 @@ def sync_project(
     moved_in: frozenset[str] = frozenset(),
     moved_out: frozenset[str] = frozenset(),
     foreign: frozenset[str] = frozenset(),
+    projectless_folders: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """
     Synchronize a single project by pushing payloads to the DB writer.
 
     Args:
-        project_id: The project folder name.
+        project_id: The project folder name, or the projectless project id
+            (then ``session_files`` is required: it has no folder of its own).
         sync_queue: The queue connected to the DB writer for this provider.
         on_session_progress: Optional callback called after each session sync
             with (session_id, current_index, total_sessions).
         stop_event: Optional threading event; when set, sync stops early.
+        projectless_folders: For the projectless project, the session folder
+            of each session id of ``session_files``.
 
     Returns a dict with sync statistics:
         - sessions_created: number of new sessions (including subagents)
@@ -405,7 +593,11 @@ def sync_project(
         project = None
 
     if session_files is None:
+        if is_projectless(project_id):
+            raise ValueError("The projectless project has no transcript folder to scan")
         session_files = scan_sessions(project_id)
+    # A session folder is written only on a row of the projectless project.
+    session_folders = (projectless_folders or {}) if is_projectless(project_id) else {}
     disk_session_ids = set(session_files.keys())
 
     if project is not None:
@@ -481,8 +673,13 @@ def sync_project(
                     clear_stale=session.stale,
                 ))
 
-            _sync_session_subagents(folder_project, session, stats, sync_queue, parent_moved=session_id in moved_in)
-            _sync_session_workflows(session, sync_queue)
+            _sync_session_subagents(
+                folder_project, session, stats, sync_queue,
+                transcript_folder=file_path.parent.name,
+                projectless_folder=session_folders.get(session_id),
+                parent_moved=session_id in moved_in,
+            )
+            _sync_session_workflows(session, sync_queue, file_path.parent.name)
 
             if on_session_progress:
                 on_session_progress(session_id, idx, total_sessions)
@@ -506,6 +703,7 @@ def sync_project(
             provider=Provider.CLAUDE_CODE,
             file_path=str(file_path.relative_to(claude_projects_dir())),
             type=SessionType.SESSION,
+            projectless_folder=session_folders.get(session_id),
         )
         to_insert = read_session_items_from_file(session, file_path, on_error=lambda error: stats.__setitem__("inventory_complete", 0))
         if to_insert is None:
@@ -533,8 +731,12 @@ def sync_project(
             mtime=to_insert.mtime,
         ))
 
-        _sync_session_subagents(folder_project, session, stats, sync_queue)
-        _sync_session_workflows(session, sync_queue)
+        _sync_session_subagents(
+            folder_project, session, stats, sync_queue,
+            transcript_folder=file_path.parent.name,
+            projectless_folder=session.projectless_folder,
+        )
+        _sync_session_workflows(session, sync_queue, file_path.parent.name)
 
         if on_session_progress:
             on_session_progress(session_id, idx, total_sessions)
@@ -643,21 +845,35 @@ def sync_all(
     # content. This avoids polluting the project list with empty project
     # folders (e.g. folders left behind after Claude sublimates old sessions).
 
-    projects_to_sync = sorted(disk_project_ids)
     inventory = {}
-    for folder in projects_to_sync:
+    for folder in sorted(disk_project_ids):
         if stop_event is not None and stop_event.is_set():
             stats["inventory_complete"] = 0
             return stats
         inventory[folder] = scan_sessions(folder)
+    # The transcripts of session folders go under the projectless key, which
+    # is then synced like a folder.
+    remap = remap_projectless_inventory(inventory, stop_event)
+    if stop_event is not None and stop_event.is_set():
+        stats["inventory_complete"] = 0
+        return stats
+    inventory = remap.inventory
+    for session_id, new_file_path, folder in remap.path_updates:
+        sync_queue.put(RehomeSessionPayload(
+            Provider.CLAUDE_CODE, session_id, PROJECTLESS_PROJECT_ID, new_file_path, projectless_folder=folder,
+        ))
+    # The sidecars of a session that changed session folder follow its re-home.
+    followed = frozenset(session_id for session_id, _, _ in remap.path_updates)
     moves = find_moved_sessions(inventory, stop_event)
     for move in moves.moved:
         sync_queue.put(RehomeSessionPayload(
             Provider.CLAUDE_CODE, move.session_id, move.new_project_id, move.new_file_path,
+            projectless_folder=remap.folders.get(move.session_id) if is_projectless(move.new_project_id) else None,
         ))
     if moves.stale_without_folder:
         sync_queue.put(MarkSessionsStalePayload(Provider.CLAUDE_CODE, list(moves.stale_without_folder)))
         stats["sessions_stale"] += len(moves.stale_without_folder)
+    projects_to_sync = sorted(inventory)
     total_projects = len(projects_to_sync)
 
     logger.info(f"Sync started — {total_projects} projects found")
@@ -670,15 +886,17 @@ def sync_all(
         if on_project_start:
             on_project_start(project_id, idx, total_projects)
 
+        projectless_key = is_projectless(project_id)
         project_stats = sync_project(
             project_id,
             sync_queue,
             on_session_progress=on_session_progress,
             stop_event=stop_event,
             session_files=inventory[project_id],
-            moved_in=moves.moved_in.get(project_id, frozenset()),
+            moved_in=moves.moved_in.get(project_id, frozenset()) | (followed if projectless_key else frozenset()),
             moved_out=moves.moved_out.get(project_id, frozenset()),
             foreign=moves.foreign.get(project_id, frozenset()),
+            projectless_folders=remap.folders if projectless_key else None,
         )
 
         stats["projects_created"] += project_stats.get("project_created", 0)
