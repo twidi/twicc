@@ -13,6 +13,11 @@
 // Keys are lowercase extensions without the leading dot.
 
 const EXTENSION_TO_LANGUAGE = {
+    // Patches, and the hunks `patch` rejected
+    'diff': 'diff',
+    'patch': 'diff',
+    'rej': 'diff',
+
     // JavaScript / TypeScript
     'js': 'javascript',
     'mjs': 'javascript',

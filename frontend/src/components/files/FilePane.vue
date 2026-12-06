@@ -307,11 +307,15 @@ const isTreePreviewShown = computed(() => showTreePreview.value && isTreeFile.va
 // encoding the source editor rejects as binary still shows as a table.
 const isTableFile = computed(() => /\.(?:csv|tsv|tab|psv|jsonl|ndjson)$/i.test(props.filePath || ''))
 const showTablePreview = ref(false)
+// Spreadsheets are binary: always the table, no source view. Not in diff mode.
+const isSpreadsheetFile = computed(() => !props.diffMode && /\.(?:xlsx|xlsm|xlsb|xls|ods)$/i.test(props.filePath || ''))
 // Which file the source fetch last completed for, and how many times: the parsed
 // previews mount after it and reload each time the file is read again.
 const loadedFilePath = ref(null)
 const contentRevision = ref(0)
-const isTablePreviewShown = computed(() => showTablePreview.value && isTableFile.value && !props.diffMode)
+const isTablePreviewShown = computed(() =>
+    isSpreadsheetFile.value || (showTablePreview.value && isTableFile.value && !props.diffMode)
+)
 
 // Whether any preview overlay (Markdown / SVG / HTML / Mermaid / tree / table) is active.
 // A preview is a read-only rendering, so the editing affordances (Search,
@@ -334,7 +338,7 @@ const isBinaryMediaFile = computed(() => isPdfFile.value || isAudioFile.value ||
 // ArchivePreview asks the backend for the entry list. Not in diff mode.
 const isArchiveFile = computed(() => !props.diffMode && isArchivePath(props.filePath))
 // The file types shown without ever reading their source.
-const hasNoSource = computed(() => isBinaryMediaFile.value || isArchiveFile.value)
+const hasNoSource = computed(() => isBinaryMediaFile.value || isArchiveFile.value || isSpreadsheetFile.value)
 
 // Renderable artifact = any type FilePane shows rendered (no source view).
 // Images are detected after load via imageSrc (the binary-image data URI).
@@ -1033,7 +1037,7 @@ async function fetchFileContent(filePath, { isSwitch = false } = {}) {
     // larger media, while the player streams from file-raw with no cap. Guarded
     // here, not only on file selection, because reload()/revert() (live artifact
     // change, tree refresh, WS reconnect) also land here.
-    // Archives are the same: ArchivePreview reads their entry list by itself.
+    // Archives and spreadsheets are the same: their preview reads them by itself.
     if (hasNoSource.value) {
         imageSrc.value = null
         loadedFilePath.value = filePath
@@ -1778,7 +1782,7 @@ function goToNextDiff() {
                     :format="treeFormat"
                 />
 
-                <!-- Table preview (when toggled on for delimited and JSON Lines files) -->
+                <!-- Table preview (spreadsheets; delimited and JSON Lines files when toggled on) -->
                 <TablePreview
                     v-if="isTablePreviewShown && loadedFilePath === filePath"
                     :key="filePath"

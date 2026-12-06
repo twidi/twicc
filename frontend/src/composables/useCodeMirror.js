@@ -13,6 +13,7 @@ import { indentWithTab } from '@codemirror/commands'
 import { search, searchKeymap, highlightSelectionMatches, openSearchPanel, closeSearchPanel, searchPanelOpen, getSearchQuery, setSearchQuery } from '@codemirror/search'
 import { minimalSetup } from 'codemirror'
 import { githubDarkInit, githubLightInit } from '@uiw/codemirror-theme-github'
+import { tags } from '@lezer/highlight'
 import { getLanguageFromPath } from '../utils/languages'
 import { getSurfaceColor, getSelectionColor } from '../utils/theme'
 
@@ -228,8 +229,10 @@ export async function resolveLanguage(filePath, languageOverride) {
  */
 export function createThemeExtension(isDark) {
     const selBg = getSelectionColor()
+    // The GitHub themes colour removed diff lines, but leave added ones plain.
+    const styles = [{ tag: tags.inserted, color: isDark ? '#7ee787' : '#22863a' }]
 
-    if (!isDark) return [githubLightInit({ settings: { selection: selBg, selectionMatch: selBg } })]
+    if (!isDark) return [githubLightInit({ settings: { selection: selBg, selectionMatch: selBg }, styles })]
 
     const bg = getSurfaceColor()
     const bgOverride = EditorView.theme({
@@ -237,7 +240,7 @@ export function createThemeExtension(isDark) {
         '.cm-gutters': { backgroundColor: bg },
     })
 
-    return [githubDarkInit({ settings: { selection: selBg, selectionMatch: selBg } }), bgOverride]
+    return [githubDarkInit({ settings: { selection: selBg, selectionMatch: selBg }, styles }), bgOverride]
 }
 
 // ─── d) Font size extension ──────────────────────────────────────────────────

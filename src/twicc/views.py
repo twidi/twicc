@@ -1,6 +1,7 @@
 """API views and SPA catch-all for serving the frontend."""
 
 import asyncio
+import functools
 import base64
 import hashlib
 import logging
@@ -2545,12 +2546,14 @@ async def standalone_file_content(request):
     if not os.path.isfile(file_path):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    # table=1: the parsed rows of a table file, for the table preview.
-    # archive=1: the entry list of an archive, for the archive preview.
+    # table=1: the parsed rows of a table file, for the table preview (sheet=N for
+    # a spreadsheet). archive=1: the entry list of an archive, for its preview.
     if request.GET.get("archive"):
         reader = get_archive_content
+    elif request.GET.get("table"):
+        reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
-        reader = get_table_content if request.GET.get("table") else get_file_content
+        reader = get_file_content
     result = await asyncio.to_thread(reader, file_path)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
@@ -3160,12 +3163,14 @@ async def file_content(request, project_id, session_id=None):
     if not os.path.isfile(normalized):
         return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
 
-    # table=1: the parsed rows of a table file, for the table preview.
-    # archive=1: the entry list of an archive, for the archive preview.
+    # table=1: the parsed rows of a table file, for the table preview (sheet=N for
+    # a spreadsheet). archive=1: the entry list of an archive, for its preview.
     if request.GET.get("archive"):
         reader = get_archive_content
+    elif request.GET.get("table"):
+        reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
-        reader = get_table_content if request.GET.get("table") else get_file_content
+        reader = get_file_content
     result = await asyncio.to_thread(reader, normalized)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)

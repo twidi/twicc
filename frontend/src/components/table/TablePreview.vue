@@ -1,7 +1,8 @@
 <script setup>
 /**
- * TablePreview - read-only table of a CSV/TSV or JSON Lines file, parsed by the
- * backend. JSON Lines whose records differ too much come back as a list of lines
+ * TablePreview - read-only table of a CSV/TSV, JSON Lines or spreadsheet file,
+ * parsed by the backend. A spreadsheet is read one sheet at a time, with a tab
+ * per sheet. JSON Lines whose records differ too much come back as a list of lines
  * and are shown by JsonLinesList instead.
  *
  * One scroll container: rows are virtualized vertically, the table scrolls
@@ -14,6 +15,7 @@ import { apiFetch } from '../../utils/api'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { describeColumns, fitColumnWidths, isUrl, naturalColumnWidths, selectRows } from '../../utils/tableView'
+import TabBar from '../ui/TabBar.vue'
 import VirtualScroller from '../virtual-scroller/VirtualScroller.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import TableRowDialog from './TableRowDialog.vue'
@@ -37,14 +39,20 @@ const payload = shallowRef(null)
 const lineList = computed(() => payload.value?.mode === 'list' ? payload.value : null)
 const table = computed(() => lineList.value ? null : payload.value)
 const error = ref(null)
+// Spreadsheet only. Kept apart from the payload: a sheet that cannot be
+// displayed still has its siblings.
+const sheetNames = ref([])
+const sheet = ref(0)
 let requestSequence = 0
 
 async function load() {
     const sequence = ++requestSequence
     try {
-        const res = await apiFetch(`${props.url}&table=1`)
+        const res = await apiFetch(`${props.url}&table=1&sheet=${sheet.value}`)
         const data = await res.json()
         if (sequence !== requestSequence) return
+        sheetNames.value = data.sheets ?? []
+        sheet.value = data.sheet ?? 0
         if (!res.ok || data.error) {
             error.value = remoteUiMessage(data, data.error || localUiMessage('files.errors.load'))
             payload.value = null
@@ -144,6 +152,23 @@ function endResize() {
     resizing = null
 }
 
+// --- Sheets -----------------------------------------------------------------
+function openSheet(index) {
+    if (index === sheet.value) return
+    sheet.value = index
+    payload.value = null
+    error.value = null
+    openedId.value = null
+    // Columns differ from one sheet to the next.
+    hidden.value = new Set()
+    resized.value = {}
+    search.value = ''
+    filters.value = {}
+    showFilters.value = false
+    sort.value = null
+    load()
+}
+
 // --- Search, filters, sort --------------------------------------------------
 const search = ref('')
 const filters = ref({})
@@ -232,13 +257,26 @@ const filtersButtonId = useId()
 
 <template>
     <div class="table-preview">
+        <!-- Tabs without panels: the table below shows the active sheet. The tab
+             events stay here, the surrounding tab bars must not see them. -->
+        <TabBar
+            v-if="sheetNames.length"
+            class="sheet-tabs"
+            :active="`sheet-${sheet}`"
+            :aria-label="$t('files.table.sheets')"
+            @wa-tab-show.stop="openSheet(Number($event.detail.name.slice('sheet-'.length)))"
+            @wa-tab-hide.stop
+        >
+            <wa-tab v-for="(name, index) in sheetNames" :key="index" slot="nav" :panel="`sheet-${index}`">{{ name }}</wa-tab>
+        </TabBar>
+
         <div v-if="error" class="table-state">
             <wa-callout variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
         </div>
         <div v-else-if="!payload" class="table-state"><wa-spinner></wa-spinner></div>
         <div v-else-if="lineList && !lineList.entries.length" class="table-state">{{ $t('files.table.emptyFile') }}</div>
         <JsonLinesList v-else-if="lineList" :data="lineList" />
-        <div v-else-if="!columns.length" class="table-state">{{ $t('files.table.emptyFile') }}</div>
+        <div v-else-if="!columns.length" class="table-state">{{ $t(sheetNames.length ? 'files.table.emptySheet' : 'files.table.emptyFile') }}</div>
 
         <template v-else>
             <div class="table-toolbar">
@@ -419,6 +457,10 @@ const filtersButtonId = useId()
     justify-content: center;
     padding: var(--wa-space-m);
     color: var(--wa-color-text-quiet);
+}
+
+.sheet-tabs {
+    flex-shrink: 0;
 }
 
 .table-toolbar {

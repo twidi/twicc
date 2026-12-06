@@ -1,5 +1,7 @@
 """Parse delimiter-separated (CSV, TSV, PSV) and JSON Lines files for the table preview.
 
+Spreadsheets go through ``spreadsheet_content``.
+
 Built on the stdlib ``csv`` module, with the tolerance real-world files need:
 legacy encodings, an unknown delimiter, ragged rows and stray quotes. The first
 record is the header. Rows keep their own length so the viewer can mark the ones
@@ -19,6 +21,7 @@ import orjson
 
 from twicc.core.ui_messages import ui_message_text
 from twicc.file_content import MAX_FILE_SIZE
+from twicc.spreadsheet_content import SPREADSHEET_EXTENSIONS, get_spreadsheet_content
 
 # One cell can hold the whole file; the stdlib default (128 KB) would reject it.
 csv.field_size_limit(MAX_FILE_SIZE)
@@ -331,8 +334,14 @@ def read_text_file(file_path: str) -> dict:
     return {"text": text}
 
 
-def get_table_content(file_path: str) -> dict:
-    """Read and parse a table file. Returns the table, or {"error": str}."""
+def get_table_content(file_path: str, sheet: str | None = None) -> dict:
+    """Read and parse a table file. Returns the table, or {"error": str}.
+
+    `sheet` is the sheet index of a spreadsheet, as received in the query.
+    """
+    if file_path.lower().endswith(SPREADSHEET_EXTENSIONS):
+        return get_spreadsheet_content(file_path, int(sheet) if sheet and sheet.isdecimal() else 0)
+
     result = read_text_file(file_path)
     if "error" in result:
         return result

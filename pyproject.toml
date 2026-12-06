@@ -57,6 +57,7 @@ dependencies = [
     "aiofiles~=25.1.0",
     "py7zr~=1.1.4",
     "rarfile~=4.5",
+    "python-calamine~=0.10.0",
 ]
 
 [project.urls]
