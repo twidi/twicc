@@ -28,6 +28,7 @@ import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import ActivitySparkline from '../activity/ActivitySparkline.vue'
 import CostDisplay from '../ui/CostDisplay.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
+import NewSessionButton from './NewSessionButton.vue'
 
 const props = defineProps({
     project: {
@@ -102,6 +103,7 @@ function handleMenuSelect(event) {
                 <CodeCommentsIndicator :project-ids="[project.id]" />
                 <AggregatedProcessIndicator :project-ids="[project.id]" size="small" />
                 <wa-tag v-if="project.archived" variant="neutral" size="small" class="archived-tag">{{ $t('common.status.archived') }}</wa-tag>
+                <NewSessionButton v-if="!project.archived" :project-id="project.id" />
                 <div v-if="!isProjectless" class="project-menu" @click.stop>
                     <wa-dropdown
                         placement="bottom-end"

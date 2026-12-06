@@ -17,6 +17,7 @@ import { formatDate } from '../../utils/date'
 import { SESSION_TIME_FORMAT } from '../../constants'
 import { aggregateWeeklyActivity } from '../../utils/activityAggregation'
 import ProjectBadge from '../project/ProjectBadge.vue'
+import NewSessionButton from '../project/NewSessionButton.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import CostDisplay from '../ui/CostDisplay.vue'
@@ -156,12 +157,14 @@ function handleMenuSelect(event) {
                 </div>
             </div>
             <div v-if="listableProjectIds.length" class="workspace-projects">
-                <ProjectBadge
-                    v-for="pid in listableProjectIds"
-                    :key="pid"
-                    :project-id="pid"
-                    class="workspace-project-badge"
-                />
+                <span v-for="pid in listableProjectIds" :key="pid" class="workspace-project">
+                    <ProjectBadge :project-id="pid" class="workspace-project-badge" />
+                    <NewSessionButton
+                        v-if="!dataStore.getProject(pid)?.archived"
+                        :project-id="pid"
+                        :workspace-id="workspace.id"
+                    />
+                </span>
             </div>
             <div v-else class="workspace-empty">
                 {{ $t('workspace.card.noVisibleProjects') }}
@@ -275,6 +278,13 @@ function handleMenuSelect(event) {
     flex-wrap: wrap;
     gap: var(--wa-space-xs) var(--wa-space-m);
     font-size: var(--wa-font-size-s);
+}
+
+.workspace-project {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+    min-width: 0;
 }
 
 .workspace-project-badge {

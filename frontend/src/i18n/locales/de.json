@@ -1543,6 +1543,8 @@
     "project.card.activityTooltip": "Projektaktivität (Nachrichtendurchgänge pro Woche)",
     "project.card.costTooltip": "Gesamtkosten des Projekts",
     "project.card.menuLabel": "Projektmenü",
+    "project.card.newSession": "Neue Sitzung",
+    "project.card.newSessionTooltip": "Neue Sitzung in diesem Projekt starten",
     "project.card.sessionCountTooltip": "Anzahl der Sitzungen",
     "project.edit.agentSettingsTab": "Agent-Einstellungen",
     "project.edit.browserUrls.hint": "Gespeicherte URLs für den Browser-Tab der Sitzung; die ausgewählte ist der Standard für Home. Leere Liste = erben – die URLs des übergeordneten Projekts (bei einem Worktree), dann die eines enthaltenden Arbeitsbereichs.",

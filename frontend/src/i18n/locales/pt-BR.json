@@ -1543,6 +1543,8 @@
     "project.card.activityTooltip": "Atividade do projeto (turnos de mensagens por semana)",
     "project.card.costTooltip": "Custo total do projeto",
     "project.card.menuLabel": "Menu do projeto",
+    "project.card.newSession": "Nova sessão",
+    "project.card.newSessionTooltip": "Iniciar uma nova sessão neste projeto",
     "project.card.sessionCountTooltip": "Número de sessões",
     "project.edit.agentSettingsTab": "Configurações do agente",
     "project.edit.browserUrls.hint": "URLs salvas para a aba Navegador da sessão; a selecionada é a página inicial padrão. Lista vazia = herdar do projeto pai (para worktrees), depois de um espaço de trabalho que o contenha.",

@@ -1543,6 +1543,8 @@
     "project.card.activityTooltip": "Activité du projet (tours de messages par semaine)",
     "project.card.costTooltip": "Coût total du projet",
     "project.card.menuLabel": "Menu du projet",
+    "project.card.newSession": "Nouvelle session",
+    "project.card.newSessionTooltip": "Démarrer une nouvelle session dans ce projet",
     "project.card.sessionCountTooltip": "Nombre de sessions",
     "project.edit.agentSettingsTab": "Paramètres d'agent",
     "project.edit.browserUrls.hint": "URL enregistrées pour l'onglet Navigateur de la session ; celle qui est sélectionnée est l'accueil par défaut. Liste vide = hérité : les URL du projet parent (pour un worktree), puis celles d'un espace de travail qui le contient.",

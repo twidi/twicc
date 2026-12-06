@@ -1543,6 +1543,8 @@
     "project.card.activityTooltip": "Project activity (message turns per week)",
     "project.card.costTooltip": "Total project cost",
     "project.card.menuLabel": "Project menu",
+    "project.card.newSession": "New Session",
+    "project.card.newSessionTooltip": "Start a new session in this project",
     "project.card.sessionCountTooltip": "Number of sessions",
     "project.edit.agentSettingsTab": "Agent settings",
     "project.edit.browserUrls.hint": "URLs saved for the session Browser tab; the selected one is the Home default. Empty list = inherit — the parent project's URLs (for a worktree), then a containing workspace's.",
