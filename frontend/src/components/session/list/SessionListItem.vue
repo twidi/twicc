@@ -1056,7 +1056,7 @@ function handleMenuSelect(event) {
                 <AppTooltip deferred :hoist="!!idPrefix" :for="rowId('session-mtime')">{{ useRelativeTime ? $t('session.list.activityAt', { date: formatDate(session.mtime, { smart: true }) }) : $t('session.stats.activity.tooltip') }}</AppTooltip>
             </div>
         </wa-button>
-        <AppTooltip deferred :hoist="!!idPrefix" v-if="showTitleTooltip" :for="rowId('session-button')" placement="right">{{ session.title || session.id }}</AppTooltip>
+        <AppTooltip deferred :hoist="!!idPrefix" v-if="showTitleTooltip" :for="rowId('session-button')" placement="right">{{ getSessionDisplayName(session) }}</AppTooltip>
         <!-- Session dropdown menu (outside button to avoid nesting issues), mounted on first use -->
         <LazyRowMenu
             v-if="showMenu"
