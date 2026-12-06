@@ -67,12 +67,15 @@ function iconUrl(node) {
     <div class="copy-preview">
         <div v-if="conflicts.length" class="copy-conflicts">
             <span>{{ $t('session.move.copy.conflicts', { count: conflicts.length }, conflicts.length) }}</span>
-            <wa-button size="small" appearance="plain" type="button" @click="emit('select-all')">
-                {{ $t('session.move.copy.selectAll') }}
-            </wa-button>
-            <wa-button size="small" appearance="plain" type="button" @click="emit('deselect-all')">
-                {{ $t('session.move.copy.deselectAll') }}
-            </wa-button>
+            <!-- One group: the two buttons wrap together, never one per line. -->
+            <span class="copy-conflicts-actions">
+                <wa-button size="small" appearance="plain" type="button" @click="emit('select-all')">
+                    {{ $t('session.move.copy.selectAll') }}
+                </wa-button>
+                <wa-button size="small" appearance="plain" type="button" @click="emit('deselect-all')">
+                    {{ $t('session.move.copy.deselectAll') }}
+                </wa-button>
+            </span>
         </div>
         <div v-if="rows.length" class="copy-tree" role="tree" :aria-label="$t('session.move.copy.tree')">
             <div
@@ -126,6 +129,12 @@ function iconUrl(node) {
     flex-wrap: wrap;
     gap: var(--wa-space-2xs) var(--wa-space-s);
     font-size: var(--wa-font-size-s);
+}
+
+.copy-conflicts-actions {
+    display: inline-flex;
+    gap: var(--wa-space-2xs);
+    white-space: nowrap;
 }
 
 .copy-tree {

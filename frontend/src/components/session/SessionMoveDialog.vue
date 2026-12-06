@@ -251,7 +251,8 @@ function submit() {
                     <p v-if="repair">{{ $t('session.move.policy') }}</p>
                 </template>
             </div>
-            <wa-callout v-if="move.trustNotice" variant="warning">
+            <!-- Entering a trusted project is information; the other notices ask for a decision. -->
+            <wa-callout v-if="move.trustNotice" :variant="move.trustNotice === 'enterTrusted' ? 'brand' : 'warning'">
                 {{ $t(`session.move.${move.trustNotice}`) }}
             </wa-callout>
             <ProjectTrustFields

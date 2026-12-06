@@ -373,10 +373,20 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         fetchCopyPreview()
     }
     const showTrustFields = computed(() => !!state.preview?.allows_edit && !state.challenge?.challenge_id)
+    // The destination's trust once the move applies: the trust fields' choice when
+    // they show, else its current trust.
+    const destinationTrusted = computed(() => {
+        const preview = state.preview
+        if (!preview) return false
+        if (!showTrustFields.value) return preview.destination_trust.state === true
+        return state.choice === 'inherit' ? preview.inherited_trust.state === true : state.choice === 'trusted'
+    })
+    // Follows the trust fields: a notice about an untrusted destination goes away
+    // once the choice gives it trust.
     const trustNotice = computed(() => {
         const preview = state.preview
         if (!preview) return null
-        if (preview.destination_trust.state === true) return preview.source_trust.state === true ? null : 'enterTrusted'
+        if (destinationTrusted.value) return preview.source_trust.state === true ? null : 'enterTrusted'
         if (!showTrustFields.value) return null
         return preview.provider === 'claude_code' ? 'requiresTrust' : 'leaveTrusted'
     })
@@ -386,9 +396,7 @@ export function useSessionMove({ send, storage, onSuccess, onHeld, onSource, onR
         const preview = state.preview
         if (state.phase !== 'ready' || !preview || !isEligible(state.destination)) return false
         if (state.copy.enabled && (state.copy.loading || state.copy.error)) return false
-        if (preview.provider !== 'claude_code') return true
-        if (!showTrustFields.value) return preview.destination_trust.state === true
-        return state.choice === 'inherit' ? preview.inherited_trust.state === true : state.choice === 'trusted'
+        return preview.provider !== 'claude_code' || destinationTrusted.value
     })
     function submit() {
         if (!canSubmit.value) return

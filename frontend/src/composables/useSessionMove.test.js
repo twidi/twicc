@@ -60,6 +60,7 @@ for (const provider of ['claude_code', 'codex']) {
                 const requiresEdit = provider === 'claude_code' && destination !== true
                 assert.equal(move.canSubmit, !requiresEdit)
                 if (requiresEdit) move.state.choice = 'trusted'
+                if (requiresEdit) assert.equal(move.trustNotice, source === true ? null : 'enterTrusted')
                 assert.equal(move.canSubmit, true)
                 move.submit()
                 const frame = sent.at(-1)
@@ -74,6 +75,20 @@ for (const provider of ['claude_code', 'codex']) {
         }
     }
 }
+
+test('the trust notice follows the trust fields choice', () => {
+    const { move, targets, preview } = setup()
+    targets()
+    preview({ provider: 'codex', source_trust: { state: true }, destination_trust: { state: false },
+        inherited_trust: { state: true }, trusted: false, allows_edit: true })
+    assert.equal(move.trustNotice, 'leaveTrusted')
+    move.state.choice = 'trusted'
+    assert.equal(move.trustNotice, null)
+    move.state.choice = 'inherit'
+    assert.equal(move.trustNotice, null)
+    move.state.choice = 'untrusted'
+    assert.equal(move.trustNotice, 'leaveTrusted')
+})
 
 test('selection replaces a stale preview and cancel sends no trust edit', () => {
     const { move, targets, sent, reply } = setup()
