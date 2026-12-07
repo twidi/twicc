@@ -239,11 +239,11 @@ onBeforeUnmount(() => {
                 :autofocus="false"
                 stay-on-cancel
                 keep-draft-action
+                :collapsible="false"
                 class="composer-module-input"
                 @needs-title="onNeedsTitle"
                 @sent="onSent"
                 @keep-draft="onKeepDraft"
-                @request-collapse="composerRef?.collapse()"
                 @request-expand="composerRef?.expand()"
             />
         </div>
@@ -254,10 +254,18 @@ onBeforeUnmount(() => {
 /* The module takes the span the user chose; the card stays at a readable
    width, centered in it. Its look is the home cards' one (block-card colours,
    wa-card border and radius), as HomeProjectTreeGroup. */
+/* The module's width decides the card's padding (below). */
+.composer-module {
+    container: composer-module / inline-size;
+}
+
+/* `--composer-module-padding`: the space between the card's edges and its content, the same on every side (the
+   sentence's top, the input's sides and bottom). It grows with the module: more room around a wide composer. */
 .composer-module-card {
+    --composer-module-padding: var(--wa-space-s);
     max-width: 50rem;
     margin-inline: auto;
-    padding-top: var(--wa-space-s);
+    padding-top: var(--composer-module-padding);
     background-color: var(--block-card-bg);
     border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);
     border-radius: var(--wa-panel-border-radius);
@@ -265,12 +273,23 @@ onBeforeUnmount(() => {
 
 /* The project and the drafts, aligned with the textarea (the composer's own
    inline padding). */
+/* One line of text high, with or without the drafts button (as high as the line, below): the gap to the input
+   never changes. Its content lines up with the inside of the text area's border: the text at the left, the
+   drafts caret at the right (see below). When the sentence and the drafts button do not fit on one line (a long
+   project or worktree name), the button goes to a line of its own, still at the right. */
 .composer-module-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--wa-space-s);
-    padding-inline: var(--wa-space-s);
+    column-gap: var(--wa-space-s);
+    row-gap: var(--wa-space-2xs);
+    min-height: 1lh;
+    /* The gap above is measured to the top of the capitals, as the card's other gaps to their content: the line's
+       room above its capitals ((1lh - 1cap) / 2) is taken back. */
+    margin-top: calc((1cap - 1lh) / 2);
+    /* The gap to the input grows with the card's padding, by as much (none at the smallest padding). */
+    margin-bottom: calc(var(--composer-module-padding) - var(--wa-space-s));
+    padding-inline: calc(var(--composer-module-padding) + var(--wa-form-control-border-width));
 }
 
 /* "New session in" then the project, as a link: no button look. */
@@ -281,6 +300,7 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: var(--wa-space-xs);
     min-width: 0;
+    max-width: 100%;
     white-space: nowrap;
 }
 
@@ -291,15 +311,17 @@ onBeforeUnmount(() => {
     gap: var(--wa-space-xs);
 }
 
-.composer-module-project {
-    min-width: 0;
-}
-
+/* A native button shown as a link. Web Awesome's native styles give every <button> the form-control height
+   (styles/native.css): the link is as high as its text. */
 .composer-module-project-trigger {
     display: inline-flex;
     align-items: center;
     gap: var(--wa-space-3xs);
+    /* It can get narrower than its names (its dropdown has no box: it is the sentence's flex item): the
+       names end with an ellipsis. */
+    min-width: 0;
     max-width: 100%;
+    height: auto;
     padding: 0;
     border: none;
     background: none;
@@ -326,14 +348,44 @@ onBeforeUnmount(() => {
     font-size: 0.75em;
 }
 
-.composer-module-drafts {
+/* The drafts button (its dropdown has no box: the button is the row's flex item): at the right, on the
+   sentence's line or on its own. Its caret ends at the row's edge. The button's padding and border (styles of
+   wa-button: `--wa-form-control-padding-inline`, `--wa-border-width-s`) go past the edge, its hover background
+   with them. */
+.composer-module-drafts wa-button {
     flex: none;
+    margin-inline-start: auto;
+    margin-inline-end: calc(-1 * (var(--wa-form-control-padding-inline) + var(--wa-border-width-s)));
+}
+
+/* The drafts button: as high as the line (the project link's height), not the form-control height. */
+.composer-module-drafts wa-button::part(base) {
+    height: auto;
+    min-height: 0;
+    padding-block: 0;
+    line-height: inherit;
 }
 
 /* The card gives the background and the radius. */
 .composer-module-input {
     background: transparent;
     border-radius: inherit;
+}
+@container composer-module (width >= 32rem) {
+    .composer-module-card {
+        --composer-module-padding: var(--wa-space-m);
+    }
+}
+@container composer-module (width >= 44rem) {
+    .composer-module-card {
+        --composer-module-padding: var(--wa-space-l);
+    }
+}
+
+/* The input's sides and bottom: the card's padding (its top keeps the room of the focus ring). */
+.composer-module-card .composer-module-input {
+    padding-inline: var(--composer-module-padding);
+    padding-bottom: var(--composer-module-padding);
 }
 
 .composer-draft {

@@ -202,7 +202,7 @@ test('4. the composer: the isTall observer returns early while its root animates
     )
     assert.ok(!script.includes('new ResizeObserver(recomputeIsTall)'), 'no unguarded observer left')
     assert.ok(script.includes("window.addEventListener('resize', recomputeIsTall)"), 'the window listener stays unguarded')
-    assert.match(script, /function recomputeIsTall\(\) \{ if \(collapsed\.value \|\| !rootRef\.value\) return/, 'recomputeIsTall itself unguarded')
+    assert.match(script, /function recomputeIsTall\(\) \{ if \(!props\.collapsible \|\| collapsed\.value \|\| !rootRef\.value\) return/, 'recomputeIsTall itself unguarded')
 })
 
 test('4b. the composer: beforeMeasure sizes the textarea, then forces the container query to re-evaluate (§9.1)', () => {

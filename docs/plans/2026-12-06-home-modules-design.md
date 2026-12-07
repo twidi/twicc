@@ -135,6 +135,17 @@ project (`<i18n-t>`: each language places the link). The link reads as a
 link, not a button, and opens the picker. The card is at most 50rem wide,
 centered in the module.
 
+- The sentence and the "Drafts" button are one line of text high. The button
+  goes to a line of its own, still at the right, when both do not fit (a long
+  project or worktree name). They line up with the inside of the text area's
+  border.
+- One padding on every side of the card (`--composer-module-padding`, measured
+  to the top of the capitals above the sentence): `s`, `m` from a 32rem wide
+  module, `l` from 44rem. The gap between the sentence and the input grows by
+  as much.
+- No collapse button: `MessageInput` `collapsible` is false (no conversation to
+  free room for).
+
 The module shows one draft, its slot:
 
 - Empty slot: a virtual draft (`createDraftSession(…, { virtual: true })`). It

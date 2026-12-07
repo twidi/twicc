@@ -121,6 +121,13 @@ const props = defineProps({
         type: Boolean,
         default: true
     },
+    // The composer can collapse to a one-line bar (see "Collapse-to-a-single-line"
+    // below). False where there is no conversation to free room for (the home
+    // composer module): no collapse button, no collapse request.
+    collapsible: {
+        type: Boolean,
+        default: true
+    },
     // Cancel on a draft deletes it and emits `cancelled`, without leaving the
     // page (the home composer module). Default: back to the project or the
     // "All projects" page.
@@ -870,6 +877,7 @@ function requestExpandAndFocus() {
     requestFocus()
 }
 function onCollapseRequest() {
+    if (!props.collapsible) return
     emit('request-collapse')
 }
 
@@ -890,7 +898,7 @@ watch(collapsed, (nowCollapsed) => {
 // always exposes its restore button, and observing the collapsed height here
 // would just oscillate the flag.
 function recomputeIsTall() {
-    if (collapsed.value || !rootRef.value) return
+    if (!props.collapsible || collapsed.value || !rootRef.value) return
     const viewportHeight = window.visualViewport?.height ?? window.innerHeight
     isTall.value = rootRef.value.offsetHeight > viewportHeight * COLLAPSE_THRESHOLD_RATIO
 }
@@ -922,6 +930,18 @@ const { animating } = useFooterBlockMotion({
 
 onMounted(() => {
     if (!rootRef.value) return
+    if (props.collapsible) observeComposerHeight()
+    // Any "focus the message input" action (Alt+Shift+M, command palette, tab
+    // nav) routes through focusChat.js, which asks us to expand first when
+    // collapsed — a hidden textarea can't take focus. expand() re-shows and
+    // focuses it. The command palette also drives collapse/expand directly.
+    rootRef.value.addEventListener('twicc:expand-composer', requestExpandAndFocus)
+    rootRef.value.addEventListener('twicc:collapse-composer', onCollapseRequest)
+})
+
+// Whether the composer is tall enough to offer the collapse button: only for a
+// collapsible composer.
+function observeComposerHeight() {
     if (typeof ResizeObserver !== 'undefined') {
         // Skipped while the root's height animates: every frame would flip the floating
         // collapse button on and off.
@@ -935,13 +955,7 @@ onMounted(() => {
     // (incl. the mobile keyboard) can flip it without any composer size change.
     window.addEventListener('resize', recomputeIsTall)
     window.visualViewport?.addEventListener('resize', recomputeIsTall)
-    // Any "focus the message input" action (Alt+Shift+M, command palette, tab
-    // nav) routes through focusChat.js, which asks us to expand first when
-    // collapsed — a hidden textarea can't take focus. expand() re-shows and
-    // focuses it. The command palette also drives collapse/expand directly.
-    rootRef.value.addEventListener('twicc:expand-composer', requestExpandAndFocus)
-    rootRef.value.addEventListener('twicc:collapse-composer', onCollapseRequest)
-})
+}
 
 onBeforeUnmount(() => {
     collapseResizeObserver?.disconnect()
