@@ -10,7 +10,7 @@ import HomeModuleHeader from '../HomeModuleHeader.vue'
 
 <template>
     <div class="statistics-module">
-        <HomeModuleHeader :label="$t('home.modules.statistics.label')" :to="{ name: 'projects-stats' }">
+        <HomeModuleHeader :label="$t('home.modules.statistics.label')" :to="{ name: 'projects-stats' }" controls>
             <ActivityPeriodSelect />
         </HomeModuleHeader>
         <ContributionGraphs :project-id="ALL_PROJECTS_ID" :show-period-select="false" />

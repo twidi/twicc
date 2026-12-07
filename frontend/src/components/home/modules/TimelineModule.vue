@@ -27,6 +27,12 @@ const openTimeline = () => navigateTimelineScope('all-projects')
 </template>
 
 <style scoped>
+/* The list starts with a day separator, whose own top margin is the gap to the title (the gap of the other
+   modules): the header adds none, from the bottom of its title's capitals (see HomeModuleHeader). */
+.timeline-module > .home-module-header {
+    margin-bottom: calc((1cap - 1lh) / 2);
+}
+
 .timeline-module-panel {
     height: 600px;
     display: flex;

@@ -7,6 +7,11 @@
 // router cannot express, e.g. a scope's Timeline whatever its remembered tab),
 // else pushes `to`; a modified or middle click keeps the browser's behavior
 // (a new tab on the link's href).
+//
+// The gap to the module's content is measured from the bottom of the title's
+// capitals: the action buttons overflow the title's line. With `controls` (the
+// actions hold a control, e.g. the statistics' period switch), the gap is
+// measured from the header's box instead: the control keeps its full height.
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -16,6 +21,8 @@ const props = defineProps({
     to: { type: [Object, String], default: null },
     /** Run on a plain click instead of pushing `to`. */
     navigate: { type: Function, default: null },
+    /** The actions hold a control (a switch): the gap is measured from the header's box. */
+    controls: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -30,11 +37,11 @@ function onClick(event) {
 </script>
 
 <template>
-    <div class="home-module-header">
+    <div class="home-module-header" :class="{ 'home-module-header--controls': controls }">
         <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
-            {{ label }}<wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
+            <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
         </a>
-        <span v-else class="home-module-header-label">{{ label }}</span>
+        <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
         <div class="home-module-header-actions"><slot /></div>
     </div>
 </template>
@@ -46,17 +53,33 @@ function onClick(event) {
     align-items: center;
     justify-content: space-between;
     column-gap: var(--wa-space-m);
-    margin-bottom: var(--wa-space-xs);
+    /* Room for the actions' overflow (below) when they wrap to a line of their own. */
+    row-gap: var(--wa-space-2xs);
+    /* One line of text high (the actions are too, below): the title's capitals sit in its middle. */
+    min-height: 1lh;
+    /* The gap between the title and the module's content, measured from the bottom of the title's
+       capitals (an uppercase title: nothing goes below them): the gap between the tiles and between the
+       statistics cards. The capitals end (1lh - 1cap) / 2 above the header's bottom. */
+    margin-bottom: calc(var(--wa-space-s) - (1lh - 1cap) / 2);
     font-size: var(--wa-font-size-s);
     font-weight: 600;
     color: var(--wa-color-text-quiet);
-    padding: var(--wa-space-xs) 0;
+    padding-block-start: var(--wa-space-xs);
 }
 
 .home-module-header-label {
+    display: inline-flex;
+    align-items: center;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--wa-color-text-normal);
+}
+
+/* The title's text, trimmed to its capitals (cap height to baseline): it is centred on them, and the
+   gap to the content (above) is measured from them. */
+.home-module-header-text {
+    display: block;
+    text-box: trim-both cap alphabetic;
 }
 
 /* The link looks like the plain label: no color change, no underline. */
@@ -76,11 +99,23 @@ function onClick(event) {
     font-size: 0.9em;
 }
 
-/* Always at the right, also on a line of its own when the header wraps (a narrow module). */
+/* Always at the right, also on a line of its own when the header wraps (a narrow module). One line of
+   text high: the buttons keep their size (easy to tap) but overflow it, above and below, so the header
+   is as high as its title and the gap to the content is measured from the title. */
 .home-module-header-actions {
     margin-inline-start: auto;
     display: flex;
     align-items: center;
     gap: var(--wa-space-xs);
+    height: 1lh;
+}
+
+/* A control in the actions (a switch): it keeps its full height, and the gap to the content is the
+   normal one (between the tiles, between the statistics cards), from the header's box. */
+.home-module-header--controls {
+    margin-bottom: var(--wa-space-s);
+}
+.home-module-header--controls .home-module-header-actions {
+    height: auto;
 }
 </style>
