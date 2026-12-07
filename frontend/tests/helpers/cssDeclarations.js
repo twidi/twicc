@@ -13,20 +13,22 @@ export function declarationsOf(source, selector) {
 
 /**
  * The pixels (16px root) of a length declaration: `px`, `rem`, `var(--x)` resolved from `vars` (a name -> value
- * map), and `calc()` arithmetic on them. A border shorthand counts its first token (the width).
+ * map), and `calc()` arithmetic on them. A border shorthand counts its first token (the width), also when it comes
+ * from a variable that holds the whole shorthand.
  *
  * @param {string} value
  * @param {Map<string, string>} vars
  * @returns {number}
  */
 export function cssPixels(value, vars) {
-    let text = value.trim().split(/\s+(?![^(]*\))/)[0]
+    const firstToken = (text) => text.trim().split(/\s+(?![^(]*\))/)[0]
+    let text = firstToken(value)
     for (let depth = 0; /var\(/.test(text); depth++) {
         assert.ok(depth < 10, `var() loop in ${value}`)
-        text = text.replace(/var\((--[\w-]+)\)/g, (_, name) => {
+        text = firstToken(text.replace(/var\((--[\w-]+)\)/g, (_, name) => {
             assert.ok(vars.has(name), `unknown ${name} in ${value}`)
             return vars.get(name)
-        })
+        }))
     }
     const expression = text.replace(/calc/g, '').replace(/(\d*\.?\d+)(rem|px)\b/g, (_, n, unit) => String(Number(n) * (unit === 'rem' ? 16 : 1)))
     assert.match(expression, /^[\d.\s+\-*/()]+$/, `not a length: ${value}`)

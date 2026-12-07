@@ -635,21 +635,25 @@ test('a session row is a part of its block card: the head opens it, the last row
     assert.equal(byClass(card, 'timeline-event-line').length, 1)
 })
 
-test('the block card CSS: the shared block-card look, drawn in parts across the rows, without a state border', () => {
+test('the block card CSS: the look of an outlined wa-card, drawn in parts across the rows, without a state border', () => {
     const row = readFileSync(new URL('./TimelineEventRow.vue', import.meta.url), 'utf8')
     const style = row.slice(row.indexOf('<style'))
+    // The tokens of an outlined wa-card (the home's cards): its surface, its panel border and radius. The surface is
+    // the opaque one: inside a tab panel (.panel-card) the surface token is transparent.
+    assert.equal(declarationsOf(style, '.timeline-row').get('--timeline-card-border'),
+        'var(--wa-panel-border-width) var(--wa-panel-border-style) var(--wa-color-surface-border)')
     const card = declarationsOf(style, '.timeline-row--block .timeline-row-card')
-    assert.equal(card.get('background'), 'var(--block-card-bg)')
-    assert.equal(card.get('border-inline'), '1px solid var(--block-card-border)')
+    assert.equal(card.get('background'), 'var(--surface-solid)')
+    assert.equal(card.get('border-inline'), 'var(--timeline-card-border)')
     assert.equal(card.get('padding-inline'), 'var(--timeline-card-padding)')
     const head = declarationsOf(style, '.timeline-row--head .timeline-row-card')
-    assert.equal(head.get('border-block-start'), '1px solid var(--block-card-border)')
-    assert.equal(head.get('border-start-start-radius'), 'var(--wa-border-radius-m)')
-    assert.equal(head.get('border-start-end-radius'), 'var(--wa-border-radius-m)')
+    assert.equal(head.get('border-block-start'), 'var(--timeline-card-border)')
+    assert.equal(head.get('border-start-start-radius'), 'var(--wa-panel-border-radius)')
+    assert.equal(head.get('border-start-end-radius'), 'var(--wa-panel-border-radius)')
     const last = declarationsOf(style, '.timeline-row--last .timeline-row-card')
-    assert.equal(last.get('border-block-end'), '1px solid var(--block-card-border)')
-    assert.equal(last.get('border-end-start-radius'), 'var(--wa-border-radius-m)')
-    assert.equal(last.get('border-end-end-radius'), 'var(--wa-border-radius-m)')
+    assert.equal(last.get('border-block-end'), 'var(--timeline-card-border)')
+    assert.equal(last.get('border-end-start-radius'), 'var(--wa-panel-border-radius)')
+    assert.equal(last.get('border-end-end-radius'), 'var(--wa-panel-border-radius)')
     // The gap between two blocks is outside the cards, in the rows the scroller measures, half above the head and half
     // below the end: an instance line (or a day separator) between two blocks has the same space above and below it.
     assert.equal(declarationsOf(style, '.timeline-row--head').get('padding-block-start'), 'calc(var(--timeline-block-gap) / 2)')
@@ -661,10 +665,10 @@ test('the block card CSS: the shared block-card look, drawn in parts across the 
     // The Orchestration cards carry their state in a thick left border; a session block has no state to show.
     assert.ok(!/border-left|border-inline-start:\s*[2-9]/.test(style))
     // An instance row is no card, but its content lines up with the content of the cards.
-    assert.equal(declarationsOf(style, '.timeline-row--instance .timeline-row-card').get('padding-inline'), 'calc(var(--timeline-card-padding) + 1px)')
+    assert.equal(declarationsOf(style, '.timeline-row--instance .timeline-row-card').get('padding-inline'), 'calc(var(--timeline-card-padding) + var(--wa-panel-border-width))')
 })
 
-test('the block-card look is declared once and the Orchestration cards read it', () => {
+test('the block-card look of the Orchestration cards is declared once', () => {
     const surfaces = readFileSync(new URL('../../styles/surfaces.css', import.meta.url), 'utf8')
     const dark = surfaces.slice(surfaces.indexOf('.wa-dark {'))
     const light = surfaces.slice(0, surfaces.indexOf('.wa-dark {'))

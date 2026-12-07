@@ -12,8 +12,8 @@ const { t } = useI18n()
 // under the start of the title. The time is a fixed right column; long text wraps in its own column.
 // The header shows current archived, muted and pinned state. Event lines keep their historical meaning.
 //
-// A session block is a card with the look of the Orchestration tab's agent cards (the block-card tokens of
-// styles/surfaces.css), without their state border. The scroller renders one item per event row, so each
+// A session block is a card with the look of the home's cards (an outlined wa-card: its surface, border and radius
+// tokens), without their shadow. The scroller renders one item per event row, so each
 // row draws its part of the card: the head row its top, every row its sides, the last row its bottom. The gap
 // between two blocks is split, outside the card: half above the head row, half below the last row. An instance
 // row is no card: it is a plain line between the blocks. A project row (a project, no session: a peer message row) is
@@ -247,7 +247,9 @@ function toggleSession() {
     /* The indent of the event lines under the title: less than the title's own (provider icon + gap), so the icons of
        the events sit closer to the card edge. */
     --timeline-event-indent: 1rem;
-    /* The block card: its distance to the panel edges, its inner padding, the gap between two blocks. */
+    /* The block card: its distance to the panel edges, its inner padding, the gap between two blocks. Its border is
+       the one of an outlined wa-card (the home's cards). */
+    --timeline-card-border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--wa-color-surface-border);
     --timeline-card-inset: var(--wa-space-m);
     --timeline-card-padding: var(--wa-space-s);
     --timeline-block-gap: var(--wa-space-m);
@@ -265,34 +267,35 @@ function toggleSession() {
     padding-block-end: calc(var(--timeline-block-gap) / 2);
 }
 
-/* The sides of the card, on every row of the block. The Orchestration cards' shadow (dark mode) is left out: a
-   shadow drawn row by row would show a seam at every row boundary. */
+/* The sides of the card, on every row of the block: the background, border and radius of an outlined wa-card (the
+   home's project, workspace and statistics cards). The background is the opaque page surface (--surface-solid): in
+   the tab panels the surface token itself is transparent (.panel-card). Its shadow is left out: a shadow drawn row
+   by row would show a seam at every row boundary. */
 .timeline-row--block .timeline-row-card {
     padding-inline: var(--timeline-card-padding);
-    background: var(--block-card-bg);
-    border-inline: 1px solid var(--block-card-border);
+    background: var(--surface-solid);
+    border-inline: var(--timeline-card-border);
 }
 
-/* The top of the card, on the head row (the Orchestration card's top padding). */
+/* The top of the card, on the head row. */
 .timeline-row--head .timeline-row-card {
     padding-block-start: var(--wa-space-xs);
-    border-block-start: 1px solid var(--block-card-border);
-    border-start-start-radius: var(--wa-border-radius-m);
-    border-start-end-radius: var(--wa-border-radius-m);
+    border-block-start: var(--timeline-card-border);
+    border-start-start-radius: var(--wa-panel-border-radius);
+    border-start-end-radius: var(--wa-panel-border-radius);
 }
 
-/* The bottom of the card, on the last row. With the event line's own padding it matches the Orchestration
-   card's bottom padding. */
+/* The bottom of the card, on the last row. With the event line's own padding it matches the top. */
 .timeline-row--last .timeline-row-card {
     padding-block-end: var(--wa-space-xs);
-    border-block-end: 1px solid var(--block-card-border);
-    border-end-start-radius: var(--wa-border-radius-m);
-    border-end-end-radius: var(--wa-border-radius-m);
+    border-block-end: var(--timeline-card-border);
+    border-end-start-radius: var(--wa-panel-border-radius);
+    border-end-end-radius: var(--wa-panel-border-radius);
 }
 
 /* No card, but the same content edges as the cards (padding and border): the time column stays one column. */
 .timeline-row--instance .timeline-row-card {
-    padding-inline: calc(var(--timeline-card-padding) + 1px);
+    padding-inline: calc(var(--timeline-card-padding) + var(--wa-panel-border-width));
 }
 
 /* The turn rail (rows.js `rail`): a vertical line through the icons of the events of a turn. Each row draws its two

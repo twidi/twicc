@@ -283,10 +283,12 @@ test('a block head starts from a taller estimate (header line, top of the card);
 
 test('the block head and block end estimates are the sizes the row CSS declares', () => {
     // Read from the rules of TimelineEventRow.vue, so a CSS change that leaves an estimate behind fails here. The Web
-    // Awesome space tokens are the default theme's (themes/default.css, --wa-space-scale: 1).
+    // Awesome space and panel border tokens are the default theme's (themes/default.css, --wa-space-scale: 1,
+    // --wa-panel-border-width: --wa-border-width-s).
     const row = readFileSync(new URL('../../components/timeline/TimelineEventRow.vue', import.meta.url), 'utf8')
     const style = row.slice(row.indexOf('<style'))
-    const vars = new Map([['--wa-space-2xs', '0.25rem'], ['--wa-space-xs', '0.5rem'], ['--wa-space-s', '0.75rem'], ['--wa-space-m', '1rem']])
+    const vars = new Map([['--wa-space-2xs', '0.25rem'], ['--wa-space-xs', '0.5rem'], ['--wa-space-s', '0.75rem'], ['--wa-space-m', '1rem'],
+        ['--wa-panel-border-width', '1px']])
     for (const [name, value] of declarationsOf(style, '.timeline-row')) if (name.startsWith('--')) vars.set(name, value)
     const px = (selector, property) => {
         const value = declarationsOf(style, selector).get(property)

@@ -66,9 +66,10 @@
         0 2px 4px oklch(0.2 0.02 275 / 0.08),
         0 14px 18px -14px oklch(0.2 0.02 275 / 0.28);
 
-    /* The block cards inside a panel: the Orchestration tab's node cards and summary tiles, the Timeline's
-       session blocks. One look, declared once, so they cannot drift. Light: the translucent raised surface
-       and the surface border, no shadow. */
+    /* The block cards inside a panel: the Orchestration tab's node cards and summary tiles, the bands of
+       session events in the chat. One look, declared once, so they cannot drift. Light: the translucent
+       raised surface and the surface border, no shadow. (The Timeline's session blocks take the look of
+       the home's cards instead: an outlined wa-card.) */
     --block-card-bg: color-mix(in oklab, var(--wa-color-surface-raised) 55%, transparent);
     --block-card-border: var(--wa-color-surface-border);
     --block-card-shadow: 0 0 transparent;

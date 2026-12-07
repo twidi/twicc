@@ -98,7 +98,7 @@ async function focusMessageLabel() {
     padding-block-end: var(--wa-space-xs);
 }
 
-/* The band: the block-card look of the Timeline, drawn in parts across the rows of a run. */
+/* The band: the block-card look (styles/surfaces.css), drawn in parts across the rows of a run. */
 .session-event-band {
     padding-inline: var(--wa-space-s);
     background: var(--block-card-bg);
