@@ -241,7 +241,8 @@ def test_ephemeral_error_during_a_requested_stop_is_not_logged(provider, ephemer
 def test_claude_start_options_exclude_persistence_crons_mcp_and_work_dirs(monkeypatch):
     from tests.agent_start_helpers import start_claude_agent
 
-    options, agent, patch_logging = start_claude_agent(monkeypatch, ephemeral=True)
+    # The TwiCC MCP server is on: the ephemeral run must still get none.
+    options, agent, patch_logging = start_claude_agent(monkeypatch, ephemeral=True, mcp=True)
     patch_logging.assert_not_called()
     agent._resolve_and_create_work_dirs.assert_not_awaited()
     assert "no-session-persistence" in options.extra_args

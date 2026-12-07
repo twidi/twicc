@@ -1500,6 +1500,10 @@ def _ephemeral_shell_policy(inherited: dict | None) -> dict | None:
     entries merge by pattern: send the marker entry only. Mixing the two forms in one layer is a
     Codex error, and a layer with the other form displaces the lower one: never mix them.
 
+    Limit (accepted, design 2026-12-06 §6): a legacy managed config (``managed_config.toml``, or
+    macOS MDM) ranks above the thread config, so its own ``include_only`` array replaces this one
+    and drops the marker; a managed ``filters`` or ``set`` merges and keeps it.
+
     ``inherited`` is the effective ``shell_environment_policy`` that ``config/read`` returns.
     """
     if not isinstance(inherited, dict):
