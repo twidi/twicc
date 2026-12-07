@@ -1,6 +1,11 @@
 <script setup>
 // HomeModuleHeader.vue - Section header of a home module whose component has
 // none of its own. Same look as the workspaces and projects list headers.
+// The `after-label` slot sits right after the label (a "show archived"
+// switch), the default slot holds the actions, at the right. In a narrow
+// module, the after-label content goes under the label first: the actions
+// keep the title's line.
+//
 // With `to`, the label and an arrow after it are one link to the full page of
 // the module (the Timeline or Stats tab of "All projects"), with the look of
 // the plain label. A plain click runs `navigate` when given (a navigation the
@@ -38,10 +43,13 @@ function onClick(event) {
 
 <template>
     <div class="home-module-header" :class="{ 'home-module-header--controls': controls }">
-        <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
-            <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
-        </a>
-        <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
+        <span class="home-module-header-start">
+            <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
+                <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
+            </a>
+            <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
+            <slot name="after-label" />
+        </span>
         <div class="home-module-header-actions"><slot /></div>
     </div>
 </template>
@@ -65,6 +73,16 @@ function onClick(event) {
     font-weight: 600;
     color: var(--wa-color-text-quiet);
     padding-block-start: var(--wa-space-xs);
+}
+
+.home-module-header-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--wa-space-m);
+    row-gap: var(--wa-space-2xs);
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 .home-module-header-label {

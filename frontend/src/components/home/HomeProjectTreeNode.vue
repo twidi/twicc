@@ -91,6 +91,7 @@ function handleRowClick() {
                 tabindex="0"
                 @keydown.enter="tree.select(project)"
             ><span v-if="prefix" class="tree-name-prefix">{{ prefix }}</span>{{ last }}</span>
+            <wa-icon v-if="project.archived" name="box-archive" class="tree-archived" :label="$t('common.status.archived')" :title="$t('common.status.archived')"></wa-icon>
             <CodeCommentsIndicator :project-ids="indicatorIds" />
             <AggregatedProcessIndicator :project-ids="indicatorIds" size="small" />
             <HomeProjectMenu :project-id="project.id" class="tree-menu" @menu-select="tree.menuSelect" />
@@ -206,6 +207,14 @@ function handleRowClick() {
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 600;
+}
+
+.tree-archived {
+    flex: none;
+    /* Small and faint: many projects can carry it at once. */
+    font-size: 0.7em;
+    color: var(--wa-color-text-quiet);
+    opacity: 0.6;
 }
 
 .tree-name-prefix {

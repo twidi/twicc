@@ -1,11 +1,14 @@
 <script setup>
 // Home module: the workspaces as compact tiles, with the "manage" and "new
-// workspace" buttons. Archived workspaces are left out. Each tile's menu
+// workspace" buttons. Archived workspaces are left out unless the app-wide
+// "show archived workspaces" setting is on (its switch shows in the header
+// when one exists). Each tile's menu
 // manages or archives its workspace. The workspace dialogs
 // belong to the home page: the module asks for them with the window events the
 // command palette also uses.
 import { computed, useId } from 'vue'
 import { useRouter } from 'vue-router'
+import { useSettingsStore } from '../../../stores/settings'
 import { useWorkspacesStore } from '../../../stores/workspaces'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
 import HomeWorkspaceTile from '../HomeWorkspaceTile.vue'
@@ -14,9 +17,11 @@ import AppTooltip from '../../ui/AppTooltip.vue'
 
 const router = useRouter()
 const workspacesStore = useWorkspacesStore()
+const settingsStore = useSettingsStore()
 const idPrefix = `home-workspaces-${useId()}`
 
-const workspaces = computed(() => workspacesStore.getAllWorkspaces.filter(workspace => !workspace.archived))
+const showArchived = computed(() => settingsStore.isShowArchivedWorkspaces)
+const workspaces = computed(() => workspacesStore.getAllWorkspaces.filter(workspace => showArchived.value || !workspace.archived))
 
 function handleSelect(workspace) {
     router.push({ name: 'projects-all', query: { workspace: workspace.id } })
@@ -44,7 +49,18 @@ function openCreate() {
 
 <template>
     <div>
-        <HomeModuleHeader :label="$t('common.entities.workspaces')">
+        <HomeModuleHeader :label="$t('common.entities.workspaces')" :controls="workspacesStore.hasArchivedWorkspaces">
+            <template #after-label>
+                <wa-switch
+                    v-if="workspacesStore.hasArchivedWorkspaces"
+                    size="small"
+                    class="home-show-archived"
+                    :checked="showArchived"
+                    @change="(event) => settingsStore.setShowArchivedWorkspaces(event.target.checked)"
+                >
+                    {{ $t('common.filters.showArchived') }}
+                </wa-switch>
+            </template>
             <HelpIconButton help-key="workspaces" :label="$t('help.workspaces')" />
             <wa-button :id="`${idPrefix}-manage`" variant="neutral" appearance="plain" size="small" @click="openManage">
                 <wa-icon name="gear" :label="$t('workspace.actions.manage')"></wa-icon>
@@ -69,6 +85,12 @@ function openCreate() {
 </template>
 
 <style scoped>
+/* The header's text is bold and quiet: the switch keeps the normal look. */
+.home-show-archived {
+    font-weight: normal;
+    color: var(--wa-color-text-normal);
+}
+
 .home-tile-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));

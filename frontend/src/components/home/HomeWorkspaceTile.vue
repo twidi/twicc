@@ -107,6 +107,7 @@ useHomeCardEntrance(tileRef)
                 <wa-icon name="layer-group" auto-width :style="workspace.color ? { color: workspace.color } : null"></wa-icon>
                 <span class="workspace-tile-label" :title="workspace.name">{{ workspace.name }}</span>
             </span>
+            <wa-icon v-if="workspace.archived" name="box-archive" class="home-tile-archived" :label="$t('common.status.archived')" :title="$t('common.status.archived')"></wa-icon>
             <CodeCommentsIndicator :project-ids="visibleProjectIds" />
             <AggregatedProcessIndicator :project-ids="visibleProjectIds" size="small" />
             <span class="home-tile-end" @click.stop>

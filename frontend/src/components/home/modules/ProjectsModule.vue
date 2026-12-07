@@ -1,7 +1,9 @@
 <script setup>
 // Home module: the named projects as compact tiles, then the others as a tree
 // of their folders (HomeProjectTree), with a "new project" button. Archived
-// projects are left out; the details live on each project's page. Each
+// projects are left out unless the app-wide "show archived projects" setting
+// is on (its switch shows in the header when one exists); the details live on
+// each project's page. Each
 // project's menu (tile or tree row) edits (dialog owned here, one for all) or
 // archives its project; its "New session" entry is the menu's own. The create
 // dialog belongs to the home page: the module asks for it with the window
@@ -9,6 +11,7 @@
 import { computed, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '../../../stores/data'
+import { useSettingsStore } from '../../../stores/settings'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
 import HomeProjectTile from '../HomeProjectTile.vue'
 import HomeProjectTree from '../HomeProjectTree.vue'
@@ -18,10 +21,14 @@ import ProjectEditDialog from '../../project/ProjectEditDialog.vue'
 
 const router = useRouter()
 const store = useDataStore()
+const settingsStore = useSettingsStore()
 const createButtonId = `home-projects-create-${useId()}`
 
+const showArchived = computed(() => settingsStore.isShowArchivedProjects)
+const hasArchived = computed(() => store.getListableProjects.some(project => project.archived))
+
 // getListableProjects is ordered by activity: each group keeps that order.
-const activeProjects = computed(() => store.getListableProjects.filter(project => !project.archived))
+const activeProjects = computed(() => store.getListableProjects.filter(project => showArchived.value || !project.archived))
 const namedProjects = computed(() => activeProjects.value.filter(project => project.name !== null))
 const otherProjects = computed(() => activeProjects.value.filter(project => project.name === null))
 
@@ -51,7 +58,18 @@ function handleCreate() {
 
 <template>
     <div class="projects-module">
-        <HomeModuleHeader :label="$t('common.entities.projects')">
+        <HomeModuleHeader :label="$t('common.entities.projects')" :controls="hasArchived">
+            <template #after-label>
+                <wa-switch
+                    v-if="hasArchived"
+                    size="small"
+                    class="home-show-archived"
+                    :checked="showArchived"
+                    @change="(event) => settingsStore.setShowArchivedProjects(event.target.checked)"
+                >
+                    {{ $t('common.filters.showArchived') }}
+                </wa-switch>
+            </template>
             <HelpIconButton help-key="projects" :label="$t('help.projects')" />
             <wa-button :id="createButtonId" variant="neutral" appearance="plain" size="small" @click="handleCreate">
                 <wa-icon name="plus" :label="$t('project.actions.create')"></wa-icon>
@@ -87,6 +105,12 @@ function handleCreate() {
 </template>
 
 <style scoped>
+/* The header's text is bold and quiet: the switch keeps the normal look. */
+.home-show-archived {
+    font-weight: normal;
+    color: var(--wa-color-text-normal);
+}
+
 .home-tile-grid {
     --home-tile-gap: var(--wa-space-s);
     display: grid;

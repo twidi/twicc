@@ -71,6 +71,16 @@
     font-weight: 600;
 }
 
+/* The "archived" icon after the name (shown when the archived ones are): an icon, not a tag, to
+   leave the name its room in a narrow tile. */
+.home-tile-archived {
+    flex: none;
+    /* Small and faint: many projects can carry it at once. */
+    font-size: 0.7em;
+    color: var(--wa-color-text-quiet);
+    opacity: 0.6;
+}
+
 /* The tile's buttons, pushed to the right. */
 .home-tile-end {
     display: inline-flex;
