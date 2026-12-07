@@ -40,7 +40,8 @@ defineProps({
 .day-separator-line {
     flex: 1;
     height: 0;
-    border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+    /* The dividers' colour (styles/neutral-tint.css), as wa-divider and the sidebar separators. */
+    border-top: var(--wa-border-width-s) solid var(--divider-color);
 }
 
 .day-separator-label {

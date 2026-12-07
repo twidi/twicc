@@ -34,8 +34,8 @@ test('2. the pill reads "N tool(s)" with no icon before it, keeps the code-comme
     assert.ok(style.includes('.group-toggle[aria-expanded="true"] .group-toggle-chevron { rotate: -180deg; }'))
 })
 
-test('3. the rules are the day separator\'s: 1px surface border, a flex row with a medium gap, the same spacing as the old switch', () => {
-    assert.ok(style.includes('.group-toggle-line { flex: 1; height: 0; border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border); }'))
+test('3. the rules are the day separator\'s: 1px rule in the dividers\' colour, a flex row with a medium gap, the same spacing as the old switch', () => {
+    assert.ok(style.includes('.group-toggle-line { flex: 1; height: 0; border-top: var(--wa-border-width-s) solid var(--divider-color); }'))
     const root = style.match(/\.group-toggle \{([^}]*)\}/)[1]
     for (const decl of ['display: flex;', 'align-items: center;', 'gap: var(--wa-space-m);', 'width: 100%;',
         '--spacing-top: calc(var(--content-card-not-start-item, 1) * var(--wa-space-s));',
