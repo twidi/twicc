@@ -94,6 +94,13 @@ export const HOME_MODULE_TYPES = [
         load: () => import('../components/home/modules/BookmarksModule.vue'),
     },
     {
+        type: 'peerInbox',
+        icon: 'inbox',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/PeerInboxModule.vue'),
+    },
+    {
         type: 'timeline',
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,

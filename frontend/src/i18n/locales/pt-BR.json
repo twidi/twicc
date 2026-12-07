@@ -1099,6 +1099,8 @@
     "home.modules.composer.newProjectlessSession": "Nova sessão {target}",
     "home.modules.composer.newSessionIn": "Nova sessão em {target}",
     "home.modules.composer.projectless": "sem projeto",
+    "home.modules.peerInbox.label": "Caixa de entrada de instâncias parceiras",
+    "home.modules.peerInbox.viewAll": "Abrir toda a caixa de entrada",
     "home.modules.pinned.label": "Sessões fixadas",
     "home.modules.projectless.label": "Sessões sem projeto",
     "home.modules.projectless.viewAll": "Ver todas as sessões sem projeto",

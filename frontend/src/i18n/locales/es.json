@@ -1099,6 +1099,8 @@
     "home.modules.composer.newProjectlessSession": "Sesión nueva {target}",
     "home.modules.composer.newSessionIn": "Sesión nueva en {target}",
     "home.modules.composer.projectless": "sin proyecto",
+    "home.modules.peerInbox.label": "Bandeja de entrada de pares",
+    "home.modules.peerInbox.viewAll": "Abrir toda la bandeja de entrada de pares",
     "home.modules.pinned.label": "Sesiones fijadas",
     "home.modules.projectless.label": "Sesiones sin proyecto",
     "home.modules.projectless.viewAll": "Ver todas las sesiones sin proyecto",

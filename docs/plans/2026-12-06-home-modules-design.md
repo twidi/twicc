@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -119,6 +119,7 @@ home cannot collide with a home a user already created.
 | `active` | `ActiveSessionsModule`: the sessions with a live process (see "Session modules") | 1 |
 | `pinned` | `PinnedSessionsModule`: the pinned sessions (see "Session modules") | 1 |
 | `bookmarks` | `BookmarksModule`: every bookmarked artifact, grouped (see "Bookmarked artifacts module") | 1 |
+| `peerInbox` | `PeerInboxModule`: the peer inbox (see "Peer inbox module") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
 | `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
@@ -208,6 +209,33 @@ home cannot collide with a home a user already created.
 - Same box as the session modules: up to 600px, then the list scrolls. No
   load: the bookmarks are in the store from the app's boot. Without bookmarks,
   the module renders nothing.
+
+### Peer inbox module
+
+- The body is the inbox dialog's own, `PeerInboxContent`: the pending peer
+  requests, the messages awaiting review and the history. `PeerInboxDialog`
+  keeps only its title and footer. Its `active` prop (the dialog's `open`, the
+  module's `true`) allows the requests: the project filter list and the
+  searches.
+- The module turns off two options of the content:
+  - `filters`: no filter row (peer, project, text), so no search;
+  - `soloTitle`: a section alone shows no title. With several sections, each
+    shows its title, one step smaller than in the dialog (size m, not l).
+- The header's actions are the dialog footer's: "New message" (with an active
+  peer; no recipient preset) and the peers manager.
+- A message row opens its review dialog without the inbox chain: closing it
+  comes back to the home, not to the inbox dialog. A pending request row opens
+  the peers manager.
+- Shown only when the peer system is configured (`usePeerSystemConfigured`,
+  the condition of the other inbox entry points). An empty inbox shows its
+  empty message.
+- The pending requests and the messages awaiting review all show: they are the
+  actions. The history keeps its 5 newest rows (`historyLimit`; a row is tall,
+  it carries the text's start). When it is cut, the content's `history-more`
+  slot holds a `HomeViewAllLink` that opens the full inbox dialog, with its
+  filters and search. The dialog has no URL: `HomeViewAllLink` without `to` is
+  a button that runs `navigate`, with the link's look.
+- Card look, up to 600px, then the body scrolls.
 
 ### Quota modules
 
@@ -395,4 +423,4 @@ The home menu's "Manage homes" opens the settings on this section
 - Module options (for example a timeline limited to one workspace) and several modules of one type.
 - Per-device arrangements.
 - A help page for homes.
-- New-concept modules (peer inbox, public links…). They plug into the registry.
+- New-concept modules (public links…). They plug into the registry.

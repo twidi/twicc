@@ -1099,6 +1099,8 @@
     "home.modules.composer.newProjectlessSession": "Nouvelle session {target}",
     "home.modules.composer.newSessionIn": "Nouvelle session dans {target}",
     "home.modules.composer.projectless": "hors projet",
+    "home.modules.peerInbox.label": "Boîte de réception des pairs",
+    "home.modules.peerInbox.viewAll": "Ouvrir toute la boîte de réception",
     "home.modules.pinned.label": "Sessions épinglées",
     "home.modules.projectless.label": "Sessions hors projet",
     "home.modules.projectless.viewAll": "Voir toutes les sessions hors projet",
