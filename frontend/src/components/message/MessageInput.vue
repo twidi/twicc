@@ -9,10 +9,10 @@ import { getComposerPlaceholder } from '../../i18n/composerPlaceholder.js'
 // pickers, and the send pipeline.
 import { ref, computed, watch, nextTick, useId, toRef, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { useResizeObserver } from '@vueuse/core'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
-import { getProviderHelpers, getProviderLabel, getProviderIcon } from '../../providers'
-import ProviderIcon from '../ui/ProviderIcon.vue'
+import { getProviderHelpers, getProviderLabel, getProviderIconColor } from '../../providers'
 import { sendWsMessage, notifyUserDraftUpdated } from '../../composables/useWebSocket'
 import { useSessionAgentSettings } from '../../composables/useSessionAgentSettings'
 import { useAttachFile } from '../../composables/useAttachFile'
@@ -197,7 +197,33 @@ const joinsFolder = computed(() => isProjectless.value && !!session.value?.proje
 // send): no @ button, no @ trigger, no @ hint in the placeholder.
 const filePathsAvailable = computed(() => !(isProjectless.value && isDraft.value && !session.value?.projectless_folder))
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
-const providerIcon = computed(() => getProviderIcon(session.value?.provider))
+// Tint of the settings chip: the provider's brand colour (the chip carries the provider).
+const providerColor = computed(() => getProviderIconColor(session.value?.provider))
+
+// Width the settings chip's summary may take: the slot's width (all the room
+// the actions row leaves, whatever the chip shows) less the chip's own padding
+// and border. The summary drops items whole to fit in it, so the chip always has
+// the width of what it shows.
+const settingsSlotRef = ref(null)
+const settingsSummaryWidth = ref(null)
+function measureSettingsSlot() {
+    const slot = settingsSlotRef.value
+    const button = slot?.querySelector('.settings-button')
+    if (!button) return
+    const base = button.shadowRoot?.querySelector('[part~="base"]')
+    if (!base) {
+        // First render: the button has not rendered its shadow tree yet.
+        customElements.whenDefined('wa-button').then(() => button.updateComplete).then(() => {
+            if (button.shadowRoot?.querySelector('[part~="base"]')) measureSettingsSlot()
+        })
+        return
+    }
+    const style = getComputedStyle(base)
+    const chrome = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+        .reduce((sum, prop) => sum + (parseFloat(style[prop]) || 0), 0)
+    settingsSummaryWidth.value = Math.max(0, slot.getBoundingClientRect().width - chrome)
+}
+useResizeObserver(settingsSlotRef, measureSettingsSlot)
 const asyncQuestionSnapshot = computed(() => session.value?.provider === 'codex'
     && session.value?.type !== 'subagent' && !session.value?.parent_session_id && !isDraft.value
     ? store.getAsyncQuestionSnapshot(props.sessionId) : null)
@@ -2413,22 +2439,22 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             </div>
 
             <div class="message-input-actions">
-                <!-- Settings trigger: button (with summary) + popover -->
-                <wa-button
-                    :id="settingsButtonId"
-                    appearance="outlined"
-                    variant="neutral"
-                    size="small"
-                    class="settings-button"
-                >
-                    <ProviderIcon v-if="providerIcon" :provider="session?.provider" />
-                    <wa-icon v-else name="gear"></wa-icon>
-                    <AgentSettingsSummary :session="session" :settings="settings" />
-                    <!-- Affordance hinting the button opens the settings popover
-                         (upward). Kept visible in every mode, including the most
-                         compact icon-only one, via its own always-on display rule. -->
-                    <wa-icon slot="end" name="chevron-up" class="settings-chevron"></wa-icon>
-                </wa-button>
+                <!-- Settings trigger: a chip tinted with the provider colour
+                     (with the summary) + popover -->
+                <div ref="settingsSlotRef" class="settings-button-slot">
+                    <wa-button
+                        :id="settingsButtonId"
+                        appearance="outlined"
+                        variant="neutral"
+                        size="small"
+                        class="settings-button"
+                        :style="providerColor ? { '--settings-chip-color': providerColor } : null"
+                    >
+                        <!-- The summary also holds the chevron, so it leaves in
+                             its turn when space runs out. -->
+                        <AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-forced="!isDraft" />
+                    </wa-button>
+                </div>
                 <AgentSettingsPopover
                     :for="settingsButtonId"
                     :session="session"
@@ -2763,38 +2789,69 @@ body.sidebar-toggle-floating .message-input-toolbar {
     }
 }
 
-.settings-button {
-    wa-icon {
-        display: none;
-    }
-    /* Opens-upward affordance, kept visible in every summary reduction level. */
-    .settings-chevron {
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--wa-font-size-xs);
-        color: var(--wa-color-text-quiet);
-    }
+/* Holds all the room the actions row leaves, whatever the chip shows: its
+   width is what the chip may take (measured in the script). The chip sits at
+   its end, next to the other actions. */
+.settings-button-slot {
+    flex: 1 1 0;
     min-width: 0;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+/* Settings chip: a pill tinted with the provider colour, strong behind the
+   model and fading towards the settings icons. The tint carries the provider,
+   so the summary shows the provider icon only when there is room to spare
+   (see AgentSettingsSummary). Without a provider colour, the tint falls back to
+   the neutral border colour. */
+.settings-button {
+    --settings-chip-tint: var(--settings-chip-color, var(--wa-color-neutral-border-loud));
+    min-width: 0;
+    max-width: 100%;
     flex-shrink: 1;
-    align-self: stretch;
-    /* Same outlined look as the Cancel button. No vertical padding so a
-       two-line summary fits; the button stretches to the row height (set by the
-       regular small buttons next to it, e.g. Cancel) and the content stays centered. */
     &::part(base) {
-        padding-block: 0;
-        padding-inline: var(--wa-space-s);
-        height: 100%;
+        height: auto;
+        min-height: 0;
+        padding-block: var(--wa-space-3xs);
+        padding-inline: var(--wa-space-s) var(--wa-space-xs);
+        border-radius: var(--wa-border-radius-pill);
+        border-color: color-mix(in oklab, var(--settings-chip-tint) 35%, transparent);
+        background-color: transparent;
+        background-image: linear-gradient(
+            to right,
+            color-mix(in oklab, var(--settings-chip-tint) 26%, transparent),
+            color-mix(in oklab, var(--settings-chip-tint) 4%, transparent)
+        );
+        color: var(--wa-color-text-normal);
     }
-    /* Bound the summary to the button's allotted width so its own graduated
-       flex-shrink can kick in: min-width:0 lets the label shrink below its
-       content, overflow:hidden clips whatever still doesn't fit. Without this
-       the label keeps the summary at its full content width and it never
-       shrinks (see AgentSettingsSummaryView for the per-part shrink priorities). */
+    @media (hover: hover) {
+        &:hover::part(base) {
+            border-color: color-mix(in oklab, var(--settings-chip-tint) 60%, transparent);
+            background-image: linear-gradient(
+                to right,
+                color-mix(in oklab, var(--settings-chip-tint) 36%, transparent),
+                color-mix(in oklab, var(--settings-chip-tint) 10%, transparent)
+            );
+        }
+    }
+    /* Bound the summary to the chip's width, so the model name can shrink
+       (the summary drops the other items itself, see AgentSettingsSummary).
+       overflow:hidden clips the first letter alone below the smallest width;
+       the block padding keeps the dashed "forced" underline (2px under the
+       text) out of that clip. */
     &::part(label) {
         min-width: 0;
         overflow: hidden;
+        padding-block: 3px;
         font-weight: normal;
         font-size: var(--wa-font-size-s);
+    }
+    /* Narrow composer: tighter paddings (the summary gaps follow the width too). */
+    @container message-input (width < 21.5rem) {
+        &::part(base) {
+            padding-inline: var(--wa-space-xs) var(--wa-space-2xs);
+        }
     }
 }
 

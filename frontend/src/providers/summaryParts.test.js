@@ -51,12 +51,66 @@ test('a forced context size does not underline the compact model', () => {
     assert.equal(helpers.getSummaryParts(forcedContext, { compact: true })[0].forced, false)
 })
 
-test('the summary view shows a compact permission as its glyph, with its label as the tooltip', () => {
-    const view = readFileSync(new URL('../components/message/AgentSettingsSummaryView.vue', import.meta.url), 'utf8')
-    assert.match(view, /<AppTooltip v-if="part\.permissionIcon && part\.iconOnly" :for="iconId\(i\)">\{\{ part\.text \}\}<\/AppTooltip>\s*<span\s*v-else/)
+test('the composer chip summary uses the compact parts, the permission glyph with its label as the tooltip', () => {
     const summary = readFileSync(new URL('../components/message/AgentSettingsSummary.vue', import.meta.url), 'utf8')
     assert.match(summary, /getSummaryParts\(props\.settings\.summaryState\.value, \{ compact: true \}\)/)
-    // No "·" separators in the composer's summary.
-    assert.match(summary, /:separators="false"/)
-    assert.match(view, /if \(!props\.separators \|\| !i\) return false/)
+    assert.match(summary, /<PermissionModeIcon v-else-if="item\.kind === 'permission'" :icon="item\.part\.permissionIcon"/)
+    assert.match(summary, /kind: 'permission', part, label: part\.text/)
+    assert.match(summary, /<AppTooltip v-if="item\.label" :for="iconId\(item\.key\)">\{\{ item\.label \}\}<\/AppTooltip>/)
+})
+
+// The drop order of relayout(), run on a fake measure copy: the method body is
+// read from the source and given stand-ins for the refs and the DOM.
+function loadRelayout(widths, gap) {
+    const summary = readFileSync(new URL('../components/message/AgentSettingsSummary.vue', import.meta.url), 'utf8')
+    const start = summary.indexOf('function relayout() {')
+    const body = summary.slice(summary.indexOf('{', start) + 1, summary.indexOf('\n}\n', start))
+    const box = width => ({ getBoundingClientRect: () => ({ width }) })
+    const measure = {
+        querySelector: selector => box(widths[selector.match(/"(\w+)"/)[1]]),
+        querySelectorAll: () => widths.tail.map(box),
+    }
+    const state = { rootRef: { value: {} }, measureRef: { value: measure }, showProvider: { value: true }, modelInitialOnly: { value: false }, tailCount: { value: Infinity }, props: { availableWidth: null } }
+    const run = new Function('state', 'getComputedStyle', `with (state) { ${body} }`)
+    return (availableWidth) => {
+        state.props.availableWidth = availableWidth
+        run(state, () => ({ columnGap: `${gap}px` }))
+        return { provider: state.showProvider.value, initial: state.modelInitialOnly.value, tail: state.tailCount.value }
+    }
+}
+
+test('the composer chip summary gives space back in order: provider icon, model name, then the settings icons from the last', () => {
+    // provider 14, model 46 (first letter 8, shortest cut name 20), effort 20,
+    // permission 19, chevron 15, gaps 4.
+    const relayout = loadRelayout({ provider: 14, model: 46, first: 8, ellipsis: 20, tail: [20, 19, 15] }, 4)
+    const all = Infinity
+    assert.deepEqual(relayout(null), { provider: true, initial: false, tail: all }, 'no width given: everything shows')
+    // Each boundary: the exact width plus the half-pixel margin keeps the item.
+    assert.deepEqual(relayout(130.5), { provider: true, initial: false, tail: all }, 'room for everything')
+    assert.deepEqual(relayout(130), { provider: false, initial: false, tail: all }, 'the provider icon goes first')
+    assert.deepEqual(relayout(86.5), { provider: false, initial: false, tail: all }, 'the model name shrinks down to its shortest cut form')
+    assert.deepEqual(relayout(86), { provider: false, initial: true, tail: all }, 'then to its first letter alone')
+    assert.deepEqual(relayout(74.5), { provider: false, initial: true, tail: all })
+    assert.deepEqual(relayout(74), { provider: false, initial: true, tail: 2 }, 'then the chevron goes')
+    assert.deepEqual(relayout(55.5), { provider: false, initial: true, tail: 2 })
+    assert.deepEqual(relayout(55), { provider: false, initial: true, tail: 1 }, 'then the permission')
+    assert.deepEqual(relayout(32.5), { provider: false, initial: true, tail: 1 })
+    assert.deepEqual(relayout(32), { provider: false, initial: true, tail: 0 }, 'then the effort: the first letter alone')
+    assert.deepEqual(relayout(200), { provider: true, initial: false, tail: all }, 'everything comes back with the room')
+})
+
+test('the composer chip summary removes the items that go and keeps the model at its first letter then', () => {
+    const summary = readFileSync(new URL('../components/message/AgentSettingsSummary.vue', import.meta.url), 'utf8')
+    assert.match(summary, /<ProviderIcon v-if="modelPart && showProvider"/)
+    assert.match(summary, /v-for="item in visibleTail"/)
+    assert.match(summary, /<span v-if="!modelInitialOnly" class="summary-model-rest">/)
+    const input = readFileSync(new URL('../components/message/MessageInput.vue', import.meta.url), 'utf8')
+    assert.match(input, /<AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-forced="!isDraft" \/>/)
+})
+
+test('the composer chip summary marks the values that differ from the defaults, but not in a draft', () => {
+    const summary = readFileSync(new URL('../components/message/AgentSettingsSummary.vue', import.meta.url), 'utf8')
+    assert.match(summary, /markForced: \{ type: Boolean, default: true \}/)
+    assert.equal((summary.match(/'setting-forced': markForced && /g) ?? []).length, 2, 'the model and each icon')
+    assert.doesNotMatch(summary, /'setting-forced': (?!markForced)/)
 })

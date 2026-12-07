@@ -145,6 +145,31 @@ centered in the module.
   as much.
 - No collapse button: `MessageInput` `collapsible` is false (no conversation to
   free room for).
+- The agent-settings button (home and chat) is a pill tinted with the provider
+  colour (`iconColor`), strong behind the model and fading towards the
+  settings. Only as high as its content, centred in the row. It shows the
+  model, the effort bars, the permission glyph, fast when on, and the chevron
+  (`AgentSettingsSummary`, its own renderer). A value that differs from the
+  default gets a dashed underline, but not in a draft: before the session
+  starts, every setting is free. The settings icons (provider, effort,
+  permission, fast) show the same ink height, centred on one line, in `em`,
+  here only. Every icon, the chevron too, gets the same `1.1em` box: the
+  browser paints each SVG snapped to a whole CSS pixel from its box's top, so
+  boxes of different heights land up to half a pixel apart. Measured on the
+  rendered pixels: the effort, provider and permission glyphs fill their box;
+  the bolt overflows it and is scaled down (`GLYPH_INK`, `scale`, paint only).
+  The chevron is scaled to about the `xs` size and only centred. The gaps
+  follow the composer's width: `2xs` at 20rem up to `s` at 36rem, never more. When room runs out:
+  the provider icon goes first, whole; then the model name shrinks with an
+  ellipsis down to its first two letters and the ellipsis (Blink keeps one
+  character before an ellipsis and clips the ellipsis below that), then to its
+  first letter alone; only then the settings icons and the
+  chevron go, whole, the last one first, and the name stays at its first
+  letter. An item that goes is removed: the pill always has the width of what
+  it shows. The composer measures the room left to the pill (a slot that takes
+  the free width of the actions row); the summary reads the natural width of
+  each item on an invisible copy and picks what to show. Below 21.5rem the
+  paddings tighten.
 
 The module shows one draft, its slot:
 
