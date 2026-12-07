@@ -7,20 +7,23 @@
 // per session and average cost per turn. Each tile shows the current value big,
 // the previous period's value small (above it when the value went down, below it
 // when it went up) and a trend tag, green or red depending on whether the change
-// is good. Total has no comparison. The chosen period is kept on the device.
+// is good. Total has no comparison. The chosen period is shared by every overview and
+// kept on the device (useActivityPeriod); its selector can be shown elsewhere
+// (`showPeriodSelect` false: the home module puts it in its header).
 // The selector and the split are always shown, even without data: a provider turned
 // off can always be turned on again.
 // Pure presentation component: receives pre-fetched daily activity data via props.
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../../stores/settings'
 import AnimatedNumber from '../ui/AnimatedNumber.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CostDisplay from '../ui/CostDisplay.vue'
-import SegmentedControl from '../ui/SegmentedControl.vue'
 import { formatAvg } from '../../utils/countUp.js'
-import { PERIOD_KEYS, periodWindows, sumWindow } from '../../utils/activityPeriods.js'
+import { periodWindows, sumWindow } from '../../utils/activityPeriods.js'
+import { useActivityPeriod } from '../../composables/useActivityPeriod.js'
 import { getProviderOptions } from '../../providers'
+import ActivityPeriodSelect from './ActivityPeriodSelect.vue'
 import ProviderSplit from './ProviderSplit.vue'
 
 const { t, locale } = useI18n()
@@ -48,6 +51,11 @@ const props = defineProps({
         type: Array,
         required: true,
     },
+    /** Show the period selector above the split (false: it is shown elsewhere) */
+    showPeriodSelect: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const emit = defineEmits(['update:selectedProviders'])
@@ -55,32 +63,7 @@ const emit = defineEmits(['update:selectedProviders'])
 
 const showProviderSplit = getProviderOptions().length > 1
 
-const PERIOD_STORAGE_KEY = 'twicc-activity-overview-period'
-
-function readStoredPeriod() {
-    try {
-        const stored = localStorage.getItem(PERIOD_STORAGE_KEY)
-        return PERIOD_KEYS.includes(stored) ? stored : 'weekly'
-    } catch {
-        return 'weekly'
-    }
-}
-
-const period = ref(readStoredPeriod())
-watch(period, (value) => {
-    try {
-        localStorage.setItem(PERIOD_STORAGE_KEY, value)
-    } catch {
-        // Storage unavailable (private mode, quota): the choice lasts for this page only.
-    }
-})
-
-const periodOptions = computed(() => [
-    { value: 'daily', label: t('activity.periods.daily'), title: `${t('activity.periods.daily')} (${t('activity.periods.currentDay')})` },
-    { value: 'weekly', label: t('activity.periods.weekly'), title: `${t('activity.periods.weekly')} (${t('activity.periods.rollingWeek')})` },
-    { value: 'monthly', label: t('activity.periods.monthly'), title: `${t('activity.periods.monthly')} (${t('activity.periods.rollingMonth')})` },
-    { value: 'total', label: t('activity.periods.total'), title: `${t('activity.periods.total')} (${t('activity.periods.allTime')})` },
-])
+const period = useActivityPeriod()
 
 const isTotal = computed(() => period.value === 'total')
 
@@ -185,8 +168,8 @@ function formatPrevious(kpi) {
 
 <template>
     <div class="activity-dashboard">
-        <div class="overview-periods">
-            <SegmentedControl v-model="period" fit dense :options="periodOptions" :label="$t('activity.overview.period')" />
+        <div v-if="showPeriodSelect" class="overview-periods">
+            <ActivityPeriodSelect />
         </div>
         <ProviderSplit
             v-if="showProviderSplit"

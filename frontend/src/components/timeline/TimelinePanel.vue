@@ -17,6 +17,9 @@ const { t, locale } = useI18n()
 // keyboard focus. Outside the list (loading, empty, not found, error, no match), the event rows are replaced by
 // one state item under the top room.
 //
+// `filterable` false (the home's timeline module, which shows its own header): no band, no room under it, the
+// default filters whatever the page's stored ones, and no "Only this session" on the rows.
+//
 // The data side lives in utils/timeline/ (pure, tested): which events the scope asks for, the fetch queue,
 // the grouping into rows and the wording of each row. This component wires them to the stores and the DOM.
 
@@ -24,7 +27,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } f
 import { RouterLink } from 'vue-router'
 import { useTimelineFeed } from '../../composables/useTimelineFeed'
 import { ALL_PROJECTS_ID, useDataStore } from '../../stores/data'
-import { useTimelineFiltersStore } from '../../stores/timelineFilters'
+import { UNFILTERED, useTimelineFiltersStore } from '../../stores/timelineFilters'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { getProviderHelpers } from '../../providers'
 import { bindTimelineEvents, bindSessionRehomed } from '../../utils/timeline/liveEvents'
@@ -52,6 +55,11 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    /** The band with the title and the filter controls, and the filters themselves (see the top of the file). */
+    filterable: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const dataStore = useDataStore()
@@ -74,7 +82,7 @@ const scope = computed(() => resolveTimelineScope({
 
 // The filters of this page (filters design section 5): kept by the store per page id, so a page shown again,
 // or mounted again, finds its own. Read only here; the band changes them through the store's actions.
-const filters = computed(() => filtersStore.filtersFor(props.projectId))
+const filters = computed(() => (props.filterable ? filtersStore.filtersFor(props.projectId) : UNFILTERED))
 const filterQuery = computed(() => toQuery(filters.value))
 const filterQueryKey = computed(() => queryKey(filterQuery.value))
 // What the server is asked decides whether the list is filtered: a group with every value checked filters nothing
@@ -331,7 +339,7 @@ watch(() => state.events.length, async () => {
                 @update="onScrollerUpdate"
                 @became-visible="onBecameVisible"
             >
-                <template #before>
+                <template v-if="filterable" #before>
                     <StickyBand ref="bandRef" class="timeline-band--over-list">
                         <TimelineFilterBand ref="filterBandRef" :page-id="projectId" :active="active" />
                     </StickyBand>
@@ -372,6 +380,7 @@ watch(() => state.events.length, async () => {
                         :row="item"
                         :context="context"
                         :session-filter-id="sessionFilterId"
+                        :filterable="filterable"
                         @toggle-session="toggleSession"
                     />
                 </template>

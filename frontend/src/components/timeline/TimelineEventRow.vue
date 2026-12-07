@@ -47,6 +47,8 @@ const props = defineProps({
     context: { type: Object, required: true },
     /** The id of the session the timeline is restricted to (filters design section 3.4), else null. */
     sessionFilterId: { type: String, default: null },
+    /** The timeline has filters: false hides "Only this session" (the home's timeline module). */
+    filterable: { type: Boolean, default: true },
 })
 
 const emit = defineEmits({
@@ -145,6 +147,7 @@ function toggleSession() {
             <TimelineSessionMention :mention="identity.mention" :session-state="currentSessionState" truncate class="timeline-row-title" /><!--
                 No real space around it: a copy skips it (user-select: none), the space before the project is enough.
                 --><button
+                v-if="filterable"
                 type="button"
                 class="timeline-row-only"
                 :aria-pressed="onlyThisSession ? 'true' : 'false'"

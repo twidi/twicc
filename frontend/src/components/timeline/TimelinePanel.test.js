@@ -563,7 +563,8 @@ test('no timeline module imports the router statically (circular imports break t
 
 test('source pins: the band takes no room over the list, the router is not imported, the bottom pin is off', () => {
     const source = readFileSync(new URL('./TimelinePanel.vue', import.meta.url), 'utf8')
-    assert.match(source, /<template #before>\s*<StickyBand ref="bandRef" class="timeline-band--over-list">/)
+    // The band only when the timeline has filters: the home's module shows its own header instead.
+    assert.match(source, /<template v-if="filterable" #before>\s*<StickyBand ref="bandRef" class="timeline-band--over-list">/)
     // The band is found by StickyBand's own class: no Timeline class without a rule of its own.
     assert.ok(!/class="[^"]*\btimeline-band(?![-\w])/.test(source), 'no timeline-band class')
     assert.match(source, /\.timeline-band--over-list \{\s*margin-block-end: calc\(-1 \* var\(--timeline-top-height\)\);/)

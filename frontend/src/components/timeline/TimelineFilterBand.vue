@@ -2,7 +2,7 @@
 import { useI18n } from 'vue-i18n'
 const { t, n, locale } = useI18n()
 // TimelineFilterBand.vue - The content of the Timeline tab's sticky band (filters design sections 3.1 to 3.3):
-// the "Timeline" title and speech toggle, the views (a segmented control), the Filters button and its panel (a wa-popover of
+// the "Timeline" title and speech controls (TimelineSpeechControls.vue), the views (a segmented control), the Filters button and its panel (a wa-popover of
 // checkboxes), then the active filter pills and "Clear all".
 //
 // The filters live in the per-page store (stores/timelineFilters.js): read through `filtersFor`, changed only
@@ -21,7 +21,7 @@ import { useTextToSpeechStore } from '../../stores/textToSpeech'
 import { getProviderHelpers } from '../../providers'
 import { AUTHORS, FAMILIES, PROVIDERS, VIEWS, activeCount, groupPills } from '../../utils/timeline/filters'
 import { createPanelController, panelMaxHeight } from '../../utils/timeline/panelController'
-import HelpIconButton from '../help/HelpIconButton.vue'
+import TimelineSpeechControls from './TimelineSpeechControls.vue'
 import ProviderIcon from '../ui/ProviderIcon.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 
@@ -44,8 +44,6 @@ const speech = useTimelineSpeechStore()
 const tts = useTextToSpeechStore()
 const listening = computed(() => speech.activePageId === props.pageId)
 const showFinalOnly = computed(() => tts.available && listening.value)
-const speechLabel = computed(() => !listening.value ? t('timeline.speech.readNew')
-    : speech.paused ? t('timeline.speech.paused') : t('timeline.speech.stopReading'))
 const filters = computed(() => store.filtersFor(props.pageId))
 const count = computed(() => activeCount(filters.value))
 
@@ -184,11 +182,6 @@ defineExpose({ focusFiltersButton, focusSessionPill })
 
 // ── Actions ────────────────────────────────────────────────────────────────────────────────────────────────
 
-function toggleSpeech() {
-    if (listening.value) speech.disable()
-    else if (tts.available) speech.enable(props.pageId)
-}
-
 function setView(view) {
     store.setView(props.pageId, view)
 }
@@ -324,31 +317,15 @@ const viewOptions = computed(() => VIEWS.map((view) => (layout.value === 'compac
         <div ref="lineRef" :class="['timeline-filter-line', `timeline-filter-line--${layout}`]">
             <div ref="headingRef" class="timeline-filter-heading" :class="{ 'timeline-filter-heading--listening': showFinalOnly }">
                 <span class="timeline-filter-title">{{ $t('timeline.title') }}</span>
-                <button
-                    type="button"
-                    class="timeline-speech-toggle"
-                    :aria-pressed="listening"
-                    :aria-label="speechLabel"
-                    :title="speechLabel"
-                    :disabled="!tts.available && !listening"
-                    @click="toggleSpeech"
-                ><wa-icon name="volume-up" aria-hidden="true"></wa-icon></button>
-                <wa-switch
-                    v-if="showFinalOnly"
-                    class="timeline-speech-final-only"
-                    size="small"
-                    :checked="settings.timelineSpeechFinalOnly !== false"
-                    @change="settings.setTimelineSpeechFinalOnly($event.target.checked)"
-                >{{ $t('timeline.speech.finalOnly') }}</wa-switch>
-                <HelpIconButton help-key="timeline-speech" :label="$t('help.timelineSpeech')" />
-                <button
-                    v-if="listening && speech.suspended"
-                    type="button"
-                    class="timeline-speech-resume"
-                    :aria-label="$t('timeline.speech.resumeReading')"
-                    :disabled="!tts.available"
-                    @click="speech.resume()"
-                >{{ $t('timeline.speech.resumeReading') }}</button>
+                <TimelineSpeechControls :page-id="pageId">
+                    <wa-switch
+                        v-if="showFinalOnly"
+                        class="timeline-speech-final-only"
+                        size="small"
+                        :checked="settings.timelineSpeechFinalOnly !== false"
+                        @change="settings.setTimelineSpeechFinalOnly($event.target.checked)"
+                    >{{ $t('timeline.speech.finalOnly') }}</wa-switch>
+                </TimelineSpeechControls>
             </div>
             <div ref="controlsRef" class="timeline-filter-controls">
                 <SegmentedControl
@@ -485,63 +462,6 @@ const viewOptions = computed(() => VIEWS.map((view) => (layout.value === 'compac
 .timeline-filter-heading--listening {
     flex-wrap: nowrap;
     min-width: 0;
-}
-
-.timeline-speech-toggle {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--wa-form-control-height);
-    height: var(--wa-form-control-height);
-    padding: 0;
-    border: 0;
-    border-radius: var(--wa-form-control-border-radius);
-    background: transparent;
-    color: var(--wa-color-text-quiet);
-    font: inherit;
-    font-size: var(--wa-font-size-s);
-    cursor: pointer;
-}
-
-.timeline-speech-toggle:focus-visible {
-    outline: var(--wa-focus-ring);
-    outline-offset: var(--wa-focus-ring-offset);
-}
-
-.timeline-speech-resume {
-    max-width: 100%;
-    border: 1px solid var(--wa-color-brand-border-normal);
-    border-radius: var(--wa-border-radius-m);
-    background: var(--wa-color-brand-fill-quiet);
-    color: var(--wa-color-text-normal);
-    padding: var(--wa-space-xs) var(--wa-space-s);
-    font: inherit;
-    font-size: var(--wa-font-size-s);
-    cursor: pointer;
-}
-
-.timeline-speech-resume:focus-visible {
-    outline: var(--wa-focus-ring);
-    outline-offset: var(--wa-focus-ring-offset);
-}
-
-.timeline-speech-resume:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-.timeline-speech-toggle:hover:not(:disabled) {
-    background: var(--wa-color-neutral-fill-quiet);
-}
-
-.timeline-speech-toggle[aria-pressed="true"] {
-    background: var(--wa-color-brand-fill-quiet);
-    color: var(--wa-color-success-60);
-}
-
-.timeline-speech-toggle:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
 }
 
 .timeline-filter-line--stacked .timeline-filter-heading {

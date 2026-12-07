@@ -1,15 +1,19 @@
 <script setup>
 // Home module: the activity statistics of every project (the same cards as the
-// "All projects" Stats tab: overview, history, insights).
+// "All projects" Stats tab: overview, history, insights). The overview's period
+// selector sits at the right of the module's header.
 import { ALL_PROJECTS_ID } from '../../../constants'
+import ActivityPeriodSelect from '../../activity/ActivityPeriodSelect.vue'
 import ContributionGraphs from '../../activity/ContributionGraphs.vue'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
 </script>
 
 <template>
     <div class="statistics-module">
-        <HomeModuleHeader :label="$t('home.modules.statistics.label')" />
-        <ContributionGraphs :project-id="ALL_PROJECTS_ID" />
+        <HomeModuleHeader :label="$t('home.modules.statistics.label')" :to="{ name: 'projects-stats' }">
+            <ActivityPeriodSelect />
+        </HomeModuleHeader>
+        <ContributionGraphs :project-id="ALL_PROJECTS_ID" :show-period-select="false" />
     </div>
 </template>
 

@@ -24,6 +24,9 @@ const DEFAULT_FILTERS = (() => {
     return Object.freeze(filters)
 })()
 
+/** The filters of a timeline shown without filter controls (the home's timeline module): always the defaults. */
+export const UNFILTERED = DEFAULT_FILTERS
+
 /** The constant order of each panel group. */
 const GROUP_ORDERS = {
     families: FAMILIES.map((family) => family.value),

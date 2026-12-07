@@ -12,6 +12,8 @@ import { createPanelController, panelMaxHeight } from '../../utils/timeline/pane
 
 const SOURCE = readFileSync(new URL('./TimelineFilterBand.vue', import.meta.url), 'utf8')
 const STYLE = SOURCE.slice(SOURCE.indexOf('<style'))
+const SPEECH_SOURCE = readFileSync(new URL('./TimelineSpeechControls.vue', import.meta.url), 'utf8')
+const SPEECH_STYLE = SPEECH_SOURCE.slice(SPEECH_SOURCE.indexOf('<style'))
 
 const SegmentedControl = compileComponent(new URL('../ui/SegmentedControl.vue', import.meta.url), {
     '../../composables/useGlideInk': { useGlideInk: () => {} },
@@ -160,7 +162,14 @@ async function mount(t, { pageId = 'p1', active = true, pinia = createPinia(), b
         resume(...args) { speechActions.push(['resume', ...args]); this.suspended = false; this.paused = false },
     })
     store.$onAction(({ name, args }) => { if (name !== 'filtersFor' && name !== 'ensure') actions.push([name, ...args]) })
+    // The speech controls (toggle, help, resume) are their own component, rendered in the band's heading.
+    const SpeechControls = compileComponent(new URL('./TimelineSpeechControls.vue', import.meta.url), {
+        '../../stores/textToSpeech': { useTextToSpeechStore: () => tts },
+        '../../stores/timelineSpeech': { useTimelineSpeechStore: () => speech },
+        '../help/HelpIconButton.vue': HelpIconButton,
+    })
     const Band = compileComponent(new URL('./TimelineFilterBand.vue', import.meta.url), {
+        './TimelineSpeechControls.vue': SpeechControls,
         '../../stores/timelineFilters': { useTimelineFiltersStore: () => store },
         '../../stores/settings': { useSettingsStore: () => settings },
         '../../stores/textToSpeech': { useTextToSpeechStore: () => tts },
@@ -170,7 +179,6 @@ async function mount(t, { pageId = 'p1', active = true, pinia = createPinia(), b
         '../../utils/timeline/panelController': spiedController,
         '../ui/SegmentedControl.vue': SegmentedControl,
         '../ui/ProviderIcon.vue': ProviderIcon,
-        '../help/HelpIconButton.vue': HelpIconButton,
     })
     const focusLog = []
     const blurLog = []
@@ -379,11 +387,11 @@ test('the title and toggle stay together in every layout with the same focused b
 })
 
 test('the native toggle uses the theme control size and focus ring', () => {
-    const button = declarationsOf(STYLE, '.timeline-speech-toggle')
+    const button = declarationsOf(SPEECH_STYLE, '.timeline-speech-toggle')
     assert.equal(button.get('width'), 'var(--wa-form-control-height)')
     assert.equal(button.get('height'), 'var(--wa-form-control-height)')
     assert.equal(button.get('font-size'), 'var(--wa-font-size-s)')
-    const focused = declarationsOf(STYLE, '.timeline-speech-toggle:focus-visible')
+    const focused = declarationsOf(SPEECH_STYLE, '.timeline-speech-toggle:focus-visible')
     assert.equal(focused.get('outline'), 'var(--wa-focus-ring)')
     assert.equal(focused.get('outline-offset'), 'var(--wa-focus-ring-offset)')
     const heading = declarationsOf(STYLE, '.timeline-filter-heading')

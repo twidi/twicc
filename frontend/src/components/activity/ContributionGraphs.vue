@@ -36,6 +36,11 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    /** Show the overview's period selector (false: the caller shows ActivityPeriodSelect itself). */
+    showPeriodSelect: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const dailyActivity = ref([])
@@ -159,6 +164,7 @@ useStartupPolling(requestRead)
             :daily-activity="dailyActivity"
             :totals="activityTotals"
             :providers="providerActivity"
+            :show-period-select="showPeriodSelect"
         />
         <template v-if="dailyActivity.length > 0">
             <ActivityHistory v-model:metric="heatmapMetric" :daily-activity="dailyActivity" />
