@@ -401,7 +401,8 @@ def test_the_lookup_is_bounded_by_the_wait_budget(submitted, monkeypatch, wait_t
     result = _invoke("session", EPHEMERAL_ID, "wait-reply", *args)
 
     assert result.exit_code == 0, result.output
-    assert seen["lookup_timeout"] == expected
+    # The bound is a deadline for the whole lookup: its one request gets what remains of it.
+    assert expected - 0.5 < seen["lookup_timeout"] <= expected
     budget = 300.0 if wait_timeout is None else float(wait_timeout)
     assert 0 <= seen["timeout"] <= budget
     assert seen["ephemeral"] is True

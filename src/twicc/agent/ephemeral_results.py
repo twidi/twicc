@@ -26,6 +26,9 @@ RESULT_LIMIT = 100
 # The longest wait of one ``ephemeral:wait`` request. The CLI waits longer with
 # successive requests, so that no request holds the backend for long.
 WAIT_SLICE_SECONDS = 5.0
+# The most ids one ``ephemeral:wait`` request takes. Kept here, in a module of
+# standard imports only: the CLI reads it without loading the request service.
+MAX_SESSION_IDS = 100
 
 # The clock of the expiry. Replaced by the tests.
 _clock = time.monotonic

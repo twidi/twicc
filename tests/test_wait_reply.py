@@ -2449,3 +2449,59 @@ def test_the_transport_timeout_can_be_given(ephemeral_server):
     _wait_reply.fetch_ephemeral_states(["e1"], max_wait=0, want_text=False, timeout_seconds=2.5)
 
     assert ephemeral_server.timeouts == [2.5]
+
+
+def test_the_cli_ephemeral_read_does_not_load_the_request_service():
+    """The request service pulls hundreds of backend modules (and needs Django set up).
+
+    The CLI reads only the id limit, from a module of standard imports: a fresh
+    interpreter, a fake transport, no Django setup.
+    """
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = """
+import sys
+from twicc.cli import _wait_reply
+from twicc.cli._drop_request import transport
+from twicc.cli._drop_request.polling import PollOutcome
+
+class Submission:
+    request_uuid = "r"
+    def cleanup(self):
+        pass
+
+transport.submit = lambda payload, *, kind: Submission()
+transport.wait = lambda submission, timeout_seconds: PollOutcome("fetched", {"results": {"e1": {"state": "live"}}}, True)
+assert _wait_reply.fetch_ephemeral_states(["e1"], max_wait=0, want_text=False) == {"e1": {"state": "live"}}
+print("twicc.core.services.ephemeral_wait" in sys.modules)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "False"
+
+
+def test_the_read_timeout_is_shared_by_its_requests(ephemeral_server, fast_loop):
+    """``timeout_seconds`` bounds the whole read: 150 ids, two requests, one budget."""
+    def slow(payload):
+        fast_loop.sleep(2.0)
+        return fetched({sid: {"state": "ended", "outcome": "ended"} for sid in payload["session_ids"]})
+
+    ephemeral_server.script = slow
+    ids = [f"e{index:03}" for index in range(150)]
+
+    states = _wait_reply.fetch_ephemeral_states(ids, max_wait=0, want_text=False, timeout_seconds=3.0)
+
+    assert ephemeral_server.timeouts == [3.0, 1.0]
+    assert sorted(states) == ids
+
+    ephemeral_server.requests.clear()
+    ephemeral_server.timeouts.clear()
+    assert _wait_reply.fetch_ephemeral_states(ids, max_wait=0, want_text=False, timeout_seconds=2.0) is None
+    # The first answer used the whole budget: the second request is not sent.
+    assert len(ephemeral_server.requests) == 1

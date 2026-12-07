@@ -813,29 +813,34 @@ def fetch_ephemeral_states(
     failed (a backend that does not know the kind), or no answer in time.
 
     One request takes at most ``MAX_SESSION_IDS`` (100) ids: more ids take more
-    requests, and only the first one waits. ``timeout_seconds`` bounds the wait
-    for each answer (default: ``max_wait`` plus 10 s).
+    requests, and only the first one waits. ``timeout_seconds`` bounds the
+    whole read, all its requests together: a request that has no time left is
+    not sent, and the read gives ``None``. Without it, each answer is awaited
+    ``max_wait`` plus 10 s.
     Design: docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4.
     """
     import math
 
+    from twicc.agent.ephemeral_results import MAX_SESSION_IDS
     from twicc.cli._drop_request import transport
-    from twicc.core.services.ephemeral_wait import MAX_SESSION_IDS
 
     session_ids = list(session_ids)
+    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
     states: dict[str, dict] = {}
     for start in range(0, len(session_ids), MAX_SESSION_IDS):
         chunk_wait = max_wait if start == 0 else 0
+        request_timeout = math.ceil(chunk_wait) + 10
+        if deadline is not None:
+            request_timeout = deadline - time.monotonic()
+            if request_timeout <= 0:
+                return None
         submission = transport.submit(
             {"session_ids": session_ids[start:start + MAX_SESSION_IDS], "max_wait": chunk_wait,
              "want_text": want_text},
             kind="ephemeral:wait",
         )
         try:
-            outcome = transport.wait(
-                submission,
-                timeout_seconds=math.ceil(chunk_wait) + 10 if timeout_seconds is None else timeout_seconds,
-            )
+            outcome = transport.wait(submission, timeout_seconds=request_timeout)
         finally:
             submission.cleanup()
         if outcome.status != "fetched" or not isinstance(outcome.data, dict):

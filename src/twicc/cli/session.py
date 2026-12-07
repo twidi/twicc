@@ -721,14 +721,20 @@ def _emit_wait_reply(session_id: str, reply: dict) -> NoReturn:
     raise typer.Exit(5)  # timeout, ended, provider_error: no answer came
 
 
+# The shortest wait for the answer of an ephemeral lookup, whatever the
+# ``--wait-timeout``: a request read by the backend is answered at once.
+EPHEMERAL_LOOKUP_FLOOR_SECONDS = 1.0
+
+
 def ephemeral_lookup(session_ids: list[str], *, timeout: float, want_text: bool) -> dict[str, dict]:
     """The entries of the agent-created ephemeral runs among ``session_ids``.
 
     Asked only for ids with no session: the normal path costs nothing. Not
     asked with no live backend, so that no request file waits for the next
-    boot. Each request waits for its answer at most the wait budget (at least
-    :data:`EPHEMERAL_LOOKUP_FLOOR_SECONDS`, at most 10 s). A failed request
-    reads as "no such run". Returns the ``live`` and ``ended`` entries only.
+    boot. The whole lookup, all its requests together, waits at most the wait
+    budget (at least :data:`EPHEMERAL_LOOKUP_FLOOR_SECONDS`, at most 10 s). A
+    failed or late request reads as "no such run". Returns the ``live`` and
+    ``ended`` entries only.
     """
     from twicc.cli._twicc_info import resolve_live_twicc
     from twicc.cli._wait_reply import fetch_ephemeral_states
@@ -744,11 +750,6 @@ def ephemeral_lookup(session_ids: list[str], *, timeout: float, want_text: bool)
         session_id: entry for session_id, entry in states.items()
         if session_id in asked and isinstance(entry, dict) and entry.get("state") in ("live", "ended")
     }
-
-
-# The shortest wait for the answer of an ephemeral lookup, whatever the
-# ``--wait-timeout``: a request read by the backend is answered at once.
-EPHEMERAL_LOOKUP_FLOOR_SECONDS = 1.0
 
 
 class WaitSessionLookup(NamedTuple):

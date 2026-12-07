@@ -13,9 +13,8 @@ import math
 from typing import NamedTuple
 
 from twicc.agent import ephemeral_results
+from twicc.agent.ephemeral_results import MAX_SESSION_IDS
 from twicc.core.services.session_update import UpdateSessionError
-
-MAX_SESSION_IDS = 100
 
 
 class EphemeralWaitResult(NamedTuple):
