@@ -1,5 +1,5 @@
 <script setup>
-// StickyBand.vue - The band at the top of a scope tab's content: the Stats provider filter, the Timeline header.
+// StickyBand.vue - The band at the top of a scope tab's content: the Timeline header.
 // It sits in the content's scroll container, scrolls with the content, then stays at the top of it
 // (position: sticky). Its content (a filter, a label) is the default slot.
 //

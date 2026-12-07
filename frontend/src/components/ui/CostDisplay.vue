@@ -19,6 +19,11 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    /** Whole dollars, without the cents (a large amount, say) */
+    whole: {
+        type: Boolean,
+        default: false,
+    },
 })
 
 /**
@@ -28,7 +33,8 @@ const props = defineProps({
 const formattedCost = computed(() => {
     if (props.cost == null) return null
     const value = props.cost < 0.01 ? 0 : props.cost
-    return new Intl.NumberFormat(locale.value, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+    const digits = props.whole ? 0 : 2
+    return new Intl.NumberFormat(locale.value, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value)
 })
 </script>
 

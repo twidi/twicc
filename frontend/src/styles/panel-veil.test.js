@@ -114,9 +114,9 @@ test('5. opaque layers inside a card paint --panel-solid, not the transparent to
     }
 })
 
-// The band at the top of a scope tab (the Stats provider filter, the Timeline header) is one neutral glass sticky
-// bar, StickyBand: its no-blur modes paint the card's flat colour. The two tabs use it, none keeps its own copy.
-test('5b. the sticky band is neutral glass, opaque --panel-solid without the blur, shared by Stats and Timeline', () => {
+// The band at the top of the Timeline tab is a neutral glass sticky bar, StickyBand: its no-blur modes paint the
+// card's flat colour. The tab uses it and keeps no copy of its own.
+test('5b. the sticky band is neutral glass, opaque --panel-solid without the blur, used by the Timeline', () => {
     const src = strip(read('../components/ui/StickyBand.vue'))
     const style = src.slice(src.indexOf('<style'))
     assert.ok(/<template>[\s\S]*class="sticky-band glass-sticky"/.test(src), 'glass-sticky layer')
@@ -129,7 +129,7 @@ test('5b. the sticky band is neutral glass, opaque --panel-solid without the blu
         assert.ok(body.includes('--glass-sticky-bg: transparent;'), `${selector}: no glass layer`)
         assert.ok(/background: var\(--panel-solid\);/.test(body), `${selector}: paints --panel-solid`)
     }
-    for (const file of ['../components/activity/ContributionGraphs.vue', '../components/timeline/TimelinePanel.vue']) {
+    for (const file of ['../components/timeline/TimelinePanel.vue']) {
         const user = strip(read(file))
         assert.ok(/<StickyBand\b/.test(user), `${file} uses StickyBand`)
         assert.ok(!user.includes('glass-sticky'), `${file} has no glass band of its own`)

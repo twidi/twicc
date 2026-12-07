@@ -1,12 +1,15 @@
 <script setup>
 // ActivityDashboard.vue - The activity overview: a period selector (Daily, Weekly
-// = rolling 7 days, Monthly = rolling 30 days, Total = all time) and one tile per
-// metric of that period: sessions created, message turns, average turns per
-// session, then (when the "show costs" setting is on) total cost, average cost
+// = rolling 7 days, Monthly = rolling 30 days, Total = all time), the sessions per
+// provider of that period (ProviderSplit, also the provider filter, shown when more
+// than one provider is registered) and one tile per metric of that period: sessions created, message turns,
+// average turns per session, then (when the "show costs" setting is on) total cost, average cost
 // per session and average cost per turn. Each tile shows the current value big,
 // the previous period's value small (above it when the value went down, below it
 // when it went up) and a trend tag, green or red depending on whether the change
 // is good. Total has no comparison. The chosen period is kept on the device.
+// The selector and the split are always shown, even without data: a provider turned
+// off can always be turned on again.
 // Pure presentation component: receives pre-fetched daily activity data via props.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,6 +19,9 @@ import AppTooltip from '../ui/AppTooltip.vue'
 import CostDisplay from '../ui/CostDisplay.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 import { formatAvg } from '../../utils/countUp.js'
+import { PERIOD_KEYS, periodWindows, sumWindow } from '../../utils/activityPeriods.js'
+import { getProviderOptions } from '../../providers'
+import ProviderSplit from './ProviderSplit.vue'
 
 const { t, locale } = useI18n()
 const settingsStore = useSettingsStore()
@@ -32,17 +38,24 @@ const props = defineProps({
         type: Object,
         default: null,
     },
+    /** The `providers` split of the API (sessions per provider, whatever the filter) */
+    providers: {
+        type: Object,
+        default: () => ({}),
+    },
+    /** The provider filter: the providers whose activity is shown */
+    selectedProviders: {
+        type: Array,
+        required: true,
+    },
 })
 
-// The rolling periods: the current one ends today, the previous one has the same
-// length and ends where the current one starts.
-const ROLLING_PERIODS = {
-    daily: { days: 1, offsetCurrent: 0, offsetPrevious: -1 },
-    weekly: { days: 7, offsetCurrent: -6, offsetPrevious: -13 },
-    monthly: { days: 30, offsetCurrent: -29, offsetPrevious: -59 },
-}
+const emit = defineEmits(['update:selectedProviders'])
+
+
+const showProviderSplit = getProviderOptions().length > 1
+
 const PERIOD_STORAGE_KEY = 'twicc-activity-overview-period'
-const PERIOD_KEYS = ['daily', 'weekly', 'monthly', 'total']
 
 function readStoredPeriod() {
     try {
@@ -78,42 +91,13 @@ const previousLabel = computed(() => ({
     monthly: t('activity.periods.previousMonth'),
 }[period.value] ?? null))
 
-/** Sum the daily entries with startDate <= date < endDate (ISO strings). */
-function aggregatePeriod(data, startDate, endDate) {
-    let userMessageCount = 0
-    let sessionCount = 0
-    let cost = 0
-    for (const d of data) {
-        if (d.date >= startDate && d.date < endDate) {
-            userMessageCount += d.user_message_count || 0
-            sessionCount += d.session_count || 0
-            cost += parseFloat(d.cost) || 0
-        }
-    }
-    return { userMessageCount, sessionCount, cost }
-}
-
-/** Local date as "YYYY-MM-DD". */
-function toDateStr(date) {
-    const y = date.getFullYear()
-    const m = String(date.getMonth() + 1).padStart(2, '0')
-    const d = String(date.getDate()).padStart(2, '0')
-    return `${y}-${m}-${d}`
-}
-
-function addDays(date, days) {
-    const d = new Date(date)
-    d.setDate(d.getDate() + days)
-    return d
-}
-
 /** The trend from prev to cur, or null when there is nothing to compare with. */
 function computeTrend(cur, prev, upIsGood) {
     if (cur === null || prev === null || prev === 0) return null
     const pctChange = ((cur - prev) / prev) * 100
     const direction = pctChange >= 0 ? 'up' : 'down'
     return {
-        value: new Intl.NumberFormat(locale.value, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(pctChange) / 100),
+        value: new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 0 }).format(Math.abs(pctChange) / 100),
         direction,
         variant: ((pctChange >= 0) === upIsGood) ? 'success' : 'danger',
     }
@@ -144,16 +128,15 @@ const values = computed(() => {
             previous: null,
         }
     }
-    const { days, offsetCurrent, offsetPrevious } = ROLLING_PERIODS[period.value]
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    const tomorrow = addDays(today, 1)
-    const previousStart = addDays(today, offsetPrevious)
+    const windows = periodWindows(period.value)
     return {
-        current: metricsOf(aggregatePeriod(props.dailyActivity, toDateStr(addDays(today, offsetCurrent)), toDateStr(tomorrow))),
-        previous: metricsOf(aggregatePeriod(props.dailyActivity, toDateStr(previousStart), toDateStr(addDays(previousStart, days)))),
+        current: metricsOf(sumWindow(props.dailyActivity, windows.start, windows.end)),
+        previous: metricsOf(sumWindow(props.dailyActivity, windows.previousStart, windows.previousEnd)),
     }
 })
+
+// From this amount on, a cost shows whole dollars: the cents only clutter a large number.
+const WHOLE_COST_FROM = 1000
 
 // The tiles, in display order. `upIsGood`: whether a rise is good news (green).
 const KPI_DEFS = [
@@ -176,6 +159,23 @@ const kpis = computed(() => {
         })
 })
 
+/** The characters of a value as AnimatedNumber shows it at the end of its count (the dollar icon: one). */
+function valueChars(kpi) {
+    if (typeof kpi.value !== 'number') return 1
+    if (kpi.format === 'average') return formatAvg(kpi.value).length
+    if (kpi.format === 'cost') {
+        const digits = Math.abs(kpi.value) >= WHOLE_COST_FROM ? 0 : 2
+        return new Intl.NumberFormat(locale.value, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(kpi.value).length + 1
+    }
+    return new Intl.NumberFormat(locale.value, { maximumFractionDigits: 0 }).format(kpi.value).length
+}
+
+/**
+ * The longest value of the tiles: every value takes the font size that fits it in its tile
+ * (CSS `--value-chars`), the same in every tile, so the tiles all look alike.
+ */
+const valueCharsMax = computed(() => Math.max(1, ...kpis.value.map(valueChars)))
+
 function formatPrevious(kpi) {
     return kpi.format === 'average'
         ? formatAvg(kpi.prev)
@@ -184,21 +184,28 @@ function formatPrevious(kpi) {
 </script>
 
 <template>
-    <div v-if="dailyActivity.length > 0" class="activity-dashboard">
+    <div class="activity-dashboard">
         <div class="overview-periods">
-            <SegmentedControl v-model="period" fit :options="periodOptions" :label="$t('activity.overview.period')" />
+            <SegmentedControl v-model="period" fit dense :options="periodOptions" :label="$t('activity.overview.period')" />
         </div>
-        <div class="overview-grid" :class="`has-${kpis.length}`">
+        <ProviderSplit
+            v-if="showProviderSplit"
+            :providers="providers"
+            :model-value="selectedProviders"
+            @update:model-value="emit('update:selectedProviders', $event)"
+            :period="period"
+        />
+        <div v-if="dailyActivity.length > 0" class="overview-grid" :class="`has-${kpis.length}`" :style="{ '--value-chars': valueCharsMax }">
             <wa-card v-for="kpi in kpis" :key="kpi.key" class="overview-kpi" :class="{ 'is-main': kpi.main }">
                 <div class="kpi-body">
-                    <span class="kpi-label">{{ $t(kpi.label) }}</span>
+                    <span class="kpi-label" :title="$t(kpi.label)">{{ $t(kpi.label) }}</span>
                     <div class="kpi-value">
                         <!-- The previous value: above the current one when the value went down,
                              below it when it went up (CSS order). -->
-                        <span class="kpi-stack" :class="kpi.trend ? `is-${kpi.trend.direction}` : null">
-                            <AnimatedNumber :value="kpi.value" :format="kpi.format" class="stat-number" />
+                        <span class="kpi-stack" :class="kpi.trend ? `is-${kpi.trend.direction}` : 'is-flat'">
+                            <AnimatedNumber :value="kpi.value" :format="kpi.format" :cost-whole-from="WHOLE_COST_FROM" class="stat-number" />
                             <template v-if="kpi.trend">
-                                <CostDisplay v-if="kpi.format === 'cost'" :cost="kpi.prev" :icon="false" class="prev-value" />
+                                <CostDisplay v-if="kpi.format === 'cost'" :cost="kpi.prev" :icon="false" :whole="kpi.prev >= WHOLE_COST_FROM" class="prev-value" />
                                 <span v-else class="prev-value">{{ formatPrevious(kpi) }}</span>
                             </template>
                         </span>
@@ -214,7 +221,6 @@ function formatPrevious(kpi) {
                             <AppTooltip :for="`na-${kpi.key}`">{{ $t('activity.overview.noDataFor', { period: previousLabel }) }}</AppTooltip>
                         </template>
                     </div>
-                    <span class="kpi-compare">{{ isTotal ? $t('activity.periods.allTime') : $t('activity.overview.comparedTo', { period: previousLabel }) }}</span>
                 </div>
             </wa-card>
         </div>
@@ -223,14 +229,10 @@ function formatPrevious(kpi) {
 
 <style scoped>
 .activity-dashboard {
-    padding-inline: var(--wa-space-m);
     display: flex;
     flex-direction: column;
-    gap: var(--wa-space-m);
-    box-sizing: border-box;
-    width: 100%;
-    max-width: 85rem;
-    margin: var(--wa-space-l) auto 0;
+    gap: var(--wa-space-s);
+    min-width: 0;
 }
 
 .overview-periods {
@@ -267,6 +269,10 @@ function formatPrevious(kpi) {
 }
 
 .kpi-label {
+    /* One line in every tile: an ellipsis when it does not fit (the title has it in full). */
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     font-size: var(--wa-font-size-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
@@ -274,14 +280,35 @@ function formatPrevious(kpi) {
     color: var(--wa-color-text-quiet);
 }
 
+/* The value and its trend tag, always on one line: the value at the left, the tag at the right
+   edge of the tile. The line is the `kpi-value` container of the value's font size (below). */
 .kpi-value {
+    --kpi-gap: var(--wa-space-2xs);
+    /* The room of the trend tag ("↓ 100%") next to the value. */
+    --kpi-tag-room: 4.75rem;
+    container: kpi-value / inline-size;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--wa-space-2xs) var(--wa-space-s);
+    justify-content: space-between;
+    gap: var(--kpi-gap);
+}
+.kpi-value > wa-tag {
+    flex: none;
+}
+/* A narrow line: a smaller tag leaves more room to the value. */
+@container kpi-value (width < 10rem) {
+    .kpi-value > wa-tag {
+        font-size: var(--wa-font-size-2xs);
+        padding-inline: 0.45em;
+        gap: 0.25em;
+    }
+    .kpi-stack {
+        --kpi-tag-room: 3.25rem;
+    }
 }
 
 .kpi-stack {
+    min-width: 0;
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -292,19 +319,26 @@ function formatPrevious(kpi) {
     order: -1;
 }
 
+/* Without a trend (no previous value, the total period), no previous value line: half of its
+   height above and below keeps the tile as tall as the others, the value centered. */
+.kpi-stack.is-flat {
+    padding-block: calc(var(--wa-font-size-xs) * 1.1 / 2);
+}
+
 .prev-value {
     font-size: var(--wa-font-size-xs);
     color: var(--wa-color-text-quiet);
 }
 
-.kpi-compare {
-    font-size: var(--wa-font-size-xs);
-    color: var(--wa-color-text-quiet);
-}
-
-/* The current value: big, bold, digits of equal width. */
+/* The current value: big, bold, digits of equal width. Its size fits the longest value of the
+   tiles (`--value-chars`, ~0.56em per character) in the line minus the tag, from `--kpi-value-size`
+   down to a floor: the same in every tile. */
 .kpi-stack .stat-number {
-    font-size: var(--wa-font-size-xl);
+    --kpi-value-size: var(--wa-font-size-xl);
+    font-size: clamp(var(--wa-font-size-xs),
+        calc((100cqi - var(--kpi-tag-room) - var(--kpi-gap)) / (0.56 * var(--value-chars, 1))),
+        var(--kpi-value-size));
+    white-space: nowrap;
     font-weight: var(--wa-font-weight-bold);
     font-variant-numeric: tabular-nums;
 }
@@ -341,7 +375,7 @@ function formatPrevious(kpi) {
         grid-column: auto;
     }
     .kpi-stack .stat-number {
-        font-size: var(--wa-font-size-2xl);
+        --kpi-value-size: var(--wa-font-size-2xl);
     }
 }
 @container project-detail (width >= 66rem) {

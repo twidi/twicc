@@ -2,10 +2,9 @@
    layout.css styles `[class*='wa-cluster'] > *`, `[class*='wa-flank'] > :first-child`, … : with
    these class-substring selectors, ANY class change on an element restyles its whole subtree
    (measured: a class toggle on <body> cost ~100-190 ms on the session page, ~0.1 ms without them).
-   The only user of the layout classes, ActivityDashboard.vue, carries an exact copy of the rules
-   it uses, keyed on its own class names (same layer, same specificity).
+   No component uses the layout classes (styles/webawesomeWithoutLayout.test.js checks it).
    Keep in sync with node_modules/@awesome.me/webawesome/dist/styles/{webawesome,utilities}.css
-   (styles/webawesomeWithoutLayout.test.js checks it). */
+   (the same test checks it). */
 @import url('@awesome.me/webawesome/dist/styles/layers.css');
 @import url('@awesome.me/webawesome/dist/styles/native.css');
 @import url('@awesome.me/webawesome/dist/styles/utilities/fouce.css');

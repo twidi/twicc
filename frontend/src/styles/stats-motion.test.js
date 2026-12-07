@@ -122,34 +122,32 @@ const DASHBOARD = '../components/activity/ActivityDashboard.vue'
 const GRAPH = '../components/activity/ContributionGraph.vue'
 const SPARKLINES = '../components/activity/ContributionSparklines.vue'
 
-test('1. motion.css registers --heat-week-delay (§5.2)', () => {
+test('1. motion.css: no heatmap wave left (§5.2)', () => {
     const all = parseAll(read('motion.css'))
-    const found = all.filter((r) => r.head === '@property --heat-week-delay')
-    assert.equal(found.length, 1, 'one @property --heat-week-delay')
-    assert.ok(topLevel(found[0]), 'top-level')
-    assertPinned(found[0], `syntax: '<time>'; inherits: true; initial-value: 0s;`)
+    assert.equal(all.filter((r) => r.head === '@property --heat-week-delay').length, 0, 'no --heat-week-delay')
 })
 
-test('2. ContributionGraph: the heatmap wave (§5.2)', () => {
+test('2. ContributionGraph: the cells fade in together, then fade between colors (§5.2)', () => {
     const all = parseAll(styleOf(read(GRAPH)))
-    const SUPPORTS = '@supports (animation-delay: calc(sibling-index() * 1ms))'
 
     const cell = rule(all, ['.contribution-graph :deep(.vch__day__square)'], topLevel)
-    assertPinned(cell, 'animation: heatmap-cell-in 360ms ease-in-out backwards;')
-
-    const supports = all.filter((r) => r.head === SUPPORTS)
-    assert.equal(supports.length, 1, 'one @supports block')
-    assert.ok(topLevel(supports[0]), 'the @supports block is top-level')
-    const inSupports = all.filter((r) => r.ancestors.length === 1 && r.ancestors[0] === SUPPORTS)
-    assert.deepEqual(inSupports.map((r) => r.selectors), [
-        ['.contribution-graph :deep(.vch__month__wrapper)'],
-        ['.contribution-graph :deep(.vch__day__square)'],
-    ], 'the @supports block holds exactly the two rules, in order')
-    assertPinned(inSupports[0], '--heat-week-delay: calc(sibling-index() * 14ms);')
-    assertPinned(inSupports[1], 'animation-delay: calc(var(--heat-week-delay) + sibling-index() * 10ms);')
-    assert.ok(cell.order < supports[0].order, 'the @supports block comes after the cell rule')
-
+    assertPinned(cell, `
+        animation: heatmap-cell-in 360ms ease-in-out backwards;
+        transition: fill 360ms ease-in-out;
+    `)
     assertKeyframes(all, 'heatmap-cell-in', [[['from'], 'opacity: 0;']])
+
+    const reduced = all.filter((r) => r.head.startsWith(RM))
+    assert.deepEqual(reduced.map((r) => r.selectors), [[`${RM} .contribution-graph :deep(.vch__day__square)`]], 'one reduced-motion rule')
+    assertPinned(reduced[0], 'animation: none; transition: none;')
+    assert.ok(reduced[0].order > cell.order, 'the reduced-motion rule comes after the cell rule')
+
+    // No stagger, and one heatmap across modes: no key that would remount it (and replay the fade in).
+    assert.equal(all.filter((r) => r.head.startsWith('@supports')).length, 0, 'no @supports stagger block')
+    const sfc = read(GRAPH)
+    for (const word of ['sibling-index', '--heat-wave-offset', 'WAVE_STEP_MS', 'heatmapKey']) {
+        assert.ok(!sfc.includes(word), `no "${word}" left`)
+    }
 })
 
 test('3. ContributionGraph: always horizontal (§5.1)', () => {
@@ -166,8 +164,11 @@ test('4. ContributionSparklines: the reveal, the reduced-motion fade, area and h
     assertPinned(svg, `
         display: block;
         width: 100%;
-        height: 150px;
+        height: 100%;
         overflow: visible;
+        touch-action: pan-x pan-y;
+        -webkit-touch-callout: none;
+        user-select: none;
         animation: sparkline-reveal 1100ms var(--motion-ease-out) backwards;
     `)
     assertKeyframes(all, 'sparkline-reveal', [
@@ -187,12 +188,16 @@ test('4. ContributionSparklines: the reveal, the reduced-motion fade, area and h
         'filter: drop-shadow(0 0 0.1875rem color-mix(in oklab, var(--curve-color) 60%, transparent));')
 })
 
-test('5. ContributionSparklines: gradient area in Separate mode, halo on every line (§6.2, §6.3)', () => {
+test('5. ContributionSparklines: gradient area under a lone curve, halo on every line (§6.2, §6.3)', () => {
     const sfc = read(SPARKLINES)
     const template = templateOf(sfc)
 
     assert.ok(!sfc.includes('gradientId') && !sfc.includes('maskId'), 'no gradientId / maskId left')
+    // The area exists for one curve only: overlaid areas would hide each other.
+    assert.ok(sfc.includes('const areaCurves = computed(() => (curves.value.length === 1 ? curves.value : []))'))
 
+    const defs = openingTags(template, 'defs').map(attrsOf)
+    assert.deepEqual(defs, [{ 'v-for': 'curve in areaCurves', ':key': 'curve.key' }])
     const gradients = openingTags(template, 'linearGradient')
     assert.equal(gradients.length, 1, 'exactly one <linearGradient')
     assert.deepEqual(attrsOf(gradients[0]), {
@@ -209,26 +214,20 @@ test('5. ContributionSparklines: gradient area in Separate mode, halo on every l
     const polygons = openingTags(template, 'polygon')
     assert.equal(polygons.length, 1, 'exactly one <polygon')
     assert.deepEqual(attrsOf(polygons[0]), {
+        'v-for': 'curve in areaCurves',
+        ':key': 'curve.key',
         class: 'sparkline-area',
         ':transform': '`translate(0, ${GRAPH_HEIGHT}) scale(1,-1)`',
         ':points': 'areaPoints(curve.points, MIN_Y)',
         ':fill': '`url(#${uid}-${curve.key}-area)`',
     })
-
-    // Combined mode renders no <defs> and no area: both live in the Separate branch only.
-    const separateAt = template.indexOf('<template v-else>')
-    assert.ok(separateAt > 0, 'the Separate branch exists')
-    const combined = template.slice(0, separateAt)
-    assert.ok(!combined.includes('<defs') && !combined.includes('<polygon'), 'no <defs> nor area in Combined mode')
-    assert.ok(template.indexOf('<defs') > separateAt, 'the <defs> is in the Separate branch')
-    assert.ok(template.indexOf('<polygon') < template.lastIndexOf('<polyline'), 'the area comes before the Separate polyline')
+    assert.ok(template.indexOf('<polygon') < template.indexOf('<polyline'), 'the area comes before the lines')
 
     const polylines = openingTags(template, 'polyline').map(attrsOf)
-    assert.equal(polylines.length, 2, 'two polylines (Combined, Separate)')
-    for (const attrs of polylines) {
-        assert.equal(attrs.class, 'sparkline-line')
-        assert.equal(attrs[':style'], "{ '--curve-color': colorVars(curve.colorPrefix).stroke }")
-    }
+    assert.equal(polylines.length, 1, 'one polyline, repeated per curve')
+    assert.equal(polylines[0]['v-for'], 'curve in curves')
+    assert.equal(polylines[0].class, 'sparkline-line')
+    assert.equal(polylines[0][':style'], "{ '--curve-color': colorVars(curve.colorPrefix).stroke }")
 })
 
 test('6. AnimatedNumber: the fade that starts the count (§4.2)', () => {
@@ -261,7 +260,7 @@ test('7. ActivityDashboard: the counted numbers and their text gradient (§4.3, 
     const template = templateOf(sfc)
     const numbers = openingTags(template, 'AnimatedNumber').map(attrsOf)
     assert.deepEqual(numbers, [
-        { ':value': 'kpi.value', ':format': 'kpi.format', class: 'stat-number' },
+        { ':value': 'kpi.value', ':format': 'kpi.format', ':cost-whole-from': 'WHOLE_COST_FROM', class: 'stat-number' },
     ])
     for (const gone of [
         '{{ kpi.value }}',

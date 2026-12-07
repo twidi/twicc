@@ -580,11 +580,11 @@ test('source pins: the band takes no room over the list, the router is not impor
     assert.match(source, /prevent-auto-scroll-to-bottom/)
 })
 
-test('source pins: Stats uses the same sticky band for its provider filter', () => {
+test('source pins: Stats has no sticky band (its provider filter is a card of the overview)', () => {
     const detail = readFileSync(new URL('../project/ProjectDetailPanel.vue', import.meta.url), 'utf8')
     assert.match(detail, /<wa-tab-panel name="stats">\s*<ContributionGraphs/)
     const graphs = readFileSync(new URL('../activity/ContributionGraphs.vue', import.meta.url), 'utf8')
-    assert.match(graphs, /<template>\s*(?:<!--[\s\S]*?-->\s*)?<StickyBand v-if="showProviderSelect" class="provider-filter">/)
+    assert.ok(!/<StickyBand\b/.test(graphs))
     assert.ok(!/position: sticky/.test(graphs.slice(graphs.indexOf('<style'))))
 })
 

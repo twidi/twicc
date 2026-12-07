@@ -31,6 +31,8 @@ const props = defineProps({
     // width instead and the segments share it equally, their labels wrapping if need be. One row, whatever
     // the number of segments.
     fit: { type: Boolean, default: false },
+    // Reduced height: a lower frame and segments, for a control among dense content (statistics).
+    dense: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['update:modelValue'])
@@ -89,7 +91,7 @@ useGlideInk({
 </script>
 
 <template>
-    <div ref="frameRef" class="segmented-control" :class="{ 'is-fit': fit, 'is-compact': compact }">
+    <div ref="frameRef" class="segmented-control" :class="{ 'is-fit': fit, 'is-compact': compact, 'is-dense': dense }">
         <span ref="inkRef" class="glide-ink" aria-hidden="true"></span>
         <wa-radio-group
             :label="label"
@@ -170,6 +172,17 @@ wa-radio[appearance='button']:state(checked) {
     wa-radio[appearance='button']:hover:not(:state(checked), :state(disabled)) {
         background-color: var(--glass-item-hover);
     }
+}
+
+/* dense: a lower control (its height drives the segments' min-height above), with less room inside
+   each segment and between them. */
+.segmented-control.is-dense {
+    --segmented-pad: 0.125rem;
+    --wa-form-control-height: 1.75rem;
+}
+
+.segmented-control.is-dense wa-radio[appearance='button'] {
+    --wa-form-control-padding-inline: 0.6em;
 }
 
 /* fit: one row, never wrapping, so that an overflow is measurable; the frame never grows past its parent. */

@@ -6,14 +6,19 @@ const { t, locale } = useI18n()
 // ContributionGraph.vue - Pure presentation component for a GitHub-style contribution heatmap.
 // Receives pre-fetched daily activity data via props.
 // Supports three modes: 'messages' (user message count), 'sessions' (session count), and 'cost' (USD cost).
-// Colors come from CSS custom properties (--sparkline-project-gradient-color-0..4),
+// Colors come from CSS custom properties, one palette per mode (sessions blue, messages green, cost red),
 // read reactively when the effective theme changes via settingsStore.
+// A day's values show in the statistics tooltip (ActivityTooltip, as in the history graph), on
+// hover or on a tap: every metric of the day, the averages, the date.
 
 import { computed, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { CalendarHeatmap } from 'vue3-calendar-heatmap'
 import 'vue3-calendar-heatmap/dist/style.css'
 import { useSettingsStore } from '../../stores/settings'
+import { useAnchoredTooltip } from '../../composables/useAnchoredTooltip.js'
+import { dayValues, formatTooltipDay, tooltipContent } from '../../utils/activityTooltip.js'
+import ActivityTooltip from './ActivityTooltip.vue'
 
 const props = defineProps({
     /** Daily activity data: array of { date, user_message_count, session_count, cost } */
@@ -53,6 +58,7 @@ function applyScroll() {
 }
 
 function onScroll() {
+    hideTooltip() // anchored on a cell that moved
     const el = scrollerRef.value
     if (!el || !maxScroll(el)) return
     const fromEnd = Math.max(maxScroll(el) - el.scrollLeft, 0)
@@ -63,14 +69,6 @@ watch(() => props.scrollFromEnd, applyScroll)
 // First render, panel resize, and a hidden tab shown again.
 useResizeObserver([scrollerRef, contentRef], applyScroll)
 
-// vue3-calendar-heatmap creates a cell's tooltip on `mouseover`. A tap emits that event after
-// `touchend`, where tippy.js sees an unknown cell: a tap outside, which closes the open tooltip
-// and ignores the rest of the tap. Creating the tooltip on `touchstart` makes one tap enough.
-function prepareTooltip(event) {
-    if (event.target.classList.contains('vch__day__square')) {
-        event.target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    }
-}
 
 const isCostMode = computed(() => props.mode === 'cost')
 const isSessionsMode = computed(() => props.mode === 'sessions')
@@ -79,18 +77,22 @@ const settingsStore = useSettingsStore()
 
 const isDark = computed(() => settingsStore.getEffectiveColorScheme === 'dark')
 
+// The palette of each mode: --sparkline-<prefix>-gradient-color-1..4.
+const PALETTES = { sessions: 'blue', messages: 'project', cost: 'red' }
+
 /**
- * Read heatmap colors from CSS custom properties (--sparkline-project-gradient-color-0..4).
+ * Read heatmap colors from CSS custom properties (the mode's --sparkline-<prefix>-gradient-color-1..4,
+ * and --sparkline-project-gradient-color-0 for the empty days).
  * Returns a 6-element array for the heatmap:
  *   [0] = null days (no data)   → gradient-color-0
  *   [1] = count: 0 days         → gradient-color-0 (same, since backend never sends count=0)
  *   [2..5] = activity levels    → gradient-color-1..4
  */
-function readCssColors() {
+function readCssColors(prefix) {
     const style = getComputedStyle(document.documentElement)
     const colors = []
     for (let i = 0; i <= 4; i++) {
-        const color = style.getPropertyValue(`--sparkline-project-gradient-color-${i}`).trim()
+        const color = style.getPropertyValue(`--sparkline-${i ? prefix : 'project'}-gradient-color-${i}`).trim()
         if (color) {
             colors.push(color)
         }
@@ -106,10 +108,14 @@ function readCssColors() {
 const rangeColor = computed(() => {
     // Access isDark.value to create the reactive dependency on theme changes
     isDark.value
-    return readCssColors()
+    return readCssColors(PALETTES[props.mode])
 })
 
 const endDate = computed(() => new Date())
+
+// A new language: the tooltip's caption is stale. A new mode (or theme) keeps the heatmap: its
+// cells fade from their old color to the new one (the style).
+watch(locale, () => hideTooltip())
 
 const heatmapValues = computed(() => {
     return props.dailyActivity.map(d => {
@@ -133,62 +139,64 @@ const heatmapMax = computed(() => {
     return Math.ceil(peak / 2) || 1
 })
 
-/**
- * Custom tooltip formatter.
- * Messages mode: "N messages on Jan 1, 2026"
- * Sessions mode: "N sessions on Jan 1, 2026"
- * Cost mode: "$1.23 on Jan 1, 2026"
- */
-function tooltipFormatter(item) {
-    const date = item.date
-    const dateStr = date.toLocaleDateString(locale.value, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    })
-    const count = item.count || 0
-    if (isCostMode.value) {
-        return count === 0
-            ? t('activity.heatmap.noCostOn', { date: dateStr })
-            : t('activity.heatmap.costOn', { cost: new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD' }).format(count), date: dateStr })
-    }
-    return t(isSessionsMode.value ? 'activity.heatmap.sessionsOn' : 'activity.heatmap.turnsOn', { count, date: dateStr }, count)
+// The tooltip of a cell. The library gives its cells no date, only their place: the week and
+// the weekday (data-week-index, data-day-index). The last cell is the end date (today), and the
+// cells follow each other day by day: a cell's date is its distance to the last one.
+const hostRef = ref(null)
+const byDate = computed(() => new Map(props.dailyActivity.map((entry) => [entry.date, entry])))
+const cellIndex = (cell) => Number(cell.dataset.weekIndex) * 7 + Number(cell.dataset.dayIndex)
+
+function cellDate(cell) {
+    const cells = contentRef.value?.querySelectorAll('.vch__day__square')
+    if (!cells?.length) return null
+    const date = new Date(endDate.value)
+    date.setDate(date.getDate() + cellIndex(cell) - cellIndex(cells[cells.length - 1]))
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
+
+const { tooltip, hide: hideTooltip, listeners: tooltipListeners } = useAnchoredTooltip(hostRef, '.vch__day__square', (cell) => {
+    const date = cellDate(cell)
+    if (!date) return null
+    return tooltipContent({
+        t,
+        locale: locale.value,
+        values: dayValues(byDate.value.get(date)),
+        metrics: settingsStore.areCostsShown ? ['sessions', 'messages', 'cost'] : ['sessions', 'messages'],
+        showCosts: settingsStore.areCostsShown,
+        caption: formatTooltipDay(locale.value, date),
+    })
+})
 
 const heatmapLocale = computed(() => ({
     months: Array.from({ length: 12 }, (_, month) => new Intl.DateTimeFormat(locale.value, { month: 'short' }).format(new Date(2026, month, 1))),
     days: Array.from({ length: 7 }, (_, day) => new Intl.DateTimeFormat(locale.value, { weekday: 'short' }).format(new Date(2026, 0, 4 + day))),
-    on: t('activity.heatmap.on'),
     less: t('activity.heatmap.less'),
     more: t('activity.heatmap.more'),
 }))
 </script>
 
 <template>
-    <div class="contribution-graph">
-        <h3 class="contribution-graph-title">{{ isCostMode ? $t('activity.graph.costPerDay') : isSessionsMode ? $t('activity.graph.sessionsPerDay') : $t('activity.graph.messageTurnsPerDay') }}</h3>
+    <div ref="hostRef" class="contribution-graph" v-on="tooltipListeners">
         <div
             v-if="heatmapValues.length > 0 && rangeColor.length === 6"
             ref="scrollerRef"
             class="heatmap-scroll"
             @scroll.passive="onScroll"
         >
-            <div ref="contentRef" class="heatmap-content" @touchstart.passive="prepareTooltip">
+            <div ref="contentRef" class="heatmap-content">
                 <CalendarHeatmap
-                    :key="`${rangeColor.join(',')}-${mode}-${locale}`"
                     :values="heatmapValues"
                     :end-date="endDate"
                     :max="heatmapMax"
                     :range-color="rangeColor"
                     :round="2"
-                    :tooltip="true"
+                    :tooltip="false"
                     :locale="heatmapLocale"
-                    :no-data-text="$t('activity.heatmap.noActivity')"
-                    :tooltip-formatter="tooltipFormatter"
                     :dark-mode="isDark"
                 />
             </div>
         </div>
+        <ActivityTooltip v-if="tooltip" v-bind="tooltip.data" :style="tooltip.style" />
         <div v-else-if="dailyActivity.length === 0" class="no-data">
             {{ $t('activity.noData') }}
         </div>
@@ -197,54 +205,54 @@ const heatmapLocale = computed(() => ({
 
 <style scoped>
 .contribution-graph {
-    margin-top: var(--wa-space-l);
+    position: relative; /* the tooltip's reference */
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    padding-inline: var(--wa-space-m);
 }
 
 .heatmap-scroll {
     width: 100%;
-    max-width: 80rem;
     overflow-x: auto;
 }
 
-/* The SVG keeps its ratio, so this minimum width is its minimum height (about 8rem). Below
-   it, the heatmap scrolls horizontally. */
+/* One size everywhere: the SVG keeps its ratio, so this fixed width (set by ActivityHistory.vue,
+   which gives the graph view the resulting height) is also a fixed height. Centered when there
+   is more room, scrolled horizontally when there is less (auto margins are 0 then). */
 .heatmap-content {
-    min-width: 52rem;
+    width: var(--history-heatmap-width, 52rem);
+    margin-inline: auto;
 }
 
 .contribution-graph :deep(.vch__container) {
     width: 100%;
 }
 
-/* The wave (visual refresh step 7a, stats motion design §5.2): the cells fade in week by
-   week, then day by day. Opacity only: the cell's own SVG transform attribute places it, a
-   CSS transform would override it. --heat-week-delay is registered in motion.css, so it
-   computes sibling-index() on the week group and its cells inherit the resulting time.
-   Without sibling-index() every cell fades together. */
+/* The cells (visual refresh step 7a, stats motion design §5.2), all together: they fade in from
+   transparent on the first display, then from their old color to the new one (a new mode, new
+   data, a new theme: the heatmap stays, the library sets each cell's new fill). Opacity and
+   fill only: the cell's own SVG transform attribute places it, a CSS transform would override it. */
 .contribution-graph :deep(.vch__day__square) {
     animation: heatmap-cell-in 360ms ease-in-out backwards;
-}
-@supports (animation-delay: calc(sibling-index() * 1ms)) {
-    .contribution-graph :deep(.vch__month__wrapper) {
-        --heat-week-delay: calc(sibling-index() * 14ms);
-    }
-    .contribution-graph :deep(.vch__day__square) {
-        animation-delay: calc(var(--heat-week-delay) + sibling-index() * 10ms);
-    }
+    transition: fill 360ms ease-in-out;
 }
 @keyframes heatmap-cell-in { from { opacity: 0; } }
-/* Reduced motion: no wave (a stagger is movement), the cells are simply there. */
+/* Reduced motion: no fade, the cells and their colors are simply there. */
 :root.reduce-motion .contribution-graph :deep(.vch__day__square) {
     animation: none;
+    transition: none;
+}
+
+/* The cell under the tooltip (the motion rules own `.contribution-graph :deep(.vch__day__square)`). */
+.heatmap-content :deep(.vch__day__square.is-tooltip-target) {
+    stroke: var(--wa-color-text-normal);
+    stroke-width: 1.5;
 }
 
 /* Override vue3-calendar-heatmap styles for theme integration */
 .contribution-graph :deep(svg.vch__wrapper) {
+    display: block; /* no inline baseline gap under it: the content is the SVG's height */
     width: 100%;
     height: auto;
 }
@@ -261,12 +269,6 @@ const heatmapLocale = computed(() => ({
     display: none;
 }
 
-.contribution-graph-title {
-    margin-block: var(--wa-space-l);
-    padding-inline: var(--wa-space-m);
-    color: var(--wa-color-text-quiet);
-    font-size: var(--wa-font-size-l);
-}
 
 .no-data {
     font-size: var(--wa-font-size-s);

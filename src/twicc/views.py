@@ -4019,26 +4019,34 @@ async def daily_activity(request, project_id=None):
     Query params (optional, only for /api/daily-activity/):
         project_ids: Comma-separated list of project IDs to filter by (e.g. workspace projects).
                      When provided, aggregates activity across the specified projects.
-        provider: Optional. Backend provider key (e.g. ``claude_code``) to
-                  scope the activity to a single provider. When omitted,
-                  counts and costs are summed across every provider.
+        provider: Optional. Comma-separated backend provider keys (e.g. ``claude_code`` or
+                  ``claude_code,codex``) to scope the activity to these providers. When
+                  omitted, counts and costs are summed across every provider.
 
     Returns:
         {
             "daily_activity": [ { "date": "YYYY-MM-DD", "user_message_count": N, "session_count": N, "cost": "X.XX" }, ... ],
-            "totals": { "user_message_count": N, "session_count": N, "cost": "X.XX" }
+            "totals": { "user_message_count": N, "session_count": N, "cost": "X.XX" },
+            "providers": { "<provider>": { "daily": [ { "date": "YYYY-MM-DD", "session_count": N }, ... ],
+                                           "session_count": N }, ... }
         }
+
+    ``providers`` splits the sessions of the same projects by provider, whatever
+    the ``provider`` filter: the Stats page shows that split and filters with it.
+    Only the providers with activity appear; ``daily`` is sparse like
+    ``daily_activity`` and ``session_count`` is the all-time total.
     """
     from django.db.models import Sum
 
-    provider_str = request.GET.get("provider")
-    if provider_str:
-        try:
-            provider_filter = {"provider": Provider(provider_str).value}
-        except ValueError:
-            return JsonResponse(ui_error(f"Unknown provider: {provider_str!r}.", 'backend.request.unknown_provider_colon', {"provider": repr(provider_str)}), status=400)
-    else:
-        provider_filter = {}
+    provider_filter = {}
+    if provider_param := request.GET.get("provider"):
+        providers = set()
+        for provider_str in provider_param.split(","):
+            try:
+                providers.add(Provider(provider_str.strip()).value)
+            except ValueError:
+                return JsonResponse(ui_error(f"Unknown provider: {provider_str!r}.", 'backend.request.unknown_provider_colon', {"provider": repr(provider_str)}), status=400)
+        provider_filter = {"provider__in": sorted(providers)}
 
     today = timezone.now().date()
     cutoff = today - timedelta(days=_DAILY_ACTIVITY_MAX_DAYS - 1)
@@ -4071,6 +4079,27 @@ async def daily_activity(request, project_id=None):
         total_cost=Sum("cost"),
     )
 
+    # The split by provider: the same projects, every provider (no provider filter).
+    provider_rows = await sync_to_async(list)(
+        DailyActivity.objects.filter(date__gte=cutoff, session_count__gt=0, **project_filters)
+        .values("provider", "date")
+        .annotate(session_count=Sum("session_count"))
+        .order_by("date")
+    )
+    provider_totals = await sync_to_async(list)(
+        DailyActivity.objects.filter(session_count__gt=0, **project_filters)
+        .values("provider")
+        .annotate(session_count=Sum("session_count"))
+    )
+    providers = {
+        row["provider"]: {"daily": [], "session_count": row["session_count"]}
+        for row in provider_totals
+    }
+    for row in provider_rows:
+        providers[row["provider"]]["daily"].append(
+            {"date": row["date"].isoformat(), "session_count": row["session_count"]}
+        )
+
     return JsonResponse({
         "daily_activity": [
             {
@@ -4086,6 +4115,7 @@ async def daily_activity(request, project_id=None):
             "session_count": totals["total_session_count"] or 0,
             "cost": str(totals["total_cost"] or 0),
         },
+        "providers": providers,
     })
 
 

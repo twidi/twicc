@@ -4,8 +4,8 @@ const { t, locale } = useI18n()
 // TimelinePanel.vue - The Timeline tab of a scope page (global, workspace, project, worktree).
 // Design: docs/plans/2026-10-15-timeline-display-design.md.
 //
-// The Stats tab's structure: the "Timeline" band (StickyBand.vue, the band of Stats' provider filter), then the
-// newest-first list. The band stays at the top of the list (position: sticky).
+// The tab's structure: the "Timeline" band (StickyBand.vue), then the newest-first list. The band stays at the
+// top of the list (position: sticky).
 //
 // The list lives in the simple virtual scroller, its own scroll container, so the band sits in the scroller's
 // `before` slot (a sticky element must be in the container it sticks to). The scroller knows nothing of that

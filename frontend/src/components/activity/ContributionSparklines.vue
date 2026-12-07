@@ -3,16 +3,20 @@ import { useI18n } from 'vue-i18n'
 
 const { t, locale } = useI18n()
 
-// ContributionSparklines.vue - Three sparkline curves (sessions, messages, cost)
-// rendered from daily activity data over 365 days, using the exact same SVG style
-// as ActivitySparkline.vue. Each curve is independently scaled to its own max value,
-// filling the full height of its graph area.
-// Supports a "combined" mode that overlays all three curves in a single SVG
-// with distinct colors (green for messages, blue for sessions, red for cost).
+// ContributionSparklines.vue - The history graph: the chosen metrics (sessions, message turns,
+// cost) over the last year, one point per day, week, month or quarter. One metric: its curve
+// with a gradient area. Several: their curves overlaid, each scaled to its own maximum over the
+// year (the shapes compare, not the values). The range (`days`) is a zoom: the visible part of
+// the year; the rest scrolls horizontally, as the heatmap (the latest days shown first). Under
+// the graph, an axis with dates as dense as their length allows; on hover (or a long press), a
+// tooltip with the values, the averages and the date.
 
-import { ref, computed, watch, useId, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, useId, onBeforeUnmount, nextTick } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useSettingsStore } from '../../stores/settings'
 import { areaPoints } from '../../utils/sparklineArea.js'
+import { formatTooltipDay, tooltipContent } from '../../utils/activityTooltip.js'
+import ActivityTooltip from './ActivityTooltip.vue'
 
 const settingsStore = useSettingsStore()
 const isTouchDevice = computed(() => settingsStore.isTouchDevice)
@@ -24,12 +28,12 @@ const props = defineProps({
         type: Array,
         required: true,
     },
-    /** Whether to display all three curves combined in a single SVG */
-    combined: {
-        type: Boolean,
-        default: false,
+    /** The metrics drawn, in any order: 'sessions' | 'messages' | 'cost' */
+    metrics: {
+        type: Array,
+        default: () => ['sessions'],
     },
-    /** Number of most recent days to display (default: 365 = full year) */
+    /** The zoom: the days visible at once (default: 365 = the full year, no scroll) */
     days: {
         type: Number,
         default: 365,
@@ -41,14 +45,20 @@ const props = defineProps({
     },
 })
 
+/**
+ * The scroll position, in days from the right end (0: the latest days visible). In days, not
+ * pixels, so a zoom keeps the same right edge. A model: the parent keeps it across view changes.
+ */
+const scrollFromEnd = defineModel('scrollFromEnd', { type: Number, default: 0 })
+
 const DAYS = 365
 const SVG_HEIGHT = 150
 const GRAPH_HEIGHT = 146
 const VIEWBOX_HEIGHT = 150 // viewBox goes from 0 to VIEWBOX_HEIGHT, graph draws within 0..SVG_HEIGHT
 const MIN_Y = 1.0
 
-// Prefix of the Separate-mode gradient ids: unique per instance, so two cached project
-// panels never share an id.
+// Prefix of the area gradient id: unique per instance, so two cached project panels never
+// share an id.
 const uid = useId()
 
 /**
@@ -112,6 +122,17 @@ function formatWeekRange(startStr, endStr) {
     return new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric', year: 'numeric' }).formatRange(start, end)
 }
 
+/** Format a "YYYY-MM-DD" date as "Jan 6" (axis ticks). */
+function formatShortDate(dateStr) {
+    return parseDateStr(dateStr).toLocaleDateString(locale.value, { month: 'short', day: 'numeric' })
+}
+
+/** Format a month key "YYYY-MM" as "Jan" (axis ticks). */
+function formatShortMonth(monthKey) {
+    const [y, m] = monthKey.split('-').map(Number)
+    return new Date(y, m - 1, 1).toLocaleDateString(locale.value, { month: 'short' })
+}
+
 /** Format a month key "YYYY-MM" as "January 2026". */
 function formatMonthLabel(monthKey) {
     const [y, m] = monthKey.split('-').map(Number)
@@ -164,6 +185,7 @@ function aggregateByWeek(days) {
         messages: g.messages,
         cost: g.cost,
         dateLabel: formatWeekRange(g.startDate, g.endDate),
+        tick: formatShortDate(g.startDate),
     }))
 }
 
@@ -208,6 +230,7 @@ function aggregateByMonth(days) {
         messages: g.messages,
         cost: g.cost,
         dateLabel: formatMonthLabel(g.monthKey),
+        tick: formatShortMonth(g.monthKey),
     }))
 }
 
@@ -258,30 +281,21 @@ function aggregateByQuarter(days) {
         messages: g.messages,
         cost: g.cost,
         dateLabel: t('activity.graph.quarterLabel', { quarter: g.quarter, year: g.year }),
+        tick: t('activity.graph.quarterTick', { quarter: g.quarter }),
     }))
 }
 
-// ── Displayed data: slice then aggregate ────────────────────────────
-
-const slicedData = computed(() => {
-    const data = fullYearData.value
-    if (props.days >= DAYS) return data
-    return data.slice(data.length - props.days)
-})
+// ── Displayed data: the whole year, aggregated ──────────────────────
 
 const displayData = computed(() => {
-    const data = slicedData.value
+    const data = fullYearData.value
     switch (props.granularity) {
         case 'week': return aggregateByWeek(data)
         case 'month': return aggregateByMonth(data)
         case 'quarter': return aggregateByQuarter(data)
-        default: return data.map(d => ({ ...d, dateLabel: formatTooltipDate(d.date) }))
+        default: return data.map(d => ({ ...d, dateLabel: formatTooltipDate(d.date), tick: formatShortDate(d.date) }))
     }
 })
-
-/** Label suffix that adapts to the selected granularity */
-const granularityKey = computed(() => ['day', 'week', 'month', 'quarter'].includes(props.granularity) ? props.granularity : 'day')
-const periodLabel = computed(() => t(`activity.graph.period.${granularityKey.value}`))
 
 // SVG width is always based on 365 days to keep a consistent stroke thickness
 // regardless of the displayed time range or granularity (avoids stroke scaling
@@ -306,79 +320,24 @@ function buildPolylinePoints(values, maxValue, graphHeight) {
         .join(' ')
 }
 
-// Extract arrays for each metric from the displayed window
-const sessionsValues = computed(() => displayData.value.map(d => d.sessions))
-const messagesValues = computed(() => displayData.value.map(d => d.messages))
-const costValues = computed(() => displayData.value.map(d => d.cost))
-
-// Max values for each metric (each graph is independently scaled)
-const sessionsMax = computed(() => Math.max(...sessionsValues.value))
-const messagesMax = computed(() => Math.max(...messagesValues.value))
-const costMax = computed(() => Math.max(...costValues.value))
-
-// Build polyline points for each metric
-const sessionsPoints = computed(() => buildPolylinePoints(sessionsValues.value, sessionsMax.value, GRAPH_HEIGHT))
-const messagesPoints = computed(() => buildPolylinePoints(messagesValues.value, messagesMax.value, GRAPH_HEIGHT))
-const costPoints = computed(() => buildPolylinePoints(costValues.value, costMax.value, GRAPH_HEIGHT))
-
-// All separate curves (one SVG per metric, each with its own color)
-const allSeparateCurves = [
-    {
-        key: 'sessions',
-        label: () => t(`activity.graph.sessions.${granularityKey.value}`),
-        points: () => sessionsPoints.value,
-        colorPrefix: 'blue',
-    },
-    {
-        key: 'messages',
-        label: () => t(`activity.graph.messages.${granularityKey.value}`),
-        points: () => messagesPoints.value,
-        colorPrefix: 'green',
-    },
-    {
-        key: 'cost',
-        label: () => t(`activity.graph.cost.${granularityKey.value}`),
-        points: () => costPoints.value,
-        colorPrefix: 'red',
-        isCost: true,
-    },
+// The curves, in a fixed order whatever the order of `metrics`. Cost only when costs are shown.
+const CURVES = [
+    { key: 'sessions', label: 'activity.graph.legend.sessions', colorPrefix: 'blue' },
+    { key: 'messages', label: 'activity.graph.legend.turns', colorPrefix: 'green' },
+    { key: 'cost', label: 'activity.graph.legend.cost', colorPrefix: 'red', isCost: true },
 ]
 
-// All combined curves (all overlaid in one SVG, distinct colors)
-const allCombinedCurves = [
-    {
-        key: 'sessions',
-        label: () => t('activity.graph.legend.sessions'),
-        points: () => sessionsPoints.value,
-        colorPrefix: 'blue',
-    },
-    {
-        key: 'messages',
-        label: () => t('activity.graph.legend.turns'),
-        points: () => messagesPoints.value,
-        colorPrefix: 'green',
-    },
-    {
-        key: 'cost',
-        label: () => t('activity.graph.legend.cost'),
-        points: () => costPoints.value,
-        colorPrefix: 'red',
-        isCost: true,
-    },
-]
+const curves = computed(() =>
+    CURVES
+        .filter(c => props.metrics.includes(c.key) && (!c.isCost || showCosts.value))
+        .map(c => {
+            const values = displayData.value.map(d => d[c.key])
+            return { ...c, points: buildPolylinePoints(values, Math.max(...values), GRAPH_HEIGHT) }
+        })
+)
 
-// Filtered curves that exclude cost when showCosts is disabled.
-// Each entry resolves the label/points getters into plain values for the template.
-const separateCurves = computed(() =>
-    allSeparateCurves
-        .filter(c => !c.isCost || showCosts.value)
-        .map(c => ({ ...c, label: c.label(), points: c.points() }))
-)
-const combinedCurves = computed(() =>
-    allCombinedCurves
-        .filter(c => !c.isCost || showCosts.value)
-        .map(c => ({ ...c, label: c.label(), points: c.points() }))
-)
+// The gradient area: under a lone curve only (overlaid areas would hide each other).
+const areaCurves = computed(() => (curves.value.length === 1 ? curves.value : []))
 
 /**
  * Return CSS variable names for gradient stops and stroke based on color prefix.
@@ -408,7 +367,10 @@ function colorVars(prefix) {
 /** Index of the hovered data point in displayData, or null when not hovering */
 const hoveredIndex = ref(null)
 
-// Reset hover when the displayed data changes (e.g. range slider moves)
+/** The tooltip's left edge, in % of the visible graph (it stays in view when the year scrolls). */
+const tooltipLeftPct = ref(0)
+
+// Reset hover when the displayed data changes (e.g. a new granularity)
 watch(displayData, () => { hoveredIndex.value = null })
 
 /**
@@ -420,7 +382,13 @@ function inspectAt(svg, clientX) {
     const rect = svg.getBoundingClientRect()
     const ratio = (clientX - rect.left) / rect.width
     const count = displayData.value.length
-    hoveredIndex.value = Math.max(0, Math.min(count - 1, Math.round(ratio * (count - 1))))
+    const index = Math.max(0, Math.min(count - 1, Math.round(ratio * (count - 1))))
+    hoveredIndex.value = index
+    // The point's position in the visible part (the scroller's box), clamped to it.
+    const view = scrollerRef.value?.getBoundingClientRect()
+    if (!view?.width) return
+    const x = rect.left + (count > 1 ? (index / (count - 1)) * rect.width : rect.width / 2) - view.left
+    tooltipLeftPct.value = Math.max(0, Math.min(100, (x / view.width) * 100))
 }
 
 function onSvgMouseMove(event) {
@@ -436,7 +404,7 @@ function onSvgMouseLeave() {
 
 // Touch: same gesture as the usage history graphs (UsageGraphDialog.vue). Holding still for
 // LONG_PRESS_MS starts the inspection, then the finger moves the cursor; releasing ends it.
-// A drag before that scrolls the page (touch-action: pan-y on the SVG).
+// A drag before that scrolls the page or the zoomed year (touch-action on the SVG).
 const LONG_PRESS_MS = 450
 let longPressTimer = null
 let isInspecting = false
@@ -491,14 +459,6 @@ const cursorSvgX = computed(() => {
     return (hoveredIndex.value / (count - 1)) * svgWidth.value
 })
 
-/** Horizontal position of the tooltip as a percentage (0–100) */
-const tooltipLeftPct = computed(() => {
-    if (hoveredIndex.value === null) return 0
-    const count = displayData.value.length
-    if (count <= 1) return 0
-    return (hoveredIndex.value / (count - 1)) * 100
-})
-
 /** The data entry at the hovered index */
 const hoveredData = computed(() => {
     if (hoveredIndex.value === null) return null
@@ -506,55 +466,100 @@ const hoveredData = computed(() => {
 })
 
 /**
- * Format a "YYYY-MM-DD" date string as "Jan 1, 2026".
- * Same convention as ContributionGraph.vue tooltipFormatter.
+ * A day's tooltip caption, as in the heatmap and the insight cards. A hoisted declaration: the
+ * day points need it as soon as `displayData` is first read (its watcher, during the setup).
  */
 function formatTooltipDate(dateStr) {
-    const [y, m, d] = dateStr.split('-').map(Number)
-    const date = new Date(y, m - 1, d)
-    return date.toLocaleDateString(locale.value, { month: 'short', day: 'numeric', year: 'numeric' })
+    return formatTooltipDay(locale.value, dateStr)
 }
 
-/** Format a metric value for display in the tooltip */
-function formatMetricValue(key, value) {
-    if (key === 'cost') {
-        return value === 0 ? t('activity.graph.noCost') : new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD' }).format(value)
-    }
-    return t(key === 'sessions' ? 'activity.graph.sessionCount' : 'activity.graph.turnCount', { count: value }, value)
-}
-
-/**
- * Computed averages for the hovered data point.
- * - avgTurnsPerSession: messages / sessions
- * - avgCostPerSession: cost / sessions
- * - avgCostPerTurn: cost / messages
- */
-const hoveredAverages = computed(() => {
-    const d = hoveredData.value
-    if (!d) return null
-    const { sessions, messages, cost } = d
-    return {
-        avgTurnsPerSession: sessions > 0 ? messages / sessions : null,
-        avgCostPerSession: sessions > 0 ? cost / sessions : null,
-        avgCostPerTurn: messages > 0 ? cost / messages : null,
-    }
+/** The tooltip of the hovered point: its values for the drawn curves, the averages, its date. */
+const tooltipData = computed(() => {
+    const data = hoveredData.value
+    if (!data) return null
+    return tooltipContent({
+        t,
+        locale: locale.value,
+        values: data,
+        metrics: curves.value.map((curve) => curve.key),
+        showCosts: showCosts.value,
+        caption: data.dateLabel,
+    })
 })
 
-function formatAverage(value, isCost) {
-    if (value === null) return '–'
-    if (isCost) return new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD' }).format(value)
-    return new Intl.NumberFormat(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)
+// ── Zoom and scroll ──────────────────────────────────────────────────
+
+/** How many times the visible width the year takes (1: the full year, no scroll). */
+const zoom = computed(() => Math.max(1, DAYS / props.days))
+
+const scrollerRef = ref(null)
+const wrapperRef = ref(null)
+/** The width of the whole year's graph, in pixels. */
+const wrapperWidth = ref(0)
+useResizeObserver(wrapperRef, (entries) => {
+    wrapperWidth.value = entries[0].contentRect.width
+})
+
+/** Largest scrollLeft; 0 when there is nothing to scroll (the full year, hidden, empty). */
+const maxScroll = (el) => Math.max(el.scrollWidth - el.clientWidth, 0)
+
+function applyScroll() {
+    const el = scrollerRef.value
+    if (!el || !maxScroll(el)) return
+    const left = Math.max(maxScroll(el) - (scrollFromEnd.value / DAYS) * el.scrollWidth, 0)
+    // The 1px tolerance absorbs fractional scroll positions.
+    if (Math.abs(el.scrollLeft - left) > 1) el.scrollLeft = left
 }
+
+function onScroll() {
+    hoveredIndex.value = null // its tooltip is anchored on a point that moved
+    const el = scrollerRef.value
+    if (!el || !maxScroll(el)) return
+    const fromEnd = ((maxScroll(el) - el.scrollLeft) / el.scrollWidth) * DAYS
+    if (Math.abs(fromEnd - scrollFromEnd.value) > 0.01) scrollFromEnd.value = fromEnd
+}
+
+// A zoom keeps the right edge (in days); the first render and a resize place it too.
+watch(zoom, () => nextTick(applyScroll))
+useResizeObserver(scrollerRef, applyScroll)
+
+// ── Axis ─────────────────────────────────────────────────────────────
+
+/** The axis labels' font (0.66rem) is about 10.5px: ~6.5px per character, and 1.25rem between two. */
+const TICK_CHAR_PX = 6.5
+const TICK_GAP_PX = 20
+
+/**
+ * Evenly spaced dates under the graph: as many as their length allows (one per point at most),
+ * but no more than 7 per visible width.
+ */
+const ticks = computed(() => {
+    const count = displayData.value.length
+    if (!count || !wrapperWidth.value) return []
+    const longest = Math.max(...displayData.value.map((d) => d.tick.length))
+    const fitting = Math.floor(wrapperWidth.value / (longest * TICK_CHAR_PX + TICK_GAP_PX))
+    const wanted = Math.max(2, Math.min(count, Math.round(7 * zoom.value), fitting))
+    if (count === 1) return [{ index: 0, left: 50, align: 'middle', text: displayData.value[0].tick }]
+    const out = []
+    for (let j = 0; j < wanted; j++) {
+        const index = Math.round((j * (count - 1)) / (wanted - 1))
+        out.push({
+            index,
+            left: (index / (count - 1)) * 100,
+            align: j === 0 ? 'start' : j === wanted - 1 ? 'end' : 'middle',
+            text: displayData.value[index].tick,
+        })
+    }
+    return out
+})
 </script>
 
 <template>
     <div v-if="dailyActivity.length > 0" class="contribution-sparklines">
-
-        <!-- Combined mode: single SVG with all three curves overlaid -->
-        <template v-if="combined">
-            <div class="sparkline-row">
-                <h3 class="sparkline-title">{{ $t('activity.graph.activityForPeriod', { period: periodLabel }) }}</h3>
-                <div class="sparkline-graph-wrapper">
+        <!-- The year scrolls inside; the tooltip stays outside, in the visible part. -->
+        <div ref="scrollerRef" class="sparkline-scroll" @scroll.passive="onScroll">
+            <div class="sparkline-content" :style="{ width: zoom > 1 ? `${zoom * 100}%` : '100%' }">
+                <div ref="wrapperRef" class="sparkline-graph-wrapper">
                     <svg
                         :width="svgWidth"
                         aria-hidden="true"
@@ -570,83 +575,8 @@ function formatAverage(value, isCost) {
                         @touchcancel="onSvgTouchEnd"
                         @contextmenu="isTouchDevice && $event.preventDefault()"
                     >
-                        <g transform="translate(0, 2.0)">
-                            <polyline
-                                v-for="curve in combinedCurves"
-                                :key="curve.key"
-                                class="sparkline-line"
-                                :style="{ '--curve-color': colorVars(curve.colorPrefix).stroke }"
-                                :transform="`translate(0, ${GRAPH_HEIGHT}) scale(1,-1)`"
-                                :points="curve.points"
-                                fill="none"
-                                :stroke="colorVars(curve.colorPrefix).stroke"
-                                stroke-width="2"
-                            ></polyline>
-                        </g>
-
-                        <!-- Vertical cursor line at hovered point -->
-                        <line
-                            v-if="hoveredIndex !== null"
-                            :x1="cursorSvgX" :x2="cursorSvgX"
-                            y1="0" :y2="VIEWBOX_HEIGHT"
-                            class="sparkline-cursor-line"
-                            stroke="var(--wa-color-text-quiet)"
-                            stroke-width="1"
-                            stroke-dasharray="4 3"
-                            vector-effect="non-scaling-stroke"
-                        />
-                    </svg>
-
-                    <!-- Hover tooltip (combined: shows all three metrics + averages) -->
-                    <div
-                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages"
-                        class="sparkline-tooltip glass-surface"
-                        :style="{ left: `${tooltipLeftPct}%`, transform: `translateX(-${tooltipLeftPct}%)` }"
-                    >
-                        <div v-for="c in combinedCurves" :key="c.key" class="sparkline-tooltip-row">
-                            <span class="sparkline-tooltip-swatch" :class="`sparkline-tooltip-swatch--${c.colorPrefix}`"></span>
-                            <span>{{ formatMetricValue(c.key, hoveredData[c.key]) }}</span>
-                        </div>
-                        <div class="sparkline-tooltip-separator"></div>
-                        <div class="sparkline-tooltip-avg">{{ $t('activity.graph.averageTurnsPerSession', { value: formatAverage(hoveredAverages.avgTurnsPerSession, false) }) }}</div>
-                        <div v-if="showCosts" class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerSession', { value: formatAverage(hoveredAverages.avgCostPerSession, true) }) }}</div>
-                        <div v-if="showCosts" class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerTurn', { value: formatAverage(hoveredAverages.avgCostPerTurn, true) }) }}</div>
-                        <div class="sparkline-tooltip-date">{{ hoveredData.dateLabel }}</div>
-                    </div>
-                </div>
-
-                <!-- Legend -->
-                <div class="sparkline-legend">
-                    <div v-for="curve in combinedCurves" :key="curve.key" class="sparkline-legend-item">
-                        <span class="sparkline-legend-swatch" :class="`sparkline-legend-swatch--${curve.colorPrefix}`"></span>
-                        <span class="sparkline-legend-text">{{ curve.label }}</span>
-                    </div>
-                </div>
-            </div>
-        </template>
-
-        <!-- Separate mode: one SVG per metric (all green) -->
-        <template v-else>
-            <div v-for="curve in separateCurves" :key="curve.key" class="sparkline-row">
-                <h3 class="sparkline-title">{{ curve.label }}</h3>
-                <div class="sparkline-graph-wrapper">
-                    <svg
-                        :width="svgWidth"
-                        aria-hidden="true"
-                        :height="SVG_HEIGHT"
-                        class="contribution-sparkline"
-                        :viewBox="`0 0 ${svgWidth} ${VIEWBOX_HEIGHT}`"
-                        preserveAspectRatio="none"
-                        @mousemove="onSvgMouseMove"
-                        @mouseleave="onSvgMouseLeave"
-                        @touchstart="onSvgTouchStart"
-                        @touchmove="onSvgTouchMove"
-                        @touchend="onSvgTouchEnd"
-                        @touchcancel="onSvgTouchEnd"
-                        @contextmenu="isTouchDevice && $event.preventDefault()"
-                    >
-                        <!-- Area gradient: opaque at the peaks, transparent at the baseline -->
-                        <defs>
+                        <!-- Area gradient of a lone curve: opaque at the peaks, transparent at the baseline -->
+                        <defs v-for="curve in areaCurves" :key="curve.key">
                             <linearGradient :id="`${uid}-${curve.key}-area`" x1="0" x2="0" y1="1" y2="0">
                                 <stop offset="0" :stop-color="colorVars(curve.colorPrefix).stroke" stop-opacity="0.35"></stop>
                                 <stop offset="1" :stop-color="colorVars(curve.colorPrefix).stroke" stop-opacity="0"></stop>
@@ -654,19 +584,24 @@ function formatAverage(value, isCost) {
                         </defs>
                         <g transform="translate(0, 2.0)">
                             <polygon
+                                v-for="curve in areaCurves"
+                                :key="curve.key"
                                 class="sparkline-area"
                                 :transform="`translate(0, ${GRAPH_HEIGHT}) scale(1,-1)`"
                                 :points="areaPoints(curve.points, MIN_Y)"
                                 :fill="`url(#${uid}-${curve.key}-area)`"
                             ></polygon>
                             <polyline
+                                v-for="curve in curves"
+                                :key="curve.key"
                                 class="sparkline-line"
                                 :style="{ '--curve-color': colorVars(curve.colorPrefix).stroke }"
                                 :transform="`translate(0, ${GRAPH_HEIGHT}) scale(1,-1)`"
                                 :points="curve.points"
                                 fill="none"
                                 :stroke="colorVars(curve.colorPrefix).stroke"
-                                stroke-width="2"
+                                stroke-width="1.5"
+                                vector-effect="non-scaling-stroke"
                             ></polyline>
                         </g>
 
@@ -682,33 +617,28 @@ function formatAverage(value, isCost) {
                             vector-effect="non-scaling-stroke"
                         />
                     </svg>
+                </div>
 
-                    <!-- Hover tooltip (separate: single metric + relevant averages) -->
-                    <div
-                        v-if="hoveredIndex !== null && hoveredData && hoveredAverages"
-                        class="sparkline-tooltip glass-surface"
-                        :style="{ left: `${tooltipLeftPct}%`, transform: `translateX(-${tooltipLeftPct}%)` }"
-                    >
-                        <div class="sparkline-tooltip-value">{{ formatMetricValue(curve.key, hoveredData[curve.key]) }}</div>
-                        <div class="sparkline-tooltip-separator"></div>
-                        <template v-if="curve.key === 'sessions'">
-                            <div class="sparkline-tooltip-avg">{{ $t('activity.graph.averageTurnsPerSession', { value: formatAverage(hoveredAverages.avgTurnsPerSession, false) }) }}</div>
-                            <div v-if="showCosts" class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerSession', { value: formatAverage(hoveredAverages.avgCostPerSession, true) }) }}</div>
-                        </template>
-                        <template v-else-if="curve.key === 'messages'">
-                            <div class="sparkline-tooltip-avg">{{ $t('activity.graph.averageTurnsPerSession', { value: formatAverage(hoveredAverages.avgTurnsPerSession, false) }) }}</div>
-                            <div v-if="showCosts" class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerTurn', { value: formatAverage(hoveredAverages.avgCostPerTurn, true) }) }}</div>
-                        </template>
-                        <template v-else-if="curve.key === 'cost'">
-                            <div class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerSession', { value: formatAverage(hoveredAverages.avgCostPerSession, true) }) }}</div>
-                            <div class="sparkline-tooltip-avg">{{ $t('activity.graph.averageCostPerTurn', { value: formatAverage(hoveredAverages.avgCostPerTurn, true) }) }}</div>
-                        </template>
-                        <div class="sparkline-tooltip-date">{{ hoveredData.dateLabel }}</div>
-                    </div>
+                <!-- Axis: a few dates, the first one left-aligned, the last one right-aligned -->
+                <div class="sparkline-axis" aria-hidden="true">
+                    <span
+                        v-for="tick in ticks"
+                        :key="tick.index"
+                        class="sparkline-tick"
+                        :class="`is-${tick.align}`"
+                        :style="{ left: `${tick.left}%` }"
+                    >{{ tick.text }}</span>
                 </div>
             </div>
-        </template>
+        </div>
 
+        <!-- Hover tooltip: the values of the drawn metrics, the averages, the date -->
+        <ActivityTooltip
+            v-if="hoveredIndex !== null && tooltipData"
+            v-bind="tooltipData"
+            class="sparkline-tooltip"
+            :style="{ left: `${tooltipLeftPct}%`, transform: `translateX(-${tooltipLeftPct}%)` }"
+        />
     </div>
     <div v-else class="no-data">
         {{ $t('activity.noData') }}
@@ -716,32 +646,39 @@ function formatAverage(value, isCost) {
 </template>
 
 <style scoped>
+/* The graph and its axis take the height ActivityHistory.vue gives (the heatmap's): the SVG
+   stretches to what the axis (and a scrollbar) leave (preserveAspectRatio="none"). */
 .contribution-sparklines {
-    display: flex;
-    flex-direction: column;
-    gap: var(--wa-space-l);
-    padding-inline: var(--wa-space-m);
-    max-width: 80rem;
-    margin-inline: auto;
+    position: relative;
     width: 100%;
+    height: var(--history-chart-height, 10rem);
+    min-width: 0;
 }
 
-.sparkline-row {
+/* The visible part of the year: scrolls horizontally when zoomed in. */
+.sparkline-scroll {
+    width: 100%;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+/* The whole year (`zoom` times the visible width). The top padding leaves room for the halo of
+   a peak, which the scroller would clip. */
+.sparkline-content {
+    box-sizing: border-box;
+    height: 100%;
+    padding-top: 0.25rem;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    gap: var(--wa-space-2xs);
 }
 
 .sparkline-graph-wrapper {
     position: relative;
+    flex: 1 1 0;
+    min-height: 0;
     width: 100%;
-}
-
-.sparkline-title {
-    margin-block: var(--wa-space-l) var(--wa-space-s);
-    padding-inline: var(--wa-space-m);
-    color: var(--wa-color-text-quiet);
-    font-size: var(--wa-font-size-l);
 }
 
 /* Reveal, left to right (visual refresh step 7a, stats motion design §6.1): a wipe shows the
@@ -750,10 +687,11 @@ function formatAverage(value, isCost) {
 .contribution-sparkline {
     display: block;
     width: 100%;
-    height: 150px;
+    height: 100%;
     overflow: visible;
-    /* Long-press inspection: vertical scroll stays native, no iOS callout, no text selection. */
-    touch-action: pan-y;
+    /* Long-press inspection: scrolls stay native (the page, the zoomed year), no iOS callout, no
+       text selection. */
+    touch-action: pan-x pan-y;
     -webkit-touch-callout: none;
     user-select: none;
     animation: sparkline-reveal 1100ms var(--motion-ease-out) backwards;
@@ -769,7 +707,7 @@ function formatAverage(value, isCost) {
 }
 @keyframes sparkline-fade { from { opacity: 0; } }
 
-/* Gradient area under a Separate-mode curve */
+/* Gradient area under a lone curve */
 .sparkline-area {
     stroke: none;
 }
@@ -783,97 +721,34 @@ function formatAverage(value, isCost) {
     filter: none;
 }
 
-/* Legend */
-.sparkline-legend {
-    display: flex;
-    justify-content: center;
-    gap: var(--wa-space-l);
-    margin-top: var(--wa-space-s);
+/* Axis */
+.sparkline-axis {
+    flex: none;
+    position: relative;
+    height: 1.1rem;
+    border-top: 1px solid var(--wa-color-surface-border);
+    padding-top: var(--wa-space-3xs);
 }
 
-.sparkline-legend-item {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-}
-
-.sparkline-legend-swatch {
-    display: inline-block;
-    width: 12px;
-    height: 3px;
-    border-radius: 1px;
-}
-
-.sparkline-legend-swatch--green {
-    background: var(--sparkline-project-gradient-color-3);
-}
-
-.sparkline-legend-swatch--blue {
-    background: var(--sparkline-blue-gradient-color-3);
-}
-
-.sparkline-legend-swatch--red {
-    background: var(--sparkline-red-gradient-color-3);
-}
-
-.sparkline-legend-text {
-    font-size: var(--wa-font-size-xs);
-    color: var(--wa-color-text-quiet);
-}
-
-/* Hover tooltip */
-.sparkline-tooltip {
+.sparkline-tick {
     position: absolute;
+    top: var(--wa-space-3xs);
+    font-size: 0.66rem;
+    color: var(--wa-color-text-quiet);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.sparkline-tick.is-middle {
+    transform: translateX(-50%);
+}
+.sparkline-tick.is-end {
+    transform: translateX(-100%);
+}
+
+/* Hover tooltip (ActivityTooltip): above the graph. */
+.sparkline-tooltip {
     bottom: 100%;
     margin-bottom: var(--wa-space-2xs);
-    pointer-events: none;
-    z-index: 10;
-    border-radius: var(--wa-border-radius-m);
-    padding: var(--wa-space-xs) var(--wa-space-s);
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-normal);
-    white-space: nowrap;
-}
-
-.sparkline-tooltip-separator {
-    border-top: 1px solid var(--wa-color-text-quiet);
-    margin-block: var(--wa-space-3xs);
-}
-
-.sparkline-tooltip-avg {
-    color: var(--wa-color-text-quiet);
-    font-size: var(--wa-font-size-s);
-}
-
-.sparkline-tooltip-date {
-    color: var(--wa-color-text-quiet);
-    font-size: var(--wa-font-size-xs);
-    margin-top: var(--wa-space-3xs);
-}
-
-.sparkline-tooltip-row {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-}
-
-.sparkline-tooltip-swatch {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-}
-
-.sparkline-tooltip-swatch--green {
-    background: var(--sparkline-project-gradient-color-3);
-}
-
-.sparkline-tooltip-swatch--blue {
-    background: var(--sparkline-blue-gradient-color-3);
-}
-
-.sparkline-tooltip-swatch--red {
-    background: var(--sparkline-red-gradient-color-3);
 }
 
 /* Vertical cursor line inside SVG */

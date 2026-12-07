@@ -25,6 +25,11 @@ const props = defineProps({
         default: 'integer',
         validator: v => ['integer', 'average', 'cost'].includes(v),
     },
+    /** 'cost' only: from this amount on, whole dollars (decided on the final value, not during the count) */
+    costWholeFrom: {
+        type: Number,
+        default: null,
+    },
 })
 
 const ENTRANCE_DURATION = 1000
@@ -83,6 +88,8 @@ watch(() => props.value, (value) => {
 onDeactivated(settle)
 onBeforeUnmount(settle)
 
+const isWholeCost = () => props.costWholeFrom !== null && isNumber(props.value) && Math.abs(props.value) >= props.costWholeFrom
+
 function formatInteger(value) {
     return isNumber(value) ? new Intl.NumberFormat(locale.value, { maximumFractionDigits: 0 }).format(value) : '-'
 }
@@ -90,7 +97,7 @@ function formatInteger(value) {
 
 <template>
     <span class="animated-number" @animationstart="onAnimationStart">
-        <CostDisplay v-if="format === 'cost'" :cost="displayed" />
+        <CostDisplay v-if="format === 'cost'" :cost="displayed" :whole="isWholeCost()" />
         <template v-else-if="format === 'average'">{{ formatAvg(displayed) }}</template>
         <template v-else>{{ formatInteger(displayed) }}</template>
     </span>

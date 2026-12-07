@@ -1,6 +1,6 @@
 <script setup>
-// Home module: the activity statistics of every project (the same widgets as
-// the "All projects" Stats tab: overview cards, heatmaps, graphs).
+// Home module: the activity statistics of every project (the same cards as the
+// "All projects" Stats tab: overview, history, insights).
 import { ALL_PROJECTS_ID } from '../../../constants'
 import ContributionGraphs from '../../activity/ContributionGraphs.vue'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
@@ -14,23 +14,17 @@ import HomeModuleHeader from '../HomeModuleHeader.vue'
 </template>
 
 <style scoped>
-/* The overview tiles (ActivityDashboard.vue) pick their column count with
-   `@container project-detail` queries: the project page declares that
-   container on its panel. The module declares it too, so the tiles follow
-   the module's width (its span). */
+/* The statistics cards (overview tiles, insights) adapt with `@container project-detail`
+   queries: the project page declares that container on its panel. The module declares it
+   too, so the cards follow the module's width (its span). */
 .statistics-module {
     container: project-detail / inline-size;
 }
 
-/* The provider filter band sticks to the top of the Stats tab's scroll container. In a
-   module it would stick across the whole home page: it stays in place here. `relative`,
-   not `static`: its glass layer (::before, absolute) must stay inside the band. */
-.statistics-module :deep(.sticky-band) {
-    position: relative;
-}
-
-/* The module already sits inside the home's padding: no side padding of its own. */
-.statistics-module :deep(.activity-dashboard) {
+/* The module already sits inside the home's padding and spacing: no side padding nor outer
+   margin of its own. */
+.statistics-module :deep(.activity-stats) {
     padding-inline: 0;
+    margin-block: 0;
 }
 </style>
