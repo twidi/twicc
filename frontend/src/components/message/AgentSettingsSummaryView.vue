@@ -12,7 +12,9 @@
 // dimmed + struck when off, with the label as a tooltip. The model text part
 // additionally carries the effort as a 5-bar level icon (``{ effortSrc,
 // effortLabel }``) after the label; the permission text part carries the
-// coloured mode glyph (``{ permissionIcon, permissionColor }``) before it.
+// coloured mode glyph (``{ permissionIcon, permissionColor }``) before it;
+// with ``iconOnly`` (the composer's compact summary), the glyph alone, its
+// label as the tooltip.
 //
 // The summary is a flex row that stays on one line and shrinks to fit its
 // container: the parts carry priority classes (``agent-summary-model``,
@@ -38,6 +40,8 @@ const props = defineProps({
     // the caller.
     parts: { type: Array, default: () => [] },
     markForced: { type: Boolean, default: true },
+    // The "·" separators between parts; the composer's compact summary has none.
+    separators: { type: Boolean, default: true },
 })
 
 const providerIcon = computed(() => getProviderIcon(props.provider))
@@ -50,7 +54,7 @@ const iconId = (i) => `${uid}-icon-${i}`
 // also opt out explicitly via ``groupWithPrevious`` (thinking, glued to the
 // model + effort cluster).
 function showSeparator(i) {
-    if (!i) return false
+    if (!props.separators || !i) return false
     if (props.parts[i].groupWithPrevious) return false
     return !(props.parts[i].field && props.parts[i - 1]?.field)
 }
@@ -81,13 +85,16 @@ function showSeparator(i) {
             <template v-else>
                 <PermissionModeIcon
                     v-if="part.permissionIcon"
+                    :id="part.iconOnly ? iconId(i) : undefined"
                     :icon="part.permissionIcon"
                     :color="part.permissionColor"
                     :label="part.text"
                     class="summary-permission-icon"
                     :class="{ 'setting-forced': markForced && part.forced }"
                 />
+                <AppTooltip v-if="part.permissionIcon && part.iconOnly" :for="iconId(i)">{{ part.text }}</AppTooltip>
                 <span
+                    v-else
                     :class="{
                         'setting-forced': markForced && part.forced,
                         'agent-summary-model': i === 0,

@@ -6,8 +6,10 @@
 // helpers compute the actual parts list from the session's
 // ``summaryState`` via ``getSummaryParts`` (a hook on
 // ``BaseProviderHelpers``); the shared ``AgentSettingsSummaryView`` renders
-// them. The default ``markForced`` underlines values that differ from the
-// user's defaults so they see at a glance what they changed.
+// them in their ``compact`` form (no context size, thinking nor Chrome MCP;
+// the permission as its glyph only), without separators. The default ``markForced`` underlines
+// values that differ from the user's defaults so they see at a glance what
+// they changed.
 import { computed } from 'vue'
 import AgentSettingsSummaryView from './AgentSettingsSummaryView.vue'
 
@@ -22,10 +24,10 @@ const provider = computed(() => helpers.value?.constructor.provider ?? null)
 
 const parts = computed(() => {
     if (!helpers.value) return []
-    return helpers.value.getSummaryParts(props.settings.summaryState.value) ?? []
+    return helpers.value.getSummaryParts(props.settings.summaryState.value, { compact: true }) ?? []
 })
 </script>
 
 <template>
-    <AgentSettingsSummaryView :provider="provider" :parts="parts" />
+    <AgentSettingsSummaryView :provider="provider" :parts="parts" :separators="false" />
 </template>

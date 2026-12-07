@@ -921,8 +921,13 @@ export class BaseProviderHelpers {
      * providers fold it into the model label via ``getSummaryModelSuffix``
      * (Claude's "[1m]"). Providers tweak the model rendering through the
      * ``getSummaryModel*`` hooks rather than overriding this whole method.
+     *
+     * ``compact`` (the composer's trigger button) keeps the model, the effort,
+     * the permission glyph (``iconOnly``: its label becomes the tooltip) and
+     * the fast-mode icon. It drops the context size, the thinking icon and the
+     * Chrome MCP icon.
      */
-    getSummaryParts(state) {
+    getSummaryParts(state, { compact = false } = {}) {
         const sel = state?.selected ?? {}
         const def = state?.defaults ?? {}
         const eff = (field) => sel[field] ?? def[field]
@@ -932,8 +937,8 @@ export class BaseProviderHelpers {
         // Model + effort — a single part. The model carries the compact matrix
         // label plus any provider suffix (Claude's "[1m]"); the effort renders
         // as a 5-bar level icon glued after the model (see getEffortIconSrc).
-        const modelText = this.getSummaryModelLabel(eff('selected_model')) + this.getSummaryModelSuffix(state)
-        const modelForced = forced('selected_model') || this.isSummaryContextForced(state)
+        const modelText = this.getSummaryModelLabel(eff('selected_model')) + (compact ? '' : this.getSummaryModelSuffix(state))
+        const modelForced = forced('selected_model') || (!compact && this.isSummaryContextForced(state))
         if (this.supportsAgentSetting('effort')) {
             const effortValue = eff('effort')
             parts.push({
@@ -950,7 +955,7 @@ export class BaseProviderHelpers {
         // the three form one "how the model reasons" cluster. Rendered as a
         // coloured icon (brain-bulb) from AGENT_SETTING_ICONS, dimmed + struck
         // when off. ``groupWithPrevious`` suppresses the summary separator.
-        if (this.supportsAgentSetting('thinking_enabled')) {
+        if (!compact && this.supportsAgentSetting('thinking_enabled')) {
             const on = eff('thinking_enabled') === true
             parts.push({ field: 'thinking_enabled', on, forced: forced('thinking_enabled'), label: on ? i18n.global.t('agentSettings.summary.thinking') : i18n.global.t('agentSettings.summary.noThinking'), groupWithPrevious: true })
         }
@@ -964,6 +969,7 @@ export class BaseProviderHelpers {
                 text: this.getChoiceLabel('permission_mode', permissionMode) ?? '',
                 permissionIcon: iconInfo?.icon ?? null,
                 permissionColor: iconInfo?.color ?? null,
+                iconOnly: compact,
                 forced: forced('permission_mode'),
             })
         }
@@ -978,7 +984,7 @@ export class BaseProviderHelpers {
         }
 
         // Chrome MCP — kept last.
-        if (this.supportsAgentSetting('claude_in_chrome')) {
+        if (!compact && this.supportsAgentSetting('claude_in_chrome')) {
             const on = eff('claude_in_chrome') === true
             parts.push({ field: 'claude_in_chrome', on, forced: forced('claude_in_chrome'), label: on ? i18n.global.t('agentSettings.summary.chromeMcp') : i18n.global.t('agentSettings.summary.noChromeMcp') })
         }
