@@ -2,9 +2,12 @@
 // HomeModuleHeader.vue - Section header of a home module whose component has
 // none of its own. Same look as the workspaces and projects list headers.
 // The `after-label` slot sits right after the label (a "show archived"
-// switch), the default slot holds the actions, at the right. In a narrow
-// module, the after-label content goes under the label first: the actions
-// keep the title's line.
+// switch), the default slot holds the actions, at the right. The header then
+// keeps one line whatever the module's width: a second line would widen the
+// gap to the content. When the label, the slot's full width and the actions
+// do not fit, the slot gets `compact` (a switch then hides its text, kept as
+// its tooltip and accessible name). As the actions, the slot is one line of
+// text high: a taller switch overflows it, the gap stays the same.
 //
 // With `to`, the label and an arrow after it are one link to the full page of
 // the module (the Timeline or Stats tab of "All projects"), with the look of
@@ -17,8 +20,9 @@
 // capitals: the action buttons overflow the title's line. With `controls` (the
 // actions hold a control, e.g. the statistics' period switch), the gap is
 // measured from the header's box instead: the control keeps its full height.
-import { computed } from 'vue'
+import { computed, ref, useSlots } from 'vue'
 import { useRouter } from 'vue-router'
+import { useResizeObserver } from '@vueuse/core'
 
 const props = defineProps({
     label: { type: String, required: true },
@@ -33,6 +37,29 @@ const props = defineProps({
 const router = useRouter()
 const href = computed(() => (props.to ? router.resolve(props.to).href : null))
 
+const slots = useSlots()
+const headerRef = ref(null)
+const startRef = ref(null)
+const afterRef = ref(null)
+const actionsRef = ref(null)
+const compact = ref(false)
+// The slot's width with its full content, measured while it is not compact
+// (compact, it is narrower: comparing that width would switch back and forth).
+let afterFullWidth = 0
+
+function updateCompact() {
+    const header = headerRef.value
+    const after = afterRef.value
+    if (!header || !after) return
+    if (!compact.value) afterFullWidth = after.offsetWidth
+    const gap = parseFloat(getComputedStyle(header).columnGap) || 0
+    const labelWidth = startRef.value?.firstElementChild?.offsetWidth ?? 0
+    const needed = labelWidth + gap + afterFullWidth + gap + (actionsRef.value?.offsetWidth ?? 0)
+    compact.value = needed > header.clientWidth
+}
+
+useResizeObserver([headerRef, afterRef, actionsRef], updateCompact)
+
 function onClick(event) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
@@ -42,15 +69,19 @@ function onClick(event) {
 </script>
 
 <template>
-    <div class="home-module-header" :class="{ 'home-module-header--controls': controls }">
-        <span class="home-module-header-start">
+    <div
+        ref="headerRef"
+        class="home-module-header"
+        :class="{ 'home-module-header--controls': controls, 'home-module-header--after': slots['after-label'] }"
+    >
+        <span ref="startRef" class="home-module-header-start">
             <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
                 <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
             </a>
             <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
-            <slot name="after-label" />
+            <span v-if="slots['after-label']" ref="afterRef" class="home-module-header-after"><slot name="after-label" :compact="compact" /></span>
         </span>
-        <div class="home-module-header-actions"><slot /></div>
+        <div ref="actionsRef" class="home-module-header-actions"><slot /></div>
     </div>
 </template>
 
@@ -83,6 +114,19 @@ function onClick(event) {
     row-gap: var(--wa-space-2xs);
     flex: 1 1 auto;
     min-width: 0;
+}
+
+/* With an after-label slot, one line whatever the width (see the script): the slot turns compact
+   rather than wrap. */
+.home-module-header--after {
+    flex-wrap: nowrap;
+}
+
+/* One line of text high, as the actions (below): a switch overflows it, above and below. */
+.home-module-header-after {
+    display: flex;
+    align-items: center;
+    height: 1lh;
 }
 
 .home-module-header-label {

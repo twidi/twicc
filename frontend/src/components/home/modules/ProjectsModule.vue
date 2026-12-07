@@ -3,9 +3,10 @@
 // of their folders (HomeProjectTree), with a "new project" button. Archived
 // projects are left out unless the app-wide "show archived projects" setting
 // is on (its switch shows in the header when one exists); the details live on
-// each project's page. Each
-// project's menu (tile or tree row) edits (dialog owned here, one for all) or
-// archives its project; its "New session" entry is the menu's own. The create
+// each project's page. Past 600px (as the timeline), the content scrolls
+// under the header. Each project's menu (tile or tree row) edits (dialog owned
+// here, one for all) or archives its project; its "New session" entry is the
+// menu's own. The create
 // dialog belongs to the home page: the module asks for it with the window
 // event the command palette also uses.
 import { computed, ref, useId } from 'vue'
@@ -58,16 +59,16 @@ function handleCreate() {
 
 <template>
     <div class="projects-module">
-        <HomeModuleHeader :label="$t('common.entities.projects')" :controls="hasArchived">
-            <template #after-label>
+        <HomeModuleHeader :label="$t('common.entities.projects')">
+            <template v-if="hasArchived" #after-label="{ compact }">
                 <wa-switch
-                    v-if="hasArchived"
                     size="small"
                     class="home-show-archived"
+                    :title="compact ? $t('common.filters.showArchived') : null"
                     :checked="showArchived"
                     @change="(event) => settingsStore.setShowArchivedProjects(event.target.checked)"
                 >
-                    {{ $t('common.filters.showArchived') }}
+                    <span :class="{ 'wa-visually-hidden-force': compact }">{{ $t('common.filters.showArchived') }}</span>
                 </wa-switch>
             </template>
             <HelpIconButton help-key="projects" :label="$t('help.projects')" />
@@ -77,28 +78,30 @@ function handleCreate() {
             <AppTooltip :for="createButtonId">{{ $t('project.actions.create') }}</AppTooltip>
         </HomeModuleHeader>
 
-        <div v-if="namedProjects.length" class="home-tile-grid home-tile-grid--named">
-            <HomeProjectTile v-for="project in namedProjects" :key="project.id" :project-id="project.id" @select="handleSelect" @menu-select="handleMenuSelect" />
+        <div class="projects-module-body">
+            <div v-if="namedProjects.length" class="home-tile-grid home-tile-grid--named">
+                <HomeProjectTile v-for="project in namedProjects" :key="project.id" :project-id="project.id" @select="handleSelect" @menu-select="handleMenuSelect" />
+            </div>
+
+            <!-- Only unnamed projects: no "Other projects" title, the hint to name them instead. -->
+            <wa-callout v-if="!namedProjects.length && otherProjects.length" variant="brand" size="small" class="projects-naming-hint">
+                <wa-icon slot="icon" name="lightbulb"></wa-icon>
+                <i18n-t keypath="project.list.namingHint" scope="global">
+                    <template #menuIcon><wa-icon name="ellipsis-v" auto-width></wa-icon></template>
+                </i18n-t>
+            </wa-callout>
+
+            <HomeProjectTree
+                v-if="otherProjects.length"
+                :projects="otherProjects"
+                :title="namedProjects.length ? $t('project.list.otherSection') : null"
+                :class="{ 'projects-tree--after-tiles': namedProjects.length }"
+                @select="handleSelect"
+                @menu-select="handleMenuSelect"
+            />
+
+            <div v-if="!activeProjects.length" class="home-tile-empty">{{ $t('project.list.empty') }}</div>
         </div>
-
-        <!-- Only unnamed projects: no "Other projects" title, the hint to name them instead. -->
-        <wa-callout v-if="!namedProjects.length && otherProjects.length" variant="brand" size="small" class="projects-naming-hint">
-            <wa-icon slot="icon" name="lightbulb"></wa-icon>
-            <i18n-t keypath="project.list.namingHint" scope="global">
-                <template #menuIcon><wa-icon name="ellipsis-v" auto-width></wa-icon></template>
-            </i18n-t>
-        </wa-callout>
-
-        <HomeProjectTree
-            v-if="otherProjects.length"
-            :projects="otherProjects"
-            :title="namedProjects.length ? $t('project.list.otherSection') : null"
-            :class="{ 'projects-tree--after-tiles': namedProjects.length }"
-            @select="handleSelect"
-            @menu-select="handleMenuSelect"
-        />
-
-        <div v-if="!activeProjects.length" class="home-tile-empty">{{ $t('project.list.empty') }}</div>
 
         <ProjectEditDialog ref="editDialogRef" :project="editingProject" />
     </div>
@@ -129,6 +132,20 @@ function handleCreate() {
     .home-tile-grid--named {
         grid-template-columns: repeat(auto-fill, minmax(min(calc((100% - var(--home-tile-gap)) / 2), 13rem), 1fr));
     }
+}
+
+/* As the timeline, the module stops at 600px: past it, its content scrolls under the header (which keeps
+   the switch and the "new project" button in view). Below, the module keeps its natural height. The
+   padding, taken back by the margin, keeps out of the scroll clip the tiles' focus ring and shadow and
+   the tree's "Expand all / Collapse all" buttons (pulled to the edge by a negative margin of the same
+   size). Never a horizontal scroll: what still goes past the padding is clipped. */
+.projects-module-body {
+    --projects-module-bleed: var(--wa-space-xs);
+    max-height: 600px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: var(--projects-module-bleed);
+    margin: calc(-1 * var(--projects-module-bleed));
 }
 
 .projects-tree--after-tiles {

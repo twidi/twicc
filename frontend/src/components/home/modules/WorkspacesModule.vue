@@ -49,16 +49,16 @@ function openCreate() {
 
 <template>
     <div>
-        <HomeModuleHeader :label="$t('common.entities.workspaces')" :controls="workspacesStore.hasArchivedWorkspaces">
-            <template #after-label>
+        <HomeModuleHeader :label="$t('common.entities.workspaces')">
+            <template v-if="workspacesStore.hasArchivedWorkspaces" #after-label="{ compact }">
                 <wa-switch
-                    v-if="workspacesStore.hasArchivedWorkspaces"
                     size="small"
                     class="home-show-archived"
+                    :title="compact ? $t('common.filters.showArchived') : null"
                     :checked="showArchived"
                     @change="(event) => settingsStore.setShowArchivedWorkspaces(event.target.checked)"
                 >
-                    {{ $t('common.filters.showArchived') }}
+                    <span :class="{ 'wa-visually-hidden-force': compact }">{{ $t('common.filters.showArchived') }}</span>
                 </wa-switch>
             </template>
             <HelpIconButton help-key="workspaces" :label="$t('help.workspaces')" />
