@@ -2691,7 +2691,7 @@ defineExpose({
             <wa-spinner v-if="session.ephemeralPhase === 'running'" slot="icon"></wa-spinner>
             <span>{{ ephemeralNotice.text }}</span>
             <!-- A projectless run works in a new folder, deleted when the run ends. -->
-            <span v-if="isProjectlessSession(session) && session.ephemeralPhase === 'running'"> {{ $t('session.ephemeral.projectlessFolderNotice') }}</span>
+            <span v-if="isProjectlessSession(session) && session.ephemeralPhase === 'running'">{{ ' ' + $t('session.ephemeral.projectlessFolderNotice') }}</span>
             <span v-if="settingsStore.areCostsShown && session.ephemeralResult?.cost_usd != null"> · {{ n(Number(session.ephemeralResult.cost_usd), { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }) }}</span>
             <span v-if="session.ephemeralResult?.duration_ms != null">{{ $t('session.history.durationSeconds', { duration: n(session.ephemeralResult.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }) }}</span>
         </wa-callout>

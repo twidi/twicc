@@ -75,21 +75,31 @@ test('the trust dialog confirms with the trust verb, not the field label', () =>
     assert.doesNotMatch(dialog, /project\.trust\.label/)
 })
 
+/** The body of the `### <heading>` section of a help page, up to the next heading. */
+function helpSection(help, heading) {
+    const start = help.indexOf(`\n### ${heading}\n`)
+    assert.ok(start >= 0, `missing section ${heading}`)
+    const end = help.indexOf('\n### ', start + 1)
+    return help.slice(start, end < 0 ? undefined : end)
+}
+
 test('projectless help pages describe ephemeral folders', () => {
     const en = read('../../public/help/projectless.md')
-    assert.ok(en.includes('An ephemeral projectless session also works in a new folder.'))
-    assert.ok(en.includes('A change applies to new sessions, and also to a running ephemeral projectless session that works in a new folder.'))
+    assert.ok(helpSection(en, 'Its files').includes('An ephemeral projectless session also works in a new folder.'))
+    assert.ok(helpSection(en, 'Trust').includes('A change applies to new sessions, and also to a running ephemeral projectless session that works in a new folder.'))
     assert.ok(!en.includes('A change applies to new sessions only.'))
     // One mention in the files section and one in the trust section, with the word
     // of composer.ephemeral.startTooltip.
-    const words = { fr: 'éphémère', de: 'flüchtig', es: 'efímera', 'pt-BR': 'efêmera' }
-    for (const [locale, word] of Object.entries(words)) {
+    const pages = {
+        fr: { word: 'éphémère', files: 'Ses fichiers', trust: 'Confiance' },
+        de: { word: 'flüchtig', files: 'Ihre Dateien', trust: 'Vertrauen' },
+        es: { word: 'efímera', files: 'Sus archivos', trust: 'Confianza' },
+        'pt-BR': { word: 'efêmera', files: 'Seus arquivos', trust: 'Confiança' },
+    }
+    for (const [locale, { word, files, trust }] of Object.entries(pages)) {
         assert.ok(catalog(locale)['composer.ephemeral.startTooltip'].toLowerCase().includes(word), `${locale} catalog`)
         const help = read(`../../public/help/${locale}/projectless.md`)
-        assert.ok(help.split(word).length - 1 >= 2, `${locale} help`)
-        // Sections: intro, starting one, its files, trust, …
-        const sections = help.split('\n### ')
-        assert.ok(sections[2].includes(word), `${locale} files section`)
-        assert.ok(sections[3].includes(word), `${locale} trust section`)
+        assert.ok(helpSection(help, files).includes(word), `${locale} files section`)
+        assert.ok(helpSection(help, trust).includes(word), `${locale} trust section`)
     }
 })
