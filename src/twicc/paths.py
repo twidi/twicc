@@ -465,7 +465,8 @@ def get_projectless_root() -> Path:
     """Return the projectless root (``<data_dir>/projectless/``), path only.
 
     Each direct child is the session folder of projectless sessions. TwiCC
-    never deletes it nor its children. Membership rule: ``twicc.projectless``.
+    deletes only the temporary children listed in ``projectless-temporary.json``;
+    see ``temporary_folder_cleanup``. Membership rule: ``twicc.projectless``.
     """
     return get_data_dir() / "projectless"
 

@@ -733,7 +733,7 @@ def _load_process_state() -> _ProcessState:
     from twicc.core.content_storage.dictionaries import reset_dictionary_cache
     from twicc.core.services import question_live_set
     from twicc.core.services import session_rehome
-    from twicc.core.services import temporary_folders
+    from twicc.core.services import temporary_folder_cleanup, temporary_folders
     from twicc.core.services.session_timeline import clear_provider_cache, clear_session_project_overrides
 
     def clear_caches():
@@ -747,6 +747,7 @@ def _load_process_state() -> _ProcessState:
         reset_cold_cache()
         question_live_set.reset_live_set()
         temporary_folders._reset_for_tests()
+        temporary_folder_cleanup._reset_for_tests()
 
     return _ProcessState(clear_caches, (
         (title_auto_task, "_queued", deque),

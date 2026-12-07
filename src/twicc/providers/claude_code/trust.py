@@ -7,7 +7,9 @@ Read = the project's **exact** entry only (no walk-up): seeding adopts a genuine
 own decision, never an inherited one. Write = atomic read-modify-write that
 touches only ``hasTrustDialogAccepted`` for the given directory and preserves
 every other key, under an advisory sidecar lock. See
-docs/archives/plans/2026-06-09-project-trust-design.md §7.
+docs/archives/plans/2026-06-09-project-trust-design.md §7. One exception:
+:func:`remove_project_entries_under` removes whole entries, for the temporary
+projectless folders that TwiCC deletes.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import orjson
@@ -113,32 +115,38 @@ def clear_trust(directory: str) -> None:
     _mutate_trust({directory: None})
 
 
+def remove_project_entries_under(folder: str) -> list[str]:
+    """Remove the whole ``projects`` entries of *folder* and of every path inside it; return the removed keys.
+
+    A key matches when it equals *folder* or starts with ``folder + "/"``
+    (exact keys: ``<folder>x`` is another path). Same lock and atomic write
+    as :func:`_mutate_trust`. Used when TwiCC deletes a temporary projectless
+    folder (``twicc.core.services.temporary_folder_cleanup``).
+    """
+    inside = folder + "/"
+
+    def remove(data: dict) -> list[str]:
+        projects = data.get("projects")
+        if not isinstance(projects, dict):
+            return []
+        removed = [key for key in projects if key == folder or key.startswith(inside)]
+        for key in removed:
+            del projects[key]
+        return removed
+
+    removed = _update_config(remove)
+    for key in removed:
+        logger.info("Claude project entry for %s removed", key)
+    return removed
+
+
 def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
     """Set (bool) or remove (``None``) the trust flag of each directory, atomically; return the changed ones.
 
-    Read-modify-write (temp + ``os.replace``) under an advisory sidecar lock,
-    re-reading the file *inside* the lock to minimize the lost-update window
-    versus the Claude CLI. Preserves every other key. Refuses to write (rather
-    than clobber) a file it cannot parse as a JSON object. Idempotent: no write
-    when nothing changes.
+    Preserves every other key. Idempotent: no write when nothing changes.
     """
-    path = _config_path()
-    lock_path = path.with_name(path.name + ".twicc.lock")
-    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        try:
-            raw = path.read_bytes()
-            data = orjson.loads(raw) if raw.strip() else {}
-        except FileNotFoundError:
-            data = {}
-        except (orjson.JSONDecodeError, ValueError) as exc:
-            logger.error("Refusing to write %s: not valid JSON (%s)", path, exc)
-            return []
-        if not isinstance(data, dict):
-            logger.error("Refusing to write %s: top-level is not an object", path)
-            return []
 
+    def mutate(data: dict) -> list[tuple[str, bool | None]]:
         changed = []
         for directory, value in changes.items():
             projects = data.get("projects")
@@ -158,6 +166,41 @@ def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
                     continue  # idempotent
                 entry["hasTrustDialogAccepted"] = value
             changed.append((directory, value))
+        return changed
+
+    changed = _update_config(mutate)
+    for directory, value in changed:
+        logger.info("Claude trust for %s -> %s", directory, value)
+    return [directory for directory, _ in changed]
+
+
+def _update_config[T](mutate: Callable[[dict], list[T]]) -> list[T]:
+    """Apply *mutate* to the config object and write it when it returns changes; return them.
+
+    Read-modify-write (temp + ``os.replace``) under an advisory sidecar lock,
+    re-reading the file *inside* the lock to minimize the lost-update window
+    versus the Claude CLI. *mutate* edits the object in place and returns the
+    list of its changes: an empty list writes nothing. Refuses to write
+    (rather than clobber) a file it cannot parse as a JSON object.
+    """
+    path = _config_path()
+    lock_path = path.with_name(path.name + ".twicc.lock")
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            raw = path.read_bytes()
+            data = orjson.loads(raw) if raw.strip() else {}
+        except FileNotFoundError:
+            data = {}
+        except (orjson.JSONDecodeError, ValueError) as exc:
+            logger.error("Refusing to write %s: not valid JSON (%s)", path, exc)
+            return []
+        if not isinstance(data, dict):
+            logger.error("Refusing to write %s: top-level is not an object", path)
+            return []
+
+        changed = mutate(data)
         if not changed:
             return []
 
@@ -167,9 +210,7 @@ def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
             os.replace(str(tmp), str(path))
         finally:
             tmp.unlink(missing_ok=True)
-        for directory, value in changed:
-            logger.info("Claude trust for %s -> %s", directory, value)
-        return [directory for directory, _ in changed]
+        return changed
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
