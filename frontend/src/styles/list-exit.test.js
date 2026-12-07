@@ -44,6 +44,6 @@ test('4. the artifacts list shows the displayed items and composes the exit with
 })
 
 test('5. the empty state waits for the last exiting row: it reads the displayed items, not the real list', () => {
-    assert.ok(read('components/artifacts/ArtifactBookmarkList.vue').includes('<div v-if="displayItems.length === 0" class="empty-state">'))
+    assert.ok(read('components/artifacts/ArtifactBookmarkList.vue').includes('<div v-if="displayItems.length === 0 && !embedded" class="empty-state">'))
     assert.ok(read('components/session/list/SessionList.vue').includes('v-else-if="displayItems.length === 0 && !isLoading"'))
 })

@@ -1090,6 +1090,8 @@
     "home.menuStats.worktrees": "{count} worktree | {count} worktrees",
     "home.modules.active.label": "Active sessions",
     "home.modules.attention.label": "Needs your attention",
+    "home.modules.bookmarks.everywhere": "Everywhere",
+    "home.modules.bookmarks.label": "Bookmarked artifacts",
     "home.modules.composer.current": "In the composer",
     "home.modules.composer.drafts": "{count} draft | {count} drafts",
     "home.modules.composer.label": "Composer",

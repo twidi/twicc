@@ -6,6 +6,12 @@
 // mirroring session pins) and
 // filtered by the shared matchQuery util on name + relative_path.
 //
+// Embedded (`embedded`, the home's "Bookmarked artifacts" module): the list
+// publishes no count to the sidebar and shows no empty state (the module hides).
+// With `bookmarkGroups`, the scope does not filter: the function receives every
+// bookmark (newest first) and returns the groups to show, in order; a separator
+// names each group instead of the date buckets.
+//
 // Rows share the session list's styling (styles/sidebar-rows.css) and link
 // behaviour: each row is a wa-button rendered as an anchor, `plain`/`neutral` by default and
 // `outlined`/`brand` when it is the artifact currently open in the main pane
@@ -56,6 +62,12 @@ const props = defineProps({
     // The bookmark currently open in the main pane (route param). Marks the
     // matching row as --active (outlined/brand), like the selected session.
     activeBookmarkId: { type: [String, Number], default: null },
+    // Outside the sidebar (the home): no count published, no empty state.
+    embedded: { type: Boolean, default: false },
+    // `(bookmarks) => [{ key, label, bookmarks }]`: every bookmark (newest
+    // first) in, the groups to show out (see utils/homeArtifactGroups.js).
+    // Null: the sidebar's scope and date separators.
+    bookmarkGroups: { type: Function, default: null },
 })
 
 const emit = defineEmits(['select', 'focus-search'])
@@ -66,16 +78,21 @@ const settingsStore = useSettingsStore()
 const route = useRoute()
 const router = useRouter()
 
-// The bookmarks of the sidebar scope, before the search filter (the cascade's
-// source size, like allSessions for sessions)...
-const scoped = computed(() => computeArtifactBookmarkList({
+// The bookmarks of the sidebar scope (every bookmark with `bookmarkGroups`)...
+const inScope = computed(() => computeArtifactBookmarkList({
     bookmarks: dataStore.artifactBookmarks,
     workspaces: workspacesStore,
     effectiveProjectId: props.effectiveProjectId,
     activeWorkspaceId: props.activeWorkspaceId,
     mainProjectId: dataStore.getMainRepoProjectId(props.effectiveProjectId),
-    showAll: props.showAllArtifacts,
+    showAll: props.showAllArtifacts || !!props.bookmarkGroups,
 }))
+
+// ...arranged in the groups, when given...
+const groups = computed(() => (props.bookmarkGroups ? props.bookmarkGroups(inScope.value) : null))
+
+// ...before the search filter (the cascade's source size, like allSessions for sessions)...
+const scoped = computed(() => (groups.value ? groups.value.flatMap(group => group.bookmarks) : inScope.value))
 
 // ...and the rendered rows: filtered by the search query.
 const list = computed(() => {
@@ -95,12 +112,12 @@ const listReady = computed(() => dataStore.artifactBookmarksLoaded && dataStore.
 // `displayedSessionIds` does for sessions. Cleared on unmount so a stale count
 // never lingers when the sidebar is gone.
 watch(() => list.value.length, (count) => {
-    dataStore.setDisplayedArtifactBookmarkCount(count)
+    if (!props.embedded) dataStore.setDisplayedArtifactBookmarkCount(count)
 }, { immediate: true })
 // Also removes the live-bookmark subscription (declared with the cascade below), and ends a
 // smooth reveal in flight (its listener and timer).
 onBeforeUnmount(() => {
-    dataStore.setDisplayedArtifactBookmarkCount(0)
+    if (!props.embedded) dataStore.setDisplayedArtifactBookmarkCount(0)
     stopLiveBookmarks()
     endSmooth()
 })
@@ -151,6 +168,22 @@ function updatedTs(b) {
 // first item of each bucket.
 const separatorBeforeIds = computed(() => {
     const map = new Map()
+    // Groups: one separator naming each group, before its first listed bookmark.
+    if (groups.value) {
+        const groupOf = new Map()
+        for (const group of groups.value) {
+            for (const b of group.bookmarks) groupOf.set(b.id, group)
+        }
+        let prevGroup = null
+        for (const b of list.value) {
+            const group = groupOf.get(b.id)
+            if (group !== prevGroup) {
+                prevGroup = group
+                map.set(b.id, { label: group.label, icon: group.icon })
+            }
+        }
+        return map
+    }
     const nowMs = Date.now()
     let prevKey = null
     for (const b of list.value) {
@@ -573,12 +606,16 @@ watch(() => listReady.value && scoped.value.some(isActive), (hasOpenRow) => {
     if (i >= 0) cascade.holdTarget(list.value[i].id, revealEntry(i))
 }, { flush: 'post' })
 
-defineExpose({ handleKeyNavigation })
+defineExpose({
+    handleKeyNavigation,
+    // The bookmarks listed before the search filter: the home module hides at 0.
+    bookmarkCount: computed(() => scoped.value.length),
+})
 </script>
 
 <template>
     <div class="bookmark-list-container">
-        <div v-if="displayItems.length === 0" class="empty-state">
+        <div v-if="displayItems.length === 0 && !embedded" class="empty-state">
             <template v-if="searchQuery.trim()">{{ $t('artifacts.bookmarks.noFilterMatches') }}</template>
             <template v-else>
                 <div>{{ $t('artifacts.bookmarks.emptyScope') }}</div>
@@ -586,7 +623,7 @@ defineExpose({ handleKeyNavigation })
             </template>
         </div>
         <div
-            v-else
+            v-else-if="displayItems.length"
             ref="listRef"
             class="bookmark-list sidebar-row-list"
             :class="{ 'sidebar-row-list--compact': compactView }"

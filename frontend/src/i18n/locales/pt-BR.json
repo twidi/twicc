@@ -1090,6 +1090,8 @@
     "home.menuStats.worktrees": "{count} worktree | {count} worktrees",
     "home.modules.active.label": "Sessões ativas",
     "home.modules.attention.label": "Precisa da sua atenção",
+    "home.modules.bookmarks.everywhere": "Em todos os lugares",
+    "home.modules.bookmarks.label": "Artefatos favoritos",
     "home.modules.composer.current": "No campo de mensagem",
     "home.modules.composer.drafts": "{count} rascunho | {count} rascunhos",
     "home.modules.composer.label": "Campo de mensagem",

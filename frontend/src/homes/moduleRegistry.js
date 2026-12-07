@@ -87,6 +87,13 @@ export const HOME_MODULE_TYPES = [
         load: () => import('../components/home/modules/PinnedSessionsModule.vue'),
     },
     {
+        type: 'bookmarks',
+        icon: 'bookmark',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/BookmarksModule.vue'),
+    },
+    {
         type: 'timeline',
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,

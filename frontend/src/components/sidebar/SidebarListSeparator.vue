@@ -15,6 +15,9 @@
  *
  * `title` is shown as a native tooltip (used for the exact cutoff datetime of
  * the "older than" thresholds).
+ *
+ * `icon` (optional) leads the label: the home's bookmarks module tells a
+ * workspace group from a project group of the same name.
  */
 defineProps({
     // Main label text, e.g. "Pinned", "Last 24 hours", or the duration "7 days".
@@ -35,6 +38,11 @@ defineProps({
         type: String,
         default: null,
     },
+    // Optional icon name, shown before the label.
+    icon: {
+        type: String,
+        default: null,
+    },
 })
 </script>
 
@@ -47,6 +55,7 @@ defineProps({
     >
         <span class="sls-line"></span>
         <span class="sls-label">
+            <wa-icon v-if="icon" class="sls-icon" :name="icon"></wa-icon>
             <template v-if="fullLabel || prefix">
                 <span class="sls-full">{{ fullLabel || `${prefix}${label}` }}</span>
                 <span class="sls-compact">{{ $t('navigation.sidebar.thresholdCompact', { duration: label }) }}</span>
@@ -85,6 +94,11 @@ defineProps({
     letter-spacing: 0.07em;
     color: var(--wa-color-text-quiet);
     white-space: nowrap;
+}
+
+.sls-icon {
+    margin-inline-end: 0.4em;
+    vertical-align: -0.1em;
 }
 
 /* Threshold labels (with a prefix): default to the compact "<label> +" form,

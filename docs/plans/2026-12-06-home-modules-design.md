@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -118,6 +118,7 @@ home cannot collide with a home a user already created.
 | `recent` | `RecentSessionsModule`: the last touched sessions (see "Session modules") | 1 |
 | `active` | `ActiveSessionsModule`: the sessions with a live process (see "Session modules") | 1 |
 | `pinned` | `PinnedSessionsModule`: the pinned sessions (see "Session modules") | 1 |
+| `bookmarks` | `BookmarksModule`: every bookmarked artifact, grouped (see "Bookmarked artifacts module") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
 | `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
@@ -176,6 +177,37 @@ home cannot collide with a home a user already created.
   projectless sessions", which leads to that project's sessions list, as the
   title does. It loads the first page of the projectless project when nobody
   did. Empty: the module renders nothing.
+
+### Bookmarked artifacts module
+
+- The list is the sidebar's own artifacts list, `ArtifactBookmarkList`,
+  `embedded` (no count published to the sidebar, no empty state): its rows,
+  actions menu and compact mode (the sidebar's "compact" setting). A click
+  opens the bookmark in its project's artifacts page. The title leads to the
+  "All projects" artifacts page.
+- The home has no project context, so the scope does not filter: every
+  bookmark shows. The list's `bookmarkGroups` function (the counterpart of
+  `SessionList`'s `sessionFilter`) receives every bookmark, newest first, and
+  returns the groups; a separator names each group instead of the date
+  buckets. The separator leads with the icon of the group's kind (workspace
+  `layer-group`, project `folder`, everywhere `globe`): a workspace and a
+  project can share a name. `SidebarListSeparator`'s `icon` prop is optional:
+  the sidebar's separators have none. The groups
+  (`utils/homeArtifactGroups.js`):
+  - `all` scope: the "Everywhere" group;
+  - `workspace` scope: the group of the first non-archived workspace, in the
+    user's order, that holds its project. A workspace bookmark carries no
+    workspace (it shows in every workspace that holds its project): the home
+    lists it once. In no workspace: its project's group;
+  - `project` scope: its project's group; a worktree's bookmarks go to its main
+    repository's group.
+- The bookmarks of an archived project are left out.
+- Inside a group: newest first. The groups: "Everywhere" first, then the
+  workspace and project groups mixed, by their newest bookmark. "Newest" is the bookmark's `updated_at` (creation, rename,
+  rescope), the sidebar's sort: the file's own date is not known.
+- Same box as the session modules: up to 600px, then the list scrolls. No
+  load: the bookmarks are in the store from the app's boot. Without bookmarks,
+  the module renders nothing.
 
 ### Quota modules
 
@@ -363,4 +395,4 @@ The home menu's "Manage homes" opens the settings on this section
 - Module options (for example a timeline limited to one workspace) and several modules of one type.
 - Per-device arrangements.
 - A help page for homes.
-- New-concept modules (active sessions, bookmarks…). They plug into the registry.
+- New-concept modules (peer inbox, public links…). They plug into the registry.

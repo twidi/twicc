@@ -1090,6 +1090,8 @@
     "home.menuStats.worktrees": "{count} Worktree | {count} Worktrees",
     "home.modules.active.label": "Aktive Sitzungen",
     "home.modules.attention.label": "Braucht deine Aufmerksamkeit",
+    "home.modules.bookmarks.everywhere": "Überall",
+    "home.modules.bookmarks.label": "Artefakt-Lesezeichen",
     "home.modules.composer.current": "Im Eingabefeld",
     "home.modules.composer.drafts": "{count} Entwurf | {count} Entwürfe",
     "home.modules.composer.label": "Eingabefeld",
