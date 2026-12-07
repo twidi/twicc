@@ -41,21 +41,19 @@ test('the home shows the projectless block before the workspaces, not in the pro
     const order = ['projectless', 'workspaces', 'projects'].map((type) => classic.indexOf(`type: '${type}'`))
     assert.ok(order.every((index) => index > 0), 'the classic home has the three modules')
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'projectless, then workspaces, then projects')
-    assert.match(read('../home/modules/ProjectlessModule.vue'), /<ProjectlessHomeSection @select="handleSelect" \/>/)
 
-    const list = read('./ProjectList.vue')
+    const list = read('../home/modules/ProjectsModule.vue')
     assert.doesNotMatch(list, /projectless/i)
 
-    const section = read('./ProjectlessHomeSection.vue')
-    // No block title outside the card: the card names the group itself.
-    assert.doesNotMatch(section, /section-header|section-label|HelpIconButton|\$t\(/)
-    assert.match(read('./ProjectCard.vue'), /<ProjectBadge :project-id="project\.id" group class="project-title" \/>/)
-    assert.match(section, /<div v-if="projectlessProject">/)
-    assert.match(section, /<ProjectCard :project="projectlessProject" @select="emit\('select', \$event\)" \/>/)
+    const module = read('../home/modules/ProjectlessModule.vue')
+    // No block title outside the tile: the tile names the group itself.
+    assert.doesNotMatch(module, /HomeModuleHeader|HelpIconButton|\$t\(/)
+    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" group class="home-tile-name" \/>/)
+    assert.match(module, /<HomeProjectTile v-if="projectlessProject" :project-id="projectlessProject\.id" @select="handleSelect" \/>/)
 })
 
 test('the home block shows only once the projectless project holds a session', () => {
-    const section = read('./ProjectlessHomeSection.vue')
+    const section = read('../home/modules/ProjectlessModule.vue')
     const code = section.match(/const projectlessProject = computed\([^]*?\n\}\)\n/)?.[0]
     assert.ok(code)
     const store = { projectlessProject: null }

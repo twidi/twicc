@@ -1,0 +1,86 @@
+/* The compact tiles of the home modules (HomeProjectTile, HomeWorkspaceTile).
+   Loaded with <style scoped src>: each component scopes it on its own. */
+
+.home-tile {
+    --spacing: var(--wa-space-s);
+    cursor: pointer;
+    min-width: 0;
+    transition:
+        translate var(--motion-dur-2) var(--motion-ease-spring),
+        box-shadow var(--motion-dur-2) var(--motion-ease),
+        border-color var(--motion-dur-2) var(--motion-ease);
+
+    /* The activity backdrop is positioned in the body and clipped to the card's corners. */
+    &::part(body) {
+        position: relative;
+        overflow: hidden;
+        border-radius: inherit;
+    }
+}
+
+/* While the tile enters (home cascade), its animation owns translate: a hover transition on
+   it would make the tile snap. */
+.home-tile.home-card-entering {
+    transition:
+        box-shadow var(--motion-dur-2) var(--motion-ease),
+        border-color var(--motion-dur-2) var(--motion-ease);
+}
+
+/* Lift and glow in the tile's colour (accent when none), as the project cards did. */
+@media (hover: hover) {
+    .home-tile:not(.disabled):hover {
+        translate: 0 calc(-0.125rem * var(--motion-amount));
+        border-color: color-mix(in oklab, var(--tile-color, var(--wa-color-brand-60)) 55%, transparent);
+        box-shadow: var(--depth-2), 0 0.5rem 1.75rem -0.75rem color-mix(in oklab, var(--tile-color, var(--wa-color-brand-60)) 70%, transparent);
+    }
+}
+
+.home-tile.disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+/* The weekly activity, drawn faintly along the bottom of the tile. */
+.home-tile-activity {
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 65%;
+    opacity: 0.35;
+    pointer-events: none;
+    transition: opacity var(--motion-dur-2) var(--motion-ease);
+}
+
+@media (hover: hover) {
+    .home-tile:not(.disabled):hover .home-tile-activity {
+        opacity: 0.6;
+    }
+}
+
+.home-tile-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    min-height: 2rem;
+}
+
+/* The name shrinks (ellipsis) but does not grow: the status follows it. */
+.home-tile-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: 600;
+}
+
+/* The tile's buttons ("new session", menu), pushed to the right. */
+.home-tile-end {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+    margin-left: auto;
+    flex: none;
+}
+
+/* The menu button sits close to the tile's edge, as on the former cards. */
+.home-tile-menu {
+    margin-right: calc(-1 * var(--wa-space-xs));
+}
