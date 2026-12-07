@@ -1859,8 +1859,18 @@ export const useDataStore = defineStore('data', {
                 const { router } = await import('../router')
                 const route = router.currentRoute.value
                 if (route.params.sessionId !== oldId) return
-                if (newId) await router.replace({ name: route.name, params: { ...route.params, sessionId: newId }, query: route.query })
-                else await router.replace({ name: 'project', params: { projectId }, query: route.query })
+                if (newId) {
+                    await router.replace({ name: route.name, params: { ...route.params, sessionId: newId }, query: route.query })
+                    return
+                }
+                // Discarded: leave as an archive does (ProjectView's archive watcher), to the
+                // previous MRU session. With none, the session is gone, so go to the home of the
+                // current filter, as the Discard of a draft does (SessionView): never change the filter.
+                const nextPath = useDataStore().getNextMruPath(oldId)
+                if (nextPath) await router.replace(nextPath)
+                else if (route.name?.startsWith('projects-')) {
+                    await router.replace({ name: 'projects-all', query: route.query.workspace ? { workspace: route.query.workspace } : {} })
+                } else await router.replace({ name: 'project', params: { projectId: route.params.projectId || projectId } })
             },
             buildPrompt: (session, prompt) => {
                 const { lineNum, kind: syntheticKind } = SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE
