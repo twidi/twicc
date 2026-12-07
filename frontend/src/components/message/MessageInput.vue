@@ -2816,6 +2816,9 @@ body.sidebar-toggle-floating .message-input-toolbar {
         padding-block: var(--wa-space-3xs);
         padding-inline: var(--wa-space-s) var(--wa-space-xs);
         border-radius: var(--wa-border-radius-pill);
+        /* A flat chip: none of the raised buttons' depth shadow and top light
+           (depth.css). */
+        box-shadow: none;
         border-color: color-mix(in oklab, var(--settings-chip-tint) 35%, transparent);
         background-color: transparent;
         background-image: linear-gradient(

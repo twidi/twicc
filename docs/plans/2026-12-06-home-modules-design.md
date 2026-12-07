@@ -147,7 +147,8 @@ centered in the module.
   free room for).
 - The agent-settings button (home and chat) is a pill tinted with the provider
   colour (`iconColor`), strong behind the model and fading towards the
-  settings. Only as high as its content, centred in the row. It shows the
+  settings. Flat: none of the raised buttons' depth shadow and top light. Only
+  as high as its content, centred in the row. It shows the
   model, the effort bars, the permission glyph, fast when on, and the chevron
   (`AgentSettingsSummary`, its own renderer). A value that differs from the
   default gets a dashed underline, but not in a draft: before the session
