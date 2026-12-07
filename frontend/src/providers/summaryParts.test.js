@@ -105,12 +105,19 @@ test('the composer chip summary removes the items that go and keeps the model at
     assert.match(summary, /v-for="item in visibleTail"/)
     assert.match(summary, /<span v-if="!modelInitialOnly" class="summary-model-rest">/)
     const input = readFileSync(new URL('../components/message/MessageInput.vue', import.meta.url), 'utf8')
-    assert.match(input, /<AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-forced="!isDraft" \/>/)
+    assert.match(input, /<AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-pending="!isDraft" \/>/)
 })
 
-test('the composer chip summary marks the values that differ from the defaults, but not in a draft', () => {
+test('the composer chip summary marks only the changes not applied yet, never in a draft', () => {
     const summary = readFileSync(new URL('../components/message/AgentSettingsSummary.vue', import.meta.url), 'utf8')
-    assert.match(summary, /markForced: \{ type: Boolean, default: true \}/)
-    assert.equal((summary.match(/'setting-forced': markForced && /g) ?? []).length, 2, 'the model and each icon')
-    assert.doesNotMatch(summary, /'setting-forced': (?!markForced)/)
+    assert.match(summary, /markPending: \{ type: Boolean, default: true \}/)
+    // Pending: the selection differs from the session's active value, not from the defaults.
+    assert.match(summary, /if \(!props\.markPending \|\| !field\) return false/)
+    assert.match(summary, /return SELECTED_REFS\[field\]\.value !== ACTIVE_REFS\[field\]\.value/)
+    assert.doesNotMatch(summary, /\.forced\b/, 'the "differs from the defaults" mark is not used here')
+    assert.match(summary, /'setting-pending': isPending\('selected_model'\)/)
+    assert.match(summary, /'setting-pending': item\.pending/)
+    for (const field of ['effort', 'permission_mode', 'part.field']) {
+        assert.ok(summary.includes(`pending: isPending(${field.includes('.') ? field : `'${field}'`})`), field)
+    }
 })

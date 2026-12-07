@@ -2458,7 +2458,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                     >
                         <!-- The summary also holds the chevron, so it leaves in
                              its turn when space runs out. -->
-                        <AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-forced="!isDraft" />
+                        <AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-pending="!isDraft" />
                     </wa-button>
                 </div>
                 <AgentSettingsPopover
@@ -2847,7 +2847,7 @@ body.sidebar-toggle-floating .message-input-toolbar {
     /* Bound the summary to the chip's width, so the model name can shrink
        (the summary drops the other items itself, see AgentSettingsSummary).
        overflow:hidden clips the first letter alone below the smallest width;
-       the block padding keeps the dashed "forced" underline (2px under the
+       the block padding keeps the dashed "pending change" underline (2px under the
        text) out of that clip. */
     &::part(label) {
         min-width: 0;

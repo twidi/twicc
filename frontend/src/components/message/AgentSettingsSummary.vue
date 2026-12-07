@@ -19,10 +19,11 @@
 // of what it shows. Steps 1 and 3 need the natural width of each item: an
 // invisible copy of the full summary gives it, whatever is shown.
 //
-// The gaps grow with the composer's width, within bounds. Values that differ
-// from the user's defaults get a dashed underline, so they see at a glance
-// what they changed; not in a draft (``markForced``), where every setting is
-// still free.
+// The gaps grow with the composer's width, within bounds. A value changed in
+// the popover and not applied yet (its selection differs from the session's
+// active value) gets a dashed underline; a value that only differs from the
+// defaults does not. Not in a draft (``markPending``): nothing is applied
+// before the session starts.
 import { computed, ref, useId, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import AppTooltip from '../ui/AppTooltip.vue'
@@ -35,12 +36,20 @@ const props = defineProps({
     settings: { type: Object, required: true },
     // Width (CSS px) the summary may take. ``null``: no limit, everything shows.
     availableWidth: { type: Number, default: null },
-    // Dashed underline on the values that differ from the defaults. Off for a
-    // draft: nothing is "changed" before the session starts.
-    markForced: { type: Boolean, default: true },
+    // Dashed underline on the values changed and not applied yet. Off for a
+    // draft: nothing is applied before the session starts.
+    markPending: { type: Boolean, default: true },
 })
 
 const helpers = computed(() => props.settings.providerHelpers.value)
+
+// A setting changed in the popover and not applied yet: its selection differs
+// from the session's active value. The context size, not shown here, marks nothing.
+function isPending(field) {
+    if (!props.markPending || !field) return false
+    const { SELECTED_REFS, ACTIVE_REFS } = props.settings
+    return SELECTED_REFS[field].value !== ACTIVE_REFS[field].value
+}
 
 const provider = computed(() => helpers.value?.constructor.provider ?? null)
 
@@ -80,13 +89,13 @@ const tailItems = computed(() => {
     const items = []
     const model = modelPart.value
     if (model?.effortSrc) {
-        items.push({ key: 'effort', kind: 'effort', src: model.effortSrc, label: model.effortLabel, forced: model.forced })
+        items.push({ key: 'effort', kind: 'effort', src: model.effortSrc, label: model.effortLabel, pending: isPending('effort') })
     }
     parts.value.slice(1).forEach((part, i) => {
         if (part.field) {
-            items.push({ key: `flag-${i}`, kind: 'flag', part, label: part.label, forced: part.forced, glyphStyle: glyphStyle(GLYPH_INK[part.field]) })
+            items.push({ key: `flag-${i}`, kind: 'flag', part, label: part.label, pending: isPending(part.field), glyphStyle: glyphStyle(GLYPH_INK[part.field]) })
         } else if (part.permissionIcon) {
-            items.push({ key: `permission-${i}`, kind: 'permission', part, label: part.text, forced: part.forced })
+            items.push({ key: `permission-${i}`, kind: 'permission', part, label: part.text, pending: isPending('permission_mode') })
         }
     })
     items.push({ key: 'chevron', kind: 'chevron' })
@@ -155,7 +164,7 @@ const iconId = (key) => `${uid}-icon-${key}`
         <span
             v-if="modelPart"
             class="summary-model"
-            :class="{ 'setting-forced': markForced && modelPart.forced }"
+            :class="{ 'setting-pending': isPending('selected_model') }"
         ><span>{{ modelFirst }}</span><span v-if="!modelInitialOnly" class="summary-model-rest">{{ modelRest }}</span></span>
 
         <span
@@ -163,7 +172,7 @@ const iconId = (key) => `${uid}-icon-${key}`
             :id="iconId(item.key)"
             :key="item.key"
             class="summary-item"
-            :class="{ 'setting-forced': markForced && item.forced }"
+            :class="{ 'setting-pending': item.pending }"
         >
             <wa-icon v-if="item.kind === 'effort'" auto-width :src="item.src" :label="item.label" class="summary-effort-icon"></wa-icon>
             <SettingFlagIcon v-else-if="item.kind === 'flag'" :field="item.part.field" :on="item.part.on" :label="item.part.label" class="summary-flag" :style="item.glyphStyle" />
@@ -284,14 +293,14 @@ const iconId = (key) => `${uid}-icon-${key}`
     }
 }
 
-/* A part that differs from the provider default gets a dashed underline,
-   drawn as a border-bottom pseudo (not text-decoration) so it renders the same
-   under text and under icons. */
-.setting-forced {
+/* A value changed and not applied yet gets a dashed underline, drawn as a
+   border-bottom pseudo (not text-decoration) so it renders the same under text
+   and under icons. */
+.setting-pending {
     position: relative;
 }
 
-.setting-forced::before {
+.setting-pending::before {
     content: '';
     position: absolute;
     left: 0;
